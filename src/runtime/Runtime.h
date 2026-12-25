@@ -31,8 +31,9 @@ typedef struct rt_arg {
     //        double bit pattern (shortreal is widened to double by the codegen)
     //        and xz / z are null; it renders via the %e / %f / %g family (LRM
     //        21.2, Table 21-2).
-    // Bit 3: the argument is a bare $time / $stime / $realtime call, which
-    //        rt_monitor_emit leaves out of its change detection.
+    // Bit 3: rt_monitor_emit leaves the argument out of its change detection: a bare
+    //        $time / $stime / $realtime call, or a %p text, whose value another
+    //        argument gives.
     // Bit 4: with bit 2, the real was a shortreal: only %u / %z tell it from a
     //        real, since they transfer the representation of the data (32 bits).
     uint32_t flags;
@@ -86,9 +87,11 @@ void* rt_strobe_pop(void);
 // + resumes that body with rt_monitor_active_record, which renders its arguments
 // and calls rt_monitor_emit — which prints only when the value of an argument
 // changed since the last emit, ignoring the $time / $stime / $realtime arguments
-// (rt_arg flags bit 3). $monitoron/$monitoroff map to rt_monitor_enable.
+// (rt_arg flags bit 3). $monitoroff maps to rt_monitor_off. $monitoron maps to
+// rt_monitor_on, which returns the body to run at once for its immediate display.
 void  rt_monitor_set(void* ramp, void* record);
-void  rt_monitor_enable(int32_t on);
+void  rt_monitor_off(void);
+void* rt_monitor_on(void);
 void* rt_monitor_active_ramp(void);
 void* rt_monitor_active_record(void);
 void  rt_monitor_emit(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv);
@@ -790,7 +793,7 @@ void rt_fclose(int32_t desc);
 int32_t rt_system(const char* cmd_buf, uint32_t cmd_len, int32_t cmd_fwd, int32_t has_arg);
 
 // The file read / positioning functions require an FD (a stream), not an MCD.
-// Each maps directly onto its C stdio analog.
+// Each behaves as its C stdio analog, on every platform (Stream, RuntimeInternal.h).
 
 // $fgetc(fd): read one byte, or -1 (EOF) on end of file / error.
 int32_t rt_fgetc(int32_t fd);
@@ -896,13 +899,22 @@ int32_t rt_ferror_str(int32_t fd, struct rt_string* dst, const rt_alloc_site* si
 // One output destination of a $fscanf / $sscanf conversion: the must|may plane
 // pointer (2*`width` bits), the z plane pointer (`width` bits), and the width. The
 // conversion char in the format decides how the parsed value is stored here.
-// `flags` bit0: `mm` is a narrow 2-state slot holding the bare iW value — only
+// `flags` rt_scan_narrow: `mm` is a narrow 2-state slot holding the bare iW value — only
 // `width` bits are written (x/z parsed digits drop to 0 per LRM 6.3.1) and `z`
 // is null.
-// `flags` bit1: the destination is a `string` object. `str` / `site` are set and
+// `flags` rt_scan_string: the destination is a `string` object. `str` / `site` are set and
 // the plane fields are null / 0 — a scanned %s token is assigned to the handle
 // verbatim, and any other conversion stores its value cast to string (LRM 6.16,
 // sized like an unsized literal; docs/LRM_NOTES.md).
+// `flags` rt_scan_real: the destination at `mm` is a `double`, or a `float` when `width` is
+// 32. It gets the value nearest to the number read, whose x and z bits are 0 (LRM
+// 6.12.1). A real number is rounded for a packed destination; a `string` takes
+// none, and a real takes no %s.
+enum {
+    rt_scan_narrow = 1,
+    rt_scan_string = 2,
+    rt_scan_real   = 4,
+};
 typedef struct rt_scan_arg {
     uint8_t* mm;
     uint8_t* z;
@@ -914,7 +926,7 @@ typedef struct rt_scan_arg {
 
 // $fscanf(fd, fmt, args) (LRM §21.3.4): parse the descriptor's input per `fmt`,
 // writing each conversion into the matching `args` descriptor. Supports d/o/b/h/x
-// (with x/z digits), c, s, `*` suppression and a field width. -> the number of
+// (with x/z digits), e/f/g, c, s, `*` suppression and a field width. -> the number of
 // stored conversions, or -1 if the input is exhausted before the first.
 int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_scan_arg* args);
 
@@ -972,10 +984,9 @@ int32_t rt_fread(int32_t        fd,
 // after a few reports from one site, like the divide-by-zero report.
 void rt_fread_range_report(const rt_loc* site, int64_t start, int64_t decl_left, int64_t decl_right, uint64_t now);
 
-// $fflush(desc): flush the output buffers of descriptor `desc` (an MCD or FD).
-// The no-argument $fflush passes 0, which flushes every open stream (LRM
-// §21.3.6).
-void rt_fflush(int32_t desc);
+// $fflush: when `has_arg` is nonzero, flush the output buffers of descriptor
+// `desc` (an MCD or FD); otherwise flush every open stream (LRM 21.3.6).
+void rt_fflush(int32_t desc, int32_t has_arg);
 
 // The `flags` of rt_readmem and rt_readmem_assoc, as described at each.
 enum {
@@ -1053,17 +1064,18 @@ uint32_t rt_readmem(const char*    path_buf,
 
 // rt_vcd_row flags of a variable: bit 0 four-state (has x/z; clear for a 2-state
 // `{ iW }` slot, whose single iW word is read as the value, with must == may and no z
-// plane), bit 1 net (`wire` vs `reg` var), bit 2 real (the value word is an IEEE-754
-// bit pattern -- `$var real`, dumped as `r<decimal>`; width 64 double / 32
-// shortreal), bit 3 event (`$var event 1`, dumped as the bare pulse `1<id>` at each
-// trigger; `mm` is the address of the event variable rather than a value slot, and
-// `z` is null), bit 4 hidden (registered for the identifier code an alias row names,
-// with no `$var` line of its own: storage only an alias declares).
+// plane), bit 1 real (the value word is an IEEE-754 bit pattern, dumped as
+// `r<decimal>`; width 64 double / 32 shortreal), bit 2 event (dumped as the bare
+// pulse `1<id>` at each trigger; `mm` is the address of the event variable rather
+// than a value slot, and `z` is null), bit 3 hidden (registered for the identifier
+// code an alias row names, with no `$var` line of its own: storage only an alias
+// declares), bit 4 escaped (an ARRAY's leaf is an escaped identifier, LRM 5.6.1, so each
+// element is written `\<leaf> [<addr>]`).
 #define RT_VCD_FLAG_FOUR_STATE 1u
-#define RT_VCD_FLAG_NET        2u
-#define RT_VCD_FLAG_REAL       4u
-#define RT_VCD_FLAG_EVENT      8u
-#define RT_VCD_FLAG_HIDDEN     16u
+#define RT_VCD_FLAG_REAL       2u
+#define RT_VCD_FLAG_EVENT      4u
+#define RT_VCD_FLAG_HIDDEN     8u
+#define RT_VCD_FLAG_ESCAPED    16u
 
 // The scope_type of a `$scope` (LRM 21.7.2.1).
 #define RT_VCD_SCOPE_MODULE   0u
@@ -1080,13 +1092,19 @@ uint32_t rt_readmem(const char*    path_buf,
 //            `mm` its packed must|may plane pointer, `z` its z plane pointer (null
 //            for a never-z or 2-state slot), `index`
 //   ARRAY    a whole unpacked array (memory), one $var per element, named
-//            `<name>[<addr>]` over the declared address range [left:right]. Element
+//            `<name>[<addr>]` (`\<name> [<addr>]` with RT_VCD_FLAG_ESCAPED) over the
+//            declared address range [left:right]. Element
 //            k's planes sit at `mm + k*stride` (and `z + k*stride`, or z null).
 //            `width` / `flags` describe one element, `index` is the first's. One row
 //            keeps the emitted design independent of the array size.
 //   ALIAS    one more reference name for the variable of dump-var index `index`
 //            (registered before or after this row): a $var line on that variable's
 //            identifier code, which LRM 21.7.2.3 allows. `width` / `flags` as VAR.
+//            A one-bit variable is a scalar to a name with no range and a vector
+//            to one with a range, which write its values differently (21.7.2.2),
+//            so those that differ from the variable get a second code.
+// VAR, ARRAY and ALIAS rows also give what the $var line says of the declaration:
+// `var_type`, and `range`, the index range `[msb:lsb]` of a vector or else empty.
 #define RT_VCD_ROW_SCOPE   0u
 #define RT_VCD_ROW_UPSCOPE 1u
 #define RT_VCD_ROW_VAR     2u
@@ -1107,14 +1125,17 @@ typedef struct rt_vcd_row {
     int64_t        right;
     // The number rt_vcd_touch knows the variable by. The design assigns it, and
     // registration asserts that it numbers the variables the same way.
-    uint32_t index;
+    uint32_t    index;
+    const char* var_type;
+    const char* range;
 } rt_vcd_row;
 
-// $dumpfile: record the output path. When `forward` is 0 the path is a right-
-// justified packed-ASCII vector (byte 0 = last character), as the backend spills a
-// packed value; when 1 it is the natural-order bytes of a string object. The file
-// is opened at rt_vcd_dumpvars.
-void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t forward);
+// $dumpfile: record the output path and the unevaluated call text for $version
+// (LRM 21.7.2.3). When `forward` is 0 the path is a right-justified packed-ASCII
+// vector (byte 0 = last character), as the backend spills a packed value; when 1
+// it is the natural-order bytes of a string object. The file is opened at
+// rt_vcd_dumpvars.
+void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t forward, const char* call_buf, uint32_t call_len);
 
 // $dumpvars (LRM 21.7.1.2): the first call opens the file, writes the header from the
 // `n` rows and arms the initial full dump; a later one does nothing. `wheel` is
@@ -1153,14 +1174,15 @@ void rt_vcd_all(void);
 void rt_vcd_dumpflush(void);
 
 // $dumplimit (LRM §21.7.1.5): stop dumping once the file reaches `bytes` bytes.
-// 0 means unlimited. May be called before or after $dumpvars. The writer checks
-// the count at instant boundaries, so the file never ends mid-instant: it holds
-// the last whole instant that fit plus a `$comment` recording the cutoff, and
+// 0 means unlimited. May be called before or after $dumpvars. The writer admits
+// each unit of text (a header line, a time marker, a section, a value change)
+// against the count, so the file never exceeds it: the dump stops before the first
+// unit that would not fit with the cutoff comment, which records the cutoff, and
 // dumping stays off for the rest of the run ($dumpon / $dumpall do not resume).
 void rt_vcd_limit(uint64_t bytes);
 
 // Final flush of the in-progress instant + output buffer, then close the file.
-// Called on normal simulation end and when a $finish stops the drain.
+// Called by rt_sim_run after the final blocks, however the run ended. The fatal exits call it too.
 void rt_vcd_close(void);
 
 // Called by a fatal signal's handler before the process ends: the file gets every
@@ -1256,27 +1278,13 @@ int32_t rt_test_plusargs(const char* s, uint32_t len);
 
 // $value$plusargs(user_string, var) (LRM §21.6): `prefix`/`prefix_len` are
 // the plusarg_string portion of user_string (a compile-time literal); `conv`
-// is the format character ('d'/'o'/'b'/'h'/'x'/'s'), whose digits are those of
-// rt_sscanf. Searches the plusargs in
-// order for one whose prefix matches `prefix`; on a match, converts its
-// remainder per `conv` into `arg` (zero-padded / truncated to `arg->width`,
-// a negative value always truncates, an illegal character writes 'bx) and
-// returns nonzero. On no match, `arg` is left untouched and the function
-// returns 0.
+// is the lowercase format character. Searches the plusargs in order for one
+// whose prefix matches `prefix`. If there is none, `arg` is left untouched and
+// the result is 0. Otherwise the rest of it is converted into `arg` as a $sscanf
+// conversion is, and the result is 1. Three things differ: %s takes all of the
+// rest, an empty rest is zero or empty, and one that is not a single number gives
+// 'bx.
 int32_t rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const rt_scan_arg* arg);
-
-// $value$plusargs(user_string, var) with a `string`-typed var (LRM §21.6). For
-// `conv` 's', the clause's "%s -- string (no conversion)" form, the remainder is
-// the value, so there is no width to pad or truncate to and no illegal
-// character to reject. For a numeric `conv` the remainder converts as in
-// rt_value_plusargs and the value is stored cast to string (LRM 6.16), sized like
-// an unsized literal (docs/LRM_NOTES.md). On a match the result is assigned to
-// `dst` (empty when the plusarg has no remainder, which is the clause's "empty
-// string value") and the function returns nonzero; on no match `dst` is left
-// untouched and it returns 0. `site` locates the assignment for an
-// allocation-failure report.
-int32_t rt_value_plusargs_str(const char* prefix, uint32_t prefix_len, uint32_t conv, struct rt_string* dst,
-                              const rt_alloc_site* site);
 
 // -- Deferred nonblocking writes to unpacked-array elements --
 //
@@ -1645,28 +1653,6 @@ void rt_queue_move(rt_queue* dst, rt_queue* src, const rt_elem_ops* ops);
 void rt_queue_append_range(rt_queue* dst, const rt_queue* src, const rt_elem_ops* ops,
                            uint64_t bound, int64_t lo, int64_t hi, const rt_alloc_site* site);
 
-// Render a queue (is_queue != 0) or dynamic array as `%p` text `'{e0, ...}`
-// (LRM 21.2.1.6) into `out`. An integral element has at most 64 bits. `site`
-// locates the format for an allocation-failure report.
-void rt_container_format_p(rt_string*           out,
-                           const void*          handle,
-                           int32_t              is_queue,
-                           const rt_scalar*     elem,
-                           const rt_alloc_site* site);
-
-// Render a tagged union as `%p` assignment-pattern text (LRM 21.2.1.6: "In the
-// case of a tagged union, it shall print "tag:value" along with the currently
-// valid element") into `out`. `v` carries the whole flat {tag, gap, payload}
-// value's planes; `width` is its total width and `tag_bits` its high discriminant
-// bits. `names` / `name_lens` / `widths` / `signs` are the per-member table in tag
-// order, where a width of 0 marks a `void` member, printed as its tag with no
-// `:value`, and `signs` selects a signed decimal payload. A tag that is x/z or
-// names no member has no valid element to print, so the whole flat value renders
-// as one decimal leaf instead (docs/LRM_NOTES.md, note 32).
-void rt_tagged_format_p(rt_string* out, const rt_arg* v, uint32_t width, uint32_t tag_bits,
-                        uint32_t count, const char* const* names, const uint32_t* name_lens,
-                        const uint32_t* widths, const uint32_t* signs, const rt_alloc_site* site);
-
 // The same for a queue, whose positions are those of the ring's logical order.
 void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops);
 void rt_queue_sort(rt_queue*            h,
@@ -1752,6 +1738,72 @@ uint8_t* rt_key_encode_nested(const rt_key_field* f,
 // Writes the key whose bytes are `bytes` to the storage at `key`, which holds a value of the
 // key type already. `site` locates a failed allocation.
 void rt_key_decode(const rt_key_table* t, const uint8_t* bytes, uint32_t len, void* key, const rt_alloc_site* site);
+
+// -- `%p` (LRM 21.2.1.6) --
+//
+// What rt_format_p (runtime/Pattern.cpp) needs to know of a value's source type and of where
+// its parts are stored. The backend emits these as constants, one per type that is printed.
+typedef struct rt_print_type rt_print_type;
+
+enum {
+    rt_print_integral      = 0, // any packed value that prints as one number
+    rt_print_real          = 1, // a double, or a float where `width` is 32
+    rt_print_string        = 2, // an rt_string
+    rt_print_handle        = 3, // a word that is zero for null
+    rt_print_enum          = 4,
+    rt_print_packed_struct = 5, // and an unpacked union, as a struct of its first member
+    rt_print_tagged        = 6, // a tagged union
+    rt_print_struct        = 7, // an unpacked struct
+    rt_print_array         = 8, // a fixed-size unpacked array
+    rt_print_dynarr        = 9,
+    rt_print_queue         = 10,
+    rt_print_assoc         = 11,
+    rt_print_object        = 12, // a handle to a collected object, a class or event one
+};
+
+typedef struct rt_print_member {
+    const char* name;
+    // rt_print_struct: the member's byte offset. rt_print_packed_struct: its low bit.
+    uint64_t             at;
+    const rt_print_type* type;  // null for a void member of a tagged union
+    const uint8_t*       value; // rt_print_enum: see rt_print_type::width
+} rt_print_member;
+
+struct rt_print_type {
+    uint32_t kind;
+    // Of a packed or real value. An enumerator's value is its 1 bits, its x or z bits and
+    // its z bits, each in the whole bytes of `width` bits.
+    uint32_t width;
+    uint32_t is_signed;
+    // Of a packed value in its own slot, as in rt_scalar.
+    uint32_t               four_state;
+    uint32_t               z_off;
+    uint32_t               tag_bits; // rt_print_tagged
+    uint64_t               count;    // members or enumerators; elements of a fixed array
+    uint64_t               stride;   // from one element of an array or container to the next
+    const rt_print_member* members;
+    const rt_print_type*   elem; // of an array or container
+    // rt_print_assoc. A key that is not a string is decoded with `key_table` into a slot
+    // `key_ops` describes; for a string one both are null.
+    const rt_print_type* key;
+    const rt_key_table*  key_table;
+    const rt_elem_ops*   key_ops;
+    const char*          handle_name; // rt_print_handle
+};
+
+enum {
+    rt_format_text  = 0, // the `%p` text
+    rt_format_exact = 1, // bytes that differ wherever the value does, for $monitor to compare
+    rt_format_name  = 2, // of an rt_print_enum, the enumerator's name, or "" for no member
+};
+
+// Write the value stored at `value` to `out` as `mode` says. `site` locates the format for an
+// allocation-failure report.
+void rt_format_p(rt_string*           out,
+                 const void*          value,
+                 const rt_print_type* type,
+                 uint32_t             mode,
+                 const rt_alloc_site* site);
 
 // -- SystemVerilog associative arrays --
 //
@@ -1906,8 +1958,8 @@ uint32_t rt_readmem_assoc(const char*          path_buf,
                           const rt_loc*        site);
 
 // rt_fread_assoc `flags`: bit0=has_start, bit1=has_count, bit2=narrow, bit3=four_state,
-// bit4=signed index, bit5=names no array. Returns the number of bytes read; a `start` the
-// index type does not have reads nothing and warns, as rt_fread does for a memory.
+// bit4=signed index, bit5=names no array, bit6=start has x or z. Returns the number of bytes
+// read; a `start` the index type does not have reads nothing and warns, as rt_fread does for a memory.
 int32_t rt_fread_assoc(int32_t              fd,
                        rt_assoc*            handle,
                        const rt_elem_ops*   ops,
@@ -2037,20 +2089,6 @@ void rt_string_substr(rt_string* dst, const rt_string* src, int32_t i, int32_t j
 void rt_string_toupper(rt_string* dst, const rt_string* src, const rt_alloc_site* site);
 void rt_string_tolower(rt_string* dst, const rt_string* src, const rt_alloc_site* site);
 
-// dst = the source name of the enum member whose value equals `val`, or "" if
-// none matches (LRM §6.19.5.6 e.name()). `val` is the operand's three planes, its
-// 1 bits, x or z bits and z bits, `vbytes` = 3 * ((width+7)/8) bytes in all, and
-// `values` is the `count` member values in that layout packed contiguously
-// (`vbytes` each); `names` / `lens` are the parallel name table. Byte-compared,
-// so x and z bits match only themselves at any width. With `fmt_fallback` set, a
-// value matching no member instead renders as a decimal leaf of `width` bits,
-// signed when `is_signed` — LRM §21.2.1.6's rule for `%p` of an enum ("according
-// to the base type"), against §6.19.2's "" for `.name()`.
-// `site` locates the name() call for an allocation-failure report.
-void rt_enum_name(rt_string* dst, const uint8_t* val, uint32_t vbytes, uint32_t count, const uint8_t* values,
-                  const char* const* names, const uint32_t* lens, uint32_t width, uint32_t fmt_fallback,
-                  uint32_t is_signed, const rt_alloc_site* site);
-
 // s[i] = c ($.putc()): a no-op when i is out of range or (c & 0xff) == 0 — a
 // string never contains a 0 byte (LRM §6.16.2).
 void rt_string_putc(rt_string* s, int32_t i, uint32_t c);
@@ -2074,6 +2112,10 @@ void rt_string_from_packed(rt_string* dst, const uint8_t* val, uint32_t width_bi
 // (the caller passes the val plane only).
 void rt_string_append_packed(rt_string* dst, const uint8_t* val, uint32_t width_bits, const rt_alloc_site* site);
 
+// Append one byte to `dst`, a zero byte included: an element of an unpacked array of byte
+// being read as text. Such a string is only a format argument (LRM 21.2.1.7).
+void rt_string_append_byte(rt_string* dst, uint32_t c, const rt_alloc_site* site);
+
 // Packed-integral cast of a string: writes the little-endian val plane of the
 // result into `out`, which is plane_bytes(width_bits) long. Characters pack
 // most-significant first, right-justified: truncated on the left when the
@@ -2081,15 +2123,13 @@ void rt_string_append_packed(rt_string* dst, const uint8_t* val, uint32_t width_
 // (LRM §6.16).
 void rt_string_to_packed(const rt_string* s, uint8_t* out, uint32_t width_bits);
 
-// s.atoi() / s.atohex() / s.atooct() / s.atobin() (LRM §6.16.9): scan leading
-// digits and '_' separators from the start of s in the given base, stopping
-// at the first other character or end of string; 0 if no digit matched. No
-// leading whitespace or sign handling — the LRM excludes them explicitly.
-// Overflow truncates silently (wraps in unsigned 32-bit arithmetic).
-int32_t rt_string_atoi(const rt_string* s);
-int32_t rt_string_atohex(const rt_string* s);
-int32_t rt_string_atooct(const rt_string* s);
-int32_t rt_string_atobin(const rt_string* s);
+// s.atoi() / s.atohex() / s.atooct() / s.atobin() (LRM §6.16.9): scan the leading
+// digits and '_' separators of s in `base` (10, 8, 16 or 2), stopping at the first other
+// character or the end of s; no digit gives 0. No leading whitespace or sign: the LRM
+// excludes them. The result is the low 32 bits, as the 4-state planes `must`, `may`
+// and `z`. In bases 2, 8 and 16, x, X, z, Z and ? are digits of unknown bits (LRM 5.7.1);
+// base 10 has none.
+void rt_string_atoi_base(const rt_string* s, int32_t base, uint32_t* must, uint32_t* may, uint32_t* z);
 
 // s.atoreal() (LRM §6.16.10): the value of the real number `s` begins with, 0.0 if
 // there is none. Unlike the atoi family it accepts leading white space and a sign
@@ -2195,8 +2235,9 @@ uint64_t rt_event_timer_take(void* timer);
 //
 // One block per THREAD -- a process body or a fork child, never a task activation
 // (a task runs in its caller's thread, so `process::self()` inside one names the
-// caller). It carries the status word LRM 9.7's `status()` reports, the `await`
-// waiter list, and the descendant tree `kill` / `disable fork` / `wait fork` walk.
+// caller). It carries the status word LRM 9.7's `status()` reports, the threads
+// waiting for it, the descendant tree `kill` and `disable fork` walk, and the
+// count of children `wait fork` waits for.
 //
 // Two storage tiers, because only one of them is dynamic: a statically created
 // process gets a slot in the backend's `clotho.proc_pcb` array (there are exactly
@@ -2206,14 +2247,15 @@ uint64_t rt_event_timer_take(void* timer);
 // a thread is parked on it, exactly as the event pool guarantees.
 //
 // A block outlives its thread while a `process` object still names it, because
-// LRM 9.7 lets a program read `FINISHED` / `KILLED` after the fact. That is the
-// whole reason the block is not simply frame-resident.
-// See docs/design/processes.md.
+// LRM 9.7 lets a program read `FINISHED` / `KILLED` after the fact and `kill` the
+// descendants. It also stays in the tree as long as it has children and something
+// can name it (see `rt_proc_thread_done`). See docs/design/processes.md.
 typedef struct rt_proc {
     // LRM 9.7 `state` in bits 0-2, flags above (RT_PROC_* below).
     uint32_t ctl;
-    // 1 while the thread is live, plus 1 while a `process` object names this block.
-    // A pooled block returns to the freelist when it reaches 0.
+    // 1 while the block is in the tree for its thread (live, or completed and still
+    // holding children), plus 1 while a `process` object names this block. A pooled
+    // block returns to the freelist when it reaches 0.
     uint32_t refs;
     // The activation-node stack whose head is the frame this thread is parked in,
     // which is what `kill` claims. A frame is on it from its start to its end.
@@ -2222,13 +2264,13 @@ typedef struct rt_proc {
     void* waiters;
     // Reserved: this thread's xoshiro256++ state (srandom / get_randstate).
     void* rng;
-    // Reserved: the fork record this thread decrements when killed.
-    void* join_rec;
+    // The frame-resident node of this thread while it is parked in `wait fork`, else null.
+    void* fork_waiter;
     // Weak memo: the `process` object naming this block, or null. Weak so a handle
     // the program has dropped can be collected; the object's finalizer clears it.
     void* obj;
-    // Descendant tree. `parent` always names a live thread or a static block: a
-    // completing thread re-parents its live children before unlinking itself.
+    // Descendant tree. `parent` is the thread that forked this one, unless that
+    // thread's block has left the tree (RT_PROC_ADOPTED).
     struct rt_proc* parent;
     struct rt_proc* first_child;
     struct rt_proc* next_sib;
@@ -2237,6 +2279,8 @@ typedef struct rt_proc {
     // subtree (here, plain memory work) and the force-wake that follows it
     // (generated code, because it touches the scheduler rings) can be separate.
     struct rt_proc* next_marked;
+    // Children this thread forked that have not completed, which `wait fork` waits for.
+    uint32_t live_children;
 } rt_proc;
 
 // LRM 9.7 `process::state`, the values slang's synthesized enum assigns.
@@ -2262,9 +2306,9 @@ enum {
     // The thread suspended ITSELF, so there is no source that could wake it at all
     // and only `resume` can.
     RT_PROC_SELF_PARKED = 1u << 11,
-    // The thread is parked in `wait fork`: it is woken when its last live descendant
-    // completes.
-    RT_PROC_WAIT_FORK = 1u << 12,
+    // `parent` did not fork this thread: its creator's block left the tree and it
+    // moved up, so `parent` does not count it in `live_children`.
+    RT_PROC_ADOPTED = 1u << 12,
     // Another thread could already have read WAITING off this thread, so its next
     // park is no change of state to tell a wait on `status()` about. Generated code
     // sets and clears it; the runtime only preserves it.
@@ -2273,6 +2317,9 @@ enum {
     // cleared by the epilogue of a task some `disable` names, so a fork branch that is
     // directly that task can tell its thread was terminated (LRM 9.6.3). Generated code only.
     RT_PROC_DISABLED_TASK = 1u << 14,
+    // The thread has completed and the block is still in the tree for it: it has
+    // children that something can still reach through it.
+    RT_PROC_DONE = 1u << 15,
 };
 
 // A pooled block for a fork child, linked in as a child of `parent` (which may be
@@ -2285,32 +2332,24 @@ void* rt_proc_alloc(void* parent);
 // descendants but not the caller. A thread that has already completed is skipped.
 // Generated code then force-wakes each one exactly once.
 void* rt_proc_mark_kill(void* pcb, uint32_t with_self);
+// The same for each of the `n` blocks at `pcbs`, as one chain: a program instance's
+// `initial`s (LRM 24.3, 24.7).
+void* rt_proc_mark_kill_list(void* const* pcbs, uint32_t n, uint32_t with_self);
 
-// End `pcb`'s thread: set FINISHED (or KILLED when an abort was marked), re-parent its live
-// children onto its own parent -- LRM 9.6.3 counts descendants of children that
-// already terminated -- and unlink it from the tree. Returns the `await` waiter
-// list head, which generated code walks (the wake pushes onto a codegen-owned
-// ring, so the runtime cannot do it), and clears it.
+// End `pcb`'s thread: set FINISHED (or KILLED when an abort was marked). Returns the
+// `await` waiter list head, which generated code walks (the wake pushes onto a
+// codegen-owned ring, so the runtime cannot do it), and clears it.
 //
-// `fork_waiters_out` receives a SECOND list to wake: the parent's, when the parent
-// is parked in `wait fork` and this completion emptied its subtree. The barrier is
-// exactly `first_child == NULL` thanks to the re-parenting above, and it has to be
-// tested here -- after the unlink, while the parent is still reachable.
-void* rt_proc_complete(void* pcb, void** fork_waiters_out);
+// `fork_waiter_out` receives the node of the parent parked in `wait fork` when this
+// was the last of its children to complete (LRM 9.6.1: the immediate ones), else null.
+void* rt_proc_complete(void* pcb, void** fork_waiter_out);
 
-// Move `from`'s live children under `to`, leaving `from` childless. LRM 24.3's
-// per-program termination: a program `initial` that reaches its end while a
-// SIBLING `initial` of the same program is still running must keep its
-// descendants reachable, because the clause terminates them only once EVERY
-// `initial` of that program has ended. rt_proc_complete would re-parent them onto
-// the ending thread's own parent, which is null for a statically created process,
-// dropping them out of the tree for good; so a program body hands them to its
-// program instance's termination root first -- a static block that is a tree node
-// and never a thread.
-void rt_proc_adopt(void* to, void* from);
-
-// Drop the reference the live thread held. Frees a pooled block whose last
-// reference this was.
+// The completed thread is done with its block. The block leaves the tree when it has
+// no children. It stays while it has some and a `process` object names it, since
+// `kill` on that handle ends them (LRM 9.7); when nothing names it, they move to its
+// parent, which `disable fork` and `kill` higher up reach them through (LRM 9.6.3).
+// So a chain of threads that each fork the next and end holds no blocks for the
+// ended ones. A static block is never freed and keeps its children.
 void rt_proc_thread_done(void* pcb);
 
 // Take / drop the reference a `process` object holds on the block it names. The
@@ -2650,6 +2689,14 @@ void rt_dpi_pack_logicvec(const uint32_t* must, const uint32_t* may, const uint3
                           uint32_t nchunks, uint32_t* out);
 void rt_dpi_unpack_logicvec(const uint32_t* in, uint32_t nchunks, uint32_t* must, uint32_t* may,
                             uint32_t* z);
+// Copies n elements of a descending open array (LRM H.7.3) between storage and the C copy: element
+// k of `src` goes to element n-1-k of `dst`. Both ends are strided, `elem_bytes` each.
+void rt_dpi_oa_reverse_copy(void*       dst,
+                            uint32_t    dst_stride,
+                            const void* src,
+                            uint32_t    src_stride,
+                            uint32_t    n,
+                            uint32_t    elem_bytes);
 
 // Copy a NUL-terminated C string into an SV string handle — the copy-out for a
 // DPI import that returns `string` (LRM 35.5.6). The C retains ownership of `p`;
@@ -2684,9 +2731,9 @@ const char* rt_svdpi_scope_name(void);
 // -- DPI open arrays (LRM 35.5.6.2) --
 //
 // Clotho's backing for a 1-D svOpenArrayHandle: the JIT builds one per call and
-// the svdpi accessors (Svdpi.cpp) read it. `data` points at the element buffer —
-// the design array itself for a zero-copy 2-state (named-scalar) element, or a
-// marshaled contiguous svBitVecVal/svLogicVecVal buffer for a packed element.
+// the svdpi accessors (Svdpi.cpp) read it. `data` points at the elements in C order, the
+// element of lowest index first (H.7.3): the design array itself for a zero-copy 2-state
+// (named-scalar) element of an ascending range, or a marshaled contiguous buffer otherwise.
 typedef struct rt_svopen {
     void*    data;
     int32_t  left;

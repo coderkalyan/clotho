@@ -397,7 +397,16 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
             if (e.kind == ExpressionKind::Assignment) {
                 lower_assign(e.as<AssignmentExpression>(), b);
             } else if (e.kind == ExpressionKind::Call) {
-                lower_call(e.as<CallExpression>(), b);
+                const CallExpression& call = e.as<CallExpression>();
+                // `void'($cast(...))` is the function form (LRM 13.4.1, 6.24.2): it answers 0 and
+                // never reports. slang binds it as this statement's call, so the statement's syntax
+                // tells it from a bare `$cast(...);`, the task form.
+                if (call.isSystemCall() && call.getSubroutineName() == "$cast" && stmt.syntax != nullptr &&
+                    stmt.syntax->kind == slang::syntax::SyntaxKind::VoidCastedCallStatement) {
+                    (void)lower_cast(call, b, /*task_form=*/false);
+                } else {
+                    lower_call(call, b);
+                }
             } else if (e.kind == ExpressionKind::UnaryOp) {
                 // A bare `i++;` / `--i;` statement: bump and discard the value.
                 lower_unary(e.as<UnaryExpression>(), b);
@@ -485,10 +494,8 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
         case StatementKind::DisableFork:
             // LRM 9.6.3: end every descendant of the calling process, "not just
             // immediate children", including descendants of children that have
-            // already terminated -- which the control-block tree gives by
-            // re-parenting a completing thread's live children
-            // (docs/design/processes.md). Exactly `kill` over the
-            // subtree, with the caller itself spared.
+            // already terminated (docs/design/processes.md). Exactly `kill` over
+            // the subtree, with the caller itself spared.
             b.proc_ctl(ir::ProcOp::DisableFork, {}, loc(stmt));
             break;
         case StatementKind::WaitFork:
@@ -501,9 +508,8 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
                 unsupported("wait fork in a process that holds a deferred assertion is not supported yet "
                             "(whether resuming from it flushes the process's pending reports is not settled)");
             }
-            // LRM 9.6.1: block until every descendant has completed. One pointer
-            // test on the control-block tree, because a completing thread
-            // re-parents its live children (docs/design/processes.md).
+            // LRM 9.6.1: block until every immediate child has completed
+            // (docs/design/processes.md).
             b.proc_wait(ir::ProcOp::WaitFork, {}, loc(stmt));
             break;
         case StatementKind::WaitOrder:

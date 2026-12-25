@@ -74,6 +74,42 @@ TEST_CASE("array reduction of an empty array is zero") {
                               "00 00 00\n");
 }
 
+// A reduction of one element is that element: LRM 7.12.3 returns the operator applied to all the
+// elements, and one element has no operator to apply. The element is 4-state, so a fold that starts
+// from a seed would turn its z into x. Covers a fixed array, a dynamic array and a queue, with and
+// without a with clause, and a constant reduction, which slang folds at elaboration. Two elements
+// check the fold that continues from the first.
+TEST_CASE("array reduction of a one-element array is the element") {
+    constexpr std::string_view src = R"(
+        module m;
+            localparam logic [3:0] C[1] = '{4'b1z0x};
+            localparam logic [3:0] CS = C.sum();
+            localparam logic [3:0] CO = C.or();
+            logic [3:0] a[1] = '{4'b1z0x};
+            logic [3:0] d[];
+            logic [3:0] q[$];
+            logic [3:0] two[2] = '{4'b1010, 4'b0110};
+            initial begin
+                d = '{4'b1z0x};
+                q = '{4'b1z0x};
+                $display("%b %b %b %b %b", a.sum(), a.product(), a.and(), a.or(), a.xor());
+                $display("%b %b %b %b %b", d.sum(), d.product(), d.and(), d.or(), d.xor());
+                $display("%b %b %b %b %b", q.sum(), q.product(), q.and(), q.or(), q.xor());
+                $display("%b %b", a.or with (item | 4'b0000), q.xor with (item));
+                $display("%b %b", CS, CO);
+                $display("%b %b %b %b %b", two.sum(), two.product(), two.and(), two.or(), two.xor());
+                $finish;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1z0x 1z0x 1z0x 1z0x 1z0x\n"
+                              "1z0x 1z0x 1z0x 1z0x 1z0x\n"
+                              "1z0x 1z0x 1z0x 1z0x 1z0x\n"
+                              "1x0x 1z0x\n"
+                              "1z0x 1z0x\n"
+                              "0000 1100 0010 1110 1100\n");
+}
+
 // min/max over 4-state elements: an unknown-bearing compare is not a definite 1,
 // so an unknown element never wins. LRM 7.12.1 does not define the placement of
 // unknowns, so this pins Clotho's rule (docs/LRM_NOTES.md, note 7).
@@ -289,4 +325,34 @@ TEST_CASE("unique and unique_index reject types without relational operators (LR
             end
         endmodule
     )") == "2 3\n");
+}
+
+// LRM 7.12.1 and 7.12.4: an index locator reports the array's indices. A fixed-size array with a
+// descending or non-zero-based range numbers its elements from its declared bounds, and a queue
+// numbers them from 0. A constant function and the run time agree.
+TEST_CASE("index locators report the declared indices in constant functions and at run time") {
+    constexpr std::string_view src = R"(
+module m;
+  function automatic int first_above(int k);
+    int a[7:4] = '{10, 21, 32, 43};
+    return a.find_first_index(x) with (x > k)[0];
+  endfunction
+  function automatic int last_eq(int k);
+    int b[1:3] = '{5, 7, 7};
+    return b.find_last_index(x) with (x == k)[0];
+  endfunction
+  function automatic int queue_last();
+    int q[$] = {10, 21, 32, 21};
+    return q.find_last_index(x) with (x == 21)[0];
+  endfunction
+  localparam int P1 = first_above(20);
+  localparam int P2 = last_eq(7);
+  localparam int P4 = queue_last();
+  initial begin
+    $display("%0d %0d %0d", P1, P2, P4);
+    $display("%0d %0d %0d", first_above(20), last_eq(7), queue_last());
+  end
+endmodule
+)";
+    CHECK(run_capture(src) == "6 3 3\n6 3 3\n");
 }

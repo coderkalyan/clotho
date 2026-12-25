@@ -6,6 +6,7 @@
 
 // Value formatting for $display, $sformatf and friends.
 
+#include "NumberText.h"
 #include "RuntimeInternal.h"
 
 using namespace rt_internal;
@@ -14,27 +15,70 @@ namespace rt_internal {
 
 TimeFormat timeformat;
 
+// The decimal digits of `v`, without leading zeros ("0" for zero).
+static std::string decimal_digits(unsigned __int128 v) {
+    std::string s;
+    do {
+        s.insert(s.begin(), static_cast<char>('0' + static_cast<int>(v % 10)));
+        v /= 10;
+    } while (v != 0);
+    return s;
+}
+
 // Render a tick-valued time `ticks` per the current $timeformat, appending the
 // unpadded number + suffix to `out` (LRM §20.4.3). The tick value scales to
 // femtoseconds, then to the display unit (10^units s); since fs = 10^-15 s, a
 // display unit of 10^units s is 10^(units+15) fs. The number is printed with
-// `precision` fractional digits. Field justification (to $timeformat's
-// min_width or an explicit %t width) is the caller's job. `negative` makes the
-// time minus `ticks`, written with a leading `-` that counts toward the field
-// width, as a negative %d does.
+// `precision` fractional digits, rounded half away from zero as a real converted to
+// an integer is (LRM 6.12.1). Field justification (to $timeformat's min_width or an
+// explicit %t width) is the caller's job. `negative` makes the time minus `ticks`, written
+// with a leading `-` that counts toward the field width, as a negative %d does.
+//
+// The digits are exact: the femtosecond count is a 128-bit integer and the
+// display unit only moves the decimal point, so no tick count loses low bits.
 void render_time(std::string& out, uint64_t ticks, bool negative) {
-    const double fs      = static_cast<double>(ticks) * static_cast<double>(timeformat.tick_fs);
-    double       divisor = 1.0;
-    for (int32_t k = 0; k < timeformat.units + 15; ++k) {
-        divisor *= 10.0;
+    const std::string digits = decimal_digits(static_cast<unsigned __int128>(ticks) * timeformat.tick_fs);
+    const auto        size   = static_cast<int64_t>(digits.size());
+    // Digits before the decimal point: the count shifted left by units + 15 places.
+    const int64_t point = size - (static_cast<int64_t>(timeformat.units) + 15);
+    std::string   whole;
+    std::string   frac;
+    if (point <= 0) {
+        whole = "0";
+        frac  = std::string(static_cast<size_t>(-point), '0') + digits;
+    } else if (point >= size) {
+        whole = digits + std::string(static_cast<size_t>(point - size), '0');
+    } else {
+        whole = digits.substr(0, static_cast<size_t>(point));
+        frac  = digits.substr(static_cast<size_t>(point));
     }
-    const double value = negative ? -(fs / divisor) : fs / divisor;
 
-    const int32_t prec = timeformat.precision < 0 ? 0 : timeformat.precision;
-    char          numbuf[64];
-    std::snprintf(numbuf, sizeof(numbuf), "%.*f", prec, value);
+    const auto prec = static_cast<size_t>(timeformat.precision < 0 ? 0 : timeformat.precision);
+    // The first digit past `prec` decides the rounding: 5 or more rounds the magnitude up.
+    const bool up = frac.size() > prec && frac[prec] >= '5';
+    frac.resize(prec, '0');
+    std::string all = whole + frac;
+    if (up) {
+        size_t k = all.size();
+        while (k > 0 && all[k - 1] == '9') {
+            all[--k] = '0';
+        }
+        if (k == 0) {
+            all.insert(0, 1, '1');
+        } else {
+            ++all[k - 1];
+        }
+    }
 
-    out += numbuf;
+    const size_t split = all.size() - prec;
+    if (negative) {
+        out += '-';
+    }
+    out.append(all, 0, split);
+    if (prec > 0) {
+        out += '.';
+        out.append(all, split, std::string::npos);
+    }
     out += timeformat.suffix;
 }
 
@@ -194,6 +238,21 @@ char unknown_decimal_char(const rt_arg& a, uint32_t words, uint64_t topm) {
     return all_z ? 'z' : 'Z';
 }
 
+// Appends the %s text of the `n` bytes `byte_at` returns, first character first. Leading
+// zeros are never printed (LRM 21.2.1.7; iverilog prints a space for each). A later zero
+// prints as a space (docs/LRM_NOTES.md, note 33).
+template<typename ByteAt>
+static void append_s_text(std::string& field, size_t n, ByteAt byte_at) {
+    size_t i = 0;
+    while (i < n && byte_at(i) == '\0') {
+        ++i;
+    }
+    for (; i < n; ++i) {
+        const char c = byte_at(i);
+        field += c == '\0' ? ' ' : c;
+    }
+}
+
 // Render one descriptor under the parsed specifier, appending to `out`.
 // Justification follows LRM §21.2.1.2: no explicit width sizes the field to the
 // largest possible value (decimal space-padded, other radices zero-padded, %t
@@ -317,28 +376,22 @@ void render_arg(std::string& out, const rt_arg& a, const clotho::FormatSpec& spe
         case 's':
         case 'S':
             if ((a.flags & 2u) != 0) {
-                // A string object: `val` is the rt_string handle pointer itself.
-                const auto* s = reinterpret_cast<const rt_string*>(a.val);
-                field.append(str_data(s), str_len(s));
+                // A string object: `val` is the rt_string handle pointer itself. It holds
+                // no zero byte (LRM 6.16) unless it is the text of an unpacked array of
+                // byte, whose trailing zeros fill the rest of the array (LRM 5.9).
+                const auto*      s = reinterpret_cast<const rt_string*>(a.val);
+                std::string_view text{ str_data(s), str_len(s) };
+                text = text.substr(0, text.find_last_not_of('\0') + 1);
+                append_s_text(field, text.size(), [text](size_t i) { return text[i]; });
                 break;
             }
-            // A packed value: ASCII chars most-significant first. Leading 0x00
-            // bytes are never printed (LRM §21.2.1.7 — iverilog deviates and
-            // prints a space per leading NUL; the LRM text and the §21.2.1.1
-            // example are explicit, so LRM wins). An embedded/trailing 0x00
-            // prints as a space (LRM silent; matches iverilog).
+            // A packed value: ASCII chars most-significant first.
             {
-                const auto byte = [&a](uint32_t j) {
-                    return static_cast<uint8_t>(a.val[j / 8] >> (8 * (j % 8)));
-                };
-                uint32_t k = (w + 7) / 8;
-                while (k > 0 && byte(k - 1) == 0) {
-                    --k;
-                }
-                while (k-- > 0) {
-                    const auto c = static_cast<char>(byte(k));
-                    field += c == '\0' ? ' ' : c;
-                }
+                const size_t n = (w + 7) / 8;
+                append_s_text(field, n, [&a, n](size_t i) {
+                    const size_t j = n - 1 - i;
+                    return static_cast<char>(a.val[j / 8] >> (8 * (j % 8)));
+                });
             }
             break;
         case 'e':
@@ -426,25 +479,43 @@ void render_unformatted(std::string& out, const rt_arg& a, bool four_state) {
     }
 }
 
-// Round half away from zero into a signed 64-bit, the pair the backend's
-// lower_ftoi emits for Inst::Tag::FtoI: LRM 6.12.1's real-to-integer conversion,
-// the integer then cut to 64 bits (10.7), so a finite magnitude of 2**63 or more
-// keeps its low 64 bits. NaN and infinity have no integer value and saturate, as
-// in the backend.
+// The low `words` words of the finite `v` rounded half away from zero, in two's complement (LRM
+// 6.12.1, 10.7). What the backend's lower_ftoi emits for Inst::Tag::FtoI.
+void real_to_words(double v, uint64_t* out, uint32_t words) {
+    std::fill_n(out, words, 0);
+    int            exponent = 0;
+    const double   fraction = std::frexp(std::round(std::fabs(v)), &exponent);
+    const auto     mantissa = static_cast<uint64_t>(std::ldexp(fraction, 53)); // * 2**(exponent - 53)
+    const int      up       = exponent - 53;
+    if (up <= 0) {
+        out[0] = mantissa >> std::min(-up, 63);
+    } else {
+        const auto     at    = static_cast<uint32_t>(up) / 64;
+        const uint32_t shift = static_cast<uint32_t>(up) % 64;
+        if (at < words) {
+            out[at] = mantissa << shift;
+        }
+        if (shift != 0 && at + 1 < words) {
+            out[at + 1] = mantissa >> (64 - shift);
+        }
+    }
+    if (v < 0) {
+        wide_negate(out, words);
+    }
+}
+
+// real_to_words for 64 bits, as a signed value. NaN and infinity have no integer value: they
+// give 0 and saturate, as in the backend.
 int64_t sat_round_i64(double v) {
     if (std::isnan(v)) {
         return 0;
     }
-    const double r = std::round(v);
-    if (std::isinf(r)) {
-        return r < 0 ? INT64_MIN : INT64_MAX;
+    if (std::isinf(v)) {
+        return v < 0 ? INT64_MIN : INT64_MAX;
     }
-    if (r > -9223372036854775808.0 && r < 9223372036854775808.0) {
-        return static_cast<int64_t>(r);
-    }
-    // fmod is exact, and the magnitude's remainder below 2**64 is an integer.
-    const auto low = static_cast<uint64_t>(std::fmod(std::fabs(r), 18446744073709551616.0));
-    return static_cast<int64_t>(r < 0 ? uint64_t{ 0 } - low : low);
+    uint64_t low = 0;
+    real_to_words(v, &low, 1);
+    return static_cast<int64_t>(low);
 }
 
 // The tick count of an integral %t operand under a RUNTIME format: what
@@ -507,11 +578,13 @@ int64_t real_time_ticks(double v, uint64_t mul) {
     return sat_round_i64(scaled);
 }
 
-// The value of the `width`-bit little-endian word array `val` as a double, rounded
+// The value of the `width`-bit little-endian word array `val` as a T, rounded
 // once to nearest even (LRM §6.12.1; the same result as the codegen's integral to
 // real conversion), negative if `is_signed` and the top bit is set. A value past
-// the double range is an infinity. Unknown bits read as 0: `val` is the must plane.
-double wide_to_double(const uint64_t* val, uint32_t width, bool is_signed) {
+// the range of T is an infinity. Unknown bits read as 0: `val` is the must plane.
+template<typename T>
+static T words_to_fp(const uint64_t* val, uint32_t width, bool is_signed) {
+    constexpr int         digits = std::numeric_limits<T>::digits;
     const uint32_t        words = plane_words(width);
     std::vector<uint64_t> mag(val, val + words);
     const uint32_t        top      = width - 1;
@@ -536,27 +609,35 @@ double wide_to_double(const uint64_t* val, uint32_t width, bool is_signed) {
         }
     }
     if (msb < 0) {
-        return 0.0;
+        return T{ 0 };
     }
-    double r = 0.0;
+    T r{ 0 };
     if (msb < 64) {
-        r = static_cast<double>(mag[0]);
+        r = static_cast<T>(mag[0]);
     } else {
         uint64_t m = 0;
-        for (int64_t i = msb; i > msb - 53; --i) {
+        for (int64_t i = msb; i > msb - digits; --i) {
             m = (m << 1) | bit(i);
         }
-        const bool guard  = bit(msb - 53) != 0;
+        const bool guard  = bit(msb - digits) != 0;
         bool       sticky = false;
-        for (int64_t i = msb - 54; i >= 0 && !sticky; --i) {
+        for (int64_t i = msb - digits - 1; i >= 0 && !sticky; --i) {
             sticky = bit(i) != 0;
         }
         if (guard && (sticky || (m & 1u) != 0)) {
             ++m;
         }
-        r = std::ldexp(static_cast<double>(m), static_cast<int>(msb - 52));
+        r = std::ldexp(static_cast<T>(m), static_cast<int>(msb) - digits + 1);
     }
     return negative ? -r : r;
+}
+
+double wide_to_double(const uint64_t* val, uint32_t width, bool is_signed) {
+    return words_to_fp<double>(val, width, is_signed);
+}
+
+float wide_to_float(const uint64_t* val, uint32_t width, bool is_signed) {
+    return words_to_fp<float>(val, width, is_signed);
 }
 
 // Reconcile one descriptor with the conversion a RUNTIME format asked for.
@@ -682,14 +763,12 @@ const rt_arg& coerce_dyn_arg(const rt_arg& a, char conv, CoercedArg& scratch, co
 // The `%p` text of a SINGULAR value (LRM §21.2.1.6's closing paragraph: an
 // element of an aggregate expression prints "as [it] would [print] unformatted").
 // Reachable only from a runtime format: with a compile-time one the frontend
-// splices %p away before the renderer sees it, so there is nothing for the
+// makes the text itself before the renderer sees it, so there is nothing for the
 // specifier switch to do.
 //
-// MUST agree with lower/SystemTasks.cpp's expand_p_scalar, which for the same three cases
-// splices exactly `%0d` (minimal decimal at the operand's own signedness), `%g`
-// for a real, and `"%s"` for a string. A constant format and a runtime format
-// that hold the same text have to render the same value identically; these are
-// the only two places that decide it, so they drift or they match.
+// A number, a real and a string print as Pattern.cpp prints them under a format known at
+// compile time. An enum, a packed struct and a tagged union print as numbers here (#772):
+// an rt_arg does not say what its type is.
 void render_p_scalar(std::string& out, const rt_arg& a) {
     clotho::FormatSpec spec{};
     spec.ok = true;
@@ -699,10 +778,8 @@ void render_p_scalar(std::string& out, const rt_arg& a) {
         return;
     }
     if ((a.flags & 2u) != 0) {
-        spec.conv = 's';
-        out += '"';
-        render_arg(out, a, spec);
-        out += '"';
+        const auto* str = reinterpret_cast<const rt_string*>(a.val);
+        append_quoted(out, str_data(str), str_len(str));
         return;
     }
     // `%0d`: has_width with width 0 is the LRM §21.2.1.2 minimal form. Leaving
@@ -724,7 +801,8 @@ void render_p_scalar(std::string& out, const rt_arg& a) {
 // (LRM §21.3.3's $sformat / $sformatf exception) and none of that happened, so
 // every check is made here against the design instead.
 void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg* argv, const rt_fmt_dyn* dyn) {
-    uint32_t ai = 0;
+    uint32_t ai      = 0;
+    uint32_t missing = 0;
     for (size_t pos = 0; pos < fmt.size();) {
         if (fmt[pos] != '%') {
             out += fmt[pos++];
@@ -760,9 +838,8 @@ void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg*
         }
         if (ai >= argc) {
             if (dyn != nullptr) {
-                dynfmt_fatal(dyn, "a runtime format string has more conversion specifications than "
-                                  "arguments: " + spec_name(spec.conv) + " has none left to consume "
-                                  "(LRM §21.2.1.1)");
+                ++missing;
+                continue;
             }
             format_fatal("format specifier without a matching argument");
         }
@@ -788,6 +865,19 @@ void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg*
         }
         render_arg(out, a, spec, dyn);
     }
+    if (dyn != nullptr && missing != 0) {
+        dynfmt_warn(dyn,
+                    fmt::format("a runtime format string has {} more conversion {} than arguments (LRM 21.3.3)",
+                                missing,
+                                missing == 1 ? "specification" : "specifications"));
+    } else if (dyn != nullptr && ai < argc) {
+        const uint32_t extra = argc - ai;
+        dynfmt_warn(dyn,
+                    fmt::format("a runtime format string has {} extra {} not consumed by any conversion specification "
+                                "(LRM 21.3.3)",
+                                extra,
+                                extra == 1 ? "argument" : "arguments"));
+    }
 }
 
 // Preopen the standard streams on first file-I/O use, so a design that never
@@ -796,8 +886,11 @@ void io_ensure_init() {
     if (mcd_channels[0].file != nullptr) {
         return;
     }
-    mcd_channels[0] = { stdout };
-    fd_streams      = { { stdin }, { stdout }, { stderr } };
+    // LRM 21.3.1: STDOUT and STDERR are pre-opened for append.
+    mcd_channels[0] = { .file = stdout, .append = true };
+    fd_streams      = { { .file = stdin, .writable = false },
+                        { .file = stdout, .readable = false, .append = true },
+                        { .file = stderr, .readable = false, .append = true } };
 }
 
 // Reconstruct a string from a right-justified packed-ASCII vector: byte 0 is the
@@ -811,6 +904,18 @@ std::string unpack_ascii(const char* buf, uint32_t len) {
     }
     for (uint32_t k = hi; k-- > 0;) {
         s.push_back(static_cast<char>(buf[k]));
+    }
+    return s;
+}
+
+// Reconstruct a string from a right-justified packed-ASCII vector, dropping
+// all NUL bytes (LRM 6.16: converting to string removes "\0").
+std::string unpack_string(const char* buf, uint32_t len) {
+    std::string s;
+    for (uint32_t k = len; k-- > 0;) {
+        if (buf[k] != 0) {
+            s.push_back(static_cast<char>(buf[k]));
+        }
     }
     return s;
 }

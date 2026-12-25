@@ -229,6 +229,53 @@ TEST_CASE("$cast task form into a packed tagged union with a tag that names no m
     CHECK(run.err.find("$cast: the source is not assignment compatible with the destination") != std::string::npos);
 }
 
+TEST_CASE("$cast into a packed structure checks its enum parts (LRM 6.24.2, docs/LRM_NOTES.md note 76)") {
+    // Oracle: LRM-derived. A packed struct's enum part holds a member or nothing (6.24.2 asks
+    // whether the value lies within the enumeration values). The check reaches a nested struct and
+    // an array element, and an x bit of an enum part is no member. A 4-state struct does not make
+    // a 2-state enum part accept an x bit.
+    CHECK(run_capture(R"(
+        module m;
+            typedef enum logic [1:0] {A = 0, B = 1} e_t;
+            typedef enum bit [1:0] {X = 2, Y = 3} b_t;
+            typedef struct packed { logic [3:0] v; e_t e; } s_t;
+            typedef struct packed { s_t inner; logic [1:0] p; } nest_t;
+            typedef struct packed { e_t [1:0] a; logic [3:0] pad; } arr_t;
+            typedef struct packed { logic pad; b_t t; } four_t;
+            s_t s; nest_t n; arr_t ar; four_t f; int ok;
+            initial begin
+                s = '0;
+                ok = $cast(s, 6'b111111); $display("e 11: %0d %b", ok, s);
+                ok = $cast(s, 6'b110001); $display("e 01: %0d %b", ok, s);
+                ok = $cast(s, 6'bxxxx01); $display("x in v: %0d %b", ok, s);
+                ok = $cast(s, 6'bxxxx0x); $display("x in e: %0d %b", ok, s);
+                n = '0;
+                ok = $cast(n, 8'b0000_1100); $display("nested 11: %0d %b", ok, n);
+                ok = $cast(n, 8'b0000_0100); $display("nested 01: %0d %b", ok, n);
+                ar = '0;
+                ok = $cast(ar, 8'b11_00_0000); $display("element 1 11: %0d %b", ok, ar);
+                ok = $cast(ar, 8'b01_01_0000); $display("element 01 01: %0d %b", ok, ar);
+                ok = $cast(ar, 8'b01_10_0000); $display("element 0 10: %0d %b", ok, ar);
+                f = '0;
+                ok = $cast(f, 3'b0x1); $display("4-state struct, x in 2-state enum: %0d %b", ok, f);
+                ok = $cast(f, 3'bx11); $display("4-state struct, Y: %0d %b", ok, f);
+                ok = $cast(f, 3'b001); $display("4-state struct, not a member: %0d %b", ok, f);
+            end
+        endmodule
+    )") == "e 11: 0 000000\n"
+           "e 01: 1 110001\n"
+           "x in v: 1 xxxx01\n"
+           "x in e: 0 xxxx01\n"
+           "nested 11: 0 00000000\n"
+           "nested 01: 1 00000100\n"
+           "element 1 11: 0 00000000\n"
+           "element 01 01: 1 01010000\n"
+           "element 0 10: 0 01010000\n"
+           "4-state struct, x in 2-state enum: 0 000\n"
+           "4-state struct, Y: 1 x11\n"
+           "4-state struct, not a member: 0 x11\n");
+}
+
 TEST_CASE("unpacked union overlays members at the LSB (flat value, LRM 7.3)") {
     // An unpacked union lowers to a flat plane value sized to the widest member,
     // every member overlaying the low bits. A narrower member write leaves the
@@ -389,8 +436,9 @@ TEST_CASE("%p of a nested tagged union / packed struct / enum (LRM 21.2.1.6)") {
 TEST_CASE("%p of a packed struct, a plain union, and an enum (LRM 21.2.1.6)") {
     // Three more `shall` clauses that the aggregate-ABI dispatch used to miss, all
     // rendering as a bare decimal before: "A packed structure data type shall print
-    // its value as an assignment pattern with named elements", "For unions, only the
-    // first declared elements shall be printed", and "An enumerated data type shall
+    // its value as an assignment pattern with named elements", "All other singular data
+    // types shall print their values as they would unformatted", which covers a packed
+    // union (6.4, unsigned by default, 7.3.1), and "An enumerated data type shall
     // print its value as an enumeration name if the value is valid for that type.
     // Otherwise the value shall print according to the base type" — so a value
     // matching no member of a `byte`-based enum prints as a signed decimal (the
@@ -417,14 +465,11 @@ TEST_CASE("%p of a packed struct, a plain union, and an enum (LRM 21.2.1.6)") {
                 $display("%p", sb);
             end
         endmodule
-    )") == "'{a:-85, b:42} '{a:-85}\nGREEN\n3\n-9\n");
+    )") == "'{a:-85, b:42} 171\nGREEN\n3\n-9\n");
 }
 
 TEST_CASE("%p of a queue of tagged unions names the tag") {
-    // LRM 21.2.1.6 requires `tag:value` for a tagged union, which the flat runtime
-    // container descriptor cannot express (it carries no member names). Such a
-    // container renders through the frontend's own element loop instead, so the
-    // member-named form is the same one a bare tagged union prints.
+    // LRM 21.2.1.6 requires `tag:value` for a tagged union, in a container as anywhere.
     CHECK(run_capture(R"(
         module m;
             typedef union tagged packed { void Invalid; int Valid; } opt_t;
@@ -2142,4 +2187,114 @@ TEST_CASE("matches tagged with omitted pattern before ?: (LRM 12.6)") {
             end
         endmodule
     )") == "v_miss=2\ni_hit=1\nchain=10\nnested=4\nbind=5\nparen=7\nneg=9\nif_ok\ncase_ok\n");
+}
+
+// LRM 12.6, 13.4.3: tagged patterns over packed tagged unions work in constant
+// functions and match the run-time result for tag checks, payloads, and nested patterns.
+TEST_CASE("packed tagged union pattern in a constant function matches run time (LRM 12.6)") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef union tagged packed { void N; bit [7:0] B; bit signed [7:0] S; } u_t;
+            typedef union tagged packed { logic [7:0] L; bit [7:0] B; } u4_t;
+            typedef union tagged packed { bit [7:0] Only; } u1_t;
+            typedef struct packed { bit [3:0] hi; bit [3:0] lo; } st_t;
+            typedef union tagged packed { void N; st_t P; } ust_t;
+            typedef union tagged { void N; int X; } uu_t;
+
+            function automatic int f_void(); u_t v = tagged N; if (v matches tagged N) return 1; return 0; endfunction
+            function automatic int f_hit(); u_t v = tagged B 8'd20; if (v matches tagged B .y) return y + 1; return 0; endfunction
+            function automatic int f_miss(); u_t v = tagged N; if (v matches tagged B .y) return y; return 99; endfunction
+            function automatic int f_signed(); u_t v = tagged S -8'sd5; if (v matches tagged S .y) return y; return 0; endfunction
+            function automatic int f_case(); u_t v = tagged B 8'd42; case (v) matches tagged N: return 1; tagged B .y: return y; default: return -1; endcase endfunction
+            function automatic int f_nested_const(); u_t v = tagged B 8'h10; if (v matches tagged B 8'h1x) return 1; return 0; endfunction
+            function automatic int f_nested_struct(); ust_t v = tagged P '{4'h3, 4'h7}; if (v matches tagged P '{hi: .h, lo: .l}) return h * 16 + l; return 0; endfunction
+            function automatic int f_single(); u1_t v = u1_t'(8'd77); if (v matches tagged Only .y) return y; return 0; endfunction
+            function automatic int f_4state(); u4_t v = tagged L 8'b1010_xxxx; if (v matches tagged L 8'b1010_xxxx) return 1; return 0; endfunction
+            function automatic int f_tag_x(); u4_t v = 9'bx_1010_0101; case (v) matches tagged L .y: return 1; tagged B .y: return 2; default: return 3; endcase endfunction
+            function automatic int f_tag_x_casex(); u4_t v = 9'bx_1010_0101; casex (v) matches tagged L .y: return 1; tagged B .y: return 2; default: return 3; endcase endfunction
+            function automatic int f_tag_z_casez(); u4_t v = 9'bz_1010_0101; casez (v) matches tagged L .y: return 1; tagged B .y: return 2; default: return 3; endcase endfunction
+            function automatic int f_unpacked(); uu_t v = tagged X 123; if (v matches tagged X .y) return y; return 0; endfunction
+
+            localparam int C1 = f_void(), C2 = f_hit(), C3 = f_miss(), C4 = f_signed(), C5 = f_case();
+            localparam int C6 = f_nested_const(), C7 = f_nested_struct(), C8 = f_single(), C9 = f_4state();
+            localparam int C10 = f_tag_x(), C11 = f_tag_x_casex(), C12 = f_tag_z_casez(), C13 = f_unpacked();
+            initial begin
+                $display("c=%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                         C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12, C13);
+                $display("r=%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                         f_void(), f_hit(), f_miss(), f_signed(), f_case(),
+                         f_nested_const(), f_nested_struct(), f_single(), f_4state(),
+                         f_tag_x(), f_tag_x_casex(), f_tag_z_casez(), f_unpacked());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "c=1 21 99 -5 42 0 55 77 1 3 1 1 123\n"
+                              "r=1 21 99 -5 42 0 55 77 1 3 1 1 123\n");
+}
+
+// LRM 7.2.2: constant evaluation initializes variables of an unpacked struct type with
+// each member's default value, including nested structs, unpacked arrays, and implicit
+// return variables. Explicit initializers override defaults, and out-of-range array
+// reads keep Table 7-1 defaults (LRM 7.4.5).
+TEST_CASE("constant function applies unpacked struct member defaults (LRM 7.2.2)") {
+    CHECK(run_capture(R"(
+        module t;
+            localparam int BASE = 10;
+            typedef struct {
+                int a = 1;
+                int b;
+                int c = BASE + 2;
+            } inner_t;
+            typedef struct {
+                inner_t x;
+                int y = 5;
+            } outer_t;
+
+            function automatic int f_local();
+                inner_t v;
+                return v.a * 100 + v.b * 10 + v.c;
+            endfunction
+
+            function automatic int f_nested();
+                outer_t o;
+                return o.x.a * 100 + o.x.c + o.y;
+            endfunction
+
+            function automatic int f_array();
+                inner_t arr[2];
+                return arr[0].a + arr[1].c;
+            endfunction
+
+            function automatic int f_explicit();
+                inner_t v = '{a: 3, b: 4, c: 7};
+                return v.a * 100 + v.b * 10 + v.c;
+            endfunction
+
+            function automatic inner_t f_ret();
+                f_ret.b = 9;
+            endfunction
+
+            function automatic int f_oob();
+                inner_t arr[2];
+                return arr[5].a;
+            endfunction
+
+            localparam int P_LOCAL    = f_local();
+            localparam int P_NESTED   = f_nested();
+            localparam int P_ARRAY    = f_array();
+            localparam int P_EXPLICIT = f_explicit();
+            localparam inner_t P_RET  = f_ret();
+            localparam int P_OOB      = f_oob();
+
+            initial begin
+                $display("%0d %0d", P_LOCAL, f_local());
+                $display("%0d %0d", P_NESTED, f_nested());
+                $display("%0d %0d", P_ARRAY, f_array());
+                $display("%0d %0d", P_EXPLICIT, f_explicit());
+                // Runtime implicit return variable defaults are tracked separately (#272).
+                $display("%0d", P_RET.a * 100 + P_RET.b * 10 + P_RET.c);
+                $display("%0d %0d", P_OOB, f_oob());
+            end
+        endmodule
+    )") == "112 112\n117 117\n13 13\n347 347\n202\n0 0\n");
 }

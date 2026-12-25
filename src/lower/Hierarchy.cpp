@@ -89,7 +89,13 @@ void Lowerer::lower_instance(const InstanceSymbol& inst,
         // instances of the same name in distinct generate entries do not
         // collide. `leaf_name` is the instance segment (its own name, or
         // arr[i] for an instance array).
-        fresh.name     = node_rel_ + std::string(leaf_name);
+        const std::string leaf_hier =
+          inst.arrayPath.empty() ? escape_sv_ident(inst.name) : instance_array_element_name(inst, /*escape=*/true);
+        fresh.name          = node_rel_ + std::string(leaf_name);
+        std::string escaped = node_hier_rel_ + leaf_hier;
+        if (escaped != fresh.name) {
+            fresh.hier_name = std::move(escaped);
+        }
         fresh.def_name = std::string(inst.getDefinition().name);
         own_scope(body, ir::Owner{ .kind = ir::Owner::Kind::Scope, .index = fresh.id });
         scope_prefix_[fresh.id] = self_prefix;
@@ -111,8 +117,10 @@ void Lowerer::lower_instance(const InstanceSymbol& inst,
     scope_stack_.push_back(self);
     // This instance's own members are named relative to it, so the
     // generate-path accumulator resets here and is restored after the walk.
-    const std::string saved_node_rel = node_rel_;
+    const std::string saved_node_rel      = node_rel_;
+    const std::string saved_node_hier_rel = node_hier_rel_;
     node_rel_.clear();
+    node_hier_rel_.clear();
 
     // This instance's delay / $time multiplier: its time unit divided by the
     // wheel tick. Both are powers of ten and the unit is never finer than the
@@ -159,7 +167,8 @@ void Lowerer::lower_instance(const InstanceSymbol& inst,
         register_iface_instance(body, self->id);
     }
 
-    node_rel_ = saved_node_rel;
+    node_rel_      = saved_node_rel;
+    node_hier_rel_ = saved_node_hier_rel;
     if (pass == Pass::Emit) {
         finalize_preinit(self->id);
     }
@@ -240,7 +249,7 @@ std::optional<Lowerer::Home> Lowerer::home_of(const Scope* decl) {
     }
     std::string instance = scope_prefix_.at(owner.index);
     std::string prefix   = instance;
-    if (const std::string blocks = generate_path(decl); !blocks.empty()) {
+    if (const std::string blocks = plain_generate_path(decl); !blocks.empty()) {
         prefix.append(blocks, 1, std::string::npos);
         prefix += '.';
     }
@@ -606,60 +615,171 @@ std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&  
     return std::nullopt;
 }
 
+// The signal of `inst`, an instance of the type of `m`'s body, that stands for `m`, at
+// `path` in the body (member_ordinal_path). Nullopt when it has none.
+std::optional<ir::Signal> Lowerer::vif_instance_signal(const VifInstance&           inst,
+                                                      const slang::ast::Symbol&    m,
+                                                      const std::vector<uint32_t>& path) {
+    // Top-level members resolve by name; anything deeper (a generate block's
+    // signal) by its position, which is identical across instances of one
+    // definition and needs no path rendering.
+    if (path.size() == 1) {
+        if (const auto it = inst.members.find(std::string(m.name)); it != inst.members.end()) {
+            return it->second;
+        }
+    } else if (!path.empty()) {
+        if (const slang::ast::Symbol* rep = symbol_at_path(*inst.body, path)) {
+            if (const auto* vs = rep->as_if<slang::ast::ValueSymbol>()) {
+                if (const auto it = inst.syms.find(vs); it != inst.syms.end()) {
+                    return it->second;
+                }
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 // The representative of `m`, a member of `placeholder`: the first elaborated
 // instance of that type that has it. Nullopt when none does; the caller says why.
 std::optional<ir::Signal> Lowerer::vif_rep_lookup(const slang::ast::Symbol&             m,
                                                   const slang::ast::InstanceBodySymbol& placeholder) {
     const std::vector<uint32_t> path = member_ordinal_path(m, placeholder);
     for (const VifInstance& inst : vif_defs_->insts) {
-        if (!inst.body->hasSameType(placeholder)) {
-            continue;
+        if (inst.body->hasSameType(placeholder)) {
+            return vif_instance_signal(inst, m, path);
         }
-        // Top-level members resolve by name; anything deeper (a generate block's
-        // signal) by its position, which is identical across instances of one
-        // definition and needs no path rendering.
-        if (path.size() == 1) {
-            if (const auto it = inst.members.find(std::string(m.name)); it != inst.members.end()) {
-                return it->second;
-            }
-        } else if (!path.empty()) {
-            if (const slang::ast::Symbol* rep = symbol_at_path(*inst.body, path)) {
-                if (const auto* vs = rep->as_if<slang::ast::ValueSymbol>()) {
-                    if (const auto it = inst.syms.find(vs); it != inst.syms.end()) {
-                        return it->second;
-                    }
-                }
-            }
-        }
-        break;
     }
     return std::nullopt;
 }
 
-// The representative of the member a `vif.m` lvalue writes, without the
-// diagnostics vif_member_signal gives: the write's own lowering reports a member
-// it cannot reach. Nullopt for a clocking-block drive, which is no variable write.
-std::optional<ir::Signal> Lowerer::vif_member_rep_quiet(const MemberAccessExpression& ma) {
-    const slang::ast::Symbol* m = &ma.member;
+// The representative of `member` without the diagnostics vif_member_signal gives, for a
+// use whose own lowering reports a member it cannot reach: the lvalue of a `vif.m`
+// write, and a read in a called function. Nullopt for a clocking-block drive, which is no
+// variable write, and for a member of another body than `named`, when one is given.
+std::optional<ir::Signal> Lowerer::vif_member_rep_quiet(const slang::ast::Symbol&             member,
+                                                        const slang::ast::InstanceBodySymbol* named) {
+    const slang::ast::Symbol* m = &member;
     if (const auto* mp = m->as_if<slang::ast::ModportPortSymbol>()) {
         m = mp->internalSymbol;
     }
     if (m == nullptr || m->as_if<slang::ast::ClockVarSymbol>() != nullptr) {
         return std::nullopt;
     }
-    const slang::ast::Scope* owner = m->getParentScope();
-    while (owner != nullptr && owner->asSymbol().kind != SymbolKind::InstanceBody) {
-        owner = owner->asSymbol().getParentScope();
-    }
-    if (owner == nullptr) {
+    const slang::ast::InstanceBodySymbol* placeholder = declaring_body(*m);
+    if (placeholder == nullptr || (named != nullptr && !named->hasSameType(*placeholder))) {
         return std::nullopt;
     }
-    const auto&                           placeholder = owner->asSymbol().as<slang::ast::InstanceBodySymbol>();
-    const slang::ast::InstanceBodySymbol* named       = vif_named_body(ma.value());
-    if (named != nullptr && !named->hasSameType(placeholder)) {
-        return std::nullopt;
+    return vif_rep_lookup(*m, *placeholder);
+}
+
+// The representative of the member `read` names. A read in the process's own code has
+// vif_member_signal's diagnostics; one in a callee is reported where the callee lowers.
+std::optional<ir::Signal> Lowerer::vif_read_rep(const VifRead& read) {
+    const slang::ast::InstanceBodySymbol* named =
+      read.handle.base != nullptr && read.handle.path.empty() ? vif_named_body(*read.handle.base) : nullptr;
+    if (!read.in_callee || read.member->kind == SymbolKind::ClockVar) {
+        return vif_member_signal(*read.member, named, "'" + std::string(read.member->name) + "'");
     }
-    return vif_rep_lookup(*m, placeholder);
+    return vif_member_rep_quiet(*read.member, named);
+}
+
+// The body that declares the member `read` names: the one whose instances a wait on every
+// instance covers.
+static const slang::ast::InstanceBodySymbol* vif_member_body(const slang::ast::Symbol& member) {
+    if (const auto* mp = member.as_if<slang::ast::ModportPortSymbol>()) {
+        return mp->internalSymbol != nullptr ? declaring_body(*mp->internalSymbol) : nullptr;
+    }
+    if (const auto* cv = member.as_if<slang::ast::ClockVarSymbol>()) {
+        // A clockvar is declared in its clocking block, which declaring_body passes.
+        return declaring_body(*cv);
+    }
+    return declaring_body(member);
+}
+
+// The value of `handle` where the wait parks, null when a handle on the way is. The cells
+// are cleared again, so the wait holds no object.
+ir::Index Lowerer::lower_handle_ref(const HandleRef& handle, hir::Builder& b, ir::SourceLoc l) {
+    ir::Index value{};
+    if (handle.base != nullptr) {
+        value = lower_expr(*handle.base, b);
+    } else if (const std::optional<ThisObject> object = current_object(b, l)) {
+        value = object->handle;
+    } else {
+        internal_error("internal: a wait on the object of a method outside one");
+    }
+    const ir::Index zero = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l);
+    for (const HandleRef::Step& step : handle.path) {
+        const ir::Ref  cls  = lower_type(*step.object);
+        const TempCell cell = make_temp_cell(lower_type(step.prop->getType()), "park_handle");
+        b.assign(cell.lv(b, l), zero, l);
+        const ir::Index live = b.binary(hir::Inst::Tag::Ne, value, zero, l);
+        b.open_region();
+        b.assign(cell.lv(b, l), b.load(class_member_lvalue(value, *step.prop, cls, b, l), l), l);
+        const ir::ExtraSlice present = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice absent = b.close_region();
+        b.cond(live, present, absent, l);
+        value = b.load(cell.lv(b, l), l);
+        b.assign(cell.lv(b, l), zero, l);
+    }
+    return value;
+}
+
+void Lowerer::push_vif_edges(const VifRead&             read,
+                             std::optional<ir::Index>   recorded,
+                             bool                       nullable,
+                             hir::Builder&              b,
+                             ir::SourceLoc              l,
+                             std::vector<ir::WaitEdge>& edges) {
+    const std::optional<ir::Signal> rep  = vif_read_rep(read);
+    const auto                      edge = [&](ir::Index inst, bool may_be_null) {
+        edges.push_back(ir::WaitEdge{ *rep,
+                                      static_cast<uint32_t>(ir::Edge::Any),
+                                      ir::kNoWaitHandle,
+                                      { inst },
+                                      static_cast<uint32_t>(may_be_null) });
+    };
+    if (read.handle.known()) {
+        const ir::Index inst = recorded ? *recorded : lower_handle_ref(read.handle, b, l);
+        if (rep) {
+            edge(inst, nullable || !read.handle.path.empty());
+        }
+        return;
+    }
+    if (!rep) {
+        return;
+    }
+    // Every instance of one definition lays its members out alike, so the representative
+    // serves them all; the instance is what picks the waiter list.
+    const slang::ast::InstanceBodySymbol& body = *vif_member_body(*read.member);
+    for (const VifInstance& inst : vif_defs_->insts) {
+        if (inst.body->hasSameType(body)) {
+            edge(b.iface_ref(inst.scope, l), false);
+        }
+    }
+}
+
+// TODO: an instance under a later top is not in the list yet, here and in push_vif_edges
+// (docs/TODO.md).
+void Lowerer::add_vif_signals(const VifRead& read, std::vector<ir::WaitEvent>& out) {
+    const slang::ast::Symbol* m = read.member;
+    if (const auto* mp = m->as_if<slang::ast::ModportPortSymbol>()) {
+        m = mp->internalSymbol;
+    }
+    const slang::ast::InstanceBodySymbol* body = m != nullptr ? declaring_body(*m) : nullptr;
+    if (body == nullptr || m->kind == SymbolKind::ClockVar) {
+        return;
+    }
+    const std::vector<uint32_t> path = member_ordinal_path(*m, *body);
+    for (const VifInstance& inst : vif_defs_->insts) {
+        if (!inst.body->hasSameType(*body)) {
+            continue;
+        }
+        if (const std::optional<ir::Signal> sig = vif_instance_signal(inst, *m, path);
+            sig && std::ranges::none_of(out, [&](const ir::WaitEvent& w) { return w.signal == *sig; })) {
+            out.push_back(ir::WaitEvent{ .signal = *sig, .edge = ir::Edge::Any });
+        }
+    }
 }
 
 // Lower one top instance and its whole hierarchy. Declaration initializers become
@@ -677,6 +797,7 @@ void Lowerer::lower_top(const InstanceSymbol& top, std::string_view prefix) {
     // (LRM 23.3.3.7), and nothing has consumed one yet but the registrations
     // finalize_sim_nets corrects.
     finalize_sim_nets();
+    describe_interconnect_ports();
     process_owner_ = ir::Owner{ .kind = ir::Owner::Kind::Scope, .index = top_scope_.id };
     for (const PendingIfacePort& p : iface_ports_) {
         for (const VifInstance& rec : vif_defs_->insts) {
@@ -1038,11 +1159,14 @@ void Lowerer::lower_members(const Scope&       scope,
                     // name segment accumulates into node_rel_ to keep the
                     // enclosed instances' node names unique (see
                     // lower_instance / lower_generate_block).
-                    const std::string saved_node_rel = node_rel_;
+                    const std::string saved_node_rel      = node_rel_;
+                    const std::string saved_node_hier_rel = node_hier_rel_;
                     node_rel_ += std::string(gb.getExternalName()) + ".";
+                    node_hier_rel_ += escape_sv_ident(gb.getExternalName()) + ".";
                     lower_generate_block(
                       gb, self_prefix + gb.getExternalName() + ".", self_mul, pass, node, child_cursor);
-                    node_rel_ = saved_node_rel;
+                    node_rel_      = saved_node_rel;
+                    node_hier_rel_ = saved_node_hier_rel;
                     prefix_   = self_prefix;
                     scope_    = &scope;
                 }
@@ -1056,11 +1180,14 @@ void Lowerer::lower_members(const Scope&       scope,
                     if (e->isUninstantiated) {
                         continue;
                     }
-                    const std::string saved_node_rel = node_rel_;
+                    const std::string saved_node_rel      = node_rel_;
+                    const std::string saved_node_hier_rel = node_hier_rel_;
                     node_rel_ += gen_entry_name(ga, *e) + ".";
+                    node_hier_rel_ += gen_entry_name(ga, *e, /*escape=*/true) + ".";
                     lower_generate_block(
                       *e, self_prefix + gen_entry_name(ga, *e) + ".", self_mul, pass, node, child_cursor);
-                    node_rel_ = saved_node_rel;
+                    node_rel_      = saved_node_rel;
+                    node_hier_rel_ = saved_node_hier_rel;
                 }
                 prefix_ = self_prefix;
                 scope_  = &scope;
@@ -1109,7 +1236,7 @@ void Lowerer::lower_members(const Scope&       scope,
             // interface handle can name share one layout, so each must hold the same
             // signals, whichever of its subroutines were called.
             case SymbolKind::Subroutine:
-                if ((pass == Pass::Collect || emit) && is_iface_body_subroutine(m.as<SubroutineSymbol>())) {
+                if ((pass == Pass::Collect || emit) && interface_of(m.as<SubroutineSymbol>()) != nullptr) {
                     recover([&] { declare_interface_statics(m.as<SubroutineSymbol>(), pass == Pass::Collect); });
                     if (pass == Pass::Collect) {
                         scan_disable_targets(m);
@@ -1292,8 +1419,8 @@ void Lowerer::lower_instance_array(const InstanceArraySymbol& arr,
 // zero-based) index per dimension, and adding each dimension's lower
 // bound recovers the source-code index regardless of whether that
 // dimension's range counts up or down.
-std::string Lowerer::instance_array_element_name(const InstanceSymbol& elem) {
-    std::string                                 name(elem.getArrayName());
+std::string Lowerer::instance_array_element_name(const InstanceSymbol& elem, bool escape) {
+    std::string name = escape ? escape_sv_ident(elem.getArrayName()) : std::string(elem.getArrayName());
     slang::SmallVector<slang::ConstantRange, 4> dims;
     elem.getArrayDimensions(dims);
     SLANG_ASSERT(dims.size() == elem.arrayPath.size());
@@ -1308,8 +1435,10 @@ std::string Lowerer::instance_array_element_name(const InstanceSymbol& elem) {
 // Hierarchical-path segment for one loop-generate entry: <array>[<index>].
 // The entry's own name is empty; the genvar value (its arrayIndex) supplies
 // the subscript.
-std::string Lowerer::gen_entry_name(const GenerateBlockArraySymbol& array, const GenerateBlockSymbol& entry) {
-    std::string name = array.getExternalName();
+std::string Lowerer::gen_entry_name(const GenerateBlockArraySymbol& array,
+                                    const GenerateBlockSymbol&      entry,
+                                    bool                            escape) {
+    std::string name = escape ? escape_sv_ident(array.getExternalName()) : std::string(array.getExternalName());
     if (entry.arrayIndex != nullptr) {
         name += '[';
         name += entry.arrayIndex->toString(slang::LiteralBase::Decimal, /*includeBase=*/false);

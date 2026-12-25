@@ -8,6 +8,7 @@
 namespace clotho::ir::backend {
 
 class BodyEmitter;
+class PrintDescReader;
 
 class DesignEmitter : private EmitShared, private Emitter {
 public:
@@ -33,7 +34,7 @@ public:
 
     std::vector<std::unique_ptr<llvm::Module>> take_unit_modules();
     feedback::Map take_feedback() {
-        return std::move(feedback_);
+        return feedback_gvs_.empty() ? feedback::Map{} : feedback_->take_map();
     }
 
     std::vector<SwapEntry> take_swap_entries() {
@@ -344,7 +345,7 @@ private:
     // -- Branch feedback --
 
     // Run before any body lowers.
-    void plan_feedback();
+    void build_feedback();
 
     // Grow each owner's counter array to hold the GenSites lowering added.
     void finalize_feedback();
@@ -480,6 +481,13 @@ private:
 
     llvm::Constant* key_table(Ref type, bool is_signed = false, llvm::StructType* flat_slot = nullptr);
 
+    // -- %p (LRM 21.2.1.6) --
+
+    // The rt_print_type of a value stored as `type`, whose source type `desc` describes.
+    // `count` is the length of an array slice, whose `type` is that of the whole array.
+    llvm::Constant* print_type(const std::string& desc, Ref type, std::optional<uint64_t> count);
+    llvm::Constant* print_node(PrintDescReader& desc, Ref type, uint32_t width, std::optional<uint64_t> count);
+
     uint32_t agg_buf_idx(Signal sig) const;
 
     uint32_t handle_nba_slot(Signal sig) const;
@@ -515,19 +523,14 @@ private:
 
     // -- System tasks --
 
-    // The waiter queue of one `expect`, by flat monitor: a root global
-    // `{ i32 count, parked handles }` (expect_queue_ty).
+    // Whether process `k` is an `always` that may share a thread with others, or run with
+    // none: its body is simple, and nothing it calls acts on the thread running it.
+    bool needs_no_thread(uint32_t k) const;
+
+    // The head of the list of threads parked at `expect` monitor `monitor`.
     llvm::GlobalVariable* expect_queue(uint32_t monitor);
 
-    // The type of an `expect` queue, `{ i32, [cap x ptr] }`, and the slot of the
-    // parked handle `idx` of the queue at `queue`.
-    llvm::StructType* expect_queue_ty();
-
     llvm::Value* pend_record_slot();
-
-    bool callee_may_finish(FunctionId id) const;
-
-    bool virtual_call_may_finish(const VirtualCallInfo& vci) const;
 
     // -- Value-change dump (VCD, LRM §21.7) --
 
@@ -656,25 +659,15 @@ private:
     // The per-instruction claims of each body the x/z audit checks, keyed by the
     // body (Process::ir / Function::ir); filled only with SimulationConfig::xz_audit.
     ankerl::unordered_dense::map<const Ir*, const ValueBits*> audit_bits_;
-    // Branch feedback: the map plan_feedback lays out, each owner's counter array
-    // (parallel to feedback_.owners), and the owner and body of each lowered Ir.
-    struct FeedbackBody {
-        uint32_t owner = 0;
-        uint32_t body  = 0;
-    };
-    feedback::Map                                         feedback_;
-    std::vector<llvm::GlobalVariable*>                    feedback_gvs_;
-    ankerl::unordered_dense::map<const Ir*, FeedbackBody> feedback_of_;
-    // Each lowered Ir's body as its sites name it (`!{owner symbol, kind, ordinal}`),
-    // with any feedback on, and a saved profile's weights (`config_.feedback_use`).
-    ankerl::unordered_dense::map<const Ir*, llvm::MDNode*> site_body_of_;
-    feedback::Weights                                      profile_;
+    // With any feedback on.
+    std::optional<FeedbackPlan> feedback_;
+    // The counters of each owner; empty when a run is not counted.
+    std::vector<llvm::GlobalVariable*> feedback_gvs_;
+    // Those of a saved profile (`config_.feedback_use`).
+    feedback::Weights profile_;
     // Each unit entry of a group of one row (emit_sched_entries), sorted.
     std::vector<SwapEntry> swap_entries_;
     stability::Layout      stability_;
-    std::vector<FeedbackCounter> group_fb_;
-    // Each owner's GenSites by (body, inst, ordinal) -> index in its Body::gen.
-    std::vector<std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t>> gen_of_;
     bool design_uses_strobe_   = false;
     bool design_uses_monitor_  = false;
     bool design_uses_observed_ = false;
@@ -696,7 +689,7 @@ private:
     std::vector<int32_t>  vcd_index_;
     // By instance: the dump index of its first signal, or -1.
     std::vector<int32_t> first_vcd_;
-    // 1 = named by a scope alias; 2 = registered hidden (dumped under the alias name only).
+    // 1 = named by a scope alias; 2 = hidden in its instance scope; 3 = hidden after packages.
     std::vector<uint8_t> vcd_hidden_;
     // Every function the three caches above hold, in whichever module: the helpers the
     // shared-code check compares by their code (CodeText::Helpers).

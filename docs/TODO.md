@@ -195,14 +195,12 @@ milestones its shapes fall in:
   - [ ] **Event control on a `real` expression** — `@(x.r)` and other `real`-typed member,
     select or expression operands are refused; only integral operands lower.
 - [~] **Abort of a call chain suspended in, or owned by, another frame** (9.6.2, 24.7; M1, M4)
-  — a suspended callee cannot be unwound from outside, and a function has no abort exit.
+  — a suspended callee cannot be unwound from outside.
   - [ ] **`disable` of a target that can suspend in a callee** (9.6.2) — a target parked in a
     time-consuming task call or an `expect` cannot be aborted. A block or task whose body calls
     a subroutine that forks is refused too: nothing records that the children belong to it.
   - [ ] **`$exit` in a subroutine no single program instance owns** (24.7) — the exiting
     program must come from the calling thread.
-  - [ ] **`$exit` inside a function** (24.7) — a function has no abort exit for its caller to
-    poll.
 - [~] **Deferred immediate assertion reports** (16.4; M3) — a pending report is a queued
   message with no identity, no thread and no region of its own.
   - [ ] **Subroutine-call action block** — a user task or void function as the action is
@@ -265,8 +263,6 @@ milestones its shapes fall in:
 - [~] **Force and procedural continuous assignment beyond a whole variable or net** (10.6.1,
   10.6.2; M2) — a force site is one unit found by a scan of procedural blocks, and only some
   store paths carry its gate.
-  - [ ] **`release` of part of a wider net force** (10.6.2) — `force n = v; release n[0];`
-    should free only bit 0; executing the release while that force is active is a fatal error.
   - [ ] **`force` of an input or inout port target** (10.6.2) — the port-copy driver does not
     honour the force.
   - [ ] **Intra-assignment timing on a write to a `force` target** (9.4.5, 10.6.2), also as a
@@ -274,8 +270,8 @@ milestones its shapes fall in:
     the deferred record carries no gate.
   - [ ] **`force` / `release` of a concatenation** (10.6.2) — a concatenation of variables, nets
     or constant net bit/part-selects as the target.
-  - [ ] **`force` / `release` of an unpacked array or aggregate net, or of one element of an
-    unpacked net array** (10.6.2) — refused.
+  - [ ] **`force` of a whole unpacked array, struct or union net, or of a member of an unpacked
+    union net** (10.6.2) — refused.
   - [ ] **`force` or procedural `assign` inside a task or function** (10.6.1, 10.6.2) — a net
     force there, and a variable `force` or `assign` that no procedural block also holds, is
     refused: the scan reads procedural blocks only.

@@ -711,6 +711,56 @@ TEST_CASE("virtual interface: a parameter read in an inferred sensitivity") {
     CHECK(out == "6 6\n");
 }
 
+// LRM 9.2.2.2.1: `always_comb` is sensitive to what a function called in it reads, a
+// function of the interface a virtual interface names included, and what it reads is the
+// member of the instance the handle holds: a change in another instance does not run the
+// block. `always @*` does not follow a called function's reads (9.2.2.2.2).
+TEST_CASE("virtual interface: always_comb follows the reads of a function called through a handle") {
+    constexpr std::string_view src = R"(
+        interface I;
+          int a, b;
+          function int get(); return a; endfunction
+          function int sum(); return a + b; endfunction
+          function automatic int init(); int t = a; return t; endfunction
+        endinterface
+        module m;
+          I i0(), i1();
+          virtual I v = i0;
+          virtual I nv;
+          int y1, y2, y3, y4, y5, y6, s, runs;
+          function int wrap(); return v.get(); endfunction
+          function int by_formal(virtual I x); return x.a; endfunction
+          always_comb begin runs++; y1 = v.get(); end
+          always_comb y2 = v.sum();
+          always_comb y3 = v.init();
+          always_comb y4 = (nv != null) ? nv.get() : -1;
+          always_comb y5 = wrap();
+          always_comb y6 = by_formal(v);
+          always @* s = v.get();
+          task show();
+            #1 $display("%0d %0d %0d %0d %0d %0d %0d %0d", y1, y2, y3, y4, y5, y6, s, runs);
+          endtask
+          initial begin
+            i1.a = 7;
+            show();
+            i0.a = 3; show();
+            i0.b = 10; show();
+            v = i1; show();
+            i1.a = 8; show();
+            nv = i0; show();
+            i0.a = 4; show();
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0 0 0 -1 0 0 0 1\n"
+                              "3 3 3 -1 3 3 0 2\n"
+                              "3 13 3 -1 3 3 0 2\n"
+                              "7 7 7 -1 7 7 7 3\n"
+                              "8 8 8 -1 8 8 7 4\n"
+                              "8 8 8 3 8 8 7 4\n"
+                              "8 8 8 4 8 8 7 4\n");
+}
+
 // -- Subroutines through virtual interfaces (LRM 25.9) --
 //
 // "Once a virtual interface has been initialized, all the components of the underlying
@@ -749,13 +799,13 @@ TEST_CASE("virtual interface: a subroutine runs in the instance the handle refer
             fork v.twice(6); #0 v = c; join
             v.put(8);
             v = x.in1; v.put(9);
-            v = g.d; v.put(1);
+            v = g.d; v.put(1); $display("read %s", v.read());
             $display("%s %s %s %s %s %0d", a.got, b.got, c.got, x.in1.got, g.d.got, x.in0.got.len());
           end
         endmodule
     )") == "top.a.put 1\ntop.b.put 2\ntop.c.put 3\ntop.a.put 4\nclass 2\n"
            "top.a.put 5\ntop.b.put 5\ntop.c.put 5\n"
-           "top.a.put 6\ntop.a.put 7\ntop.c.put 8\ntop.x.in1.put 9\ntop.g.d.put 1\n"
+           "top.a.put 6\ntop.a.put 7\ntop.c.put 8\ntop.x.in1.put 9\ntop.g.d.put 1\nread 1\n"
            "14567 25 358 9 1 0\n");
 }
 
@@ -827,9 +877,10 @@ TEST_CASE("virtual interface: statics, and calls that no instance takes") {
           ifc a(); ifc b();
           virtual ifc v;
           virtual none u;
+          int r;
           initial begin
-            v = a; $write("%0d %0d ", v.f(), a.n); $write("%0d %0d ", v.f(2), a.n);
-            v = b; $write("%0d %0d ", v.f(), b.n); $write("%0d %0d", a.f(), a.n);
+            v = a; r = v.f(); $write("%0d %0d ", r, a.n); r = v.f(2); $write("%0d %0d ", r, a.n);
+            v = b; r = v.f(); $write("%0d %0d ", r, b.n); r = a.f(); $write("%0d %0d", r, a.n);
             $display;
             if (u != null) u.put();
             $display("done");
@@ -846,15 +897,75 @@ TEST_CASE("virtual interface: a subroutine reads its instance's parameter and po
           task tick(); @(posedge clk); $display("%m %0d %0t", W, $time); endtask
         endinterface
         module top;
-          logic c0 = 0, c1 = 0;
-          bus #(4) a(c0); bus #(16) b(c1);
+          logic c0 = 0, c1 = 0, c2 = 0;
+          bus #(4) a(c0); bus #(16) b(c1); bus #(4) c(c2);
           virtual bus #(4) v = a;
           virtual bus #(16) u = b;
           initial #3 c0 = 1;
           initial #5 c1 = 1;
-          initial begin fork v.tick(); u.tick(); join $display("%0d %0d", v.w(), u.w()); end
+          initial #7 c2 = 1;
+          initial begin
+            fork v.tick(); u.tick(); join
+            $display("%0d %0d", v.w(), u.w());
+            v = c; v.tick();
+          end
         endmodule
-    )") == "top.a.tick 4 3\ntop.b.tick 16 5\n4 16\n");
+    )") == "top.a.tick 4 3\ntop.b.tick 16 5\n4 16\ntop.c.tick 4 7\n");
+}
+
+// LRM 25.9, 27. A subroutine in a generate block, or one that disables a block of a nested
+// interface instance, is the instance's own too.
+TEST_CASE("virtual interface: a disable under a generate block or in a nested interface") {
+    CHECK(run_capture(R"(
+        interface inner; int n = 0; task spin(); begin : blk repeat (10) #2 n++; end endtask endinterface
+        interface outer;
+          inner i();
+          int m = 0;
+          if (1) begin : g
+            task spin(); begin : blk repeat (10) #2 m++; end endtask
+            task stop(); disable spin.blk; disable i.spin.blk; endtask
+          end
+        endinterface
+        module top;
+          outer a(); outer b();
+          virtual outer v = a;
+          initial begin
+            fork a.g.spin(); b.g.spin(); a.i.spin(); b.i.spin(); #5 v.g.stop(); join
+            $display("%0d %0d %0d %0d", a.m, b.m, a.i.n, b.i.n);
+          end
+        endmodule
+    )") == "2 10 2 10\n");
+}
+
+// A handle call from a module with two instances, which run one code.
+TEST_CASE("virtual interface: each instance of a module calls on its own interface") {
+    CHECK(run_capture(R"(
+        interface bus; int x = 0; task put(int k); x = k; $display("%m %0d", k); endtask endinterface
+        module drv(bus p, input int k);
+          virtual bus v;
+          initial begin v = p; #k v.put(k); end
+        endmodule
+        module top;
+          bus a(); bus b();
+          drv da(a, 1); drv db(b, 2);
+          initial #3 $display("%0d %0d", a.x, b.x);
+        endmodule
+    )") == "top.a.put 1\ntop.b.put 2\n1 2\n");
+}
+
+// LRM 8.20, 25.9. A virtual method's virtual interface argument is the instance passed.
+TEST_CASE("virtual interface: an argument of a virtual method") {
+    CHECK(run_capture(R"(
+        interface ifc; logic a = 0; function logic get(); return a; endfunction endinterface
+        class base; virtual function logic g(virtual ifc x); return 0; endfunction endclass
+        class M extends base; virtual function logic g(virtual ifc x); return x.get() & x.a; endfunction endclass
+        module top;
+          ifc i(); ifc j();
+          M m = new;
+          base h = m;
+          initial begin i.a = 1; $display("%0d %0d", h.g(i), h.g(j)); end
+        endmodule
+    )") == "1 0\n");
 }
 
 // LRM 9.6.2, 25.9. The targets run by their instance's name, as processes and as called tasks,
@@ -903,24 +1014,45 @@ TEST_CASE("virtual interface: a call through a null handle is a located fatal") 
 }
 
 // Only the subroutines a handle call names are compiled for every instance: one Clotho cannot
-// simulate stops the design when it is called, and not otherwise.
+// simulate stops the design when a process calls it, and not otherwise. A class method that
+// nothing calls warns instead, as for a direct call.
 TEST_CASE("virtual interface: an unsupported subroutine is refused only when it is called") {
     const auto design = [](const std::string& calls) {
         return R"(
             interface ifc;
               logic [7:0] x;
               function void bad(); string s; $sformat(s, "%v", x); endfunction
+              function void outer(); bad(); endfunction
               function void good(); x = 1; endfunction
             endinterface
+            package p;
+              class never;
+                virtual ifc v;
+                virtual function void unused(); v.outer(); endfunction
+              endclass
+            endpackage
+            class built;
+              virtual ifc v;
+              virtual function void unused(); v.bad(); endfunction
+              virtual function void used(); v.good(); endfunction
+            endclass
             module top;
               ifc a(); ifc b();
               virtual ifc v = a;
-              initial begin )" +
+              built h = new;
+              initial begin h.v = a; h.used(); )" +
                calls + R"( $display("%0d", a.x); end
             endmodule)";
     };
     CHECK(run_capture(design("v.good();")) == "1\n");
-    CHECK(reject(design("v.good(); v.bad();")).find("%v (net signal strength) is not supported") != std::string::npos);
+    CHECK(reject(design("v.bad();")).find("%v (net signal strength) is not supported") != std::string::npos);
+    CHECK(reject(design("h.unused(); v.outer();")).find("%v (net signal strength) is not supported") !=
+          std::string::npos);
+
+    // The method that nothing calls stops the run when it does run after all.
+    const test::DesignRun run = test::run_design_captured(design("h.unused();"));
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.err.find("%v (net signal strength) is not supported") != std::string::npos);
 }
 
 // LRM 13.4.4: a call through a handle is certain to schedule when every body it can run is.

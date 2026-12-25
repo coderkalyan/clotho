@@ -15,10 +15,10 @@ using test::run_capture;
 // lower to a concatenation of the ordered elements (`lower_packed_pattern`);
 // unpacked structs/arrays decompose to per-leaf stores (`emit_agg_store`).
 //
-// Expected values are pinned against verilator; it diverges from slang only on a
-// keyed pattern over a *descending* packed array, where slang mis-folds the
-// element order. Clotho reverses it to correct that (docs/LRM_NOTES.md, note 11),
-// exercised by the descending cases below.
+// Expected values are pinned against verilator. A keyed pattern over a *descending*
+// packed array or integer type lists its elements by ascending index, so Clotho and
+// slang's constant evaluation both reverse them (docs/LRM_NOTES.md, note 11), exercised
+// by the descending cases below.
 
 TEST_CASE("nonblocking packed-array pattern commits whole value") {
     CHECK(run_capture(R"(
@@ -250,6 +250,53 @@ TEST_CASE("associative array literal: unsupported shapes are rejected") {
             initial $display("%0d", a[1].x);
         endmodule
     )").find("aggregate value element") != std::string::npos);
+}
+
+// A keyed pattern over an integer type selects bits as it does over a packed array: index n-1 is the
+// MSB (LRM 7.4.1, 10.9.1). The run-time value and the constant value (slang folds it at elaboration)
+// must agree, so both are checked. A keyed pattern over an ascending range keeps index 0 at the MSB.
+TEST_CASE("keyed pattern over an integer type fills bits from the MSB (LRM 7.4.1)") {
+    constexpr std::string_view src = R"(
+        module m;
+            localparam integer P = '{31:1, default:0};
+            localparam logic [31:0] R = '{31:1, default:0};
+            integer i;
+            int j;
+            byte b;
+            longint l;
+            logic [31:0] w;
+            logic [0:3] asc;
+            initial begin
+                i = '{31:1, default:0};
+                j = '{31:1, default:0};
+                b = '{7:1, default:0};
+                l = '{63:1, default:0};
+                w = '{31:1, default:0};
+                asc = '{0:1, default:0};
+                $display("%h %h %h %h %h %h", i, j, b, l, w, R);
+                i = '{0:1, 30:1, default:0};
+                $display("%h %h", P, i);
+                $display("%b", asc);
+                $finish;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "80000000 80000000 80 8000000000000000 80000000 80000000\n"
+                              "80000000 40000001\n"
+                              "1000\n");
+}
+
+// A constant function gives a pattern the sign of its type, as run time does (LRM 10.9).
+TEST_CASE("a pattern of a signed type is signed in a constant function") {
+    CHECK(run_capture(R"(
+        module m;
+            function automatic int f(); byte v = '{7:1, default:0}; return v; endfunction
+            function automatic int g(); shortint v = '{16{1'b1}}; return v; endfunction
+            function automatic int h(); bit [7:0] v = '{default:1}; return v; endfunction
+            localparam int F = f(), G = g(), H = h();
+            initial $display("%0d %0d %0d %0d %0d %0d", F, f(), G, g(), H, h());
+        endmodule
+    )") == "-128 -128 -1 -1 255 255\n");
 }
 
 // LRM 6.21, 10.4.2: a nonblocking assignment to an automatic variable or to an

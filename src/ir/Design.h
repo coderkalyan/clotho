@@ -122,6 +122,9 @@ struct BoundPort {
     // A port the definition declares, which the instance's scope lists (the VCD
     // dump names it, bound to what its parent binds), as opposed to a contribution.
     bool declared = false;
+    // What a declared port's own declaration tells the dump (SignalInfo::vcd),
+    // which the signal the parent binds does not.
+    types::VcdDecl vcd;
 
     bool operator==(const BoundPort&) const = default;
 };
@@ -132,6 +135,8 @@ struct ChildSlot {
     // Instance name relative to the declaring instance, generate-block prefix
     // included ("g[0].u"). The InstanceScope name of the child.
     std::string name;
+    // Escaped hierarchical name segment for `%m` (LRM 5.6.1, 23.6).
+    std::string hier_name;
     // One entry per child bound port, in the child's Unit::bound_ports order, in
     // the PARENT's handle space: a Signal for BoundPort::Kind::Signal, an index
     // into the parent's Unit::inst_refs for BoundPort::Kind::Instance. Bindings
@@ -257,6 +262,8 @@ struct Root {
     UnitId unit{};
     // InstanceScope name of a top; for a Static unit, only diagnostics use it.
     std::string name;
+    // Escaped hierarchical name segment of a top for `%m` (LRM 5.6.1, 23.6).
+    std::string hier_name;
     // Prefix of the flat signal names of the root's instance ("top." for a top);
     // a descendant's prefix is its parent's plus its slot name and a dot.
     std::string prefix;

@@ -1190,8 +1190,8 @@ const slang::ast::AssignmentPatternExpressionBase* Lowerer::as_assignment_patter
 // index ascending regardless of the declared range direction, then places the
 // lowest index at the MSB — wrong for a descending array (`[3:0]`), where
 // index 0 is the LSB. `'{0:x,3:y}` of `logic[3:0][7:0]` is y..x (index 3 at
-// MSB), matching Verilator; slang mis-folds it to x..y. Clotho reverses the
-// element order for a descending packed array so the concat is LRM-correct.
+// MSB), matching Verilator. Clotho reverses the element order for a descending
+// packed array or predefined integer type (LRM 7.4.1) so the concat is LRM-correct.
 // Positional/replicated are source-ordered (first = leftmost = MSB) and
 // already correct (docs/LRM_NOTES.md, note 11).
 ir::Index Lowerer::lower_packed_pattern(const Expression& expr, hir::Builder& b) {
@@ -1203,7 +1203,8 @@ ir::Index Lowerer::lower_packed_pattern(const Expression& expr, hir::Builder& b)
     for (const Expression* e : es) {
         parts.push_back(lower_expr(*e, b));
     }
-    if (expr.kind == ExpressionKind::StructuredAssignmentPattern && expr.type->isPackedArray()) {
+    if (expr.kind == ExpressionKind::StructuredAssignmentPattern &&
+        (expr.type->isPackedArray() || expr.type->isPredefinedInteger())) {
         const slang::ConstantRange r = expr.type->getFixedRange();
         if (r.left > r.right) {
             std::reverse(parts.begin(), parts.end());
@@ -1217,7 +1218,7 @@ ir::Index Lowerer::lower_packed_pattern(const Expression& expr, hir::Builder& b)
     return b.concat(parts, l);
 }
 
-// An operand of an aggregate equality as an lvalue of its own type. A variable,
+// An operand of an aggregate equality, or an array of byte to format, as an lvalue of its own type. A variable,
 // member, element, call result, `?:` or fixed-array slice already is one
 // (lower_array_operand / lower_lvalue); a queue rvalue materializes through
 // materialize_queue_rvalue; anything else (a `T'{...}` cast pattern) is built into
@@ -1857,9 +1858,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
               lower_lvalue(a.left(), b, Access::Write), val, b, loc(a), { hir::When::Nonblocking, t ? &*t : nullptr });
             return val;
         }
-        const bool string_lhs =
-          is_string_expr(a.left()) || (a.left().kind == ExpressionKind::ElementSelect &&
-                                       is_string_expr(a.left().as<ElementSelectExpression>().value()));
+        const bool string_lhs = is_string_expr(a.left()) || in_string_char(a.left());
         if (string_lhs || is_unpacked_array(a.left())) {
             // TODO: intra-assignment timing on a string / whole-array target —
             // the string/array store paths evaluate the LHS before the RHS, so
@@ -1968,9 +1967,9 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         unsupported("whole unpacked array assignment is not supported");
     }
 
-    // `s[i] = c` (LRM 6.16.2). The element has type byte, so the selected base tells it apart.
-    if (a.left().kind == ExpressionKind::ElementSelect &&
-        is_string_expr(a.left().as<ElementSelectExpression>().value())) {
+    // `s[i] = c` (LRM 6.16.2), and a bit or part of a character. The element has type byte, so the
+    // selected base tells it apart.
+    if (in_string_char(a.left())) {
         const AssignTarget target = bind_target(a.left(), b);
         const ir::Index    chr    = lower_expr(a.right(), b);
         write_target(target, chr, b, loc(a), when);

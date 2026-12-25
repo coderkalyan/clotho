@@ -107,17 +107,45 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         // once (9.2.3) and keeps the other final procedures from running.
         //
         // The optional 0/1/2 argument selects the exit-message verbosity
-        // (LRM Table 20-1); slang guarantees it is a constant, defaulting to
-        // 1 when omitted. The runtime prints the banner (time + location) for
-        // level >= 1.
-        uint32_t level = 1;
-        if (!call.arguments().empty()) {
-            const slang::ConstantValue cv = fold_const(*call.arguments()[0], Fold::Required);
-            if (cv.isInteger()) {
-                level = cv.integer().as<uint32_t>().value_or(1);
-            }
+        // (LRM Table 20-1). The runtime prints the banner (time + location) for
+        // level >= 1. A constant is folded. Any other argument is read at run
+        // time: 0 and 2 select their levels, and every other value, x included,
+        // selects 1 (docs/LRM_NOTES.md, note 248).
+        const std::string banner = finish_banner(call, name);
+        const bool        stop   = name == "$stop";
+        if (call.arguments().empty()) {
+            b.finish(banner, 1, loc(call), stop);
+            return;
         }
-        b.finish(finish_banner(call, name), level, loc(call), name == "$stop");
+        const Expression&          arg = *call.arguments()[0];
+        const slang::ConstantValue cv  = fold_const(arg, Fold::Required);
+        if (cv.isInteger()) {
+            b.finish(banner, cv.integer().as<uint32_t>().value_or(1), loc(call), stop);
+            return;
+        }
+        const ir::SourceLoc l = loc(call);
+        if (!arg.type->isIntegral()) {
+            b.finish(banner, 1, l, stop);
+            return;
+        }
+        // Compared at 64 bits, so no value truncates onto 0 or 2. A 4-state level
+        // keeps its x bits, and a branch on an x result takes the else path.
+        const ir::Ref   wide  = make_int_type(64, arg.type->isFourState());
+        const ir::Index level = coerce(lower_expr(arg, b), *arg.type, wide, b, l);
+        const auto      is = [&](uint64_t k) { return b.binary(hir::Inst::Tag::Eq, level, iconst(wide, k, b, l), l); };
+        b.open_region();
+        b.finish(banner, 0, l, stop);
+        const ir::ExtraSlice zero = b.close_region();
+        b.open_region();
+        b.open_region();
+        b.finish(banner, 2, l, stop);
+        const ir::ExtraSlice two = b.close_region();
+        b.open_region();
+        b.finish(banner, 1, l, stop);
+        const ir::ExtraSlice one = b.close_region();
+        b.cond(is(2), two, one, l);
+        const ir::ExtraSlice other = b.close_region();
+        b.cond(is(0), zero, other, l);
         return;
     }
     if (name == "$info" || name == "$warning" || name == "$error" || name == "$fatal") {
@@ -125,17 +153,13 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         return;
     }
     if (name == "$fflush") {
-        // No-argument form flushes every open output buffer; the runtime reads
-        // a 0 descriptor as "flush all" (LRM §21.3.6). The single-argument form
-        // flushes one MCD / FD.
-        ir::Index handle;
+        // No-argument form flushes every open stream; descriptor 0 names none (LRM 21.3.6).
         if (call.arguments().empty()) {
             const ir::Ref u32 = make_int_type(32, false);
-            handle            = b.constant(module_.pool.put_int(u32, 0), loc(call));
+            b.fflush(b.constant(module_.pool.put_int(u32, 0), loc(call)), /*has_arg=*/0, loc(call));
         } else {
-            handle = lower_expr(*call.arguments()[0], b);
+            b.fflush(lower_expr(*call.arguments()[0], b), /*has_arg=*/1, loc(call));
         }
-        b.fflush(handle, loc(call));
         return;
     }
     if (name == "$printtimescale") {
@@ -155,14 +179,31 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         return;
     }
     if (name == "$dumpfile") {
-        // $dumpfile(name) (LRM §21.7.1.1): set the output path.
+        // $dumpfile(name) (LRM §21.7.1.1): set the output path. Without one, the
+        // path is "dump.vcd", the default the clause gives. Record the call text
+        // as written for the $version section (LRM §21.7.2.3).
+        if (call.arguments().size() > 1) {
+            illegal("$dumpfile takes at most one filename argument (LRM 21.7.1.1, Syntax 21-14)");
+        }
+        std::string call_text = "$dumpfile";
+        if (call.syntax != nullptr) {
+            call_text        = call.syntax->toString();
+            const auto first = call_text.find_first_not_of(" \t\r\n");
+            if (first != std::string::npos) {
+                call_text.erase(0, first);
+            }
+            const auto last = call_text.find_last_not_of(" \t\r\n");
+            if (last != std::string::npos) {
+                call_text.erase(last + 1);
+            }
+        }
+        const ir::SourceLoc l    = loc(call);
+        const ir::Index     text = b.constant(string_value_ref(call_text), l);
         if (call.arguments().empty()) {
-            unsupported("$dumpfile without a filename is not supported (LRM 21.7.1.1 defaults it to \"dump.vcd\")");
+            b.dump_file(b.constant(string_value_ref("dump.vcd"), l), text, l);
+            return;
         }
-        if (call.arguments().size() != 1) {
-            illegal("$dumpfile requires one filename argument (LRM 21.7.1.1, Syntax 21-14)");
-        }
-        b.dump_file(lower_expr(*call.arguments()[0], b), loc(call));
+        b.dump_file(lower_expr(*call.arguments()[0], b), text, l);
         return;
     }
     if (name == "$dumpvars") {
@@ -606,10 +647,8 @@ std::vector<const VariableSymbol*> Lowerer::static_locals_of(const SubroutineSym
 // An interface instance declares the statics of its subroutines with its other
 // signals, in member order, and runs their initializers in its own PreInit
 // segment, so the instances of one interface agree on their layout and on their
-// start values however each was reached: a call through a handle runs the
-// representative's body against another instance's record, and an instance
-// nothing called directly has neither the storage nor the initializer its twin
-// got from the call. The body, when it is built, finds them already declared.
+// start values, also for a subroutine that is called on some of them only. The
+// body, when it is built, finds them already declared.
 void Lowerer::declare_interface_statics(const SubroutineSymbol& sub, bool collect) {
     const std::vector<const VariableSymbol*> statics = static_locals_of(sub);
     if (collect) {
@@ -948,7 +987,7 @@ std::string Lowerer::dpi_scope_text(const Scope& scope) {
         const Symbol& sym = s->asSymbol();
         switch (sym.kind) {
             case SymbolKind::InstanceBody:
-                return generate_path(&scope);
+                return plain_generate_path(&scope);
             case SymbolKind::Package:
                 return std::string(sym.name);
             case SymbolKind::CompilationUnit:
@@ -1128,14 +1167,11 @@ void Lowerer::apply_time_scale(const Scope& scope) {
 // is up to the handle, so the call gets the types of the subroutine here and the bodies
 // later (build_vif_targets).
 uint32_t Lowerer::vif_method(const CallExpression& call, const SubroutineSymbol& sub) {
-    const Scope* scope = sub.getParentScope();
-    while (scope != nullptr && scope->asSymbol().kind != SymbolKind::InstanceBody) {
-        scope = scope->asSymbol().getParentScope();
-    }
-    if (scope == nullptr) {
+    const slang::ast::InstanceBodySymbol* iface = interface_of(sub);
+    if (iface == nullptr) {
         internal_error("internal: a subroutine called through a virtual interface is outside an interface body");
     }
-    const auto& body = scope->asSymbol().as<slang::ast::InstanceBodySymbol>();
+    const auto& body = *iface;
     // The handle's record is that of its own instance, which a nested instance's subroutine
     // would be run on (vif_member_signal refuses a member of one for the same reason).
     if (const slang::ast::InstanceBodySymbol* named = vif_named_body(*call.thisClass());
@@ -1149,6 +1185,7 @@ uint32_t Lowerer::vif_method(const CallExpression& call, const SubroutineSymbol&
     for (uint32_t m = 0; m < vif_defs_->methods.size(); ++m) {
         const VifMethod& known = vif_defs_->methods[m];
         if (known.path == path && known.body->hasSameType(body)) {
+            vif_defs_->methods[m].required |= vif_defs_->stub_frames == 0;
             return m;
         }
     }
@@ -1163,7 +1200,8 @@ uint32_t Lowerer::vif_method(const CallExpression& call, const SubroutineSymbol&
                          sub.getReturnType(),
                          sub.subroutineKind == SubroutineKind::Task && !sub.flags.has(MethodFlags::DPIImport));
     const auto m = static_cast<uint32_t>(vif_defs_->methods.size());
-    vif_defs_->methods.push_back(VifMethod{ .body = &body, .path = std::move(path), .signature = id });
+    vif_defs_->methods.push_back(
+      VifMethod{ .body = &body, .path = std::move(path), .signature = id, .required = vif_defs_->stub_frames == 0 });
     module_.vif_methods.emplace_back();
     return m;
 }
@@ -1192,13 +1230,31 @@ void Lowerer::build_vif_targets(VifDefs& defs) {
     for (const VifInstance& inst : defs.insts) {
         inst.lowerer->drain_pending_bodies();
     }
-    // A body lowered here can call further methods, which append to the list.
-    for (uint32_t m = 0; m < defs.methods.size(); ++m) {
+    const auto build = [&](uint32_t m) {
+        defs.methods[m].built = true;
         for (const VifInstance& inst : defs.insts) {
             // One instance's diagnostic is every instance's.
             if (inst.body->hasSameType(*defs.methods[m].body) && !inst.lowerer->build_vif_target(m, inst)) {
                 break;
             }
+        }
+    };
+    // The required targets first: a body is lowered once, by whatever reaches it first,
+    // and one that a required target calls must not be stubbed. A body lowered here can
+    // call further methods, which append to the list or become required.
+    for (bool again = true; again;) {
+        again = false;
+        for (uint32_t m = 0; m < defs.methods.size(); ++m) {
+            if (defs.methods[m].required && !defs.methods[m].built) {
+                build(m);
+                again = true;
+            }
+        }
+    }
+    const Restore<bool> stub(defs.stub_all, true);
+    for (uint32_t m = 0; m < defs.methods.size(); ++m) {
+        if (!defs.methods[m].built) {
+            build(m);
         }
     }
 }
@@ -1391,12 +1447,18 @@ ir::ArgDir Lowerer::to_arg_dir(slang::ast::ArgumentDirection dir) {
     }
 }
 
-// Whether `sub` is declared directly in an interface body (LRM 25.7).
-bool Lowerer::is_iface_body_subroutine(const SubroutineSymbol& sub) {
-    const Scope* owner = sub.getParentScope();
-    return owner != nullptr && owner->asSymbol().kind == SymbolKind::InstanceBody &&
-           owner->asSymbol().as<slang::ast::InstanceBodySymbol>().getDefinition().definitionKind ==
-             slang::ast::DefinitionKind::Interface;
+const slang::ast::InstanceBodySymbol* Lowerer::interface_of(const SubroutineSymbol& sub) {
+    const Scope* scope = sub.getParentScope();
+    while (scope != nullptr && (scope->asSymbol().kind == SymbolKind::GenerateBlock ||
+                                scope->asSymbol().kind == SymbolKind::GenerateBlockArray)) {
+        scope = scope->asSymbol().getParentScope();
+    }
+    if (scope == nullptr || scope->asSymbol().kind != SymbolKind::InstanceBody) {
+        return nullptr;
+    }
+    const auto& body = scope->asSymbol().as<slang::ast::InstanceBodySymbol>();
+
+    return body.getDefinition().definitionKind == slang::ast::DefinitionKind::Interface ? &body : nullptr;
 }
 
 // Splice the implicit `this` handle of a class method (LRM 8.11) as frame Local
@@ -1455,13 +1517,19 @@ ir::Place Lowerer::class_member_lvalue(ir::Index                 handle_val,
 }
 
 // Whether a body-build failure in `sub` may compile to a run-time fatal stub:
-// only a CLASS METHOD built on the vtable-forced path (drain_pending_bodies).
-// A module/package subroutine reaches lowering only from a real call site, so
-// its compile diagnostic stands. Illegal code that lowering reaches is an error
-// wherever it is: only Clotho's own shortcomings can wait for the run.
+// a CLASS METHOD built on the vtable-forced path (drain_pending_bodies), or
+// anything built for a handle call that only such methods make (build_vif_targets).
+// Any other subroutine reaches lowering from a real call site, so its compile
+// diagnostic stands.
+bool Lowerer::may_stub(const SubroutineSymbol& sub) const {
+    return vif_defs_->stub_all || (stub_unsupported_bodies_ && sub.getParentScope() != nullptr &&
+                                   sub.getParentScope()->asSymbol().kind == SymbolKind::ClassType);
+}
+
+// Illegal code that lowering reaches is an error wherever it is: only Clotho's own
+// shortcomings can wait for the run.
 bool Lowerer::stub_eligible(const SubroutineSymbol& sub, ErrorReason reason) const {
-    return reason != ErrorReason::Illegal && stub_unsupported_bodies_ && sub.getParentScope() != nullptr &&
-           sub.getParentScope()->asSymbol().kind == SymbolKind::ClassType;
+    return reason != ErrorReason::Illegal && may_stub(sub);
 }
 
 // Turn an abandoned body into the stub: roll the half-emitted statements back
@@ -1477,7 +1545,12 @@ void Lowerer::emit_unsupported_body_stub(const SubroutineSymbol& sub,
     b.rollback(body_mark);
     Diagnostic warning = e.diagnostic(Severity::Warning);
     warning.message += "; '" + std::string(sub.name) + "' compiles to a run-time fatal stub";
-    diags_.push_back(std::move(warning));
+    // Each instance of an interface has a body of its own, which says the same.
+    if (std::ranges::none_of(diags_, [&](const Diagnostic& d) {
+            return d.message == warning.message && d.span.start == warning.span.start;
+        })) {
+        diags_.push_back(std::move(warning));
+    }
     const ir::SourceLoc el     = to_source_loc(sub.location);
     const std::string   banner = banner_at(sub.location);
     // The report's text is a format string, and a message may name a specifier.
@@ -1534,6 +1607,7 @@ void Lowerer::build_task(const SubroutineSymbol& sub, ir::FunctionId id) {
     }
 
     const hir::Builder::Mark body_mark = b.mark();
+    const Restore<uint32_t>  stubbable(vif_defs_->stub_frames, vif_defs_->stub_frames + (may_stub(sub) ? 1 : 0));
     try {
         install_capture_boxes(sub, sub.getBody(), b);
         sync_formal_mirrors(b, to_source_loc(sub.location));
@@ -1831,7 +1905,7 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
     const std::optional<Home> home = home_of(sub.getParentScope());
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, &sub) + std::string(rv.name);
-    info.dump_scope      = dump_scope_of(&sub, rv.getType());
+    describe_declaration(info, rv, &sub);
     info.type            = lower_type(rv.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));
@@ -1844,15 +1918,20 @@ ir::Signal Lowerer::declare_static_return(const SubroutineSymbol& sub) {
 // whole-design dump shows it (21.7.1.2), in the subroutine's own scope (21.7.2.1).
 // An automatic subroutine's formals live and die with one call, and a class
 // method's would land in the instance's scope, where its name collides with the
-// instance's own. A `ref` formal is the caller's variable. Only a formal that is
-// a plain integral or floating-point value is mirrored.
+// instance's own. A `ref` formal is the caller's variable. Integral, floating,
+// and 1-D fixed-size unpacked arrays of those are mirrored.
 bool Lowerer::static_formal_dumped(const SubroutineSymbol& sub, const FormalArgumentSymbol& fa) {
     if (!design_dumps_vcd_ || sub.defaultLifetime != slang::ast::VariableLifetime::Static ||
         fa.direction == slang::ast::ArgumentDirection::Ref) {
         return false;
     }
     const slang::ast::Type& type = fa.getType().getCanonicalType();
-    if (!type.isIntegral() && !type.isFloating()) {
+    if (type.kind == SymbolKind::FixedSizeUnpackedArrayType) {
+        const slang::ast::Type& elem = type.getArrayElementType()->getCanonicalType();
+        if (!elem.isIntegral() && !elem.isFloating()) {
+            return false;
+        }
+    } else if (!type.isIntegral() && !type.isFloating()) {
         return false;
     }
     const Scope* owner = sub.getParentScope();
@@ -1870,14 +1949,14 @@ std::optional<ir::Signal> Lowerer::declare_static_formal(const SubroutineSymbol&
     if (!static_formal_dumped(sub, fa)) {
         return std::nullopt;
     }
-    if (const auto it = sigmap_.find(&fa); it != sigmap_.end()) {
+    if (const auto it = formal_mirror_sigs_.find(&fa); it != formal_mirror_sigs_.end()) {
         return it->second;
     }
     const std::optional<Home> home = home_of(sub.getParentScope());
     ir::SignalInfo            info;
     info.name            = subroutine_static_prefix(home, &sub) + std::string(fa.name);
     info.loc             = to_source_loc(fa.location);
-    info.dump_scope      = dump_scope_of(&sub, fa.getType());
+    describe_declaration(info, fa, &sub);
     info.type            = lower_type(fa.getType());
     info.dir             = ir::SignalInfo::Direction::Internal;
     const ir::Signal sig = register_declared_signal(home, std::move(info));
@@ -1893,8 +1972,12 @@ void Lowerer::sync_formal_mirrors(hir::Builder& b, ir::SourceLoc l) {
         return;
     }
     for (const auto& [fa, sig] : fn_ctx_->formal_mirrors) {
-        const ir::Index value = b.load(value_lvalue(*fa, b, l), l);
-        b.assign(b.signal(sig, l), value, l);
+        if (fa->getType().getCanonicalType().isUnpackedArray()) {
+            b.agg_copy(b.signal(sig, l), value_lvalue(*fa, b, l), lower_type(fa->getType()), l);
+        } else {
+            const ir::Index value = b.load(value_lvalue(*fa, b, l), l);
+            b.assign(b.signal(sig, l), value, l);
+        }
     }
 }
 
@@ -1956,6 +2039,7 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     }
 
     const hir::Builder::Mark body_mark = b.mark();
+    const Restore<uint32_t>  stubbable(vif_defs_->stub_frames, vif_defs_->stub_frames + (may_stub(sub) ? 1 : 0));
     try {
         install_capture_boxes(sub, sub.getBody(), b);
         sync_formal_mirrors(b, to_source_loc(sub.location));
@@ -2060,7 +2144,7 @@ std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, 
         lower_task_call(call, sub, b, this_val);
         return std::nullopt;
     }
-    const bool is_virtual = this_val && is_user_virtual(sub) && !is_super_call(call);
+    const bool is_virtual = this_val && is_user_virtual(sub) && !names_class_version(call);
     // Resolve (and lazily lower) a direct callee up front — this also surfaces
     // formal-side guards (e.g. ref-arg restrictions) before arg marshaling. A
     // virtual call instead sources its callee from the vtable below, never
@@ -2129,7 +2213,7 @@ void Lowerer::lower_task_call(const CallExpression&    call,
     // virtual task's callee is slang's degenerate associated subroutine, which has
     // no body to lower — its prototype stub supplies the signature instead
     // (virtual_sig_id).
-    const bool is_virtual = this_val && is_user_virtual(sub) && !is_super_call(call);
+    const bool is_virtual = this_val && is_user_virtual(sub) && !names_class_version(call);
     // LRM 16.4.2: a wait inside the task is a flush point of the PROCESS that called it. The
     // backend threads the calling thread's report generation through the call (a published
     // global, read at the task's entry), and a task that waits flushes it where it resumes

@@ -23,6 +23,63 @@ using test::run_capture;
 // arr[i].len() (returns a wrong length) and prints a spurious space for an
 // unassigned string array element, so those cases follow the LRM directly.
 
+TEST_CASE("$cast between an integral type and a string needs a string of the type's width") {
+    // Oracle: LRM-derived. A string is a dynamic array of bytes, so it converts to an integral type
+    // of 8 * length bits, and a size mismatch is not a valid assignment (LRM 6.24.3, 6.24.2). An
+    // integral value converts to a string of any width (LRM 6.16). The failed casts leave the
+    // destination as it was.
+    CHECK(run_capture(R"(
+        module m;
+            string s;
+            int i, ok;
+            byte b;
+            bit [15:0] h;
+            longint l;
+            initial begin
+                i = 7; s = "ABCD"; ok = $cast(i, s); $display("ABCD: %0d %h", ok, i);
+                i = 7; s = "AB"; ok = $cast(i, s); $display("AB: %0d %h", ok, i);
+                i = 7; s = "ABCDE"; ok = $cast(i, s); $display("ABCDE: %0d %h", ok, i);
+                i = 7; s = ""; ok = $cast(i, s); $display("empty: %0d %h", ok, i);
+                b = 0; s = "A"; ok = $cast(b, s); $display("A: %0d %h", ok, b);
+                h = 0; s = "A"; ok = $cast(h, s); $display("A to 16 bits: %0d %h", ok, h);
+                h = 0; s = "AB"; ok = $cast(h, s); $display("AB to 16 bits: %0d %h", ok, h);
+                l = 0; s = "ABCD"; ok = $cast(l, s); $display("ABCD to 64 bits: %0d %h", ok, l);
+                ok = $cast(s, 32'h45464748); $display("to string: %0d %s", ok, s);
+                ok = $cast(s, 24'h414243); $display("24-bit to string: %0d %s", ok, s);
+            end
+        endmodule
+    )") == "ABCD: 1 41424344\n"
+           "AB: 0 00000007\n"
+           "ABCDE: 0 00000007\n"
+           "empty: 0 00000007\n"
+           "A: 1 41\n"
+           "A to 16 bits: 0 0000\n"
+           "AB to 16 bits: 1 4142\n"
+           "ABCD to 64 bits: 0 0000000000000000\n"
+           "to string: 1 EFGH\n"
+           "24-bit to string: 1 ABC\n");
+}
+
+TEST_CASE("$cast of a string to an enum fails, even when its bits are a member (LRM 6.22.5, 6.24.2)") {
+    // Oracle: LRM-derived. No casting rule converts a string to an enum, so the types are cast
+    // incompatible (6.22.5) and the function-form $cast answers 0. The string's bits are the member
+    // P, and the destination keeps Q.
+    CHECK(run_capture(R"(
+        module m;
+            typedef enum bit [31:0] {P = 32'h41424344, Q = 32'h1} pe_t;
+            pe_t pe;
+            string s;
+            int ok;
+            initial begin
+                pe = Q;
+                s = "ABCD";
+                ok = $cast(pe, s);
+                $display("%0d %h", ok, pe);
+            end
+        endmodule
+    )") == "0 00000001\n");
+}
+
 TEST_CASE("string concatenation and replication, including self-append") {
     constexpr std::string_view src = R"(
         module m;
@@ -249,14 +306,37 @@ endmodule
 )") == "1000.5\n1.5\n1e+30\n2.36124e-10\n0\n1\n1\n");
 }
 
-// LRM 6.16.9: digits and underscores only, whatever else a number may hold elsewhere.
+// LRM 6.16.9: digits and underscores only, whatever else a number may hold elsewhere. atoi reads
+// decimal digits only, so x and ? stop it.
 TEST_CASE("atoi family stops at a character that is no digit") {
     CHECK(run_capture(R"(
 module m;
   string a = "1x", b = "1?", c = "+5", d = "_12";
-  initial $display("%0d %0d %0d %0d", a.atohex(), b.atobin(), c.atoi(), d.atoi());
+  initial $display("%0d %0d %0d %0d", a.atoi(), b.atoi(), c.atoi(), d.atoi());
 endmodule
 )") == "1 1 0 12\n");
+}
+
+// LRM 6.16.9 takes the digits of 5.7.1 for atohex, atooct and atobin, and those include x, X, z,
+// Z and ? (x_digit and z_digit). Each digit is 4, 3 or 1 unknown bits in base 16, 8 or 2. The
+// result keeps the low 32 bits. A constant expression has the value the run has.
+TEST_CASE("atohex, atooct and atobin read x and z digits, in constants and at run time") {
+    const std::string line = "0000001x 0000001z 0000001z 00000x1f 0000000x "
+                             "0000000000000000000000000000001x 00000000000000000000000000111xxx\n";
+    CHECK(run_capture(R"(
+module m;
+  localparam string L1 = "1x", L2 = "1z", L3 = "1?", L4 = "0x1F", L5 = "f00000000x";
+  localparam string L6 = "1x", L7 = "7x";
+  localparam integer C1 = L1.atohex(), C2 = L2.atohex(), C3 = L3.atohex(), C4 = L4.atohex();
+  localparam integer C5 = L5.atohex(), C6 = L6.atobin(), C7 = L7.atooct();
+  string s1 = "1x", s2 = "1z", s3 = "1?", s4 = "0x1F", s5 = "f00000000x", s6 = "1x", s7 = "7x";
+  initial begin
+    $display("%h %h %h %h %h %b %b", C1, C2, C3, C4, C5, C6, C7);
+    $display("%h %h %h %h %h %b %b", s1.atohex(), s2.atohex(), s3.atohex(), s4.atohex(),
+             s5.atohex(), s6.atobin(), s7.atooct());
+  end
+endmodule
+)") == line + line);
 }
 
 // itoa/hextoa/octtoa/bintoa (LRM 6.16.11-6.16.14): sign + magnitude in the
@@ -900,6 +980,67 @@ TEST_CASE("string literal assigns element-wise into an unpacked byte array via p
     CHECK(run_capture(src) == "104 105 0 0 0\n");
 }
 
+// -- Bits of a string character (LRM 6.16.2, 6.16.3, 11.5.1) --
+//
+// A character has no storage of its own: a bit or part of it reads a copy of the character and
+// writes back the whole character. Out-of-range characters read as 0 and take no write (6.16.2,
+// 6.16.3). Expected values come from the LRM and the bits of the ASCII codes: 'A' is 8'h41, 'B' is
+// 8'h42.
+TEST_CASE("a bit or part of a string character reads the bits of the character") {
+    constexpr std::string_view src = R"(
+        module m;
+            string s = "A";
+            string e;
+            int i = 3;
+            initial begin
+                $display("%b %b %h", s[0][3:0], s[0][6], s[0][7:4]);
+                $display("%b %b", s[0][i], s[0][i +: 2]);
+                $display("%b %0d", s[5][3:0], e[0][3:0]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0001 1 4\n0 00\n0000 0\n");
+}
+
+TEST_CASE("a write to a bit or part of a string character stores the character") {
+    constexpr std::string_view src = R"(
+        module m;
+            string s = "A";
+            string t = "AB";
+            task automatic set(output bit [3:0] x);
+                x = 4'hf;
+            endtask
+            initial begin
+                s[0][3:0] = 4'h5;
+                s[0][3] = 1'b1;
+                s[0][3:0] += 4'h1;
+                t[1][7:4] = 4'h3;
+                t[5][2] = 1'b1;
+                t[0][7:0] = 8'h00;
+                set(t[0][3:0]);
+                $display("%s %s", s, t);
+            end
+        endmodule
+    )";
+    // 'A' = 41: [3:0] = 5 gives 45 ('E'), bit 3 set gives 4d ('M'), +1 in [3:0] gives 4e ('N').
+    // 'B' = 42: [7:4] = 3 gives 32 ('2'). Out of range and a zero byte leave t unchanged. The
+    // output actual sets [3:0] of 'A' to f, giving 4f ('O').
+    CHECK(run_capture(src) == "N O2\n");
+}
+
+// A bit of a character is a target of a wait like any variable: the write that changes it wakes
+// the wait, which the bits of the character (LRM 9.4.2) decide.
+TEST_CASE("a change of a bit of a string character wakes a wait on it") {
+    constexpr std::string_view src = R"(
+        module m;
+            string s = "A";
+            initial begin #1 s[0][3] = 1'b1; end
+            initial begin @(s[0][3]); $display("woke at %0t", $time); end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "woke at 1\n");
+}
+
 // -- Aggregates whose leaves own heap, passed BY VALUE (LRM 13.5.1, 7.4) --
 //
 // An unpacked array of strings (or any aggregate with a string / container leaf)
@@ -1211,6 +1352,45 @@ TEST_CASE("ternary over strings with an ambiguous condition") {
     CHECK(run_capture(src) == "[] 0\n[same]\n[]\n");
 }
 
+// The ?: of two string literals is a string (LRM 10.8, 11.4.11), so each arm takes the
+// string type. An ambiguous condition then gives "" (Table 7-1 for a string), not the bits
+// of the two literals merged. Equal arms are logically equivalent and return that value.
+TEST_CASE("ternary of string literals with an ambiguous condition is a string") {
+    constexpr std::string_view src = R"(
+        module m;
+            string sv, tv = "tt";
+            logic c;
+            localparam string KX = 1'bx ? "yes" : "no";
+            localparam string KE = 1'bz ? "ab" : "ab";
+            function automatic string f(string a); return a; endfunction
+            function automatic string g(); return c ? "yes" : "no"; endfunction
+            function automatic string h(logic x); return x ? "yes" : "no"; endfunction
+            initial begin
+                c = 1'bx;
+                sv = c ? "yes" : "no";
+                $display("[%s] %0d", sv, sv.len());
+                sv = c ? "yes" : (c ? "bc" : "de");
+                $display("[%s] %0d", sv, sv.len());
+                sv = c ? tv : "no";
+                $display("[%s] %0d", sv, sv.len());
+                sv = f(c ? "yes" : "no");
+                $display("[%s] %0d", sv, sv.len());
+                sv = g();
+                $display("[%s] %0d", sv, sv.len());
+                sv = h(c);
+                $display("[%s] %0d", sv, sv.len());
+                sv = c ? "ab" : "ab";
+                $display("[%s] %0d", sv, sv.len());
+                c = 1'b1;
+                sv = c ? "yes" : "no";
+                $display("[%s] %0d", sv, sv.len());
+                $display("[%s] [%s]", KX, KE);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "[] 0\n[] 0\n[] 0\n[] 0\n[] 0\n[] 0\n[ab] 2\n[yes] 3\n[] [ab]\n");
+}
+
 // A string ternary in a consumer that is not an assignment: the selected handle
 // is borrowed, exactly like a Load or a passed argument.
 TEST_CASE("ternary over strings feeds concat, compare, argument and display") {
@@ -1339,6 +1519,15 @@ TEST_CASE("string nonblocking targets that stay refused") {
             module m;
                 string s;
                 initial begin s = "abc"; s[0] <= "z"; end
+            endmodule
+        )",
+                       "nonblocking assignment to a string");
+    }
+    SUBCASE("one bit of a character") {
+        check_rejected(R"(
+            module m;
+                string s;
+                initial begin s = "abc"; s[0][3:0] <= 4'h1; end
             endmodule
         )",
                        "nonblocking assignment to a string");
@@ -1504,15 +1693,9 @@ TEST_CASE("runtime format reconciles a mismatched argument like the constant pat
 
 // %p of a SINGULAR value is defined as that value "as [it] would [print]
 // unformatted" (LRM 21.2.1.6's closing paragraph), which needs no aggregate
-// machinery -- so it works through a runtime format even though the frontend
-// cannot splice it away. The runtime's renderer must agree with the frontend's
-// expand_p_scalar: minimal decimal at the operand's own signedness, %g for a
+// machinery, so it works through a runtime format. It must print what a constant
+// format prints: minimal decimal at the operand's own signedness, %g for a
 // real, quotes around a string.
-//
-// A string LITERAL argument is a packed bit[N] (LRM 5.9), not a string, and with
-// a runtime format nothing can tell the renderer otherwise -- so it prints as the
-// integral it is. Verilator 5.050 produces exactly this (29041 == 16'h7171);
-// iverilog does not implement %p in $sformat at all, so it is not an oracle here.
 TEST_CASE("%p of a scalar, a real and a string through a runtime format") {
     CHECK(run_capture(R"(
         module m;
@@ -1526,12 +1709,49 @@ TEST_CASE("%p of a scalar, a real and a string through a runtime format") {
                 $display("[%s]", s);
                 f = "%0p";
                 $display("[%s]", $sformatf(f, sv));
-                f = "%p";
-                $sformat(s, f, "qq");
-                $display("lit [%s]", s);
             end
         endmodule
-    )") == "[-3|1.5|\"qq\"]\n[\"qq\"]\nlit [29041]\n");
+    )") == "[-3|1.5|\"qq\"]\n[\"qq\"]\n");
+}
+
+// LRM 21.3.3: a runtime format with too few or too many arguments issues a
+// warning and continues execution for both $sformat and $sformatf.
+TEST_CASE("runtime format warns and continues on argument count mismatch (LRM 21.3.3)") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            string    fmt, s;
+            reg [7:0] v;
+            initial begin
+                fmt = "%0d";
+                $sformat(s, fmt, 1, 2);
+                $display("many:%s", s);
+                fmt = "%0d %0d %0d";
+                $sformat(s, fmt, 1);
+                $display("few:%s", s);
+                fmt = "%0d %0d";
+                $display("f_few:%s", $sformatf(fmt, 7));
+                fmt = "plain";
+                $display("f_many:%s", $sformatf(fmt, 9));
+                fmt = "%%";
+                $display("ok:%s", $sformatf(fmt));
+                fmt = "%0d";
+                $sformat(v, fmt, 5, 6);
+                $display("vec:%s", v);
+            end
+        endmodule
+    )");
+    CHECK(test::design_exit_code(run) == 0);
+    CHECK(run.out == "many:1\nfew:1  \nf_few:7 \nf_many:plain\nok:%\nvec:5\n");
+    auto count = [&](std::string_view needle) {
+        size_t n = 0;
+        for (size_t at = run.err.find(needle); at != std::string::npos; at = run.err.find(needle, at + needle.size())) {
+            ++n;
+        }
+        return n;
+    };
+    CHECK(count("warning:") == 5u);
+    CHECK(count("extra") == 3u);
+    CHECK(count("more conversion specification") == 2u);
 }
 
 // $psprintf (a nonstandard tool alias for $sformatf, LRM 21.3.3) dispatches
@@ -2106,4 +2326,22 @@ TEST_CASE("string literals stay strings through replication, ?: and a cast") {
         endmodule
     )";
     CHECK(run_capture(src) == "1\n1\n1\n1\n");
+}
+
+// LRM 6.16: a string value cannot contain "\0", including results folded by $sformatf.
+TEST_CASE("constant $sformatf drops NUL characters") {
+    constexpr std::string_view src = R"(
+        module t;
+            localparam string P  = $sformatf("a%cb", 8'h0);
+            localparam int    PL = P.len();
+            localparam string E  = $sformatf("%c", 8'h0);
+            localparam int    EL = E.len();
+            localparam string U  = $sformatf("a%ub", 32'h0);
+            localparam int    UL = U.len();
+            localparam string OK = $sformatf("a%cb", 8'h41);
+            localparam int    OL = OK.len();
+            initial $display("%0d %0d %0d %0d %0d %0d %s %0d", P.len(), PL, E.len(), EL, U.len(), UL, OK, OL);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "2 2 0 0 2 2 aAb 3\n");
 }

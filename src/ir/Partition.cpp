@@ -103,7 +103,8 @@ private:
             const auto        root   = static_cast<uint32_t>(d_.roots.size());
             const std::string prefix = single ? std::string() : top.name + ".";
             const uint32_t    tu = add_unit(UnitKind::Module, top.def_name, UnitPos{ .root = root, .prefix = prefix });
-            d_.roots.push_back(Root{ .unit = UnitId{ tu }, .name = top.name, .prefix = prefix });
+            d_.roots.push_back(
+              Root{ .unit = UnitId{ tu }, .name = top.name, .hier_name = top.hier_name, .prefix = prefix });
             note_scope(top.id, tu);
 
             // (scope, its unit, next child)
@@ -127,7 +128,8 @@ private:
                                           .prefix = pos_[parent].prefix + child.name + "." };
                 pos.path.push_back(slot);
                 const uint32_t cu = add_unit(UnitKind::Module, child.def_name, std::move(pos), parent);
-                d_.units[parent].children.push_back(ChildSlot{ .unit = UnitId{ cu }, .name = child.name });
+                d_.units[parent].children.push_back(
+                  ChildSlot{ .unit = UnitId{ cu }, .name = child.name, .hier_name = child.hier_name });
                 note_scope(child.id, cu);
                 stack.push_back(Frame{ .scope = &child, .unit = cu });
             }
@@ -161,6 +163,7 @@ private:
         for (const Attribution::PortAlias& pa : a_.port_aliases) {
             const auto [u, k] = add(pa.scope, pa.port, BoundPort::Kind::Signal, static_cast<uint32_t>(pa.target));
             d_.units[u].bound_ports[k].declared = true;
+            d_.units[u].bound_ports[k].vcd      = pa.vcd;
             alias_[u].try_emplace(static_cast<uint32_t>(pa.target), k);
         }
         for (const Attribution::IfacePort& ip : a_.iface_ports) {
@@ -562,6 +565,16 @@ private:
         uint32_t     u_;
     };
 
+    // What an extern declaration says of `target`: what code needs of its storage.
+    // How the target is declared for a dump is left out, so that instances
+    // connected to differently declared signals stay one unit.
+    static SignalInfo extern_shape(const SignalInfo& target) {
+        SignalInfo shape = target;
+        shape.dir        = SignalInfo::Direction::Internal;
+        shape.vcd        = {};
+        return shape;
+    }
+
     uint32_t signal_in(uint32_t u, uint32_t g) {
         assert(g < sig_.size());
         const Slot& s = sig_[g];
@@ -573,8 +586,7 @@ private:
             Unit&             unit   = d_.units[u];
             const auto        imp    = static_cast<uint32_t>(unit.imports.size());
             const SignalInfo& target = d_.units[s.unit].signals[s.local].info;
-            SignalInfo        shape  = target;
-            shape.dir                = SignalInfo::Direction::Internal;
+            SignalInfo        shape  = extern_shape(target);
             if (const auto port = alias_[u].find(g); port != alias_[u].end()) {
                 // Declared by the port, so shaped like the port: the parent's
                 // name and location for the net differ between instances.
@@ -607,8 +619,7 @@ private:
             const SignalInfo& target = d_.units[s.unit].signals[s.local].info;
             unit.imports.push_back(
               Import{ .kind = Import::Kind::Representative, .unit = UnitId{ s.unit }, .member = target.name });
-            SignalInfo shape = target;
-            shape.dir        = SignalInfo::Direction::Internal;
+            SignalInfo shape = extern_shape(target);
             it->second       = static_cast<uint32_t>(unit.signals.size());
             unit.signals.push_back(UnitSignal{ .info = std::move(shape), .import = imp });
         }
@@ -922,7 +933,8 @@ private:
         for (size_t k = 0; k < a.children.size(); ++k) {
             const ChildSlot& x = a.children[k];
             const ChildSlot& y = b.children[k];
-            if (x.name != y.name || x.bindings != y.bindings || x.process_pos != y.process_pos) {
+            if (x.name != y.name || x.hier_name != y.hier_name || x.bindings != y.bindings ||
+                x.process_pos != y.process_pos) {
                 return false;
             }
         }

@@ -110,6 +110,11 @@ TEST_CASE("exit status: a $fatal still runs the final blocks, as iverilog does")
     CHECK(r.status == 1);
 }
 
+TEST_CASE("exit status: a $finish with a run-time level leaves status 0") {
+    CHECK(run(with_body("int lv = 2; $finish(lv);")).status == 0);
+    CHECK(run(with_body("int lv = 3; $finish(lv);")).status == 0);
+}
+
 TEST_CASE("exit status: only $fatal changes it") {
     for (const char* const body : {
            "$finish;",

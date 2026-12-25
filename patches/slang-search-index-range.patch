@@ -1,0 +1,53 @@
+diff --git a/source/ast/builtins/ArrayMethods.cpp b/source/ast/builtins/ArrayMethods.cpp
+index c58da62e5..f8584183e 100644
+--- a/source/ast/builtins/ArrayMethods.cpp
++++ b/source/ast/builtins/ArrayMethods.cpp
+@@ -246,6 +246,18 @@ public:
+     }
+ };
+ 
++// The index that a locator or unique_index method reports for the element at `pos` (LRM 7.12.1,
++// 7.12.4 "the actual array indices"). A fixed-size unpacked array numbers its elements by its
++// range, from the left bound; a queue or dynamic array numbers them from 0.
++static int32_t elementIndex(const Type& type, int64_t pos) {
++    const Type& t = type.getCanonicalType();
++    if (t.kind != SymbolKind::FixedSizeUnpackedArrayType)
++        return int32_t(pos);
++
++    const ConstantRange range = t.as<FixedSizeUnpackedArrayType>().range;
++    return range.isDescending() ? range.left - int32_t(pos) : range.left + int32_t(pos);
++}
++
+ class ArrayLocatorMethod : public SystemSubroutine {
+ public:
+     enum Mode { All, First, Last } mode;
+@@ -331,7 +343,8 @@ public:
+                             if (mode == Last)
+                                 dist = std::ranges::distance(begin, end) - dist - 1;
+ 
+-                            results.emplace_back(SVInt(32, (uint64_t)dist, true));
++                            results.emplace_back(
++                                SVInt(32, uint64_t(elementIndex(*args[0]->type, dist)), true));
+                         }
+                         else {
+                             results.emplace_back(*it);
+@@ -502,7 +515,8 @@ public:
+                 auto cv = iterExpr->eval(context);
+                 if (seen.emplace(cv).second) {
+                     if (isIndexed && !arr.isMap())
+-                        result.emplace_back(SVInt(32, index, true));
++                        result.emplace_back(
++                            SVInt(32, uint64_t(elementIndex(*args[0]->type, index)), true));
+                     else if (isIndexed)
+                         result.emplace_back(it.key());
+                     else
+@@ -516,7 +530,8 @@ public:
+             for (auto it = begin(arr); it != end(arr); ++it, ++index) {
+                 if (seen.emplace(*it).second) {
+                     if (isIndexed && !arr.isMap())
+-                        result.emplace_back(SVInt(32, index, true));
++                        result.emplace_back(
++                            SVInt(32, uint64_t(elementIndex(*args[0]->type, index)), true));
+                     else if (isIndexed)
+                         result.emplace_back(it.key());
+                     else

@@ -6,6 +6,7 @@
 
 // File and console I/O, $monitor and $strobe, $readmem, plusargs, $system and DPI helpers.
 
+#include "Format.h"
 #include "NumberText.h"
 #include "RuntimeInternal.h"
 #include "Sequence.h"
@@ -14,6 +15,7 @@ using namespace rt_internal;
 
 namespace rt_internal {
 
+std::array<Stream, 31>   mcd_channels;
 std::vector<Stream>      fd_streams;
 MonitorState             g_monitor;
 std::vector<void*>       g_strobe_queue;
@@ -39,6 +41,12 @@ constexpr int32_t kFdBit = static_cast<int32_t>(0x80000000u);
 // unpack_ascii. Mirrors the $readmem / $dumpfile split (rt_readmem / vcd_open).
 std::string read_ascii_arg(const char* buf, uint32_t len, int32_t forward) {
     return forward != 0 ? std::string(buf, len) : unpack_ascii(buf, len);
+}
+
+// Like read_ascii_arg, but drops every NUL byte from a packed-ASCII vector
+// (LRM 6.16: converting to string removes "\0").
+std::string read_string_arg(const char* buf, uint32_t len, int32_t forward) {
+    return forward != 0 ? std::string(buf, len) : unpack_string(buf, len);
 }
 
 // Apply `op(stream, index)` to every open stream `desc` names (LRM 21.3.1): with bit
@@ -107,7 +115,7 @@ Stream* op_stream(int32_t fd) {
     return nullptr;
 }
 
-// One read operation on `fd`, `read(f)`, with its outcome recorded; `none` when `fd`
+// One read operation on `fd`, `read(stream)`, with its outcome recorded; `none` when `fd`
 // names no stream. A failed read sets errno, so one that leaves it 0 needs no look at
 // the stream, which is a locked call.
 template<typename T, typename Read>
@@ -123,17 +131,12 @@ T read_op(int32_t fd, T none, Read read) {
         s->stale = false;
     }
     errno            = 0;
-    const T   result = read(s->file);
+    const T   result = read(*s);
     const int code   = errno;
     // Reads that stopped at end of file did not fail.
     const bool failed = code != 0 && std::ferror(s->file) != 0 && std::feof(s->file) == 0;
     s->record(failed ? code : 0);
     return result;
-}
-
-// Write `out` to one stream; -> the errno of a failure, or 0.
-int write_error(std::FILE* f, const std::string& out) {
-    return std::fwrite(out.data(), 1, out.size(), f) != out.size() ? errno : 0;
 }
 
 // Store `count` bytes right-justified into a packed vector's planes: byte 0 (LSB)
@@ -305,7 +308,7 @@ void write_word_planes_wide(uint8_t* mm, uint8_t* z, uint32_t width, uint64_t* m
 // Write already-rendered bytes to a descriptor: an FD's stream, or every set
 // channel of an MCD (LRM §21.3.4).
 void write_raw(int32_t desc, const std::string& out) {
-    for_each_stream(desc, [&](Stream& s, uint32_t) { s.record(write_error(s.file, out)); });
+    for_each_stream(desc, [&](Stream& s, uint32_t) { s.record(s.write(out)); });
 }
 
 } // namespace
@@ -320,23 +323,31 @@ extern "C" void rt_fwrite(int32_t desc, const char* fmt, uint32_t fmt_len, uint3
 }
 
 extern "C" void rt_monitor_set(void* ramp, void* record) {
-    g_monitor.ramp    = ramp;
-    g_monitor.record  = record;
-    g_monitor.enabled = true;
-    g_monitor.has     = true;
-    g_monitor.primed  = false; // print at the first settled instant
+    g_monitor.ramp   = ramp;
+    g_monitor.record = record;
+    g_monitor.has    = true;
+    g_monitor.primed = false; // print at the first settled instant
     g_monitor.last.clear();
 }
 
-extern "C" void rt_monitor_enable(int32_t on) {
+// The monitor flag is one for the whole simulation (LRM 21.2.3): a new $monitor
+// does not change it, and $monitoroff before the first $monitor still turns it off.
+extern "C" void rt_monitor_off() {
+    g_monitor.enabled = false;
+}
+
+// $monitoron turns the flag on and, when a list is set up, returns its body for
+// the caller to run at once, so the display is immediate (LRM 21.2.3). A call
+// that turns the flag on from off also makes that display the baseline of the
+// end-of-step check, so the values are not displayed again in the same step.
+extern "C" void* rt_monitor_on() {
+    g_monitor.rebase  = !g_monitor.enabled;
+    g_monitor.enabled = true;
     if (!g_monitor.has) {
-        return;
+        return nullptr;
     }
-    g_monitor.enabled = (on != 0);
-    if (on != 0) {
-        g_monitor.primed = false; // $monitoron reprints the current values
-        g_monitor.last.clear();
-    }
+    g_monitor.immediate = true;
+    return g_monitor.ramp;
 }
 
 extern "C" void* rt_monitor_active_ramp() {
@@ -349,10 +360,10 @@ extern "C" void* rt_monitor_active_record() {
 
 namespace {
 
-// rt_arg flags bit 3: a bare $time / $stime / $realtime call.
-constexpr uint32_t kArgTime = 8;
+// rt_arg flags bit 3: an argument a monitor does not compare.
+constexpr uint32_t kArgUnwatched = 8;
 
-// The bytes that identify the values of every argument except the time calls, in
+// The bytes that identify the values of every argument a monitor compares, in
 // argument order: what $monitor compares from one time step to the next. A value
 // is its planes (a real its bit pattern, a string its characters), so two values
 // that print alike but differ, such as a %c of a vector whose high bits changed,
@@ -361,7 +372,7 @@ std::string monitor_key_image(uint32_t argc, const rt_arg* argv) {
     std::string key;
     for (uint32_t k = 0; k < argc; ++k) {
         const rt_arg& a = argv[k];
-        if ((a.flags & kArgTime) != 0) {
+        if ((a.flags & kArgUnwatched) != 0) {
             continue;
         }
         if ((a.flags & 2u) != 0) {
@@ -384,16 +395,24 @@ std::string monitor_key_image(uint32_t argc, const rt_arg* argv) {
 } // namespace
 
 // $monitor's print (LRM 21.2.2): a monitor prints when an argument other than
-// $time, $stime or $realtime changes value, and once when it is armed or
-// re-enabled (`primed`). Change is a change of value, not of rendered text.
+// $time, $stime or $realtime changes value, and once when it is armed (`primed`).
+// Change is a change of value, not of rendered text. The display of $monitoron
+// (`immediate`) prints whatever the values are.
 extern "C" void rt_monitor_emit(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv) {
     io_ensure_init();
     std::string key = monitor_key_image(argc, argv);
-    if (g_monitor.primed && key == g_monitor.last) {
-        return;
+    if (std::exchange(g_monitor.immediate, false)) {
+        if (g_monitor.rebase) {
+            g_monitor.primed = true;
+            g_monitor.last   = std::move(key);
+        }
+    } else {
+        if (g_monitor.primed && key == g_monitor.last) {
+            return;
+        }
+        g_monitor.primed = true;
+        g_monitor.last   = std::move(key);
     }
-    g_monitor.primed = true;
-    g_monitor.last   = std::move(key);
     std::string out;
     render(out, { fmt, fmt_len }, argc, argv);
     write_raw(desc, out);
@@ -414,7 +433,7 @@ extern "C" void* rt_strobe_pop() {
 
 extern "C" int32_t rt_fopen_mcd(const char* name_buf, uint32_t name_len, int32_t name_fwd) {
     io_ensure_init();
-    const std::string path = read_ascii_arg(name_buf, name_len, name_fwd);
+    const std::string path = read_string_arg(name_buf, name_len, name_fwd);
     // Claim the lowest free channel; bit 0 is the reserved standard output.
     for (int b = 1; b < 31; ++b) {
         if (mcd_channels[b].file == nullptr) {
@@ -435,8 +454,8 @@ extern "C" int32_t rt_fopen_mcd(const char* name_buf, uint32_t name_len, int32_t
 extern "C" int32_t rt_fopen_fd(const char* name_buf, uint32_t name_len, int32_t name_fwd,
                                const char* mode_buf, uint32_t mode_len, int32_t mode_fwd) {
     io_ensure_init();
-    const std::string path = read_ascii_arg(name_buf, name_len, name_fwd);
-    std::string mode = read_ascii_arg(mode_buf, mode_len, mode_fwd);
+    const std::string path = read_string_arg(name_buf, name_len, name_fwd);
+    std::string mode = read_string_arg(mode_buf, mode_len, mode_fwd);
     // Always binary. SystemVerilog file I/O is byte-oriented -- $fwrite emits the
     // bytes the format produced -- so a host that rewrites \n as \r\n on the way
     // out (Windows text mode) would make a design's output platform-dependent,
@@ -452,6 +471,17 @@ extern "C" int32_t rt_fopen_fd(const char* name_buf, uint32_t name_len, int32_t 
         return 0;
     }
     zero_fd_error = 0;
+    // As the C library reads a type: by its first letter, and "+" for update.
+    const bool   update = mode.find('+') != std::string::npos;
+    const bool   append = mode.front() == 'a';
+    const Stream stream{ .file     = f,
+                         .readable = update || mode.front() == 'r',
+                         .writable = update || mode.front() != 'r',
+                         .append   = append };
+    // LRM Table 21-6 opens for append "at EOF"; C libraries differ in where they start.
+    if (append) {
+        std::fseek(f, 0, SEEK_END);
+    }
     // Reuse a slot emptied by $fclose before growing the table; indices 0..2 are
     // the reserved standard streams.
     uint32_t idx = 3;
@@ -459,9 +489,9 @@ extern "C" int32_t rt_fopen_fd(const char* name_buf, uint32_t name_len, int32_t 
         ++idx;
     }
     if (idx == fd_streams.size()) {
-        fd_streams.push_back({ f });
+        fd_streams.push_back(stream);
     } else {
-        fd_streams[idx] = { f };
+        fd_streams[idx] = stream;
     }
     return kFdBit | static_cast<int32_t>(idx);
 }
@@ -497,13 +527,13 @@ extern "C" int32_t rt_system(const char* cmd_buf, uint32_t cmd_len, int32_t cmd_
         // exists). LRM §20.17.1.
         return std::system(nullptr);
     }
-    const std::string cmd = read_ascii_arg(cmd_buf, cmd_len, cmd_fwd);
+    const std::string cmd = read_string_arg(cmd_buf, cmd_len, cmd_fwd);
     return std::system(cmd.c_str());
 }
 
 extern "C" int32_t rt_fgetc(int32_t fd) {
     io_ensure_init();
-    return read_op(fd, -1, [](std::FILE* f) { return std::fgetc(f); });
+    return read_op(fd, -1, [](Stream& s) { return s.get(); });
 }
 
 extern "C" int32_t rt_ungetc(int32_t c, int32_t fd) {
@@ -512,15 +542,19 @@ extern "C" int32_t rt_ungetc(int32_t c, int32_t fd) {
     if (s == nullptr) {
         return -1;
     }
-    const int result = std::ungetc(c, s->file);
-    s->record(result == EOF ? EINVAL : 0); // ungetc sets no errno
-    return result;
+    if (!s->readable || c == EOF) {
+        s->record(s->readable ? EINVAL : EBADF);
+        return -1;
+    }
+    s->unget(c);
+    s->record(0);
+    return 0;
 }
 
 extern "C" int32_t rt_feof(int32_t fd) {
     io_ensure_init();
     const Stream* const s = fd_stream(fd);
-    return (s == nullptr || std::feof(s->file) != 0) ? 1 : 0;
+    return (s == nullptr || s->eof) ? 1 : 0;
 }
 
 extern "C" int32_t rt_ftell(int32_t fd) {
@@ -529,7 +563,7 @@ extern "C" int32_t rt_ftell(int32_t fd) {
     if (s == nullptr) {
         return -1;
     }
-    const long pos = std::ftell(s->file);
+    const long pos = s->tell();
     s->record(pos < 0 ? errno : 0);
     return static_cast<int32_t>(pos);
 }
@@ -555,8 +589,13 @@ extern "C" int32_t rt_fseek(int32_t fd, int32_t offset, int32_t operation) {
             s->record(EINVAL);
             return -1;
     }
-    const bool failed = std::fseek(s->file, offset, whence) != 0;
+    const bool failed = !s->seek(offset, whence);
     s->record(failed ? errno : 0);
+    // mcd_channels[0] and fd_streams[1] share stdout, so repositioning stdout
+    // resets mcd_channels[0]'s cached access state.
+    if (!failed && s == &fd_streams[1]) {
+        mcd_channels[0].last = Stream::Access::Positioned;
+    }
     return failed ? -1 : 0;
 }
 
@@ -572,9 +611,9 @@ extern "C" int32_t rt_fgets(uint8_t* mm, uint8_t* z, uint32_t width, int32_t fd,
     // §21.3.4).
     std::vector<uint8_t> line;
     line.reserve(capacity);
-    read_op(fd, 0, [&](std::FILE* f) {
+    read_op(fd, 0, [&](Stream& s) {
         while (line.size() < capacity) {
-            const int c = std::fgetc(f);
+            const int c = s.get();
             if (c == EOF) {
                 break;
             }
@@ -631,9 +670,9 @@ extern "C" void rt_sformat_str(rt_string*           dst,
 extern "C" int32_t rt_fgets_str(rt_string* dst, int32_t fd, uint32_t limit, const rt_alloc_site* site) {
     io_ensure_init();
     std::string line;
-    read_op(fd, 0, [&](std::FILE* f) {
+    read_op(fd, 0, [&](Stream& s) {
         while (limit == 0 || line.size() < limit) {
-            const int c = std::fgetc(f);
+            const int c = s.get();
             if (c == EOF) {
                 break;
             }
@@ -689,14 +728,14 @@ namespace {
 // A character source for the scan engine: a file ($fscanf) or an in-memory buffer
 // ($sscanf), with one character of pushback.
 struct ScanSource {
-    std::FILE*     f   = nullptr;
-    const uint8_t* buf = nullptr;
-    size_t         len = 0;
-    size_t         pos = 0;
+    Stream*        file = nullptr;
+    const uint8_t* buf  = nullptr;
+    size_t         len  = 0;
+    size_t         pos  = 0;
 
     int get() {
-        if (f != nullptr) {
-            return std::fgetc(f);
+        if (file != nullptr) {
+            return file->get();
         }
         return pos < len ? buf[pos++] : EOF;
     }
@@ -704,15 +743,15 @@ struct ScanSource {
         if (c == EOF) {
             return;
         }
-        if (f != nullptr) {
-            std::ungetc(c, f);
+        if (file != nullptr) {
+            file->unget(c);
         } else if (pos > 0) {
             --pos;
         }
     }
     // A null character is white space for $sscanf alone (LRM 21.3.4.3).
     bool is_ws(int c) const {
-        return scan_ws(c) || (c == 0 && f == nullptr);
+        return scan_ws(c) || (c == 0 && file == nullptr);
     }
 };
 
@@ -724,10 +763,149 @@ void skip_ws(ScanSource& src) {
     src.unget(c);
 }
 
+// What one conversion read: the planes of an integral value, a real one, or text.
+struct ScanField {
+    std::vector<uint64_t> must;
+    std::vector<uint64_t> may;
+    std::vector<uint64_t> z;
+    uint32_t              digit_bits = 0; // of a based number, for its size as a string
+    double                real       = 0.0;
+    bool                  unknown    = false; // the value is 'bx, in the planes too
+    std::string           text; // the characters of %s and of a real number
+
+    // `words` is enough for the packed destinations. A number for another destination grows.
+    explicit ScanField(uint32_t words) : must(words), may(words), z(words) {}
+
+    void clear() {
+        std::fill(must.begin(), must.end(), 0);
+        std::fill(may.begin(), may.end(), 0);
+        std::fill(z.begin(), z.end(), 0);
+        digit_bits = 0;
+        real       = 0.0;
+        unknown    = false;
+        text.clear();
+    }
+    // The value 'bx: 0 where there is no x (LRM 6.3.1, 6.12.1), and an empty string (LRM 6.16).
+    void set_unknown() {
+        clear();
+        unknown = true;
+        std::fill(may.begin(), may.end(), ~uint64_t{ 0 });
+    }
+    NumberPlanes planes() {
+        return { must.data(), may.data(), z.data(), static_cast<uint32_t>(must.size()) };
+    }
+};
+
+// Reads the number of the conversion `conv` (LRM Table 21-7), at most `maxw` characters unless
+// that is 0. False when they are none: a matching failure, or the end of the input when `at_end`.
+// The number is for `dest`, null when it is not assigned: a string or a real one keeps every
+// digit, however many there are.
+bool read_number(ScanSource&        src,
+                 char               conv,
+                 uint32_t           maxw,
+                 const rt_scan_arg* dest,
+                 ScanField&         field,
+                 bool&              at_end) {
+    const auto characters = [&](auto&& take) {
+        uint32_t used = 0;
+        int      c;
+        while ((c = src.get()) != EOF && (maxw == 0 || used < maxw) && take(c)) {
+            ++used;
+        }
+        src.unget(c);
+        at_end = used == 0 && c == EOF;
+    };
+    if (clotho::ScanSpec::is_real(conv)) {
+        RealReader number(/*underscores=*/false);
+        characters([&](int c) {
+            if (!number.take(c)) {
+                return false;
+            }
+            field.text.push_back(static_cast<char>(c));
+            return true;
+        });
+        if (!number.complete()) {
+            return false;
+        }
+        field.real = text_to_real(field.text.data(), field.text.data() + field.text.size());
+        return true;
+    }
+    const bool   whole  = dest != nullptr && (dest->flags & (rt_scan_string | rt_scan_real)) != 0;
+    NumberReader number = NumberReader::conversion(conv, field.planes());
+    characters([&](int c) {
+        if (whole && number.full()) {
+            const size_t words = field.must.size() + 1;
+            field.must.resize(words);
+            field.may.resize(words);
+            field.z.resize(words);
+            number.widen(field.planes());
+        }
+        return number.take(c);
+    });
+    number.finish();
+    field.digit_bits = number.digit_bits();
+    return number.digits() != 0;
+}
+
+// Stores what the conversion `conv` read into its destination, converted to its type as a cast
+// converts it (docs/LRM_NOTES.md, note 267). A value shorter than a packed destination is
+// zero-extended, also when its first digit is x or z, which the LRM leaves open.
+void store_field(const rt_scan_arg& a, char conv, ScanField& field) {
+    const auto words = static_cast<uint32_t>(field.must.size());
+    const bool real  = clotho::ScanSpec::is_real(conv);
+    if ((a.flags & rt_scan_string) != 0) {
+        assert(a.str != nullptr && "a string destination carries its handle");
+        assert(!real && "a real number does not convert to a string");
+        if (conv == 's') {
+            store_string_value(a.str, field.text.data(), field.text.size(), a.site);
+        } else {
+            const std::string s = numeric_to_string(field.must.data(), words, conv == 'd', field.digit_bits);
+            rt_string_assign_bytes(a.str, s.data(), s.size(), a.site);
+        }
+        return;
+    }
+    if ((a.flags & rt_scan_real) != 0) {
+        assert(conv != 's' && "text does not convert to a real");
+        if (a.width == 32) {
+            const float v =
+              real ? static_cast<float>(field.real) : wide_to_float(field.must.data(), words * 64, conv == 'd');
+            std::memcpy(a.mm, &v, sizeof(v));
+        } else {
+            const double v = real ? field.real : wide_to_double(field.must.data(), words * 64, conv == 'd');
+            std::memcpy(a.mm, &v, sizeof(v));
+        }
+        return;
+    }
+    if (real) {
+        if (std::isinf(field.real)) {
+            field.set_unknown(); // no integer is nearest to it
+        }
+        if (!field.unknown) {
+            real_to_words(field.real, field.must.data(), words);
+            field.may = field.must;
+        }
+    }
+    if (conv == 's') {
+        // Right-justified (byte 0 is the last character) and cut to the width.
+        const size_t keep = std::min(field.text.size(), field.must.size() * 8);
+        for (size_t k = 0; k < keep; ++k) {
+            const auto c = static_cast<uint8_t>(field.text[field.text.size() - 1 - k]);
+            field.must[k / 8] |= static_cast<uint64_t>(c) << (8 * (k % 8));
+        }
+        std::copy(field.must.begin(), field.must.end(), field.may.begin());
+    }
+    const bool narrow = (a.flags & rt_scan_narrow) != 0;
+    if (a.width > 64) {
+        write_word_planes_wide(a.mm, a.z, a.width, field.must.data(), field.may.data(), field.z.data(), narrow);
+    } else {
+        write_word_planes(a.mm, a.z, a.width, field.must[0], field.may[0], field.z[0], narrow);
+    }
+}
+
 // The $fscanf / $sscanf engine (LRM §21.3.4). Walks `fmt`, matching literal text
 // and whitespace against `src` and converting each %-directive into the next
-// output descriptor. Supports d/o/b/h/x (with x/z digits), c, and s, plus `*` suppression and an optional maximum field
-// width. Returns the number of stored conversions, or -1 if the input is exhausted before the first conversion
+// output descriptor. Supports d/o/b/h/x (with x/z digits), e/f/g, c, and s, plus `*` suppression and an optional maximum
+// field width. Returns the number of stored conversions, or -1 if the input is exhausted before the first conversion
 // (matching $fscanf's EOF result). Unsupported conversions are rejected by the frontend, so `fmt` only carries the
 // above.
 int32_t scan_run(ScanSource& src, std::string_view fmt, uint32_t argc, const rt_scan_arg* args) {
@@ -743,17 +921,11 @@ int32_t scan_run(ScanSource& src, std::string_view fmt, uint32_t argc, const rt_
     bool input_failed = false;
     bool converted    = false;
 
-    // Value planes accumulate into word arrays sized to the widest target: a
-    // target wider than 64 bits assembles multi-word, a <= 64-bit target uses
-    // word 0 and reduces to the scalar accumulation. write_word_planes masks each
-    // conversion to its own arg's width.
-    uint32_t words = 1;
+    uint32_t words = 1; // of the widest packed target
     for (uint32_t k = 0; k < argc; ++k) {
         words = std::max(words, plane_words(args[k].width));
     }
-    std::vector<uint64_t> must(words);
-    std::vector<uint64_t> may(words);
-    std::vector<uint64_t> z(words);
+    ScanField field(words);
 
     const char* const end = fmt.data() + fmt.size();
     for (const char* p = fmt.data(); p != end; ++p) {
@@ -779,6 +951,8 @@ int32_t scan_run(ScanSource& src, std::string_view fmt, uint32_t argc, const rt_
             break;
         }
         if (*p == '%') {
+            // LRM 21.3.4.3: white space leading a descriptor is ignored, and Table 21-7 lists %.
+            skip_ws(src);
             const int c = src.get();
             if (c != '%') {
                 if (c == EOF) {
@@ -790,129 +964,48 @@ int32_t scan_run(ScanSource& src, std::string_view fmt, uint32_t argc, const rt_
             continue;
         }
 
-        bool suppress = false;
-        if (*p == '*') {
-            suppress = true;
-            ++p;
-        }
-        uint32_t maxw = 0;
-        while (p != end && *p >= '0' && *p <= '9') {
-            maxw = maxw * 10 + static_cast<uint32_t>(*p - '0');
-            ++p;
-        }
-        if (p == end) {
+        const clotho::ScanSpec spec = clotho::parse_scan_spec({ p, static_cast<size_t>(end - p) });
+        if (!spec.ok) {
             break;
         }
-        const char conv = *p;
+        p += spec.length - 1;
+        const char               conv = spec.conv;
+        const rt_scan_arg* const dest = !spec.suppress && ai < argc ? &args[ai] : nullptr;
 
-        std::fill(must.begin(), must.end(), 0);
-        std::fill(may.begin(), may.end(), 0);
-        std::fill(z.begin(), z.end(), 0);
+        field.clear();
         bool ok = false;
-        // A numeric conversion into a `string` destination converts the value to a
-        // string (numeric_to_string); its digits may outgrow the planes, which are
-        // sized to the packed targets, so they grow as the digits arrive.
-        const bool str_dest   = !suppress && ai < argc && (args[ai].flags & 2u) != 0;
-        uint32_t   digit_bits = 0;
-        // The %s token bytes, kept verbatim past the plane packing: a string-object
-        // destination stores these, not the planes.
-        std::vector<uint8_t> tok;
-
         if (conv == 'c') {
             const int c = src.get();
-            if (c == EOF) {
-                input_failed = true;
-            } else {
-                converted        = true;
-                must[0] = may[0] = static_cast<uint8_t>(c);
-                ok               = true;
+            if (c != EOF) {
+                field.must[0] = field.may[0] = static_cast<uint8_t>(c);
+                ok                           = true;
             }
+            input_failed = !ok;
         } else if (conv == 's') {
             skip_ws(src);
             int c;
-            while ((c = src.get()) != EOF && !src.is_ws(c)) {
-                if (maxw != 0 && tok.size() >= maxw) {
-                    src.unget(c);
-                    break;
-                }
-                tok.push_back(static_cast<uint8_t>(c));
-            }
-            if (src.is_ws(c)) {
-                src.unget(c);
-            }
-            if (tok.empty()) {
-                // After the whitespace skip a non-EOF character joins the token,
-                // so an empty token IS input ending at this directive.
-                input_failed = true;
-            } else {
-                converted = true;
-                // Right-justify the token bytes (byte 0 = last char) into `must`,
-                // capped at the widest target; write_word_planes masks to width.
-                const size_t cap  = static_cast<size_t>(words) * 8;
-                const size_t keep = tok.size() < cap ? tok.size() : cap;
-                for (size_t k = 0; k < keep; ++k) {
-                    must[k / 8] |= static_cast<uint64_t>(tok[tok.size() - 1 - k]) << (8 * (k % 8));
-                }
-                std::copy(must.begin(), must.end(), may.begin());
-                ok = true;
-            }
-        } else {
-            // Numeric (LRM Table 21-7). A value shorter than the target is zero-extended, also
-            // when its first digit is x or z, which the LRM leaves open.
-            skip_ws(src);
-            const auto   planes = [&] { return NumberPlanes{ must.data(), may.data(), z.data(), words }; };
-            NumberReader number = NumberReader::conversion(conv, planes());
-            uint32_t used = 0; // characters of the field, which the width limits
-            int      c;
-            while ((c = src.get()) != EOF && (maxw == 0 || used < maxw)) {
-                if (str_dest && number.full()) {
-                    ++words;
-                    must.resize(words);
-                    may.resize(words);
-                    z.resize(words);
-                    number.widen(planes());
-                }
-                if (!number.take(c)) {
-                    break;
-                }
-                ++used;
+            while ((c = src.get()) != EOF && !src.is_ws(c) && (spec.width == 0 || field.text.size() < spec.width)) {
+                field.text.push_back(static_cast<char>(c));
             }
             src.unget(c);
-            number.finish();
-            digit_bits   = number.digit_bits();
-            ok           = number.digits() != 0;
-            converted    = converted || ok;
-            input_failed = used == 0 && c == EOF;
+            // After the white space any character is one of the text, so without one the input ended.
+            ok           = !field.text.empty();
+            input_failed = !ok;
+        } else {
+            skip_ws(src);
+            ok = read_number(src, conv, spec.width, dest, field, input_failed);
         }
+        converted = converted || ok;
 
         if (!ok) {
             break; // conversion failed; stop like C scanf
         }
-        if (!suppress) {
-            if (ai >= argc) {
+        if (!spec.suppress) {
+            if (dest == nullptr) {
                 break; // more conversions than output args
             }
-            const rt_scan_arg& a = args[ai++];
-            if ((a.flags & 2u) != 0) {
-                // A `string` object destination (LRM 21.3.4.3): %s assigns the token
-                // verbatim, with no width cap, right-justification or padding; any
-                // other conversion stores its value cast to string.
-                assert(a.str != nullptr && "a string destination carries its handle");
-                if (conv == 's') {
-                    assert(!tok.empty() && "an empty %s token is an input failure, not a store");
-                    store_string_value(a.str, reinterpret_cast<char*>(tok.data()), tok.size(), a.site);
-                } else {
-                    const std::string s = numeric_to_string(must.data(), words, conv == 'd', digit_bits);
-                    rt_string_assign_bytes(a.str, s.data(), s.size(), a.site);
-                }
-            } else {
-                const bool narrow = (a.flags & 1u) != 0;
-                if (a.width > 64) {
-                    write_word_planes_wide(a.mm, a.z, a.width, must.data(), may.data(), z.data(), narrow);
-                } else {
-                    write_word_planes(a.mm, a.z, a.width, must[0], may[0], z[0], narrow);
-                }
-            }
+            store_field(*dest, conv, field);
+            ++ai;
             ++count;
         }
     }
@@ -926,9 +1019,9 @@ int32_t scan_run(ScanSource& src, std::string_view fmt, uint32_t argc, const rt_
 
 extern "C" int32_t rt_fscanf(int32_t fd, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_scan_arg* args) {
     io_ensure_init();
-    return read_op(fd, -1, [&](std::FILE* f) {
+    return read_op(fd, -1, [&](Stream& s) {
         ScanSource src;
-        src.f = f;
+        src.file = &s;
         return scan_run(src, { fmt, fmt_len }, argc, args);
     });
 }
@@ -970,10 +1063,10 @@ rt_timeformat_set(int32_t units, int32_t precision, const char* suffix, uint32_t
     timeformat.suffix.assign(suffix, suffix_len);
 }
 
-extern "C" void rt_fflush(int32_t desc) {
+extern "C" void rt_fflush(int32_t desc, int32_t has_arg) {
     io_ensure_init();
-    const auto flush = [](Stream& s, uint32_t) { s.record(std::fflush(s.file) != 0 ? errno : 0); };
-    if (desc != 0) {
+    const auto flush = [](Stream& s, uint32_t) { s.record(s.flush()); };
+    if (has_arg != 0) {
         for_each_stream(desc, flush);
         return;
     }
@@ -1152,6 +1245,9 @@ void mem_put(const MemDest& d, int64_t idx, uint64_t* must, uint64_t* may, uint6
     }
 }
 
+// XORed into an address, makes unsigned comparison order signed numbers.
+constexpr uint64_t kSignedOrder = uint64_t{ 1 } << 63;
+
 // The words of an unpacked array, or of the part of it that has storage.
 class ArrayWords {
 public:
@@ -1186,6 +1282,9 @@ public:
     }
     bool bounded() const {
         return true;
+    }
+    uint64_t flip() const {
+        return kSignedOrder;
     }
     // The address a file's `@` number stands for.
     int64_t address(uint64_t bits) const {
@@ -1236,9 +1335,6 @@ private:
     uint32_t             changed_ = 0;
 };
 
-// XORed into an address, makes unsigned comparison order signed numbers.
-constexpr uint64_t kSignedOrder = uint64_t{ 1 } << 63;
-
 // An associative array of integral index (LRM 21.4.1): every address of the index type names an
 // element, which a load creates when it is not there. An element is `leaves` slots of `stride`
 // bytes, the z plane `z_off` bytes into a slot (MemDest is the same layout for one element).
@@ -1285,7 +1381,8 @@ public:
         if (key_signed_) {
             return key_width_ >= 64 ? INT64_MAX : static_cast<int64_t>((uint64_t{ 1 } << (key_width_ - 1)) - 1);
         }
-        return key_width_ >= 63 ? INT64_MAX : static_cast<int64_t>((uint64_t{ 1 } << key_width_) - 1);
+        return key_width_ >= 64 ? static_cast<int64_t>(~uint64_t{ 0 })
+                                : static_cast<int64_t>((uint64_t{ 1 } << key_width_) - 1);
     }
     int64_t left() const {
         return lo();
@@ -1318,11 +1415,12 @@ public:
 
     // Creates the element at `addr`, if the index type has that address.
     bool open(int64_t addr) {
-        if (addr < lo() || addr > hi()) {
+        if (!has_address(addr)) {
             return false;
         }
-        // The index as a 2-state variable of its type holds it, sign-extended to whole words.
-        std::fill(index_.begin(), index_.end(), addr < 0 ? ~uint64_t{ 0 } : 0);
+        // The index as a 2-state variable of its type holds it, extended by its own signedness
+        // to whole words.
+        std::fill(index_.begin(), index_.end(), key_signed_ && addr < 0 ? ~uint64_t{ 0 } : 0);
         index_[0] = static_cast<uint64_t>(addr);
         select(static_cast<uint8_t*>(rt_assoc_put_raw(h_, ops_, index_.data(), &key_table_, alloc_)));
         return true;
@@ -1544,8 +1642,10 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
     // toward the highest, regardless of the range direction; a start-only form also
     // goes upward; a start>finish pair decrements. The direction persists across any
     // @addr directive in the file.
+    const uint64_t     flip  = sink.flip();
+    const auto         rank  = [&](int64_t at) { return static_cast<uint64_t>(at) ^ flip; };
     int64_t            addr  = a.has_start ? a.start : sink.first();
-    const AddressRange range = address_range(a, sink.lo(), sink.hi());
+    const AddressRange range = address_range(a, sink.lo(), sink.hi(), flip);
     const int64_t      dir   = range.step();
     // Loading stops at the finish address (if given) else the highest address; data
     // beyond that bound is ignored with a warning (LRM §21.4).
@@ -1560,11 +1660,14 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
     // The numbers the range the task names holds, one for each leaf of each of its words. A
     // file of another count is warned of, unless it gives addresses of its own (LRM 21.4). An
     // array with no end to fill, an associative array loaded from a start alone, has none.
-    const int64_t  leaves = order.leaves();
-    const __int128 range_words =
-      dir > 0 ? static_cast<__int128>(end) - addr + 1 : static_cast<__int128>(addr) - end + 1;
-    const __int128 expected = (range_words > 0 ? range_words : 0) * leaves;
-    const bool     counted  = a.has_finish || sink.bounded();
+    const int64_t           leaves      = order.leaves();
+    const bool              forward     = dir > 0 ? rank(end) >= rank(addr) : rank(addr) >= rank(end);
+    const unsigned __int128 range_words =
+      forward ? static_cast<unsigned __int128>(dir > 0 ? rank(end) - rank(addr) : rank(addr) - rank(end)) + 1 : 0;
+    const unsigned __int128 expected = range_words * static_cast<unsigned __int128>(leaves);
+    const bool              counted      = a.has_finish || sink.bounded();
+    bool                    past_end     = !forward;
+    bool                    warned_extra = false;
 
     // The word the numbers are filling, once its first has arrived. `row_ok` says it
     // names storage: an address outside the memory is reported once for its word, and
@@ -1584,6 +1687,10 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
     // comments, numbers and `@` addresses, and white space or comments separate the
     // numbers. Anything else is an error that ends the load, as an address outside the
     // range is.
+    // Format an address in diagnostics using the signedness of the sink's address space.
+    const auto fmt_addr = [&](int64_t at) {
+        return flip == 0 ? fmt::to_string(static_cast<uint64_t>(at)) : fmt::to_string(at);
+    };
     const auto space   = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f'; };
     const auto comment = [&](size_t k) {
         return buf[k] == '/' && k + 1 < n && (buf[k + 1] == '/' || buf[k + 1] == '*');
@@ -1658,18 +1765,20 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
                                 true,
                                 fmt::format("{}: address {} in '{}' is outside the address range [{}:{}] of the load",
                                             task,
-                                            at,
+                                            fmt_addr(at),
                                             path,
-                                            range.first,
-                                            end),
+                                            fmt_addr(range.first),
+                                            fmt_addr(end)),
                                 "the load stopped there, and the words before it are loaded");
                 cut = true;
                 break;
             }
             // An address names a whole word of the highest dimension, so a word that
             // was only partly filled keeps its other leaves (LRM 21.4.3).
-            addr   = at;
-            in_row = false;
+            addr         = at;
+            past_end     = false;
+            warned_extra = false;
+            in_row       = false;
             order.restart();
             continue;
         }
@@ -1680,22 +1789,30 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
             break;
         }
         ++numbers;
-        if ((dir > 0 && addr > end) || (dir < 0 && addr < end)) {
-            // Past the finish / highest address: the remaining file data is dropped.
-            mem_load_report(
-              a.site,
-              false,
-              fmt::format("{}: '{}' holds more words than the range [{}:{}]", task, path, range.first, end),
-              "the extra words are ignored");
-            cut = true;
-            break;
+        if (past_end) {
+            // Past the finish / highest address: drop extra words in this run, then keep
+            // scanning for a later @ address (LRM 21.4; docs/LRM_NOTES.md note 69).
+            if (!warned_extra) {
+                mem_load_report(
+                  a.site,
+                  false,
+                  fmt::format(
+                    "{}: '{}' holds more words than the range [{}:{}]", task, path, fmt_addr(range.first), fmt_addr(end)),
+                  "the extra words are ignored");
+                warned_extra = true;
+            }
+            continue;
         }
         if (!in_row) {
             row_ok = sink.open(addr);
             in_row = true;
             if (!row_ok) {
-                mem_load_report(a.site, false,
-                                fmt::format("{}: address {} in '{}' names no element of the array", task, addr, path),
+                mem_load_report(a.site,
+                                false,
+                                fmt::format("{}: address {} in '{}' names no element of the array",
+                                            task,
+                                            fmt_addr(addr),
+                                            path),
                                 "the words at it are dropped");
             }
         }
@@ -1704,14 +1821,20 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
         }
         if (!order.next()) {
             in_row = false;
-            addr += dir;
+            if (addr == end) {
+                past_end = true;
+            } else {
+                addr += dir;
+            }
         }
     }
-    if (!cut && !saw_at && counted && numbers < expected) {
-        mem_load_report(a.site,
-                        false,
-                        fmt::format("{}: '{}' holds fewer words than the range [{}:{}]", task, path, range.first, end),
-                        "the other words keep their value");
+    if (!cut && !saw_at && counted && static_cast<unsigned __int128>(numbers) < expected) {
+        mem_load_report(
+          a.site,
+          false,
+          fmt::format(
+            "{}: '{}' holds fewer words than the range [{}:{}]", task, path, fmt_addr(range.first), fmt_addr(end)),
+          "the other words keep their value");
     }
 }
 
@@ -1885,7 +2008,7 @@ void write_assoc_words(AssocWords& sink, RowOrder& order, const LoadArgs& a) {
 template<typename Sink>
 int32_t read_words(Sink&         sink,
                    RowOrder&     order,
-                   std::FILE*    f,
+                   Stream&       f,
                    bool          has_start,
                    bool          has_count,
                    int64_t       start,
@@ -1894,10 +2017,12 @@ int32_t read_words(Sink&         sink,
                    const rt_loc* site,
                    uint64_t      now) {
     const uint32_t elem_bytes = (width + 7) / 8;
+    const uint64_t flip       = sink.flip();
+    const auto     rank       = [&](int64_t at) { return static_cast<uint64_t>(at) ^ flip; };
     const int64_t  hi         = sink.hi();
     int64_t        addr       = has_start ? start : sink.first();
     int64_t        remaining  = has_count ? max_count : sink.words();
-    if (addr < sink.lo() || addr > hi) {
+    if (rank(addr) < rank(sink.lo()) || rank(addr) > rank(hi)) {
         // The file position stays where it was: no byte is consumed for an address
         // that names no element.
         rt_fread_range_report(site, addr, sink.left(), sink.right(), now);
@@ -1913,7 +2038,8 @@ int32_t read_words(Sink&         sink,
 
     int32_t bytes_read = 0;
     bool    eof        = false;
-    while (!eof && addr <= hi && remaining > 0) {
+    bool    past_end   = false;
+    while (!eof && !past_end && remaining > 0) {
         // The word is selected when its first byte has arrived, so that an array that is
         // not there does not get an element for the end of the file.
         bool opened = false;
@@ -1922,7 +2048,7 @@ int32_t read_words(Sink&         sink,
             std::fill(val.begin(), val.end(), 0);
             uint32_t nb = 0;
             while (nb < elem_bytes) {
-                const int c = std::fgetc(f);
+                const int c = f.get();
                 if (c == EOF) {
                     break;
                 }
@@ -1954,7 +2080,11 @@ int32_t read_words(Sink&         sink,
                 break;
             }
         } while (order.next());
-        ++addr;
+        if (addr == hi) {
+            past_end = true;
+        } else {
+            ++addr;
+        }
         --remaining;
     }
     return bytes_read;
@@ -2040,7 +2170,7 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
     // A string-object filename (path_forward) arrives as its bytes in natural
     // order; otherwise it is a right-justified packed-ASCII vector (byte 0 = last
     // character, high bytes zero padding), the same layout $fopen receives.
-    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_string(path_buf, path_len);
     const LoadArgs    args{ hex, has_start, has_finish, start, finish, width, task, path, site, bad_address };
 
     // LRM 21.4: with slice syntax, start and finish "shall fall within the bounds of the
@@ -2115,8 +2245,8 @@ extern "C" int32_t rt_fread(int32_t        fd,
     // number of bytes read. A `start` outside the declared range reads nothing,
     // returns 0 and warns (docs/LRM_NOTES.md 55); `site` / `now` locate that warning.
     io_ensure_init();
-    return read_op(fd, 0, [&](std::FILE* f) -> int32_t {
-        if (word_count <= 0) {
+    return read_op(fd, 0, [&](Stream& f) -> int32_t {
+        if (word_count <= 0 || (flags & 64u) != 0) {
             return 0;
         }
         const bool has_start = (flags & 1u) != 0;
@@ -2180,7 +2310,7 @@ extern "C" uint32_t rt_readmem_assoc(const char*          path_buf,
         return 0;
     }
     const std::string task = std::string(write ? "$writemem" : "$readmem") + (hex ? "h" : "b");
-    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_string(path_buf, path_len);
 
     RowOrder       order(inner, inner_dims);
     AssocWords     sink(handle,
@@ -2211,8 +2341,8 @@ extern "C" uint32_t rt_readmem_assoc(const char*          path_buf,
 // $fread into an associative array of integral index, as rt_readmem_assoc loads one: from the
 // element at `start` (default 0), at most `max_count` of them, each the bytes of its leaves
 // row-major. `flags` bit0=has_start, bit1=has_count, bit2=narrow, bit3=four_state, bit4=signed
-// index, bit5=names no array. Returns the number of bytes read; a `start` the index type does
-// not have reads nothing and warns, as for a memory.
+// index, bit5=names no array, bit6=start has x or z. Returns the number of bytes read; a
+// `start` the index type does not have reads nothing and warns, as for a memory.
 extern "C" int32_t rt_fread_assoc(int32_t              fd,
                                   rt_assoc*            handle,
                                   const rt_elem_ops*   ops,
@@ -2228,8 +2358,8 @@ extern "C" int32_t rt_fread_assoc(int32_t              fd,
                                   const rt_alloc_site* alloc,
                                   const rt_loc*        site) {
     io_ensure_init();
-    return read_op(fd, 0, [&](std::FILE* f) -> int32_t {
-        if ((flags & 32u) != 0) {
+    return read_op(fd, 0, [&](Stream& f) -> int32_t {
+        if ((flags & (32u | 64u)) != 0) {
             return 0;
         }
         const bool has_start  = (flags & 1u) != 0;
@@ -2273,24 +2403,6 @@ const std::string* find_plusarg(std::string_view query) {
 extern "C" int32_t rt_test_plusargs(const char* s, uint32_t len) {
     return find_plusarg(std::string_view(s, len)) != nullptr ? 1 : 0;
 }
-namespace {
-
-// Read the remainder of a plusarg as a number. The characters are those of a $sscanf conversion
-// (LRM Table 21-7), but all of the remainder has to be the number: with any other character in
-// it the value is 'bx, and with no digits it is 0 (LRM 21.6). Returns the bits its digits stand for.
-uint32_t value_plusargs_numeric(std::string_view rem, char conv, const NumberPlanes& planes) {
-    NumberReader      number = NumberReader::conversion(conv, planes);
-    const char* const end    = rem.data() + rem.size();
-    if (number.read(rem.data(), end) == end) {
-        return number.digit_bits();
-    }
-    std::fill_n(planes.must, planes.words, 0);
-    std::fill_n(planes.may, planes.words, ~uint64_t{ 0 });
-    std::fill_n(planes.z, planes.words, 0);
-    return 0;
-}
-
-} // namespace
 
 extern "C" int32_t
 rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const rt_scan_arg* arg) {
@@ -2298,61 +2410,22 @@ rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const 
     if (pa == nullptr) {
         return 0;
     }
-    const std::string_view rem(pa->data() + prefix_len, pa->size() - prefix_len);
-    const char              c = static_cast<char>(conv);
-
-    const uint32_t        words = plane_words(arg->width);
-    std::vector<uint64_t> must(words, 0);
-    std::vector<uint64_t> may(words, 0);
-    std::vector<uint64_t> z(words, 0);
+    const std::string_view rest = std::string_view(*pa).substr(prefix_len);
+    const char             c    = static_cast<char>(conv);
+    ScanField              field(plane_words(arg->width));
     if (c == 's') {
-        // Right-justify the remainder bytes (byte 0 = last char) into `must`, like
-        // $sscanf's %s, capped at the target width; write_word_planes masks it.
-        const size_t cap  = static_cast<size_t>(words) * 8;
-        const size_t keep = rem.size() < cap ? rem.size() : cap;
-        for (size_t k = 0; k < keep; ++k) {
-            must[k / 8] |= static_cast<uint64_t>(static_cast<uint8_t>(rem[rem.size() - 1 - k])) << (8 * (k % 8));
+        field.text = rest;
+    } else if (!rest.empty()) {
+        // All of it has to be the number (LRM 21.6; docs/LRM_NOTES.md, notes 88 and 267).
+        ScanSource src;
+        src.buf     = reinterpret_cast<const uint8_t*>(rest.data());
+        src.len     = rest.size();
+        bool at_end = false;
+        if (!read_number(src, c, /*maxw=*/0, arg, field, at_end) || src.pos != src.len) {
+            field.set_unknown();
         }
-        std::copy(must.begin(), must.end(), may.begin());
-    } else {
-        value_plusargs_numeric(rem, c, { must.data(), may.data(), z.data(), words });
     }
-
-    const bool narrow = (arg->flags & 1u) != 0;
-    if (arg->width > 64) {
-        write_word_planes_wide(arg->mm, arg->z, arg->width, must.data(), may.data(), z.data(), narrow);
-    } else {
-        write_word_planes(arg->mm, arg->z, arg->width, must[0], may[0], z[0], narrow);
-    }
-    return 1;
-}
-
-extern "C" int32_t rt_value_plusargs_str(const char* prefix, uint32_t prefix_len, uint32_t conv, rt_string* dst,
-                                         const rt_alloc_site* site) {
-    const std::string* pa = find_plusarg(std::string_view(prefix, prefix_len));
-    if (pa == nullptr) {
-        return 0; // LRM §21.6: no match leaves the variable alone and returns 0.
-    }
-    assert(pa->size() >= prefix_len);
-    const std::string_view rem(pa->data() + prefix_len, pa->size() - prefix_len);
-    const char             c = static_cast<char>(conv);
-    if (c == 's') {
-        // "%s -- string (no conversion)": the remainder IS the value, verbatim. No
-        // right-justification and no width cap, unlike the packed-vector form above --
-        // a `string` grows to whatever the command line supplied. An empty remainder
-        // stores the empty string, which is the clause's stated result.
-        rt_string_assign_bytes(dst, rem.data(), rem.size(), site);
-        return 1;
-    }
-    // A numeric conversion stores the converted value cast to string
-    // (numeric_to_string); the planes hold every digit, with a word to spare.
-    const auto            words = static_cast<uint32_t>(rem.size() * 4 / 64) + 2;
-    std::vector<uint64_t> must(words);
-    std::vector<uint64_t> may(words);
-    std::vector<uint64_t> z(words);
-    const uint32_t        bits = value_plusargs_numeric(rem, c, { must.data(), may.data(), z.data(), words });
-    const std::string     s    = numeric_to_string(must.data(), words, c == 'd', bits);
-    rt_string_assign_bytes(dst, s.data(), s.size(), site);
+    store_field(*arg, c, field);
     return 1;
 }
 
@@ -2374,6 +2447,20 @@ void rt_dpi_unpack_logicvec(const uint32_t* in, uint32_t nchunks, uint32_t* must
         must[k] = aval & ~bval;
         may[k]  = aval | bval;
         z[k]    = bval & ~aval;
+    }
+}
+
+void rt_dpi_oa_reverse_copy(void*       dst,
+                            uint32_t    dst_stride,
+                            const void* src,
+                            uint32_t    src_stride,
+                            uint32_t    n,
+                            uint32_t    elem_bytes) {
+    auto*       d = static_cast<char*>(dst);
+    const auto* s = static_cast<const char*>(src);
+    for (uint32_t k = 0; k < n; ++k) {
+        std::memcpy(
+          d + static_cast<size_t>(n - 1 - k) * dst_stride, s + static_cast<size_t>(k) * src_stride, elem_bytes);
     }
 }
 
