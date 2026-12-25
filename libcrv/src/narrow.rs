@@ -15,53 +15,13 @@ use std::rc::Rc;
 
 use smallvec::SmallVec;
 
+use crate::budget::Budget;
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model};
 use crate::request::Value;
 use crate::rules::{Domain, Possibility, backward, cost, forward};
 use crate::set::Set;
 use crate::width::Width;
-
-/// The work of one call, in units that do not depend on the machine, and the most it
-/// may use. Narrowing and drawing values spend from the same budget.
-#[derive(Debug)]
-pub(crate) struct Work {
-    used: u64,
-    limit: u64,
-}
-
-impl Default for Work {
-    /// A budget without a limit. Each narrowing still has its own.
-    fn default() -> Work {
-        Work::new(u64::MAX)
-    }
-}
-
-impl Work {
-    pub(crate) fn new(limit: u64) -> Work {
-        Work { used: 0, limit }
-    }
-
-    /// The units spent so far.
-    pub(crate) fn used(&self) -> u64 {
-        self.used
-    }
-
-    pub(crate) fn spend(&mut self, units: u64) {
-        self.used = self.used.saturating_add(units);
-    }
-
-    /// Whether the limit is reached.
-    pub(crate) fn is_spent(&self) -> bool {
-        self.used >= self.limit
-    }
-
-    /// The value of [`Work::used`] at which a narrowing of a problem of this `size`
-    /// that starts now stops.
-    fn stop(&self, size: u64) -> u64 {
-        self.limit.min(self.used + 4 * size + 64)
-    }
-}
 
 /// The expressions that narrowing works on. An expression is referred to by its
 /// position in `expressions`.
@@ -215,7 +175,7 @@ impl Narrowed {
         model: &Model,
         values: &[Value],
         constraints: &[Expr],
-        work: &mut Work,
+        work: &mut Budget,
     ) -> Option<Narrowed> {
         Narrowed::new_keeping(model, values, constraints, &[], work)
     }
@@ -227,10 +187,10 @@ impl Narrowed {
         values: &[Value],
         constraints: &[Expr],
         further: &[Expr],
-        work: &mut Work,
+        work: &mut Budget,
     ) -> Option<Narrowed> {
         let graph = Rc::new(Graph::new(model, values, constraints, further));
-        let used = work.used;
+        let used = work.used();
         let mut narrowed = Narrowed {
             domains: Vec::with_capacity(graph.expressions.len()),
             graph: Rc::clone(&graph),
@@ -252,7 +212,7 @@ impl Narrowed {
             };
             narrowed.domains.push(domain);
         }
-        narrowed.size = (work.used - used).max(graph.expressions.len() as u64);
+        narrowed.size = (work.used() - used).max(graph.expressions.len() as u64);
         let stop = work.stop(narrowed.size);
         let holds = Domain::only(Width::BOOLEAN, Some(1));
         let every_rule = 0..graph.expressions.len();
@@ -268,7 +228,7 @@ impl Narrowed {
         model: &Model,
         expr: Expr,
         allowed: &Domain,
-        work: &mut Work,
+        work: &mut Budget,
     ) -> Option<()> {
         let stop = work.stop(self.size);
         self.require_all(model, &[expr], allowed, 0..0, work, stop)
@@ -283,7 +243,7 @@ impl Narrowed {
         exprs: &[Expr],
         allowed: &Domain,
         further: Range<usize>,
-        work: &mut Work,
+        work: &mut Budget,
         stop: u64,
     ) -> Option<()> {
         let mut queue = Queue::new(self.graph.expressions.len());
@@ -344,10 +304,10 @@ impl Narrowed {
         &mut self,
         model: &Model,
         queue: &mut Queue,
-        work: &mut Work,
+        work: &mut Budget,
         stop: u64,
     ) -> Option<()> {
-        while work.used < stop
+        while work.used() < stop
             && let Some(position) = queue.pop()
         {
             let expr = self.graph.expressions[position];
@@ -358,7 +318,7 @@ impl Narrowed {
             let domain = &self.domains[position];
             let operands_allow_more = !outcomes.is_subset(domain);
             self.restrict(position, &outcomes, queue)?;
-            if operands_allow_more && work.used < stop {
+            if operands_allow_more && work.used() < stop {
                 work.spend(cost(node, &operands));
                 backward(node, &self.domains[position], &mut operands);
                 // Two positions can hold the same expression; restricting it once for

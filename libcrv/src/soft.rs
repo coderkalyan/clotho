@@ -8,25 +8,17 @@
 //! choice uses no random bits of the caller, so it depends only on the values that the
 //! call knows and the blocks it enables.
 //!
-//! Whether there is a solution is decided with proof: narrowing empties a set, a try
-//! of a [`Plan`] with random words of a fixed seed finds one, or the search for a
-//! completion answers. A constraint for which none of these says anything within its
+//! Whether there is a solution is decided with proof, by narrowing and the
+//! [search](crate::search). A constraint of which neither says anything within its
 //! work is dropped, and the call says that its values are approximate.
 
+use crate::budget::{Budget, PREPARE_LIMIT, SEARCH_SHARE};
 use crate::dist::variables_below;
-use crate::draw::Plan;
 use crate::model::{BlockId, ConstraintId, Disable, Expr, Model};
-use crate::narrow::{Narrowed, Work};
-use crate::random::Uniform;
+use crate::narrow::Narrowed;
 use crate::request::{Request, Value};
+use crate::search::{Found, search};
 use crate::settle::values;
-use crate::steps::completable;
-
-/// The most [`Work`] that one test for a solution spends on searching.
-const TEST_LIMIT: u64 = 20_000;
-
-/// The tries of a group before the search for a completion starts.
-const TRIES: u32 = 4;
 
 /// A `disable soft` whose condition is an error in the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,7 +115,7 @@ pub(crate) fn kept(
         constraints: hard.to_vec(),
         kept: Vec::new(),
         approximate: false,
-        buffer: vec![None; model.nodes().len()],
+        budget: Budget::new(PREPARE_LIMIT),
     };
     let mut candidates = soft.to_vec();
     candidates.reverse();
@@ -145,7 +137,8 @@ struct Selection<'a> {
     constraints: Vec<Expr>,
     kept: Vec<(ConstraintId, Expr)>,
     approximate: bool,
-    buffer: Vec<Option<u64>>,
+    /// What all tests spend together.
+    budget: Budget,
 }
 
 impl Selection<'_> {
@@ -171,42 +164,18 @@ impl Selection<'_> {
     /// not decided within the work of a test.
     fn test(&mut self, further: &[Expr]) -> Option<bool> {
         let constraints: Vec<Expr> = self.constraints.iter().chain(further).copied().collect();
-        let mut work = Work::new(TEST_LIMIT);
-        let model = self.model;
-        let Some(narrowed) =
-            Narrowed::new_keeping(model, self.values, &constraints, &[], &mut work)
-        else {
-            return Some(false);
-        };
-        // A private stream, so that the answer is a property of the problem.
-        let mut state = 0u64;
-        let mut source = move || {
-            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mixed = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            mixed ^ (mixed >> 31)
-        };
-        let mut choose = Uniform::new(&mut source);
-        let mut answer = Some(true);
-        for group in narrowed.groups(model) {
-            if group.unsettled.is_empty() {
-                continue;
-            }
-            let Some(plan) = Plan::new(model, &narrowed, &group) else {
+        let (model, values) = (self.model, self.values);
+        self.budget.share(SEARCH_SHARE, |budget| {
+            let Some(narrowed) = Narrowed::new_keeping(model, values, &constraints, &[], budget)
+            else {
                 return Some(false);
             };
-            if (0..TRIES).any(|_| plan.attempt(&mut self.buffer, &mut choose)) {
-                continue;
+            match search(model, &narrowed, model.variables(), budget) {
+                Found::Solution(_) => Some(true),
+                Found::None => Some(false),
+                Found::Unknown => None,
             }
-            let stop = work.used().saturating_add(TEST_LIMIT);
-            let mut search = Work::default();
-            match completable(model, &narrowed, &group.variables, stop, &mut search) {
-                Some(true) => {}
-                Some(false) => return Some(false),
-                None => answer = None,
-            }
-        }
-        answer
+        })
     }
 }
 

@@ -17,6 +17,22 @@ impl<F: FnMut() -> u64> RandomSource for F {
     }
 }
 
+/// The splitmix64 generator from a fixed seed, for draws whose outcome has to be a
+/// property of the problem.
+#[derive(Default)]
+pub(crate) struct Fixed {
+    state: u64,
+}
+
+impl RandomSource for Fixed {
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mixed = (self.state ^ (self.state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^ (mixed >> 31)
+    }
+}
+
 /// Every random decision goes through this, so that the decisions can be enumerated.
 pub(crate) trait Choose {
     /// A uniform value from 0 to `count - 1`, for a `count` from 1 to 2^64.

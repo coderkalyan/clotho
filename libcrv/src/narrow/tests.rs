@@ -110,11 +110,11 @@ fn check(problem: &Problem, limit: Option<u64>, statistics: &mut Statistics) -> 
         panic!("settle does not find the invalid constraint\n{description}");
     };
     statistics.open += 1;
-    let narrow = |work: &mut Work| Narrowed::new(model, &values, &constraints, work);
-    let mut work = limit.map_or_else(Work::default, Work::new);
+    let narrow = |work: &mut Budget| Narrowed::new(model, &values, &constraints, work);
+    let mut work = limit.map_or_else(Budget::default, Budget::new);
     let Some(narrowed) = narrow(&mut work) else {
         assert!(solutions.is_empty(), "there are solutions\n{description}");
-        assert!(narrow(&mut Work::default()).is_none(), "{description}");
+        assert!(narrow(&mut Budget::default()).is_none(), "{description}");
         statistics.proved_without_solution += 1;
         return work.used();
     };
@@ -135,7 +135,7 @@ fn check(problem: &Problem, limit: Option<u64>, statistics: &mut Statistics) -> 
 
     // The same problem gives the same result.
     let groups = narrowed.groups(model);
-    let mut same = limit.map_or_else(Work::default, Work::new);
+    let mut same = limit.map_or_else(Budget::default, Budget::new);
     let again = narrow(&mut same).expect("there was a result the first time");
     for &expr in &needed {
         assert_eq!(narrowed.domain(expr), again.domain(expr), "{description}");
@@ -231,7 +231,7 @@ fn stopping_at_any_point_keeps_the_solutions() {
 }
 
 /// Narrows a model in which every constraint is in force.
-fn narrow(model: &Model, values: &[Value], work: &mut Work) -> Option<Narrowed> {
+fn narrow(model: &Model, values: &[Value], work: &mut Budget) -> Option<Narrowed> {
     let enabled = vec![true; model.constraints().count()];
     let request = crate::request::Request {
         values,
@@ -250,7 +250,7 @@ fn narrow(model: &Model, values: &[Value], work: &mut Work) -> Option<Narrowed> 
 /// [`narrow`] with every variable random.
 fn narrow_random(model: &Model) -> Option<Narrowed> {
     let values = vec![Value::Random; model.variables().len()];
-    narrow(model, &values, &mut Work::default())
+    narrow(model, &values, &mut Budget::default())
 }
 
 /// The smallest value, the largest value and the number of values of `expr`.
@@ -347,7 +347,8 @@ fn known_value_decides_an_implication() {
     let model = m.finish().unwrap();
     for (kind, expected) in [(0, (0, 3, 4)), (1, (0, 255, 256))] {
         let values = [Value::Known(kind), Value::Random];
-        let narrowed = narrow(&model, &values, &mut Work::default()).expect("there are solutions");
+        let narrowed =
+            narrow(&model, &values, &mut Budget::default()).expect("there are solutions");
         assert_eq!(bounds(&narrowed, len), expected, "kind {kind}");
     }
 }
@@ -479,7 +480,7 @@ fn unselected_arm_does_not_join_groups() {
         Value::Random,
         Value::Random,
     ];
-    let narrowed = narrow(&model, &values, &mut Work::default()).expect("there are solutions");
+    let narrowed = narrow(&model, &values, &mut Budget::default()).expect("there are solutions");
     let group = |variables: &[Expr], evaluated: &[Expr], unsettled: &[Expr]| Group {
         variables: variables.to_vec(),
         evaluated: evaluated.to_vec(),
@@ -532,7 +533,7 @@ fn requiring_a_value_narrows_again() {
     let model = m.finish().unwrap();
     let narrowed = narrow_random(&model).expect("there are solutions");
     let only = |value| Domain::defined(Set::single(width(4), value));
-    let mut work = Work::default();
+    let mut work = Budget::default();
     let mut restricted = narrowed.clone();
     assert!(restricted.require(&model, b, &only(1), &mut work).is_some());
     assert_eq!(bounds(&restricted, a), (0, 0, 1));
@@ -558,7 +559,7 @@ fn work_limit_ends_slow_narrowing() {
     require(&mut m, below);
     require(&mut m, above);
     let model = m.finish().unwrap();
-    let mut work = Work::default();
+    let mut work = Budget::default();
     // There is no solution, so both outcomes are right.
     narrow(&model, &[Value::Random; 2], &mut work);
     assert!(work.used() <= 10_000, "{} rule applications", work.used());

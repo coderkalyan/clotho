@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+
+//! The work a call may do, in units that do not depend on the machine, and all the
+//! limits on it (DESIGN.md 7.1).
+
+/// The units that drawing the values of a call may spend before it gives up exact
+/// tries: narrowing, the tables of sum steps, the searches and every try.
+pub(crate) const DRAW_LIMIT: u64 = 200_000;
+
+/// The most that one search for a solution spends of the budget it is a part of.
+pub(crate) const SEARCH_SHARE: u64 = 20_000;
+
+/// The units that choosing the soft constraints of a call may spend in all.
+pub(crate) const PREPARE_LIMIT: u64 = 1_000_000;
+
+/// The units of the last search for any solution, made where exact tries give up.
+pub(crate) const FINAL_LIMIT: u64 = 1_000_000;
+
+/// The work of a call or of a part of it, and the most it may be.
+#[derive(Debug)]
+pub(crate) struct Budget {
+    used: u64,
+    limit: u64,
+}
+
+impl Default for Budget {
+    /// A budget without a limit. Each narrowing still has its own.
+    fn default() -> Budget {
+        Budget::new(u64::MAX)
+    }
+}
+
+impl Budget {
+    pub(crate) fn new(limit: u64) -> Budget {
+        Budget { used: 0, limit }
+    }
+
+    /// The units spent so far.
+    pub(crate) fn used(&self) -> u64 {
+        self.used
+    }
+
+    pub(crate) fn spend(&mut self, units: u64) {
+        self.used = self.used.saturating_add(units);
+    }
+
+    /// Whether the limit is reached.
+    pub(crate) fn is_spent(&self) -> bool {
+        self.used >= self.limit
+    }
+
+    /// The value of [`Budget::used`] at which a narrowing of a problem of this `size`
+    /// that starts now stops.
+    pub(crate) fn stop(&self, size: u64) -> u64 {
+        self.limit.min(self.used + 4 * size + 64)
+    }
+
+    /// Runs `part` with at most `most` of what is left. What it spends is spent of
+    /// this budget.
+    pub(crate) fn share<T>(&mut self, most: u64, part: impl FnOnce(&mut Budget) -> T) -> T {
+        let limit = self.limit;
+        self.limit = limit.min(self.used.saturating_add(most));
+        let result = part(self);
+        self.limit = limit;
+        result
+    }
+}

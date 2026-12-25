@@ -21,6 +21,7 @@ use crate::model::Expr;
 use crate::narrow::{Group, Narrowed};
 use crate::random::Choose;
 use crate::rules::Domain;
+use crate::search::Found;
 use crate::steps::{Drawing, Drawn};
 
 /// The most combinations of values that are looked at.
@@ -37,6 +38,7 @@ impl<C: Choose> Drawing<'_, C> {
         &mut self,
         narrowed: &Narrowed,
         group: &Group,
+        choices: &[Choice],
         dists: &[&Choice],
     ) -> Option<Drawn> {
         let sizes = dists.iter().map(|c| narrowed.domain(c.expr).values.count());
@@ -73,9 +75,9 @@ impl<C: Choose> Drawing<'_, C> {
         let mut next = narrowed.clone();
         for (&expr, &value) in exprs.iter().zip(tuple) {
             let only = Domain::only(self.model.width(expr), Some(value));
-            next = self.restricted(&next, group, expr, &only)?;
+            next = self.restricted(&next, group, expr, &only)?.0;
         }
-        Some(self.remaining(&next, &group.variables))
+        Some(self.next_steps(&next, &group.variables, choices))
     }
 
     /// Adds to `tuples` the values that `exprs` can have together, after `tuple` for
@@ -104,8 +106,12 @@ impl<C: Choose> Drawing<'_, C> {
                 continue;
             }
             // Narrowing shows what cannot be; only a whole tuple is searched.
-            if tuple.len() + 1 == exprs.len() && !self.completion(&next, group)? {
-                continue;
+            if tuple.len() + 1 == exprs.len() {
+                match self.search(&next, &group.variables) {
+                    Found::Solution(_) => {}
+                    Found::None => continue,
+                    Found::Unknown => return None,
+                }
             }
             tuple.push(value);
             let found = self.tuples(&next, group, exprs, tuple, tuples);

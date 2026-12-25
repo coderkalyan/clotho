@@ -3,6 +3,7 @@
 //! The examples of 18.5.13 and what follows from its rules.
 
 use super::*;
+use crate::budget::Budget;
 use crate::model::{BlockId, DistItem, DistRange, ModelBuilder, Per, Variable};
 use crate::reference::SplitMix64;
 use crate::settle::{Settled, settle};
@@ -333,7 +334,7 @@ fn chunks_keep_what_one_at_a_time_keeps() {
             constraints: Vec::new(),
             kept: Vec::new(),
             approximate: false,
-            buffer: vec![None; model.nodes().len()],
+            budget: Budget::default(),
         };
         for &(id, expr) in soft.iter().rev() {
             if selection.test(&[expr]) == Some(true) {

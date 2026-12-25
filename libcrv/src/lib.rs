@@ -78,6 +78,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod budget;
 mod bytes;
 mod dist;
 mod draw;
@@ -90,6 +91,7 @@ mod random;
 mod reference;
 mod request;
 mod rules;
+mod search;
 mod set;
 mod settle;
 mod soft;

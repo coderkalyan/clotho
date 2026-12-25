@@ -118,9 +118,9 @@ void arguments_are_copied() {
 
 void limit_reached() {
   Builder m;
-  const Expr x = m.variable(64).expr;
-  const Expr y = m.variable(64).expr;
-  // One y for each odd x, so draws almost never hit a solution.
+  const Expr x = m.zero_extend(m.variable(32).expr, 64);
+  const Expr y = m.zero_extend(m.variable(32).expr, 64);
+  // The two prime factors, in either order, so neither draws nor searches find them.
   const Expr target = m.constant(64, 1073741789ull * 1073741827ull);
   m.constraint(m.block(), m.equal(m.multiply(x, y), target));
   crv::Solver solver = solver_for(m);

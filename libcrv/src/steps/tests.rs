@@ -6,15 +6,15 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::budget::Budget;
 use crate::draw::tests::{Decisions, check_tree, walk};
 use crate::model::{ModelBuilder, Variable};
+use crate::random::Uniform;
 use crate::reference::{Answer, Problem, SplitMix64, answer, group_solutions};
+use crate::search::{Found, groups_of, search};
 use crate::settle::{Settled, settle};
 use crate::solver::{SolveError, Solver};
 use crate::width::Width;
-
-/// Enough for every search of a small problem.
-const UNLIMITED: u64 = u64::MAX;
 
 fn narrow(model: &Model, request: Request) -> Option<Narrowed> {
     let Ok(Settled::Open {
@@ -25,7 +25,7 @@ fn narrow(model: &Model, request: Request) -> Option<Narrowed> {
     else {
         return None;
     };
-    Narrowed::new(model, &values, &constraints, &mut Work::default())
+    Narrowed::new(model, &values, &constraints, &mut Budget::default())
 }
 
 /// Checks every try of the step that solves `step` first: it takes each tuple that
@@ -69,11 +69,9 @@ fn check_step(
         let mut drawing = Drawing {
             model,
             heights: &[],
-            choices: &[],
             approximate: false,
-            unchosen: None,
             choose: decisions,
-            work: Work::default(),
+            work: Budget::default(),
             buffer: &mut buffer,
             solution: &mut solution,
         };
@@ -157,10 +155,13 @@ fn the_search_for_a_completion_is_exact() {
                 let mut next = narrowed.clone();
                 let only = Domain::only(model.width(variable), Some(value));
                 let found = next
-                    .require(model, variable, &only, &mut Work::default())
+                    .require(model, variable, &only, &mut Budget::default())
                     .map_or(Some(false), |()| {
-                        let work = &mut Work::default();
-                        completable(model, &next, &group.variables, UNLIMITED, work)
+                        match search(model, &next, &group.variables, &mut Budget::default()) {
+                            Found::Solution(_) => Some(true),
+                            Found::None => Some(false),
+                            Found::Unknown => None,
+                        }
                     });
                 let expected = solutions.iter().any(|solution| solution[0] == value);
                 assert_eq!(found, Some(expected), "{value}\n{}", problem.description);
@@ -471,4 +472,113 @@ fn a_circular_order_is_an_error_while_it_is_in_force() {
         enabled: &[true, false],
     };
     assert!(solver.solve(request, &mut random).is_ok());
+}
+
+/// `solve a before x; a -> x[0] < ... < x[n-1]` with 4-bit `x`: `a` is 1 in half of
+/// the calls, however hard the later step is, because it keeps the values of the
+/// earlier one.
+#[test]
+fn a_hard_later_step_keeps_the_earlier_values() {
+    for elements in [8, 10, 12, 16] {
+        let mut m = ModelBuilder::new();
+        let a = m.variable(Width::BOOLEAN);
+        let x: Vec<Variable> = (0..elements).map(|_| m.variable(width(4))).collect();
+        let block = m.block();
+        for pair in x.windows(2) {
+            let ordered = m.less(pair[0].expr(), pair[1].expr());
+            let implies = m.implies(a.expr(), ordered);
+            m.constraint(block, implies);
+        }
+        m.solve_before(block, &[a], &x);
+        let mut solver = Solver::new(m.finish().unwrap());
+        let mut generator = SplitMix64(9);
+        let mut random = move || generator.next();
+        let values = vec![Value::Random; elements + 1];
+        let request = Request {
+            values: &values,
+            enabled: &[true],
+        };
+        let mut ones = 0;
+        for _ in 0..400 {
+            let solution = solver.solve(request, &mut random).unwrap().unwrap();
+            ones += solution[0];
+            let values = solution.to_vec();
+            assert!(solver.model().accepts(&values));
+        }
+        assert!((160..=240).contains(&ones), "{elements}: {ones}");
+    }
+}
+
+/// A call with soft constraints alone never fails: where drawing gives up, the
+/// solution that the search found is taken.
+#[test]
+fn a_hard_soft_constraint_does_not_fail_the_call() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(64)).expr();
+    let y = m.variable(width(64)).expr();
+    let product = m.multiply(x, y);
+    let target = m.constant(width(64), 1_073_741_789 * 1_073_741_827);
+    let equal = m.equal(product, target);
+    let block = m.block();
+    m.soft(block, None, equal);
+    let mut solver = Solver::new(m.finish().unwrap());
+    let request = Request {
+        values: &[Value::Random; 2],
+        enabled: &[true],
+    };
+    let mut generator = SplitMix64(10);
+    let mut random = move || generator.next();
+    for _ in 0..3 {
+        let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        let values = solution.to_vec();
+        assert!(solver.model().accepts(&values));
+    }
+}
+
+/// The same where the call may spend little: wherever the work runs out, `a` has
+/// been drawn as it is with enough of it.
+#[test]
+fn a_small_limit_keeps_the_earlier_values() {
+    const ELEMENTS: usize = 12;
+    let mut m = ModelBuilder::new();
+    let a = m.variable(Width::BOOLEAN);
+    let x: Vec<Variable> = (0..ELEMENTS).map(|_| m.variable(width(4))).collect();
+    let block = m.block();
+    for pair in x.windows(2) {
+        let ordered = m.less(pair[0].expr(), pair[1].expr());
+        let implies = m.implies(a.expr(), ordered);
+        m.constraint(block, implies);
+    }
+    m.solve_before(block, &[a], &x);
+    let model = m.finish().unwrap();
+    let (values, enabled) = call(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let narrowed = narrow(&model, request).unwrap();
+    let heights = heights(&model, request).unwrap();
+    let group = narrowed.groups(&model).remove(0);
+    let mut buffer = vec![None; model.nodes().len()];
+    let mut solution = vec![0; ELEMENTS + 1];
+    let mut generator = SplitMix64(11);
+    let mut random = move || generator.next();
+    for limit in [1, 300, 3_000, 30_000] {
+        let mut ones = 0;
+        for _ in 0..400 {
+            let mut drawing = Drawing {
+                model: &model,
+                heights: &heights,
+                approximate: false,
+                choose: Uniform::new(&mut random),
+                work: Budget::new(limit),
+                buffer: &mut buffer,
+                solution: &mut solution,
+            };
+            assert_eq!(drawing.group(&narrowed, &group, &[]), Drawn::Done);
+            assert!(model.accepts(&solution));
+            ones += solution[0];
+        }
+        assert!((160..=240).contains(&ones), "{limit}: {ones}");
+    }
 }

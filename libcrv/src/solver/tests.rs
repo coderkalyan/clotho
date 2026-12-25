@@ -441,14 +441,16 @@ fn wide_uniform_values_are_exact() {
     assert_eq!(wide(&[1 << 63, (1 << 63) - 1]), count - 1);
 }
 
-/// Each `x` has one `y` for which the product is right, if `x` is odd, so plain draws
-/// hit a solution with probability 2^-65. A solver that finds one is right too, but
+/// The only solutions are the two prime factors in either order, so plain draws hit
+/// one with probability 2^-63. A solver that finds one is right too, but
 /// there is one, so `None` is not.
 #[test]
 fn problem_beyond_plain_draws_reaches_the_limit() {
     let mut m = ModelBuilder::new();
-    let x = m.variable(width(64)).expr();
-    let y = m.variable(width(64)).expr();
+    let [x, y] = [(); 2].map(|()| {
+        let factor = m.variable(width(32)).expr();
+        m.zero_extend(factor, width(64))
+    });
     let product = m.multiply(x, y);
     let number = 1_073_741_789 * 1_073_741_827;
     let target = m.constant(width(64), number);

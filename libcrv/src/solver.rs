@@ -6,19 +6,15 @@ use std::error::Error;
 use std::fmt;
 use std::ops::Deref;
 
-use crate::dist;
+use crate::budget::{Budget, DRAW_LIMIT};
+use crate::dist::{self, Choice};
 use crate::model::{BlockId, ConstraintId, Model};
-use crate::narrow::{Narrowed, Work};
+use crate::narrow::Narrowed;
 use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{Request, Value};
 use crate::settle::{InvalidConstraint, Settled, Unsettled, settle};
 use crate::soft;
 use crate::steps::{self, Drawing, Drawn};
-
-/// The [`Work`] after which a call stops: narrowing's rule applications, the tables
-/// of sum steps and [`Plan::cost`] for each try. The rest of planning is not charged.
-/// It bounds the time of a call that finds no solution.
-const WORK_LIMIT: u64 = 200_000;
 
 /// Why [`Solver::solve`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,19 +157,14 @@ impl Solver {
                 constraints.push(expr);
             }
         }
-        let (choices, rounded) = dist::choices(model, request, &values, &dropped)
+        let (choices, rounded) = dist::choices(model, request, &values, &dropped, &heights)
             .map_err(|InvalidConstraint(id)| SolveError::InvalidConstraint(id))?;
         let weighted: Vec<_> = choices
             .iter()
-            .flat_map(|choice| {
-                let fixed = [Some(choice.expr), choice.guard];
-                fixed
-                    .into_iter()
-                    .flatten()
-                    .chain(choice.random.iter().copied())
-            })
+            .flat_map(|choice| std::iter::once(&choice.expr).chain(&choice.inputs))
+            .copied()
             .collect();
-        let mut work = Work::new(WORK_LIMIT);
+        let mut work = Budget::new(DRAW_LIMIT);
         let Some(narrowed) =
             Narrowed::new_keeping(model, &values, &constraints, &weighted, &mut work)
         else {
@@ -190,15 +181,13 @@ impl Solver {
         let drawing = Drawing {
             model,
             heights: &heights,
-            choices: &choices,
             approximate: approximate || rounded,
-            unchosen: None,
             choose: Uniform::new(random),
             work,
             buffer: &mut self.buffer,
             solution: &mut self.solution,
         };
-        let approximate = draw(drawing, &narrowed, request.values)?;
+        let approximate = draw(drawing, &narrowed, &choices, request.values)?;
         Ok(approximate.map(|approximate| Solution {
             values: &self.solution,
             approximate,
@@ -212,6 +201,7 @@ impl Solver {
 fn draw(
     mut drawing: Drawing<impl Choose>,
     narrowed: &Narrowed,
+    choices: &[Choice],
     values: &[Value],
 ) -> Result<Option<bool>, SolveError> {
     let model = drawing.model;
@@ -225,17 +215,8 @@ fn draw(
     }
     // The solutions are the combinations of one solution of each group, so drawing
     // each group on its own keeps the distribution.
-    for group in narrowed.linked_groups(model, &steps::links(drawing.choices)) {
-        let mut drawn = drawing.steps(narrowed, &group);
-        if drawn == Drawn::OutOfWork && (drawing.is_ordered(&group) || drawing.is_weighted(&group))
-        {
-            // Neither an ordering nor a weight makes a call fail: draw the group
-            // without them, with the work that a call without them has.
-            drawing.approximate = true;
-            drawing.work = Work::new(WORK_LIMIT);
-            drawn = drawing.plain(narrowed, &group);
-        }
-        match drawn {
+    for group in narrowed.linked_groups(model, &steps::links(choices)) {
+        match drawing.group(narrowed, &group, choices) {
             Drawn::Done => {}
             Drawn::NoSolution => return Ok(None),
             Drawn::OutOfWork => return Err(SolveError::LimitReached),
