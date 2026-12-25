@@ -312,7 +312,7 @@ bool event_expr_reads_heap(const Expression& e, const MethodOverrides& overrides
         return false;
     }
     const CalleeReads called = callee_reads(e, overrides);
-    return called.method_call || !called.props.empty() || !called.builtins.empty();
+    return called.method_call || !called.props.empty() || !called.builtins.empty() || !called.vif.empty();
 }
 
 void event_terms(const TimingControl& tc, std::vector<const SignalEventControl*>& out) {
@@ -331,17 +331,32 @@ void event_terms(const TimingControl& tc, std::vector<const SignalEventControl*>
     }
 }
 
-bool same_member_read(const MemberAccessExpression& a, const MemberAccessExpression& b) {
-    if (&a.member != &b.member) {
-        return false;
+static bool is_variable(const Expression& e) {
+    return e.kind == ExpressionKind::NamedValue || e.kind == ExpressionKind::HierarchicalValue;
+}
+
+void add_vif_read(std::vector<VifRead>& reads, const VifRead& read) {
+    // The same member through the same handle variable is one place whatever the
+    // variable holds. Any other pair of handle expressions (`vifs[i].a`, `get().a`)
+    // counts as two, which costs at most a second park; counting `v0.a` and `v1.a` as
+    // one parked on one instance only.
+    const auto same = std::ranges::find_if(reads, [&](const VifRead& r) {
+        if (r.member != read.member) {
+            return false;
+        }
+        if (r.handle == read.handle) {
+            return true;
+        }
+        return r.handle != nullptr && read.handle != nullptr && is_variable(*r.handle) && is_variable(*read.handle) &&
+               &r.handle->as<ValueExpressionBase>().symbol == &read.handle->as<ValueExpressionBase>().symbol;
+    });
+    if (same == reads.end()) {
+        reads.push_back(read);
+        return;
     }
-    const auto variable = [](const Expression& h) {
-        return h.kind == ExpressionKind::NamedValue || h.kind == ExpressionKind::HierarchicalValue;
-    };
-    const Expression& ha = a.value();
-    const Expression& hb = b.value();
-    return variable(ha) && variable(hb) &&
-           &ha.as<ValueExpressionBase>().symbol == &hb.as<ValueExpressionBase>().symbol;
+    same->in_callee = same->in_callee && read.in_callee;
+    same->bare      = same->bare && read.bare;
+    same->inner     = same->inner && read.inner;
 }
 
 bool is_weak_reference_class(const slang::ast::ClassType& clt) {
@@ -641,7 +656,7 @@ void CalleeReadScan::handle(const VariableDeclStatement& d) {
 }
 
 void CalleeReadScan::take(const slang::ast::Symbol& sym) {
-    if (depth == 0 || !seen.insert(&sym).second) {
+    if (!scope.in_callee || !seen.insert(&sym).second) {
         return;
     }
     if (const auto* prop = sym.as_if<slang::ast::ClassPropertySymbol>();
@@ -654,24 +669,25 @@ void CalleeReadScan::take(const slang::ast::Symbol& sym) {
     }
 }
 
-void CalleeReadScan::enter(const SubroutineSymbol& sub) {
-    if (!entered.insert(&sub).second) {
+void CalleeReadScan::enter(const SubroutineSymbol& sub, const CalleeScope& inner) {
+    if (!entered.insert({ &sub, inner.handle }).second) {
         return;
     }
     // A DPI import and a pure virtual prototype have no body here. What a DPI import
     // reads is not SystemVerilog state.
     if (sub.subroutineKind == SubroutineKind::Function &&
         !sub.flags.has(slang::ast::MethodFlags::DPIImport | slang::ast::MethodFlags::Pure)) {
-        ++depth;
+        const CalleeScope outer = scope;
+        scope                   = inner;
         sub.getBody().visit(*this);
-        --depth;
+        scope = outer;
     }
     if (overrides == nullptr) {
         return;
     }
     if (const auto it = overrides->of.find(&sub); it != overrides->of.end()) {
         for (const SubroutineSymbol* impl : it->second) {
-            enter(*impl);
+            enter(*impl, inner);
         }
     }
 }
@@ -688,7 +704,7 @@ void CalleeReadScan::handle(const CallExpression& call) {
         out->method_call = true;
     }
     if (!sub.flags.has(slang::ast::MethodFlags::BuiltIn)) {
-        enter(sub);
+        enter(sub, scope.enter(call, sub));
         return;
     }
     const slang::ast::Scope* owner = sub.getParentScope();
@@ -699,7 +715,7 @@ void CalleeReadScan::handle(const CallExpression& call) {
     // `put`, `get` and `peek` are tasks and cannot be in an expression; every
     // function of the two classes reads the FIFO or the key count.
     const bool sync = is_sync_builtin_class(cls);
-    const bool weak = depth != 0 && sub.name == "get" && is_weak_reference_class(cls);
+    const bool weak = scope.in_callee && sub.name == "get" && is_weak_reference_class(cls);
     // A thread's state (LRM 9.7), which nothing stores where a notifier could see
     // it: the thread's own parks and its end change it.
     const bool status = sub.name == "status" && is_process_class(cls);
@@ -709,6 +725,10 @@ void CalleeReadScan::handle(const CallExpression& call) {
 }
 
 void CalleeReadScan::handle(const slang::ast::NamedValueExpression& e) {
+    if (const std::optional<VifRead> read = scope.bare_member(e.symbol)) {
+        add_vif_read(out->vif, *read);
+        return;
+    }
     take(e.symbol);
 }
 
@@ -717,7 +737,11 @@ void CalleeReadScan::handle(const slang::ast::HierarchicalValueExpression& e) {
 }
 
 void CalleeReadScan::handle(const MemberAccessExpression& ma) {
-    take(ma.member);
+    if (const std::optional<VifRead> read = scope.member(ma)) {
+        add_vif_read(out->vif, *read);
+    } else {
+        take(ma.member);
+    }
     visitDefault(ma);
 }
 
@@ -1346,9 +1370,14 @@ static bool roots_at_class_prop(const Expression& e) {
 void SensitivityCollector::record_write(const Expression& lhs) {
     switch (lhs.kind) {
         case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue:
-            mark_written(lhs.as<ValueExpressionBase>().symbol);
+        case ExpressionKind::HierarchicalValue: {
+            const ValueSymbol& sym = lhs.as<ValueExpressionBase>().symbol;
+            if (scope.bare_member(sym)) {
+                written_bare.insert(&sym);
+            }
+            mark_written(sym);
             break;
+        }
         case ExpressionKind::ElementSelect: {
             const ElementSelectExpression& es = lhs.as<ElementSelectExpression>();
             record_write(es.value());
@@ -1409,14 +1438,33 @@ void SensitivityCollector::record_write(const Expression& lhs) {
     }
 }
 
+// A variable named by itself. In a function of an interface called through a handle it
+// is a member of the instance the handle holds. A property named by itself in a method is
+// read through `this` by `@*`, and adds nothing to an `always_comb` (9.2.2.2.1).
+void SensitivityCollector::read_value(const Expression& e, const ValueSymbol& sym) {
+    if (const std::optional<VifRead> read = scope.bare_member(sym)) {
+        add_vif_read(handles.vif, *read);
+        return;
+    }
+    if (mode == SensitivityMode::ImplicitEvent && level_waited_prop(e) != nullptr) {
+        if (std::ranges::none_of(handles.props, [&](const Expression* p) {
+                return is_variable(*p) && &p->as<ValueExpressionBase>().symbol == &sym;
+            })) {
+            handles.props.push_back(&e);
+        }
+        return;
+    }
+    record_read(sym);
+}
+
 void SensitivityCollector::handle(const NamedValueExpression& nv) {
-    record_read(nv.symbol);
+    read_value(nv, nv.symbol);
 }
 
 // A hierarchical read (`@* … = top.u1.sig`, LRM 23.6) makes the process
 // sensitive to the target instance's signal, same as a local read.
 void SensitivityCollector::handle(const HierarchicalValueExpression& hv) {
-    record_read(hv.symbol);
+    read_value(hv, hv.symbol);
 }
 
 void SensitivityCollector::handle(const AssignmentExpression& a) {
@@ -1528,12 +1576,19 @@ void SensitivityCollector::handle(const CallExpression& c) {
     if (mode != SensitivityMode::Comb || object_call) {
         return;
     }
-    const SubroutineSymbol* sub = &called_subroutine(c);
+    const SubroutineSymbol& sub = called_subroutine(c);
+    if (sub.subroutineKind != SubroutineKind::Function) {
+        return;
+    }
+    const CalleeScope inner = scope.enter(c, sub);
+    const std::pair<const SubroutineSymbol*, const Expression*> body{ &sub, inner.handle };
     // A body reached only from an initializer or a clause keeps their rule for its handles,
     // so one also called elsewhere is walked again.
-    if (sub != nullptr && sub->subroutineKind == SubroutineKind::Function && !entered.contains(sub) &&
-        (in_inner_expression ? entered_inner : entered).insert(sub).second) {
-        sub->getBody().visit(*this);
+    if (!entered.contains(body) && (in_inner_expression ? entered_inner : entered).insert(body).second) {
+        const CalleeScope outer = scope;
+        scope                   = inner;
+        sub.getBody().visit(*this);
+        scope = outer;
     }
 }
 
@@ -1597,6 +1652,88 @@ static bool names_local(const Expression& e) {
     return scan.found || names_automatic_variable(e);
 }
 
+// The instance body `sym` is declared in, or null when it is local to a subroutine or a
+// block of statements, or declared outside every instance.
+const slang::ast::InstanceBodySymbol* declaring_body(const slang::ast::Symbol& sym) {
+    for (const Scope* s = sym.getParentScope(); s != nullptr; s = s->asSymbol().getParentScope()) {
+        const SymbolKind kind = s->asSymbol().kind;
+        if (kind == SymbolKind::InstanceBody) {
+            return &s->asSymbol().as<slang::ast::InstanceBodySymbol>();
+        }
+        if (kind == SymbolKind::Subroutine || kind == SymbolKind::StatementBlock || kind == SymbolKind::ClassType) {
+            break;
+        }
+    }
+    return nullptr;
+}
+
+const Expression* CalleeScope::evaluable(const Expression& h) const {
+    // Variables of a module, an interface or a package only, and none of the placeholder
+    // instance whose members stand for those of whichever instance a handle holds.
+    struct Scan : slang::ast::ASTVisitor<Scan, slang::ast::VisitFlags::AllGood> {
+        const slang::ast::InstanceBodySymbol* iface     = nullptr;
+        bool                                  design    = true;
+        void                                  take(const ValueSymbol& sym) {
+            const Scope* s = sym.getParentScope();
+            while (s->asSymbol().kind == SymbolKind::GenerateBlock) {
+                s = s->asSymbol().getParentScope();
+            }
+            const SymbolKind kind = s->asSymbol().kind;
+            design = design && (kind == SymbolKind::Package || kind == SymbolKind::CompilationUnit ||
+                                (kind == SymbolKind::InstanceBody &&
+                                 (iface == nullptr || !s->asSymbol().as<slang::ast::InstanceBodySymbol>().hasSameType(*iface))));
+        }
+        void handle(const NamedValueExpression& nv) {
+            take(nv.symbol);
+        }
+        void handle(const HierarchicalValueExpression& hv) {
+            take(hv.symbol);
+        }
+    };
+    Scan scan;
+    scan.iface = iface;
+    h.visit(scan);
+    return scan.design && is_speculation_safe(h) ? &h : nullptr;
+}
+
+CalleeScope CalleeScope::enter(const CallExpression& call, const SubroutineSymbol& sub) const {
+    CalleeScope       inner{ .inferred = inferred, .in_callee = true };
+    const Expression* receiver = call.thisClass();
+    if (receiver != nullptr && receiver->type->getCanonicalType().isVirtualInterface()) {
+        inner.iface = &receiver->type->getCanonicalType().as<slang::ast::VirtualInterfaceType>().iface.body;
+        inner.handle = in_callee || (inferred && names_local(*receiver)) ? evaluable(*receiver) : receiver;
+    } else if (iface != nullptr) {
+        if (const slang::ast::InstanceBodySymbol* body = declaring_body(sub); body != nullptr && body->hasSameType(*iface)) {
+            inner.iface  = iface;
+            inner.handle = handle;
+        }
+    }
+    return inner;
+}
+
+std::optional<VifRead> CalleeScope::member(const MemberAccessExpression& ma) const {
+    const SymbolKind kind = ma.member.kind;
+    if (!ma.value().type->getCanonicalType().isVirtualInterface() || kind == SymbolKind::Parameter ||
+        kind == SymbolKind::Specparam || kind == SymbolKind::EnumValue || ma.type->isEvent()) {
+        return std::nullopt;
+    }
+    return VifRead{ .handle    = in_callee ? evaluable(ma.value()) : &ma.value(),
+                    .member    = &ma.member,
+                    .in_callee = in_callee };
+}
+
+std::optional<VifRead> CalleeScope::bare_member(const slang::ast::Symbol& sym) const {
+    if (iface == nullptr || (sym.kind != SymbolKind::Variable && sym.kind != SymbolKind::Net &&
+                             sym.kind != SymbolKind::ClockVar)) {
+        return std::nullopt;
+    }
+    const slang::ast::InstanceBodySymbol* body = declaring_body(sym);
+    if (body == nullptr || !body->hasSameType(*iface) || sym.as<ValueSymbol>().getType().isEvent()) {
+        return std::nullopt;
+    }
+    return VifRead{ .handle = handle, .member = &sym, .in_callee = true, .bare = true };
+}
+
 void SensitivityCollector::mark_stable_handles() {
     // Whether a handle expression reads only what the process leaves alone, and gives the
     // same again. A call can read anything or have an effect, so it does not count as that,
@@ -1643,12 +1780,16 @@ void SensitivityCollector::mark_stable_handles() {
         handle.visit(scan);
         return scan.stable && !calls_task;
     };
-    for (HandleReads::Vif& r : handles.vif) {
-        r.stable_handle = stable(r.read->value());
+    // A callee may have read under a test of the handle, which the park then finds null.
+    for (VifRead& r : handles.vif) {
+        r.stable_handle = r.in_callee || stable(*r.handle);
     }
     // A wait on a handle the process changes would evaluate it to something the initializer
-    // or clause did not read through, so none is made.
-    std::erase_if(handles.vif, [](const HandleReads::Vif& r) { return r.inner && !r.stable_handle; });
+    // or clause did not read through, so none is made. A member an interface function
+    // writes is no input of the block that calls it (9.2.2.2.1).
+    std::erase_if(handles.vif, [this](const VifRead& r) {
+        return (r.inner && !r.stable_handle) || (r.bare && written_bare.contains(r.member));
+    });
     for (const Expression* pe : inner_props) {
         if (stable(pe->as<MemberAccessExpression>().value())) {
             handles.props.push_back(pe);
@@ -1671,17 +1812,9 @@ void SensitivityCollector::handle(const MemberAccessExpression& ma) {
         return in_inner_expression && (names_local(h) || !is_speculation_safe(h));
     };
     if (ma.value().type->getCanonicalType().isVirtualInterface()) {
-        const SymbolKind kind = ma.member.kind;
-        const bool       constant =
-          kind == SymbolKind::Parameter || kind == SymbolKind::Specparam || kind == SymbolKind::EnumValue;
-        if (!constant && !ma.type->isEvent() && !unnameable(ma.value())) {
-            const auto same = std::ranges::find_if(
-              handles.vif, [&](const HandleReads::Vif& h) { return same_member_read(*h.read, ma); });
-            if (same == handles.vif.end()) {
-                handles.vif.push_back({ .read = &ma, .inner = in_inner_expression });
-            } else {
-                same->inner = same->inner && in_inner_expression;
-            }
+        if (std::optional<VifRead> read = scope.member(ma); read && (read->in_callee || !unnameable(ma.value()))) {
+            read->inner = in_inner_expression && !read->in_callee;
+            add_vif_read(handles.vif, *read);
         }
         visitDefault(ma);
         return;

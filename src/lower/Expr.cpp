@@ -52,6 +52,9 @@ ir::Index Lowerer::lower_converted(const Expression&       operand,
 ir::Index Lowerer::lower_expr(const Expression& expr, hir::Builder& b) {
     const ir::Index v = lower_expr_value(expr, b);
     if (expr.type == nullptr || !expr.type->isIntegral()) {
+        if (park_reads_ != nullptr) {
+            record_park_read(expr, v, b);
+        }
         return v;
     }
     const ir::ValueType have = b.type_of(v);
