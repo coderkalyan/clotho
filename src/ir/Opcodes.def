@@ -472,6 +472,9 @@ OPCODE(TestPlusArgs,          "test_plusargs",            Extra,       fx::none,
 OPCODE(ValuePlusArgs,         "value_plusargs",           OpExtra,     fx::none,    ty::i32,       ValuePlusArgsInfo)
 
 // -- `expect` (LRM 16.17) --
+// Whether any thread is parked in the monitor's waiter queue. An action block of an `expect`
+// runs only for one: a process killed while it waited takes itself off.
+OPCODE(ExpectWaiting,         "expect_waiting",           Extra,       fx::blocks,  ty::bit,       ExpectInfo)
 // Parks the caller in the monitor's waiter queue and resumes it in the REACTIVE region, whatever
 // its home region (LRM 4.4.2.5). The attempt is requested by a Store just before this, into the
 // monitor's request signal.

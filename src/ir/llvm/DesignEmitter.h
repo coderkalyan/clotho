@@ -523,13 +523,12 @@ private:
 
     // -- System tasks --
 
-    // The waiter queue of one `expect`, by flat monitor: a root global
-    // `{ i32 count, parked handles }` (expect_queue_ty).
-    llvm::GlobalVariable* expect_queue(uint32_t monitor);
+    // Whether process `k` is an `always` that may share a thread with others, or run with
+    // none: its body is simple, and nothing it calls acts on the thread running it.
+    bool needs_no_thread(uint32_t k) const;
 
-    // The type of an `expect` queue, `{ i32, [cap x ptr] }`, and the slot of the
-    // parked handle `idx` of the queue at `queue`.
-    llvm::StructType* expect_queue_ty();
+    // The head of the list of threads parked at `expect` monitor `monitor`.
+    llvm::GlobalVariable* expect_queue(uint32_t monitor);
 
     llvm::Value* pend_record_slot();
 

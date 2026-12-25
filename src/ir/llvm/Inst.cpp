@@ -1172,6 +1172,11 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::ExpectWait:
             lower_expect_wait(i);
             return;
+        case Inst::Tag::ExpectWaiting: {
+            llvm::Value* q = expect_queue_ptr(ir_->extra_data<ExpectInfo>(p.extra).monitor);
+            set_value(i, two_val(b_.CreateIsNotNull(b_.CreateLoad(raw_ptr_ty(), q))));
+            return;
+        }
         case Inst::Tag::ExpectWake:
             lower_expect_wake(i);
             return;

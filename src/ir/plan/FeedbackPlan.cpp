@@ -12,7 +12,7 @@ constexpr uint32_t none = InstanceTree::none;
 
 // Whether the instruction can end its body, or the run, before what follows it.
 bool may_leave(const Ir& ir, Index i, const DesignQueries& queries) {
-    return ends_body(ir.tag(i)) || queries.call_may_finish(ir, i);
+    return ends_body(ir.tag(i)) || queries.call_stops(ir, i).any();
 }
 
 } // namespace
@@ -57,7 +57,7 @@ FeedbackPlan::FeedbackPlan(const Module&                                 mod,
         }
         for (const uint32_t p : groups.members[g]) {
             entered_by[p]    = list_of[g];
-            const Ir& ir  = procs[p].ir;
+            const Ir& ir     = procs[p].ir;
             bool      leaves = false;
             for (uint32_t i = 0; i < ir.inst_count() && !leaves; ++i) {
                 leaves = may_leave(ir, static_cast<Index>(i), queries);
@@ -127,9 +127,9 @@ FeedbackPlan::FeedbackPlan(const Module&                                 mod,
         // The functions an instance calls can be its own, through a port or an upward name, and
         // only those of some may reach a $finish. The counters are those that all of them need.
         const auto ends = [&](Index i) {
-            return queries.call_may_finish(ir, i) ||
+            return queries.call_stops(ir, i).any() ||
                    (ir.tag(i) == Inst::Tag::Call &&
-                    std::ranges::any_of(code.irs, [&](const Ir* of) { return queries.call_may_finish(*of, i); }));
+                    std::ranges::any_of(code.irs, [&](const Ir* of) { return queries.call_stops(*of, i).any(); }));
         };
         // Any instruction with an effect can lower to a branch on whether a store
         // changed what it wrote (service_after_write).

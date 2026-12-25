@@ -25,6 +25,10 @@ constexpr uint64_t kEventNetBusy = uint64_t{ 1 } << 62; // held or being evaluat
 
 } // namespace
 
+bool DesignEmitter::needs_no_thread(uint32_t k) const {
+    return facts_.processes[k].simple_always && !queries_->proc_needs_thread(mod_.processes()[k]);
+}
+
 void DesignEmitter::classify_event_nets() {
     const auto all = mod_.processes();
     sched_state_.event_net.assign(all.size(), false);
@@ -35,7 +39,7 @@ void DesignEmitter::classify_event_nets() {
         // A body that draws a random number needs a frame for the stream, and a named event has
         // a waiter list of its own. Such a net is an ordinary continuous process.
         const bool in_place =
-          all[k].event_net && facts_.processes[k].simple_always && !queries_->proc_draws_rng(k) &&
+          all[k].event_net && needs_no_thread(k) && !queries_->proc_draws_rng(k) &&
           std::ranges::none_of(all[k].wait_events, [&](const WaitEvent& w) {
               return w.handle != kNoWaitHandle || w.inst != kNoWaitHandle || mod_.signal(w.signal).is_event;
           });

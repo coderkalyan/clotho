@@ -1933,10 +1933,14 @@ ir::Index Lowerer::lower_pattern(const slang::ast::Pattern& pat,
             // A constant expression: the subject matches when equal under the
             // case keyword's comparison (exact `===` for `case`; z/x wildcarded
             // for casez/casex). An x subject under `case` then fails to match.
-            const auto&     cp = pat.as<slang::ast::ConstantPattern>();
-            const ir::Ref   ty = lower_type(sty);
-            const ir::Index cv = b.convert(lower_expr(cp.expr, b), ty, sty.isSigned(), l);
-            return b.binary(cmp, subject, cv, l);
+            // Keep the pattern's 4-state type so x and z bits in the constant
+            // survive against a 2-state subject (LRM 12.6).
+            const auto&     cp   = pat.as<slang::ast::ConstantPattern>();
+            const bool      four = sty.isIntegral() && (sty.isFourState() || cp.expr.type->isFourState());
+            const ir::Ref   ty   = sty.isIntegral() ? make_int_type(sty.getBitWidth(), four) : lower_type(sty);
+            const ir::Index lhs  = b.convert(subject, ty, sty.isSigned(), l);
+            const ir::Index cv   = b.convert(lower_expr(cp.expr, b), ty, sty.isSigned(), l);
+            return b.binary(cmp, lhs, cv, l);
         }
         case PK::Tagged: {
             // `tagged Member [pat]` — the tag must equal the member's index,
@@ -2231,8 +2235,19 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             return value_lvalue(sym, b, l);
         }
         case ExpressionKind::ElementSelect: {
-            const ElementSelectExpression& es   = expr.as<ElementSelectExpression>();
-            const ir::Place                base = lower_lvalue(es.value(), b, access);
+            const ElementSelectExpression& es = expr.as<ElementSelectExpression>();
+            if (is_string_expr(es.value())) {
+                // A character has no storage (LRM 6.16.2). A read copies it into a temp, with the
+                // StrGetc an rvalue read uses; a write is bound by bind_target.
+                if (access != Access::Read) {
+                    unsupported("a string character as this kind of assignment target is not supported");
+                }
+                const ir::Place chr = make_arg_temp(lower_type(*expr.type), b, l);
+                const ir::Index str = b.load(lower_lvalue(es.value(), b, Access::Read), l);
+                b.assign(chr, b.binary(hir::Inst::Tag::StrGetc, str, lower_index(es.selector(), b), l), l);
+                return chr;
+            }
+            const ir::Place base = lower_lvalue(es.value(), b, access);
             if (is_assoc(es.value())) {
                 return var_assoc_select(es, base, b, l);
             }

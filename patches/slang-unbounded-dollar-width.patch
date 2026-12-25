@@ -1,0 +1,16 @@
+diff --git a/source/ast/expressions/ConversionExpression.cpp b/source/ast/expressions/ConversionExpression.cpp
+index 7078b7b..21f9c93 100644
+--- a/source/ast/expressions/ConversionExpression.cpp
++++ b/source/ast/expressions/ConversionExpression.cpp
+@@ -529,7 +529,10 @@ ConstantValue ConversionExpression::convert(EvalContext& context, const Type& fr
+         // [11.8.2] last bullet says: the operand shall be sign-extended only if the propagated type
+         // is signed. It is different from [11.8.3] ConstantValue::convertToInt uses.
+         // ConversionKind::Propagated marked in Expression::PropagationVisitor
+-        if (conversionKind == ConversionKind::Propagated && value.isInteger())
++        // `$` stands for `size() - 1` (IEEE 1800-2023 7.10, 7.10.4), so on an empty queue it
++        // widens as signed -1 rather than zero-extended 2^32-1.
++        if (conversionKind == ConversionKind::Propagated && value.isInteger() &&
++            !from.isUnbounded())
+             value.integer().setSigned(to.isSigned());
+ 
+         auto result = value.convertToInt(to.getBitWidth(), to.isSigned(), to.isFourState());

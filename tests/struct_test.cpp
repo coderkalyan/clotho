@@ -2189,6 +2189,49 @@ TEST_CASE("matches tagged with omitted pattern before ?: (LRM 12.6)") {
     )") == "v_miss=2\ni_hit=1\nchain=10\nnested=4\nbind=5\nparen=7\nneg=9\nif_ok\ncase_ok\n");
 }
 
+// LRM 12.6, 13.4.3: tagged patterns over packed tagged unions work in constant
+// functions and match the run-time result for tag checks, payloads, and nested patterns.
+TEST_CASE("packed tagged union pattern in a constant function matches run time (LRM 12.6)") {
+    constexpr std::string_view src = R"(
+        module m;
+            typedef union tagged packed { void N; bit [7:0] B; bit signed [7:0] S; } u_t;
+            typedef union tagged packed { logic [7:0] L; bit [7:0] B; } u4_t;
+            typedef union tagged packed { bit [7:0] Only; } u1_t;
+            typedef struct packed { bit [3:0] hi; bit [3:0] lo; } st_t;
+            typedef union tagged packed { void N; st_t P; } ust_t;
+            typedef union tagged { void N; int X; } uu_t;
+
+            function automatic int f_void(); u_t v = tagged N; if (v matches tagged N) return 1; return 0; endfunction
+            function automatic int f_hit(); u_t v = tagged B 8'd20; if (v matches tagged B .y) return y + 1; return 0; endfunction
+            function automatic int f_miss(); u_t v = tagged N; if (v matches tagged B .y) return y; return 99; endfunction
+            function automatic int f_signed(); u_t v = tagged S -8'sd5; if (v matches tagged S .y) return y; return 0; endfunction
+            function automatic int f_case(); u_t v = tagged B 8'd42; case (v) matches tagged N: return 1; tagged B .y: return y; default: return -1; endcase endfunction
+            function automatic int f_nested_const(); u_t v = tagged B 8'h10; if (v matches tagged B 8'h1x) return 1; return 0; endfunction
+            function automatic int f_nested_struct(); ust_t v = tagged P '{4'h3, 4'h7}; if (v matches tagged P '{hi: .h, lo: .l}) return h * 16 + l; return 0; endfunction
+            function automatic int f_single(); u1_t v = u1_t'(8'd77); if (v matches tagged Only .y) return y; return 0; endfunction
+            function automatic int f_4state(); u4_t v = tagged L 8'b1010_xxxx; if (v matches tagged L 8'b1010_xxxx) return 1; return 0; endfunction
+            function automatic int f_tag_x(); u4_t v = 9'bx_1010_0101; case (v) matches tagged L .y: return 1; tagged B .y: return 2; default: return 3; endcase endfunction
+            function automatic int f_tag_x_casex(); u4_t v = 9'bx_1010_0101; casex (v) matches tagged L .y: return 1; tagged B .y: return 2; default: return 3; endcase endfunction
+            function automatic int f_tag_z_casez(); u4_t v = 9'bz_1010_0101; casez (v) matches tagged L .y: return 1; tagged B .y: return 2; default: return 3; endcase endfunction
+            function automatic int f_unpacked(); uu_t v = tagged X 123; if (v matches tagged X .y) return y; return 0; endfunction
+
+            localparam int C1 = f_void(), C2 = f_hit(), C3 = f_miss(), C4 = f_signed(), C5 = f_case();
+            localparam int C6 = f_nested_const(), C7 = f_nested_struct(), C8 = f_single(), C9 = f_4state();
+            localparam int C10 = f_tag_x(), C11 = f_tag_x_casex(), C12 = f_tag_z_casez(), C13 = f_unpacked();
+            initial begin
+                $display("c=%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                         C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12, C13);
+                $display("r=%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                         f_void(), f_hit(), f_miss(), f_signed(), f_case(),
+                         f_nested_const(), f_nested_struct(), f_single(), f_4state(),
+                         f_tag_x(), f_tag_x_casex(), f_tag_z_casez(), f_unpacked());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "c=1 21 99 -5 42 0 55 77 1 3 1 1 123\n"
+                              "r=1 21 99 -5 42 0 55 77 1 3 1 1 123\n");
+}
+
 // LRM 7.2.2: constant evaluation initializes variables of an unpacked struct type with
 // each member's default value, including nested structs, unpacked arrays, and implicit
 // return variables. Explicit initializers override defaults, and out-of-range array

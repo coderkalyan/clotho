@@ -134,7 +134,8 @@ std::vector<uint64_t> DesignEmitter::subroutine_key(uint32_t f, const std::vecto
         } else {
             key.push_back(c == id ? 0 : reinterpret_cast<uintptr_t>(fn_decls_[static_cast<uint32_t>(c)]));
         }
-        key.push_back(queries_->may_finish(c) ? 1 : 0);
+        const DesignQueries::Stops stops = queries_->stops_of(c);
+        key.push_back(uint64_t{ stops.finish } | uint64_t{ stops.kill } << 1);
     }
     return key;
 }
