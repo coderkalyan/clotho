@@ -255,6 +255,11 @@ public:
     // (a Kind::Class), yielding the object handle (a 2-state 64-bit value). The
     // constructor call is emitted separately.
     Index class_new(Ref class_type, SourceLoc loc);
+    // As class_new, leaving all but the events zero for the class_reset of each class.
+    Index class_new_bare(Ref class_type, SourceLoc loc);
+    // Gives members [first, first + count) of the object body `body` their
+    // uninitialized values (LRM 8.7).
+    void class_reset(Place body, uint32_t first, uint32_t count, SourceLoc loc);
     // Dereference a class object handle value to the aggregate place rooted at the
     // object body. `handle` is the loaded handle value; `class_type` the Kind::Class
     // giving the body layout. A following member_select addresses a property.

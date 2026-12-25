@@ -1430,6 +1430,17 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
         }
         return b.select(valid, int1, int0, l);
     }
+    // A cast between types that are not cast compatible (LRM 6.22.4), or for
+    // aggregates not assignment compatible, is invalid and fails (6.24.2).
+    const bool compatible =
+      dt.isSingular() && st.isSingular() ? dt.isCastCompatible(st) : dt.isAssignmentCompatible(st);
+    if (!compatible) {
+        lower_expr(src_expr, b); // evaluated for its side effects
+        if (task_form) {
+            emit_cast_fatal(call, b, l);
+        }
+        return int0;
+    }
     const ir::Index conv = lower_converted(src_expr, *dest_expr.type, src_expr.type->isSigned(), b, l);
     const ir::Ref   bit1 = make_int_type(1, false);
     // The task form reports a failure; the function form answers 0.
@@ -1657,7 +1668,8 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
     // The seed is an inout of 32 bits, read before the call and assigned after it (LRM 13.5).
     const auto seed_in = [&](const Expression& seed) -> ir::Index {
         if (!seed.type->isIntegral()) {
-            illegal("the seed of " + std::string(name) + " is not integral: \"The seed argument shall be an integral "
+            illegal("the seed of " + std::string(name) +
+                    " is not integral: \"The seed argument shall be an integral "
                     "variable\" (LRM 20.14.1)");
         }
         const ir::Index value = lower_expr(seed, b);

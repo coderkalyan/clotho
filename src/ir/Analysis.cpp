@@ -1146,6 +1146,7 @@ struct ValueSweep {
                     break;
 
                 case Inst::Tag::ClassNew:
+                case Inst::Tag::ClassNewBare:
                     // The object handle is a 2-state 64-bit pointer; never x/z.
                     val_z[raw] = 0;
                     val_x[raw] = 0;
@@ -1666,6 +1667,7 @@ struct ValueSweep {
                 case Inst::Tag::UrandomRange:
                 case Inst::Tag::ObjRandom:
                 case Inst::Tag::ObjRandSeed:
+                case Inst::Tag::ClassReset:
                 case Inst::Tag::RandcNext:
                 case Inst::Tag::EventTrigger:
                 case Inst::Tag::EventTriggerNb:
