@@ -1,0 +1,8 @@
+constant a 9 9
+variable +: 4
+variable -: 4
+write constant 30
+write constant +: 33
+write variable +: 28
+write variable -: 2f
+offset 9 9

@@ -1,0 +1,2 @@
+int: bit signed[31:0]
+logic: logic[7:0]

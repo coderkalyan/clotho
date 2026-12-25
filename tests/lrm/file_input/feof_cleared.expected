@@ -1,0 +1,4 @@
+at end 1
+rewind 0
+fseek 0
+ungetc 0

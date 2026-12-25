@@ -1,0 +1,6 @@
+blocking literal 1 at 10
+blocking parameter 2 at 10
+blocking variable 3 at 10
+nonblocking literal first 2
+nonblocking parameter first 2
+nonblocking parameter last 1

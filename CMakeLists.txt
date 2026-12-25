@@ -1378,6 +1378,7 @@ set(CLOTHO_TEST_SOURCES
   tests/exit_status_test.cpp
   tests/stop_time_test.cpp
   tests/event_test.cpp
+  tests/nonblocking_test.cpp
   tests/data_model_test.cpp
   tests/dynamic_array_test.cpp
   tests/memory_bounds_test.cpp

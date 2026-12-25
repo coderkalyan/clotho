@@ -262,9 +262,9 @@ enum {
     RT_TRACE_CHG_REF = 4,
     // A string's content compare.
     RT_TRACE_CHG_STRING = 5,
-    // A write the code does not classify, which wakes every level waiter: the commit of an
-    // array's or an aggregate's records, `$readmem` and `$fread` into a memory, a container
-    // mutation.
+    // A write whose edges the code does not classify, which wakes every level waiter: a change
+    // by the commit of an array's or an aggregate's records or by `$readmem` or `$fread` into a
+    // memory, and any container mutation.
     RT_TRACE_CHG_LEVEL = 6,
 };
 

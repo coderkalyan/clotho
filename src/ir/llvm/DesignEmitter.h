@@ -95,6 +95,8 @@ private:
 
     llvm::Constant* chg_shared_slot(uint32_t k);
 
+    LeafShape leaf_shape(Ref type);
+
     llvm::StructType* agg_leaf_slot_ty(Ref type);
 
     // Of a variable of type `type`: how LLVM spells storage_.extent(type).
@@ -179,7 +181,7 @@ private:
                              const PortPlan&    ports,
                              const RecordPlan&  records);
 
-    void classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t);
+    void classify_intra_target(const NbaTarget& t);
 
     void classify_ordered_plain(const Ir& ir);
 
@@ -482,7 +484,18 @@ private:
 
     uint32_t str_buf_idx(Signal sig) const;
 
-    uint32_t agg_max_leaf_bytes(Ref type);
+    // Whether a queue has records for a leaf, and whether one of them is for some bits only.
+    struct LeafUse {
+        bool held;
+        bool partial;
+    };
+    void collect_leaf_shapes(Ref                                         type,
+                             std::span<const NbaLeaf>                    plan,
+                             uint32_t&                                   next,
+                             llvm::function_ref<LeafUse(const NbaLeaf&)> use,
+                             std::vector<RecordShape>&                   out);
+
+    void plan_leaf_shapes(Signal sig);
 
     llvm::StructType* agg_rec_ty(const SignalSlot& s);
 

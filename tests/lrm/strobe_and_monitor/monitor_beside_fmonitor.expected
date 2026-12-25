@@ -1,0 +1,7 @@
+fmonitor 0: a=1
+monitor 10: b=1
+fmonitor 20: a=2
+monitor 30: c=1
+fmonitor 40: a=3
+fmonitor 50: d=1
+monitor 60: c=2

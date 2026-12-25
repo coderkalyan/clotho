@@ -4,11 +4,13 @@
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "ir/Jit.h"
 
 using namespace clotho;
+using test::reject;
 
 namespace {
 
@@ -65,13 +67,6 @@ Captured run_capture(std::string_view source) {
     std::fclose(out_tmp);
     std::fclose(err_tmp);
     return c;
-}
-
-// Lower and return the rendered diagnostics; ok must be false (a rejected design).
-std::string reject(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    return r.diagnostic_text();
 }
 
 bool contains(std::string_view hay, std::string_view needle) {

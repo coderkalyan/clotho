@@ -1,0 +1,2 @@
+struct: struct{int x;}p::item_t
+vector: bit[9:1]

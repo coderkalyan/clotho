@@ -1,0 +1,5 @@
+read 0
+write num 1
+exists 0
+delete num 1
+value 5

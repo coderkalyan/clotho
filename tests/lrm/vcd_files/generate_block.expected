@@ -1,0 +1,17 @@
+t.m0.lp[0] begin
+t.m0.lp[1].inner begin
+t.m0.genblk2 begin
+t.m0.g begin
+t.m0.g.u module
+t.m0.lp[0].lv reg 4: 0:100
+t.m0.lp[1].lv reg 4: 0:101
+t.m0.lp[0].inner.iv reg 4: 0:1000
+t.m0.lp[1].inner.iv reg 4: 0:1001
+t.m0.genblk2.uv reg 1: 0:0 3:1
+t.m0.w reg 1: 0:1
+t.m0.g.w wire 1: 0:0 5:1
+t.m0.g.u.y wire 1: 0:0 5:1
+t.m0.after reg 1: 0:1
+t.m1.g.w wire 1: 0:0 10:1
+t.m1.g.u.y wire 1: 0:0 10:1
+t.m1.after reg 1: 0:1

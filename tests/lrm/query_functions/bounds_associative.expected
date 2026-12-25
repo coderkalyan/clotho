@@ -1,0 +1,5 @@
+byte: left 0 right 127 low -5 high 40 increment -1 size 3
+bit [3:0]: left 0 right 15 low 2 high 9 increment -1 size 2
+bit signed [4:1]: left 0 right 7 low 1 high 1 increment -1 size 1
+int: left 0 right 2147483647 low 100 high 100 increment -1 size 1
+byte, one deleted: left 0 right 127 low -5 high 3 increment -1 size 2

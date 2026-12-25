@@ -1,0 +1,2 @@
+t.a reg 1: 0:1($dumpvars) 5:0 10:0($dumpall)
+t.v reg 4: 0:101($dumpvars) 10:101($dumpall) 15:110

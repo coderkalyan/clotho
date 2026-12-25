@@ -1,0 +1,7 @@
+fixed: f0 f1
+dynamic 2: f0 f1
+dynamic 2: d0 d1
+dynamic 2: q0 q1
+queue 2: f0 f1
+queue 2: d0 d1
+queue 2: q0 q1

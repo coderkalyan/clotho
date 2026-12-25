@@ -1,0 +1,5 @@
+neg -30 -20 -10
+cross_zero 98 99 100 101 102
+one 55
+high 100 101 102 103
+written 1 -20 3

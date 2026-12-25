@@ -1,0 +1,7 @@
+arguments: elements 4
+by_int[-2]=11
+by_int[-1]=22
+by_int[0]=33
+by_int[1]=44
+file address: elements 1
+by_byte[-1]=55
