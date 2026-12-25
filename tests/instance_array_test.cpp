@@ -179,3 +179,29 @@ TEST_CASE("non-lvalue aggregate actual bound to an input port") {
         CHECK(run_capture(src) == "sum=7\n");
     }
 }
+
+// LRM 23.3.3.5: each instance takes a part-select of a packed connection, the
+// right-hand indices taking the rightmost one and the rightmost dimension
+// varying first. The dimensions differ in size and direction.
+TEST_CASE("a packed connection is split over a multidimensional instance array") {
+    CHECK(run_capture(R"(
+        module copy(input logic [7:0] d, output logic [7:0] q);
+            assign q = d;
+        endmodule
+        module top;
+            logic [95:0] d = 96'hbbaa99887766554433221100;
+            wire  [95:0] q;
+            logic [5:0]  in = 6'b001011;
+            wire  [5:0]  y;
+            copy u[1:0][0:2][2:1](d, q);
+            not n[0:2][1:0](y, in);
+            initial #1 begin
+                $display("%h%h%h%h%h%h", u[1][0][2].d, u[1][0][1].d, u[1][1][2].d, u[1][1][1].d,
+                         u[1][2][2].d, u[1][2][1].d);
+                $display("%h%h%h%h%h%h", u[0][0][2].d, u[0][0][1].d, u[0][1][2].d, u[0][1][1].d,
+                         u[0][2][2].d, u[0][2][1].d);
+                $display("%h %b", q, y);
+            end
+        endmodule
+    )") == "bbaa99887766\n554433221100\nbbaa99887766554433221100 110100\n");
+}
