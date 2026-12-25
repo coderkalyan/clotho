@@ -162,9 +162,9 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     };
 
     const uint32_t ua   = design_.sched_state_.group_unit_anchor[g_];
-    std::string name = ua != SignalSlot::no_anchor ? unit_symbol(design_.tree_[ua]) + ".p" +
-                                                       std::to_string(design_.sched_state_.proc_sched_ord[proc_index])
-                                                   : std::string(kRootSymbol) + ".p" + std::to_string(proc_index);
+    std::string    name =
+      design_.tree_.code_symbol(ua) + ".p" +
+      std::to_string(ua != SignalSlot::no_anchor ? design_.sched_state_.proc_sched_ord[proc_index] : proc_index);
     if (members.size() > 1) {
         name += ".f" + std::to_string(members.size());
     }
@@ -1505,12 +1505,12 @@ void BodyEmitter::lower_call_inst(Index i) {
     if (f.is_dpi) {
         lower_dpi_call(i, ci, f);
         // A DPI import can call back into an export that calls $finish, so test rt_finishing after it.
-        emit_finish_check(design_.callee_may_finish(ci.func));
+        emit_finish_check(i);
         return;
     }
     llvm::Function* cf = design_.sym(design_.fn_decls_[static_cast<uint32_t>(ci.func)]);
     lower_call_common(i, ci.func, cf, callee_record(ci.func), ci.args);
-    emit_finish_check(design_.callee_may_finish(ci.func));
+    emit_finish_check(i);
 }
 
 // Lower a virtual method call (LRM 8.20). The null guard matches LRM 8.4.
@@ -1574,14 +1574,14 @@ void BodyEmitter::lower_virtual_call_inst(Index i) {
                                                 b_.getInt32Ty())
                             : nullptr;
             lower_dpi_call(i, CallInfo{ first, vci.actuals() }, f, scope);
-            emit_finish_check(design_.virtual_call_may_finish(vci));
+            emit_finish_check(i);
             return;
         }
     }
     // Every body it can run has the signature of vci.func.
     const auto [callee, record] = dispatched_callee(vci, i);
     lower_call_common(i, vci.func, callee, record, vci.actuals());
-    emit_finish_check(design_.virtual_call_may_finish(vci));
+    emit_finish_check(i);
 }
 
 void BodyEmitter::lower_call_common(Index        i,
@@ -1708,7 +1708,7 @@ void BodyEmitter::lower_task_call_inst(Index i) {
 
     b_.SetInsertPoint(cont_bb);
     service_call(call);
-    emit_finish_check(virt ? design_.virtual_call_may_finish(vci) : design_.callee_may_finish(fid));
+    emit_finish_check(i);
 }
 
 // Build the runtime rt_arg[] descriptor array for every $display-family call.

@@ -2168,7 +2168,7 @@ void Lowerer::reject_timed_force_write(const Expression& lhs) {
 // state.
 const ir::ForceState* Lowerer::force_state_of_lvalue(const Expression& lhs) {
     if (const MemberAccessExpression* ma = vif_member_access(lhs)) {
-        const std::optional<ir::Signal> rep = vif_member_rep_quiet(*ma);
+        const std::optional<ir::Signal> rep = vif_member_rep_quiet(ma->member, vif_named_body(ma->value()));
         if (!rep) {
             return nullptr; // the write's own lowering reports what it cannot reach
         }

@@ -97,24 +97,7 @@ void DesignEmitter::run() {
             ++methods[a];
         }
     }
-    std::vector<uint32_t> lists(tree_.size(), 0);
-    for (const std::vector<Signal>& member : mod_.vif_members) {
-        std::optional<uint32_t> field;
-        for (const Signal sig : handle_intra_sigs_) {
-            if (!std::ranges::contains(member, sig)) {
-                continue;
-            }
-            if (!field) {
-                field = lists[slot_of(sig).anchor];
-                for (const Signal each : member) {
-                    assert(lists[slot_of(each).anchor] == *field && "one field for a member in every record");
-                    ++lists[slot_of(each).anchor];
-                }
-            }
-            list_field_.emplace(static_cast<uint32_t>(sig), *field);
-        }
-    }
-    records_.emplace(tree_, *layout_, *ports_, sched_state_.n_owned, methods, lists, record_uses());
+    records_.emplace(tree_, *layout_, *ports_, sched_state_.n_owned, methods, record_uses());
     record_tys_ = record_types(*layout_, state_tys_, *ports_, *records_);
     record_gvs_.resize(tree_.size());
     used_imports_.resize(tree_.size());
@@ -137,7 +120,7 @@ void DesignEmitter::run() {
         env_         = subroutine_env(static_cast<FunctionId>(i));
         fn_decls_[i] = declare_function(static_cast<FunctionId>(i));
     }
-    plan_feedback();
+    build_feedback();
     env_ = &root_env_;
     BodyEmitter(*this).make_vtable_entries();
     reserve_export_records();
@@ -305,13 +288,11 @@ llvm::Value* BodyEmitter::str_id_value(Signal sig) {
 }
 
 llvm::Value* BodyEmitter::intra_id_value(const LValue& lv) {
-    // Through a handle, the list of the instance it names: each instance's record holds the
-    // number of its own.
+    // Every write through a handle files its record in the list of the member the statement
+    // names, whichever instance the handle names: the same number in all code that writes,
+    // and no instance's own.
     if (lv.vif_ctx != nullptr) {
-        const uint32_t anchor = design_.slot_of(lv.sig).anchor;
-        const uint32_t field  = design_.record_layout(anchor).field(
-          RecordPart::IfaceList, design_.list_field_.at(static_cast<uint32_t>(lv.sig)));
-        return b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.record_ty(anchor), lv.vif_ctx, field));
+        return b_.getInt32(design_.intra_idx(lv.sig));
     }
     return id_value(lv.sig, IdFamily::Intra, design_.intra_idx(lv.sig));
 }
@@ -450,10 +431,6 @@ ModuleEnv& DesignEmitter::unit_env(uint32_t anchor) {
         it->second = unit_envs_.back().get();
     }
     return *it->second;
-}
-
-std::string Emitter::unit_symbol(const Instance& inst) const {
-    return inst.decl.unit_key.empty() ? "clotho.inst." + inst.path : inst.decl.unit_key;
 }
 
 static_assert(max_integer_bits == static_cast<uint32_t>(llvm::IntegerType::MAX_INT_BITS),

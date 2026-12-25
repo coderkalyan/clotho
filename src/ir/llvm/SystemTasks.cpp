@@ -360,8 +360,8 @@ void BodyEmitter::emit_finish_exit() {
     b_.CreateBr(fn_exit_->teardown_bb);
 }
 
-void BodyEmitter::emit_finish_check(bool callee_may_finish) {
-    if (!callee_may_finish) {
+void BodyEmitter::emit_finish_check(Index call) {
+    if (!design_.queries_->call_may_finish(*ir_, call)) {
         return;
     }
     auto* leave = llvm::BasicBlock::Create(ctx_, "finish.leave", fn_);
@@ -371,19 +371,6 @@ void BodyEmitter::emit_finish_check(bool callee_may_finish) {
     b_.SetInsertPoint(leave);
     emit_finish_exit();
     b_.SetInsertPoint(go);
-}
-
-bool DesignEmitter::callee_may_finish(FunctionId id) const {
-    return queries_->may_finish(id);
-}
-
-// A class method call is treated as may-finish when any may-finish subroutine exists. A call
-// through a handle can run only its instances' bodies.
-bool DesignEmitter::virtual_call_may_finish(const VirtualCallInfo& vci) const {
-    if (vci.via_handle()) {
-        return std::ranges::any_of(mod_.vif_methods[vci.slot], [&](FunctionId f) { return callee_may_finish(f); });
-    }
-    return queries_->any_fn_may_finish();
 }
 
 void BodyEmitter::lower_finish(Index i) {
@@ -803,6 +790,9 @@ BodyEmitter::TaskDest BodyEmitter::task_dest(Index i) {
         return StringDest{ lv_string_ptr(lv, StringUse::Write) };
     }
     llvm::Value* const mm = lv_mm_ptr(lv);
+    if (const ValueType type = type_of(i); type.is_real) {
+        return RealDest{ mm, type.width };
+    }
     llvm::Value* const z =
       lv.has_z ? lv_z_ptr(lv) : llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
     return VectorDest{ mm, z, lv.store_width, !lv.four_state };
@@ -880,8 +870,8 @@ void BodyEmitter::lower_ferror(Index i) {
     set_value(i, two_val(r));
 }
 
-// Fills the rt_scan_arg at `arg`: flags bit0 marks a 2-state target, which takes only the
-// value (parsed x/z digits drop to 0, LRM 6.3.1), and bit1 a string.
+// Fills the rt_scan_arg at `arg`. A 2-state target is narrow: it takes only the value (parsed
+// x/z digits drop to 0, LRM 6.3.1).
 void BodyEmitter::store_scan_arg(Index i, llvm::Value* arg, const TaskDest& dst) {
     llvm::StructType* const sty   = scan_arg_struct_ty();
     llvm::Value* const      none  = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
@@ -897,10 +887,12 @@ void BodyEmitter::store_scan_arg(Index i, llvm::Value* arg, const TaskDest& dst)
         store(rt_types::field_index<&rt_scan_arg::site>, site);
     };
     if (const auto* s = std::get_if<StringDest>(&dst)) {
-        fill({ none, none, 0, false }, 2u, s->str, alloc_site_global(loc_text(i), "string"));
+        fill({ none, none, 0, false }, rt_scan_string, s->str, alloc_site_global(loc_text(i), "string"));
+    } else if (const auto* r = std::get_if<RealDest>(&dst)) {
+        fill({ r->real, none, r->width, false }, rt_scan_real, none, none);
     } else {
         const auto& v = std::get<VectorDest>(dst);
-        fill(v, v.two_state ? 1u : 0u, none, none);
+        fill(v, v.two_state ? rt_scan_narrow : 0, none, none);
     }
 }
 
@@ -957,17 +949,9 @@ void BodyEmitter::lower_value_plusargs(Index i) {
     const std::string prefix     = ir_->extra_bytes(info.prefix, info.prefix_len);
     const TextArg     text       = const_text(prefix);
     llvm::Value*      conv       = b_.getInt32(info.conv);
-    const TaskDest    dst        = task_dest(ir_->payload(i).op_extra.op);
-    llvm::Value*      r          = nullptr;
-    if (const auto* s = std::get_if<StringDest>(&dst)) {
-        r = b_.CreateCall(RUNTIME_FN(rt_value_plusargs_str),
-                          { text.ptr, text.len, conv, s->str, alloc_site_global(loc_text(i), "string") });
-    } else {
-        llvm::Value* arg = entry_alloca(scan_arg_struct_ty(), "plusarg_val");
-        store_scan_arg(i, arg, dst);
-        r = b_.CreateCall(RUNTIME_FN(rt_value_plusargs), { text.ptr, text.len, conv, arg });
-    }
-    set_value(i, two_val(r));
+    llvm::Value*      arg        = entry_alloca(scan_arg_struct_ty(), "plusarg_val");
+    store_scan_arg(i, arg, task_dest(ir_->payload(i).op_extra.op));
+    set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_value_plusargs), { text.ptr, text.len, conv, arg })));
 }
 
 std::pair<llvm::Value*, uint32_t> BodyEmitter::spill_ascii(Index v, const char* name) {

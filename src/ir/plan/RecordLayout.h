@@ -132,7 +132,6 @@ enum class RecordPart : uint8_t {
     WakeBase,        // its first wake slot
     Port,            // for each signal with one
     IfaceMethod,     // for each of its Module::vif_methods, its own body of the subroutine
-    IfaceList,       // for each member a handle writes late, the number of its update list
     Bind,            // for each signal it imports, kBindFields of them
     FunctionRecord,  // for each function it imports, the record of the instance that has it
     Name,            // its path, a string handle
@@ -175,7 +174,6 @@ constexpr std::optional<Cell> cell_of(RecordPart part) {
         case RecordPart::FirstDump:
         case RecordPart::Block:
         case RecordPart::WakeBase:
-        case RecordPart::IfaceList:
         case RecordPart::ProcessIndex:
         case RecordPart::Program:
         case RecordPart::Disable:
@@ -233,14 +231,12 @@ public:
     };
 
     // `owned` is how many processes each instance has, `methods` how many of
-    // Module::vif_methods it is a target of, `lists` how many RecordPart::IfaceList fields it
-    // has. `ports` must outlive the plan.
+    // Module::vif_methods it is a target of. `ports` must outlive the plan.
     RecordPlan(const InstanceTree&       tree,
                const StateLayout&        state,
                const PortPlan&           ports,
                std::span<const uint32_t> owned,
                std::span<const uint32_t> methods,
-               std::span<const uint32_t> lists,
                const Uses&               uses);
 
     std::span<const RecordLayout> layouts() const {

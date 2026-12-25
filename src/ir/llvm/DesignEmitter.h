@@ -34,7 +34,7 @@ public:
 
     std::vector<std::unique_ptr<llvm::Module>> take_unit_modules();
     feedback::Map take_feedback() {
-        return std::move(feedback_);
+        return feedback_gvs_.empty() ? feedback::Map{} : feedback_->take_map();
     }
 
     std::vector<SwapEntry> take_swap_entries() {
@@ -191,7 +191,6 @@ private:
                              const RecordPlan&  records);
 
     void classify_intra_target(const NbaTarget& t);
-    void classify_handle_lists();
 
     void classify_ordered_plain(const Ir& ir);
 
@@ -346,7 +345,7 @@ private:
     // -- Branch feedback --
 
     // Run before any body lowers.
-    void plan_feedback();
+    void build_feedback();
 
     // Grow each owner's counter array to hold the GenSites lowering added.
     void finalize_feedback();
@@ -438,10 +437,10 @@ private:
     // place (a whole-aggregate nonblocking store), else one word.
     uint64_t gc_store_bytes(const LValueInfo& lv) const;
 
-    uint32_t          intra_idx(Signal sig) const;
+    uint32_t intra_idx(Signal sig) const;
     bool              is_intra_target(Signal sig) const;
     llvm::StructType* intra_rec_ty(const SignalSlot& s);
-    uint32_t          intra_rec_trigs(const SignalSlot& s);
+    uint32_t intra_rec_trigs(const SignalSlot& s);
     bool intra_rec_rooted(const SignalSlot& s);
     uint32_t intra_agg_payload(const SignalSlot& s);
 
@@ -533,10 +532,6 @@ private:
     llvm::StructType* expect_queue_ty();
 
     llvm::Value* pend_record_slot();
-
-    bool callee_may_finish(FunctionId id) const;
-
-    bool virtual_call_may_finish(const VirtualCallInfo& vci) const;
 
     // -- Value-change dump (VCD, LRM §21.7) --
 
@@ -665,25 +660,15 @@ private:
     // The per-instruction claims of each body the x/z audit checks, keyed by the
     // body (Process::ir / Function::ir); filled only with SimulationConfig::xz_audit.
     ankerl::unordered_dense::map<const Ir*, const ValueBits*> audit_bits_;
-    // Branch feedback: the map plan_feedback lays out, each owner's counter array
-    // (parallel to feedback_.owners), and the owner and body of each lowered Ir.
-    struct FeedbackBody {
-        uint32_t owner = 0;
-        uint32_t body  = 0;
-    };
-    feedback::Map                                         feedback_;
-    std::vector<llvm::GlobalVariable*>                    feedback_gvs_;
-    ankerl::unordered_dense::map<const Ir*, FeedbackBody> feedback_of_;
-    // Each lowered Ir's body as its sites name it (`!{owner symbol, kind, ordinal}`),
-    // with any feedback on, and a saved profile's weights (`config_.feedback_use`).
-    ankerl::unordered_dense::map<const Ir*, llvm::MDNode*> site_body_of_;
-    feedback::Weights                                      profile_;
+    // With any feedback on.
+    std::optional<FeedbackPlan> feedback_;
+    // The counters of each owner; empty when a run is not counted.
+    std::vector<llvm::GlobalVariable*> feedback_gvs_;
+    // Those of a saved profile (`config_.feedback_use`).
+    feedback::Weights profile_;
     // Each unit entry of a group of one row (emit_sched_entries), sorted.
     std::vector<SwapEntry> swap_entries_;
     stability::Layout      stability_;
-    std::vector<FeedbackCounter> group_fb_;
-    // Each owner's GenSites by (body, inst, ordinal) -> index in its Body::gen.
-    std::vector<std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t>> gen_of_;
     bool design_uses_strobe_   = false;
     bool design_uses_monitor_  = false;
     bool design_uses_observed_ = false;
@@ -740,10 +725,6 @@ private:
     std::vector<Signal> string_nba_sigs_;
 
     std::vector<Signal>     intra_nba_sigs_;
-    // The members a handle files delayed updates for, and for each the RecordPart::IfaceList
-    // field that holds the number of an instance's list.
-    std::vector<Signal>                              handle_intra_sigs_;
-    ankerl::unordered_dense::map<uint32_t, uint32_t> list_field_;
 
     // LRM 10.3.3. Commits pre-active, unlike procedural `<= #d`.
     std::vector<Signal>     inertial_sigs_;

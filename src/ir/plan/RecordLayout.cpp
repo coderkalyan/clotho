@@ -224,7 +224,6 @@ RecordPlan::RecordPlan(const InstanceTree&       tree,
                        const PortPlan&           ports,
                        std::span<const uint32_t> owned,
                        std::span<const uint32_t> methods,
-                       std::span<const uint32_t> lists,
                        const Uses&               uses) {
     // Instances of a region have as many processes unless one of them degenerated. Code is
     // shared between them either way.
@@ -252,7 +251,6 @@ RecordPlan::RecordPlan(const InstanceTree&       tree,
         // The instances a handle can name share a region, so what leads up to here is at
         // one place in each of their records, whatever their units import.
         set(RecordPart::IfaceMethod, methods[a]);
-        set(RecordPart::IfaceList, lists[a]);
         set(RecordPart::Bind, kBindFields * inst.externs.size());
         set(RecordPart::FunctionRecord, inst.decl.fn_externs.size());
         set(RecordPart::Name, 1);

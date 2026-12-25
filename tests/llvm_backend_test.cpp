@@ -4023,6 +4023,19 @@ TEST_CASE("$fscanf parses integer fields") {
     std::remove(path);
 }
 
+// A width past 32 bits does not wrap to a small one or to none.
+TEST_CASE("$sscanf with a field width of more than 32 bits") {
+    CHECK(run_capture(R"(
+module t;
+  int n, a = 0, b = 0;
+  initial begin
+    n = $sscanf("123 456", "%4294967297d%d", a, b);
+    $display("%0d %0d %0d", n, a, b);
+  end
+endmodule
+)") == "2 123 456\n");
+}
+
 // LRM Table 21-7, and docs/LRM_NOTES.md note 88 for what it leaves open.
 TEST_CASE("$sscanf numeric fields take every character of their set") {
     CHECK(run_capture(R"(

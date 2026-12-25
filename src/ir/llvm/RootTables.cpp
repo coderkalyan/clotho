@@ -109,22 +109,6 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
         }
     }
 
-    for (const std::vector<Signal>& member : mod_.vif_members) {
-        for (const Signal sig : handle_intra_sigs_) {
-            if (!std::ranges::contains(member, sig)) {
-                continue;
-            }
-            const uint32_t field = list_field_.at(static_cast<uint32_t>(sig));
-            for (const Signal each : member) {
-                const uint32_t ai = slot_of(each).anchor;
-                if (record_gvs_[ai] != nullptr) {
-                    set(ai, RecordPart::IfaceList, field, b_.getInt32(intra_idx(each)));
-                }
-            }
-            break;
-        }
-    }
-
     for (uint32_t ai = 0; ai < tree_.size(); ++ai) {
         if (record_gvs_[ai] == nullptr) {
             continue;

@@ -17,7 +17,7 @@ Emitter::NbaTarget Emitter::nba_target(const Ir& ir, Index lv) const {
     // A member through a virtual interface uses the representative's shadow fields;
     // the instance is resolved at runtime from the handle.
     if (ir.tag(r.root) == Inst::Tag::IfaceSignal) {
-        return { ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal, r.whole, /*via_handle=*/true };
+        return { ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal, r.whole };
     }
     if (ir.tag(r.root) != Inst::Tag::Signal) {
         throw BackendError{ ErrorReason::Unsupported, "unsupported nonblocking-assignment lvalue" };
@@ -34,35 +34,6 @@ void DesignEmitter::classify_intra_target(const NbaTarget& t) {
     s.intra_ptr = s.intra_ptr || (s.vif_rec && !types::is_aggregate(mod_.pool, ty));
     if (std::find(intra_nba_sigs_.begin(), intra_nba_sigs_.end(), t.sig) == intra_nba_sigs_.end()) {
         intra_nba_sigs_.push_back(t.sig);
-    }
-    if (t.via_handle && !std::ranges::contains(handle_intra_sigs_, t.sig)) {
-        handle_intra_sigs_.push_back(t.sig);
-    }
-}
-
-// LRM 4.6 b), 25.9. A write through a handle files its record in the list of the instance the
-// handle names, with that instance's own writes. So every instance a handle can name has a
-// list of each such member, and lays out its records as the writer does.
-void DesignEmitter::classify_handle_lists() {
-    for (const std::vector<Signal>& member : mod_.vif_members) {
-        if (std::ranges::none_of(member, [&](Signal s) { return std::ranges::contains(handle_intra_sigs_, s); })) {
-            continue;
-        }
-        bool     ip = false;
-        uint32_t it = 0;
-        for (const Signal sig : member) {
-            const SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
-            ip                  = ip || s.intra_ptr;
-            it                  = std::max(it, s.intra_trigs);
-        }
-        for (const Signal sig : member) {
-            SignalSlot& s = slots_[static_cast<uint32_t>(sig)];
-            s.intra_ptr   = ip;
-            s.intra_trigs = it;
-            if (!is_intra_target(sig)) {
-                intra_nba_sigs_.push_back(sig);
-            }
-        }
     }
 }
 
@@ -192,7 +163,6 @@ void DesignEmitter::nba_classify() {
     for (uint32_t i = 0; i < mod_.function_count(); ++i) {
         nba_classify_ir(mod_.function(static_cast<FunctionId>(i)).ir);
     }
-    classify_handle_lists();
     for (const Process& p : mod_.processes()) {
         classify_ordered_plain(p.ir);
     }
