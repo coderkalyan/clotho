@@ -1,0 +1,253 @@
+diff --git a/source/ast/expressions/Operator.cpp b/source/ast/expressions/Operator.cpp
+index fab928305..c731c60bd 100644
+--- a/source/ast/expressions/Operator.cpp
++++ b/source/ast/expressions/Operator.cpp
+@@ -554,42 +554,42 @@ int OpInfo::getPrecedence(BinaryOperator op) {
+         case BinaryOperator::LogicalEquivalence:
+             return 2;
+         case BinaryOperator::LogicalOr:
+-            return 3;
+-        case BinaryOperator::LogicalAnd:
+             return 4;
+-        case BinaryOperator::BinaryOr:
++        case BinaryOperator::LogicalAnd:
+             return 5;
++        case BinaryOperator::BinaryOr:
++            return 6;
+         case BinaryOperator::BinaryXor:
+         case BinaryOperator::BinaryXnor:
+-            return 6;
+-        case BinaryOperator::BinaryAnd:
+             return 7;
++        case BinaryOperator::BinaryAnd:
++            return 8;
+         case BinaryOperator::Equality:
+         case BinaryOperator::Inequality:
+         case BinaryOperator::CaseEquality:
+         case BinaryOperator::CaseInequality:
+         case BinaryOperator::WildcardEquality:
+         case BinaryOperator::WildcardInequality:
+-            return 8;
++            return 9;
+         case BinaryOperator::GreaterThanEqual:
+         case BinaryOperator::GreaterThan:
+         case BinaryOperator::LessThanEqual:
+         case BinaryOperator::LessThan:
+-            return 9;
++            return 10;
+         case BinaryOperator::LogicalShiftLeft:
+         case BinaryOperator::LogicalShiftRight:
+         case BinaryOperator::ArithmeticShiftLeft:
+         case BinaryOperator::ArithmeticShiftRight:
+-            return 10;
++            return 11;
+         case BinaryOperator::Add:
+         case BinaryOperator::Subtract:
+-            return 11;
++            return 12;
+         case BinaryOperator::Multiply:
+         case BinaryOperator::Divide:
+         case BinaryOperator::Mod:
+-            return 12;
+-        case BinaryOperator::Power:
+             return 13;
++        case BinaryOperator::Power:
++            return 14;
+     }
+     SLANG_UNREACHABLE;
+ }
+diff --git a/source/parsing/Parser_expressions.cpp b/source/parsing/Parser_expressions.cpp
+index 75f447a60..3cff02663 100644
+--- a/source/parsing/Parser_expressions.cpp
++++ b/source/parsing/Parser_expressions.cpp
+@@ -113,7 +113,22 @@ ExpressionSyntax& Parser::parseBinaryExpression(ExpressionSyntax* left,
+         current = peek();
+         auto opKind = getBinaryExpression(current.kind);
+         if (opKind == SyntaxKind::Unknown) {
+-            break;
++            // A conditional expression (and its optional pattern matched predicate),
++            // unless we're already within a conditional pattern context. If this is the
++            // start of a pattern predicate, check whether there's actually a question
++            // mark coming up. Otherwise we might be a predicate inside a statement which
++            // doesn't need the question.
++            if (options.has(ExpressionOptions::PatternContext))
++                break;
++
++            if (current.kind == TokenKind::MatchesKeyword || current.kind == TokenKind::TripleAnd) {
++                if (!isConditionalExpression())
++                    break;
++            }
++            else if (current.kind != TokenKind::Question) {
++                break;
++            }
++            opKind = SyntaxKind::ConditionalExpression;
+         }
+         else if (opKind == SyntaxKind::LogicalImplicationExpression &&
+                  options.has(ExpressionOptions::ConstraintContext)) {
+@@ -152,7 +167,10 @@ ExpressionSyntax& Parser::parseBinaryExpression(ExpressionSyntax* left,
+             break;
+ 
+         // take the operator
+-        if (opKind == SyntaxKind::InsideExpression) {
++        if (opKind == SyntaxKind::ConditionalExpression) {
++            left = &parseConditionalExpression(*left, options);
++        }
++        else if (opKind == SyntaxKind::InsideExpression) {
+             left = &parseInsideExpression(*left);
+         }
+         else if (opKind == SyntaxKind::ExpressionOrDist) {
+@@ -174,35 +192,28 @@ ExpressionSyntax& Parser::parseBinaryExpression(ExpressionSyntax* left,
+         }
+     }
+ 
+-    // Handle conditional expressions (and their optional pattern matched predicate).
+-    // Only do this if we're not already within a conditional pattern context, and if
+-    // we're at the right precedence level (one lower than a logical-or) to take it.
+-    int logicalOrPrecedence = getPrecedence(SyntaxKind::LogicalOrExpression);
+-    if (!options.has(ExpressionOptions::PatternContext) && precedence < logicalOrPrecedence) {
+-        // If this is the start of a pattern predicate, check whether there's actually a
+-        // question mark coming up. Otherwise we might be a predicate inside a
+-        // statement which doesn't need the question.
+-        bool takeConditional = current.kind == TokenKind::Question;
+-        if (current.kind == TokenKind::MatchesKeyword || current.kind == TokenKind::TripleAnd)
+-            takeConditional = isConditionalExpression();
+-
+-        if (takeConditional) {
+-            Token question;
+-            auto& predicate = parseConditionalPredicate(*left, TokenKind::Question, question);
+-            auto attributes = parseAttributes();
+-            if (options.has(ExpressionOptions::DisallowAttrs))
+-                errorIfAttributes(attributes);
+-
+-            auto& lhs = parseSubExpression(options, logicalOrPrecedence - 1);
+-            auto colon = expect(TokenKind::Colon);
+-            auto& rhs = parseSubExpression(options, logicalOrPrecedence - 1);
+-            left = &factory.conditionalExpression(predicate, question, attributes, lhs, colon, rhs);
+-        }
+-    }
+-
+     return *left;
+ }
+ 
++ExpressionSyntax& Parser::parseConditionalExpression(ExpressionSyntax& left,
++                                                     bitmask<ExpressionOptions> options) {
++    Token question;
++    auto& predicate = parseConditionalPredicate(left, TokenKind::Question, question);
++    auto attributes = parseAttributes();
++    if (options.has(ExpressionOptions::DisallowAttrs))
++        errorIfAttributes(attributes);
++
++    // The second operand is delimited by `?` and `:`, so it takes any operator down to
++    // `->` (except in a constraint, where `->` is left to the constraint parser). The
++    // third ends where an operator binds more loosely than `?:` (IEEE 1800-2023
++    // Table 11-2).
++    auto& lhs = parseSubExpression(options,
++                                   getPrecedence(SyntaxKind::LogicalImplicationExpression));
++    auto colon = expect(TokenKind::Colon);
++    auto& rhs = parseSubExpression(options, getPrecedence(SyntaxKind::ConditionalExpression));
++    return factory.conditionalExpression(predicate, question, attributes, lhs, colon, rhs);
++}
++
+ ExpressionSyntax& Parser::parsePrimaryExpression(bitmask<ExpressionOptions> options) {
+     TokenKind kind = peek().kind;
+     switch (kind) {
+diff --git a/source/syntax/SyntaxFacts.cpp b/source/syntax/SyntaxFacts.cpp
+index db0ac9770..b30bd6c53 100644
+--- a/source/syntax/SyntaxFacts.cpp
++++ b/source/syntax/SyntaxFacts.cpp
+@@ -197,24 +197,26 @@ int SyntaxFacts::getPrecedence(SyntaxKind kind) {
+         case SyntaxKind::SUntilWithPropertyExpr:
+         case SyntaxKind::ImpliesPropertyExpr:
+             return 2;
++        case SyntaxKind::ConditionalExpression:
++            return 3;
+         case SyntaxKind::LogicalOrExpression:
+         case SyntaxKind::IffPropertyExpr:
+-            return 3;
++            return 4;
+         case SyntaxKind::LogicalAndExpression:
+         case SyntaxKind::OrPropertyExpr:
+         case SyntaxKind::OrSequenceExpr:
+-            return 4;
++            return 5;
+         case SyntaxKind::BinaryOrExpression:
+         case SyntaxKind::AndPropertyExpr:
+         case SyntaxKind::AndSequenceExpr:
+-            return 5;
++            return 6;
+         case SyntaxKind::BinaryXorExpression:
+         case SyntaxKind::BinaryXnorExpression:
+         case SyntaxKind::IntersectSequenceExpr:
+-            return 6;
++            return 7;
+         case SyntaxKind::BinaryAndExpression:
+         case SyntaxKind::WithinSequenceExpr:
+-            return 7;
++            return 8;
+         case SyntaxKind::EqualityExpression:
+         case SyntaxKind::InequalityExpression:
+         case SyntaxKind::CaseEqualityExpression:
+@@ -222,28 +224,28 @@ int SyntaxFacts::getPrecedence(SyntaxKind kind) {
+         case SyntaxKind::WildcardEqualityExpression:
+         case SyntaxKind::WildcardInequalityExpression:
+         case SyntaxKind::ThroughoutSequenceExpr:
+-            return 8;
++            return 9;
+         case SyntaxKind::LessThanExpression:
+         case SyntaxKind::LessThanEqualExpression:
+         case SyntaxKind::GreaterThanExpression:
+         case SyntaxKind::GreaterThanEqualExpression:
+         case SyntaxKind::InsideExpression:
+         case SyntaxKind::ExpressionOrDist:
+-            return 9;
++            return 10;
+         case SyntaxKind::LogicalShiftLeftExpression:
+         case SyntaxKind::LogicalShiftRightExpression:
+         case SyntaxKind::ArithmeticShiftLeftExpression:
+         case SyntaxKind::ArithmeticShiftRightExpression:
+-            return 10;
++            return 11;
+         case SyntaxKind::AddExpression:
+         case SyntaxKind::SubtractExpression:
+-            return 11;
++            return 12;
+         case SyntaxKind::MultiplyExpression:
+         case SyntaxKind::DivideExpression:
+         case SyntaxKind::ModExpression:
+-            return 12;
+-        case SyntaxKind::PowerExpression:
+             return 13;
++        case SyntaxKind::PowerExpression:
++            return 14;
+         case SyntaxKind::UnaryPlusExpression:
+         case SyntaxKind::UnaryMinusExpression:
+         case SyntaxKind::UnaryLogicalNotExpression:
+@@ -256,7 +258,7 @@ int SyntaxFacts::getPrecedence(SyntaxKind kind) {
+         case SyntaxKind::UnaryBitwiseXnorExpression:
+         case SyntaxKind::UnaryPreincrementExpression:
+         case SyntaxKind::UnaryPredecrementExpression:
+-            return 14;
++            return 15;
+         default:
+             return 0;
+     }
+@@ -264,6 +266,7 @@ int SyntaxFacts::getPrecedence(SyntaxKind kind) {
+ 
+ bool SyntaxFacts::isRightAssociative(SyntaxKind kind) {
+     switch (kind) {
++        case SyntaxKind::ConditionalExpression:
+         case SyntaxKind::LogicalImplicationExpression:
+         case SyntaxKind::LogicalEquivalenceExpression:
+         case SyntaxKind::ThroughoutSequenceExpr:
+diff --git a/include/slang/parsing/Parser.h b/include/slang/parsing/Parser.h
+index e2f1ed2c4..683e8e76d 100644
+--- a/include/slang/parsing/Parser.h
++++ b/include/slang/parsing/Parser.h
+@@ -345,6 +346,7 @@ private:
+     syntax::TransListCoverageBinInitializerSyntax& parseTransListInitializer();
+     syntax::ExpressionSyntax& parseSubExpression(bitmask<ExpressionOptions> options, int precedence);
+     syntax::ExpressionSyntax& parseBinaryExpression(syntax::ExpressionSyntax* left, bitmask<ExpressionOptions> options, int precedence);
++    syntax::ExpressionSyntax& parseConditionalExpression(syntax::ExpressionSyntax& left, bitmask<ExpressionOptions> options);
+     syntax::BindDirectiveSyntax& parseBindDirective(AttrList attributes);
+     syntax::UdpPortListSyntax& parseUdpPortList(bool& isSequential);
+     syntax::UdpDeclarationSyntax& parseUdpDeclaration(AttrList attributes);
