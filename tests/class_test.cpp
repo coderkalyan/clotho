@@ -1959,6 +1959,67 @@ TEST_CASE("class static property: a nonblocking assignment through every spellin
     )") == "0 0 0\n1 2 3\n");
 }
 
+// LRM 8.17, 8.24: an extern constructor prototype using `default` must be deferred
+// until the class resolves its base class, like an inline constructor.
+TEST_CASE("extern function new with default inherits base constructor arguments (LRM 8.17, 8.24)") {
+    CHECK(run_capture(R"(
+        class A;
+            int v;
+            function new(int x); v = x; endfunction
+        endclass
+        class B extends A;
+            extern function new(int k, default);
+        endclass
+        function B::new(int k, default);
+            super.new(default);
+            $display("ext %0d %0d", v, k);
+        endfunction
+        class C extends A;
+            extern function new(default);
+        endclass
+        function C::new(default);
+            $display("imp %0d", v);
+        endfunction
+        module t;
+            B b;
+            C c;
+            initial begin
+                b = new(8, 9);
+                c = new(7);
+            end
+        endmodule
+    )") == "ext 9 8\nimp 7\n");
+
+    CHECK(run_capture(R"(
+        class A;
+            int v;
+            extern function new(int x);
+        endclass
+        function A::new(int x); v = x; endfunction
+        class B extends A;
+            extern function new(int k, default);
+        endclass
+        function B::new(int k, default);
+            $display("both %0d %0d", v, k);
+        endfunction
+        module t;
+            B b;
+            initial b = new(3, 4);
+        endmodule
+    )") == "both 4 3\n");
+
+    const LowerResult no_base = lower_text(R"(
+        class B;
+            extern function new(default);
+        endclass
+        function B::new(default); endfunction
+        module t; B b; initial b = new; endmodule
+    )");
+    CHECK_FALSE(no_base.ok);
+    CHECK_MESSAGE(no_base.diagnostic_text().find("does not have a super class") != std::string::npos,
+                  no_base.diagnostic_text());
+}
+
 // Every pair of a table of types: slang's two relations over type arguments are
 // symmetric, and types they equate hash alike, which its hash maps rely on.
 TEST_CASE("type argument relations are symmetric and agree with the type hash") {
@@ -2035,13 +2096,16 @@ TEST_CASE("type argument relations are symmetric and agree with the type hash") 
     CHECK_FALSE(specialization("t_of_bit", "t_of_bit1"));
     CHECK_FALSE(specialization("t_vif_scalar", "t_vif_vector"));
     CHECK_FALSE(specialization("t_class_scalar", "t_class_vector"));
-    CHECK_FALSE(specialization("t_queue", "t_bounded"));
     CHECK(specialization("t_vif", "t_vif_again"));
     CHECK(specialization("t_assoc", "t_vec_assoc"));
     CHECK_FALSE(specialization("t_struct_scalar", "t_struct_scalar2"));
     CHECK(elaboration("t_struct_scalar", "t_struct_scalar2"));
     CHECK_FALSE(elaboration("t_struct_scalar", "t_struct_vector"));
     CHECK_FALSE(elaboration("t_packed_scalar", "t_packed_vector"));
+    {
+        // Today's behavior: 6.22.1 f) would make these two queue types match.
+        CHECK_FALSE(specialization("t_queue", "t_bounded"));
+    }
 }
 
 // LRM 8.25: matching type arguments (6.22.1) give one specialization, and others

@@ -325,7 +325,8 @@ void Lowerer::lower_timeformat(const CallExpression& call, hir::Builder& b) {
         return;
     }
     if (args.size() != 4) {
-        unsupported("$timeformat takes four arguments (units, precision, suffix, min_width) or none (LRM 20.4.3)");
+        cur_range_ = call.sourceRange;
+        illegal("$timeformat takes four arguments (units, precision, suffix, min_width) or none (LRM 20.4.3)");
     }
 
     const ir::Index units     = lower_expr(*args[0], b);
