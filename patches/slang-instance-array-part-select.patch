@@ -1,6 +1,45 @@
 --- a/source/ast/expressions/AssignmentExpressions.cpp
 +++ b/source/ast/expressions/AssignmentExpressions.cpp
-@@ -273,7 +273,7 @@
+@@ -241,18 +241,25 @@
+ 
+         // Otherwise, if there are instance dimemsions left there needs to be packed dimensions
+         // in the connection to match up with them.
+-        if (ct->kind != SymbolKind::PackedArrayType)
++        if (!ct->isIntegral())
+             return bad();
+     }
+-    else if (ct->kind != SymbolKind::PackedArrayType) {
++    else if (!ct->isIntegral()) {
+         return nullptr;
+     }
+ 
+-    // If we reach this point we're looking at a packed array connection; if there were
++    // An integral connection that is not a packed array and can't be split is left
++    // to the caller, which connects all of it to each instance.
++    auto unsplit = [&]() -> Expression* {
++        const Type& type = expr.type->getCanonicalType();
++        return type.isIntegral() && !type.isPackedArray() ? nullptr : bad();
++    };
++
++    // If we reach this point we're looking at an integral connection; if there were
+     // any unpacked dimensions we already stripped them off and accounted for them.
+     // The port type must be integral since we're assigning a packed array.
+     if (!portType.isIntegral())
+-        return bad();
++        return unsplit();
+ 
+     // The width of the port times the number of instances must match the number of bits
+     // we have remaining in the connection.
+@@ -263,7 +270,7 @@
+     bitwidth_t portWidth = portType.getBitWidth();
+     auto instPortWidth = checkedMulU32(numInstances, portWidth);
+     if (!instPortWidth || *instPortWidth != ct->getBitWidth())
+-        return bad();
++        return unsplit();
+ 
+     // We have enough bits to assign each port on each instance, so now we just need
+     // to pick the right ones. The spec says we start with all right hand indices
+@@ -273,7 +280,7 @@
      int32_t offset = 0;
      for (size_t i = 0; i < arrayPath.size(); i++) {
          if (i > 0)

@@ -205,3 +205,51 @@ TEST_CASE("a packed connection is split over a multidimensional instance array")
         endmodule
     )") == "bbaa99887766\n554433221100\nbbaa99887766554433221100 110100\n");
 }
+
+// LRM 23.3.3.5 and 28.3.6 go by bit length, so every integral type is split, not
+// only a packed array.
+TEST_CASE("a connection of any integral type is split over an instance array") {
+    CHECK(run_capture(R"(
+        module copy8(input logic [7:0] d, output logic [7:0] q);
+            assign q = d;
+        endmodule
+        typedef struct packed { logic [15:0] a, b; } pair_t;
+        typedef union packed { int i; pair_t p; } word_t;
+        typedef enum logic [15:0] { E = 16'h99aa } e_t;
+        module top;
+            int        i = 32'h11223344;
+            integer    g = 32'h55667788;
+            pair_t     s = 32'h01020304;
+            word_t     u = 32'h05060708;
+            e_t        e = E;
+            byte       b = 8'hbc;
+            time       t = 64'h0123456789abcdef;
+            pair_t [1:0] sa = 64'hfedcba9876543210;
+            int        ia [2] = '{32'ha1a2a3a4, 32'hb1b2b3b4};
+            int        oi;
+            pair_t     os;
+            logic [7:0] y;
+            copy8 ci[3:0](i, oi);
+            copy8 cg[3:0](g, os);
+            copy8 cs[1:0][0:1](s);
+            copy8 cu[3:0](u);
+            copy8 ce[1:0](e);
+            copy8 ct[7:0](t);
+            copy8 ca[7:0](sa);
+            copy8 cia[1:0][3:0](ia);
+            not n[7:0](y, b);
+            initial #1 begin
+                $display("%h%h%h%h %h %h", ci[3].d, ci[2].d, ci[1].d, ci[0].d, oi, os);
+                $display("%h%h%h%h %h%h%h%h", cg[3].d, cg[2].d, cg[1].d, cg[0].d,
+                         cs[1][0].d, cs[1][1].d, cs[0][0].d, cs[0][1].d);
+                $display("%h%h%h%h %h%h %h", cu[3].d, cu[2].d, cu[1].d, cu[0].d, ce[1].d, ce[0].d, y);
+                $display("%h%h%h%h%h%h%h%h", ct[7].d, ct[6].d, ct[5].d, ct[4].d,
+                         ct[3].d, ct[2].d, ct[1].d, ct[0].d);
+                $display("%h%h%h%h%h%h%h%h", ca[7].d, ca[6].d, ca[5].d, ca[4].d,
+                         ca[3].d, ca[2].d, ca[1].d, ca[0].d);
+                $display("%h%h %h%h", cia[1][3].d, cia[1][0].d, cia[0][3].d, cia[0][0].d);
+            end
+        endmodule
+    )") == "11223344 11223344 55667788\n55667788 01020304\n05060708 99aa 43\n"
+            "0123456789abcdef\nfedcba9876543210\na1a4 b1b4\n");
+}
