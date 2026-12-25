@@ -96,6 +96,8 @@ struct VcdEngine {
     uint32_t max_nwords = 1;    // widest variable, in words (sizes scratch / buffers)
     uint32_t next_id    = 0;    // next VCD identifier index (assigned per registration)
     bool     started    = false; // header finished ($enddefinitions written)
+    uint64_t start_tick             = 0;     // simulation time of the first $dumpvars
+    bool     late_dumpvars_reported = false;
     // The sections the next flush writes, in order (vcd_queue_section).
     std::array<VcdSection, 4> sections{};
     uint8_t                   nsections = 0;
@@ -937,10 +939,21 @@ extern "C" void rt_vcd_dumpvars(void* wheel, uint64_t tick_fs, const rt_vcd_row*
     // Only the first call starts the dump. A later one changes nothing: a dump that
     // $dumpoff suspended is resumed by $dumpon alone (21.7.1.3), and the variables of
     // a running one are all dumped already. A call at a later time, which 21.7.1.2
-    // does not allow, is ignored the same way.
-    if (g_vcd.started || !vcd_begin(wheel, tick_fs)) {
+    // does not allow, is ignored the same way, and reported once.
+    rt_wheel* w = static_cast<rt_wheel*>(wheel);
+    if (g_vcd.started) {
+        if (unwrap(w)->now() != g_vcd.start_tick && !g_vcd.late_dumpvars_reported) {
+            g_vcd.late_dumpvars_reported = true;
+            std::fprintf(stderr,
+                         "$dumpvars: called at a later simulation time than the first $dumpvars; "
+                         "21.7.1.2 requires all $dumpvars calls at the same time, so this call has no effect\n");
+        }
         return;
     }
+    if (!vcd_begin(wheel, tick_fs)) {
+        return;
+    }
+    g_vcd.start_tick = unwrap(w)->now();
     for (uint32_t i = 0; i < n; ++i) {
         vcd_row(rows[i]);
     }
