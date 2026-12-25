@@ -9,7 +9,8 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::*;
-use crate::model::{ConstraintId, Expr, Node};
+use crate::model::{ConstraintId, DistItem, DistRange, Expr, Node, Per};
+use crate::reference::require;
 use crate::reference::{Answer, Problem, SplitMix64, answer, operands, state_value};
 use crate::request::{ModelId, Request, Value};
 use crate::solver::{SolveError, Solver};
@@ -61,6 +62,22 @@ fn split(problem: &Problem, seed: u64) -> [Side; 2] {
         let mut used = vec![false; model.nodes().len()];
         for (id, expr) in model.constraints() {
             used[expr.index()] |= side_of[id.index()] == side;
+        }
+        // A distribution also needs what its constraint does not read.
+        for dist in model.dists() {
+            if side_of[dist.constraint.index()] == side {
+                let items = dist.items.iter().flat_map(|item| {
+                    let (low, high) = item.bounds.unzip();
+                    [Some(item.weight), low, high].into_iter().flatten()
+                });
+                for expr in [Some(dist.expr), dist.guard]
+                    .into_iter()
+                    .flatten()
+                    .chain(items)
+                {
+                    used[expr.index()] = true;
+                }
+            }
         }
         for at in (0..used.len()).rev() {
             if used[at] {
@@ -137,11 +154,37 @@ fn split(problem: &Problem, seed: u64) -> [Side; 2] {
         }
         let mut constraints = Vec::new();
         for (id, expr) in model.constraints() {
-            if side_of[id.index()] == side as u64 {
-                let expr = exprs[expr.index()].expect("used");
-                builder.constraint(blocks[model.block(id).index()], expr);
-                constraints.push(id);
+            if side_of[id.index()] != side as u64 {
+                continue;
             }
+            let at = |expr: Expr| exprs[expr.index()].expect("used");
+            let block = blocks[model.block(id).index()];
+            let Some(dist) = model.dists().iter().find(|dist| dist.constraint == id) else {
+                builder.constraint(block, at(expr));
+                constraints.push(id);
+                continue;
+            };
+            let items: Vec<DistItem> = (dist.items.iter())
+                .map(|item| DistItem {
+                    range: item.bounds.map_or(DistRange::Default, |(low, high)| {
+                        let (low, high) = (at(low), at(high));
+                        DistRange::Values { low, high }
+                    }),
+                    weight: at(item.weight),
+                    per: if item.per_value {
+                        Per::Value
+                    } else {
+                        Per::Range
+                    },
+                })
+                .collect();
+            let (guard, expr) = (dist.guard.map(at), at(dist.expr));
+            if dist.signed {
+                builder.dist_signed(block, guard, expr, &items);
+            } else {
+                builder.dist(block, guard, expr, &items);
+            }
+            constraints.push(id);
         }
         for (ordering, &at) in model.orderings().iter().zip(&ordered) {
             if at != side as u64 {
@@ -603,4 +646,54 @@ fn a_circle_across_parts_is_an_error() {
     for enabled in [[true, false], [false, true]] {
         assert!(objects.call(enabled, 0).unwrap().is_some());
     }
+}
+
+/// A distribution of a part weighs a variable that is linked to one of an earlier
+/// part: the constraints of `randomize() with { x dist {...}; }`.
+#[test]
+fn a_distribution_of_a_part_weighs_a_linked_variable() {
+    let byte = width(8);
+    let mut m = ModelBuilder::new();
+    let x = m.variable(byte).expr();
+    let limit = m.constant(byte, 16);
+    let below = m.less(x, limit);
+    require(&mut m, below);
+    let class = m.finish().unwrap();
+    let mut m = ModelBuilder::new();
+    let x = m.variable(byte).expr();
+    let block = m.block();
+    let [zero, three, four, top] = [0, 3, 4, 255].map(|value| m.constant(byte, value));
+    let [one, nine] = [1, 9].map(|value| m.constant(byte, value));
+    let item = |low, high, weight| DistItem {
+        range: DistRange::Values { low, high },
+        weight,
+        per: Per::Range,
+    };
+    m.dist(
+        block,
+        None,
+        x,
+        &[item(zero, three, nine), item(four, top, one)],
+    );
+    let site = m.finish().unwrap();
+
+    let mut solver = Solver::new();
+    let [class, site] = [class, site].map(|model| solver.add(model));
+    let links = [Link {
+        variable: 0,
+        part: 0,
+        other: 0,
+    }];
+    let values = [Value::Random];
+    let part = |model, links| Part {
+        model,
+        values: &values,
+        enabled: &[true],
+        links,
+    };
+    let call_parts = [part(class, &[]), part(site, &links[..])];
+    let low = (0..4000)
+        .filter(|&seed| call(&mut solver, &call_parts, seed).unwrap().unwrap()[0] < 4)
+        .count();
+    assert!((3500..3700).contains(&low), "{low} of 4000");
 }

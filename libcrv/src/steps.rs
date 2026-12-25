@@ -17,11 +17,18 @@
 //! the same probability. The last step is a plain draw of what is left, and a try of
 //! it that misses repeats that step alone.
 //!
+//! A distribution (18.5.3) is a further decision, taken when the step that its
+//! expression is complete in comes: an item by weight and a value of it, each taken
+//! only if the choices so far can be completed. Under a condition that is not decided,
+//! the condition first gets its value from a draw without the distributions, so they
+//! do not change how often it holds.
+//!
 //! A tuple is rejected only with a proof that it cannot be completed: narrowing
 //! empties a set, or an exhaustive search over halves of the sets finds nothing. If
 //! the search runs out of work, the tuple is kept. A later step then either succeeds,
 //! which shows that it could be completed, or runs out of work too.
 
+use crate::dist::{self, Choice, Item, value_of};
 use crate::draw::Plan;
 use crate::model::{BlockId, Expr, Model, Node};
 use crate::narrow::{Group, Narrowed, Work};
@@ -113,6 +120,10 @@ pub(crate) struct Drawing<'a, C: Choose> {
     pub(crate) model: &'a Model,
     /// [`heights`] of the call.
     pub(crate) heights: &'a [usize],
+    /// The distributions of the call.
+    pub(crate) choices: &'a [Choice],
+    /// Set when a draw may not have the probabilities that the call asks for.
+    pub(crate) approximate: bool,
     pub(crate) choose: C,
     pub(crate) work: Work,
     pub(crate) buffer: &'a mut [Option<u64>],
@@ -124,6 +135,9 @@ impl<C: Choose> Drawing<'_, C> {
     /// Writes into the solution values for the variables of `group`, one of
     /// `narrowed.groups(model)`, in the steps that the orderings give.
     pub(crate) fn steps(&mut self, narrowed: &Narrowed, group: &Group) -> Drawn {
+        if let Some(choice) = self.due(narrowed, group) {
+            return self.weighted(narrowed, group, choice);
+        }
         if !is_ordered(self.model, self.heights, group) {
             return self.plain(narrowed, group);
         }
@@ -163,6 +177,185 @@ impl<C: Choose> Drawing<'_, C> {
         }
     }
 
+    /// The height of the step in which all of `variables` have been solved.
+    fn last(&self, variables: &[usize]) -> Option<usize> {
+        let heights = variables
+            .iter()
+            .map(|&v| self.heights.get(v).copied().unwrap_or(0));
+        heights.min()
+    }
+
+    /// Whether the weights of `choice` are still to act on `group`.
+    fn is_open(&self, narrowed: &Narrowed, group: &Group, choice: &Choice) -> bool {
+        touches(self.model, choice, group)
+            && narrowed.decided(choice.expr).is_none()
+            && choice
+                .guard
+                .is_none_or(|guard| narrowed.decided(guard) != Some(Some(0)))
+    }
+
+    /// Whether `choice` acts in the step of `group` that comes next: its expression
+    /// is complete there.
+    fn is_due(&self, narrowed: &Narrowed, group: &Group, choice: &Choice) -> bool {
+        let top = (group.variables.iter())
+            .map(|&v| height(self.model, self.heights, v))
+            .max();
+        self.is_open(narrowed, group, choice) && self.last(&choice.variables) >= top
+    }
+
+    /// The first distribution to decide before anything else of `group` is drawn.
+    fn due<'c>(&self, narrowed: &Narrowed, group: &Group) -> Option<&'c Choice>
+    where
+        Self: 'c,
+    {
+        let choices = self.choices;
+        choices
+            .iter()
+            .find(|choice| self.is_due(narrowed, group, choice))
+    }
+
+    /// Gives the condition, bounds and weights of a distribution their values, or
+    /// chooses its item and value, and draws the rest of the group.
+    fn weighted(&mut self, narrowed: &Narrowed, group: &Group, choice: &Choice) -> Drawn {
+        let model = self.model;
+        let parts = choice.guard.iter().chain(&choice.random);
+        if parts.into_iter().any(|&p| narrowed.decided(p).is_none()) {
+            return self.settle_parts(narrowed, group, choice);
+        }
+        let mut others = (self.choices.iter()).filter(|c| c.constraint != choice.constraint);
+        // Taking those of one step one after the other can miss weights that can all
+        // be met.
+        self.approximate |= others.any(|other| self.is_due(narrowed, group, other));
+        let computed;
+        let weighted: &[Item] = match &choice.items {
+            Some(items) => items,
+            None => {
+                let value = |expr: Expr| {
+                    let value = if choice.random.contains(&expr) {
+                        narrowed.decided(expr).flatten()
+                    } else {
+                        value_of(model, expr, self.solution)
+                    };
+                    value.expect("a weight or bound has a value")
+                };
+                let mut items = dist::items(model, choice.constraint, value);
+                self.approximate |= dist::round(&mut items);
+                computed = items;
+                &computed
+            }
+        };
+        let width = model.width(choice.expr);
+        let mut items: Vec<usize> = (0..weighted.len()).collect();
+        while !items.is_empty() {
+            let weights = items.iter().map(|&item| weighted[item].weight);
+            let picked = pick(&mut self.choose, weights);
+            let ranges = &weighted[items[picked]].ranges;
+            let values = &narrowed.domain(choice.expr).values;
+            let set = values.intersect_ranges(ranges);
+            let possible = !set.is_empty()
+                && self
+                    .restricted(narrowed, group, choice.expr, &Domain::defined(set.clone()))
+                    .is_some();
+            if !possible {
+                items.remove(picked);
+                if self.work.is_spent() {
+                    return Drawn::OutOfWork;
+                }
+                continue;
+            }
+            // The item has a value that may be taken: all of those equally likely.
+            loop {
+                let index = self.choose.below(set.count());
+                let value = set.nth(index);
+                // The set can be wider than the ranges.
+                let listed = ranges.iter().any(|r| (r.low..=r.high).contains(&value));
+                let only = Domain::only(width, Some(value));
+                if listed && let Some(next) = self.restricted(narrowed, group, choice.expr, &only) {
+                    match self.remaining(&next, &group.variables) {
+                        Drawn::NoSolution => {}
+                        drawn => return drawn,
+                    }
+                }
+                self.work.spend(1);
+                if self.work.is_spent() {
+                    return Drawn::OutOfWork;
+                }
+            }
+        }
+        Drawn::NoSolution
+    }
+
+    /// Draws a solution without the distributions and keeps of it the values of the
+    /// condition, bounds and weights of `choice`, which then weighs for those values.
+    ///
+    /// Weights act only if these are settled where the expression is. So if some of
+    /// them are solved after it, they are kept only if the value drawn for the
+    /// expression fixes them, with the condition holding; otherwise that value
+    /// stands, and the distribution has only said that it is a legal one.
+    fn settle_parts(&mut self, narrowed: &Narrowed, group: &Group, choice: &Choice) -> Drawn {
+        let model = self.model;
+        let choices = std::mem::take(&mut self.choices);
+        let drawn = self.steps(narrowed, group);
+        self.choices = choices;
+        if drawn != Drawn::Done {
+            return drawn;
+        }
+        let parts: Vec<Expr> = choice.guard.iter().chain(&choice.random).copied().collect();
+        let drawn: Vec<_> = parts
+            .iter()
+            .map(|&part| value_of(model, part, self.solution))
+            .collect();
+        let variables = choice
+            .guard_variables
+            .iter()
+            .chain(&choice.random_variables);
+        let after = variables
+            .map(|&v| self.heights.get(v).copied().unwrap_or(0))
+            .min();
+        let values = if after >= self.last(&choice.variables) {
+            drawn
+        } else {
+            let value = value_of(model, choice.expr, self.solution);
+            let only = Domain::only(model.width(choice.expr), value);
+            let Some(fixed) = self.restricted(narrowed, group, choice.expr, &only) else {
+                return Drawn::NoSolution;
+            };
+            let holds = choice
+                .guard
+                .is_none_or(|guard| fixed.decided(guard) == Some(Some(1)));
+            let settled: Option<Vec<_>> = parts.iter().map(|&p| fixed.decided(p)).collect();
+            match settled.filter(|_| holds) {
+                Some(values) => values,
+                None => return self.remaining(&fixed, &group.variables),
+            }
+        };
+        let mut next = narrowed.clone();
+        for (part, value) in parts.into_iter().zip(values) {
+            let only = Domain::only(model.width(part), value);
+            match self.restricted(&next, group, part, &only) {
+                Some(restricted) => next = restricted,
+                None => return Drawn::NoSolution,
+            }
+        }
+        self.remaining(&next, &group.variables)
+    }
+
+    /// `narrowed` with `expr` restricted to `allowed`, unless that is proved to leave
+    /// `group` without a solution.
+    fn restricted(
+        &mut self,
+        narrowed: &Narrowed,
+        group: &Group,
+        expr: Expr,
+        allowed: &Domain,
+    ) -> Option<Narrowed> {
+        let mut next = narrowed.clone();
+        next.require(self.model, expr, allowed, &mut self.work)?;
+        let stop = self.work.used().saturating_add(SEARCH_LIMIT);
+        let completion = completable(self.model, &next, &group.variables, stop, &mut self.work);
+        (completion != Some(false)).then_some(next)
+    }
+
     /// One try of a step: the narrowing with the values it drew for the variables of
     /// `plan`, if the try did not miss and they are not proved to have no completion
     /// in `rest`.
@@ -191,7 +384,9 @@ impl<C: Choose> Drawing<'_, C> {
     fn remaining(&mut self, narrowed: &Narrowed, rest: &[Expr]) -> Drawn {
         self.write_decided(narrowed, rest);
         // What is left may have fallen apart into independent groups.
-        for group in groups_of(self.model, narrowed, rest) {
+        let mut groups = narrowed.linked_groups(self.model, &links(self.choices));
+        keep_of(&mut groups, rest);
+        for group in groups {
             let drawn = self.steps(narrowed, &group);
             if drawn != Drawn::Done {
                 return drawn;
@@ -243,6 +438,19 @@ fn height(model: &Model, heights: &[usize], variable: Expr) -> usize {
     heights.get(number(model, variable)).copied().unwrap_or(0)
 }
 
+/// Whether `choice` is on a variable of `group`.
+fn touches(model: &Model, choice: &Choice, group: &Group) -> bool {
+    group
+        .variables
+        .iter()
+        .any(|&v| choice.variables.binary_search(&number(model, v)).is_ok())
+}
+
+/// Whether a distribution is on a variable of `group`.
+pub(crate) fn is_weighted(model: &Model, choices: &[Choice], group: &Group) -> bool {
+    choices.iter().any(|choice| touches(model, choice, group))
+}
+
 /// Whether the variables of `group` are solved in more than one step.
 pub(crate) fn is_ordered(model: &Model, heights: &[usize], group: &Group) -> bool {
     let mut heights = group.variables.iter().map(|&v| height(model, heights, v));
@@ -261,13 +469,43 @@ fn number(model: &Model, variable: Expr) -> usize {
 /// ascending and include every variable of a group that they include one of.
 fn groups_of(model: &Model, narrowed: &Narrowed, variables: &[Expr]) -> Vec<Group> {
     let mut groups = narrowed.groups(model);
+    keep_of(&mut groups, variables);
+    groups
+}
+
+fn keep_of(groups: &mut Vec<Group>, variables: &[Expr]) {
     groups.retain(|group| {
         let first = group.variables[0].index();
         variables
             .binary_search_by_key(&first, |v| v.index())
             .is_ok()
     });
-    groups
+}
+
+/// What the distributions connect: the variables of an expression with each other and
+/// with those of its condition.
+pub(crate) fn links(choices: &[Choice]) -> Vec<(Expr, Option<Expr>)> {
+    let links = choices.iter().flat_map(|choice| {
+        let random = choice.random.iter().map(|&part| (choice.expr, Some(part)));
+        std::iter::once((choice.expr, choice.guard)).chain(random)
+    });
+    links.collect()
+}
+
+/// The position of one of `weights`, each with a probability proportional to it. Their
+/// sum fits 128 bits, and a single one takes no random bits.
+pub(crate) fn pick(choose: &mut impl Choose, weights: impl Iterator<Item = u128> + Clone) -> usize {
+    if weights.clone().nth(1).is_none() {
+        return 0;
+    }
+    let mut index = choose.below_wide(weights.clone().sum());
+    for (position, weight) in weights.enumerate() {
+        if index < weight {
+            return position;
+        }
+        index -= weight;
+    }
+    unreachable!("the number is below the sum")
 }
 
 /// The part of `group` that a draw of the variables `step` can check: the nodes
@@ -299,6 +537,21 @@ fn step_group(model: &Model, narrowed: &Narrowed, group: &Group, step: Vec<Expr>
     }
 }
 
+/// Whether giving each variable of `group` in turn the least value it has left ends
+/// in a solution. This finds one at once where the constraints leave much room, and
+/// says nothing otherwise.
+fn least_values(model: &Model, narrowed: &Narrowed, group: &Group, work: &mut Work) -> bool {
+    let mut next = narrowed.clone();
+    group.variables.iter().all(|&variable| {
+        if next.decided(variable).is_some() {
+            return true;
+        }
+        let least = next.domain(variable).values.min();
+        let only = Domain::only(model.width(variable), least);
+        next.require(model, variable, &only, work).is_some()
+    })
+}
+
 /// Whether the groups of `narrowed` over `variables` have a solution: `None` if the
 /// search for one reaches `stop` units of work first.
 ///
@@ -317,6 +570,9 @@ pub(crate) fn completable(
         }
         if work.used() >= stop || work.is_spent() {
             return None;
+        }
+        if least_values(model, narrowed, &group, work) {
+            continue;
         }
         // The search itself costs something even where narrowing does nothing.
         work.spend(1 + group.evaluated.len() as u64 / 16);

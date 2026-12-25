@@ -82,8 +82,15 @@ struct Graph {
 
 impl Graph {
     /// The graph of the part of `model` in `within`: expressions in ascending order
-    /// that include the `constraints` and every operand of one of them.
-    fn new(model: &Model, values: &[Value], constraints: &[Expr], within: &[Expr]) -> Graph {
+    /// that include the `constraints`, the `further` ones and every operand of one of
+    /// them.
+    fn new(
+        model: &Model,
+        values: &[Value],
+        constraints: &[Expr],
+        further: &[Expr],
+        within: &[Expr],
+    ) -> Graph {
         let mut needed = vec![false; model.nodes().len()];
         let known = |expr: Expr| match values[expr.index()] {
             Value::Known(value) => Some(value),
@@ -92,7 +99,8 @@ impl Graph {
         let random = |expr: &&Expr| {
             matches!(model.node(**expr), Node::Variable(_)) && values[expr.index()] == Value::Random
         };
-        for expr in constraints.iter().chain(within.iter().filter(random)) {
+        let further = further.iter().chain(within.iter().filter(random));
+        for expr in constraints.iter().chain(further) {
             needed[expr.index()] = true;
         }
         // Users come after their operands, so one pass downward reaches everything.
@@ -214,16 +222,19 @@ impl Narrowed {
     /// solution.
     ///
     /// Only the expressions of `within` are looked at: they are in ascending order and
-    /// include the `constraints` and every operand of one of them. `values` has an
-    /// element for every expression of the model, of which those of `within` count.
+    /// include the `constraints`, the `further` expressions and every operand of one of
+    /// them. `values` has an element for every expression of the model, of which those
+    /// of `within` count. [`domain`](Self::domain) also accepts `further`, of which
+    /// nothing is required.
     pub(crate) fn within(
         model: &Model,
         values: &[Value],
         constraints: &[Expr],
+        further: &[Expr],
         within: &[Expr],
         work: &mut Work,
     ) -> Option<Narrowed> {
-        let graph = Arc::new(Graph::new(model, values, constraints, within));
+        let graph = Arc::new(Graph::new(model, values, constraints, further, within));
         let used = work.used;
         let mut narrowed = Narrowed {
             domains: Vec::with_capacity(graph.expressions.len()),
@@ -270,7 +281,7 @@ impl Narrowed {
         let all: Vec<Expr> = (0..model.nodes().len())
             .map(|index| model.expression(index))
             .collect();
-        Narrowed::within(model, values, constraints, &all, work)
+        Narrowed::within(model, values, constraints, &[], &all, work)
     }
 
     /// Requires `expr`, one that [`domain`](Self::domain) accepts, to have a
@@ -460,12 +471,35 @@ impl Narrowed {
     /// down: if it restricts its own operands, it is unsettled itself and starts a
     /// walk of its own.
     pub(crate) fn groups(&self, model: &Model) -> Vec<Group> {
+        self.linked_groups(model, &[])
+    }
+
+    /// [`groups`](Self::groups) with the variables below both expressions of a link
+    /// in one group, also where no constraint connects them.
+    pub(crate) fn linked_groups(
+        &self,
+        model: &Model,
+        links: &[(Expr, Option<Expr>)],
+    ) -> Vec<Group> {
         let graph = &*self.graph;
         let length = graph.expressions.len();
         let mut sets = DisjointSets::new(length);
         let mut evaluated = vec![false; length];
         let mut unsettled = vec![false; length];
         let mut reached = vec![false; length];
+        for &(first, second) in links {
+            let open = |expr: Expr| {
+                let at = graph.position(expr)?;
+                self.domains[at].as_only().is_none().then_some(at)
+            };
+            let (first, second) = (open(first), second.and_then(open));
+            for at in [first, second].into_iter().flatten() {
+                reached[at] = true;
+            }
+            if let (Some(first), Some(second)) = (first, second) {
+                sets.join(first, second);
+            }
+        }
         // Operands come before their users, so one pass downward walks everything.
         for position in (0..length).rev() {
             if graph.operands[position].is_empty() {

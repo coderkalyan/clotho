@@ -36,6 +36,19 @@ struct ConstraintId {
   std::uint32_t index;
 };
 
+// One item of a distribution: `[low:high] := weight`, `[low:high] :/ weight` or
+// `default :/ weight`. A single value is a range with `low` equal to `high`.
+using DistItem = CrvDistItem;
+inline DistItem per_value(Expr low, Expr high, Expr weight) {
+  return {CRV_DIST_KIND_PER_VALUE, low, high, weight};
+}
+inline DistItem per_range(Expr low, Expr high, Expr weight) {
+  return {CRV_DIST_KIND_PER_RANGE, low, high, weight};
+}
+inline DistItem default_item(Expr weight) {
+  return {CRV_DIST_KIND_DEFAULT, {}, {}, weight};
+}
+
 using Range = CrvRange;
 using SignedRange = CrvSignedRange;
 
@@ -225,6 +238,18 @@ public:
                     std::span<const Variable> after) {
     crv_builder_solve_before(get(), block.index, before.data(), before.size(),
                              after.data(), after.size());
+  }
+
+  // `expr dist { items }`, under `guard` if there is one.
+  ConstraintId dist(BlockId block, Expr expr, std::span<const DistItem> items,
+                    std::optional<Expr> guard = std::nullopt) {
+    return {crv_builder_dist(get(), block.index, guard ? &*guard : nullptr, expr,
+                             items.data(), items.size())};
+  }
+  ConstraintId dist_signed(BlockId block, Expr expr, std::span<const DistItem> items,
+                           std::optional<Expr> guard = std::nullopt) {
+    return {crv_builder_dist_signed(get(), block.index, guard ? &*guard : nullptr, expr,
+                                    items.data(), items.size())};
   }
 
   // The first error, or null. The text is valid until finish.

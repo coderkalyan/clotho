@@ -296,6 +296,52 @@ void parts() {
 
 std::string first_error(Builder &m);
 
+// `x dist {[0:3] := 1, 7 := 4}`, where 7 is half of the weight, and a signed one
+// under a guard with a default.
+void distributions() {
+  Builder m;
+  const Expr x = m.variable(8).expr;
+  const Expr y = m.variable(4).expr;
+  const Expr wanted = m.variable(1).expr;
+  const crv::BlockId block = m.block();
+  const Expr one = m.constant(8, 1);
+  const Expr seven = m.constant(8, 7);
+  const std::array items{
+      crv::per_value(m.constant(8, 0), m.constant(8, 3), one),
+      crv::per_value(seven, seven, m.constant(8, 4))};
+  CHECK(m.dist(block, x, items).index == 0);
+  // y is in -2..-1 three times out of four, while `wanted` is 1.
+  const std::array signed_items{
+      crv::per_range(m.constant(4, 14), m.constant(4, 15), m.constant(8, 3)),
+      crv::default_item(one)};
+  CHECK(m.dist_signed(block, y, signed_items, wanted).index == 1);
+  CHECK(m.error() == nullptr);
+  One solver = solver_for(m);
+  const std::array<crv::Value, 3> values{crv::random_value, crv::random_value,
+                                         crv::known(1)};
+  const std::array<std::uint8_t, 1> enabled{1};
+  Random random;
+  int sevens = 0;
+  int negative = 0;
+  for (int call = 0; call < 2000; ++call) {
+    const crv::SolveResult result = solver.solve(values, enabled, random);
+    CHECK(result.status == Status::Solved && !result.approximate);
+    CHECK(result.values[0] <= 3 || result.values[0] == 7);
+    sevens += result.values[0] == 7;
+    negative += result.values[1] >= 14;
+  }
+  CHECK(sevens > 900 && sevens < 1100);
+  CHECK(negative > 1400 && negative < 1600);
+
+  m.dist(crv::BlockId{5}, m.variable(8).expr, {});
+  CHECK(first_error(m) == "`dist`: no block has the number 5");
+  const crv::BlockId other = m.block();
+  const Expr z = m.variable(8).expr;
+  const std::array<crv::DistItem, 1> unknown{crv::DistItem{9, z, z, z}};
+  m.dist(other, z, unknown);
+  CHECK(first_error(m) == "`dist`: no operator has the number 9");
+}
+
 // `s -> d == 0` in a class, and `solve s before d` at a call site, which makes `s` 1
 // in half of the calls instead of in one of the 9 solutions.
 void solve_before() {
@@ -431,6 +477,7 @@ int main() {
   arguments_are_copied();
   parts();
   solve_before();
+  distributions();
   limit_reached();
   operators();
   declared_values();

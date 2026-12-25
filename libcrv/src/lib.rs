@@ -87,6 +87,7 @@
 
 mod bytes;
 mod cache;
+mod dist;
 mod draw;
 mod evaluate;
 mod join;
@@ -105,7 +106,8 @@ mod width;
 
 pub use bytes::InvalidBytes;
 pub use model::{
-    BlockId, ConstraintId, Expr, Model, ModelBuilder, ModelError, OperandError, Variable,
+    BlockId, ConstraintId, DistItem, DistRange, Expr, Model, ModelBuilder, ModelError,
+    OperandError, Per, Variable,
 };
 pub use random::RandomSource;
 pub use request::{Link, ModelId, Part, Value};

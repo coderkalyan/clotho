@@ -55,7 +55,7 @@ use crate::set::{Range, Set, overlaps};
 
 /// Disjoint nonempty sets, each with the number of members in it and in those before
 /// it.
-type Parts = SmallVec<[(Set, u128); 1]>;
+pub(crate) type Parts = SmallVec<[(Set, u128); 1]>;
 
 /// The most entries the tables of the sum steps of one plan may have together, 1 MiB.
 const TABLE_ENTRIES: usize = 1 << 16;
@@ -447,12 +447,12 @@ impl Plan {
 }
 
 /// The number of members of all `parts`, which are not empty.
-fn count_of(parts: &Parts) -> u128 {
+pub(crate) fn count_of(parts: &Parts) -> u128 {
     parts.last().expect("a value").1
 }
 
 /// The member of `parts` with `index` smaller ones.
-fn member(parts: &Parts, index: u64) -> u64 {
+pub(crate) fn member(parts: &Parts, index: u64) -> u64 {
     let at = parts.partition_point(|&(_, end)| end <= u128::from(index));
     // The members before this part are fewer than `index`.
     let before = at.checked_sub(1).map_or(0, |last| parts[last].1 as u64);
@@ -521,7 +521,7 @@ fn sum_terms(model: &Model, narrowed: &Narrowed, expr: Expr) -> Option<(Vec<Expr
 }
 
 /// The members of `values`, restricted to the ranges of `list` if there is one.
-fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
+pub(crate) fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
     let Some(list) = list else {
         return smallvec![(values.clone(), values.count())];
     };

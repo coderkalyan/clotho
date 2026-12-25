@@ -72,7 +72,7 @@ pub struct Solution<'a> {
     /// The values.
     pub values: &'a [u64],
     /// Whether the values may be drawn with other probabilities than the variable
-    /// orderings ask for. They are legal in any case.
+    /// orderings and distributions ask for. They are legal in any case.
     pub approximate: bool,
 }
 

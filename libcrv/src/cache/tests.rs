@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::join::tests::with_orderings;
-use crate::model::{Model, ModelBuilder};
+use crate::model::{DistItem, DistRange, Model, ModelBuilder, Per};
 use crate::reference::{Problem, SplitMix64, require};
 use crate::request::{Link, ModelId, Part, Value};
 use crate::solver::{SolveError, Solver};
@@ -183,7 +183,7 @@ fn width(bits: u32) -> Width {
 /// `x * y == product` with `product` given: plain draws find a solution within the
 /// limit of work about every other time. Beside it, a chain whose narrowing takes work
 /// that depends on `start`, so that the number of tries left depends on it.
-fn near_the_limit() -> Model {
+fn near_the_limit(weights: bool) -> Model {
     let mut m = ModelBuilder::new();
     let product = m.variable(width(16)).expr();
     let start = m.variable(width(8)).expr();
@@ -191,6 +191,22 @@ fn near_the_limit() -> Model {
     let times = m.multiply(x, y);
     let equal = m.equal(times, product);
     require(&mut m, equal);
+    if weights {
+        // Choosing by weight takes work of its own, which runs out too.
+        let [low, high] = [1, 2].map(|value| m.constant(width(16), value));
+        let item = DistItem {
+            range: DistRange::Values { low, high },
+            weight: low,
+            per: Per::Range,
+        };
+        let default = DistItem {
+            range: DistRange::Default,
+            weight: high,
+            per: Per::Range,
+        };
+        let block = m.block();
+        m.dist(block, None, x, &[item, default]);
+    }
     let mut last = start;
     let one = m.constant(width(8), 1);
     for _ in 0..40 {
@@ -220,9 +236,10 @@ fn ordered_squares() -> Model {
 /// A call that gives up does so at the same try with what is kept.
 #[test]
 fn keeping_changes_no_call_at_the_limit_of_work() {
-    let near = near_the_limit();
+    let near = near_the_limit(false);
     let squares = ordered_squares();
-    let mut solvers = Solvers::new(&[&near, &squares]);
+    let near_weighted = near_the_limit(true);
+    let mut solvers = Solvers::new(&[&near, &squares, &near_weighted]);
     let mut seen = Seen::default();
     let count = near.variables().len();
     let enabled = vec![true; near.blocks()];
@@ -238,6 +255,16 @@ fn keeping_changes_no_call_at_the_limit_of_work() {
             links: &[],
         };
         solvers.call(&[part], random.next() % 64, &mut seen, "near the limit");
+        if step % 4 == 1 {
+            let enabled = vec![true; near_weighted.blocks()];
+            let part = Part {
+                model: id(&solvers, 2),
+                values: &values,
+                enabled: &enabled,
+                links: &[],
+            };
+            solvers.call(&[part], random.next() % 64, &mut seen, "weighted");
+        }
         if step % 4 == 0 {
             let part = Part {
                 model: id(&solvers, 1),
@@ -252,6 +279,62 @@ fn keeping_changes_no_call_at_the_limit_of_work() {
     for kind in ["solved", "approximate", "limit"] {
         assert!(seen.0.get(kind).is_some_and(|&count| count > 5), "{seen:?}");
     }
+}
+
+/// `x dist {[0:3] := a, [4:high] :/ b, default :/ c}` under `guard`, and `x < y`, so
+/// that weights, a bound and a condition are all read from the call.
+fn weighted() -> Model {
+    let mut m = ModelBuilder::new();
+    let byte = width(8);
+    let [a, b, c, high] = [(); 4].map(|()| m.variable(byte).expr());
+    let guard = m.variable(Width::BOOLEAN).expr();
+    let x = m.variable(byte).expr();
+    let y = m.variable(byte).expr();
+    let below = m.less(x, y);
+    require(&mut m, below);
+    let [zero, three, four] = [0, 3, 4].map(|value| m.constant(byte, value));
+    let values = |low, high| DistRange::Values { low, high };
+    let item = |range, weight, per| DistItem { range, weight, per };
+    let items = [
+        item(values(zero, three), a, Per::Value),
+        item(values(four, high), b, Per::Range),
+        item(DistRange::Default, c, Per::Range),
+    ];
+    let block = m.block();
+    m.dist(block, Some(guard), x, &items);
+    m.finish().expect("a model")
+}
+
+#[test]
+fn keeping_changes_no_call_with_weights_that_change() {
+    let model = weighted();
+    let mut solvers = Solvers::new(&[&model]);
+    let mut seen = Seen::default();
+    let mut random = SplitMix64(2);
+    let enabled = vec![true; model.blocks()];
+    let mut values = vec![Value::Random; 7];
+    let pool = [0, 1, 2, 200];
+    values[..5].fill(Value::Known(1));
+    for _ in 0..3000 {
+        // One of the values that the call reads changes now and then.
+        if random.next().is_multiple_of(2) {
+            let at = (random.next() % 5) as usize;
+            let range = if at == 4 { 2 } else { 4 };
+            values[at] = Value::Known(pool[(random.next() % range) as usize]);
+        }
+        let part = Part {
+            model: id(&solvers, 0),
+            values: &values,
+            enabled: &enabled,
+            links: &[],
+        };
+        solvers.call(&[part], random.next() % 16, &mut seen, "weights");
+    }
+    println!("{seen:?}");
+    assert!(
+        seen.0.get("solved").is_some_and(|&count| count > 1000),
+        "{seen:?}"
+    );
 }
 
 /// `x < limit` and a second constraint that does not read `limit`.

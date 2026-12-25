@@ -24,6 +24,7 @@ fn assert_round_trip(model: &Model, description: &str) {
     }
     assert!(read.constraints().eq(model.constraints()), "{description}");
     assert_eq!(read.orderings(), model.orderings(), "{description}");
+    assert_eq!(read.dists(), model.dists(), "{description}");
     assert_eq!(read.to_bytes(), bytes, "{description}");
 }
 
@@ -56,6 +57,19 @@ fn every_kind() -> Model {
     let [first, second] = [(); 2].map(|()| m.variable(width(4)));
     m.solve_before(block, &[first, second], &[second]);
     m.solve_before(block, &[], &[first]);
+    let low = m.constant(width(4), 3);
+    let item = |range, per| crate::model::DistItem {
+        range,
+        weight: low,
+        per,
+    };
+    let known = crate::model::DistRange::Values { low, high: a };
+    let items = [
+        item(known, crate::model::Per::Value),
+        item(crate::model::DistRange::Default, crate::model::Per::Range),
+    ];
+    m.dist_signed(block, Some(condition), b, &items);
+    m.dist(block, None, a, &items[..1]);
     m.finish().unwrap()
 }
 
@@ -106,6 +120,13 @@ fn every_one_byte_change_is_an_error_or_a_model() {
     let (a, b) = (first.expr(), second.expr());
     let block = m.block();
     m.solve_before(block, &[first], &[second]);
+    let one = m.constant(width(3), 1);
+    let item = crate::model::DistItem {
+        range: crate::model::DistRange::Values { low: one, high: a },
+        weight: one,
+        per: crate::model::Per::Value,
+    };
+    m.dist(block, None, b, &[item]);
     let sum = m.add(a, b);
     let four = m.constant(width(3), 4);
     let below = m.less(sum, four);
