@@ -678,7 +678,7 @@ public:
     // $finish / $stop: end the simulation and exit. `banner` is the compile-time
     // prefix "<file>:<line>: <task>"; `arg` is the diagnostic level (0/1/2, LRM
     // Table 20-1). No SSA operands.
-    Index finish(std::string_view banner, uint32_t arg, SourceLoc loc);
+    Index finish(std::string_view banner, uint32_t arg, SourceLoc loc, bool stop = false);
     // $exit (LRM 24.7): terminate every `initial` procedure of the program instance
     // the calling thread originates in, and all of their descendant threads. No SSA
     // operands and no payload -- the owning instance is resolved in the backend, off
