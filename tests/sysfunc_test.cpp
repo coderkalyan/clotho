@@ -199,6 +199,16 @@ TEST_CASE("$typename prefixes a class with the scope that defines it") {
     CHECK(out == "p::C|p::G#(byte)|p::O::I|U|m.M\n");
 }
 
+// LRM 20.6.1 a: a typedef of a typedef resolves to the type it names, so an anonymous
+// struct or enum takes the name of its innermost typedef.
+TEST_CASE("$typename names an anonymous struct or enum by its innermost typedef") {
+    const std::string out =
+      run_capture(prog("typedef struct {int x;} pair_t; typedef pair_t pair_again; pair_again h; pair_t a;"
+                       " typedef enum {A, B} e_t; typedef e_t e_again; e_again q;",
+                       "$display(\"%s|%s|%0d\", $typename(h), $typename(q), $typename(h) == $typename(a));"));
+    CHECK(out == "struct{int x;}m.pair_t|enum{A=32'sd0,B=32'sd1}m.e_t|1\n");
+}
+
 // -- $random(seed) / $dist_* / $urandom (LRM 20.15, 18.13) ------------------
 //
 // The $dist_* routines and seeded $random are the IEEE reference algorithm

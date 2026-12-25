@@ -4325,8 +4325,7 @@ only typedefs are said to be resolved.
 - A class prints its scoped name, a net its data type, a handle its declared class, and a
 specialization adds its parameter values. The result of an operator is a plain vector, `bit
 signed[31:0]` for two `int`s, as computed values are `[n-1:0]`. Against it, `int` is as natural.
-Deviations: the operand type is kept (#820), and a typedef name is printed for a struct or enum
-alias (#783).
+Deviation: the operand type is kept (#820).
 
 Ruled by the LRM judges (Inferred).
 
