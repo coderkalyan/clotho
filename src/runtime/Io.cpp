@@ -541,7 +541,7 @@ extern "C" int32_t rt_ungetc(int32_t c, int32_t fd) {
     }
     s->unget(c);
     s->record(0);
-    return static_cast<unsigned char>(c);
+    return 0;
 }
 
 extern "C" int32_t rt_feof(int32_t fd) {

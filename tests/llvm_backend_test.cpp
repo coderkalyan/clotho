@@ -3633,27 +3633,31 @@ TEST_CASE("a design's leaked $fopen channels do not exhaust the next design's") 
 }
 
 // $fgetc returns bytes then -1 at EOF; $ungetc pushes a byte back for the next
-// read; $feof reports the end condition (LRM §21.3.4).
+// read and returns 0 on success (LRM 21.3.4.1); $feof reports the end condition.
 TEST_CASE("$fgetc / $ungetc / $feof") {
     const char* path = "clotho_fgetc_test.txt";
     write_file(path, "AB");
     const std::string src = std::string(R"(
         module m;
-            integer fd, c1, c2, c3, c4, eof;
+            integer fd, c1, r1, r2, r3, c2, c3, c4, eof;
             initial begin
                 fd = $fopen(")") + path + R"(", "r");
                 c1 = $fgetc(fd);        // 'A'
-                c2 = $ungetc(c1, fd);   // -> 'A'
+                r1 = $ungetc(c1, fd);   // -> 0
                 c2 = $fgetc(fd);        // 'A' again
+                r2 = $ungetc(0, fd);    // NUL byte -> 0
+                c3 = $fgetc(fd);        // 0
+                r3 = $ungetc(-1, fd);   // EOF -> -1
+                $display("%0d %0d %0d %0d %0d %0d", c1, r1, c2, r2, c3, r3);
                 c3 = $fgetc(fd);        // 'B'
                 c4 = $fgetc(fd);        // EOF
                 eof = $feof(fd);
-                $display("%0d %0d %0d %0d %0d", c1, c2, c3, c4, eof);
+                $display("%0d %0d %0d", c3, c4, eof);
                 $fclose(fd);
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "65 65 66 -1 1\n");
+    CHECK(run_capture(src) == "65 0 65 0 0 -1\n66 -1 1\n");
     std::remove(path);
 }
 
