@@ -156,6 +156,16 @@ bool instantiates_clocking_item(const slang::ast::AssertionExpr& expr) {
     return found;
 }
 
+// Whether a clocking event is written in `expr` or in a sequence or property it is made of.
+// The clock of a sequence that a method such as `triggered` names is not one of them.
+bool writes_clocking_event(const slang::ast::AssertionExpr& expr) {
+    bool found  = false;
+    auto finder = slang::ast::makeVisitor([&](auto&, const slang::ast::ClockingAssertionExpr&) { found = true; },
+                                          [](auto&, const slang::ast::CallExpression&) {});
+    expr.visit(finder);
+    return found;
+}
+
 } // namespace
 
 // The first clocking event written *inside* a property or sequence body
@@ -1468,6 +1478,22 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
         }
         __builtin_unreachable();
     }();
+    if (fn_ctx_ != nullptr && a.assertionKind == slang::ast::AssertionKind::Expect) {
+        // An expect resumes its process into Reactive and LRM 24.3.1 keeps the
+        // thread there for every later blocking statement. The home region that
+        // carries that lives in the resumed body's own frame, so a task can
+        // change its OWN and not its caller's: the caller would come back
+        // through the task's completion handshake into Active, and every
+        // statement after the call would be in the wrong region with no
+        // diagnostic. Refused here rather than only in the backend so the
+        // message names the construct instead of the lowering.
+        // TODO: `expect` inside a task or function (LRM 16.17 puts it "anywhere
+        // a wait statement can appear", which includes one). Needs the resume
+        // region to travel with the REASON for the wake up the call chain,
+        // rather than with the frame that parked.
+        unsupported("an `expect` inside a task or function is not supported: the process "
+                    "it blocks would resume in the Active region");
+    }
     // `cover sequence` counts every MATCH of the sequence where `cover
     // property` counts the attempts that succeeded (LRM 16.12.6). Same
     // automaton, same SVA_COVER to libsva, so the distinction is carried
@@ -1559,12 +1585,10 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
         } else if (instantiates_clocking_item(a.propertySpec)) {
             // TODO: a sequence or property declared in a clocking block (LRM 14.3, 16.16).
             unsupported("a sequence or property declared in a clocking block is not supported yet");
+        } else if (!writes_clocking_event(a.propertySpec)) {
+            illegal("a concurrent assertion needs a clocking event (LRM 16.16)");
         } else {
-            // Unreachable for a well-formed design: slang's own analysis rejects
-            // an assertion with neither an explicit nor an inferable clock
-            // (diag::AssertionNoClock), and lowering never runs on a design that
-            // errored. It still fails loudly rather than guessing, because the
-            // table is only as complete as the analysis pass that filled it.
+            // A clock is written somewhere in the property, and nothing above found it.
             internal_error("internal: a concurrent assertion needs a clocking event, and none could be "
                            "inferred from its context");
         }
@@ -1758,22 +1782,6 @@ void Lowerer::emit_expect_wait(uint32_t                                        i
                                hir::Builder&                                   b) {
     if (ports.req == ir::Signal{ 0 } || ports.busy == ir::Signal{ 0 }) {
         internal_error("internal: an `expect` monitor without its request state");
-    }
-    if (fn_ctx_ != nullptr) {
-        // An expect resumes its process into Reactive and LRM 24.3.1 keeps the
-        // thread there for every later blocking statement. The home region that
-        // carries that lives in the resumed body's own frame, so a task can
-        // change its OWN and not its caller's: the caller would come back
-        // through the task's completion handshake into Active, and every
-        // statement after the call would be in the wrong region with no
-        // diagnostic. Refused here rather than only in the backend so the
-        // message names the construct instead of the lowering.
-        // TODO: `expect` inside a task or function (LRM 16.17 puts it "anywhere
-        // a wait statement can appear", which includes one). Needs the resume
-        // region to travel with the REASON for the wake up the call chain,
-        // rather than with the frame that parked.
-        unsupported("an `expect` inside a task or function is not supported: the process "
-                    "it blocks would resume in the Active region");
     }
     const ir::SourceLoc l = to_source_loc(a.sourceRange.start());
 

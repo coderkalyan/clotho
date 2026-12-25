@@ -1583,6 +1583,9 @@ private:
     [[noreturn]] void unsupported(std::string msg);
     // `msg` names the flag that allows the construct.
     [[noreturn]] void disabled(std::string msg);
+    // What an expression that names something in a module that was not found lowers to. slang
+    // leaves it invalid and reports nothing under IgnoreUnknownModules.
+    [[noreturn]] void unresolved_reference();
     // A bug in Clotho, which nothing may recover from: report it at the current construct
     // and abort. No design, legal or not, may reach one.
     [[noreturn]] void internal_error(std::string msg);

@@ -108,6 +108,9 @@ std::string Lowerer::cover_const_string(const Expression& e, const char* what) {
 // The value space of a coverpoint type.
 Lowerer::CoverSpace Lowerer::cover_space_of(const slang::ast::Type& t) {
     const slang::ast::Type& ct = t.getCanonicalType();
+    if (ct.isError()) {
+        unresolved_reference();
+    }
     if (ct.isFloating()) {
         // TODO: coverpoints of real expressions (LRM 19.5, 2023). Real bins
         // partition a range into type_option.real_interval-wide intervals with
@@ -429,6 +432,9 @@ void Lowerer::cover_auto_bins(const slang::ast::Type& type,
 void Lowerer::cover_apply_option(const slang::ast::CoverageOptionSetter& set, CoverOpts& opts) {
     const std::string_view name  = set.getName();
     const Expression&      whole = set.getExpression();
+    if (whole.bad()) {
+        unresolved_reference();
+    }
     if (whole.kind != ExpressionKind::Assignment) {
         // slang's parser refuses an option setter that is not `option.x = e` or `type_option.x = e`.
         internal_error("internal: a coverage option setter that is not an assignment");
