@@ -1015,6 +1015,29 @@ TEST_CASE("DPI scope: a context import runs in its declaration scope and the sco
     CHECK(run_capture(src, linking(CLOTHO_DPI_SCOPE_OBJECT)) == "top.u0 1 pk\ntop.u1 2 pk\n");
 }
 
+// The exported function is the only place that calls a method of either class, and only
+// C calls the export. The call through the base handle runs the override (LRM 8.20).
+TEST_CASE("DPI export: an exported function calls a virtual method nothing else calls") {
+    constexpr std::string_view src = R"(
+        module top;
+          class Base;
+            virtual function int id(); return 1; endfunction
+          endclass
+          class Derived extends Base;
+            virtual function int id(); return 2; endfunction
+          endclass
+          export "DPI-C" function who;
+          import "DPI-C" context function int c_who_here();
+          function int who();
+            automatic Derived d = new;
+            automatic Base    b = d;
+            return b.id();
+          endfunction
+          initial $display("%0d", c_who_here());
+        endmodule)";
+    CHECK(run_capture(src, linking(CLOTHO_DPI_SCOPE_OBJECT)) == "2\n");
+}
+
 // svGetScopeFromName finds every scope that has an export or a context import, however
 // deep, and answers NULL for a name that is none; svSetScope returns the scope that was
 // current and svGetScope then sees the new one.

@@ -1150,6 +1150,9 @@ void Lowerer::collect_dpi_exports(const slang::ast::Compilation& comp, bool coll
         module_.dpi_exports.push_back(ir::DpiExport{ id, d.cid, std::move(arg_cts), std::move(arg_dirs), ret_ct,
                                                      is_task, dpi_scope_text(*sub.getParentScope()) });
     }
+    // An exported body built above can lay out a class first, and this runs after
+    // the top's own drain.
+    drain_pending_bodies();
 }
 
 // Point the delay / $time multipliers at `scope`'s effective timescale
@@ -1324,7 +1327,7 @@ ir::FunctionId Lowerer::function_id(const SubroutineSymbol& sub) {
         // a body reaches arbitrary code -- another class still laying itself out,
         // a global not yet registered. The id is all the caller needs; the body is
         // built by drain_pending_bodies at the next phase boundary.
-        body_pending_.emplace_back(&sub, id);
+        body_pending_.emplace_back(PendingSubroutine{ &sub, id });
         return id;
     }
     build_reserved_body(sub, id);
@@ -1415,9 +1418,15 @@ void Lowerer::drain_pending_bodies() {
     const Restore<bool> stub(stub_unsupported_bodies_, true);
     while (true) {
         if (!body_pending_.empty()) {
-            const auto [sub, id] = body_pending_.back();
+            const PendingBody next = body_pending_.back();
             body_pending_.pop_back();
-            build_reserved_body(*sub, id);
+            if (const auto* method = std::get_if<PendingSubroutine>(&next)) {
+                build_reserved_body(*method->sub, method->id);
+            } else {
+                const auto&         rand = std::get<PendingRandBodies>(next);
+                const Restore<bool> policy(stub_unsupported_bodies_, rand.stub_unsupported);
+                build_rand_bodies(*rand.clt, rand.class_ref);
+            }
             continue;
         }
         if (globals_ != nullptr && globals_ != this && globals_->has_pending_bodies()) {

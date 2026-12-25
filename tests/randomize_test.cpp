@@ -131,6 +131,33 @@ TEST_CASE("constraints are refused, each by its own message") {
             .find("constraint_mode is not supported") != std::string::npos);
 }
 
+// A refusal in one class's hook does not hide the one in another's.
+TEST_CASE("refusals in the randomize hooks of two classes are both reported") {
+    const std::string err = reject(R"(module m;
+        class C;
+            function void pre_randomize();
+                int a;
+                void'(std::randomize(a) with { a < 3; });
+            endfunction
+        endclass
+        class E;
+            function void post_randomize();
+                int a;
+                void'(std::randomize(a) with { a > 3; });
+            endfunction
+        endclass
+        initial begin
+            automatic C c = new();
+            automatic E e = new();
+            void'(c.randomize());
+            void'(e.randomize());
+        end
+    endmodule
+    )");
+    CHECK(err.find(":5:") != std::string::npos);
+    CHECK(err.find(":11:") != std::string::npos);
+}
+
 // A constraint block may reference a property declared later in the class (LRM 8.6 /
 // 18.5: a constraint block is bound the way a method body is). The refusal must be
 // the constraint-block one, not a name-resolution error.
