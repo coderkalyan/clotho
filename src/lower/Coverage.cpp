@@ -2,6 +2,8 @@
 
 #include "lower/Lowerer.h"
 
+#include <unordered_set>
+
 namespace clotho::lower {
 
 namespace {
@@ -504,10 +506,12 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
     const std::vector<uint64_t> vals  = cover_values_of(ranges, space);
     const Expression*           nexpr = bin.getNumberOfBinsExpr();
     if (nexpr == nullptr) {
-        // `bins b[]`: one bin per value, named `b[value]` (LRM 19.5.1).
-        // Duplicates are retained -- 19.5.1 says so explicitly, and each
-        // occurrence gets its own bin.
+        // `bins b[]`: one bin per distinct value, named `b[value]` (LRM 19.5.1).
+        std::unordered_set<uint64_t> seen;
         for (const uint64_t v : vals) {
+            if (!seen.insert(v).second) {
+                continue;
+            }
             cp.bins.push_back({ name + "[" + cover_val_str(v, space) + "]", kind, { { v, v } } });
         }
         return;
