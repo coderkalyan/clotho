@@ -45,7 +45,16 @@ rt_nba_log_state rt_nba_log = {};
 extern "C" void* rt_nba_grow(uint32_t size) {
     assert(size % 8 == 0 && size >= sizeof(rt_nba_rec) && "a record has a header and keeps the next one aligned");
     const bool idle = rt_nba_log.at == rt_nba_log.start;
-    if (!nba_chunks.empty()) {
+    if (idle) {
+        // The records of the first chunk start at rt_nba_log.start, so an empty one cannot stay.
+        assert(nba_chunks.size() <= 1 && "a commit keeps only the chunks that hold records, or one");
+        for (NbaChunk& empty : nba_chunks) {
+            if (empty.size == nba_chunk_bytes) {
+                nba_spare.push_back(std::move(empty));
+            }
+        }
+        nba_chunks.clear();
+    } else {
         nba_chunks.back().used = rt_nba_log.at;
     }
     if (size + nba_chunk_tail <= nba_chunk_bytes && !nba_spare.empty()) {

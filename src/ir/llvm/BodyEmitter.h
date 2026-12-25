@@ -1545,6 +1545,9 @@ private:
 
     void vcd_touch_array(Signal sig);
 
+    // `element` is the address of the element of the array `sig` that was written.
+    void vcd_touch_element(Signal sig, llvm::Value* element);
+
     void vcd_touch_event_obj(llvm::Value* obj);
 
     void vcd_touch_event_unused(Signal sig);

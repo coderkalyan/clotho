@@ -18,7 +18,8 @@ enum class NbaRoute : uint8_t {
     None, // no undelayed nonblocking assignment
     // An optimization of records: a second copy of the storage, which later updates overwrite.
     // Staging is a store to an address known at compile time, and so is the commit. The shadows
-    // are emptied before the log and in no order, so nothing may see when one is.
+    // are emptied before the log and in no order. Two things still see that: an event control on
+    // an expression over the variable, and one that an earlier of two updates satisfies.
     Shadow,
     // A record in the log of updates holds the value and the address it goes to. The log is
     // performed in order, so records serve every target.

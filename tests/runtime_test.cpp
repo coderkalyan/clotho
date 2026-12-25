@@ -224,7 +224,7 @@ struct LoggedUpdate {
 };
 
 std::vector<uint64_t> performed;
-uint64_t              appended_by_commit = 0;
+bool                  commits_append = false;
 
 LoggedUpdate* log_update(const rt_nba_kind& kind, uint64_t value) {
     if (static_cast<size_t>(rt_nba_log.end - rt_nba_log.at) >= kind.size) {
@@ -240,8 +240,8 @@ LoggedUpdate* log_update(const rt_nba_kind& kind, uint64_t value) {
 void* commit_one(void* rec, void*) {
     const auto* u = static_cast<LoggedUpdate*>(rec);
     performed.push_back(u->value);
-    if (appended_by_commit != 0) {
-        log_update(*u->header.kind, std::exchange(appended_by_commit, 0));
+    if (commits_append) {
+        log_update(*u->header.kind, u->value + 1'000'000);
     }
     return static_cast<uint8_t*>(rec) + u->header.kind->size;
 }
@@ -259,7 +259,9 @@ TEST_CASE("the log performs updates in order, and those a commit adds with the n
         std::vector<uint64_t>      want;
         std::vector<LoggedUpdate*> at;
         for (uint64_t k = 1; k <= 20'000; ++k) {
-            at.push_back(log_update(k % 7'000 == 0 ? large : small, k));
+            // Two in a row, one last and, in the second pass, one first, behind a chunk left empty.
+            const bool is_large = k == 7'000 || k == 7'001 || k == 20'000 || (pass == 1 && k == 1);
+            at.push_back(log_update(is_large ? large : small, k));
             want.push_back(k);
         }
         bool kept = true;
@@ -268,14 +270,18 @@ TEST_CASE("the log performs updates in order, and those a commit adds with the n
         }
         CHECK(kept);
 
-        appended_by_commit = 77;
+        commits_append = true;
         rt_nba_commit(rt_nba_log.at);
+        commits_append = false;
         CHECK(performed == want);
         CHECK(rt_nba_log.at != rt_nba_log.start);
 
+        for (uint64_t& value : want) {
+            value += 1'000'000;
+        }
         performed.clear();
         rt_nba_commit(rt_nba_log.at);
-        CHECK(performed == std::vector<uint64_t>{ 77 });
+        CHECK(performed == want);
         CHECK(rt_nba_log.at == rt_nba_log.start);
     }
     rt_nba_reset();

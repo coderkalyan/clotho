@@ -4422,12 +4422,12 @@ TEST_CASE("gc: a handle staged by a nonblocking assignment survives a collection
 // another object, and the nursery and stress cadences died on an assertion or on
 // "a precise GC root does not name a class object".
 TEST_CASE("gc: handles staged in an NBA record queue survive a collection before the commit") {
-    constexpr std::string_view src = R"(
+    constexpr std::string_view src      = R"(
         module m;
           class C; int v; string tag; endclass
           class Junk; int v; string tag; endclass
           typedef struct { int a; C h; } S_t;
-          C arr[8];
+          C arr[4000]; // more than one chunk of the log
           S_t sa[8];
           C q[$];
           C src[$];

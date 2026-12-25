@@ -196,8 +196,14 @@ std::string CodeText::token(std::string_view tok, unsigned depth) {
         return std::string(tok);
     }
     if (tok.front() == '@') {
-        if (depth == 0 && tok == own_) {
+        if (tok == own_) {
             return "@FN";
+        }
+        // Its commits of the log of updates are named after it, and compared one by one.
+        const std::string own_log = fn_->getName().str() + ".log";
+        if (const std::string name = token_name(tok);
+            name.starts_with(own_log) && name.find_first_not_of("0123456789", own_log.size()) == std::string::npos) {
+            return "@FN" + name.substr(own_log.size() - 4);
         }
         if (const auto h = helpers_.find(std::string(tok)); h != helpers_.end() && depth < max_depth) {
             // A helper that calls itself, directly or around a cycle, names the one

@@ -304,6 +304,10 @@ std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
     for (uint32_t k = 0; k < inst.externs.size(); ++k) {
         const SignalSlot& s = slot_of(inst.externs[k]);
         key.push_back(inst.extern_at.at(static_cast<uint32_t>(inst.externs[k])));
+        // Code that writes the signal stages a leaf in the shadow or in the log.
+        for (const NbaLeaf& leaf : nba_.of(inst.externs[k])) {
+            key.push_back(static_cast<uint64_t>(leaf.route));
+        }
         if (mod_.signal(inst.externs[k]).is_event) {
             continue;
         }

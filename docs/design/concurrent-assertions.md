@@ -104,7 +104,7 @@ procedure (LRM 16.14.6); the reactive region set is complete; fixtures live in
   reactive drain, never inline. (Earlier it flushed through the deferred queue
   in Observed, one region early.)
 - Re-NBA (LRM 4.4.2.8) shares one set of staging structures with the NBA region
-  safely because the commit consumes them (chain head nulled, `rt_nba_arr_reset`,
+  safely because the commit consumes them (chain head nulled, `rt_nba_commit`,
   pools returned, `->> e` flags cleared), so the Re-NBA commit sees only what
   reactive code staged afterward. It services wait queues onto the ACTIVE ring
   and the reactive drain re-settles Active before Postponed (the LRM outer loop);

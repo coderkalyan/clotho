@@ -131,7 +131,7 @@ handle is *moved* into the destination: the destination's old contents are
 freed and the staged handle is reset to empty. A destination written twice in
 one time step keeps the last write and frees the superseded buffer exactly once,
 and no buffer ever has two owners. A container change wakes processes waiting on
-it; a string cannot be waited on, so its commit wakes nothing. A nonblocking
+it, and a string's does if its value changed. A nonblocking
 write to a single container *element* is illegal (LRM 6.21), which avoids the
 buffer moving between the write and its commit.
 

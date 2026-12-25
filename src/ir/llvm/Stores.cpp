@@ -153,6 +153,11 @@ void DesignEmitter::nba_classify() {
               set, std::back_inserter(intra_nba_sigs_), [&](Signal x) { return !is_intra_target(x); });
         }
         for (uint32_t e = 0; e < 3; ++e) {
+            const bool releases =
+              std::ranges::any_of(set, [&](Signal x) { return intra_trigger_edge_[static_cast<uint32_t>(x)][e]; });
+            for (const Signal x : set) {
+                intra_trigger_edge_[static_cast<uint32_t>(x)][e] = releases;
+            }
             const bool any = std::any_of(set.begin(), set.end(), [&](Signal x) {
                 return trigger_id_[static_cast<uint32_t>(x)][e] >= 0;
             });
@@ -840,7 +845,12 @@ void BodyEmitter::emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type)
 // A record is { kind, owner, address of the storage written, value[, mask of the bits written] }.
 
 namespace {
-enum LogField : uint32_t { log_kind, log_owner, log_dest, log_value, log_mask };
+// Its fields.
+constexpr uint32_t log_kind  = 0;
+constexpr uint32_t log_owner = 1;
+constexpr uint32_t log_dest  = 2;
+constexpr uint32_t log_value = 3;
+constexpr uint32_t log_mask  = 4;
 } // namespace
 
 llvm::StructType* Emitter::log_rec_ty(const LogLeaf& leaf) {
@@ -1092,6 +1102,9 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
                 const LeafPlanes staged = planes_at(leaf.shape, value, /*packed=*/true);
                 if (!scalar) {
                     changed = update_changes(leaf.shape, live, staged, mask_at);
+                    if (s.is_array) {
+                        vcd_touch_element(log.sig, dest);
+                    }
                     break;
                 }
                 llvm::Value*     mask = mask_at == nullptr
@@ -1162,9 +1175,6 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
     if (!scalar) {
         if (waited) {
             service_level_change(log.sig, so_far);
-        }
-        if (s.is_array) {
-            vcd_touch_array(log.sig);
         }
     }
     b_.CreateRet(after);
