@@ -1109,7 +1109,7 @@ void Lowerer::lower_members(const Scope&       scope,
             // interface handle can name share one layout, so each must hold the same
             // signals, whichever of its subroutines were called.
             case SymbolKind::Subroutine:
-                if ((pass == Pass::Collect || emit) && is_iface_body_subroutine(m.as<SubroutineSymbol>())) {
+                if ((pass == Pass::Collect || emit) && interface_of(m.as<SubroutineSymbol>()) != nullptr) {
                     recover([&] { declare_interface_statics(m.as<SubroutineSymbol>(), pass == Pass::Collect); });
                     if (pass == Pass::Collect) {
                         scan_disable_targets(m);

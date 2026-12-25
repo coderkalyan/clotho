@@ -489,8 +489,9 @@ void Lowerer::scan_disable_targets(const Symbol& from) {
         uint32_t                                                    forks_seen = 0;
         ankerl::unordered_dense::map<const SubroutineSymbol*, bool> sub_forks;
 
-        // The interface body of the call through a handle being followed, or null.
-        const Scope* placeholder = nullptr;
+        // Set while following a call through a handle, into the body of the handle's
+        // interface type. No instance runs that body.
+        bool in_placeholder = false;
 
         // Follow a user subroutine once. `sub_depth` marks everything found
         // inside as multi-activation; `open` is swapped empty, because a
@@ -501,13 +502,10 @@ void Lowerer::scan_disable_targets(const Symbol& from) {
                 return;
             }
             if (const auto* sub = &called_subroutine(c); sub != nullptr) {
-                // A call through a handle is followed into the placeholder body of its type.
-                const Scope* const saved = placeholder;
-                if (is_vif_call(c)) {
-                    placeholder = sub->getParentScope();
-                }
+                // A call through a handle is followed for what the blocks around it
+                // need to know, such as whether it forks.
+                const Restore<bool> followed(in_placeholder, in_placeholder || is_vif_call(c));
                 follow(*sub);
-                placeholder = saved;
             }
         }
         void follow(const SubroutineSymbol& sub) {
@@ -581,13 +579,10 @@ void Lowerer::scan_disable_targets(const Symbol& from) {
         }
         void handle(const slang::ast::DisableStatement& s) {
             const Symbol* t = &*s.target.as<slang::ast::ArbitrarySymbolExpression>().symbol;
-            // No instance runs a block of a placeholder body. Each instance's subroutines
-            // are scanned themselves.
-            for (const Scope* at = t->getParentScope(); placeholder != nullptr && at != nullptr;
-                 at              = at->asSymbol().getParentScope()) {
-                if (at == placeholder) {
-                    return;
-                }
+            // Each instance's subroutines are scanned themselves, with everything they
+            // call, so a `disable` met behind a handle call is met there too.
+            if (in_placeholder) {
+                return;
             }
             // Lexical only when the target encloses it AND one activation is all
             // there can be. Inside a task or a fork child there may be several
@@ -712,6 +707,9 @@ void Lowerer::join_disable_targets() {
         remote.emplace_back(disable_targets_.at(t), t);
     }
     std::ranges::sort(remote);
+    // The specialization and position of each target already joined: every instance
+    // of an interface puts its own block of one subroutine here.
+    std::set<std::pair<uint32_t, std::vector<uint32_t>>> joined;
     for (const auto& [id, t] : remote) {
         const Scope* s = t->getParentScope();
         while (s != nullptr && s->asSymbol().kind != SymbolKind::InstanceBody) {
@@ -727,6 +725,9 @@ void Lowerer::join_disable_targets() {
         }
         const uint32_t              spec = owners_->scope_specs.at(owner->second.index).spec;
         const std::vector<uint32_t> path = member_ordinal_path(*t, body);
+        if (!joined.emplace(spec, path).second) {
+            continue;
+        }
         for (const slang::ast::InstanceBodySymbol* other : spec_bodies_[spec]) {
             if (other == &body) {
                 continue;

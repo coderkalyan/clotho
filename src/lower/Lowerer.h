@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -1389,6 +1390,10 @@ struct VifMethod {
     std::vector<uint32_t>                 path;
     // What the calls are typed by (VirtualCallInfo::func). It never runs.
     ir::FunctionId signature{};
+    // Some call of it is in a body that an unsupported construct cannot turn into a
+    // run-time fatal stub, so the same construct in a target refuses the design.
+    bool required = false;
+    bool built    = false;
 };
 
 struct VifDefs {
@@ -1397,6 +1402,12 @@ struct VifDefs {
     std::vector<const slang::ast::InstanceBodySymbol*> wanted;
     // By slot of Module::vif_methods.
     std::vector<VifMethod> methods;
+    // How many bodies on the lowering stack can become run-time fatal stubs
+    // (Lowerer::may_stub). Shared because a call chain crosses Lowerers.
+    uint32_t stub_frames = 0;
+    // Set while the targets that only stubbed bodies call are built: nothing lowered
+    // then is needed, so all of it may be stubbed.
+    bool stub_all = false;
 };
 
 // The ids handed to the textual `force` and procedural `assign` statements of one
@@ -6145,7 +6156,9 @@ private:
 
     static ir::ArgDir to_arg_dir(slang::ast::ArgumentDirection dir);
 
-    static bool is_iface_body_subroutine(const SubroutineSymbol& sub);
+    // The interface body that declares `sub`, directly or in a generate block (LRM 25.7),
+    // or null. A call through a handle reaches exactly these (LRM 25.9).
+    static const slang::ast::InstanceBodySymbol* interface_of(const SubroutineSymbol& sub);
 
     void splice_this(const SubroutineSymbol&  sub,
                      std::vector<ir::Ref>&    param_types,
@@ -6157,6 +6170,8 @@ private:
                                   hir::Builder&             b,
                                   ir::SourceLoc             l,
                                   ir::SourceSpan            handle_span = {});
+
+    bool may_stub(const SubroutineSymbol& sub) const;
 
     bool stub_eligible(const SubroutineSymbol& sub, ErrorReason reason) const;
 

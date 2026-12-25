@@ -1128,18 +1128,16 @@ void Lowerer::apply_time_scale(const Scope& scope) {
 // is up to the handle, so the call gets the types of the subroutine here and the bodies
 // later (build_vif_targets).
 uint32_t Lowerer::vif_method(const SubroutineSymbol& sub) {
-    const Scope* scope = sub.getParentScope();
-    while (scope != nullptr && scope->asSymbol().kind != SymbolKind::InstanceBody) {
-        scope = scope->asSymbol().getParentScope();
-    }
-    if (scope == nullptr) {
+    const slang::ast::InstanceBodySymbol* iface = interface_of(sub);
+    if (iface == nullptr) {
         internal_error("internal: a subroutine called through a virtual interface is outside an interface body");
     }
-    const auto&           body = scope->asSymbol().as<slang::ast::InstanceBodySymbol>();
+    const auto&           body = *iface;
     std::vector<uint32_t> path = member_ordinal_path(sub, body);
     for (uint32_t m = 0; m < vif_defs_->methods.size(); ++m) {
         const VifMethod& known = vif_defs_->methods[m];
         if (known.path == path && known.body->hasSameType(body)) {
+            vif_defs_->methods[m].required |= vif_defs_->stub_frames == 0;
             return m;
         }
     }
@@ -1154,7 +1152,8 @@ uint32_t Lowerer::vif_method(const SubroutineSymbol& sub) {
                          sub.getReturnType(),
                          sub.subroutineKind == SubroutineKind::Task && !sub.flags.has(MethodFlags::DPIImport));
     const auto m = static_cast<uint32_t>(vif_defs_->methods.size());
-    vif_defs_->methods.push_back(VifMethod{ .body = &body, .path = std::move(path), .signature = id });
+    vif_defs_->methods.push_back(VifMethod{
+      .body = &body, .path = std::move(path), .signature = id, .required = vif_defs_->stub_frames == 0 });
     module_.vif_methods.emplace_back();
     return m;
 }
@@ -1183,13 +1182,31 @@ void Lowerer::build_vif_targets(VifDefs& defs) {
     for (const VifInstance& inst : defs.insts) {
         inst.lowerer->drain_pending_bodies();
     }
-    // A body lowered here can call further methods, which append to the list.
-    for (uint32_t m = 0; m < defs.methods.size(); ++m) {
+    const auto build = [&](uint32_t m) {
+        defs.methods[m].built = true;
         for (const VifInstance& inst : defs.insts) {
             // One instance's diagnostic is every instance's.
             if (inst.body->hasSameType(*defs.methods[m].body) && !inst.lowerer->build_vif_target(m, inst)) {
                 break;
             }
+        }
+    };
+    // The required targets first: a body is lowered once, by whatever reaches it first,
+    // and one that a required target calls must not be stubbed. A body lowered here can
+    // call further methods, which append to the list or become required.
+    for (bool again = true; again;) {
+        again = false;
+        for (uint32_t m = 0; m < defs.methods.size(); ++m) {
+            if (defs.methods[m].required && !defs.methods[m].built) {
+                build(m);
+                again = true;
+            }
+        }
+    }
+    const Restore<bool> stub(defs.stub_all, true);
+    for (uint32_t m = 0; m < defs.methods.size(); ++m) {
+        if (!defs.methods[m].built) {
+            build(m);
         }
     }
 }
@@ -1382,12 +1399,18 @@ ir::ArgDir Lowerer::to_arg_dir(slang::ast::ArgumentDirection dir) {
     }
 }
 
-// Whether `sub` is declared directly in an interface body (LRM 25.7).
-bool Lowerer::is_iface_body_subroutine(const SubroutineSymbol& sub) {
-    const Scope* owner = sub.getParentScope();
-    return owner != nullptr && owner->asSymbol().kind == SymbolKind::InstanceBody &&
-           owner->asSymbol().as<slang::ast::InstanceBodySymbol>().getDefinition().definitionKind ==
-             slang::ast::DefinitionKind::Interface;
+const slang::ast::InstanceBodySymbol* Lowerer::interface_of(const SubroutineSymbol& sub) {
+    const Scope* scope = sub.getParentScope();
+    while (scope != nullptr && (scope->asSymbol().kind == SymbolKind::GenerateBlock ||
+                                scope->asSymbol().kind == SymbolKind::GenerateBlockArray)) {
+        scope = scope->asSymbol().getParentScope();
+    }
+    if (scope == nullptr || scope->asSymbol().kind != SymbolKind::InstanceBody) {
+        return nullptr;
+    }
+    const auto& body = scope->asSymbol().as<slang::ast::InstanceBodySymbol>();
+
+    return body.getDefinition().definitionKind == slang::ast::DefinitionKind::Interface ? &body : nullptr;
 }
 
 // Splice the implicit `this` handle of a class method (LRM 8.11) as frame Local
@@ -1446,13 +1469,19 @@ ir::Place Lowerer::class_member_lvalue(ir::Index                 handle_val,
 }
 
 // Whether a body-build failure in `sub` may compile to a run-time fatal stub:
-// only a CLASS METHOD built on the vtable-forced path (drain_pending_bodies).
-// A module/package subroutine reaches lowering only from a real call site, so
-// its compile diagnostic stands. Illegal code that lowering reaches is an error
-// wherever it is: only Clotho's own shortcomings can wait for the run.
+// a CLASS METHOD built on the vtable-forced path (drain_pending_bodies), or
+// anything built for a handle call that only such methods make (build_vif_targets).
+// Any other subroutine reaches lowering from a real call site, so its compile
+// diagnostic stands.
+bool Lowerer::may_stub(const SubroutineSymbol& sub) const {
+    return vif_defs_->stub_all || (stub_unsupported_bodies_ && sub.getParentScope() != nullptr &&
+                                   sub.getParentScope()->asSymbol().kind == SymbolKind::ClassType);
+}
+
+// Illegal code that lowering reaches is an error wherever it is: only Clotho's own
+// shortcomings can wait for the run.
 bool Lowerer::stub_eligible(const SubroutineSymbol& sub, ErrorReason reason) const {
-    return reason != ErrorReason::Illegal && stub_unsupported_bodies_ && sub.getParentScope() != nullptr &&
-           sub.getParentScope()->asSymbol().kind == SymbolKind::ClassType;
+    return reason != ErrorReason::Illegal && may_stub(sub);
 }
 
 // Turn an abandoned body into the stub: roll the half-emitted statements back
@@ -1468,7 +1497,12 @@ void Lowerer::emit_unsupported_body_stub(const SubroutineSymbol& sub,
     b.rollback(body_mark);
     Diagnostic warning = e.diagnostic(Severity::Warning);
     warning.message += "; '" + std::string(sub.name) + "' compiles to a run-time fatal stub";
-    diags_.push_back(std::move(warning));
+    // Each instance of an interface has a body of its own, which says the same.
+    if (std::ranges::none_of(diags_, [&](const Diagnostic& d) {
+            return d.message == warning.message && d.span.start == warning.span.start;
+        })) {
+        diags_.push_back(std::move(warning));
+    }
     const ir::SourceLoc el     = to_source_loc(sub.location);
     const std::string   banner = banner_at(sub.location);
     // The report's text is a format string, and a message may name a specifier.
@@ -1525,6 +1559,7 @@ void Lowerer::build_task(const SubroutineSymbol& sub, ir::FunctionId id) {
     }
 
     const hir::Builder::Mark body_mark = b.mark();
+    const Restore<uint32_t>  stubbable(vif_defs_->stub_frames, vif_defs_->stub_frames + (may_stub(sub) ? 1 : 0));
     try {
         install_capture_boxes(sub, sub.getBody(), b);
         sync_formal_mirrors(b, to_source_loc(sub.location));
@@ -1947,6 +1982,7 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     }
 
     const hir::Builder::Mark body_mark = b.mark();
+    const Restore<uint32_t>  stubbable(vif_defs_->stub_frames, vif_defs_->stub_frames + (may_stub(sub) ? 1 : 0));
     try {
         install_capture_boxes(sub, sub.getBody(), b);
         sync_formal_mirrors(b, to_source_loc(sub.location));
