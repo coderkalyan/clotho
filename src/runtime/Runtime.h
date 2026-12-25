@@ -1286,19 +1286,6 @@ int32_t rt_test_plusargs(const char* s, uint32_t len);
 // 'bx.
 int32_t rt_value_plusargs(const char* prefix, uint32_t prefix_len, uint32_t conv, const rt_scan_arg* arg);
 
-// $value$plusargs(user_string, var) with a `string`-typed var (LRM §21.6). For
-// `conv` 's', the clause's "%s -- string (no conversion)" form, the remainder is
-// the value, so there is no width to pad or truncate to and no illegal
-// character to reject. For a numeric `conv` the remainder converts as in
-// rt_value_plusargs and the value is stored cast to string (LRM 6.16), sized like
-// an unsized literal (docs/LRM_NOTES.md). On a match the result is assigned to
-// `dst` (empty when the plusarg has no remainder, which is the clause's "empty
-// string value") and the function returns nonzero; on no match `dst` is left
-// untouched and it returns 0. `site` locates the assignment for an
-// allocation-failure report.
-int32_t rt_value_plusargs_str(const char* prefix, uint32_t prefix_len, uint32_t conv, struct rt_string* dst,
-                              const rt_alloc_site* site);
-
 // -- The log of nonblocking updates --
 //
 // Nonblocking updates are performed in the order they were created, whatever they write

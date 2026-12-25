@@ -116,11 +116,14 @@ extern "C" void rt_nba_commit(void* to) {
         }
     }
     nba_chunks.erase(nba_chunks.begin(), nba_chunks.begin() + static_cast<ptrdiff_t>(done));
-    for (const auto& [wake, owner] : nba_wakes) {
-        wake(owner);
+    // Clearing the set takes time in its capacity, which one large pass can leave big.
+    if (!nba_wakes.empty()) {
+        for (const auto& [wake, owner] : nba_wakes) {
+            wake(owner);
+        }
+        nba_wakes.clear();
+        ++nba_pass;
     }
-    nba_wakes.clear();
-    ++nba_pass;
 }
 
 extern "C" void rt_nba_wake_later(void (*wake)(void* owner), void* owner) {

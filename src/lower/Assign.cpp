@@ -1085,7 +1085,7 @@ void Lowerer::emit_agg_copy(ir::Place     lhs,
         return;
     }
     // A string leaf's nonblocking write needs no guard: it
-    // stages an OWNED deep copy of the handle in the string NBA record range and
+    // stages an OWNED deep copy of the handle in a record of the log of updates and
     // moves it into the leaf in the NBA region (log_string), the same
     // machinery a whole-string `s <= t` uses — the record carries the leaf's
     // destination pointer, so a member or a fixed-array element works the same.
@@ -1974,7 +1974,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
     if (is_string_expr(a.left()) && a.isNonBlocking() && !is_string_nba_place(a.left())) {
         // Every string PLACE — a whole variable, a struct member, a fixed-array
         // element — falls through to a nonblocking `assign`, which stages an owned deep copy of
-        // the handle in the string NBA record range and moves it into the place's
+        // the handle in a record of the log of updates and moves it into the place's
         // own destination in the NBA region. This is the backstop for the rest,
         // each already reported elsewhere: a string character (`s[i] <= c`) above,
         // a property of an object in check_nba_target, and an
