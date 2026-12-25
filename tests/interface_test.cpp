@@ -1082,3 +1082,75 @@ TEST_CASE("virtual interface: a subroutine of a nested interface instance is ref
     )")
             .find("a separate instance the handle does not name") != std::string::npos);
 }
+
+// LRM 23.3.1, 25.9: two top modules each calling through their own handle run
+// the subroutine on their own instances; slang attaches the shared placeholder
+// body to whichever top declared the virtual type first.
+TEST_CASE("virtual interface: calls through handles in two top modules") {
+    CHECK(run_capture(R"(
+        interface ifc;
+          int k = 0;
+          function void f(); k++; endfunction
+        endinterface
+        module t1;
+          ifc a();
+          virtual ifc v = a;
+          initial begin v.f(); $display("t1 %0d", a.k); end
+        endmodule
+        module t2;
+          ifc b();
+          virtual ifc v = b;
+          initial begin #1 v.f(); $display("t2 %0d", b.k); end
+        endmodule
+    )") == "t1 1\nt2 1\n");
+
+    // Two instances, an array of instances, a waiting task, a handle that changes
+    // during the call, a nested call, and a first top that only declares the handle type.
+    CHECK(run_capture(R"(
+        interface ifc;
+          int k = 0;
+          function void inc(int d); k += d; endfunction
+          task bump_and_wait(int d);
+            inc(d);
+            #2;
+            k += 10;
+          endtask
+        endinterface
+        module t1;
+          ifc a();
+          virtual ifc v = a;
+          initial begin #10 $display("t1 %0d", a.k); end
+        endmodule
+        module t2;
+          ifc b[2]();
+          virtual ifc v;
+          initial begin
+            v = b[0];
+            fork
+              v.bump_and_wait(1);
+              begin #1 v = b[1]; v.inc(3); end
+            join
+            #5 $display("t2 %0d %0d", b[0].k, b[1].k);
+          end
+        endmodule
+    )") == "t2 11 3\nt1 0\n");
+
+    // One top calls directly across a subroutine that never runs through a handle.
+    CHECK(run_capture(R"(
+        interface ifc;
+          int k = 0;
+          function void f(); k++; endfunction
+          function void never(); k += 99; endfunction
+        endinterface
+        module t1;
+          ifc a();
+          virtual ifc v = a;
+          initial begin v.f(); $display("t1 %0d", a.k); end
+        endmodule
+        module t2;
+          ifc b();
+          virtual ifc v = b;
+          initial begin #1 v.f(); if (0) v.never(); $display("t2 %0d", b.k); end
+        endmodule
+    )") == "t1 1\nt2 1\n");
+}
