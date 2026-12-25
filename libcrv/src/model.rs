@@ -608,13 +608,17 @@ impl ModelBuilder {
         self.not(value)
     }
 
-    /// The Boolean `left -> right`, that is, `!left || right`. So it is 1 if `left`
-    /// is 0 or `right` is 1, even if the other is undefined: `implies(0, undefined)`
-    /// and `implies(undefined, 1)` are 1.
+    /// The constraint `left -> right`: `right` if `left` is 1, and 1 if it is 0
+    /// (18.5.5). `if (left) a; else b;` is [`select`](Self::select) in the same way
+    /// (18.5.6).
+    ///
+    /// It differs from `!left || right` if `left` is undefined: then it is undefined
+    /// too, even if `right` is 1, because a condition that cannot be evaluated makes
+    /// the constraint fail (18.5.12).
     pub fn implies(&mut self, left: Expr, right: Expr) -> Expr {
         self.checked("implies", Rule::Booleans, left, right, |builder, width| {
-            let not_left = builder.not(left);
-            builder.binary(BinaryOperator::LogicalOr, not_left, right, width)
+            let one = builder.constant(width, 1);
+            builder.select(left, right, one)
         })
     }
 
