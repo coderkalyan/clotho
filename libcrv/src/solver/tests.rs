@@ -308,6 +308,40 @@ fn long_lists_without_a_common_value_have_no_solution() {
     assert_eq!(solve(&mut solver, request, 1), Ok(None));
 }
 
+/// Two values are drawn for `x + y == z` and the third is computed, so no try misses
+/// at any width.
+#[test]
+fn an_equation_of_a_sum_never_misses() {
+    for bits in [8, 32, 64] {
+        let mut m = ModelBuilder::new();
+        let [x, y, z] = [(); 3].map(|()| m.variable(width(bits)).expr());
+        let sum = m.add(x, y);
+        let equal = m.equal(sum, z);
+        m.constraint(equal);
+        let mut solver = Solver::new(m.finish().unwrap());
+        let request = Request {
+            values: &[Value::Random; 3],
+            enabled: &[true],
+        };
+        let mut words = seeded(u64::from(bits));
+        let mut used = 0;
+        for _ in 0..100 {
+            let mut random = || {
+                used += 1;
+                words()
+            };
+            let values = solver
+                .solve(request, &mut random)
+                .unwrap()
+                .unwrap()
+                .to_vec();
+            assert!(solver.model().accepts(&values));
+        }
+        // Each of the two draws takes one word, or rarely more to stay exact.
+        assert!(used < 210, "{used} words at {bits} bits");
+    }
+}
+
 #[test]
 fn problem_beyond_plain_draws_reaches_the_limit() {
     let mut m = ModelBuilder::new();
