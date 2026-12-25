@@ -255,6 +255,24 @@ TEST_CASE("class static property: initializer reading another class's static") {
     CHECK(run_capture(src) == "a=8 b=7\n");
 }
 
+// A virtual method a declaration initializer calls sees the statics it reaches
+// initialized, as a function it calls does (LRM 6.8, 8.20).
+TEST_CASE("class static property: initialized ahead of an initializer that calls a virtual method using it") {
+    constexpr std::string_view src = R"(
+        module m;
+            class C;
+                static int lim = 10;
+                int got;
+                virtual function void hook(); got = lim; lim++; endfunction
+            endclass
+            function automatic int f(); C c = new; c.hook(); return c.got; endfunction
+            int v = f();
+            initial $display("v=%0d lim=%0d", v, C::lim);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "v=10 lim=11\n");
+}
+
 // Zero cost: a class with NO initialized static contributes nothing to PreInit.
 // The design below has no variable initializer and no static-property
 // initializer anywhere, so no PreInit process may exist at all (the way "lower: event control and `wait` on a class property"

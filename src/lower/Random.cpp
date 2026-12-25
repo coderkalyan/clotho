@@ -1627,23 +1627,11 @@ ir::FunctionId Lowerer::rand_body_id(const slang::ast::ClassType& clt,
     return id;
 }
 
-// Build `clt`'s two randomization bodies. As for a subroutine
-// (build_reserved_body), `scope_` and the time scale are those of the DECLARING
-// scope, not whichever one this Lowerer reached the class from: a package
-// class's body names no instance, a module class's names its own. A rejected
-// construct in a hook built from here is recorded and the other queued bodies
-// are still lowered.
+// Build `clt`'s two randomization bodies.
 void Lowerer::build_rand_bodies(const slang::ast::ClassType& clt, ir::Ref class_ref) {
-    const Restore<const Scope*> scope(scope_, clt.getParentScope());
-    const Restore<uint64_t>     mul(time_mul_);
-    const Restore<uint64_t>     prec(prec_over_tick_);
-    if (tick_fs_ != 0) {
-        apply_time_scale(*clt.getParentScope());
-    }
-    recover([&] {
-        build_randomize_body(clt, class_ref, randomize_fn_.at(&clt));
-        build_randops_body(clt, class_ref, randops_fn_.at(&clt));
-    });
+    const DeclScope decl(*this, clt.getParentScope());
+    build_randomize_body(clt, class_ref, randomize_fn_.at(&clt));
+    build_randops_body(clt, class_ref, randops_fn_.at(&clt));
 }
 
 // The most-derived USER declaration of `pre_randomize` / `post_randomize` in
@@ -1726,15 +1714,8 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     const ir::SourceLoc l   = to_source_loc(clt.location);
     const ir::Ref       u64 = make_int_type(64, false);
     const ir::Ref       i32 = make_int_type(32, false);
-    // A method of `clt` (LRM 8.11): `this` is Local 0, and no other body's object
-    // or frame is visible.
-    FnCtx ctx;
-    ctx.local_types = { class_ref, u64, u64 };
-    ctx.has_this    = true;
-    ctx.this_class  = class_ref;
-    const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
-    const FnScope                            fn_scope(*this, &ctx);
-    hir::Builder                             b(module_);
+    MethodFrame         frame(*this, class_ref, { u64, u64 });
+    hir::Builder        b(module_);
     // A copy: a static property's initializer is lowered where the property is
     // first declared, which can be in this body, and can lay out a class and so
     // grow class_rand_.
@@ -1907,9 +1888,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     module_.set_function(id,
                          ir::Function{ .name        = std::string(clt.name) + ".randomize",
                                        .return_type = i32,
-                                       .param_types = std::vector<ir::Ref>{ class_ref, u64, u64 },
+                                       .param_types = std::move(frame.param_types),
                                        .arg_dirs    = std::vector<ir::ArgDir>(3, ir::ArgDir::In),
-                                       .local_types = std::move(ctx.local_types),
+                                       .local_types = std::move(frame.ctx.local_types),
                                        .span        = span_of(clt),
                                        .ir          = b.finish() });
 }
@@ -2156,14 +2137,8 @@ ir::Index Lowerer::emit_enum_pick(std::span<const slang::SVInt> values,
 void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id) {
     const ir::SourceLoc l   = to_source_loc(clt.location);
     const ir::Ref       u64 = make_int_type(64, false);
-    // A method of `clt`, as in build_randomize_body.
-    FnCtx ctx;
-    ctx.local_types = { class_ref, u64, u64 };
-    ctx.has_this    = true;
-    ctx.this_class  = class_ref;
-    const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
-    const FnScope                            fn_scope(*this, &ctx);
-    hir::Builder                             b(module_);
+    MethodFrame         frame(*this, class_ref, { u64, u64 });
+    hir::Builder        b(module_);
     const ClassRand             rd = class_rand_.at(&clt); // a copy, as in build_randomize_body
     if (rd.present) {
         const ir::Index self    = b.load(b.local(0, class_ref, l), l);
@@ -2214,11 +2189,9 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
     module_.set_function(id,
                          ir::Function{ .name        = std::string(clt.name) + ".randops",
                                        .return_type = u64,
-                                       .param_types = std::vector<ir::Ref>{ class_ref, u64, u64 },
-                                       .arg_dirs    = std::vector<ir::ArgDir>{ ir::ArgDir::In,
-                                                                               ir::ArgDir::In,
-                                                                               ir::ArgDir::In },
-                                       .local_types = std::move(ctx.local_types),
+                                       .param_types = std::move(frame.param_types),
+                                       .arg_dirs    = std::vector<ir::ArgDir>(3, ir::ArgDir::In),
+                                       .local_types = std::move(frame.ctx.local_types),
                                        .span        = span_of(clt),
                                        .ir          = b.finish() });
 }
