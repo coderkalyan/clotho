@@ -85,11 +85,11 @@ algorithm. The RNG and random stability are `constrained-randomization.md`'s
   enclosing loop stores 1 into `$abort` and returns, and every caller tests
   `$abort` after every production call (one load + one unlikely branch is the
   whole cost); `break` inside a loop is ordinary (18.17.6 defers to 12.8,
-  innermost wins). This needed `loop_depth_` on the lowerer (reset per function
+  innermost wins). This needed a loop depth on the lowerer (reset per function
   scope) and `FnCtx::in_randseq`, and closed a latent hazard: the backend's
   `Break` arm indexed `loop_targets_.back()` on slang's guarantee that a `break`
   is inside a loop, which a randsequence `break` violates. A `repeat` production
-  statement's loop does not raise `loop_depth_`: 18.17.4 says a `break` there
+  statement's loop does not raise that depth: 18.17.4 says a `break` there
   terminates the entire randsequence.
 
 ## Rule selection and weights (18.17.1)

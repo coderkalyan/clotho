@@ -1175,8 +1175,12 @@ struct FinishInfo {
     uint32_t banner_len;
     // Diagnostic level (0/1/2), defaulting to 1 when the source omits it.
     uint32_t arg;
+    // Nonzero for $stop, which a final procedure takes without ending the other
+    // final procedures.
+    uint32_t stop;
 
-    static constexpr auto fields = std::tuple{ &FinishInfo::banner, &FinishInfo::banner_len, &FinishInfo::arg };
+    static constexpr auto fields =
+      std::tuple{ &FinishInfo::banner, &FinishInfo::banner_len, &FinishInfo::arg, &FinishInfo::stop };
 };
 
 // Extra payload for `case_viol`: a unique/priority violation report (LRM

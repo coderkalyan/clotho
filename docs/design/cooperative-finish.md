@@ -84,7 +84,9 @@ disagrees is a bug unless the decision here is changed first.
   `tests/llvm_backend_test.cpp`).
 - `$stop` shares the path and terminates like `$finish`; behaviour unchanged,
   not corrected. Non-goals: convergence with iverilog on `$stop`, and
-  LRM-correct interactive-`$stop` semantics.
+  LRM-correct interactive-`$stop` semantics. One difference: a `$stop` in a
+  final procedure leaves the other final procedures to run, which 9.2.3 forbids
+  only after `$finish`.
 - Cost was measured as +1.4% sim on picorv32 after the full conversion
   (four instrumented call sites on the testbench's hot AXI path); hazard3
   and cv32e40p instrument nothing.

@@ -3905,6 +3905,8 @@ private:
 
     void lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::Builder& b);
 
+    void lower_foreach_body(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l);
+
     void lower_foreach_runtime_dim(const ForeachLoopStatement& f,
                                    size_t                      dim,
                                    ir::Ref                     ty,
@@ -3940,6 +3942,19 @@ private:
     };
 
     TempCell make_temp_cell(ir::Ref type, std::string_view role);
+
+    // The user loops around the statement being lowered, within this body.
+    struct LoopState {
+        uint32_t depth = 0;
+        // Set by a `break` out of a `foreach` over several dimensions, which leaves
+        // the loops of the outer ones too (LRM 12.8). None for every other innermost
+        // loop.
+        std::optional<TempCell> exit_flag;
+
+        LoopState enter() const {
+            return { depth + 1, std::nullopt };
+        }
+    };
 
     ir::Signal declare_temp(ir::Ref type, std::string_view role);
 
@@ -4000,10 +4015,16 @@ private:
                                       bool              is_signed,
                                       hir::Builder&     b);
 
+    ir::Index match_any(std::span<const slang::ast::Expression* const>                labels,
+                        slang::function_ref<ir::Index(const slang::ast::Expression&)> label_pred,
+                        bool                                                          stop_at_match,
+                        hir::Builder&                                                 b);
+
     ir::Index lower_inside_item_pred(const CaseStatement::ItemGroup& item,
                                      ir::Index                       sel,
                                      ir::Ref                         ty,
                                      bool                            is_signed,
+                                     bool                            stop_at_match,
                                      hir::Builder&                   b);
 
     void lower_case_inside_item(const CaseStatement&                  c,
@@ -4034,11 +4055,18 @@ private:
 
     ir::Index real_case_label_pred(const Expression& label, ir::Index sel, ir::Ref rty, hir::Builder& b);
 
-    ir::Index real_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, ir::Ref rty, hir::Builder& b);
+    ir::Index real_case_item_pred(const CaseStatement::ItemGroup& item,
+                                  ir::Index                       sel,
+                                  ir::Ref                         rty,
+                                  bool                            stop_at_match,
+                                  hir::Builder&                   b);
 
     ir::Index string_case_label_pred(const Expression& label, ir::Index sel, hir::Builder& b);
 
-    ir::Index string_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, hir::Builder& b);
+    ir::Index string_case_item_pred(const CaseStatement::ItemGroup& item,
+                                    ir::Index                       sel,
+                                    bool                            stop_at_match,
+                                    hir::Builder&                   b);
 
     void lower_case_string_item(const CaseStatement& c, size_t k, ir::Index sel, bool report_viol, hir::Builder& b);
 
@@ -5847,7 +5875,7 @@ private:
           : ctx_(l.fn_ctx_, ctx)
           , blocks_(l.named_blocks_, {})
           , root_(l.proc_root_block_, nullptr)
-          , depth_(l.loop_depth_, 0)
+          , loop_(l.loop_, {})
           , defers_(l.proc_defers_, false)
           , flushes_(l.proc_flushes_, false) {}
 
@@ -5855,7 +5883,7 @@ private:
         Restore<FnCtx*>                 ctx_;
         Restore<std::vector<OpenBlock>> blocks_;
         Restore<const Symbol*>          root_;
-        Restore<uint32_t>               depth_;
+        Restore<LoopState>              loop_;
         Restore<bool>                   defers_;
         Restore<bool>                   flushes_;
     };
@@ -6354,7 +6382,7 @@ private:
         uint32_t                   type_goal      = 100;
         uint32_t                   goal           = 100;
         uint32_t                   at_least       = 1;
-        uint32_t                   auto_bin_max   = 64; // LRM Table 19-1's default
+        int32_t                    auto_bin_max   = 64; // LRM Table 19-1's default
         bool                       per_instance   = false;
         bool                       detect_overlap = false;
         // Read back by `h.option.get_inst_coverage`; it changes no number.
@@ -6397,6 +6425,9 @@ private:
 
     ir::Index lower_cover_option_write(const AssignmentExpression& a, const CoverOptRef& r, hir::Builder& b);
 
+    // A number outside 64 bits of either signedness.
+    using CoverWide = __int128;
+
     // The value space a coverpoint's bins live in: what `$` means, and how many
     // automatic bins 19.5.3 would create.
     struct CoverSpace {
@@ -6405,8 +6436,8 @@ private:
         bool     four      = false;
         uint64_t min       = 0;
         uint64_t max       = 0;
-        // 2^width, saturated at UINT64_MAX for a 64-bit coverpoint.
-        uint64_t cardinality = 0;
+        // 2^width.
+        CoverWide cardinality = 0;
     };
 
     // What kind of expression a folded value is: LRM 19.5 restricts the variables a
@@ -6422,7 +6453,30 @@ private:
 
     CoverSpace cover_space_of(const slang::ast::Type& t);
 
-    static uint64_t cover_trunc(int64_t v, const CoverSpace& s);
+    static uint64_t cover_cast(uint64_t v, const CoverSpace& s);
+
+    // One value of a bins range list as written.
+    struct CoverBound {
+        bool unknown   = false; // x or z bits, or a NaN
+        bool integer   = true;  // written as an integral value: not `$`, not a real
+        bool is_signed = true;
+        // The integers either side of the value; equal for an integral one.
+        CoverWide floor = 0;
+        CoverWide ceil  = 0;
+    };
+
+    CoverBound cover_bound(const Expression& e, const char* what, const CoverSpace& s);
+
+    void warn_bin_value(const Expression& e, const CoverBound& b, const CoverSpace& s);
+
+    static void cover_values_in_type(const CoverBound&            lo,
+                                     const CoverBound&            hi,
+                                     const CoverSpace&            s,
+                                     std::vector<ir::CoverRange>& out);
+
+    static void cover_merge_ranges(std::vector<ir::CoverRange>& rs, const CoverSpace& s);
+
+    static void cover_remove_excluded(ir::CoverPoint& cp, const CoverSpace& s);
 
     static bool cover_le(uint64_t a, uint64_t b, const CoverSpace& s);
 
@@ -6789,11 +6843,10 @@ private:
     };
     static constexpr uint32_t kNoBlockLabel = UINT32_MAX;
     std::vector<OpenBlock>    named_blocks_;
-    // How many user loops enclose the statement being lowered, within this body
-    // (FnScope resets it: a `break` cannot bind to a loop outside its own body).
-    // Read only by lower_break, to tell LRM 12.8's "innermost enclosing loop" from
-    // 18.17.6's "otherwise, it terminates the randsequence block".
-    uint32_t loop_depth_ = 0;
+    // FnScope resets it: a `break` cannot bind to a loop outside its own body.
+    // Read only by lower_break, which tells LRM 12.8's "innermost enclosing loop"
+    // from 18.17.6's "otherwise, it terminates the randsequence block" by the depth.
+    LoopState loop_;
     // The lowered function set of each randsequence statement (LRM 18.17). Keyed on
     // the statement: a production takes everything it reads as a formal, so its
     // body does not depend on which enclosing body generated the block.
