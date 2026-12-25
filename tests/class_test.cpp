@@ -1830,3 +1830,50 @@ TEST_CASE("class static property: a nonblocking assignment through every spellin
         endmodule
     )") == "0 0 0\n1 2 3\n");
 }
+
+// LRM 8.17: a name clash between a derived constructor argument and an argument
+// inherited through `default` is reported at the derived argument.
+TEST_CASE("default constructor argument name clash is reported at the derived argument") {
+    const std::string before_default = fails(R"(module t;
+  class Base;
+    function new(int a);
+    endfunction
+  endclass
+  class Derived extends Base;
+    function new(int a, default);
+    endfunction
+  endclass
+endmodule
+)");
+    CHECK(before_default.find(":7:22: error: redefinition of 'a'") != std::string::npos);
+
+    const std::string after_default = fails(R"(module t;
+  class Base;
+    function new(int a);
+    endfunction
+  endclass
+  class Derived extends Base;
+    function new(default, int a);
+    endfunction
+  endclass
+endmodule
+)");
+    CHECK(after_default.find(":7:31: error: redefinition of 'a'") != std::string::npos);
+
+    CHECK(run_capture(R"(
+        module t;
+          class Base;
+            int x;
+            function new(int a = 3); x = a; endfunction
+          endclass
+          class Derived extends Base;
+            int y;
+            function new(int b, default); y = b; endfunction
+          endclass
+          initial begin
+            Derived d = new(4, 5);
+            $display("%0d %0d", d.x, d.y);
+          end
+        endmodule
+    )") == "5 4\n");
+}
