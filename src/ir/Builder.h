@@ -794,13 +794,6 @@ protected:
     // business here.
     void rollback(Mark m);
 
-    // Move what was emitted between `from` and `to` behind everything emitted since
-    // `to`, in the same region. Sound only when neither run uses a value of the other.
-    void move_to_end(Mark from, Mark to) {
-        assert(from.regions == region_starts_.size() && to.regions == from.regions);
-        std::rotate(scratch_.begin() + from.scratch, scratch_.begin() + to.scratch, scratch_.end());
-    }
-
     // A body of module `m`: its constants and types are interned in `m.pool`, and
     // the signals and functions it names are `m`'s.
     explicit BasicBuilder(Module& m)
