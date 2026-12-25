@@ -16,7 +16,12 @@ void BodyEmitter::lower_region(std::span<const Index> region) {
         const uint32_t outer_seq  = std::exchange(gen_seq_, 0);
         const BodyEmitter* const outer_body = std::exchange(design_.lowering_body_, this);
         try {
+            const bool guarded                      = member_.caller != CallerKind::Allowed || member_.checks_schedule;
+            const std::optional<llvm::Value*> outer = guarded ? emit_schedule_guard(i) : std::nullopt;
             lower_inst(i);
+            if (outer) {
+                b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, *outer });
+            }
         } catch (BackendError& e) {
             // Only fill an empty span so an inner instruction keeps its location.
             if (!e.span.valid()) {
@@ -241,7 +246,8 @@ void BodyEmitter::lower_inst(Index i) {
             set_lvalue(i, lv);
             return;
         }
-        case Inst::Tag::ClassNew: {
+        case Inst::Tag::ClassNew:
+        case Inst::Tag::ClassNewBare: {
             // The allocator returns the object's first byte already zeroed, so no memset is needed.
             const Ref       class_ref = p.ref;
             llvm::Value*    body      = nullptr;
@@ -258,8 +264,14 @@ void BodyEmitter::lower_inst(Index i) {
             // LRM 8.20, 8.16. Store the descriptor before initializing the body because event
             // initialization can collect, and rt_gc_find_object recognizes objects by this word.
             b_.CreateStore(design_.class_vptr(class_ref), b_.CreateStructGEP(design_.members_ty(class_ref), body, 0));
-            emit_class_body_init(class_ref, body);
+            emit_class_body_init(class_ref, body, ir_->tag(i) == Inst::Tag::ClassNewBare);
             set_value(i, two_val(b_.CreatePtrToInt(body, b_.getInt64Ty())));
+            return;
+        }
+        case Inst::Tag::ClassReset: {
+            const auto  info = ir_->extra_data<ClassResetInfo>(p.op_extra.extra);
+            const auto& body = place(p.op_extra.op, Access::Create).unguarded();
+            emit_class_reset(body.type, body.base, info.first, info.count);
             return;
         }
         case Inst::Tag::HandleDeref: {
