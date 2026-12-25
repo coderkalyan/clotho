@@ -2692,22 +2692,6 @@ Ruled by the LRM judges (Inferred).
 
 Ruled by the LRM judges (Inferred).
 
-## 1031. Queue bounds in class specializations (6.22.1, 7.10, 8.25)
-
-- `int[$:1]`, `int[$:5]` and `int[$]` are matching types, because a queue's bound plays no part
-in type matching, at every depth. `S#(qb_t)` and `S#(qu_t)` are therefore one class with one set
-of static variables. 6.22.1 f) limits equal bounds to "Fixed-size arrays". Against it, the
-standard calls a queue's limit its "right bound".
-- That one class has one `T`, so every variable declared with `T` in it has the same bound,
-whichever name the code uses to reach it. The standard doesn't say which supplied type becomes
-`T`. Clotho uses the type from the first reference elaborated. Against it, moving or adding a
-distant reference can change how many elements a queue keeps.
-
-Code: `patches/slang-matching-type-hash.patch`. Tests: `tests/class_test.cpp` ("queue bounds do
-not separate class specializations").
-
-Ruled by the LRM judges (Inferred).
-
 ## 158. Casting to and implementing interface classes (8.16, 8.20, 8.26)
 
 - `$cast` from a superclass handle to an interface class succeeds when the actual object implements
