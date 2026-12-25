@@ -1,0 +1,37 @@
+--- a/source/ast/types/Type.cpp
++++ b/source/ast/types/Type.cpp
+@@ -1066,10 +1066,14 @@
+ }
+ 
+ size_t Type::hash() const {
+-    size_t h = size_t(kind);
++    // Types that match (see isMatching) must hash alike, however each was declared.
+     auto& ct = getCanonicalType();
++    size_t h = size_t(ct.kind);
+     if (ct.isIntegral()) {
+         auto& it = ct.as<IntegralType>();
++        // Predefined integers, scalars and packed arrays can match one another.
++        if (ct.isPredefinedInteger() || ct.isScalar() || ct.isPackedArray())
++            h = 0;
+         hash_combine(h, it.isSigned, it.isFourState, it.bitWidth);
+     }
+     else if (ct.isFloating()) {
+@@ -1098,12 +1102,15 @@
+     }
+     else if (ct.kind == SymbolKind::QueueType) {
+         auto& qt = ct.as<QueueType>();
+-        hash_combine(h, qt.elementType.hash(), qt.maxBound);
++        // A queue's bound plays no part in matching.
++        hash_combine(h, qt.elementType.hash());
+     }
+     else if (ct.kind == SymbolKind::VirtualInterfaceType) {
+         auto& vi = ct.as<VirtualInterfaceType>();
+-        hash_combine(h, &vi.iface);
+-        hash_combine(h, vi.modport);
++        // Each declaration of a virtual interface type has an instance and modport of its own.
++        hash_combine(h, &vi.iface.getDefinition());
++        if (vi.modport)
++            hash_combine(h, vi.modport->name);
+     }
+     else if (ct.kind == SymbolKind::UnpackedStructType) {
+         for (auto field : ct.as<UnpackedStructType>().fields) {
