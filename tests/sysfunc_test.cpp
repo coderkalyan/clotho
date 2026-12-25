@@ -289,3 +289,33 @@ TEST_CASE("a system function whose result is discarded lowers and runs") {
     const std::string out = run_capture(prog("", "  void'($clog2(10));\n  $urandom;\n  $display(\"ok\");"));
     CHECK(out == "ok\n");
 }
+
+// LRM 20.6.3: $isunbounded accepts a hierarchical_parameter_identifier.
+TEST_CASE("$isunbounded accepts hierarchical parameter references") {
+    constexpr std::string_view src = R"(
+        module leaf #(parameter int P = 5, parameter Q = 1);
+        endmodule
+        module top;
+            leaf u0();
+            leaf #(.P($), .Q($)) u1();
+            leaf arr[2]();
+            localparam bit LP0 = $isunbounded(u0.P);
+            localparam bit LP1 = $isunbounded(u1.P);
+            initial $display("%b %b %b %b %b %b %b",
+                $isunbounded(u0.P), $isunbounded(u1.P),
+                $isunbounded(u0.Q), $isunbounded(u1.Q),
+                $isunbounded(arr[0].P), LP0, LP1);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0 1 0 1 0 0 1\n");
+
+    const LowerResult bad = lower_text(R"(
+        module leaf; int v; endmodule
+        module top;
+            leaf u0();
+            initial $display("%b", $isunbounded(u0.v));
+        endmodule
+    )");
+    CHECK(!bad.ok);
+    CHECK(bad.diagnostic_text().find("parameter") != std::string::npos);
+}

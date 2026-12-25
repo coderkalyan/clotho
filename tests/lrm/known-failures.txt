@@ -1107,7 +1107,6 @@ bug "port_connections/ref_clocked_bit_select" #434 the shared code fits only one
 refused "parameters/defparam_last_wins" #114 the first defparam wins
 refused "parameters/defparam_untyped_target" #72 defparam of an untyped parameter
 refused "parameters/dollar_literal" #164 `$+1` as an index
-refused "parameters/isunbounded_hierarchical" #116 `$isunbounded` of a path
 refused "parameters/unbounded_value_range" #474 a `$` parameter as a bound
 refused "hierarchical_names/checker_instance" #138 checkers
 refused "hierarchical_names/formal_by_path" #73 a formal reached by path, and #175
@@ -2119,7 +2118,6 @@ refused "query_functions/bits_implementing_class" TODO: Non-integral leaf or ele
 refused "query_functions/bits_local_property_illegal" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_null_handle" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_this" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/isunbounded_hierarchical" #116 `$isunbounded` of a path
 refused "math_and_bit_functions/bit_vector_nested" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 refused "math_and_bit_functions/bit_vector_sensitivity" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 refused "math_and_bit_functions/bit_vector_unpacked" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
