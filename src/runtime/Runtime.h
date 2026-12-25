@@ -2176,8 +2176,9 @@ uint64_t rt_event_timer_take(void* timer);
 //
 // One block per THREAD -- a process body or a fork child, never a task activation
 // (a task runs in its caller's thread, so `process::self()` inside one names the
-// caller). It carries the status word LRM 9.7's `status()` reports, the `await`
-// waiter list, and the descendant tree `kill` / `disable fork` / `wait fork` walk.
+// caller). It carries the status word LRM 9.7's `status()` reports, the threads
+// waiting for it, the descendant tree `kill` and `disable fork` walk, and the
+// count of children `wait fork` waits for.
 //
 // Two storage tiers, because only one of them is dynamic: a statically created
 // process gets a slot in the backend's `clotho.proc_pcb` array (there are exactly
@@ -2187,14 +2188,15 @@ uint64_t rt_event_timer_take(void* timer);
 // a thread is parked on it, exactly as the event pool guarantees.
 //
 // A block outlives its thread while a `process` object still names it, because
-// LRM 9.7 lets a program read `FINISHED` / `KILLED` after the fact. That is the
-// whole reason the block is not simply frame-resident.
-// See docs/design/processes.md.
+// LRM 9.7 lets a program read `FINISHED` / `KILLED` after the fact and `kill` the
+// descendants. It also stays in the tree as long as it has children and something
+// can name it (see `rt_proc_thread_done`). See docs/design/processes.md.
 typedef struct rt_proc {
     // LRM 9.7 `state` in bits 0-2, flags above (RT_PROC_* below).
     uint32_t ctl;
-    // 1 while the thread is live, plus 1 while a `process` object names this block.
-    // A pooled block returns to the freelist when it reaches 0.
+    // 1 while the block is in the tree for its thread (live, or completed and still
+    // holding children), plus 1 while a `process` object names this block. A pooled
+    // block returns to the freelist when it reaches 0.
     uint32_t refs;
     // The activation-node stack whose head is the frame this thread is parked in,
     // which is what `kill` claims. A frame is on it from its start to its end.
@@ -2203,13 +2205,13 @@ typedef struct rt_proc {
     void* waiters;
     // Reserved: this thread's xoshiro256++ state (srandom / get_randstate).
     void* rng;
-    // Reserved: the fork record this thread decrements when killed.
-    void* join_rec;
+    // The frame-resident node of this thread while it is parked in `wait fork`, else null.
+    void* fork_waiter;
     // Weak memo: the `process` object naming this block, or null. Weak so a handle
     // the program has dropped can be collected; the object's finalizer clears it.
     void* obj;
-    // Descendant tree. `parent` always names a live thread or a static block: a
-    // completing thread re-parents its live children before unlinking itself.
+    // Descendant tree. `parent` is the thread that forked this one, unless that
+    // thread's block has left the tree (RT_PROC_ADOPTED).
     struct rt_proc* parent;
     struct rt_proc* first_child;
     struct rt_proc* next_sib;
@@ -2218,6 +2220,8 @@ typedef struct rt_proc {
     // subtree (here, plain memory work) and the force-wake that follows it
     // (generated code, because it touches the scheduler rings) can be separate.
     struct rt_proc* next_marked;
+    // Children this thread forked that have not completed, which `wait fork` waits for.
+    uint32_t live_children;
 } rt_proc;
 
 // LRM 9.7 `process::state`, the values slang's synthesized enum assigns.
@@ -2243,9 +2247,9 @@ enum {
     // The thread suspended ITSELF, so there is no source that could wake it at all
     // and only `resume` can.
     RT_PROC_SELF_PARKED = 1u << 11,
-    // The thread is parked in `wait fork`: it is woken when its last live descendant
-    // completes.
-    RT_PROC_WAIT_FORK = 1u << 12,
+    // `parent` did not fork this thread: its creator's block left the tree and it
+    // moved up, so `parent` does not count it in `live_children`.
+    RT_PROC_ADOPTED = 1u << 12,
     // Another thread could already have read WAITING off this thread, so its next
     // park is no change of state to tell a wait on `status()` about. Generated code
     // sets and clears it; the runtime only preserves it.
@@ -2254,6 +2258,9 @@ enum {
     // cleared by the epilogue of a task some `disable` names, so a fork branch that is
     // directly that task can tell its thread was terminated (LRM 9.6.3). Generated code only.
     RT_PROC_DISABLED_TASK = 1u << 14,
+    // The thread has completed and the block is still in the tree for it: it has
+    // children that something can still reach through it.
+    RT_PROC_DONE = 1u << 15,
 };
 
 // A pooled block for a fork child, linked in as a child of `parent` (which may be
@@ -2261,37 +2268,26 @@ enum {
 void* rt_proc_alloc(void* parent);
 
 // Mark `pcb`'s whole live subtree for abort (LRM 9.7 `kill` ends the process "and
-// all its descendants", 9.6.3 says the same for `disable fork`) and return them as a
-// chain through `next_marked`. `with_self` is 0 for `disable fork`, which kills the
-// descendants but not the caller. A thread that has already completed is skipped.
-// Generated code then force-wakes each one exactly once.
-void* rt_proc_mark_kill(void* pcb, uint32_t with_self);
+// all its descendants", 9.6.3 says the same for `disable fork`) and prepend them to
+// `chain`, linked through `next_marked`; returns the new head. `with_self` is 0 for
+// `disable fork`, which kills the descendants but not the caller. A thread that has
+// already completed is skipped. Generated code then force-wakes each one exactly once.
+void* rt_proc_mark_kill(void* pcb, uint32_t with_self, void* chain);
 
-// End `pcb`'s thread: set FINISHED (or KILLED when an abort was marked), re-parent its live
-// children onto its own parent -- LRM 9.6.3 counts descendants of children that
-// already terminated -- and unlink it from the tree. Returns the `await` waiter
-// list head, which generated code walks (the wake pushes onto a codegen-owned
-// ring, so the runtime cannot do it), and clears it.
+// End `pcb`'s thread: set FINISHED (or KILLED when an abort was marked). Returns the
+// `await` waiter list head, which generated code walks (the wake pushes onto a
+// codegen-owned ring, so the runtime cannot do it), and clears it.
 //
-// `fork_waiters_out` receives a SECOND list to wake: the parent's, when the parent
-// is parked in `wait fork` and this completion emptied its subtree. The barrier is
-// exactly `first_child == NULL` thanks to the re-parenting above, and it has to be
-// tested here -- after the unlink, while the parent is still reachable.
-void* rt_proc_complete(void* pcb, void** fork_waiters_out);
+// `fork_waiter_out` receives the node of the parent parked in `wait fork` when this
+// was the last of its children to complete (LRM 9.6.1: the immediate ones), else null.
+void* rt_proc_complete(void* pcb, void** fork_waiter_out);
 
-// Move `from`'s live children under `to`, leaving `from` childless. LRM 24.3's
-// per-program termination: a program `initial` that reaches its end while a
-// SIBLING `initial` of the same program is still running must keep its
-// descendants reachable, because the clause terminates them only once EVERY
-// `initial` of that program has ended. rt_proc_complete would re-parent them onto
-// the ending thread's own parent, which is null for a statically created process,
-// dropping them out of the tree for good; so a program body hands them to its
-// program instance's termination root first -- a static block that is a tree node
-// and never a thread.
-void rt_proc_adopt(void* to, void* from);
-
-// Drop the reference the live thread held. Frees a pooled block whose last
-// reference this was.
+// The completed thread is done with its block. The block leaves the tree when it has
+// no children. It stays while it has some and a `process` object names it, since
+// `kill` on that handle ends them (LRM 9.7); when nothing names it, they move to its
+// parent, which `disable fork` and `kill` higher up reach them through (LRM 9.6.3).
+// So a chain of threads that each fork the next and end holds no blocks for the
+// ended ones. A static block is never freed and keeps its children.
 void rt_proc_thread_done(void* pcb);
 
 // Take / drop the reference a `process` object holds on the block it names. The

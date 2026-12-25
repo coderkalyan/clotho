@@ -3928,6 +3928,33 @@ TEST_CASE("gc: the control blocks of fork children are released with their proce
     CHECK(rt_proc_pool_blocks() <= 512u);
 }
 
+// A chain of processes that each fork the next and end holds no block for the ended ones,
+// whether or not each took its own `process` object.
+TEST_CASE("gc: a chain of processes that each fork the next and end keeps few blocks") {
+    const auto chain = [](bool named) {
+        return std::string(R"(
+            module m;
+                int n;
+                task automatic link();
+            )") + (named ? "automatic process p = process::self();" : "") + R"(
+                    if (n % 100 == 99) #1;
+                    if (++n < 12000)
+                        fork link(); join_none
+                endtask
+                initial begin
+                    automatic process p = process::self();
+                    link();
+                    #200 $display("n=%0d", n);
+                end
+            endmodule
+        )";
+    };
+    run_stats(chain(false), "n=12000\n", cadence_ordinary);
+    CHECK(rt_proc_pool_blocks() <= 64u);
+    run_stats(chain(true), "n=12000\n", cadence_ordinary);
+    CHECK(rt_proc_pool_blocks() <= 4096u);
+}
+
 // -- 9. Staging images are roots --------------------------------------------------
 //
 // `s <= #5 t` samples the right-hand side now and commits `s` five time units later

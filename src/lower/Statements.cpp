@@ -488,10 +488,8 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
         case StatementKind::DisableFork:
             // LRM 9.6.3: end every descendant of the calling process, "not just
             // immediate children", including descendants of children that have
-            // already terminated -- which the control-block tree gives by
-            // re-parenting a completing thread's live children
-            // (docs/design/processes.md). Exactly `kill` over the
-            // subtree, with the caller itself spared.
+            // already terminated (docs/design/processes.md). Exactly `kill` over
+            // the subtree, with the caller itself spared.
             b.proc_ctl(ir::ProcOp::DisableFork, {}, loc(stmt));
             break;
         case StatementKind::WaitFork:
@@ -504,9 +502,8 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
                 unsupported("wait fork in a process that holds a deferred assertion is not supported yet "
                             "(whether resuming from it flushes the process's pending reports is not settled)");
             }
-            // LRM 9.6.1: block until every descendant has completed. One pointer
-            // test on the control-block tree, because a completing thread
-            // re-parents its live children (docs/design/processes.md).
+            // LRM 9.6.1: block until every immediate child has completed
+            // (docs/design/processes.md).
             b.proc_wait(ir::ProcOp::WaitFork, {}, loc(stmt));
             break;
         case StatementKind::WaitOrder:

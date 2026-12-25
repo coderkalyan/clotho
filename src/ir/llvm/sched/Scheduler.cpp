@@ -273,16 +273,19 @@ void BodyEmitter::lower_program_exit(Index i) {
     if (pcb_ == nullptr) {
         internal_error("internal: `$exit` with no thread control block");
     }
-    // LRM 24.7. with_self marks the `initial` itself; suppress branch_on_self to finish all walks.
-    for (const uint32_t p : design_.sched_state_.program_inst_procs[cur_program_inst_]) {
-        lower_proc_kill(proc_pcb_slot(p), /*with_self=*/true, /*branch_on_self=*/false);
-    }
-    lower_proc_kill(program_root_pcb(program_inst_value(cur_program_inst_)),
-                    /*with_self=*/false,
-                    /*branch_on_self=*/false);
+    // LRM 24.7. with_self marks the `initial`s themselves.
+    emit_program_kill(cur_program_inst_, /*with_self=*/true);
     // The running caller exits through program.end or its epilogue because kill skips its own block.
     b_.CreateBr(leave_blocks(0, exit));
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "exit.dead", fn_));
+}
+
+void BodyEmitter::emit_program_kill(uint32_t inst, bool with_self) {
+    llvm::Value* chain = nullptr;
+    for (const uint32_t p : design_.sched_state_.program_inst_procs[inst]) {
+        chain = emit_proc_mark_kill(proc_pcb_slot(p), with_self, chain);
+    }
+    emit_proc_wake_marked(chain);
 }
 
 uint32_t DesignEmitter::program_inst_of(uint32_t proc_index) const {
@@ -323,12 +326,7 @@ void BodyEmitter::emit_program_end(uint32_t proc_index) {
 
     // Emitted only when design_uses_process_ is true.
     if (pcb_ != nullptr) {
-        // Re-parent live descendants onto the instance's termination root before testing the count,
-        // so rt_proc_complete does not lose them and one subtree walk covers them all.
-        llvm::Value* inst_value = program_inst_value(inst);
-        llvm::Value* root       = program_root_pcb(inst_value);
-        b_.CreateCall(RUNTIME_FN(rt_proc_adopt), { root, pcb_ });
-        llvm::Value* ilive = program_inst_live_ptr(inst_value);
+        llvm::Value* ilive = program_inst_live_ptr(program_inst_value(inst));
         llvm::Value* ni    = b_.CreateSub(b_.CreateLoad(i32, ilive), b_.getInt32(1));
         b_.CreateStore(ni, ilive);
         auto* term = llvm::BasicBlock::Create(ctx_, "program.inst.last", fn_);
@@ -336,8 +334,9 @@ void BodyEmitter::emit_program_end(uint32_t proc_index) {
         b_.CreateCondBr(b_.CreateICmpEQ(ni, b_.getInt32(0)), term, rest);
 
         b_.SetInsertPoint(term);
-        // LRM 9.7, 9.6.3. Run before the implicit $finish below.
-        lower_proc_kill(root, /*with_self=*/false);
+        // LRM 9.7, 9.6.3. Run before the implicit $finish below. Every `initial` of the
+        // instance has ended, this one too but for publishing it, so none is marked itself.
+        emit_program_kill(inst, /*with_self=*/false);
         b_.CreateBr(rest);
         b_.SetInsertPoint(rest);
     }
