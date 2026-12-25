@@ -107,6 +107,9 @@ struct LowerError {
     ErrorReason    reason;
     std::string    message;
     ir::SourceSpan span;
+    // Declaration whose failure is cached and may be rethrown; recover prints
+    // each declaration's error once while still marking the design poisoned.
+    const Symbol* decl = nullptr;
 
     [[nodiscard]] Diagnostic diagnostic(Severity severity = Severity::Error) const {
         return Diagnostic{ .severity = severity,
@@ -1757,7 +1760,9 @@ private:
             // %m and, worse, make a later `disable` believe it is inside a block
             // it is not (lower_disable searches this stack).
             named_blocks_.clear();
-            diags_.push_back(e.diagnostic());
+            if (e.decl == nullptr || reported_decls_.insert(e.decl).second) {
+                diags_.push_back(e.diagnostic());
+            }
             poisoned_ = true;
         }
     }
@@ -6451,7 +6456,27 @@ private:
         std::string_view                  field;
     };
 
+    std::optional<CoverOptRef> cover_option_struct(const Expression& e);
+
     std::optional<CoverOptRef> cover_option_ref(const Expression& e);
+
+    ir::Index lower_cover_option_field(const CoverOptRef&      r,
+                                       uint32_t                idx,
+                                       ir::Index               h,
+                                       std::string_view        field,
+                                       const slang::ast::Type& field_type,
+                                       hir::Builder&           b,
+                                       ir::SourceLoc           l);
+
+    std::optional<ir::Place> try_lower_cover_option_lvalue(const Expression& e,
+                                                           hir::Builder&     b,
+                                                           Access            access,
+                                                           ir::SourceLoc     l);
+
+    ir::Place materialize_cover_option(const CoverOptRef&      r,
+                                       const slang::ast::Type& sty,
+                                       hir::Builder&           b,
+                                       ir::SourceLoc           l);
 
     ir::Index lower_cover_option_read(const MemberAccessExpression& ma, const CoverOptRef& r, hir::Builder& b);
 
@@ -6534,6 +6559,8 @@ private:
 
     uint32_t cover_type_of(const slang::ast::CovergroupType& cgt);
 
+    uint32_t build_cover_type(const slang::ast::CovergroupType& cgt);
+
     ir::CoverPoint cover_point_model(const slang::ast::CoverpointSymbol& cp, const CoverOpts& gopts,
                                      CoverOpts& resolved);
 
@@ -6541,7 +6568,7 @@ private:
                                const CoverSpace&                                      space,
                                const ir::CoverPoint&                                  model);
 
-    static const slang::ast::Type* cover_enum_type(const Expression& e);
+    static const slang::ast::Type& cover_point_effective_type(const slang::ast::CoverpointSymbol& cp);
 
     std::string cover_group_name(const slang::ast::CovergroupType& cgt);
 
@@ -6655,7 +6682,8 @@ private:
     // reached through no inout port: its net type is the declared one.
     ankerl::unordered_dense::map<uint32_t, SimNet> sim_nets_;
     // report_once's keys.
-    ankerl::unordered_dense::set<std::string> reported_once_;
+    ankerl::unordered_dense::set<std::string>   reported_once_;
+    ankerl::unordered_dense::set<const Symbol*> reported_decls_;
     // "<InstanceScope::id>|<port>" -> contributions that instance has made
     // through the port (contribute).
     ankerl::unordered_dense::map<std::string, uint32_t> contribution_ordinals_;
@@ -6929,7 +6957,8 @@ private:
     // Keyed on the CovergroupType symbol, so one declaration lowered once per
     // enclosing instance gets one entry per instance -- which is what makes the
     // model's coverpoint expressions belong to the right instance's signals.
-    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, CoverDecl> cover_decls_;
+    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, CoverDecl>  cover_decls_;
+    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, LowerError> cover_failed_;
     // Bodies reserved by compute_vtable but not yet lowered, and the flag that says
     // to reserve rather than build. Set only while a vtable is being filled, which
     // is the one place a body build hangs off lowering a TYPE; every other
