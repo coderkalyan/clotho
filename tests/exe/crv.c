@@ -13,18 +13,20 @@ static uint64_t next_random(void* state) {
 }
 
 /* 0, or the number of the check that failed. */
-static int check(CrvSolver* solver) {
+static int check(CrvSolver* solver, uint32_t model) {
     uint64_t        seed    = 1;
     const uint8_t   enabled = 1;
     const CrvValue  random  = { CRV_VALUE_KIND_RANDOM, 0 };
     CrvResult       result;
-    crv_solver_solve(solver, &random, 1, &enabled, 1, next_random, &seed, &result);
+    CrvPart         part = { model, &random, 1, &enabled, 1, NULL, 0 };
+    crv_solver_solve(solver, &part, 1, next_random, &seed, &result);
     if (result.status != CRV_STATUS_SOLVED || result.values[0] >= 4) {
         return 2;
     }
     /* No values where the model has one: the library panics, and the unwinder has to
        bring the panic back to the call. */
-    crv_solver_solve(solver, &random, 0, &enabled, 1, next_random, &seed, &result);
+    part.value_count = 0;
+    crv_solver_solve(solver, &part, 1, next_random, &seed, &result);
     if (result.status != CRV_STATUS_INTERNAL_ERROR) {
         return 3;
     }
@@ -41,10 +43,12 @@ int c_crv_check(void) {
     crv_builder_constraint(builder, block, crv_builder_binary(builder, CRV_BINARY_LESS, x.expr, four));
     CrvBytes   model  = { NULL, 0 };
     const bool made   = crv_builder_finish(builder, &model);
-    CrvSolver* solver = made ? crv_solver_new(model.data, model.length) : NULL;
+    CrvSolver* solver = crv_solver_new();
+    uint32_t   id     = 0;
+    const bool added  = made && crv_solver_add(solver, model.data, model.length, &id);
     crv_bytes_free(model);
     crv_builder_free(builder);
-    const int failed = solver == NULL ? 1 : check(solver);
+    const int failed = added ? check(solver, id) : 1;
     crv_solver_free(solver);
     return failed;
 }
