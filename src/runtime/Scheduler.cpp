@@ -40,6 +40,15 @@ std::vector<NbaChunk> nba_spare;  // all of nba_chunk_bytes
 using NbaWake = std::pair<void (*)(void*), void*>;
 ankerl::unordered_dense::set<NbaWake> nba_wakes;
 
+// Recent requests, in front of the set: a loop that writes two arrays asks for the same wakes once
+// for each element.
+struct NbaWakeSeen {
+    NbaWake  wake;
+    uint64_t pass = 0;
+};
+std::array<NbaWakeSeen, 256> nba_wakes_seen;
+uint64_t                     nba_pass = 1; // never that of an entry left by an earlier pass or run
+
 } // namespace
 
 extern "C" {
@@ -111,16 +120,26 @@ extern "C" void rt_nba_commit(void* to) {
         wake(owner);
     }
     nba_wakes.clear();
+    ++nba_pass;
 }
 
 extern "C" void rt_nba_wake_later(void (*wake)(void* owner), void* owner) {
-    nba_wakes.emplace(wake, owner);
+    // Both are aligned addresses, so their low bits say little.
+    const auto    bits = (reinterpret_cast<uintptr_t>(wake) >> 4) ^ (reinterpret_cast<uintptr_t>(owner) >> 6);
+    NbaWakeSeen&  seen = nba_wakes_seen[bits % nba_wakes_seen.size()];
+    const NbaWake request{ wake, owner };
+    if (seen.pass == nba_pass && seen.wake == request) {
+        return;
+    }
+    seen = { .wake = request, .pass = nba_pass };
+    nba_wakes.insert(request);
 }
 
 extern "C" void rt_nba_reset(void) {
     nba_chunks.clear();
     nba_spare.clear();
     nba_wakes.clear();
+    ++nba_pass;
     rt_nba_log = {};
 }
 

@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -247,6 +248,42 @@ void* commit_one(void* rec, void*) {
 }
 
 } // namespace
+
+namespace {
+
+std::vector<int*> woken;
+
+void wake_one(void* owner) {
+    woken.push_back(static_cast<int*>(owner));
+}
+
+// Asks, between other owners, for a wake of one of 1000 owners.
+void* commit_and_wake(void* rec, void*) {
+    static std::array<int, 1000> owners;
+    const auto*                  u = static_cast<LoggedUpdate*>(rec);
+    CHECK(woken.empty()); // no wake before all updates are performed
+    rt_nba_wake_later(wake_one, &owners[u->value % owners.size()]);
+    return static_cast<uint8_t*>(rec) + u->header.kind->size;
+}
+
+} // namespace
+
+TEST_CASE("a wake asked for during a pass runs once, after its updates") {
+    const rt_nba_kind kind{ .commit = commit_and_wake, .size = sizeof(LoggedUpdate) };
+    rt_nba_reset();
+    for (int pass = 0; pass < 2; ++pass) {
+        CAPTURE(pass);
+        for (uint64_t k = 0; k < 3'000; ++k) {
+            log_update(kind, k);
+        }
+        rt_nba_commit(rt_nba_log.at);
+        CHECK(woken.size() == 1000);
+        std::ranges::sort(woken);
+        CHECK(std::ranges::adjacent_find(woken) == woken.end());
+        woken.clear();
+    }
+    rt_nba_reset();
+}
 
 TEST_CASE("the log performs updates in order, and those a commit adds with the next pass") {
     // Two sizes, one larger than a chunk, so that records cross chunks at every kind of boundary.
