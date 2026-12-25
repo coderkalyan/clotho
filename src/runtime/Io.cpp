@@ -43,6 +43,12 @@ std::string read_ascii_arg(const char* buf, uint32_t len, int32_t forward) {
     return forward != 0 ? std::string(buf, len) : unpack_ascii(buf, len);
 }
 
+// Like read_ascii_arg, but drops every NUL byte from a packed-ASCII vector
+// (LRM 6.16: converting to string removes "\0").
+std::string read_string_arg(const char* buf, uint32_t len, int32_t forward) {
+    return forward != 0 ? std::string(buf, len) : unpack_string(buf, len);
+}
+
 // Apply `op(stream, index)` to every open stream `desc` names (LRM 21.3.1): with bit
 // 31 set the one FD of that index, else the channel of each set bit.
 template<typename Op>
@@ -427,7 +433,7 @@ extern "C" void* rt_strobe_pop() {
 
 extern "C" int32_t rt_fopen_mcd(const char* name_buf, uint32_t name_len, int32_t name_fwd) {
     io_ensure_init();
-    const std::string path = read_ascii_arg(name_buf, name_len, name_fwd);
+    const std::string path = read_string_arg(name_buf, name_len, name_fwd);
     // Claim the lowest free channel; bit 0 is the reserved standard output.
     for (int b = 1; b < 31; ++b) {
         if (mcd_channels[b].file == nullptr) {
@@ -448,8 +454,8 @@ extern "C" int32_t rt_fopen_mcd(const char* name_buf, uint32_t name_len, int32_t
 extern "C" int32_t rt_fopen_fd(const char* name_buf, uint32_t name_len, int32_t name_fwd,
                                const char* mode_buf, uint32_t mode_len, int32_t mode_fwd) {
     io_ensure_init();
-    const std::string path = read_ascii_arg(name_buf, name_len, name_fwd);
-    std::string mode = read_ascii_arg(mode_buf, mode_len, mode_fwd);
+    const std::string path = read_string_arg(name_buf, name_len, name_fwd);
+    std::string mode = read_string_arg(mode_buf, mode_len, mode_fwd);
     // Always binary. SystemVerilog file I/O is byte-oriented -- $fwrite emits the
     // bytes the format produced -- so a host that rewrites \n as \r\n on the way
     // out (Windows text mode) would make a design's output platform-dependent,
@@ -521,7 +527,7 @@ extern "C" int32_t rt_system(const char* cmd_buf, uint32_t cmd_len, int32_t cmd_
         // exists). LRM §20.17.1.
         return std::system(nullptr);
     }
-    const std::string cmd = read_ascii_arg(cmd_buf, cmd_len, cmd_fwd);
+    const std::string cmd = read_string_arg(cmd_buf, cmd_len, cmd_fwd);
     return std::system(cmd.c_str());
 }
 
@@ -542,7 +548,7 @@ extern "C" int32_t rt_ungetc(int32_t c, int32_t fd) {
     }
     s->unget(c);
     s->record(0);
-    return static_cast<unsigned char>(c);
+    return 0;
 }
 
 extern "C" int32_t rt_feof(int32_t fd) {
@@ -585,6 +591,11 @@ extern "C" int32_t rt_fseek(int32_t fd, int32_t offset, int32_t operation) {
     }
     const bool failed = !s->seek(offset, whence);
     s->record(failed ? errno : 0);
+    // mcd_channels[0] and fd_streams[1] share stdout, so repositioning stdout
+    // resets mcd_channels[0]'s cached access state.
+    if (!failed && s == &fd_streams[1]) {
+        mcd_channels[0].last = Stream::Access::Positioned;
+    }
     return failed ? -1 : 0;
 }
 
@@ -1050,10 +1061,10 @@ rt_timeformat_set(int32_t units, int32_t precision, const char* suffix, uint32_t
     timeformat.suffix.assign(suffix, suffix_len);
 }
 
-extern "C" void rt_fflush(int32_t desc) {
+extern "C" void rt_fflush(int32_t desc, int32_t has_arg) {
     io_ensure_init();
     const auto flush = [](Stream& s, uint32_t) { s.record(s.flush()); };
-    if (desc != 0) {
+    if (has_arg != 0) {
         for_each_stream(desc, flush);
         return;
     }
@@ -2157,7 +2168,7 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
     // A string-object filename (path_forward) arrives as its bytes in natural
     // order; otherwise it is a right-justified packed-ASCII vector (byte 0 = last
     // character, high bytes zero padding), the same layout $fopen receives.
-    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_string(path_buf, path_len);
     const LoadArgs    args{ hex, has_start, has_finish, start, finish, width, task, path, site, bad_address };
 
     // LRM 21.4: with slice syntax, start and finish "shall fall within the bounds of the
@@ -2233,7 +2244,7 @@ extern "C" int32_t rt_fread(int32_t        fd,
     // returns 0 and warns (docs/LRM_NOTES.md 55); `site` / `now` locate that warning.
     io_ensure_init();
     return read_op(fd, 0, [&](Stream& f) -> int32_t {
-        if (word_count <= 0) {
+        if (word_count <= 0 || (flags & 64u) != 0) {
             return 0;
         }
         const bool has_start = (flags & 1u) != 0;
@@ -2297,7 +2308,7 @@ extern "C" uint32_t rt_readmem_assoc(const char*          path_buf,
         return 0;
     }
     const std::string task = std::string(write ? "$writemem" : "$readmem") + (hex ? "h" : "b");
-    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+    const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_string(path_buf, path_len);
 
     RowOrder       order(inner, inner_dims);
     AssocWords     sink(handle,
@@ -2328,8 +2339,8 @@ extern "C" uint32_t rt_readmem_assoc(const char*          path_buf,
 // $fread into an associative array of integral index, as rt_readmem_assoc loads one: from the
 // element at `start` (default 0), at most `max_count` of them, each the bytes of its leaves
 // row-major. `flags` bit0=has_start, bit1=has_count, bit2=narrow, bit3=four_state, bit4=signed
-// index, bit5=names no array. Returns the number of bytes read; a `start` the index type does
-// not have reads nothing and warns, as for a memory.
+// index, bit5=names no array, bit6=start has x or z. Returns the number of bytes read; a
+// `start` the index type does not have reads nothing and warns, as for a memory.
 extern "C" int32_t rt_fread_assoc(int32_t              fd,
                                   rt_assoc*            handle,
                                   const rt_elem_ops*   ops,
@@ -2346,7 +2357,7 @@ extern "C" int32_t rt_fread_assoc(int32_t              fd,
                                   const rt_loc*        site) {
     io_ensure_init();
     return read_op(fd, 0, [&](Stream& f) -> int32_t {
-        if ((flags & 32u) != 0) {
+        if ((flags & (32u | 64u)) != 0) {
             return 0;
         }
         const bool has_start  = (flags & 1u) != 0;

@@ -984,10 +984,9 @@ int32_t rt_fread(int32_t        fd,
 // after a few reports from one site, like the divide-by-zero report.
 void rt_fread_range_report(const rt_loc* site, int64_t start, int64_t decl_left, int64_t decl_right, uint64_t now);
 
-// $fflush(desc): flush the output buffers of descriptor `desc` (an MCD or FD).
-// The no-argument $fflush passes 0, which flushes every open stream (LRM
-// §21.3.6).
-void rt_fflush(int32_t desc);
+// $fflush: when `has_arg` is nonzero, flush the output buffers of descriptor
+// `desc` (an MCD or FD); otherwise flush every open stream (LRM 21.3.6).
+void rt_fflush(int32_t desc, int32_t has_arg);
 
 // The `flags` of rt_readmem and rt_readmem_assoc, as described at each.
 enum {
@@ -1958,8 +1957,8 @@ uint32_t rt_readmem_assoc(const char*          path_buf,
                           const rt_loc*        site);
 
 // rt_fread_assoc `flags`: bit0=has_start, bit1=has_count, bit2=narrow, bit3=four_state,
-// bit4=signed index, bit5=names no array. Returns the number of bytes read; a `start` the
-// index type does not have reads nothing and warns, as rt_fread does for a memory.
+// bit4=signed index, bit5=names no array, bit6=start has x or z. Returns the number of bytes
+// read; a `start` the index type does not have reads nothing and warns, as rt_fread does for a memory.
 int32_t rt_fread_assoc(int32_t              fd,
                        rt_assoc*            handle,
                        const rt_elem_ops*   ops,

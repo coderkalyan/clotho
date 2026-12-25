@@ -492,8 +492,10 @@ void BodyEmitter::lower_severity(Index i) {
 }
 
 void BodyEmitter::lower_fflush(Index i) {
-    llvm::Value* desc = cast(must_of(ir_->payload(i).unary), 32, true);
-    b_.CreateCall(RUNTIME_FN(rt_fflush), { desc });
+    const auto&  p       = ir_->payload(i).op_imm;
+    llvm::Value* desc    = cast(must_of(p.op), 32, true);
+    llvm::Value* has_arg = b_.getInt32(p.imm != 0 ? 1 : 0);
+    b_.CreateCall(RUNTIME_FN(rt_fflush), { desc, has_arg });
 }
 
 void BodyEmitter::lower_fopen_fd(Index i) {
@@ -1244,16 +1246,22 @@ void BodyEmitter::lower_fread_mem(Index i) {
     const MemTarget t    = resolve_mem_target(
       info.target, info.type, info.base_type, info.slice, info.slice_base, info.slice_end, "$fread", Access::Create);
 
-    llvm::Value*   fd     = cast(must_of(fdi), 32, true);
-    const auto     i64_of = [&](Index idx) { return cast(must_of(idx), 64, true); };
-    const bool     has_start = info.start != kNoIndex;
-    const bool     has_count = info.count != kNoIndex;
-    llvm::Value*   start     = has_start ? i64_of(info.start) : b_.getInt64(0);
-    llvm::Value*   cnt       = has_count ? i64_of(info.count) : b_.getInt64(0);
-    const uint32_t flags     = (has_start ? 1u : 0u) | (has_count ? 2u : 0u) | (!t.four_state ? 4u : 0u);
+    llvm::Value* fd        = cast(must_of(fdi), 32, true);
+    const auto   i64_of    = [&](Index idx) { return cast(must_of(idx), 64, true); };
+    const bool   has_start = info.start != kNoIndex;
+    const bool   has_count = info.count != kNoIndex;
+    llvm::Value* start     = has_start ? i64_of(info.start) : b_.getInt64(0);
+    // docs/LRM_NOTES.md note 55: an x or z bit in count reads as 0; an x or z bit
+    // in start names no element (flag bit 6), so nothing is read and 0 is returned.
+    llvm::Value* cnt =
+      has_count ? b_.CreateSelect(any_unknown(info.count), b_.getInt64(0), i64_of(info.count)) : b_.getInt64(0);
+    llvm::Value* flags = b_.getInt32((has_start ? 1u : 0u) | (has_count ? 2u : 0u) | (!t.four_state ? 4u : 0u));
+    if (has_start) {
+        flags = b_.CreateOr(flags, b_.CreateSelect(any_unknown(info.start), b_.getInt32(64u), b_.getInt32(0u)));
+    }
 
     if (t.assoc) {
-        llvm::Value* aflags = b_.getInt32(flags | (t.four_state ? 8u : 0u) | (t.key_signed ? 16u : 0u));
+        llvm::Value* aflags = b_.CreateOr(flags, b_.getInt32((t.four_state ? 8u : 0u) | (t.key_signed ? 16u : 0u)));
         if (t.assoc_valid != nullptr) {
             aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(32)));
         }
@@ -1295,7 +1303,7 @@ void BodyEmitter::lower_fread_mem(Index i) {
                                        t.ring_cap,
                                        start,
                                        cnt,
-                                       b_.getInt32(flags),
+                                       flags,
                                        loc_global(loc_text(i)),
                                        now });
     finish_mem_load(t, r, "fread");
