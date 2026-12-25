@@ -448,11 +448,12 @@ extern "C" int32_t rt_fopen_fd(const char* name_buf, uint32_t name_len, int32_t 
         return 0;
     }
     zero_fd_error = 0;
+    // As the C library reads a type: by its first letter, and "+" for update.
     const bool   update = mode.find('+') != std::string::npos;
-    const bool   append = mode.find('a') != std::string::npos;
+    const bool   append = mode.front() == 'a';
     const Stream stream{ .file     = f,
-                         .readable = update || mode.find('r') != std::string::npos,
-                         .writable = update || mode.find('r') == std::string::npos,
+                         .readable = update || mode.front() == 'r',
+                         .writable = update || mode.front() != 'r',
                          .append   = append };
     // LRM Table 21-6 opens for append "at EOF"; C libraries differ in where they start.
     if (append) {
@@ -530,7 +531,7 @@ extern "C" int32_t rt_ungetc(int32_t c, int32_t fd) {
 extern "C" int32_t rt_feof(int32_t fd) {
     io_ensure_init();
     const Stream* const s = fd_stream(fd);
-    return (s == nullptr || std::feof(s->file) != 0) ? 1 : 0;
+    return (s == nullptr || s->eof) ? 1 : 0;
 }
 
 extern "C" int32_t rt_ftell(int32_t fd) {

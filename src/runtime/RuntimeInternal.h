@@ -191,7 +191,13 @@ void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg*
 // libraries differ in what they do on their own. C leaves a read after a write
 // undefined, and the reverse, without a call between them (C23 7.23.5.3); they
 // disagree on the position of a stream opened for append; and on pushed back
-// characters, which are therefore kept here rather than given to ungetc.
+// characters, which are therefore kept here rather than given to ungetc. The end of
+// file is kept here too, because C's indicator is also cleared by the calls made
+// only to change direction.
+//
+// The position is that of the next character read or written (LRM 21.3.5). Output
+// moves it, and so is a repositioning, which drops pushed back characters. An
+// operation the file's type does not allow changes nothing.
 struct Stream {
     std::FILE* file  = nullptr;
     int        error = 0;
@@ -201,6 +207,7 @@ struct Stream {
     bool readable = true;
     bool writable = true;
     bool append   = false; // all output goes to the end of the file (LRM 21.3.5)
+    bool eof      = false; // $feof: a read reached the end (LRM 21.3.8)
     enum class Access : uint8_t { Positioned, Read, Wrote } last = Access::Positioned;
     std::string pushed; // by $ungetc, the last one to be read first
 
@@ -211,6 +218,9 @@ struct Stream {
 
     // The next character, or EOF.
     int get() {
+        if (!readable) {
+            return std::fgetc(file); // fails
+        }
         if (!pushed.empty()) {
             const auto c = static_cast<unsigned char>(pushed.back());
             pushed.pop_back();
@@ -219,13 +229,16 @@ struct Stream {
         if (last == Access::Wrote) {
             std::fflush(file);
         }
-        last = Access::Read;
-        return std::fgetc(file);
+        last        = Access::Read;
+        const int c = std::fgetc(file);
+        eof         = eof || (c == EOF && std::feof(file) != 0);
+        return c;
     }
 
     void unget(int c) {
         pushed.push_back(static_cast<char>(c));
         std::clearerr(file); // no longer at the end of the file
+        eof = false;
     }
 
     // The offset of the next character: one less for each pushed back, and not below 0.
@@ -235,8 +248,17 @@ struct Stream {
         return pos < 0 ? pos : std::max(pos - static_cast<long>(pushed.size()), 0L);
     }
 
-    // As fseek, from the position tell() gives. A success drops the pushed back characters.
+    // As fseek, from the position tell() gives: $fseek and $rewind.
     bool seek(long offset, int whence) {
+        if (!reposition(offset, whence)) {
+            return false;
+        }
+        eof = false;
+        return true;
+    }
+
+    // Moves the position. A success drops the pushed back characters.
+    bool reposition(long offset, int whence) {
         if (whence == SEEK_CUR && !pushed.empty()) {
             const long pos = tell();
             if (pos < 0) {
@@ -254,25 +276,24 @@ struct Stream {
     }
 
     // Writes at tell(), or at the end of a file opened for append; -> 0, or the errno.
-    // No output, or a file that cannot be written, leaves the position as it is.
     int write(std::string_view out) {
         if (out.empty()) {
             return 0;
         }
         if (writable) {
-            if (append ? last != Access::Wrote : last == Access::Read || !pushed.empty()) {
+            if (!pushed.empty() || last == Access::Read || (append && last != Access::Wrote)) {
                 // Fails on a pipe, which has no position to set.
-                seek(0, append ? SEEK_END : SEEK_CUR);
+                reposition(0, append ? SEEK_END : SEEK_CUR);
             }
             last = Access::Wrote;
         }
         return std::fwrite(out.data(), 1, out.size(), file) != out.size() ? errno : 0;
     }
 
-    // -> 0, or the errno. A stream that was last read has nothing to write out, and C
-    // leaves flushing it undefined.
+    // -> 0, or the errno. There is nothing to write out on a stream that cannot be
+    // written or was last read, and C leaves flushing those undefined.
     int flush() {
-        return last != Access::Read && std::fflush(file) != 0 ? errno : 0;
+        return writable && last != Access::Read && std::fflush(file) != 0 ? errno : 0;
     }
 };
 
