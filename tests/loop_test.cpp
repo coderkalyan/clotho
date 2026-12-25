@@ -1354,3 +1354,28 @@ TEST_CASE("foreach with more loop variables than dimensions is illegal (12.7.3)"
         clotho::test::check_error(r, ErrorReason::Illegal, "too many loop variables");
     }
 }
+
+// Stepping past INT32_MAX or INT32_MIN in a constant foreach must not overflow int32_t.
+TEST_CASE("constant foreach at int32 bounds matches run time (LRM 12.7.3)") {
+    constexpr std::string_view src = R"(
+        module m;
+            function automatic int f_asc_max();  bit a[2147483646:2147483647]; int n = 0; foreach (a[i]) n += (i == 2147483647 ? 10 : 1); return n; endfunction
+            function automatic int f_desc_max(); bit a[2147483647:2147483646]; int n = 0; foreach (a[i]) n += (i == 2147483646 ? 10 : 1); return n; endfunction
+            function automatic int f_asc_min();  bit a[-2147483648:-2147483647]; int n = 0; foreach (a[i]) n += (i == -2147483648 ? 10 : 1); return n; endfunction
+            function automatic int f_desc_min(); bit a[-2147483647:-2147483648]; int n = 0; foreach (a[i]) n += (i == -2147483648 ? 10 : 1); return n; endfunction
+            function automatic int f_one_max();  bit a[2147483647:2147483647]; int n = 0; foreach (a[i]) n++; return n; endfunction
+            function automatic int f_one_min();  bit a[-2147483648:-2147483648]; int n = 0; foreach (a[i]) n++; return n; endfunction
+            function automatic int f_2d();       bit a[2147483646:2147483647][0:1]; int n = 0; foreach (a[i, j]) n++; return n; endfunction
+
+            localparam int A1 = f_asc_max(), A2 = f_desc_max(), A3 = f_asc_min();
+            localparam int A4 = f_desc_min(), A5 = f_one_max(), A6 = f_one_min(), A7 = f_2d();
+            initial begin
+                $display("c=%0d %0d %0d %0d %0d %0d %0d", A1, A2, A3, A4, A5, A6, A7);
+                $display("r=%0d %0d %0d %0d %0d %0d %0d",
+                         f_asc_max(), f_desc_max(), f_asc_min(), f_desc_min(),
+                         f_one_max(), f_one_min(), f_2d());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "c=11 11 11 11 1 1 4\nr=11 11 11 11 1 1 4\n");
+}

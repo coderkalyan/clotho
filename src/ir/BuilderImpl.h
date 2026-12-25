@@ -171,7 +171,7 @@ Index BasicBuilder<I>::load(Place place, SourceLoc loc) {
 template<class I>
 Index BasicBuilder<I>::str_write(Tag tag, Place dst, Index value, SourceLoc loc) {
     assert((tag == Tag::StrItoa || tag == Tag::StrHextoa || tag == Tag::StrOctoa || tag == Tag::StrBintoa ||
-            tag == Tag::StrRealtoa || tag == Tag::StrAppendPacked) &&
+            tag == Tag::StrRealtoa || tag == Tag::StrAppendPacked || tag == Tag::StrAppendByte) &&
            "not a string-writing tag");
     return emit({ tag, InstPayload{ .binary = { dst.i_, value } } }, loc);
 }
@@ -692,48 +692,13 @@ Index BasicBuilder<I>::str_to_packed(Index str, Ref type, SourceLoc loc) {
 }
 
 template<class I>
-Index BasicBuilder<I>::enum_name(Index                        val,
-                                 std::span<const EnumNameRow> members,
-                                 bool                         fmt_fallback,
-                                 bool                         is_signed,
-                                 SourceLoc                    loc) {
-    // Pack each member's value + name bytes first, remembering where they landed,
-    // then pack the entry records contiguously so they form one ExtraSlice. The
-    // byte payloads and the records share the extra buffer but never overlap.
-    struct Packed {
-        ExtraIndex val_at;
-        uint32_t   val_len;
-        ExtraIndex name_at;
-        uint32_t   name_len;
-    };
-    std::vector<Packed> packed;
-    packed.reserve(members.size());
-    for (const EnumNameRow& m : members) {
-        const ExtraIndex vat =
-          add_bytes(std::string_view(reinterpret_cast<const char*>(m.value.data()), m.value.size()));
-        const ExtraIndex nat = add_bytes(m.name);
-        packed.push_back({ vat, static_cast<uint32_t>(m.value.size()), nat, static_cast<uint32_t>(m.name.size()) });
-    }
-
-    const auto start = static_cast<ExtraIndex>(extra_.size());
-    for (const Packed& p : packed) {
-        add_extra(EnumNameEntry{ p.val_at, p.val_len, p.name_at, p.name_len });
-    }
-    const auto end = static_cast<ExtraIndex>(extra_.size());
-
-    const ExtraIndex extra = add_extra(EnumNameInfo{ { { start, end } }, fmt_fallback ? 1u : 0u, is_signed ? 1u : 0u });
-
-    return emit({ Tag::EnumName, InstPayload{ .op_extra = { val, extra } } }, loc);
-}
-
-template<class I>
 Index BasicBuilder<I>::tagged_check(Index                             tag,
                                     uint32_t                          expected,
                                     bool                              is_write,
                                     std::string_view                  member,
                                     std::span<const std::string_view> names,
                                     SourceLoc                         loc) {
-    // Same two-pass shape as enum_name: pack every name's bytes first, then the
+    // Pack every name's bytes first, then the
     // fixed-size records, so the records form one contiguous ExtraSlice.
     const ExtraIndex member_at = add_bytes(member);
 
@@ -756,28 +721,14 @@ Index BasicBuilder<I>::tagged_check(Index                             tag,
 }
 
 template<class I>
-Index BasicBuilder<I>::tagged_fmt_p(Index                         value,
-                                    uint32_t                      width,
-                                    uint32_t                      tag_bits,
-                                    std::span<const TaggedFmtRow> members,
-                                    SourceLoc                     loc) {
-    // Names first, then the fixed-size records, so the records form one slice.
-    std::vector<std::pair<ExtraIndex, uint32_t>> packed;
-    packed.reserve(members.size());
-    for (const TaggedFmtRow& m : members) {
-        packed.emplace_back(add_bytes(m.name), static_cast<uint32_t>(m.name.size()));
-    }
-
-    const auto start = static_cast<ExtraIndex>(extra_.size());
-    for (size_t k = 0; k < members.size(); ++k) {
-        add_extra(
-          TaggedFmtEntry{ packed[k].first, packed[k].second, members[k].width, members[k].is_signed ? 1u : 0u });
-    }
-    const auto end = static_cast<ExtraIndex>(extra_.size());
-
-    const ExtraIndex extra = add_extra(TaggedFmtInfo{ width, tag_bits, { { start, end } } });
-
-    return emit({ Tag::TaggedFmtP, InstPayload{ .op_extra = { value, extra } } }, loc);
+Index BasicBuilder<I>::format_p(const Operand&   value,
+                                Ref              type,
+                                std::string_view desc,
+                                FormatPMode      mode,
+                                SourceLoc        loc) {
+    const ExtraIndex at    = add_bytes(desc);
+    const ExtraIndex extra = add_extra(FormatPInfo{ type, at, static_cast<uint32_t>(desc.size()), mode });
+    return emit({ Tag::FormatP, InstPayload{ .op_extra = { place_as_value(value), extra } } }, loc);
 }
 
 template<class I>
@@ -988,6 +939,13 @@ Index BasicBuilder<I>::expect_wait(uint32_t monitor, SourceLoc loc) {
 }
 
 template<class I>
+Index BasicBuilder<I>::expect_waiting(uint32_t monitor, SourceLoc loc) {
+    return emit(
+      { Tag::ExpectWaiting, builder_detail::pay(&InstPayload::extra, add_extra(ExpectInfo{ MonitorId{ monitor } })) },
+      loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::expect_wake(Index resolved, uint32_t monitor, SourceLoc loc) {
     return emit({ Tag::ExpectWake, InstPayload{ .op_monitor = { resolved, MonitorId{ monitor } } } }, loc);
 }
@@ -1016,7 +974,7 @@ ExtraRun<Index> BasicBuilder<I>::add_fmt_args(std::span<const FmtArg> args, Extr
     flags.reserve(args.size());
     for (const FmtArg& a : args) {
         values.push_back(a.value);
-        flags.push_back((a.is_signed ? 1u : 0u) | (a.is_time ? 2u : 0u));
+        flags.push_back((a.is_signed ? 1u : 0u) | (a.unwatched ? 2u : 0u));
     }
     signs = add_u32_slice(flags);
 
@@ -1113,11 +1071,6 @@ Index BasicBuilder<I>::sformatf_dyn(Index fmt_value, std::span<const FmtArg> arg
 }
 
 template<class I>
-Index BasicBuilder<I>::container_fmt_p(Place handle, Ref container_type, SourceLoc loc) {
-    return emit({ Tag::ContainerFmtP, InstPayload{ .op_type = { handle.i_, container_type } } }, loc);
-}
-
-template<class I>
 Index BasicBuilder<I>::ferror(Place dst, Index fd, SourceLoc loc) {
     return emit({ Tag::Ferror, InstPayload{ .binary = { dst.i_, fd } } }, loc);
 }
@@ -1207,8 +1160,8 @@ Index BasicBuilder<I>::report_if(Index predicate, ReportKind kind, SourceLoc loc
 }
 
 template<class I>
-Index BasicBuilder<I>::fflush(Index handle, SourceLoc loc) {
-    return emit({ Tag::Fflush, builder_detail::pay(&InstPayload::unary, handle) }, loc);
+Index BasicBuilder<I>::fflush(Index handle, uint32_t has_arg, SourceLoc loc) {
+    return emit({ Tag::Fflush, InstPayload{ .op_imm = { handle, has_arg } } }, loc);
 }
 
 template<class I>
@@ -1251,8 +1204,8 @@ Index BasicBuilder<I>::timeformat(Index units, Index precision, Index suffix_val
 }
 
 template<class I>
-Index BasicBuilder<I>::dump_file(Index filename, SourceLoc loc) {
-    return emit({ Tag::DumpFile, builder_detail::pay(&InstPayload::unary, filename) }, loc);
+Index BasicBuilder<I>::dump_file(Index filename, Index call_text, SourceLoc loc) {
+    return emit({ Tag::DumpFile, InstPayload{ .binary = { filename, call_text } } }, loc);
 }
 
 template<class I>

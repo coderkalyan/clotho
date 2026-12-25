@@ -89,6 +89,26 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
         return llvm::ConstantExpr::getInBoundsGetElementPtr(ty, base, v);
     };
 
+    // LRM 25.9. Each instance a handle can name has its own body of each method, or, of a
+    // context import, its own scope.
+    for (uint32_t m = 0; m < mod_.vif_methods.size(); ++m) {
+        for (const FunctionId f : mod_.vif_methods[m]) {
+            const Function& fn = mod_.function(f);
+            const uint32_t  ai = subroutine_anchor(fn);
+            if (record_gvs_[ai] == nullptr) {
+                continue;
+            }
+            if (!fn.is_dpi) {
+                set(ai, RecordPart::IfaceMethod, method_fields_[m], sym(fn_decls_[static_cast<uint32_t>(f)]));
+            } else if (fn.dpi_context) {
+                set(ai,
+                    RecordPart::IfaceMethod,
+                    method_fields_[m],
+                    llvm::ConstantExpr::getIntToPtr(b_.getInt32(dpi_scope_of(fn, fn.dpi_scope)), ptr_ty));
+            }
+        }
+    }
+
     for (uint32_t ai = 0; ai < tree_.size(); ++ai) {
         if (record_gvs_[ai] == nullptr) {
             continue;

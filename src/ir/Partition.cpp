@@ -103,7 +103,8 @@ private:
             const auto        root   = static_cast<uint32_t>(d_.roots.size());
             const std::string prefix = single ? std::string() : top.name + ".";
             const uint32_t    tu = add_unit(UnitKind::Module, top.def_name, UnitPos{ .root = root, .prefix = prefix });
-            d_.roots.push_back(Root{ .unit = UnitId{ tu }, .name = top.name, .prefix = prefix });
+            d_.roots.push_back(
+              Root{ .unit = UnitId{ tu }, .name = top.name, .hier_name = top.hier_name, .prefix = prefix });
             note_scope(top.id, tu);
 
             // (scope, its unit, next child)
@@ -127,7 +128,8 @@ private:
                                           .prefix = pos_[parent].prefix + child.name + "." };
                 pos.path.push_back(slot);
                 const uint32_t cu = add_unit(UnitKind::Module, child.def_name, std::move(pos), parent);
-                d_.units[parent].children.push_back(ChildSlot{ .unit = UnitId{ cu }, .name = child.name });
+                d_.units[parent].children.push_back(
+                  ChildSlot{ .unit = UnitId{ cu }, .name = child.name, .hier_name = child.hier_name });
                 note_scope(child.id, cu);
                 stack.push_back(Frame{ .scope = &child, .unit = cu });
             }
@@ -161,6 +163,7 @@ private:
         for (const Attribution::PortAlias& pa : a_.port_aliases) {
             const auto [u, k] = add(pa.scope, pa.port, BoundPort::Kind::Signal, static_cast<uint32_t>(pa.target));
             d_.units[u].bound_ports[k].declared = true;
+            d_.units[u].bound_ports[k].vcd      = pa.vcd;
             alias_[u].try_emplace(static_cast<uint32_t>(pa.target), k);
         }
         for (const Attribution::IfacePort& ip : a_.iface_ports) {
@@ -507,10 +510,16 @@ private:
                 }
                 flush = p.local;
             }
+            std::string name = t < a_.disable_target_names.size() ? a_.disable_target_names[t] : "";
+            // A target no body declares (a task that nothing calls) is the glue unit's, where
+            // the instances' targets of one name must stay apart.
+            if (target_unit_[t] == kNone) {
+                name += "#" + std::to_string(t);
+            }
             unit.disable_targets.push_back(UnitDisableTarget{
               .is_task    = t < m_.disable_target_is_task.size() && m_.disable_target_is_task[t] != 0,
               .flush_proc = flush,
-              .name       = t < a_.disable_target_names.size() ? a_.disable_target_names[t] : "",
+              .name       = std::move(name),
             });
         }
     }
@@ -556,6 +565,16 @@ private:
         uint32_t     u_;
     };
 
+    // What an extern declaration says of `target`: what code needs of its storage.
+    // How the target is declared for a dump is left out, so that instances
+    // connected to differently declared signals stay one unit.
+    static SignalInfo extern_shape(const SignalInfo& target) {
+        SignalInfo shape = target;
+        shape.dir        = SignalInfo::Direction::Internal;
+        shape.vcd        = {};
+        return shape;
+    }
+
     uint32_t signal_in(uint32_t u, uint32_t g) {
         assert(g < sig_.size());
         const Slot& s = sig_[g];
@@ -567,8 +586,7 @@ private:
             Unit&             unit   = d_.units[u];
             const auto        imp    = static_cast<uint32_t>(unit.imports.size());
             const SignalInfo& target = d_.units[s.unit].signals[s.local].info;
-            SignalInfo        shape  = target;
-            shape.dir                = SignalInfo::Direction::Internal;
+            SignalInfo        shape  = extern_shape(target);
             if (const auto port = alias_[u].find(g); port != alias_[u].end()) {
                 // Declared by the port, so shaped like the port: the parent's
                 // name and location for the net differ between instances.
@@ -601,8 +619,7 @@ private:
             const SignalInfo& target = d_.units[s.unit].signals[s.local].info;
             unit.imports.push_back(
               Import{ .kind = Import::Kind::Representative, .unit = UnitId{ s.unit }, .member = target.name });
-            SignalInfo shape = target;
-            shape.dir        = SignalInfo::Direction::Internal;
+            SignalInfo shape = extern_shape(target);
             it->second       = static_cast<uint32_t>(unit.signals.size());
             unit.signals.push_back(UnitSignal{ .info = std::move(shape), .import = imp });
         }
@@ -738,10 +755,6 @@ private:
             Localizer       loc(*this, u);
             Function        copy = signature_of(src);
             copy.ir              = src.ir.rebased(loc);
-            if (src.takes_iface_ctx) {
-                copy.ctx_member =
-                  static_cast<Signal>(loc.map(HandleFamily::Layout, static_cast<uint32_t>(src.ctx_member)));
-            }
             if (src.disable_target != kNoDisableTarget) {
                 copy.disable_target = loc.map(HandleFamily::DisableTarget, src.disable_target);
             }
@@ -832,6 +845,14 @@ private:
         for (const VifScope& v : m_.vif_scopes) {
             d_.vif_units.push_back({ .unit = UnitId{ unit_of_scope(v.scope) }, .type = v.type });
         }
+        for (const std::vector<FunctionId>& targets : m_.vif_methods) {
+            std::vector<UnitFunctionRef>& method = d_.vif_methods.emplace_back();
+            method.reserve(targets.size());
+            for (const FunctionId f : targets) {
+                const Slot& s = fn_[static_cast<uint32_t>(f)];
+                method.push_back({ .unit = UnitId{ s.unit }, .fn = static_cast<FunctionId>(s.local) });
+            }
+        }
     }
 
     // Give the instances of one specialization one unit wherever their units
@@ -912,7 +933,8 @@ private:
         for (size_t k = 0; k < a.children.size(); ++k) {
             const ChildSlot& x = a.children[k];
             const ChildSlot& y = b.children[k];
-            if (x.name != y.name || x.bindings != y.bindings || x.process_pos != y.process_pos) {
+            if (x.name != y.name || x.hier_name != y.hier_name || x.bindings != y.bindings ||
+                x.process_pos != y.process_pos) {
                 return false;
             }
         }
@@ -962,6 +984,18 @@ private:
             }
         }
         d_.vif_units = std::move(vif);
+        // The instances of a merged unit share one entry.
+        for (std::vector<UnitFunctionRef>& method : d_.vif_methods) {
+            std::vector<UnitFunctionRef> merged;
+            for (const UnitFunctionRef& ref : method) {
+                const UnitFunctionRef c{ .unit = to(ref.unit), .fn = ref.fn };
+                if (std::ranges::none_of(merged,
+                                         [&](const UnitFunctionRef& m) { return m.unit == c.unit && m.fn == c.fn; })) {
+                    merged.push_back(c);
+                }
+            }
+            method = std::move(merged);
+        }
         d_.units     = std::move(kept);
     }
 

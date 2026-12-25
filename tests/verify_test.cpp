@@ -518,10 +518,8 @@ TEST_CASE("verify: an override mark names a Store and lvalues of signals before 
     const Index ap  = t.b.store(dst, k, kLoc);
     t.b.mark_override(ap, OverrideKind::ForceApply, state);
     const Place val = t.signal(u32);
-    const Index sa  = t.b.store(dst, k, kLoc);
-    t.b.mark_override(sa, OverrideKind::SiteApply, state, val);
-    const Index rs = t.b.store(dst, k, kLoc);
-    t.b.mark_override(rs, OverrideKind::Resolve);
+    const Index rs  = t.b.store(dst, k, kLoc);
+    t.b.mark_override(rs, OverrideKind::Resolve, state, val);
     CHECK(t.verified().empty());
 }
 

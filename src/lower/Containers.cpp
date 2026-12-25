@@ -465,10 +465,11 @@ std::optional<ir::Index> Lowerer::lower_iterator_index(const CallExpression& cal
         return std::nullopt;
     }
     if (args.size() > 1 &&
-        const_uint(*args[1], "the dimension argument of an iterator index method (LRM 7.12.1)") != 1) {
-        // TODO: `item.index(d)` for d > 1 needs multidimensional array
-        // manipulation methods, which need multidimensional dynamic arrays.
-        unsupported("the iterator index method is only supported for dimension 1");
+        const_uint(*args[1], "the dimension argument of an iterator index method (LRM 7.12.4)") != 1) {
+        // LRM 7.12.4: an array method iterator visits dimension 1 only, so it
+        // has no index for any other dimension.
+        cur_range_ = call.sourceRange;
+        illegal("the iterator index method is only valid for dimension 1 (LRM 7.12.4)");
     }
     for (size_t k = iter_stack_.size(); k-- > 0;) {
         if (iter_stack_[k].var == &sym) {
@@ -615,6 +616,15 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
                 "' needs a `with` clause whose value can be compared: the relational operators are not "
                 "defined for an unpacked struct or array (LRM 7.12.1, 7.12.3)");
     }
+    if ((name == "min" || name == "max" || name == "unique" || name == "unique_index") && !kty.isNumeric() &&
+        !kty.getCanonicalType().isString()) {
+        // LRM 7.12.1: min, max, unique and unique_index require relational operators
+        // (<, >, ==), which are not defined for class handles (8.4), chandles, events
+        // or virtual interfaces.
+        cur_range_ = iter_expr != nullptr ? iter_expr->sourceRange : call.sourceRange;
+        illegal("array method '" + std::string(name) +
+                "' needs a `with` clause whose value has relational operators defined (LRM 7.12.1)");
+    }
     const ir::Ref   i32   = make_int_type(32, false);
     const ir::Ref   bit1  = make_int_type(1, false);
     const ir::Index one1  = b.constant(module_.pool.put_int(bit1, 1), l);
@@ -642,14 +652,11 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
     std::optional<ir::Place> res;
     TempCell  acc;
     if (is_red) {
-        // The fold's identity, so a one-element array reduces to that element:
-        // 0 for sum / or / xor, 1 for product, all ones for and. An EMPTY array
-        // does not yield the identity though -- see the return below.
-        acc                      = make_temp_cell(rty, "arrm_acc");
-        const ir::Index seed     = b.constant(module_.pool.put_int(rty, name == "product" ? 1 : 0), l);
-        const ir::Place acc_lv   = acc.lv(b, l);
-        const ir::Index acc_init = name == "and" ? b.unary(T::Bnot, seed, l) : seed;
-        b.assign(acc_lv, acc_init, l);
+        // The first element starts the fold: LRM 7.12.3 returns the operator applied to all
+        // the elements, which for one element is that element. The zero is read only by the
+        // empty-array return below; a non-empty array overwrites it on its first element.
+        acc = make_temp_cell(rty, "arrm_acc");
+        b.assign(acc.lv(b, l), b.constant(module_.pool.put_int(rty, 0), l), l);
     } else {
         res = make_arg_temp(rty, b, l);
         b.container_delete(*res, l);
@@ -680,7 +687,8 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
             const ir::Index acc_now = b.load(acc.lv(b, l), l);
             const ir::Index widened = b.convert(v, rty, call.type->isSigned(), l);
             const ir::Index folded  = b.binary(op, acc_now, widened, l);
-            b.assign(acc_lv, folded, l);
+            const ir::Index first   = b.binary(T::Eq, k, b.constant(module_.pool.put_int(i32, 0), l), l);
+            b.assign(acc_lv, b.select(first, widened, folded, l), l);
         } else if (minmax) {
             const ir::Index key        = walk_key(w, k, b, l);
             const bool      key_signed = kty.isSigned();
@@ -775,9 +783,8 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
     if (!is_red) {
         return *res;
     }
-    // An empty array reduces to 0, not to the fold's identity -- LRM 7.12.3 does
-    // not say, and Verilator answers 0 for all five, including `product` and
-    // `and` (docs/LRM_NOTES.md, note 8).
+    // An empty array reduces to 0 -- LRM 7.12.3 does not say, and Verilator answers
+    // 0 for all five, including `product` and `and` (docs/LRM_NOTES.md, note 8).
     const ir::Index n     = b.load(w.bound.lv(b, l), l);
     const ir::Index empty = b.binary(T::Eq, n, b.constant(module_.pool.put_int(i32, 0), l), l);
     const ir::Index zero  = b.constant(module_.pool.put_int(rty, 0), l);
@@ -1709,7 +1716,7 @@ ir::Index Lowerer::stream_to_string(std::span<const StreamChunk> chunks, hir::Bu
                 if (!c.elem_is_str) {
                     check_stream_byte_multiple(c.width);
                 }
-                emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
+                emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
                     const ir::Index v = b.load(elem, l);
                     if (c.elem_is_str) {
                         append_str(v);
@@ -1732,10 +1739,15 @@ ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
     using T           = hir::Inst::Tag;
     const ir::Ref i32 = make_int_type(32, false);
     ir::Index     total{};
+    // A character is 8 bits (LRM 11.4.14), so n characters are 8n bits: 8n / g granules of g bits.
+    const auto granules_of_chars = [&](ir::Index chars) {
+        const ir::Index bits = b.binary(T::Mul, chars, b.constant(module_.pool.put_int(i32, 8), l), l);
+        return b.binary(T::UDiv, bits, b.constant(module_.pool.put_int(i32, g), l), l);
+    };
     for (const StreamChunk& c : chunks) {
         ir::Index add{};
         if (c.kind == StreamChunk::Kind::Str) {
-            add = b.convert(b.unary(T::StrLen, c.value, l), i32, true, l);
+            add = granules_of_chars(b.convert(b.unary(T::StrLen, c.value, l), i32, true, l));
         } else if (c.kind == StreamChunk::Kind::Fixed) {
             add = b.constant(module_.pool.put_int(i32, c.width / g), l);
         } else if (c.elem_is_str) {
@@ -1744,8 +1756,9 @@ ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
             const ir::Place acc_lv   = acc.lv(b, l);
             const ir::Index acc_init = b.constant(module_.pool.put_int(i32, 0), l);
             b.assign(acc_lv, acc_init, l);
-            emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
-                const ir::Index len  = b.convert(b.unary(T::StrLen, b.load(elem, l), l), i32, true, l);
+            emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
+                const ir::Index len =
+                  granules_of_chars(b.convert(b.unary(T::StrLen, b.load(elem, l), l), i32, true, l));
                 const ir::Place slot = acc.lv(b, l);
                 const ir::Index cur  = b.load(acc.lv(b, l), l);
                 const ir::Index next = b.binary(T::Add, cur, len, l);

@@ -1,0 +1,93 @@
+diff --git a/include/slang/ast/expressions/SelectExpressions.h b/include/slang/ast/expressions/SelectExpressions.h
+index 75ffb2e..b0d4240 100644
+--- a/include/slang/ast/expressions/SelectExpressions.h
++++ b/include/slang/ast/expressions/SelectExpressions.h
+@@ -41,7 +41,8 @@ public:
+     bool isEquivalentImpl(const ElementSelectExpression& rhs) const;
+ 
+     std::optional<ConstantRange> evalIndex(EvalContext& context, const ConstantValue& val,
+-                                           ConstantValue& associativeIndex, bool& softFail) const;
++                                           ConstantValue& associativeIndex, bool& softFail,
++                                           bool isLValue = false) const;
+ 
+     void serializeTo(ASTSerializer& serializer) const;
+ 
+diff --git a/source/ast/builtins/ArrayMethods.cpp b/source/ast/builtins/ArrayMethods.cpp
+index f858418..5a41158 100644
+--- a/source/ast/builtins/ArrayMethods.cpp
++++ b/source/ast/builtins/ArrayMethods.cpp
+@@ -765,7 +765,8 @@ public:
+             return nullptr;
+ 
+         auto target = lval.resolve();
+-        SLANG_ASSERT(target && target->isQueue());
++        if (!target || !target->isQueue())
++            return args[0]->type->getArrayElementType()->getDefaultValue();
+ 
+         auto& q = *target->queue();
+         if (q.empty()) {
+@@ -825,7 +826,8 @@ public:
+             return nullptr;
+ 
+         auto target = lval.resolve();
+-        SLANG_ASSERT(target && target->isQueue());
++        if (!target || !target->isQueue())
++            return NullConstant;
+ 
+         auto& q = *target->queue();
+         if (front)
+@@ -887,7 +889,8 @@ public:
+             return nullptr;
+ 
+         auto target = lval.resolve();
+-        SLANG_ASSERT(target && target->isQueue());
++        if (!target || !target->isQueue())
++            return NullConstant;
+ 
+         auto& q = *target->queue();
+         std::optional<int32_t> index = ci.integer().as<int32_t>();
+@@ -933,7 +936,9 @@ public:
+             return nullptr;
+ 
+         auto target = lval.resolve();
+-        SLANG_ASSERT(target && target->isQueue());
++        if (!target || !target->isQueue())
++            return NullConstant;
++
+         auto& q = *target->queue();
+ 
+         // If no arguments, clear the queue.
+diff --git a/source/ast/expressions/SelectExpressions.cpp b/source/ast/expressions/SelectExpressions.cpp
+index 0f95ae2..1376ae5 100644
+--- a/source/ast/expressions/SelectExpressions.cpp
++++ b/source/ast/expressions/SelectExpressions.cpp
+@@ -275,7 +275,7 @@ LValue ElementSelectExpression::evalLValueImpl(EvalContext& context) const {
+ 
+     bool softFail = false;
+     ConstantValue associativeIndex;
+-    auto range = evalIndex(context, loadedVal, associativeIndex, softFail);
++    auto range = evalIndex(context, loadedVal, associativeIndex, softFail, /* isLValue */ true);
+     if (!range && associativeIndex.bad()) {
+         if (!softFail)
+             return nullptr;
+@@ -313,7 +313,8 @@ LValue ElementSelectExpression::evalLValueImpl(EvalContext& context) const {
+ std::optional<ConstantRange> ElementSelectExpression::evalIndex(EvalContext& context,
+                                                                 const ConstantValue& val,
+                                                                 ConstantValue& associativeIndex,
+-                                                                bool& softFail) const {
++                                                                bool& softFail,
++                                                                bool isLValue) const {
+     auto prevQ = context.getQueueTarget();
+     if (val.isQueue())
+         context.setQueueTarget(&val);
+@@ -367,7 +368,9 @@ std::optional<ConstantRange> ElementSelectExpression::evalIndex(EvalContext& con
+ 
+     if (val) {
+         size_t maxIndex = val.size();
+-        if (val.isQueue())
++        // Only a write may address q[$+1] to append (IEEE 1800-2023 7.10.1);
++        // a read past q[$] yields the Table 7-1 default.
++        if (isLValue && val.isQueue())
+             maxIndex++;
+ 
+         if (*index < 0 || size_t(*index) >= maxIndex) {

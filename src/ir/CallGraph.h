@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -14,7 +15,7 @@ namespace clotho::ir {
 
 // A set of edge kinds is the bitwise or of its members.
 enum class EdgeKind : uint8_t {
-    Direct      = 1 << 0, // Call, TaskCall
+    Direct      = 1 << 0, // Call, TaskCall; a call through a virtual interface, every body it can run
     VirtualHead = 1 << 1, // CallVirtual, TaskCallVirtual: VirtualCallInfo::func only
     VirtualAll  = 1 << 2, // every override the receiver's static class can dispatch to (LRM 8.20, 8.26)
     ForkChild   = 1 << 3, // Fork
@@ -42,6 +43,17 @@ constexpr EdgeKind operator|(EdgeKind a, EdgeKind b) {
 constexpr bool intersects(EdgeKind a, EdgeKind b) {
     return (static_cast<uint8_t>(a) & static_cast<uint8_t>(b)) != 0;
 }
+
+// What running an instruction can do to the thread that runs it, besides go on.
+enum class Stop : uint8_t {
+    Run     = 1 << 0, // $finish, $stop, a fatal $fatal
+    Thread  = 1 << 1, // `kill`, `$exit`
+    Block   = 1 << 2, // `disable` of a block the thread may be in
+    Suspend = 1 << 3, // `suspend`
+};
+
+// The one Stop `i` can do, or nothing.
+std::optional<Stop> stop_of(const Ir& ir, Index i);
 
 // No function.
 inline constexpr FunctionId kNoFunction{ UINT32_MAX };

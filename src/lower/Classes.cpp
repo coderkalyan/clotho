@@ -215,7 +215,6 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             return cached->second;
         }
     }
-    check_default_base_ctor(clt);
     t.element         = base_ref;
     const ir::Ref ref = module_.pool.put(ir::Item{ t });
     bind_class_type(clt, ref);
@@ -903,17 +902,35 @@ ir::FunctionId Lowerer::pure_stub_id(const slang::ast::MethodPrototypeSymbol& pr
 // called: it only supplies the CallVirtual / TaskCallVirtual FunctionType and
 // result type for a dispatch resolved to the pure method on an abstract handle.
 void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir::FunctionId id) {
-    const auto&             owner = proto.getParentScope()->asSymbol().as<slang::ast::ClassType>();
+    const auto& owner = proto.getParentScope()->asSymbol().as<slang::ast::ClassType>();
+    build_signature_stub(id,
+                         proto,
+                         std::string(proto.name) + ".pure",
+                         lower_class_type(owner),
+                         proto.getArguments(),
+                         proto.getReturnType(),
+                         proto.subroutineKind == slang::ast::SubroutineKind::Task);
+}
+
+void Lowerer::build_signature_stub(ir::FunctionId                                           id,
+                                   const Symbol&                                            decl,
+                                   std::string                                              name,
+                                   std::optional<ir::Ref>                                   this_type,
+                                   std::span<const slang::ast::FormalArgumentSymbol* const> formals,
+                                   const slang::ast::Type&                                  result,
+                                   bool                                                     is_task) {
     std::vector<ir::Ref>    param_types;
     std::vector<ir::ArgDir> arg_dirs;
     std::vector<ir::Ref>    local_types;
     // `this` + each formal occupies a frame Local (index == param index), which
     // the backend's emit_copyin copies the parameter into — mirroring
     // build_function. The return Local follows.
-    param_types.push_back(lower_class_type(owner)); // `this`
-    arg_dirs.push_back(ir::ArgDir::In);
-    local_types.push_back(param_types.back());
-    for (const slang::ast::FormalArgumentSymbol* fa : proto.getArguments()) {
+    if (this_type) {
+        param_types.push_back(*this_type);
+        arg_dirs.push_back(ir::ArgDir::In);
+        local_types.push_back(*this_type);
+    }
+    for (const slang::ast::FormalArgumentSymbol* fa : formals) {
         const ir::Ref pt = lower_type(fa->getType());
         param_types.push_back(pt);
         arg_dirs.push_back(to_arg_dir(fa->direction));
@@ -923,15 +940,13 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
     // void type, so the void path below already emits the right body — but it is a
     // coroutine, and `is_task` on the Function record is what selects a task's
     // parameters over a function's (ir/plan/Signature.h).
-    // This stub IS the FunctionType a TaskCallVirtual on an abstract handle drives
-    // the concrete override's ramp through (lower_task_call_inst), so the flag has
-    // to mirror build_task's or the call site and the override disagree on the
-    // signature.
-    const bool          is_task     = proto.subroutineKind == slang::ast::SubroutineKind::Task;
-    const bool          is_void     = proto.getReturnType().isVoid();
-    const ir::Ref       return_type = is_void ? module_.pool.void_type : lower_type(proto.getReturnType());
+    // This stub IS the FunctionType a dispatched task call drives the chosen body's
+    // ramp through (lower_task_call_inst), so the flag has to mirror build_task's or
+    // the call site and the body disagree on the signature.
+    const bool          is_void     = result.isVoid();
+    const ir::Ref       return_type = is_void ? module_.pool.void_type : lower_type(result);
     hir::Builder        b(module_);
-    const ir::SourceLoc el = to_source_loc(proto.location);
+    const ir::SourceLoc el = to_source_loc(decl.location);
     if (is_void) {
         b.ret_void(el);
     } else {
@@ -939,17 +954,17 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
         local_types.push_back(return_type);
         const ir::Place rv = b.local(rl, return_type, el);
         // The Ret operand takes build_function's fall-through shape, so the stub's
-        // signature is the one a real override produces.
+        // signature is the one a real body produces.
         b.ret(read(rv, return_type, b, el), el);
     }
     module_.set_function(id,
-                         ir::Function{ .name        = std::string(proto.name) + ".pure",
+                         ir::Function{ .name        = std::move(name),
                                        .return_type = return_type,
                                        .param_types = std::move(param_types),
                                        .arg_dirs    = std::move(arg_dirs),
                                        .local_types = std::move(local_types),
                                        .is_task     = is_task,
-                                       .span        = span_of(proto),
+                                       .span        = span_of(decl),
                                        .ir          = b.finish() });
 }
 
@@ -1039,12 +1054,13 @@ ir::FunctionId Lowerer::virtual_sig_id(const slang::ast::SubroutineSymbol& sub) 
     return pure_stub_id(*proto);
 }
 
-// True if `call` is a `super.method(...)` call (LRM 8.20): a super call binds
-// STATICALLY to the base method, bypassing virtual dispatch. slang lowers it
-// with a null `thisClass` (an implicit `this`), indistinguishable from a bare
-// in-method call at the AST level, so detect it syntactically: the callee name
-// is a scoped name whose left-most component is the `super` handle.
-bool Lowerer::is_super_call(const slang::ast::CallExpression& call) {
+// True if `call` names one class's version of the method, which binds STATICALLY
+// to that method and bypasses virtual dispatch (LRM 8.20): `super.method()`
+// (LRM 8.15) and `Class::method()` (LRM 8.23). slang lowers either with a null
+// `thisClass` (an implicit `this`), indistinguishable from a bare in-method call
+// at the AST level, so detect it syntactically from the callee name. `obj.method()`,
+// `this.method()` and a bare `method()` stay virtual.
+bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
     const slang::syntax::SyntaxNode* s = call.syntax;
     if (s == nullptr) {
         return false;
@@ -1052,10 +1068,19 @@ bool Lowerer::is_super_call(const slang::ast::CallExpression& call) {
     if (s->kind == slang::syntax::SyntaxKind::InvocationExpression) {
         s = s->as<slang::syntax::InvocationExpressionSyntax>().left;
     }
-    while (s != nullptr && s->kind == slang::syntax::SyntaxKind::ScopedName) {
-        s = s->as<slang::syntax::ScopedNameSyntax>().left;
+    if (s == nullptr || s->kind != slang::syntax::SyntaxKind::ScopedName) {
+        return false;
     }
-    return s != nullptr && s->kind == slang::syntax::SyntaxKind::SuperHandle;
+    const auto& scoped = s->as<slang::syntax::ScopedNameSyntax>();
+    if (scoped.separator.kind == slang::parsing::TokenKind::DoubleColon) {
+        return true;
+    }
+    // `this.super.method` is `super.method` too.
+    const slang::syntax::SyntaxNode* qualifier = scoped.left;
+    if (qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::ScopedName) {
+        qualifier = qualifier->as<slang::syntax::ScopedNameSyntax>().right;
+    }
+    return qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::SuperHandle;
 }
 
 // Lower a class `new` expression (LRM 8.7): allocate + power-on the object body
@@ -1321,37 +1346,6 @@ void Lowerer::emit_construction_start(const slang::ast::ClassType&       clt,
         emit_ctor_call(*base.base, base.ctor, base.actuals, handle, b, l);
     }
     emit_class_property_inits(clt, handle, b);
-}
-
-// 8.18 hides a local constructor from subclasses, so the class cannot be extended
-// (8.17 NOTE 1). slang checks every way of reaching it but `default`.
-void Lowerer::check_default_base_ctor(const slang::ast::ClassType& clt) {
-    const slang::ast::SubroutineSymbol* const own = clt.getConstructor();
-    if (own == nullptr || !own->flags.has(slang::ast::MethodFlags::DefaultedSuperArg)) {
-        return;
-    }
-    const slang::ast::ClassType&              base = *base_class_of(clt);
-    const slang::ast::SubroutineSymbol* const ctor = base.getConstructor();
-    if (ctor == nullptr || ctor->visibility != slang::ast::Visibility::Local ||
-        slang::ast::Lookup::isVisibleFrom(*ctor, clt)) {
-        return;
-    }
-    // The `default` is in the extends specifier or in the written argument list.
-    const auto&        extends = *clt.getSyntax()->as<slang::syntax::ClassDeclarationSyntax>().extendsClause;
-    slang::SourceRange where   = extends.sourceRange();
-    if (extends.defaultedArg != nullptr) {
-        where = extends.defaultedArg->sourceRange();
-    } else if (const auto* syntax = own->getSyntax()) {
-        for (const auto* port : syntax->as<slang::syntax::FunctionDeclarationSyntax>().prototype->portList->ports) {
-            if (port->kind == slang::syntax::SyntaxKind::DefaultFunctionPort) {
-                where = port->sourceRange();
-            }
-        }
-    }
-    throw LowerError{ ErrorReason::Illegal,
-                      "'default' cannot call the constructor of class '" + std::string(base.name) +
-                        "': it is declared 'local' (LRM 8.18)",
-                      to_source_span(where) };
 }
 
 bool is_embedded(const slang::ast::CovergroupType& cgt) {

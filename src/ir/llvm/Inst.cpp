@@ -124,9 +124,7 @@ bool BodyEmitter::produces_string_temp(Index i) {
         case Inst::Tag::StrSubstr:
         case Inst::Tag::StrFromPacked:
         case Inst::Tag::Sformatf:
-        case Inst::Tag::EnumName:
-        case Inst::Tag::ContainerFmtP:
-        case Inst::Tag::TaggedFmtP:
+        case Inst::Tag::FormatP:
         case Inst::Tag::StrRepl:
             return true;
         // `p.get_randstate()` renders a fresh string (LRM 9.7); every other
@@ -916,15 +914,18 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::StrAtohex:
         case Inst::Tag::StrAtooct:
         case Inst::Tag::StrAtobin: {
-            using T          = Inst::Tag;
-            const T tag      = ir_->tag(i);
-            auto    fn       = tag == T::StrAtoi    ? RUNTIME_FN(rt_string_atoi)
-                              : tag == T::StrAtohex ? RUNTIME_FN(rt_string_atohex)
-                              : tag == T::StrAtooct ? RUNTIME_FN(rt_string_atooct)
-                                                    : RUNTIME_FN(rt_string_atobin);
-            llvm::Value* v = b_.CreateCall(fn, { str_of(p.unary) });
-            // LRM 6.16.9: the result is an `integer`, 4-state though never x or z.
-            set_value(i, known_plane(v, type_of(i).four_state));
+            using T            = Inst::Tag;
+            const T       tag  = ir_->tag(i);
+            const int32_t base = tag == T::StrAtoi ? 10 : tag == T::StrAtohex ? 16 : tag == T::StrAtooct ? 8 : 2;
+            // LRM 6.16.9: the result is a 4-state `integer`; the runtime writes its planes.
+            llvm::Value* must = entry_alloca(b_.getInt32Ty(), "str.atoi.must");
+            llvm::Value* may  = entry_alloca(b_.getInt32Ty(), "str.atoi.may");
+            llvm::Value* z    = entry_alloca(b_.getInt32Ty(), "str.atoi.z");
+            b_.CreateCall(RUNTIME_FN(rt_string_atoi_base), { str_of(p.unary), b_.getInt32(base), must, may, z });
+            set_value(i,
+                      packed(b_.CreateLoad(b_.getInt32Ty(), must),
+                             b_.CreateLoad(b_.getInt32Ty(), may),
+                             b_.CreateLoad(b_.getInt32Ty(), z)));
             return;
         }
         case Inst::Tag::StrAtoreal: {
@@ -981,119 +982,9 @@ void BodyEmitter::lower_inst(Index i) {
                                              alloc_site_global(loc_text(i), "string") });
             return;
         }
-        case Inst::Tag::EnumName: {
-            const auto         info   = ir_->extra_data<EnumNameInfo>(p.op_extra.extra);
-            const auto         start  = static_cast<uint32_t>(info.entries.start);
-            const auto         end    = static_cast<uint32_t>(info.entries.end);
-            constexpr uint32_t stride = sizeof(EnumNameEntry) / sizeof(uint32_t);
-            llvm::Type* const  i32    = b_.getInt32Ty();
-            std::string                  blob; // count * vbytes value bytes
-            std::vector<llvm::Constant*> names, lens;
-            uint32_t                     vbytes = 0;
-            for (uint32_t w = start; w < end; w += stride) {
-                const auto e = ir_->extra_data<EnumNameEntry>(static_cast<ExtraIndex>(w));
-                vbytes       = e.val_len;
-                blob += ir_->extra_bytes(e.val_at, e.val_len);
-                names.push_back(b_.CreateGlobalString(ir_->extra_bytes(e.name_at, e.name_len)));
-                lens.push_back(llvm::ConstantInt::get(i32, e.name_len));
-            }
-            const auto count   = static_cast<uint32_t>(names.size());
-            auto*      ptr_arr = llvm::ArrayType::get(raw_ptr_ty(), count);
-            auto*      len_arr = llvm::ArrayType::get(i32, count);
-            auto*      blob_c  = llvm::ConstantDataArray::get(
-              ctx_, llvm::ArrayRef<uint8_t>(reinterpret_cast<const uint8_t*>(blob.data()), blob.size()));
-            auto make_gv = [&](llvm::Type* ty, llvm::Constant* init, const char* nm) {
-                return new llvm::GlobalVariable(env_->llmod, ty, true, llvm::GlobalValue::InternalLinkage, init, nm);
-            };
-            llvm::Value* vg = make_gv(blob_c->getType(), blob_c, "clotho.enum.vals");
-            llvm::Value* ng = make_gv(ptr_arr, llvm::ConstantArray::get(ptr_arr, names), "clotho.enum.names");
-            llvm::Value* lg = make_gv(len_arr, llvm::ConstantArray::get(len_arr, lens), "clotho.enum.lens");
-            // The value in the layout of a member row: its 1 bits, its x or z
-            // bits and its z bits, each a whole number of bytes.
-            const Plane    v      = value_of(p.op_extra.op);
-            const bool     four   = type_of(p.op_extra.op).four_state;
-            const uint32_t width  = type_of(p.op_extra.op).width;
-            const uint32_t pbytes = vbytes / 3;
-            llvm::Value*   valbuf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), vbytes), "enum.val");
-            llvm::Value*   must   = must_of(v, four);
-            llvm::Value*   planes[3]{ must,
-                                      four ? b_.CreateXor(must, may_of(v, four)) : zero(width),
-                                      four && v.z != nullptr ? v.z : zero(width) };
-            for (uint32_t k = 0; k < 3; ++k) {
-                b_.CreateAlignedStore(cast(planes[k], 8 * pbytes, false),
-                                      b_.CreateConstInBoundsGEP1_32(b_.getInt8Ty(), valbuf, k * pbytes),
-                                      llvm::Align(1));
-            }
-            b_.CreateCall(RUNTIME_FN(rt_enum_name),
-                          { str_of(i),
-                            valbuf,
-                            b_.getInt32(vbytes),
-                            b_.getInt32(count),
-                            vg,
-                            ng,
-                            lg,
-                            b_.getInt32(width),
-                            b_.getInt32(info.fmt_fallback),
-                            b_.getInt32(info.is_signed),
-                            alloc_site_global(loc_text(i), "string") });
+        case Inst::Tag::FormatP:
+            lower_format_p(i);
             return;
-        }
-        case Inst::Tag::ContainerFmtP: {
-            const Guarded box = place(p.op_type.op, Access::Read);
-            b_.CreateCall(RUNTIME_FN(rt_container_format_p),
-                          { str_of(i),
-                            lv_handle_ptr(box, HandleUse::Read),
-                            b_.getInt32(is_queue_type(box.type) ? 1 : 0),
-                            design_.elem_scalar_global(box.type),
-                            alloc_site_global(loc_text(i), "string") });
-            return;
-        }
-        case Inst::Tag::TaggedFmtP: {
-            const auto  info = ir_->extra_data<TaggedFmtInfo>(p.op_extra.extra);
-            const Index val  = p.op_extra.op;
-            // The runtime picks the member by tag and formats it by that member's own
-            // sign (the table below), so the flat value's own is not consulted.
-            const uint32_t     unsigned_flat = 0;
-            llvm::Value* const arr           = build_rt_args({ &val, 1 }, { &unsigned_flat, 1 });
-
-            constexpr uint32_t stride = sizeof(TaggedFmtEntry) / sizeof(uint32_t);
-            llvm::Type* const  i32    = b_.getInt32Ty();
-            std::vector<llvm::Constant*> names, lens, widths, signs;
-            for (uint32_t w = static_cast<uint32_t>(info.members.start);
-                 w < static_cast<uint32_t>(info.members.end); w += stride) {
-                const auto e = ir_->extra_data<TaggedFmtEntry>(static_cast<ExtraIndex>(w));
-                names.push_back(b_.CreateGlobalString(ir_->extra_bytes(e.name_at, e.name_len)));
-                lens.push_back(llvm::ConstantInt::get(i32, e.name_len));
-                widths.push_back(llvm::ConstantInt::get(i32, e.width));
-                signs.push_back(llvm::ConstantInt::get(i32, e.is_signed));
-            }
-            const auto count = static_cast<uint32_t>(names.size());
-
-            auto* const nty = llvm::ArrayType::get(raw_ptr_ty(), count);
-            auto* const uty = llvm::ArrayType::get(i32, count);
-            auto* const ng  = new llvm::GlobalVariable(env_->llmod, nty, /*isConstant=*/true,
-                                                       llvm::GlobalValue::PrivateLinkage,
-                                                       llvm::ConstantArray::get(nty, names),
-                                                       "clotho.tagfmt.names");
-            auto* const lg  = new llvm::GlobalVariable(env_->llmod, uty, /*isConstant=*/true,
-                                                       llvm::GlobalValue::PrivateLinkage,
-                                                       llvm::ConstantArray::get(uty, lens),
-                                                       "clotho.tagfmt.lens");
-            auto* const wg  = new llvm::GlobalVariable(env_->llmod, uty, /*isConstant=*/true,
-                                                       llvm::GlobalValue::PrivateLinkage,
-                                                       llvm::ConstantArray::get(uty, widths),
-                                                       "clotho.tagfmt.widths");
-            auto* const sg  = new llvm::GlobalVariable(env_->llmod, uty, /*isConstant=*/true,
-                                                       llvm::GlobalValue::PrivateLinkage,
-                                                       llvm::ConstantArray::get(uty, signs),
-                                                       "clotho.tagfmt.signs");
-
-            b_.CreateCall(RUNTIME_FN(rt_tagged_format_p),
-                          { str_of(i), arr, b_.getInt32(info.width), b_.getInt32(info.tag_bits),
-                            b_.getInt32(count), ng, lg, wg, sg,
-                            alloc_site_global(loc_text(i), "string") });
-            return;
-        }
         case Inst::Tag::StrFromPacked: {
             // X bits read as 0 because the runtime reads must-bits only.
             const ValueType t   = type_of(p.unary);
@@ -1111,6 +1002,16 @@ void BodyEmitter::lower_inst(Index i) {
             b_.CreateCall(RUNTIME_FN(rt_string_to_packed), { str_of(p.op_type.op), buf, b_.getInt32(to.width) });
             llvm::Value* v = b_.CreateAlignedLoad(int_ty(to.width), buf, llvm::Align(1));
             set_value(i, known_plane(v, to.four_state));
+            return;
+        }
+        case Inst::Tag::StrAppendByte: {
+            const Guarded alv  = place(p.binary.l, Access::Create);
+            llvm::Value*  snap = str_chg_snapshot(alv);
+            b_.CreateCall(RUNTIME_FN(rt_string_append_byte),
+                          { lv_string_ptr(alv, StringUse::Write),
+                            b_.CreateZExt(must_of(p.binary.r), b_.getInt32Ty()),
+                            alloc_site_global(loc_text(i), "string") });
+            str_chg_after(alv, snap);
             return;
         }
         case Inst::Tag::StrAppendPacked: {
@@ -1271,6 +1172,11 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::ExpectWait:
             lower_expect_wait(i);
             return;
+        case Inst::Tag::ExpectWaiting: {
+            llvm::Value* q = expect_queue_ptr(ir_->extra_data<ExpectInfo>(p.extra).monitor);
+            set_value(i, two_val(b_.CreateIsNotNull(b_.CreateLoad(raw_ptr_ty(), q))));
+            return;
+        }
         case Inst::Tag::ExpectWake:
             lower_expect_wake(i);
             return;
@@ -1307,10 +1213,10 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::MonitorOn:
-            b_.CreateCall(RUNTIME_FN(rt_monitor_enable), { b_.getInt32(1) });
+            lower_monitor_on();
             return;
         case Inst::Tag::MonitorOff:
-            b_.CreateCall(RUNTIME_FN(rt_monitor_enable), { b_.getInt32(0) });
+            b_.CreateCall(RUNTIME_FN(rt_monitor_off), {});
             return;
 
         case Inst::Tag::TimeFormat:
@@ -1628,7 +1534,7 @@ llvm::GlobalVariable* DesignEmitter::inst_path_global(uint32_t anchor) {
     auto*              i64    = b_.getInt64Ty();
     auto*              pad_ty = llvm::ArrayType::get(i8, sizeof(rt_string) - sizeof(rt_string_heap) - 1);
     auto*              ty     = llvm::StructType::get(ctx_, { raw_ptr_ty(), i64, i64, pad_ty, i8 }, /*isPacked=*/true);
-    const std::string& path   = tree_[anchor].path;
+    const std::string& path   = tree_[anchor].escaped_path();
     llvm::Module&      root   = root_env_.llmod;
 
     llvm::Constant* text  = llvm::ConstantDataArray::getString(ctx_, path, /*AddNull=*/true);
@@ -2100,7 +2006,7 @@ void BodyEmitter::lower_loop(Index i) {
     lower_region(ir_->region(lp.cond));
     llvm::Value* take = b_.CreateICmpNE(must_of(lp.pred), zero(1));
     // The passing edge gets its own block so a do-while's first pass is not counted as a test outcome.
-    if (has_feedback_probe(i, feedback::ProbeKind::Edge, 0)) {
+    if (feedback_probe(i, feedback::ProbeKind::Edge, 0) != nullptr) {
         auto* take_bb = llvm::BasicBlock::Create(ctx_, "loop.take", fn_);
         tag_site(b_.CreateCondBr(take, take_bb, exit_bb), i);
         b_.SetInsertPoint(take_bb);

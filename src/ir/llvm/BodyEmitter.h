@@ -84,7 +84,7 @@ private:
 
     llvm::Value* str_id_value(Signal sig);
 
-    llvm::Value* intra_id_value(Signal sig);
+    llvm::Value* intra_id_value(const LValue& lv);
 
     llvm::Value* trigger_id_value(Signal sig, uint32_t edge);
 
@@ -268,8 +268,6 @@ private:
     void begin_member(const Ir& ir);
 
     // -- Tasks --
-
-    void arm_body_ctx();
 
     void bind_ref_formals();
 
@@ -494,10 +492,7 @@ private:
 
     void tag_site(llvm::Instruction* br, Index inst, std::span<const uint32_t> case_arms = {});
 
-    struct GenBranch {
-        int64_t  slot  = -1;
-        uint32_t owner = 0;
-    };
+    using GenBranch = std::optional<FeedbackPlan::Counter>;
     GenBranch gen_cond_br(llvm::Value* cond, llvm::BasicBlock* taken, llvm::BasicBlock* other, llvm::MDNode* fallback);
 
     // Bump `g`'s taken counter at the insert point (the head of its taken edge).
@@ -507,8 +502,17 @@ private:
     // Entry probes read (feedback::Body::entry_from), when it has one.
     void emit_group_count(uint32_t g);
 
-    // Whether the body being lowered has the probe (`inst`, `kind`, `edge`).
-    bool has_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0) const;
+    // The probe of the body being lowered, or null.
+    const feedback::Probe* feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0) const;
+
+    // The body being lowered, null when it has nothing to report, or for the second when a run is
+    // not counted.
+    const FeedbackPlan::Place* feedback_place() const;
+    const FeedbackPlan::Place* counted_place() const;
+
+    void emit_count(FeedbackPlan::Counter counter, const char* name);
+
+    llvm::SmallVector<llvm::Metadata*, 4> site_name(const FeedbackPlan::Place& place, uint32_t inst, uint32_t seq);
 
     // Bump the probe (`inst`, `kind`, `edge`) of the body being lowered at the insert
     // point; nothing when the body has no such probe.
@@ -1061,6 +1065,8 @@ private:
 
     void lower_queue_push(Index i, bool front);
 
+    void lower_format_p(Index i);
+
     void lower_queue_pop(Index i, bool front);
 
     void lower_queue_insert(Index i);
@@ -1336,18 +1342,24 @@ private:
 
     void lower_reactive_pend(Index i);
 
+    void lower_monitor_on();
+
     llvm::Value* expect_queue_ptr(uint32_t monitor);
 
     llvm::Value* expect_trace_id(uint32_t monitor);
-    llvm::Value*      expect_handle_slot(llvm::Value* queue, llvm::Value* idx);
-
     void lower_expect_wait(Index i);
 
     void lower_expect_wake(Index i);
 
     void emit_finish_exit();
 
-    void emit_finish_check(bool callee_may_finish);
+    // Leave the body if what just ran in this thread finished the run or marked the thread
+    // for abort, as `stops` says it may.
+    void emit_stop_check(DesignQueries::Stops stops);
+
+    void emit_finish_check();
+
+    void emit_kill_check();
 
     void lower_finish(Index i);
 
@@ -1480,7 +1492,11 @@ private:
     struct StringDest {
         llvm::Value* str;
     };
-    using TaskDest = std::variant<VectorDest, StringDest>;
+    struct RealDest {
+        llvm::Value* real; // a double, or a float when `width` is 32
+        uint32_t     width;
+    };
+    using TaskDest = std::variant<VectorDest, StringDest, RealDest>;
     TaskDest task_dest(Index i);
 
     void store_scan_arg(Index i, llvm::Value* arg, const TaskDest& dst);
@@ -1622,6 +1638,14 @@ private:
 
     llvm::Value* load_vtable_callee(const VirtualCallInfo& vci, Index at);
 
+    // What a dispatched call runs and the record it passes it, after the null check of its
+    // handle.
+    std::pair<llvm::Value*, llvm::Value*> dispatched_callee(const VirtualCallInfo& vci, Index at);
+
+    // The field of method `method` of Module::vif_methods in `record`, the record of
+    // one of its instances.
+    llvm::Value* load_iface_method(llvm::Value* record, uint32_t method);
+
     void lower_virtual_call_inst(Index i);
 
     void lower_call_common(Index i, FunctionId id, llvm::Value* callee, llvm::Value* record, ExtraSlice actuals);
@@ -1635,7 +1659,8 @@ private:
 
     Plane dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w);
 
-    // The svVecVal scratch C wrote for a fixed array, to be unpacked into its slots.
+    // The C copy of a fixed array's elements, unpacked into its slots when C returns. `reverse`
+    // is a descending range; `scalar` is a named scalar, copied as its C type.
     struct OaMarshal {
         llvm::Value*      buf;
         llvm::StructType* slot; // element slot type
@@ -1644,6 +1669,8 @@ private:
         uint32_t          nch;
         bool              has_z;
         bool              is_logic;
+        bool              reverse;
+        bool              scalar;
     };
 
     // An `output` / `inout` open-array actual, finished when C returns.
@@ -1658,13 +1685,29 @@ private:
 
     OaWriteBack dpi_oa_written(const LValue& actual, llvm::Value* data, llvm::Value* bytes);
 
+    llvm::Value* dpi_oa_heap_buf(uint64_t bytes, std::vector<llvm::Value*>& heap);
+
     llvm::Value* dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool is_logic, llvm::Value* flat);
 
-    void emit_dpi_oa_pack_ir(llvm::Value* storage, llvm::Value* buf, llvm::StructType* slot,
-                             uint32_t n, uint32_t ew, uint32_t nch, bool has_z, bool is_logic);
+    void emit_dpi_oa_pack_ir(llvm::Value*      storage,
+                             llvm::Value*      buf,
+                             llvm::StructType* slot,
+                             uint32_t          n,
+                             uint32_t          ew,
+                             uint32_t          nch,
+                             bool              has_z,
+                             bool              is_logic,
+                             bool              reverse);
 
-    void emit_dpi_oa_unpack_ir(llvm::Value* buf, llvm::Value* storage, llvm::StructType* slot,
-                               uint32_t n, uint32_t ew, uint32_t nch, bool has_z, bool is_logic);
+    void emit_dpi_oa_unpack_ir(llvm::Value*      buf,
+                               llvm::Value*      storage,
+                               llvm::StructType* slot,
+                               uint32_t          n,
+                               uint32_t          ew,
+                               uint32_t          nch,
+                               bool              has_z,
+                               bool              is_logic,
+                               bool              reverse);
 
     llvm::Value* emit_svopen(llvm::Value* data, llvm::Value* left, llvm::Value* right,
                              llvm::Value* nelem, llvm::Value* elem_bytes, llvm::Value* ew,
@@ -1673,8 +1716,11 @@ private:
     llvm::Value* build_dpi_dynarray_desc(const LValue& lv, DpiCType elem_ct, ArgDir dir,
                                          std::vector<OaWriteBack>& backs);
 
-    llvm::Value* build_dpi_open_array_desc(Index a, DpiCType elem_ct, ArgDir dir,
-                                           std::vector<OaWriteBack>& backs);
+    llvm::Value* build_dpi_open_array_desc(Index                      a,
+                                           DpiCType                   elem_ct,
+                                           ArgDir                     dir,
+                                           std::vector<OaWriteBack>&  backs,
+                                           std::vector<llvm::Value*>& heap);
 
     // Save/restore (not set/clear) because import tasks can nest.
     struct DpiCallerSave {
@@ -1688,7 +1734,8 @@ private:
 
     void dpi_restore_caller(const DpiCallerSave& saved);
 
-    void lower_dpi_call(Index i, const CallInfo& ci, const Function& f);
+    // `scope` is the svScope of a context import, where the call site does not fix it.
+    void         lower_dpi_call(Index i, const CallInfo& ci, const Function& f, llvm::Value* scope = nullptr);
     llvm::Value* dpi_scope_value(FunctionId callee);
 
     struct ExpOut {
@@ -1990,8 +2037,6 @@ private:
 
     llvm::Value* emit_abort_pending();
 
-    void emit_wait_abort_exit(llvm::BasicBlock* leave);
-
     llvm::Value* proc_arg();
 
     // The address of member `M` of the rt_proc at `pcb`.
@@ -2002,7 +2047,11 @@ private:
 
     llvm::Value* proc_pcb_slot(uint32_t proc_index);
 
-    llvm::Value* program_root_pcb(llvm::Value* inst);
+    // End what the `initial`s of program instance `inst` forked (LRM 24.3), and with
+    // `with_self` the `initial`s too (24.7).
+    void emit_program_kill(uint32_t inst, bool with_self);
+
+    llvm::GlobalVariable* program_initials_table();
 
     void emit_proc_state(uint32_t from, uint32_t to);
 
@@ -2020,6 +2069,17 @@ private:
     // completion does it, for the trace (null: not known).
     void emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who);
 
+    // Take every node of the list starting at `head` off it and `push` each thread that is
+    // not queued already.
+    void emit_wake_list(llvm::Value* head, llvm::function_ref<void(llvm::Value* thread)> push);
+
+    // Branch away while the run is finishing, leaving the insert point in the code to skip;
+    // returns the block to close it into, or null in a body that cannot end while finishing.
+    // Call it after the body is lowered, when `has_finish_exit_` is known.
+    llvm::BasicBlock* emit_unless_finishing();
+
+    void emit_wait_link(llvm::Value* node, llvm::Value* headp, llvm::Value* handle);
+
     void emit_proc_complete();
 
     void emit_pcb_acts_link();
@@ -2028,21 +2088,24 @@ private:
 
     llvm::BasicBlock* proc_abort_exit() const;
 
-    void emit_proc_abort_poll();
-
     void emit_polls_with_suspend();
 
-    void lower_proc_kill(llvm::Value* target, bool with_self, bool branch_on_self = true);
+    void emit_proc_wake_marked(llvm::Value* chain);
+
+    void lower_proc_kill(llvm::Value* target, bool with_self);
 
     llvm::Value* proc_wait_node();
 
     void lower_proc_query(Index i);
 
-    void emit_proc_park_while_suspended();
-
     void emit_proc_suspend(llvm::Value* pcb);
 
     void emit_proc_resume(llvm::Value* pcb);
+
+    void emit_proc_wait_woken(llvm::Value*               detached,
+                              llvm::function_ref<void()> drop,
+                              llvm::BasicBlock*          park,
+                              llvm::BasicBlock*          done);
 
     void lower_wait_fork();
 
@@ -2120,6 +2183,8 @@ private:
     bool runs_once_     = false;
     // LRM 24.3.
     bool in_program_body_ = false;
+    // Set once this body has a way out for a finishing run (emit_finish_exit).
+    bool has_finish_exit_ = false;
     // LRM 24.3.1. Kept separate from in_program_body_ (only `initial` counts toward implicit finish).
     bool in_reactive_home_body_ = false;
     bool in_reactive_home_fn_   = false;

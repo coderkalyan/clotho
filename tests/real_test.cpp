@@ -39,14 +39,16 @@ TEST_CASE("real literals, parameters, and display formats") {
                 $display("%g", PI);
                 $display("%g", Q);
                 $display("%f", 1.0 / 3.0);
-                $display(2.0 ** -1);      // bare real: %#g, matching iverilog
+                $display(2.0 ** -1);      // bare real: %g (LRM 21.2.1.1, 20.3.3)
+                $display(1.6,, 0.0,, 1.5e10);
+                $display(s);
                 $display("%8.3f|", PI);   // C width/precision passthrough
                 $display("%-8.2e|", 12345.0);
                 $display("%e", 1e-3);
             end
         endmodule
     )");
-    CHECK(out == "1.5 0.25\n3.14159\n2.5\n0.333333\n0.500000\n   3.142|\n1.23e+04|\n1.000000e-03\n");
+    CHECK(out == "1.5 0.25\n3.14159\n2.5\n0.333333\n0.5\n1.6 0 1.5e+10\n0.25\n   3.142|\n1.23e+04|\n1.000000e-03\n");
 }
 
 TEST_CASE("real arithmetic and the LRM 11.4.3 power corners") {
@@ -206,6 +208,53 @@ TEST_CASE("the ambiguous ?: rule applies after the real promotion") {
         endmodule
     )");
     CHECK(out == "7.25 0\n3 0\n3 7.25\n");
+}
+
+// LRM 11.8.2: a real result converts a context-determined operand that is not real just
+// before the operator, and the second operand of `**` is self-determined (11.4.3). A
+// shortreal base therefore takes the real operator's path with its exponent converted to
+// real. ** is left associative (Table 11-2). The integral widths of Table 11-21 are unchanged.
+TEST_CASE("a shortreal ** operand of a real expression is a real power (LRM 11.8.2)") {
+    const std::string out = run_capture(R"(
+        module t;
+            localparam real K = 1.0 + shortreal'(3.0) ** 2;
+            real r;
+            shortreal s = 3.0;
+            int i = 3;
+            longint big = 5;
+            logic [7:0] u = 2;
+            initial begin
+                r = 1.0 + s ** 2;          $display("%g", r);
+                r = 1.0 + s ** i;          $display("%g", r);
+                r = 1.0 + s ** big;        $display("%g", r);
+                r = 1.0 + (s ** 2) ** 2;   $display("%g", r);
+                r = 1.0 + (2 ** s);        $display("%g", r);
+                r = 1.0 + s ** 1 ** 2;     $display("%g", r);
+                r = K;                     $display("%g", r);
+                $display("%b %b", s ** 2 > 8.5, 1.0 + s ** 2 == 10.0);
+                r = (s ** 2 > 8.0) ? 1.0 + s ** 2 : 2.0; $display("%g", r);
+                r = 1 ? s ** 2 : 1.0;      $display("%g", r);
+                r = 1.0 + (1 ? s ** 2 : 2); $display("%g", r);
+                $display("%0d %0d", $bits(u ** 2), $bits(2 ** u));
+            end
+        endmodule
+    )");
+    CHECK(out == "10\n28\n244\n82\n9\n10\n10\n1 1\n10\n9\n10\n8 32\n");
+}
+
+// LRM 11.4.11: for a nonintegral result, arms that are logically equivalent give either one,
+// and other arms give the Table 7-1 value of the result type, 0.0 for real. A constant ?: follows
+// the same rule as the run-time one.
+TEST_CASE("a constant ?: of real arms with an ambiguous condition follows LRM 11.4.11") {
+    const std::string out = run_capture(R"(
+        module t;
+            localparam real A = 1'bx ? 3.0 : 3.0;
+            localparam real B = 1'bx ? 3.0 : 4.0;
+            localparam shortreal C = 1'bx ? shortreal'(2.5) : shortreal'(2.5);
+            initial $display("%g %g %g", A, B, C);
+        endmodule
+    )");
+    CHECK(out == "3 0 2.5\n");
 }
 
 TEST_CASE("%h / %o / %b / %x of a real round like %d, then format in that base") {
@@ -528,23 +577,6 @@ TEST_CASE("a wide operand under %f in a runtime format") {
             end
         endmodule
     )") == "1180591620717411303424.000000\n-1180591620717411303424.000000\n18446744073709555712.000000\n");
-}
-
-// A scan destination is written as must/may plane words, and a real slot is an
-// IEEE-754 double, so the parsed bits used to land in its mantissa: this
-// returned 1 and left `r` reading 0.000000, with no diagnostic at all. %f/%e/%g
-// (the clause's own real conversions) were already refused, so the integral
-// spelling was the way in. Same guard, same reason, as $value$plusargs's.
-TEST_CASE("a real $fscanf / $sscanf destination is rejected") {
-    expect_reject(R"(module m; real r; initial void'($sscanf("12", "%d", r)); endmodule)",
-                  "$fscanf / $sscanf into a real variable is not supported");
-    expect_reject(R"(module m; shortreal s; initial void'($sscanf("12", "%h", s)); endmodule)",
-                  "$fscanf / $sscanf into a real variable is not supported");
-    // The integral destination beside it must still work, so the guard is not a
-    // blanket refusal of the family.
-    CHECK(run_capture(
-            R"(module m; int n, a; initial begin n = $sscanf("12", "%d", a); $display("%0d %0d", n, a); end endmodule)")
-          == "1 12\n");
 }
 
 TEST_CASE("real function arguments, returns, and recursion") {

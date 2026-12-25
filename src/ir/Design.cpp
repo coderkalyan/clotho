@@ -34,6 +34,8 @@ struct FlatInstance {
     uint32_t slot   = kNone;
     // InstanceScope name: the root's name or the slot's.
     std::string name;
+    // Escaped hierarchical name segment for `%m` (LRM 5.6.1, 23.6).
+    std::string hier_name;
     // Flat signal name prefix.
     std::string prefix;
     // InstanceScope id, or Process::no_scope for a Static unit's instance.
@@ -114,7 +116,7 @@ private:
         root_inst_.reserve(d_.roots.size());
         instances_of_.resize(d_.units.size());
         for (const Root& r : d_.roots) {
-            const uint32_t ri = add_instance(r.unit, kNone, kNone, r.name, r.prefix);
+            const uint32_t ri = add_instance(r.unit, kNone, kNone, r.name, r.hier_name, r.prefix);
             root_inst_.push_back(ri);
 
             // (instance, next slot to expand)
@@ -131,23 +133,30 @@ private:
                 const ChildSlot& cs     = u.children[slot];
                 assert(d_.unit(cs.unit).kind == UnitKind::Module && "only a module-like body is instantiated");
                 assert(cs.bindings.size() == d_.unit(cs.unit).bound_ports.size());
-                const uint32_t ci = add_instance(cs.unit, parent, slot, cs.name, insts_[parent].prefix + cs.name + ".");
+                const uint32_t ci =
+                  add_instance(cs.unit, parent, slot, cs.name, cs.hier_name, insts_[parent].prefix + cs.name + ".");
                 insts_[parent].children[slot] = ci;
                 stack.emplace_back(ci, 0);
             }
         }
     }
 
-    uint32_t add_instance(UnitId unit, uint32_t parent, uint32_t slot, std::string name, std::string prefix) {
+    uint32_t add_instance(UnitId      unit,
+                          uint32_t    parent,
+                          uint32_t    slot,
+                          std::string name,
+                          std::string hier_name,
+                          std::string prefix) {
         const Unit&    u  = d_.unit(unit);
         const uint32_t ii = static_cast<uint32_t>(insts_.size());
         assert(u.kind == UnitKind::Module || parent == kNone);
         FlatInstance fi;
-        fi.unit   = unit;
-        fi.parent = parent;
-        fi.slot   = slot;
-        fi.name   = std::move(name);
-        fi.prefix = std::move(prefix);
+        fi.unit      = unit;
+        fi.parent    = parent;
+        fi.slot      = slot;
+        fi.name      = std::move(name);
+        fi.hier_name = std::move(hier_name);
+        fi.prefix    = std::move(prefix);
         if (u.kind == UnitKind::Module) {
             fi.scope = m_.alloc_scope_id();
         }
@@ -531,10 +540,6 @@ private:
                 copy.ir       = src.ir.rebased(mapper);
                 copy.scope    = fi.scope;
                 copy.unit_key = unit_keys_[static_cast<uint32_t>(fi.unit)];
-                if (src.takes_iface_ctx) {
-                    copy.ctx_member =
-                      static_cast<Signal>(mapper.map(HandleFamily::Layout, static_cast<uint32_t>(src.ctx_member)));
-                }
                 if (src.disable_target != kNoDisableTarget) {
                     copy.disable_target = mapper.map(HandleFamily::DisableTarget, src.disable_target);
                 }
@@ -654,9 +659,10 @@ private:
                 continue;
             }
             InstanceScope s;
-            s.id       = fi.scope;
-            s.name     = fi.name;
-            s.def_name = u.def_name;
+            s.id        = fi.scope;
+            s.name      = fi.name;
+            s.hier_name = fi.hier_name;
+            s.def_name  = u.def_name;
             s.unit_key = unit_keys_[static_cast<uint32_t>(fi.unit)];
             s.unit     = static_cast<uint32_t>(fi.unit);
             // A port the instance declares but its parent supplies the storage of
@@ -672,6 +678,7 @@ private:
                     InstanceScope::Alias a{ .info = m_.signal(target), .target = target, .pos = 0 };
                     a.info.name = fi.prefix + bp.name;
                     a.info.loc  = SourceLoc{ 0 };
+                    a.info.vcd  = bp.vcd;
                     // A port belongs to the child's own scope, wherever the parent's
                     // signal it names is declared.
                     a.info.dump_scope.clear();
@@ -773,6 +780,14 @@ private:
         for (const WeakClass& w : d_.weak_classes) {
             m_.set_weak_class(w.class_ref, w.referent_field);
         }
+        for (const std::vector<UnitFunctionRef>& method : d_.vif_methods) {
+            std::vector<FunctionId>& targets = m_.vif_methods.emplace_back();
+            for (const UnitFunctionRef& ref : method) {
+                for (const uint32_t ii : instances_of_[static_cast<uint32_t>(ref.unit)]) {
+                    targets.push_back(insts_[ii].functions[static_cast<uint32_t>(ref.fn)]);
+                }
+            }
+        }
         std::map<MemberName, size_t> members;
         for (const Design::VifUnit& u : d_.vif_units) {
             for (const uint32_t ii : instances_of_[static_cast<uint32_t>(u.unit)]) {
@@ -857,8 +872,6 @@ Function signature_of(const Function& f) {
         .param_types         = f.param_types,
         .arg_dirs            = f.arg_dirs,
         .local_types         = f.local_types,
-        .takes_iface_ctx     = f.takes_iface_ctx,
-        .ctx_member          = f.ctx_member,
         .is_task             = f.is_task,
         .is_fork_child       = f.is_fork_child,
         .disable_target      = f.disable_target,

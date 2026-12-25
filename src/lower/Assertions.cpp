@@ -449,12 +449,16 @@ bool Lowerer::design_virtual_forks(slang::ast::Compilation& comp) {
 // is on that stack is the lexical form; anything else is remote, including a
 // sibling block in this same process.
 //
+// `from` is a procedure, or a subroutine of an interface instance. A call through a
+// virtual interface handle names no instance, so every instance's subroutines are
+// scanned, whoever calls them (LRM 25.9).
+//
 // Calls ARE followed, because the remote form works from anywhere: a `disable`
 // inside a task does not care where it runs, it marks an occupant and pushes.
 // What matters is where the TARGET lives, so a block declared inside a
 // subroutine or a fork child is recorded as such — each activation of one is a
 // separate occupant, which the single slot cannot name.
-void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
+void Lowerer::scan_disable_targets(const Symbol& from) {
     struct Scan : ASTVisitor<Scan, VisitFlags::AllGood> {
         // Targets named lexically (the `disable` is inside the target) and
         // remotely (it is not). A block can be in both.
@@ -485,6 +489,10 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
         uint32_t                                                    forks_seen = 0;
         ankerl::unordered_dense::map<const SubroutineSymbol*, bool> sub_forks;
 
+        // Set while following a call through a handle, into the body of the handle's
+        // interface type. No instance runs that body.
+        bool in_placeholder = false;
+
         // Follow a user subroutine once. `sub_depth` marks everything found
         // inside as multi-activation; `open` is swapped empty, because a
         // `disable` in the body can only name blocks the body itself opened.
@@ -493,31 +501,35 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
             if (c.isSystemCall() || !std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
                 return;
             }
-            const auto* sub = &called_subroutine(c);
-            if (sub == nullptr) {
-                return;
+            if (const auto* sub = &called_subroutine(c); sub != nullptr) {
+                // A call through a handle is followed for what the blocks around it
+                // need to know, such as whether it forks.
+                const Restore<bool> followed(in_placeholder, in_placeholder || is_vif_call(c));
+                follow(*sub);
             }
+        }
+        void follow(const SubroutineSymbol& sub) {
             bool forks = false;
-            if (const auto known = sub_forks.find(sub); known != sub_forks.end()) {
+            if (const auto known = sub_forks.find(&sub); known != sub_forks.end()) {
                 forks = known->second; // already walked
-            } else if (entered.insert(sub).second) {
+            } else if (entered.insert(&sub).second) {
                 std::vector<const Symbol*> saved;
                 saved.swap(open);
                 ++sub_depth;
                 const uint32_t before = forks_seen;
-                sub->getBody().visit(*this);
+                sub.getBody().visit(*this);
                 forks = forks_seen != before;
                 --sub_depth;
                 open.swap(saved);
-                sub_forks[sub] = forks;
+                sub_forks[&sub] = forks;
             } else {
                 return; // recursion in progress
             }
             // The static callee of a virtual call says nothing of the override that runs.
             // Assume the worst when any virtual method of the design forks: that
             // override's children are not in this block, and nothing here ends them.
-            if (!forks && !open.empty() && sub->isVirtual() && !sub->flags.has(slang::ast::MethodFlags::BuiltIn) &&
-                self->design_virtual_forks(sub->getParentScope()->getCompilation())) {
+            if (!forks && !open.empty() && sub.isVirtual() && !sub.flags.has(slang::ast::MethodFlags::BuiltIn) &&
+                self->design_virtual_forks(sub.getParentScope()->getCompilation())) {
                 forks = true;
             }
             if (forks) {
@@ -567,6 +579,11 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
         }
         void handle(const slang::ast::DisableStatement& s) {
             const Symbol* t = &*s.target.as<slang::ast::ArbitrarySymbolExpression>().symbol;
+            // Each instance's subroutines are scanned themselves, with everything they
+            // call, so a `disable` met behind a handle call is met there too.
+            if (in_placeholder) {
+                return;
+            }
             // Lexical only when the target encloses it AND one activation is all
             // there can be. Inside a task or a fork child there may be several
             // inside the same block at once, and LRM 9.6.2 ends all of them, so
@@ -585,8 +602,13 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
         }
     };
     Scan v;
-    v.self = this;
-    blk.getBody().visit(v);
+    v.self                                 = this;
+    const ProceduralBlockSymbol* const blk = from.as_if<ProceduralBlockSymbol>();
+    if (blk != nullptr) {
+        blk->getBody().visit(v);
+    } else {
+        v.follow(from.as<SubroutineSymbol>());
+    }
 
     // The block that IS this procedure's outermost scope, recorded per target
     // rather than per procedure: a remote `disable` reaches a target whose
@@ -595,7 +617,7 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
     // Recorded for EVERY procedure, not only one that contains a `disable`: a
     // remote disabler asks these questions about a procedure it is not in, and
     // that procedure may hold no `disable` of its own.
-    const Symbol* root = outermost_named_block(blk.getBody());
+    const Symbol* root = blk != nullptr ? outermost_named_block(blk->getBody()) : nullptr;
     if (root != nullptr) {
         disable_roots_.insert(root);
         if (v.flushes) {
@@ -685,6 +707,9 @@ void Lowerer::join_disable_targets() {
         remote.emplace_back(disable_targets_.at(t), t);
     }
     std::ranges::sort(remote);
+    // The specialization and position of each target already joined: every instance
+    // of an interface puts its own block of one subroutine here.
+    std::set<std::pair<uint32_t, std::vector<uint32_t>>> joined;
     for (const auto& [id, t] : remote) {
         const Scope* s = t->getParentScope();
         while (s != nullptr && s->asSymbol().kind != SymbolKind::InstanceBody) {
@@ -700,6 +725,9 @@ void Lowerer::join_disable_targets() {
         }
         const uint32_t              spec = owners_->scope_specs.at(owner->second.index).spec;
         const std::vector<uint32_t> path = member_ordinal_path(*t, body);
+        if (!joined.emplace(spec, path).second) {
+            continue;
+        }
         for (const slang::ast::InstanceBodySymbol* other : spec_bodies_[spec]) {
             if (other == &body) {
                 continue;

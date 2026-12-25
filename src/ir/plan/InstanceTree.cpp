@@ -5,6 +5,14 @@
 
 namespace clotho::ir {
 
+std::string InstanceTree::code_symbol(uint32_t i) const {
+    if (i == none) {
+        return std::string(kRootSymbol);
+    }
+    const Instance& inst = instances_[i];
+    return inst.decl.unit_key.empty() ? "clotho.inst." + inst.path : inst.decl.unit_key;
+}
+
 InstanceTree::InstanceTree(const Module& mod)
   : owner_(mod.signals().size(), none)
   , function_home_(mod.function_count())
@@ -13,11 +21,14 @@ InstanceTree::InstanceTree(const Module& mod)
   , expect_home_(mod.monitors.size())
   , dpi_context_home_(mod.function_count()) {
     for (const InstanceScope& top : mod.tops()) {
-        add(mod, top, top.name);
+        add(mod, top, top.name, top.escaped_name());
     }
 }
 
-void InstanceTree::add(const Module& mod, const InstanceScope& scope, std::string path) {
+void InstanceTree::add(const Module& mod, const InstanceScope& scope, std::string path, std::string hier_path) {
+    if (hier_path == path) {
+        hier_path.clear();
+    }
     const uint32_t id = size();
     if (scope.id >= of_scope_.size()) {
         of_scope_.resize(scope.id + 1, none);
@@ -25,7 +36,10 @@ void InstanceTree::add(const Module& mod, const InstanceScope& scope, std::strin
     of_scope_[scope.id] = id;
 
     const bool has_unit = scope.unit != InstanceScope::no_unit;
-    Instance   inst{ .decl = scope, .path = std::move(path), .signals = has_unit ? scope.locals : scope.signals };
+    Instance   inst{ .decl      = scope,
+                     .path      = std::move(path),
+                     .hier_path = std::move(hier_path),
+                     .signals   = has_unit ? scope.locals : scope.signals };
     for (const Signal s : inst.signals) {
         uint32_t& owner = owner_.at(static_cast<uint32_t>(s));
         assert(owner == none && "an instance defines a signal that another one defines");
@@ -69,7 +83,10 @@ void InstanceTree::add(const Module& mod, const InstanceScope& scope, std::strin
     instances_.push_back(std::move(inst));
 
     for (const InstanceScope& child : scope.children) {
-        add(mod, child, instances_[id].path + "." + child.name);
+        add(mod,
+            child,
+            instances_[id].path + "." + child.name,
+            instances_[id].escaped_path() + "." + child.escaped_name());
     }
     bottom_up_.push_back(id);
 }

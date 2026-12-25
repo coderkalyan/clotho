@@ -10,6 +10,7 @@
 // heap-held and the Module non-movable, so a Module is the owning root,
 // typically held behind a unique_ptr by the front-end.
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -22,6 +23,7 @@
 
 #include "InternPool.h"
 #include "Ir.h"
+#include "TypeModel.h"
 
 namespace clotho::ir {
 
@@ -103,6 +105,8 @@ struct SignalInfo {
     // of the instance's own scope, and for a package's or `$unit`'s that the dump
     // neither writes nor warns of.
     std::vector<DumpScope> dump_scope;
+    // What the declaration tells a dump beyond `type`.
+    types::VcdDecl vcd;
 
     // Whether this is a variable the source declares for a lifetime a dump can
     // show: not an automatic one (LRM 21.7.5), and not one the compiler made,
@@ -129,6 +133,12 @@ struct InstanceScope {
     uint32_t id = 0;
     // Instance name (the top module's name for a top scope).
     std::string name;
+    // Hierarchical name segment for `%m` (LRM 5.6.1, 23.6), keeping `\name ` on escaped names;
+    // empty when equal to `name`.
+    std::string hier_name;
+    const std::string& escaped_name() const {
+        return hier_name.empty() ? name : hier_name;
+    }
     // Module definition name. Instances of one definition with the same
     // parameterization declare identical signal type sequences, so the backend
     // keys state-type deduplication on this (verified against field types).
@@ -741,13 +751,6 @@ struct Function {
     // Storage type of every frame local, indexed by the Local handle's index:
     // the parameter copies, the return variable, and body-local declarations.
     std::vector<Ref> local_types;
-    // Set for a subroutine reached through a VIRTUAL INTERFACE handle (LRM 25.9):
-    // formal 0 is the handle, and the whole body addresses signals through the
-    // instance it names rather than the one the body was lowered against.
-    // `ctx_member` is any signal of that interface -- it names the definition whose
-    // layout the instance record must describe for the substitution to be sound.
-    bool   takes_iface_ctx = false;
-    Signal ctx_member{ 0 };
     // As Process's, for a body the runtime runs with no thread of its own ($strobe and
     // $monitor arguments). Any other function runs on its caller's: Allowed.
     CallerKind caller_kind  = CallerKind::Allowed;
@@ -1126,6 +1129,11 @@ public:
     // correspond by name and not by position. A signal the compiler numbers within its instance can
     // be stored differently from the others of its set.
     std::vector<std::vector<Signal>> vif_members;
+    // The subroutines that calls through a handle name (LRM 25.9), one set for each
+    // subroutine of each type of handle: the body of every instance of that type. A call
+    // through a handle (VirtualCallInfo::via_handle) runs the one whose instance the handle
+    // names.
+    std::vector<std::vector<FunctionId>> vif_methods;
     // Per flat signal, 1 when it is the storage a child's port is bound to
     // (Import::Kind::Port: a bound value port, an inout): code of the child's unit
     // reaches it through a binding in every instance, so it takes one shape and
@@ -1178,6 +1186,12 @@ public:
     // Keyed by flat signal. Lowering fills it before it finishes any body that assigns one of
     // these variables (hir::Builder::finish reads it). Empty in a design that forces nothing.
     ankerl::unordered_dense::map<uint32_t, ForceState> force_states;
+
+    // An unpacked net that a `force` targets -> the signal its drivers write in place of
+    // it (LRM 10.6.2); the net's resolver stores the net from that signal and the forces.
+    // Keyed by flat signal. Lowering fills it before it finishes any body that drives one
+    // (hir::Builder::finish redirects the writes). Empty in a design that forces none.
+    ankerl::unordered_dense::map<uint32_t, Signal> net_driver_storage;
 
     // The state of `s`, or null when no `force` or procedural `assign` targets it.
     [[nodiscard]] const ForceState* force_state(Signal s) const {
@@ -1386,6 +1400,19 @@ public:
     // occupying a slot.
     [[nodiscard]] std::span<const ClassDesc> class_descs() const {
         return class_descs_;
+    }
+
+    // Visits every function a dispatch can run: those in the class method tables and the
+    // targets of calls through virtual interfaces.
+    template<class F>
+    void for_each_dispatched(F&& visit) const {
+        for (const ClassDesc& cd : class_descs_) {
+            std::ranges::for_each(cd.slots, visit);
+            std::ranges::for_each(cd.iface_slots, visit);
+        }
+        for (const std::vector<FunctionId>& targets : vif_methods) {
+            std::ranges::for_each(targets, visit);
+        }
     }
 
     // Record the object-body field index of one change-notifier event of a class
