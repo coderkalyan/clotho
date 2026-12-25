@@ -754,12 +754,12 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
             build_ty           = module_.pool.put(ir::Item{ unbounded });
             build              = make_arg_temp(build_ty, b, l);
         }
-        b.queue_delete(build, std::nullopt, build_ty, l);
+        b.container_delete(build, l);
         for (const slang::ConstantValue& e : *cv.queue()) {
             b.queue_push(build, b.constant(lower_constant(e, et), l), /*front=*/false, build_ty, l);
         }
         if (overflows) {
-            b.queue_copy(lhs, build, ty, l);
+            b.container_copy(lhs, build, l);
         }
         return;
     }
@@ -792,7 +792,7 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
         if (!is_scalar_element(t.element)) {
             unsupported("a constant associative array of aggregate or container elements is not supported");
         }
-        b.container_reset(lhs, ty, l);
+        b.container_reset(lhs, l);
         const slang::ConstantValue& dflt = cv.map()->defaultValue;
         if (!dflt.bad()) {
             const ir::Place slot = b.assoc_default(lhs, ty, l);

@@ -152,29 +152,21 @@ private:
             case Inst::Tag::DynArrayNewInit:
                 storage_.join(of(p.op_extra.op), of(body_.extra_data<DynArrayNewInitInfo>(p.op_extra.extra).src));
                 break;
-            case Inst::Tag::DynArrayCopy:
-            case Inst::Tag::DynArrayCopyQueue:
-                storage_.join(of(p.op_extra.op), of(body_.extra_data<DynArrayArg>(p.op_extra.extra).arg));
+            case Inst::Tag::ContainerCopy:
+                storage_.join(of(p.binary.l), of(p.binary.r));
                 break;
             case Inst::Tag::HandleCopyNb: {
                 // The nonblocking writes of one signal are committed with one element layout, so
                 // containers in different members of a struct cannot differ in z.
-                const Index root = lvalue_root(body_, p.op_extra.op).root;
+                const Index root = lvalue_root(body_, p.binary.l).root;
                 if (types::contains_struct(m_.pool, type_of(root))) {
-                    storage_.open(of(p.op_extra.op));
+                    storage_.open(of(p.binary.l));
                 }
-                storage_.join(of(p.op_extra.op), of(body_.extra_data<QueueArg>(p.op_extra.extra).arg));
+                storage_.join(of(p.binary.l), of(p.binary.r));
                 break;
             }
-            case Inst::Tag::QueueCopy:
-            case Inst::Tag::QueueCopyDyn:
-                storage_.join(of(p.op_extra.op), of(body_.extra_data<QueueArg>(p.op_extra.extra).arg));
-                break;
             case Inst::Tag::QueueAppendRange:
                 storage_.join(of(p.op_extra.op), of(body_.extra_data<QueueSliceInfo>(p.op_extra.extra).src));
-                break;
-            case Inst::Tag::AssocCopy:
-                storage_.join(of(p.op_extra.op), of(body_.extra_data<AssocArg>(p.op_extra.extra).arg));
                 break;
             case Inst::Tag::QueuePushBack:
             case Inst::Tag::QueuePushFront:
@@ -195,23 +187,17 @@ private:
                 break;
             // These read and write their operands through the layout of the operands' types.
             case Inst::Tag::AssocDefault:
-            case Inst::Tag::AssocDeleteAll:
-            case Inst::Tag::AssocNum:
+            case Inst::Tag::ContainerDelete:
             case Inst::Tag::ContainerFmtP:
             case Inst::Tag::ContainerReset:
+            case Inst::Tag::ContainerReverse:
+            case Inst::Tag::ContainerShuffle:
+            case Inst::Tag::ContainerSize:
             case Inst::Tag::ContainerSort:
-            case Inst::Tag::DynArrayDelete:
             case Inst::Tag::DynArrayNew:
-            case Inst::Tag::DynArrayReverse:
-            case Inst::Tag::DynArrayShuffle:
-            case Inst::Tag::DynArraySize:
-            case Inst::Tag::QueueDeleteAll:
             case Inst::Tag::QueueDeleteIdx:
             case Inst::Tag::QueuePopBack:
             case Inst::Tag::QueuePopFront:
-            case Inst::Tag::QueueReverse:
-            case Inst::Tag::QueueShuffle:
-            case Inst::Tag::QueueSize:
             case Inst::Tag::Load:
             case Inst::Tag::Store:
             case Inst::Tag::AggEq:

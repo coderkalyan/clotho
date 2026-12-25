@@ -103,6 +103,13 @@ private:
     llvm::Value* gc_mut_ptr_at(uint32_t off, const char* nm);
     void emit_handle_assign(llvm::Value* dst, llvm::Value* src, Ref type,
                             const SourceText& at = SourceText{ .where = "<unknown>" }, std::string_view name = {});
+    void         emit_container_assign(llvm::Value*      dst,
+                                       llvm::Value*      src,
+                                       Ref               to,
+                                       Ref               from,
+                                       llvm::Value*      bound,
+                                       const SourceText& at,
+                                       std::string_view  name);
     void emit_handle_delete(llvm::Value* handle, Ref type);
 
     llvm::Value* lv_handle_ptr(const Guarded& lv, HandleUse use);
@@ -1003,16 +1010,6 @@ private:
 
     void lower_dyn_array_new_init(Index i);
 
-    void lower_dyn_array_size(Index i);
-
-    void lower_dyn_array_copy(Index i);
-
-    void lower_dyn_array_copy_queue(Index i);
-
-    void lower_dyn_array_reverse(Index i);
-
-    void lower_dyn_array_shuffle(Index i);
-
     llvm::AllocaInst* entry_alloca(llvm::Type* ty, const llvm::Twine& name);
 
     // The one slot `name` of the current function, grown to the largest `ty` asked for. Only
@@ -1033,8 +1030,6 @@ private:
     Guarded element_select(const LValue& el, const LValueInfo& named, Index at, Index idx_expr,
                            llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent);
 
-    void lower_queue_size(Index i);
-
     void lower_queue_push(Index i, bool front);
 
     void lower_queue_pop(Index i, bool front);
@@ -1043,20 +1038,21 @@ private:
 
     void lower_queue_delete_idx(Index i);
 
-    // `delete()` of a dynamic array or a queue.
-    void lower_container_delete_all(Index i);
-
-    void lower_queue_copy(Index i);
-
-    void lower_queue_copy_dynarr(Index i);
-
     void lower_queue_append_range(Index i);
 
-    void lower_queue_reverse(Index i);
+    void lower_container_size(Index i);
+
+    void lower_container_delete(Index i);
+
+    void lower_container_reset(Index i);
+
+    void lower_container_copy(Index i);
+
+    void lower_container_reverse(Index i);
+
+    void lower_container_shuffle(Index i);
 
     void lower_container_sort(Index i);
-
-    void lower_queue_shuffle(Index i);
 
     // -- Associative arrays (LRM 7.8, 7.9) --
 
@@ -1095,17 +1091,9 @@ private:
     void denormalize_assoc_key(llvm::Value* kptr, llvm::Value* klen, Ref assoc_type,
                                const Guarded& key_lv, Index at);
 
-    void lower_assoc_num(Index i);
-
     void lower_assoc_exists(Index i);
 
     void lower_assoc_delete_key(Index i);
-
-    void lower_assoc_delete_all(Index i);
-
-    void lower_container_reset(Index i);
-
-    void lower_assoc_copy(Index i);
 
     void lower_assoc_traverse(Index i, Inst::Tag tag);
 
@@ -1825,6 +1813,8 @@ private:
         mm->addIncoming(val_mm, val_bb);
         return { mm, zero(1) };
     }
+
+    llvm::Value* container_len(llvm::Value* handle, Ref type);
 
     std::pair<llvm::Value*, llvm::Value*> container_len_base(llvm::Value* handle, Ref type);
 
