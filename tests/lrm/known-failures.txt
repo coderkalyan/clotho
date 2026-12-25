@@ -765,24 +765,17 @@ bug "math_and_bit_functions/discarded_without_cast" #843 no warning for a discar
 bug "math_and_bit_functions/rtoi_out_of_range" #754 infinity and NaN convert to numbers, not x
 bug "math_and_bit_functions/bit_vector_string" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 bug "compiler_directives/argument_expanded_late" #786 macro arguments are expanded before substitution
-bug "compiler_directives/comment_is_space" #824 a comment inside `" `" text leaves no space
-bug "compiler_directives/current_line_in_usage" #825 `__LINE__` in macro text gives the first line of the usage
 bug "compiler_directives/default_nettype_none_port" #504 illegal code accepted
-bug "compiler_directives/default_nettype_supply" #790 a rejected directive argument is also reported as a syntax error
 bug "compiler_directives/define_keyword_name" #504 illegal code accepted
 bug "compiler_directives/directive_in_directive" #504 illegal code accepted
 bug "compiler_directives/directive_over_lines" #504 illegal code accepted
-bug "compiler_directives/directive_names_not_defined" #788 `ifdef` treats `__LINE__` and `__FILE__` as defined
 bug "compiler_directives/formal_escaped" #504 illegal code accepted
 bug "compiler_directives/formal_keyword" #504 illegal code accepted
-bug "compiler_directives/hidden_else_in_define" #787 an `else inside a `define ends an ignored block
 bug "compiler_directives/keywords_in_macro_text" #383 legal code rejected
 bug "compiler_directives/keywords_missing_interface" #791 an identifier like `endinterface` is recovered as the keyword
 bug "compiler_directives/line_after_text" #504 illegal code accepted
 bug "compiler_directives/line_with_comment" #504 illegal code accepted
 bug "compiler_directives/line_number_zero" #504 illegal code accepted
-bug "compiler_directives/line_number_and_file" #789 `__FILE__` prints garbage after a later `line directive
-bug "compiler_directives/unconnected_drive_supply" #790 a rejected directive argument is also reported as a syntax error
 bug "dpi/call_named_unnamed" #794 binding an unnamed formal by name crashes the compiler
 bug "dpi/export_of_import" #383 legal code rejected
 bug "dpi/export_property" #795 a property on a DPI declaration causes errors on later lines
@@ -2099,7 +2092,6 @@ refused "vcd_files/no_unmapped" #835 VCD: a `chandle` and an unpacked union are 
 refused "vcd_files/several_calls" #62 `$dumpvars` dumps only the whole design
 refused "time_and_simulation_control/delay_step" #454 `#1step` as a delay
 refused "time_and_simulation_control/global_precision_unused_directive" #793 `$timeunit` and `$timeprecision` are not supported, and #827 the global precision ignores a `timescale no element follows
-refused "time_and_simulation_control/timeformat_two_arguments" #829 `$timeformat` with two arguments is reported as unsupported
 refused "time_and_simulation_control/timeunit_function_argument" #793 `$timeunit` and `$timeprecision` are not supported
 refused "time_and_simulation_control/timeunit_function_package" #793 `$timeunit` and `$timeprecision` are not supported
 refused "time_and_simulation_control/timeunit_function_root" #793 `$timeunit` and `$timeprecision` are not supported
@@ -2133,5 +2125,3 @@ refused "dpi/signature_exports" #504 illegal code accepted, and TODO: Unpacked s
 refused "display_formatting/string_integer_format" #90 `%d`, `%h` and other non-`%s` conversions of a `string` argument are refused
 refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
-refused "array_locator_methods/index_second_dimension" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
-refused "array_ordering_and_reduction/index_dimension_two" #738 `item.index` of dimension 2 is reported as unsupported, not illegal
