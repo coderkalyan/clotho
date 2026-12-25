@@ -1892,3 +1892,21 @@ TEST_CASE("queue bounds do not separate class specializations") {
       std::string(head) + R"($display("%0d", S#(qb_t)::q.size());)" + std::string(tail);
     CHECK(run_capture(bounded_first).ends_with("0\n2 2\n"));
 }
+
+// Matching types that `$typename` tells apart (20.6.1) still give module instances
+// bodies of their own, so an error in one of them is reported.
+TEST_CASE("an instance with a matching but different type argument is checked") {
+    const LowerResult r = lower_text(R"(
+        module m #(parameter type T = int);
+            if ($typename(T) != "int") begin : g
+                initial undeclared = 1;
+            end
+        endmodule
+        module top;
+            m #(.T(int)) a();
+            m #(.T(bit signed [31:0])) b();
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
+    CHECK_MESSAGE(r.diagnostic_text().find("undeclared identifier") != std::string::npos, r.diagnostic_text());
+}

@@ -1,3 +1,19 @@
+--- a/source/ast/InstanceCacheKey.cpp
++++ b/source/ast/InstanceCacheKey.cpp
+@@ -93,8 +93,12 @@
+         else {
+             auto& lt = lp->symbol.as<TypeParameterSymbol>().targetType.getType();
+             auto& rt = rp->symbol.as<TypeParameterSymbol>().targetType.getType();
+-            if (!lt.isMatching(rt) && !lt.isIdenticalStructUnion(rt))
++            // Matching types can still be told apart, by $typename or by a queue's bound,
++            // and then the two bodies differ.
++            if (&lt != &rt && (lt.isMatching(rt) ? lt.toString() != rt.toString()
++                                                 : !lt.isIdenticalStructUnion(rt))) {
+                 return false;
++            }
+         }
+     }
+ 
 --- a/source/ast/types/Type.cpp
 +++ b/source/ast/types/Type.cpp
 @@ -1066,10 +1066,14 @@

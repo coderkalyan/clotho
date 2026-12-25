@@ -472,7 +472,8 @@ FetchContent_Declare(
   # slang-matching-type-hash: LRM 8.25 makes specializations over matching types
   # (6.22.1) one class. slang compared their hashes first, which told `int` from
   # `bit signed [31:0]`, one declaration of `virtual I` from another and `int[$:1]`
-  # from `int[$]`. Not upstream.
+  # from `int[$]`. slang also uses the hash to check two instances of a module only
+  # once, so they now have to read alike (`$typename`) as well as match. Not upstream.
   #
   # slang-for-type-reference: Annex A footnote 18, a type reference in a variable
   # declaration needs `var`; slang did not ask for it in a `for` initializer. Not
