@@ -1359,7 +1359,7 @@ void Lowerer::gen_prod(const RsProdBase& prod, const RandSeqCtx& rs, const RandS
         case RsProdKind::Repeat: {
             // LRM 18.17.4: the count is evaluated once, then the production is
             // generated that many times. The loop is synthesized here, so
-            // loop_depth_ is deliberately NOT raised -- "the repeat production
+            // the loop depth is deliberately NOT raised -- "the repeat production
             // statement itself cannot be terminated prematurely. A break statement
             // will terminate the entire randsequence block." A negative count runs
             // zero times; 18.17.4 requires a non-negative one.
@@ -1456,17 +1456,16 @@ void Lowerer::gen_case_arm(const RsProd::CaseProd& cp,
     }
     const RsProd::CaseItem& ci = cp.items[k];
     const ir::SourceLoc     l  = loc(*ci.expressions[0]);
-    ir::Index               pred =
-      b.binary(hir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(*ci.expressions[0], b), ty, signd, l), l);
-    for (size_t j = 1; j < ci.expressions.size(); j++) {
-        // Labels sharing one production (`1, 2 : DISK`) match as a set.
-        const ir::SourceLoc el = loc(*ci.expressions[j]);
-        pred                   = b.binary(
-          hir::Inst::Tag::Bor,
-          pred,
-          b.binary(hir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(*ci.expressions[j], b), ty, signd, el), el),
-          el);
-    }
+    // 18.17.3 evaluates all the item expressions, unlike a procedural `case`
+    // (docs/LRM_NOTES.md, note 165).
+    const ir::Index pred = match_any(
+      ci.expressions,
+      [&](const slang::ast::Expression& e) {
+          const ir::SourceLoc el = loc(e);
+          return b.binary(hir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(e, b), ty, signd, el), el);
+      },
+      /*stop_at_match=*/false,
+      b);
 
     b.open_region();
     gen_prod_item(ci.item, rs, vars, b);
@@ -1546,13 +1545,9 @@ void Lowerer::emit_result_copy(ir::Place place, ir::Place temp, ir::Ref ty, hir:
     }
     switch (std::get<ir::Type>(module_.pool.get(ty)).kind) {
         case ir::Type::Kind::DynArray:
-            b.dyn_array_copy(place, temp, ty, l);
-            return;
         case ir::Type::Kind::Queue:
-            b.queue_copy(place, temp, ty, l);
-            return;
         case ir::Type::Kind::Assoc:
-            b.assoc_copy(place, temp, ty, l);
+            b.container_copy(place, temp, l);
             return;
         default:
             b.assign(place, b.load(temp, l), l);

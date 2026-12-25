@@ -67,17 +67,11 @@ OPCODE(AggEq,                 "agg_eq",                   OpExtra,     fx::hw,  
 // -- Dynamic arrays (LRM 7.5) --
 // op is the handle lvalue.
 // `new[size]` gives every element its power-on value (LRM 7.5.1).
-OPCODE(DynArrayNew,           "dyn_array_new",            OpExtra,     fx::none,    ty::none,      DynArrayArg)
+OPCODE(DynArrayNew,           "dyn_array_new",            OpExtra,     fx::none,    ty::none,      DynArrayNewInfo)
 OPCODE(DynArrayNewInit,       "dyn_array_new_init",       OpExtra,     fx::none,    ty::none,      DynArrayNewInitInfo)
-OPCODE(DynArraySize,          "dyn_array_size",           OpType,      fx::none,    ty::i32)
-OPCODE(DynArrayDelete,        "dyn_array_delete",         OpType,      fx::none,    ty::none)
-OPCODE(DynArrayCopy,          "dyn_array_copy",           OpExtra,     fx::none,    ty::none,      DynArrayArg)
-// Queue source into a dynamic array (LRM 7.5.1): the mirror of QueueCopyDyn.
-OPCODE(DynArrayCopyQueue,     "dyn_array_copy_queue",     OpExtra,     fx::none,    ty::none,      DynArrayArg)
 
 // -- Queues (LRM 7.10.2) --
 // op is the handle lvalue.
-OPCODE(QueueSize,             "queue_size",               OpType,      fx::none,    ty::i32)
 // On a bounded queue a push drops the overflowing element from the opposite end.
 OPCODE(QueuePushBack,         "queue_push_back",          OpExtra,     fx::none,    ty::none,      QueueArg)
 OPCODE(QueuePushFront,        "queue_push_front",         OpExtra,     fx::none,    ty::none,      QueueArg)
@@ -86,25 +80,28 @@ OPCODE(QueuePopBack,          "queue_pop_back",           OpType,      fx::none,
 OPCODE(QueuePopFront,         "queue_pop_front",          OpType,      fx::none,    ty::custom)
 OPCODE(QueueInsert,           "queue_insert",             OpExtra,     fx::none,    ty::none,      QueueInsertInfo)
 OPCODE(QueueDeleteIdx,        "queue_delete_idx",         OpExtra,     fx::none,    ty::none,      QueueArg)
-OPCODE(QueueDeleteAll,        "queue_delete_all",         OpType,      fx::none,    ty::none)
-OPCODE(QueueCopy,             "queue_copy",               OpExtra,     fx::none,    ty::none,      QueueArg)
 // Nonblocking `dst <= src` of a whole queue, dynamic array or associative array (LRM 10.4.2). The
 // Active region deep-copies the source into a staging handle and the NBA region MOVES it into the
 // live one, so the commit costs no second copy and the prior elements are freed exactly once.
-OPCODE(HandleCopyNb,          "handle_copy_nb",           OpExtra,     fx::none,    ty::none,      QueueArg)
-OPCODE(QueueCopyDyn,          "queue_copy_dynarr",        OpExtra,     fx::none,    ty::none,      QueueArg)
+OPCODE(HandleCopyNb,          "handle_copy_nb",           Binary,      fx::none,    ty::none)
 OPCODE(QueueAppendRange,      "queue_append_range",       OpExtra,     fx::none,    ty::none,      QueueSliceInfo)
 
-// -- Array ordering methods (LRM 7.12.2) --
-// op is the handle lvalue. A shuffle draws from the calling thread's RNG, so like Urandom it
-// blocks thunk elision. That covers a body that draws itself; a process that reaches a draw
-// through a call is excluded by the backend (compute_fusion_groups).
-OPCODE(DynArrayReverse,       "dyn_array_reverse",        OpType,      fx::none,    ty::none)
-OPCODE(DynArrayShuffle,       "dyn_array_shuffle",        OpType,      fx::blocks,  ty::none)
-OPCODE(QueueReverse,          "queue_reverse",            OpType,      fx::none,    ty::none)
-OPCODE(QueueShuffle,          "queue_shuffle",            OpType,      fx::blocks,  ty::none)
-// sort and rsort of a queue or dynamic array. The keys are evaluated before it, so it runs no
-// part of the `with` clause.
+// -- Any container: a queue, a dynamic array or an associative array --
+// The operand is the handle lvalue, whose type says which. For a copy: the destination, then the
+// source.
+OPCODE(ContainerSize,         "container_size",           Unary,       fx::none,    ty::i32)
+// `delete()`: removes every element.
+OPCODE(ContainerDelete,       "container_delete",         Unary,       fx::none,    ty::none)
+// Assignment of a whole container. A queue and a dynamic array can be assigned to each other
+// (LRM 7.5.1, 7.10.2).
+OPCODE(ContainerCopy,         "container_copy",           Binary,      fx::none,    ty::none)
+// The ordering methods (LRM 7.12.2), of a queue or dynamic array only. A shuffle draws from the
+// calling thread's RNG, so like Urandom it blocks thunk elision. That covers a body that draws
+// itself; a process that reaches a draw through a call is excluded by the backend
+// (compute_fusion_groups).
+OPCODE(ContainerReverse,      "container_reverse",        Unary,       fx::none,    ty::none)
+OPCODE(ContainerShuffle,      "container_shuffle",        Unary,       fx::blocks,  ty::none)
+// sort and rsort. The keys are evaluated before it, so it runs no part of the `with` clause.
 OPCODE(ContainerSort,         "container_sort",           OpExtra,     fx::none,    ty::none,      SortInfo)
 
 // -- Associative arrays (LRM 7.8, 7.9) --
@@ -113,17 +110,14 @@ OPCODE(ContainerSort,         "container_sort",           OpExtra,     fx::none,
 // and allocates nothing (LRM 7.8.6), a write allocates it (7.8.7). The key must not change before
 // the last use.
 OPCODE(AssocSelect,           "assoc_select",             OpExtra,     fx::none,    ty::custom,    AssocArg)
-OPCODE(AssocNum,              "assoc_num",                OpType,      fx::none,    ty::i32)
 OPCODE(AssocExists,           "assoc_exists",             OpExtra,     fx::none,    ty::i32,       AssocArg)
 OPCODE(AssocDeleteKey,        "assoc_delete_key",         OpExtra,     fx::none,    ty::none,      AssocArg)
-OPCODE(AssocDeleteAll,        "assoc_delete_all",         OpType,      fx::none,    ty::none)
 // The `'{default: v}` slot (LRM 7.9.11) as an lvalue. A read of an absent key resolves to it;
 // num/exists/first/next do not see it and it outlives a.delete().
 OPCODE(AssocDefault,          "assoc_default",            OpType,      fx::none,    ty::custom)
 // Empties a container as the target of an assignment, which allocates the target (LRM 7.8.7) and
 // drops an associative array's pattern default. The delete methods do neither.
-OPCODE(ContainerReset,        "container_reset",          OpType,      fx::none,    ty::none)
-OPCODE(AssocCopy,             "assoc_copy",               OpExtra,     fx::none,    ty::none,      AssocArg)
+OPCODE(ContainerReset,        "container_reset",          Unary,       fx::none,    ty::none)
 // LRM 7.9.3. The operand is a compiler cell of the index type, never the source variable, which an
 // ordinary store assigns from it: nothing waits on a cell.
 OPCODE(AssocFirst,            "assoc_first",              OpExtra,     fx::none,    ty::i32,       AssocArg)

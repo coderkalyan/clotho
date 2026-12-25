@@ -135,8 +135,10 @@ void rt_finish_coop(const char* banner, uint64_t now, int32_t arg);
 
 // Non-zero once a $finish / $stop has been taken. The JIT loads this after
 // resuming a process to leave the drain loop, the same way it loads
-// rt_vcd_active to gate a touch.
-extern unsigned char rt_finishing;
+// rt_vcd_active to gate a touch. Generated code sets rt_finishing_stop after a
+// $stop, which the loop over the final procedures tells from a $finish.
+extern unsigned char    rt_finishing;
+constexpr unsigned char rt_finishing_stop = 2;
 
 // Queue a unique/priority case violation report for the Observed region (LRM
 // 12.4.2 / 12.5.3, 4.4.2.4). The report is not emitted at the point of

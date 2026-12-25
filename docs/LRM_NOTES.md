@@ -2,6 +2,9 @@
 
 Where IEEE 1800-2023 is ambiguous, contradicts itself, or Clotho deliberately departs from it, the decision is listed here and recorded in full at the code that implements it. Each entry names the clause, states Clotho's reading, and points to where the reasoning lives.
 
+A new note takes the number of its pull request and goes next to the notes on the same clause, not
+at the end, so that two pull requests do not pick the same number or edit the same lines.
+
 ## 1. Integer-to-string conversion of a negative value (6.16.11-6.16.14)
 
 - `itoa(-5)` gives `-5`, while `hextoa`, `octtoa` and `bintoa` write the two's-complement bits:
@@ -1473,7 +1476,7 @@ either. 12.5 ends "the linear search" there, and 12.5.3 makes continuing a rule 
 `unique0` alone. Against it, "evaluated and then compared" can mean that everything is evaluated
 first; and for `inside`, 11.3.5 does not list the operator among those that skip an operand.
 
-Decided by the project owner. Clotho does not follow it yet (#412). Tests:
+Decided by the project owner. Code: `Lowerer::match_any` (`src/lower/Statements.cpp`). Tests:
 `tests/lrm/selection_statements/case_stop_after_match`, `case_inside_stop_after_match`,
 `case_stop_after_match_types`.
 
