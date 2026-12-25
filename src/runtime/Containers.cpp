@@ -127,7 +127,7 @@ void clear(Handle* h, const rt_elem_ops* ops) {
 // How many of `len` source elements a container with max index `bound` keeps (0 is
 // unbounded); reports the overflow, one per assignment, when it drops any.
 uint64_t bounded_length(uint64_t len, uint64_t bound, const rt_alloc_site* site) {
-    if (bound == 0 || len <= bound + 1) {
+    if (!exceeds_bound(len, bound)) {
         return len;
     }
     rt_queue_overflow_report(site, bound, len, rt_diag_now());
@@ -374,32 +374,9 @@ extern "C" void rt_dynarr_shuffle(rt_dynarr* h, const rt_elem_ops* ops, uint64_t
 //
 // A queue is a growable ring buffer: `base` holds `cap` element slots, the first live
 // element at slot `head`. The operations that change a queue one element at a time (push,
-// pop, insert, delete) and the ring's growth for one of them live in Queue.cpp, which is
+// pop, insert, delete) and the ring's growth live in Queue.cpp, which is
 // also built as bitcode for the backend to link into a design; what is here works on a
 // whole queue.
-
-namespace {
-
-// Make the ring hold `need` elements without growing again. Doubles the capacity as
-// rt_queue_grow does, so that appending repeatedly stays amortised O(1).
-void reserve(rt_queue* h, uint64_t need, uint64_t stride, const rt_alloc_site* site) {
-    if (need <= h->cap) {
-        return;
-    }
-    uint64_t cap = h->cap < 4 ? 4 : h->cap;
-    while (cap < need) {
-        cap *= 2;
-    }
-    auto* const    buf = static_cast<uint8_t*>(rt_alloc_elems_checked(cap, stride, site, rt_diag_now()));
-    const Sequence s   = sequence_of(h, stride);
-    s.copy_bytes(buf, 0, s.len);
-    buffer_free(h->base, h->cap * stride);
-    h->base = buf;
-    h->head = 0;
-    h->cap  = cap;
-}
-
-} // namespace
 
 extern "C" void rt_queue_append_range(rt_queue*            dst,
                                       const rt_queue*      src,
@@ -415,14 +392,14 @@ extern "C" void rt_queue_append_range(rt_queue*            dst,
         return;
     }
     const uint64_t len = dst->len + (end - first);
-    reserve(dst, len, ops->stride, site);
+    queue_reserve(dst, len, ops->stride, site);
     uint64_t from = first;
     sequence_of(dst, ops->stride).runs(dst->len, len, [&](uint8_t* out, uint64_t count) {
         copy_elements(out, sequence_of(src, ops->stride), from, from + count, ops, site);
         from += count;
     });
     dst->len = len;
-    if (bound != 0 && len > bound + 1) {
+    if (exceeds_bound(len, bound)) {
         rt_queue_drop_tail(dst, ops, bound, site);
     }
     ++dst->epoch;

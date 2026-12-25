@@ -71,6 +71,12 @@ struct Sequence {
     }
 };
 
+// Whether a queue of `len` elements has more than its bound allows: `bound` is the largest
+// index of a bounded queue (LRM 7.10.5), and 0 for an unbounded one.
+inline bool exceeds_bound(uint64_t len, uint64_t bound) {
+    return bound != 0 && len > bound + 1;
+}
+
 inline Sequence sequence_of(const rt_dynarr* h, uint64_t stride) {
     return { static_cast<uint8_t*>(h->data), 0, h->len, h->len, stride };
 }

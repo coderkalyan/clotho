@@ -33,10 +33,12 @@
 // accounting it reports to.
 #if !defined(CLOTHO_BITCODE_IMAGE)
 #include "GcBuffers.h"
+#include "RuntimeInternal.h"
 #endif
 
 using rt_internal::copy_element;
 using rt_internal::destroy_element;
+using rt_internal::exceeds_bound;
 using rt_internal::Sequence;
 using rt_internal::sequence_of;
 
@@ -60,10 +62,10 @@ void q_rotate_tail_to(const Sequence& s, uint64_t i, uint64_t tail) {
     }
 }
 
-// Keep the first `bound + 1` elements of a bounded queue (LRM 7.10.5); bound == 0
-// is unbounded. Only the test is here; dropping is rt_queue_drop_tail's.
+// Keep the elements a bounded queue has room for. Only the test is here; dropping is
+// rt_queue_drop_tail's.
 void q_apply_bound_ops(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site) {
-    if (bound != 0 && h->len > bound + 1) [[unlikely]] {
+    if (exceeds_bound(h->len, bound)) [[unlikely]] {
         rt_queue_drop_tail(h, ops, bound, site);
     }
 }
@@ -163,8 +165,39 @@ extern "C" void rt_queue_delete_idx(rt_queue* h, const rt_elem_ops* ops, uint64_
 }
 
 #if !defined(CLOTHO_BITCODE_IMAGE)
-// Geometric growth keeps repeated push amortised O(1). The new buffer holds the
-// live elements contiguously from head == 0.
+namespace {
+
+// The capacity a ring of `cap` slots grows to for `need` elements. Doubling keeps adding one
+// element, or one range, amortised O(1) per element.
+uint64_t grown_capacity(uint64_t cap, uint64_t need) {
+    uint64_t grown = cap < 4 ? 4 : cap;
+    while (grown < need) {
+        grown *= 2;
+    }
+    return grown;
+}
+
+// Give the queue the ring `buf` of `cap` slots, which has its elements from slot 0 on, in
+// place of the one they were moved from.
+void replace_ring(rt_queue* h, uint8_t* buf, uint64_t cap, uint64_t stride) {
+    rt_internal::buffer_free(h->base, h->cap * stride);
+    h->base = buf;
+    h->head = 0;
+    h->cap  = cap;
+}
+
+} // namespace
+
+void rt_internal::queue_reserve(rt_queue* h, uint64_t need, uint64_t stride, const rt_alloc_site* site) {
+    if (need <= h->cap) {
+        return;
+    }
+    const uint64_t cap = grown_capacity(h->cap, need);
+    auto* const    buf = static_cast<uint8_t*>(rt_alloc_elems_checked(cap, stride, site, rt_diag_now()));
+    sequence_of(h, stride).copy_bytes(buf, 0, h->len);
+    replace_ring(h, buf, cap, stride);
+}
+
 extern "C" void rt_queue_grow(rt_queue*            h,
                               const rt_elem_ops*   ops,
                               uint64_t             at,
@@ -174,17 +207,14 @@ extern "C" void rt_queue_grow(rt_queue*            h,
     assert(h->len == h->cap && "a ring only grows when it is full");
     assert(at <= h->len && "an element goes before a live one or at the end");
     assert(stride > 0 && "an element slot is at least one byte");
-    const uint64_t newcap = h->cap < 4 ? 4 : h->cap * 2;
-    auto*          buf    = static_cast<uint8_t*>(rt_alloc_elems_checked(newcap, stride, site, rt_diag_now()));
+    const uint64_t cap = grown_capacity(h->cap, h->len + 1);
+    auto* const    buf = static_cast<uint8_t*>(rt_alloc_elems_checked(cap, stride, site, rt_diag_now()));
     // `elem` may lie in the old buffer, so it is copied before anything there moves.
     copy_element(ops, buf + at * stride, elem, site);
     const Sequence s   = sequence_of(h, stride);
     uint8_t* const gap = s.copy_bytes(buf, 0, at);
     s.copy_bytes(gap + stride, at, s.len);
-    rt_internal::buffer_free(h->base, h->cap * stride);
-    h->base = buf;
-    h->head = 0;
-    h->cap  = newcap;
+    replace_ring(h, buf, cap, stride);
 }
 
 // Truncation is always from the TAIL, so the two push directions lose different
@@ -196,8 +226,7 @@ extern "C" void rt_queue_grow(rt_queue*            h,
 // Both fall out of "keep the first bound + 1"; neither direction is special-
 // cased below. LRM 7.10.5 discards what lies beyond the bound (docs/LRM_NOTES.md, note 6).
 extern "C" void rt_queue_drop_tail(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site) {
-    assert(bound != 0 && "an unbounded queue drops nothing");
-    assert(h->len > bound + 1 && "only a queue past its bound drops its tail");
+    assert(exceeds_bound(h->len, bound) && "only a queue past its bound drops its tail");
     rt_queue_overflow_report(site, bound, h->len, rt_diag_now());
     for (uint64_t i = bound + 1; i < h->len; ++i) {
         destroy_element(ops, sequence_of(h, ops->stride).at(i));
