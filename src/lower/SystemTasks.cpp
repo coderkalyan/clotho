@@ -3527,41 +3527,15 @@ std::string_view Lowerer::value_type_noun(const slang::ast::Type& t) {
 }
 
 ir::Index Lowerer::byte_array_string(const Expression& e, hir::Builder& b) {
-    using T                  = hir::Inst::Tag;
     const ir::SourceLoc l    = loc(e);
     const ir::Ref       ty   = lower_type(*e.type);
-    const ir::Type      t    = std::get<ir::Type>(module_.pool.get(ty));
     const ir::Place     from = lower_agg_eq_operand(e, b);
     const TempCell      out  = make_temp_cell(module_.pool.string_type, "byte_text");
     const ir::Place     text = out.lv(b, l);
     b.assign(text, b.constant(string_value_ref(""), l), l);
-    const auto append = [&](ir::Place elem) { b.str_write(T::StrAppendByte, out.lv(b, l), b.load(elem, l), l); };
-
-    if (t.kind != ir::Type::Kind::UnpackedArray) {
-        emit_stream_elem_loop({ .kind = StreamChunk::Kind::Elems, .elems = from, .ty = ty }, b, l, append);
-        return b.load(out.lv(b, l), l);
-    }
-    // A loop, for the same reason as in emit_string_array_store.
-    const ir::Ref  i32  = make_int_type(32, false);
-    const TempCell pos  = make_temp_cell(i32, "byte_pos");
-    const auto     load = [&] { return b.load(pos.lv(b, l), l); };
-    b.assign(pos.lv(b, l), int_const(0, 32, b, l), l);
-
-    b.open_region();
-    const ir::Index      more = b.binary(T::SLt, load(), int_const(ir::types::array_dim(t), 32, b, l), l);
-    const ir::ExtraSlice cond = b.close_region();
-
-    b.open_region();
-    const ir::Index left =
-      b.constant(module_.pool.put_int(i32, static_cast<uint64_t>(static_cast<int64_t>(t.left))), l);
-    append(b.elem_select(from, b.binary(t.left <= t.right ? T::Add : T::Sub, left, load(), l), ty, l));
-    const ir::ExtraSlice body = b.close_region();
-
-    b.open_region();
-    b.assign(pos.lv(b, l), b.binary(T::Add, load(), int_const(1, 32, b, l), l), l);
-    const ir::ExtraSlice step = b.close_region();
-
-    b.loop(cond, more, body, step, /*bottom_test=*/false, l);
+    emit_elem_loop(from, ty, b, l, [&](ir::Place elem) {
+        b.str_write(hir::Inst::Tag::StrAppendByte, out.lv(b, l), b.load(elem, l), l);
+    });
     return b.load(out.lv(b, l), l);
 }
 

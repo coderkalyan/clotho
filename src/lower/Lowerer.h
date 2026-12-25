@@ -5167,19 +5167,21 @@ private:
                                    hir::Builder&             b,
                                    ir::SourceLoc             l);
 
-    // Loop over the live elements of an Elems chunk, calling `body(elem_lvalue)`
-    // inside the loop's body region. The bound is snapshotted once, like every
-    // other runtime-length walk here (LRM 12.7.3 leaves a mid-loop resize
+    // Loop over the elements of a fixed array, queue or dynamic array from the left,
+    // calling `body(elem_lvalue)` inside the loop's body region. The bound is
+    // snapshotted once, like every other runtime-length walk here (LRM 12.7.3 leaves a mid-loop resize
     // undefined), and each region re-emits its own leaves (see TempCell).
     template<typename Body>
-    void emit_stream_elem_loop(const StreamChunk& c, hir::Builder& b, ir::SourceLoc l, Body body) {
+    void emit_elem_loop(ir::Place elems, ir::Ref ty, hir::Builder& b, ir::SourceLoc l, Body body) {
         using T                   = hir::Inst::Tag;
+        const ir::Type  t         = std::get<ir::Type>(module_.pool.get(ty));
+        const bool      fixed     = t.kind == ir::Type::Kind::UnpackedArray;
         const ir::Ref   i32       = make_int_type(32, false);
         const TempCell  idx       = make_temp_cell(i32, "stream_i");
         const TempCell  bound     = make_temp_cell(i32, "stream_n");
-        const ir::Index size      = b.container_size(*c.elems, l);
-        const ir::Place bound_lv  = bound.lv(b, l);
-        const ir::Index bound_val = b.convert(size, i32, true, l);
+        const ir::Index bound_val =
+          fixed ? int_const(ir::types::array_dim(t), 32, b, l) : b.convert(b.container_size(elems, l), i32, true, l);
+        const ir::Place bound_lv = bound.lv(b, l);
         b.assign(bound_lv, bound_val, l);
         const ir::Place idx_lv   = idx.lv(b, l);
         const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
@@ -5192,7 +5194,13 @@ private:
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
-        body(b.elem_select(*c.elems, b.load(idx.lv(b, l), l), c.ty, l));
+        ir::Index at = b.load(idx.lv(b, l), l);
+        if (fixed) {
+            const ir::Index left =
+              b.constant(module_.pool.put_int(i32, static_cast<uint64_t>(static_cast<int64_t>(t.left))), l);
+            at = b.binary(t.left <= t.right ? T::Add : T::Sub, left, at, l);
+        }
+        body(b.elem_select(elems, at, ty, l));
         const ir::ExtraSlice body_r = b.close_region();
 
         b.open_region();
@@ -5293,11 +5301,11 @@ private:
                     break;
                 case StreamChunk::Kind::Elems:
                     if (c.elem_is_str) {
-                        emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
+                        emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
                             emit_stream_byte_loop(b.load(elem, l), b, l, [&](ir::Index byte) { split(byte, 8); });
                         });
                     } else {
-                        emit_stream_elem_loop(c, b, l, [&](ir::Place elem) { split(b.load(elem, l), c.width); });
+                        emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) { split(b.load(elem, l), c.width); });
                     }
                     break;
             }

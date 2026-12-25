@@ -194,6 +194,21 @@ char unknown_decimal_char(const rt_arg& a, uint32_t words, uint64_t topm) {
     return all_z ? 'z' : 'Z';
 }
 
+// Appends the %s text of the `n` bytes `byte_at` returns, first character first. Leading
+// zeros are never printed (LRM 21.2.1.7; iverilog prints a space for each). A later zero
+// prints as a space (docs/LRM_NOTES.md, note 33).
+template<typename ByteAt>
+static void append_s_text(std::string& field, size_t n, ByteAt byte_at) {
+    size_t i = 0;
+    while (i < n && byte_at(i) == '\0') {
+        ++i;
+    }
+    for (; i < n; ++i) {
+        const char c = byte_at(i);
+        field += c == '\0' ? ' ' : c;
+    }
+}
+
 // Render one descriptor under the parsed specifier, appending to `out`.
 // Justification follows LRM §21.2.1.2: no explicit width sizes the field to the
 // largest possible value (decimal space-padded, other radices zero-padded, %t
@@ -319,36 +334,20 @@ void render_arg(std::string& out, const rt_arg& a, const clotho::FormatSpec& spe
             if ((a.flags & 2u) != 0) {
                 // A string object: `val` is the rt_string handle pointer itself. It holds
                 // no zero byte (LRM 6.16) unless it is the text of an unpacked array of
-                // byte, whose leading zeros are never printed and whose trailing zeros
-                // fill the rest of the array (LRM 21.2.1.7, 5.9). A zero in between prints
-                // as it does in a packed value.
+                // byte, whose trailing zeros fill the rest of the array (LRM 5.9).
                 const auto*      s = reinterpret_cast<const rt_string*>(a.val);
                 std::string_view text{ str_data(s), str_len(s) };
-                if (const size_t first = text.find_first_not_of('\0'); first != std::string_view::npos) {
-                    text                = text.substr(first, text.find_last_not_of('\0') + 1 - first);
-                    const auto appended = static_cast<std::ptrdiff_t>(field.size());
-                    field += text;
-                    std::replace(field.begin() + appended, field.end(), '\0', ' ');
-                }
+                text = text.substr(0, text.find_last_not_of('\0') + 1);
+                append_s_text(field, text.size(), [text](size_t i) { return text[i]; });
                 break;
             }
-            // A packed value: ASCII chars most-significant first. Leading 0x00
-            // bytes are never printed (LRM §21.2.1.7 — iverilog deviates and
-            // prints a space per leading NUL; the LRM text and the §21.2.1.1
-            // example are explicit, so LRM wins). An embedded/trailing 0x00
-            // prints as a space (LRM silent; matches iverilog).
+            // A packed value: ASCII chars most-significant first.
             {
-                const auto byte = [&a](uint32_t j) {
-                    return static_cast<uint8_t>(a.val[j / 8] >> (8 * (j % 8)));
-                };
-                uint32_t k = (w + 7) / 8;
-                while (k > 0 && byte(k - 1) == 0) {
-                    --k;
-                }
-                while (k-- > 0) {
-                    const auto c = static_cast<char>(byte(k));
-                    field += c == '\0' ? ' ' : c;
-                }
+                const size_t n = (w + 7) / 8;
+                append_s_text(field, n, [&a, n](size_t i) {
+                    const size_t j = n - 1 - i;
+                    return static_cast<char>(a.val[j / 8] >> (8 * (j % 8)));
+                });
             }
             break;
         case 'e':

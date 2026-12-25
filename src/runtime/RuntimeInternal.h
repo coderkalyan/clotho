@@ -233,8 +233,8 @@ std::string unpack_ascii(const char* buf, uint32_t len);
 //
 // The length is explicit (O(1) str_len) and authoritative; a NUL terminator is
 // ALSO maintained at byte[len] so str_data() is a valid C string (C interop /
-// DPI). A string variable holds no NUL (LRM 6.16, store_string_value), but the
-// temporary that carries text to an array of byte may — only a C-string *view*
+// DPI). A string variable holds no NUL (LRM 6.16, store_string_value), but a
+// temporary that carries text to or from an array of byte may — only a C-string *view*
 // truncates at the first; every clotho op uses the length. A heap buffer never
 // shrinks back to inline —
 // the capacity is kept for reuse so reassignment in a loop stops allocating.

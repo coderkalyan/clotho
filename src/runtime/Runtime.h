@@ -2056,7 +2056,7 @@ void rt_string_from_packed(rt_string* dst, const uint8_t* val, uint32_t width_bi
 void rt_string_append_packed(rt_string* dst, const uint8_t* val, uint32_t width_bits, const rt_alloc_site* site);
 
 // Append one byte to `dst`, a zero byte included: an element of an unpacked array of byte
-// being read as text. Only the %s renderer reads such a string (LRM 21.2.1.7).
+// being read as text. Such a string is only a format argument (LRM 21.2.1.7).
 void rt_string_append_byte(rt_string* dst, uint32_t c, const rt_alloc_site* site);
 
 // Packed-integral cast of a string: writes the little-endian val plane of the
