@@ -1503,9 +1503,7 @@ private:
         uint32_t        key_width    = 0;
         bool            key_signed   = false;
         uint32_t        z_off        = 0;
-        // i1: false when an invalid index or an unknown slice base leaves the target naming
-        // no array; null when it cannot.
-        llvm::Value* valid = nullptr;
+        llvm::Value*    assoc_valid  = nullptr;
         LValueInfo place;
         bool       container = false;
     };

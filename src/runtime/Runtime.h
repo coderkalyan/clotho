@@ -975,14 +975,14 @@ void rt_fflush(int32_t desc);
 // `ring_cap` slots. `flags` bit0=hex, bit1=has_start, bit2=has_finish,
 // bit3=four_state, bit4=path_forward, bit5=narrow (a 2-state memory of bare iW leaves),
 // bit6=slice (`start` and `finish` have to lie in the declared range, or nothing is loaded),
-// bit8=names no array (an invalid index or slice base: nothing is done), bit9=write,
-// bit10=indexed slice.
+// bit9=write, and for a write bit10=fixed-size array or indexed slice, bit11=`start` or
+// `finish` has an x or z bit.
 // A write is $writememh / $writememb (LRM 21.5): the same words are written to the file, one
 // leaf per line in the digits of $display, `start` to `finish` in that order, `start` upward
 // when only it is given, else all from the lowest address. No `@` lines. The file is created
-// or emptied even for an array of no words. A word of an indexed slice with no storage is
-// written as x (0 in a 2-state array); `start` / `finish` outside the range are the same error
-// as for a load, and the file is left alone. Returns 0.
+// or emptied even for an array of no words. With bit10 an address with no storage is written
+// as x (0 in a 2-state array). A `start` or `finish` outside the range or unknown is an error,
+// and the file is left alone. Returns 0.
 // An `@` address of the file outside the range the task names ends the load with an error,
 // the words before it staying loaded (LRM 21.4); `site` locates that and the load's other
 // diagnostics at the call (null for none). Returns the number of leaves the load changed.
@@ -1833,7 +1833,7 @@ int rt_assoc_step_raw(rt_assoc* h, void* key, const rt_key_table* t, uint32_t st
 //
 // rt_readmem_assoc `flags`: bit0=hex, bit1=has_start, bit2=has_finish, bit3=four_state,
 // bit4=path_forward, bit5=narrow, bit7=signed index, bit8=names no array (a target that is
-// invalid at run time: nothing is loaded), bit9=write (see rt_readmem). A write puts an `@`
+// invalid at run time: nothing is loaded), bit9=write, bit11 (see rt_readmem). A write puts an `@`
 // line before each element whose index lies in the range and creates no element. Returns the
 // number of leaves the load changed, an element it created counting as one.
 uint32_t rt_readmem_assoc(const char*          path_buf,

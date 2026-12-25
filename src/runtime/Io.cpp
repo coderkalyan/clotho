@@ -1723,12 +1723,17 @@ private:
     std::string           buf_;
 };
 
+// Report that a write's `start` or `finish` has x or z bits.
+void unknown_address_report(const std::string& task, const rt_loc* site) {
+    mem_load_report(
+      site, true, fmt::format("{}: the start or finish address has an x or z bit", task), "nothing was written");
+}
+
 // The words of an unpacked array, written so that a load with the same arguments puts each back:
 // `start` through `finish` in that order, up to the highest address from a `start` alone, else
 // all of them from the lowest (the loading rules of LRM 21.4; 21.5 gives the syntax only). No
-// addresses are written (21.5.3). `any` is false when the array holds no word; `fill` writes a
-// word of the range that does not exist as x, so that the ones after it keep their place in a
-// slice that hangs off its array.
+// addresses are written (21.5.3). `any` is false when there is no word to write; `fill` writes
+// a word of the range that does not exist as x, as a read of it gives.
 void write_words(ArrayWords& sink, RowOrder& order, const LoadArgs& a, bool any, bool fill, bool four_state) {
     MemFile file(a);
     if (!file.is_open() || !any) {
@@ -1883,9 +1888,9 @@ int32_t read_words(Sink&         sink,
 // when it did.
 //
 // `flags` bit9 makes it $writememh / $writememb (LRM 21.5): the same array and addresses are
-// written to the file (write_words) and nothing is loaded; 0 is returned. bit10 says the words
-// are those of an indexed slice, which a write fills in off its array. bit8 says the target
-// names no array (an invalid index or slice base), and nothing is done.
+// written to the file (write_words) and nothing is loaded; 0 is returned. bit10 (writes only)
+// says the array is fixed-size or an indexed slice, so an address without storage is written as
+// x. bit11 (writes only) says `start` or `finish` has an x or z bit.
 //
 // A memory of several unpacked dimensions is a run of words of its highest dimension,
 // each a row of leaves (LRM 21.4.3): `decl_left` / `decl_right` are that dimension's
@@ -1937,10 +1942,11 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
     const bool narrow       = (flags & 32u) != 0;
     const bool slice        = (flags & 64u) != 0;
     const bool write        = (flags & 512u) != 0;
-    // A write of an indexed slice, which has a word for each address even off its array.
-    const bool fill = write && (flags & 1024u) != 0;
-    // A write of a target that names an array of no words still empties the file.
-    if ((flags & 256u) != 0 || (word_count <= 0 && !write)) {
+    // A write of a fixed-size array or indexed slice, which has a word for each address whether
+    // or not it has storage.
+    const bool fill = (flags & 1024u) != 0;
+    // A write of an array of no words still empties the file.
+    if (word_count <= 0 && !write) {
         return 0;
     }
     const std::string task = std::string(write ? "$writemem" : "$readmem") + (hex ? "h" : "b");
@@ -1950,10 +1956,12 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
     // slice's range". An address outside it names nothing to load, so nothing is loaded. A whole
     // memory takes the same rule by analogy (docs/LRM_NOTES.md note 73; iverilog 13 agrees).
     {
+        // An empty container, or queue slice, that is written has no address at all.
+        const bool    no_address = word_count <= 0 && !fill;
         const int64_t slice_lo = std::min(decl_left, decl_right);
         const int64_t slice_hi = std::max(decl_left, decl_right);
-        const auto    outside  = [&](bool given, int64_t at, const char* which) {
-            if (!given || (at >= slice_lo && at <= slice_hi)) {
+        const auto    outside    = [&](bool given, int64_t at, const char* which) {
+            if (!given || (!no_address && at >= slice_lo && at <= slice_hi)) {
                 return false;
             }
             mem_load_report(site,
@@ -1968,7 +1976,11 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
                             write ? "nothing was written" : "nothing was loaded");
             return true;
         };
-        if (any && (outside(has_start, start, "start") || outside(has_finish, finish, "finish"))) {
+        if ((flags & 2048u) != 0) {
+            unknown_address_report(task, site);
+            return 0;
+        }
+        if (outside(has_start, start, "start") || outside(has_finish, finish, "finish")) {
             return 0;
         }
     }
@@ -2103,6 +2115,10 @@ extern "C" uint32_t rt_readmem_assoc(const char*          path_buf,
     }
     const std::string task = std::string(write ? "$writemem" : "$readmem") + (hex ? "h" : "b");
     const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+    if ((flags & 2048u) != 0) {
+        unknown_address_report(task, site);
+        return 0;
+    }
 
     RowOrder       order(inner, inner_dims);
     AssocWords     sink(handle,

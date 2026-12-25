@@ -1057,7 +1057,7 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
         t.four_state   = four_state;
         t.z_off        = has_z ? static_cast<uint32_t>(planes.offset(1)) : 0;
         t.inner        = mem_inner_dims(type);
-        t.valid        = g.valid();
+        t.assoc_valid  = g.valid();
         t.place        = static_cast<const LValueInfo&>(g);
         t.container    = true;
         return t;
@@ -1091,7 +1091,6 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     llvm::Value* right_addr = container && slice == kMemSliceNone ? b_.CreateSub(len, b_.getInt64(1))
                                                                    : b_.getInt64(loaded.right);
     llvm::Value*  first      = zero; // leaves from the start of the target
-    llvm::Value*  valid      = g.valid();
     llvm::Value* ring_first = head;
     if (slice == kMemSliceQueue) {
         // LRM 7.10.1.
@@ -1123,8 +1122,9 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
         count            = b_.CreateSelect(b_.CreateICmpSGT(whi, wlo), b_.CreateSub(whi, wlo), zero);
         llvm::Value* unknown = any_unknown(slice_base);
         count                = b_.CreateSelect(unknown, zero, count);
-        llvm::Value* known   = b_.CreateNot(unknown);
-        valid                = valid != nullptr ? b_.CreateAnd(valid, known) : known;
+        // The addresses of a slice at an unknown base are unknown too; a write counts its words.
+        left_addr        = b_.CreateSelect(unknown, b_.getInt64(loaded.left), left_addr);
+        right_addr       = b_.CreateSelect(unknown, b_.getInt64(loaded.right), right_addr);
         lo               = wlo;
         first = b_.CreateAdd(first, b_.CreateMul(b_.CreateAdd(pos, wlo), b_.getInt64(word_leaves)));
     }
@@ -1172,7 +1172,6 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     t.ring_cap   = queue ? cap : zero;
     t.place      = static_cast<const LValueInfo&>(g);
     t.container  = container;
-    t.valid      = valid;
     return t;
 }
 
@@ -1248,8 +1247,8 @@ void BodyEmitter::lower_fread_mem(Index i) {
 
     if (t.assoc) {
         llvm::Value* aflags = b_.getInt32(flags | (t.four_state ? 8u : 0u) | (t.key_signed ? 16u : 0u));
-        if (t.valid != nullptr) {
-            aflags = b_.CreateOr(aflags, b_.CreateSelect(t.valid, b_.getInt32(0), b_.getInt32(32)));
+        if (t.assoc_valid != nullptr) {
+            aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(32)));
         }
         llvm::Value* r = b_.CreateCall(RUNTIME_FN(rt_fread_assoc),
                                        { fd,
@@ -1333,20 +1332,33 @@ void BodyEmitter::lower_readmem(Index i) {
     llvm::Value* start      = has_start ? i64_of(info.start) : b_.getInt64(0);
     llvm::Value* finish     = has_finish ? i64_of(info.finish) : b_.getInt64(0);
 
-    const uint32_t flags      = (info.hex ? 1u : 0u) | (has_start ? 2u : 0u) | (has_finish ? 4u : 0u) |
-                                (t.four_state ? 8u : 0u) | (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
-                                (info.slice != kMemSliceNone ? 64u : 0u) | (write ? 512u : 0u) |
-                                (info.slice == kMemSliceUp || info.slice == kMemSliceDown ? 1024u : 0u);
-    const auto     with_valid = [&](uint32_t bits) -> llvm::Value* {
+    // A write reads its array, so it has a word, x, for each address of a fixed-size array or
+    // indexed slice that has no storage (LRM 7.4.5); a queue slice and a whole container have
+    // only the elements they hold.
+    const bool fixed =
+      info.slice == kMemSliceUp || info.slice == kMemSliceDown || (info.slice == kMemSliceNone && !t.container);
+    const uint32_t flags = (info.hex ? 1u : 0u) | (has_start ? 2u : 0u) | (has_finish ? 4u : 0u) |
+                           (t.four_state ? 8u : 0u) | (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
+                           (info.slice != kMemSliceNone ? 64u : 0u) | (write ? 512u : 0u) |
+                           (write && fixed ? 1024u : 0u);
+    // An x or z bit in an address is an error of a write (bit11).
+    const auto with_unknown = [&](uint32_t bits) -> llvm::Value* {
         llvm::Value* f = b_.getInt32(bits);
-        if (t.valid != nullptr) {
-            f = b_.CreateOr(f, b_.CreateSelect(t.valid, b_.getInt32(0), b_.getInt32(256)));
+        for (const Index at : { info.start, info.finish }) {
+            if (write && at != kNoIndex) {
+                f = b_.CreateOr(f, b_.CreateSelect(any_unknown(at), b_.getInt32(2048), b_.getInt32(0)));
+            }
         }
         return f;
     };
 
     if (t.assoc) {
-        llvm::Value* aflags  = with_valid(flags | (t.key_signed ? 128u : 0u));
+        llvm::Value* aflags = with_unknown(flags | (t.key_signed ? 128u : 0u));
+        // An entry that is not there reads as an empty array (LRM Table 7-1), so a write
+        // empties the file; a load has nothing to fill.
+        if (!write && t.assoc_valid != nullptr) {
+            aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(256)));
+        }
         llvm::Value* changed = b_.CreateCall(RUNTIME_FN(rt_readmem_assoc),
                                              { path,
                                                path_len,
@@ -1386,7 +1398,7 @@ void BodyEmitter::lower_readmem(Index i) {
                                            t.ring_cap,
                                            start,
                                            finish,
-                                           with_valid(flags),
+                                           with_unknown(flags),
                                            loc_global(loc_text(i)) });
     if (!write) {
         finish_mem_load(t, changed, "readmem");

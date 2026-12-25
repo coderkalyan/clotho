@@ -2815,66 +2815,119 @@ TEST_CASE("$readmem with a start or finish outside a whole memory loads nothing"
     std::remove("clotho_readmem_wm_test.hex");
 }
 
-// LRM 21.5: an existing file is overwritten, by an array of no words too. A slice that hangs off
-// its array has a word, x, for each address it names, so that a load of the same slice puts the
-// others back. start and finish bound a write as they do a load.
-TEST_CASE("$writemem empties the file for an empty array and keeps the places of a slice off its array") {
-    write_file("clotho_writemem_empty.hex", "stale\n");
-    write_file("clotho_writemem_range.hex", "stale\n");
-    const std::string design = R"(
+// LRM 21.5: the task reads the array, and an existing file is overwritten. A slice or row without
+// storage reads as x (7.4.5, Table 7-1), an absent container as empty; neither creates an entry.
+// A start or finish outside the array, or unknown, is an error that leaves the file alone.
+TEST_CASE("$writemem writes what a read of its array gives") {
+    const std::string                         design  = R"(
         module m;
             logic [7:0] d [];
             logic [7:0] mem [0:3] = '{8'h10, 8'h11, 8'h12, 8'h13};
+            logic [7:0] rows [0:1][0:1] = '{default: 8'h07};
             logic [7:0] nest [int][2];
+            int         queues [int][$];
             string      name = "clotho_writemem_slice.hex";
-            logic [8*25-1:0] packed_name = "clotho_writemem_slice.hex";
-            int at = 1;
+            logic [8*23-1:0] packed_name = "clotho_writemem_row.hex";
+            int at = 1, r = 5;
+            logic [3:0] unknown = 'x;
             initial begin
                 $writememh("clotho_writemem_empty.hex", d);
+                $writememh("clotho_writemem_entry.hex", queues[5]);
                 $writememh(name, mem[at -: 3]);
-                $writememh("clotho_writemem_range.hex", mem, 0, 4);
+                $writememh("clotho_writemem_base.hex", mem[unknown +: 2]);
+                $writememh(packed_name, rows[r]);
+                $writememh("clotho_writemem_absent.hex", nest[5]);
+                $writememh("clotho_writemem_kept.hex", mem, 0, 4);
+                $writememh("clotho_writemem_kept.hex", mem, unknown);
+                $writememh("clotho_writemem_kept.hex", rows[r], 2);
+                $writememh("clotho_writemem_kept.hex", d, 0);
                 $writememh("/nonexistent/clotho.hex", mem);
-                $writememh(packed_name, nest[5]);
-                $display("%0d", nest.num());
+                $display("%0d %0d", nest.num(), queues.num());
             end
         endmodule
     )";
-    CHECK(run_capture(design) == "0\n");
-    CHECK(read_file("clotho_writemem_empty.hex").empty());
-    CHECK(read_file("clotho_writemem_slice.hex") == "xx\n10\n11\n");
-    CHECK(read_file("clotho_writemem_range.hex") == "stale\n");
+    const std::pair<const char*, const char*> files[] = {
+        { "clotho_writemem_empty.hex", "" },
+        { "clotho_writemem_entry.hex", "" },
+        { "clotho_writemem_slice.hex", "xx\n10\n11\n" },
+        { "clotho_writemem_base.hex", "xx\nxx\n" },
+        { "clotho_writemem_row.hex", "xx\nxx\n" },
+        { "clotho_writemem_absent.hex", "xx\nxx\n" },
+        { "clotho_writemem_kept.hex", "stale\n" },
+    };
+    for (const auto& [path, text] : files) {
+        write_file(path, "stale\n");
+    }
+    CHECK(run_capture(design) == "0 0\n");
+    for (const auto& [path, text] : files) {
+        CAPTURE(std::string_view(path));
+        CHECK(read_file(path) == text);
+    }
     const std::string err = run_capture_stderr(design);
     CHECK(err.find("$writememh: finish address 4 is outside the memory range [0:3]") != std::string::npos);
+    CHECK(err.find("$writememh: the start or finish address has an x or z bit") != std::string::npos);
+    CHECK(err.find("$writememh: start address 2 is outside the memory range [0:1]") != std::string::npos);
     CHECK(err.find("$writememh: cannot open file '/nonexistent/clotho.hex'") != std::string::npos);
-    std::remove("clotho_writemem_empty.hex");
-    std::remove("clotho_writemem_slice.hex");
-    std::remove("clotho_writemem_range.hex");
+    for (const auto& [path, text] : files) {
+        std::remove(path);
+    }
 }
 
-// An `@` address is a 64-bit number (LRM 21.4), so an index without one is warned of and left
-// out; a negative index of a wider type is its two's complement in 64 bits.
+// The addresses of a load bound a write of the same call: in both orders, of rows, of a slice and
+// of an associative array, whose `@` addresses are hexadecimal for $writememb too (LRM 21.4).
+TEST_CASE("$writemem with addresses loads back through $readmem") {
+    CHECK(run_capture(R"(
+        module m;
+            class C; logic [4:0] w [0:1]; endclass
+            logic [7:0] rows [0:3][0:1], rows_back [0:3][0:1];
+            logic [7:0] mem [0:4] = '{8'h00, 8'h11, 8'h22, 8'h33, 8'h44};
+            logic [7:0] back [0:4] = '{default: 8'hee};
+            logic [7:0] aa [int], aa_back [int];
+            C c, c2;
+            initial begin
+                foreach (rows[i, j]) rows[i][j] = 8'(16 * i + j);
+                $writememh("clotho_writemem_rt.hex", rows, 2, 1);
+                $readmemh("clotho_writemem_rt.hex", rows_back, 2, 1);
+                $display("%h %h %h %h", rows_back[0][0], rows_back[1][1], rows_back[2][0], rows_back[3][0]);
+                $writememh("clotho_writemem_rt.hex", mem[1:3], 2, 3);
+                $readmemh("clotho_writemem_rt.hex", back[1:3], 2, 3);
+                $display("%h %h %h %h %h", back[0], back[1], back[2], back[3], back[4]);
+                aa[1] = 1; aa[5] = 5; aa[26] = 26;
+                $writememb("clotho_writemem_rt.bin", aa, 26, 5);
+                $readmemb("clotho_writemem_rt.bin", aa_back, 26, 5);
+                foreach (aa_back[i]) $display("%0d %0d", i, aa_back[i]);
+                c = new; c2 = new;
+                c.w = '{5'bz0101, 5'bx0101};
+                $writememh("clotho_writemem_rt.hex", c.w);
+                $readmemh("clotho_writemem_rt.hex", c2.w);
+                $display("%b %b", c2.w[0], c2.w[1]);
+            end
+        endmodule
+    )") == "xx 11 20 xx\nee ee 22 33 ee\n5 5\n26 26\nz0101 x0101\n");
+    std::remove("clotho_writemem_rt.hex");
+    std::remove("clotho_writemem_rt.bin");
+}
+
+// Clotho's `@` addresses are 64-bit numbers (#973): an index without one is warned of and left
+// out rather than written as another.
 TEST_CASE("$writemem warns of an associative index that no address holds") {
     const std::string err = run_capture_stderr(R"(
         module m;
-            logic [7:0] a [bit signed [71:0]];
+            logic [7:0] a [bit signed [71:0]], b [bit signed [71:0]];
             initial begin
                 a[-1] = 8'h5a;
                 a[72'h10_0000_0000_0000_0000] = 8'h07;
                 $writememh("clotho_writemem_wide.hex", a);
+                $readmemh("clotho_writemem_wide.hex", b);
+                if (b.num() != 1 || b[-1] != 8'h5a) $fatal(0);
             end
         endmodule
     )");
     CHECK(err.find("$writememh: an index of the array has no 64-bit address") != std::string::npos);
-    CHECK(read_file("clotho_writemem_wide.hex") == "@ffffffffffffffff\n5a\n");
+    CHECK(err.find("fatal") == std::string::npos);
     std::remove("clotho_writemem_wide.hex");
 }
 
-// A warning "shall be issued if the number of data words in the file differs from the number
-// of words in the range implied by the start through finish addresses and no address
-// specifications appear within the data file" (LRM 21.4). Oracle: iverilog 13 warns in the same
-// cases for a memory, and names the same range. It does not for a memory of several
-// dimensions, whose words it counts as flat leaves; here a word of the file is a number, so
-// the range of a row of three holds three (note 66 of docs/LRM_NOTES.md).
 TEST_CASE("$readmem warns of a file with fewer or more words than its range unless it has addresses") {
     write_file("clotho_readmem_wc1.hex", "a1 a2\n");
     write_file("clotho_readmem_wc2.hex", "a1 a2 a3 a4 a5 a6 a7 a8 a9\n");
