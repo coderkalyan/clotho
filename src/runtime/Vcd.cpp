@@ -921,11 +921,13 @@ extern "C" void rt_vcd_touch_range(uint32_t base, uint32_t count) {
 
 static void vcd_array(const rt_vcd_row& r, const VcdCodes& codes) {
     const std::string_view leaf(r.name, r.name_len);
+    const bool             escaped = (r.flags & RT_VCD_FLAG_ESCAPED) != 0;
     for (uint32_t k = 0; k < r.count; ++k) {
         // Storage index k maps to declared address left+k (ascending range) or
         // left-k (descending), matching the element-select normalization.
-        const int64_t addr    = r.left <= r.right ? r.left + static_cast<int64_t>(k) : r.left - static_cast<int64_t>(k);
-        const std::string ref = std::string(leaf) + "[" + fmt::to_string(addr) + "]";
+        const int64_t addr = r.left <= r.right ? r.left + static_cast<int64_t>(k) : r.left - static_cast<int64_t>(k);
+        const std::string ref =
+          (escaped ? "\\" + std::string(leaf) + " [" : std::string(leaf) + "[") + fmt::to_string(addr) + "]";
         const uint8_t*    mm  = r.mm + static_cast<size_t>(k) * r.stride;
         const uint8_t*    z   = r.z != nullptr ? r.z + static_cast<size_t>(k) * r.stride : nullptr;
         vcd_register(r, ref, mm, z, codes);

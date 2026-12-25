@@ -1058,11 +1058,13 @@ uint32_t rt_readmem(const char*    path_buf,
 // pulse `1<id>` at each trigger; `mm` is the address of the event variable rather
 // than a value slot, and `z` is null), bit 3 hidden (registered for the identifier
 // code an alias row names, with no `$var` line of its own: storage only an alias
-// declares).
+// declares), bit 4 escaped (an ARRAY's leaf is an escaped identifier, LRM 5.6.1, so each
+// element is written `\<leaf> [<addr>]`).
 #define RT_VCD_FLAG_FOUR_STATE 1u
 #define RT_VCD_FLAG_REAL       2u
 #define RT_VCD_FLAG_EVENT      4u
 #define RT_VCD_FLAG_HIDDEN     8u
+#define RT_VCD_FLAG_ESCAPED    16u
 
 // The scope_type of a `$scope` (LRM 21.7.2.1).
 #define RT_VCD_SCOPE_MODULE   0u
@@ -1079,7 +1081,8 @@ uint32_t rt_readmem(const char*    path_buf,
 //            `mm` its packed must|may plane pointer, `z` its z plane pointer (null
 //            for a never-z or 2-state slot), `index`
 //   ARRAY    a whole unpacked array (memory), one $var per element, named
-//            `<name>[<addr>]` over the declared address range [left:right]. Element
+//            `<name>[<addr>]` (`\<name> [<addr>]` with RT_VCD_FLAG_ESCAPED) over the
+//            declared address range [left:right]. Element
 //            k's planes sit at `mm + k*stride` (and `z + k*stride`, or z null).
 //            `width` / `flags` describe one element, `index` is the first's. One row
 //            keeps the emitted design independent of the array size.

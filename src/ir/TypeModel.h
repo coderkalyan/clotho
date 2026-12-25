@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <string>
 
 // The single type-classification vocabulary shared by the frontend lowerer
 // (src/lower/) and the LLVM backend (src/ir/llvm/).
@@ -213,7 +214,10 @@ inline const char* vcd_var_type_name(VcdVarType type) {
 // IR type does not (LRM 21.7.2, 21.7.5). The default is that of storage the
 // compiler adds, which has no $var line of its own.
 struct VcdDecl {
-    VcdVarType var_type = VcdVarType::Reg;
+    // The name the declaration gives, as written: a dump writes it, and a flattened name of
+    // the instance it belongs to carries a hierarchy this name does not.
+    std::string name;
+    VcdVarType  var_type = VcdVarType::Reg;
     // A vector, whose reference carries the index range `[msb:lsb]`; for an
     // unpacked array, that of its elements.
     bool    is_vector = false;

@@ -1811,6 +1811,7 @@ ir::types::VcdDecl Lowerer::vcd_decl_of(const ValueSymbol& sym) {
     }
 
     ir::types::VcdDecl      out;
+    out.name                         = std::string(sym.name);
     const slang::ast::Type& declared = sym.getType().getCanonicalType();
     if (declared.kind == SymbolKind::FixedSizeUnpackedArrayType) {
         const slang::ConstantRange range = declared.getFixedRange();

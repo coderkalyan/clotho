@@ -2070,6 +2070,7 @@ bug "query_functions/dimensions_constant_enum" #816 array queries count a dimens
 bug "tasks_and_arguments/default_label_from_outside" #911 a default argument sees the labels of an enum declared in its own subroutine's header
 bug "tasks_and_arguments/default_own_label_illegal" #911 a default argument sees the labels of an enum declared in its own subroutine's header
 refused "vcd_files/array_argument" #62 `$dumpvars` dumps only the whole design
+refused "vcd_files/dumpfile_no_name" #831 `$dumpfile` without a file name is refused
 refused "vcd_files/levels_mixed" #62 `$dumpvars` dumps only the whole design
 refused "vcd_files/levels_only" #62 `$dumpvars` dumps only the whole design
 refused "vcd_files/levels_one" #62 `$dumpvars` dumps only the whole design

@@ -743,6 +743,36 @@ TEST_CASE("vcd: $dumpfile without a file name dumps to dump.vcd") {
     }
 }
 
+TEST_CASE("vcd: an escaped name keeps its backslash, and a dot in it is part of the name") {
+    // LRM 5.6.1 and 21.7.2.1: a reference is an identifier, and an escaped one keeps its
+    // backslash. A dot inside it is not a level of the hierarchy.
+    const std::string src = R"(
+        module sub;
+          logic \c.d ;
+          initial \c.d = 1;
+        endmodule
+        module top;
+          logic \a+b , \x.y , plain;
+          logic [1:0] \m+n [0:1];
+          sub u();
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+          end
+        endmodule
+    )";
+    CHECK(declarations(run_vcd(src)) == "scope top\n"
+                                        "reg 1 \\a+b\n"
+                                        "reg 1 \\x.y\n"
+                                        "reg 1 plain\n"
+                                        "reg 2 \\m+n [0] [1:0]\n"
+                                        "reg 2 \\m+n [1] [1:0]\n"
+                                        "scope u\n"
+                                        "reg 1 \\c.d\n"
+                                        "upscope\n"
+                                        "upscope\n");
+}
+
 TEST_CASE("vcd: $dumplimit(0) leaves the dump uncapped") {
     const std::string src = R"(
         module top;
