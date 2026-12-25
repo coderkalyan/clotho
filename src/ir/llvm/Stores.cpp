@@ -1009,9 +1009,8 @@ void BodyEmitter::log_string(const LValue& lv, Index rhs) {
 }
 
 void BodyEmitter::log_container(Index i) {
-    const auto&   p   = ir_->payload(i).op_extra;
-    const auto    qa  = ir_->extra_data<QueueArg>(p.extra);
-    const Guarded dlv = place(p.op, Access::Create);
+    const auto&   p   = ir_->payload(i).binary;
+    const Guarded dlv = place(p.l, Access::Create);
     assert(dlv.gc_owner == nullptr && "a whole-container NBA targets a signal");
     emit_gc_container_barrier(dlv);
     const LogCommit log    = log_commit({ .sig       = dlv.sig,
@@ -1023,7 +1022,7 @@ void BodyEmitter::log_container(Index i) {
     llvm::Value*    staged = b_.CreateStructGEP(log_rec_ty(log), rec, log_value);
     b_.CreateMemSet(staged, b_.getInt8(0), b_.getInt64(storage_.extent(dlv.type).bytes), llvm::MaybeAlign{ 1 });
     emit_handle_assign(staged,
-                       container_ptr(place(qa.arg, Access::Read), dlv.type, HandleUse::Read),
+                       container_ptr(place(p.r, Access::Read), dlv.type, HandleUse::Read),
                        dlv.type,
                        loc_text(i),
                        queue_site_name(dlv));

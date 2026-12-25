@@ -19,11 +19,11 @@ llvm::Function* BodyEmitter::run_once_fn() {
     llvm::Value* const table = decls_.run_once_fn->getArg(0);
     llvm::Value* const count = decls_.run_once_fn->getArg(1);
     llvm::Value* const wheel = decls_.run_once_fn->getArg(2);
-    llvm::Value* const stops = decls_.run_once_fn->getArg(3);
+    llvm::Value* const finals = decls_.run_once_fn->getArg(3);
     table->setName("table");
     count->setName("count");
     wheel->setName("wheel");
-    stops->setName("stops");
+    finals->setName("finals");
 
     LlvmBuilder       tb(ctx_);
     auto* const       entry = llvm::BasicBlock::Create(ctx_, "entry", decls_.run_once_fn);
@@ -41,7 +41,7 @@ llvm::Function* BodyEmitter::run_once_fn() {
     if (live != body) {
         tb.SetInsertPoint(live);
         llvm::Value* const finishing = tb.CreateICmpNE(tb.CreateLoad(tb.getInt8Ty(), finishing_gv()), tb.getInt8(0));
-        tb.CreateCondBr(tb.CreateAnd(stops, finishing), done, body);
+        tb.CreateCondBr(finishing, done, body);
     }
     tb.SetInsertPoint(body);
     auto* const  row = wait_elem_ty();
@@ -53,6 +53,12 @@ llvm::Function* BodyEmitter::run_once_fn() {
     emit_trace_dispatch(tb, hdl, RT_TRACE_RUN_ONCE);
     tb.CreateCall(coro_intr(llvm::Intrinsic::coro_resume), { hdl });
     tb.CreateCall(coro_intr(llvm::Intrinsic::coro_destroy), { hdl });
+    if (design_.queries_->design_has_finish()) {
+        // A $stop ends the final procedure that takes it, not the others (LRM 9.2.3).
+        llvm::Value* const state   = tb.CreateLoad(tb.getInt8Ty(), finishing_gv());
+        llvm::Value* const stopped = tb.CreateICmpEQ(state, tb.getInt8(rt_finishing_stop));
+        tb.CreateStore(tb.CreateSelect(tb.CreateAnd(finals, stopped), tb.getInt8(0), state), finishing_gv());
+    }
     i->addIncoming(tb.CreateAdd(i, tb.getInt32(1)), body);
     tb.CreateBr(head);
     tb.SetInsertPoint(done);
@@ -96,7 +102,7 @@ void BodyEmitter::emit_run_once(Activation which, llvm::Value* wheel, const std:
         case Activation::Always: break;
     }
     emit_trace_once(once);
-    b_.CreateCall(run_once_fn(), { table, b_.getInt32(count), wheel, b_.getInt1(which != Activation::Final) });
+    b_.CreateCall(run_once_fn(), { table, b_.getInt32(count), wheel, b_.getInt1(which == Activation::Final) });
     emit_trace_once(0);
 }
 

@@ -156,6 +156,53 @@ private:
     }
 };
 
+// Walk everything a randsequence block can read. slang's generic ASTVisitor
+// stops dead at RandSequenceStatement (it has neither visitExprs nor
+// visitStmts) and RandSeqProductionSymbol::visitExprs deliberately skips code
+// blocks, so the walk has to be spelled out.
+template<typename V>
+void visit_randseq(const slang::ast::RandSequenceStatement& rs, V& v) {
+    using Prod = slang::ast::RandSeqProductionSymbol;
+    for (const Prod* p : rs.productions) {
+        if (p == nullptr) {
+            continue;
+        }
+        for (const slang::ast::FormalArgumentSymbol* fa : p->arguments) {
+            if (const slang::ast::Expression* dv = fa->getDefaultValue()) {
+                dv->visit(v);
+            }
+        }
+        p->visitExprs(v);
+        for (const Prod::Rule& rule : p->getRules()) {
+            for (const Prod::ProdBase* prod : rule.prods) {
+                if (prod->kind != Prod::ProdKind::CodeBlock) {
+                    continue;
+                }
+                if (const slang::ast::Statement* s = prod->as<Prod::CodeBlockProd>().block->tryGetStatement()) {
+                    s->visit(v);
+                }
+            }
+            if (rule.codeBlock) {
+                if (const slang::ast::Statement* s = rule.codeBlock->block->tryGetStatement()) {
+                    s->visit(v);
+                }
+            }
+        }
+    }
+}
+
+// The base of a scan of procedural code that decides where an automatic lives or
+// how it is waited on. A fork or a wait in a randsequence code block counts as
+// one anywhere else in the body, so every such scan derives from this and sees
+// the same statements. A derived scan with a `handle` of its own says
+// `using BodyVisitor<Derived>::handle;`.
+template<class Derived>
+struct BodyVisitor : slang::ast::ASTVisitor<Derived, VisitFlags::AllGood> {
+    void handle(const slang::ast::RandSequenceStatement& rs) {
+        visit_randseq(rs, static_cast<Derived&>(*this));
+    }
+};
+
 // Walks a procedural block body for any real (`#1.5`-style) delay: a `#delay`
 // statement or an intra-assignment delay whose amount is floating. Existence-only
 // (stops mattering once `found` is set), so it never needs to descend further,
@@ -184,6 +231,20 @@ bool subroutine_has_real_delay(const SubroutineSymbol& sub);
 // transition, exactly as a blocking store to a signal already does. These two
 // resolvers decide which properties get them; the design-wide pre-pass and the
 // wait lowering MUST agree, so both call these and nothing else.
+
+// Whether a call to `randomize` is `std::randomize` (LRM 18.12), which acts on
+// the variables named as its arguments, if any, and on no object.
+bool is_scope_randomize(const slang::ast::CallExpression& call);
+
+// The `pre_randomize` / `post_randomize` that `clt` runs: the nearest one a class
+// of its chain declares, or null (LRM 18.6.2).
+const slang::ast::SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& clt, std::string_view name);
+
+// The subroutine a call to a user subroutine names (subroutine index 0). slang
+// resolves a hook call on a class declaring none to its own empty built-in; this
+// is the inherited hook instead, where there is one. Every pass that follows a
+// callee goes through here.
+const slang::ast::SubroutineSymbol& called_subroutine(const slang::ast::CallExpression& call);
 
 const slang::ast::ClassPropertySymbol* instance_class_prop(const Expression& e);
 
@@ -463,7 +524,9 @@ struct WaitedProps {
 
 // The pre-pass itself: every `@`/`wait` in the design, contributing the edges its
 // operand's property needs. Runs once over the whole AST before any top is lowered.
-struct WaitPropScan : slang::ast::ASTVisitor<WaitPropScan, VisitFlags::AllGood> {
+struct WaitPropScan : BodyVisitor<WaitPropScan> {
+    using BodyVisitor<WaitPropScan>::handle;
+
     WaitedProps* out = nullptr;
 
     void handle(const slang::ast::SignalEventControl& ev);
@@ -798,7 +861,9 @@ struct LocalRefDetector : ASTVisitor<LocalRefDetector, VisitFlags::AllGood> {
 // Every value symbol an expression references. Used by BoxCandidateScan below, which
 // needs the references of a fork child before any storage exists to filter them
 // against.
-struct ValueRefScan : ASTVisitor<ValueRefScan, VisitFlags::AllGood> {
+struct ValueRefScan : BodyVisitor<ValueRefScan> {
+    using BodyVisitor<ValueRefScan>::handle;
+
     ankerl::unordered_dense::set<const slang::ast::ValueSymbol*>* out;
     // Set when a bare non-static class property is referenced, i.e. a read through the
     // enclosing method's implicit `this`. Optional: only BoxCandidateScan cares.
@@ -856,7 +921,9 @@ inline void for_each_fork_stmt(const BlockStatement& blk, F&& fn) {
 // (docs/design/processes.md), which left a child holding a pointer into a freed
 // coroutine frame. One storage rule for all three kinds retires both problems, and
 // costs nothing in a body whose forks capture nothing.
-struct BoxCandidateScan : ASTVisitor<BoxCandidateScan, VisitFlags::AllGood> {
+struct BoxCandidateScan : BodyVisitor<BoxCandidateScan> {
+    using BodyVisitor<BoxCandidateScan>::handle;
+
     ankerl::unordered_dense::set<const slang::ast::ValueSymbol*> candidates;
     // A child reads a class property of the enclosing method through the implicit
     // `this`. The handle it needs is the method's own `this` automatic, which is not a
@@ -879,7 +946,9 @@ struct BoxCandidateScan : ASTVisitor<BoxCandidateScan, VisitFlags::AllGood> {
 // slang ValueSymbol (SubroutineSymbol::thisVar) living in localmap like any other
 // automatic, so it is captured by exactly the same machinery -- an explicit `this.p`
 // already arrived that way.
-struct ForkCaptureDetector : ASTVisitor<ForkCaptureDetector, VisitFlags::AllGood> {
+struct ForkCaptureDetector : BodyVisitor<ForkCaptureDetector> {
+    using BodyVisitor<ForkCaptureDetector>::handle;
+
     const ankerl::unordered_dense::map<const slang::ast::ValueSymbol*, uint32_t>* locals;
     // Boxed captures are NOT in `locals`: a boxed declared local has no frame slot of
     // its own, precisely so nothing initializes the variable through a slot typed as
@@ -896,6 +965,7 @@ struct ForkCaptureDetector : ASTVisitor<ForkCaptureDetector, VisitFlags::AllGood
     void handle(const VariableDeclStatement& d);
 
     void handle(const CallExpression& call);
+
 };
 
 // Detects everything an assertion action block may not contain, for
@@ -3806,6 +3876,8 @@ private:
 
     void lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::Builder& b);
 
+    void lower_foreach_body(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l);
+
     void lower_foreach_runtime_dim(const ForeachLoopStatement& f,
                                    size_t                      dim,
                                    ir::Ref                     ty,
@@ -3841,6 +3913,19 @@ private:
     };
 
     TempCell make_temp_cell(ir::Ref type, std::string_view role);
+
+    // The user loops around the statement being lowered, within this body.
+    struct LoopState {
+        uint32_t depth = 0;
+        // Set by a `break` out of a `foreach` over several dimensions, which leaves
+        // the loops of the outer ones too (LRM 12.8). None for every other innermost
+        // loop.
+        std::optional<TempCell> exit_flag;
+
+        LoopState enter() const {
+            return { depth + 1, std::nullopt };
+        }
+    };
 
     ir::Signal declare_temp(ir::Ref type, std::string_view role);
 
@@ -3901,10 +3986,16 @@ private:
                                       bool              is_signed,
                                       hir::Builder&     b);
 
+    ir::Index match_any(std::span<const slang::ast::Expression* const>                labels,
+                        slang::function_ref<ir::Index(const slang::ast::Expression&)> label_pred,
+                        bool                                                          stop_at_match,
+                        hir::Builder&                                                 b);
+
     ir::Index lower_inside_item_pred(const CaseStatement::ItemGroup& item,
                                      ir::Index                       sel,
                                      ir::Ref                         ty,
                                      bool                            is_signed,
+                                     bool                            stop_at_match,
                                      hir::Builder&                   b);
 
     void lower_case_inside_item(const CaseStatement&                  c,
@@ -3935,11 +4026,18 @@ private:
 
     ir::Index real_case_label_pred(const Expression& label, ir::Index sel, ir::Ref rty, hir::Builder& b);
 
-    ir::Index real_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, ir::Ref rty, hir::Builder& b);
+    ir::Index real_case_item_pred(const CaseStatement::ItemGroup& item,
+                                  ir::Index                       sel,
+                                  ir::Ref                         rty,
+                                  bool                            stop_at_match,
+                                  hir::Builder&                   b);
 
     ir::Index string_case_label_pred(const Expression& label, ir::Index sel, hir::Builder& b);
 
-    ir::Index string_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, hir::Builder& b);
+    ir::Index string_case_item_pred(const CaseStatement::ItemGroup& item,
+                                    ir::Index                       sel,
+                                    bool                            stop_at_match,
+                                    hir::Builder&                   b);
 
     void lower_case_string_item(const CaseStatement& c, size_t k, ir::Index sel, bool report_viol, hir::Builder& b);
 
@@ -4138,40 +4236,6 @@ private:
         // scalar, more means it is a `[1:N]` array.
         ankerl::unordered_dense::map<const RsProd*, uint32_t> total;
     };
-
-    // Walk everything a randsequence block can read. slang's generic ASTVisitor
-    // stops dead at RandSequenceStatement (it has neither visitExprs nor
-    // visitStmts) and RandSeqProductionSymbol::visitExprs deliberately skips code
-    // blocks, so the walk has to be spelled out.
-    template<typename V>
-    static void visit_randseq(const RandSequenceStatement& rs, V& v) {
-        for (const RsProd* p : rs.productions) {
-            if (p == nullptr) {
-                continue;
-            }
-            for (const FormalArgumentSymbol* fa : p->arguments) {
-                if (const Expression* dv = fa->getDefaultValue()) {
-                    dv->visit(v);
-                }
-            }
-            p->visitExprs(v);
-            for (const RsProd::Rule& rule : p->getRules()) {
-                for (const RsProdBase* prod : rule.prods) {
-                    if (prod->kind != RsProdKind::CodeBlock) {
-                        continue;
-                    }
-                    if (const Statement* s = prod->as<RsProd::CodeBlockProd>().block->tryGetStatement()) {
-                        s->visit(v);
-                    }
-                }
-                if (rule.codeBlock) {
-                    if (const Statement* s = rule.codeBlock->block->tryGetStatement()) {
-                        s->visit(v);
-                    }
-                }
-            }
-        }
-    }
 
     void lower_randsequence(const RandSequenceStatement& rs, hir::Builder& b);
 
@@ -5036,7 +5100,6 @@ private:
         // Fixed: the value's bit width. Elems: one element's bit width, 0 when the
         // element is itself a string.
         uint32_t width       = 0;
-        bool     is_queue    = false;
         bool     elem_is_str = false;
     };
 
@@ -5064,7 +5127,7 @@ private:
         const ir::Ref   i32       = make_int_type(32, false);
         const TempCell  idx       = make_temp_cell(i32, "stream_i");
         const TempCell  bound     = make_temp_cell(i32, "stream_n");
-        const ir::Index size      = c.is_queue ? b.queue_size(*c.elems, c.ty, l) : b.dyn_array_size(*c.elems, c.ty, l);
+        const ir::Index size      = b.container_size(*c.elems, l);
         const ir::Place bound_lv  = bound.lv(b, l);
         const ir::Index bound_val = b.convert(size, i32, true, l);
         b.assign(bound_lv, bound_val, l);
@@ -5782,7 +5845,7 @@ private:
           : ctx_(l.fn_ctx_, ctx)
           , blocks_(l.named_blocks_, {})
           , root_(l.proc_root_block_, nullptr)
-          , depth_(l.loop_depth_, 0)
+          , loop_(l.loop_, {})
           , defers_(l.proc_defers_, false)
           , flushes_(l.proc_flushes_, false) {}
 
@@ -5790,7 +5853,7 @@ private:
         Restore<FnCtx*>                 ctx_;
         Restore<std::vector<OpenBlock>> blocks_;
         Restore<const Symbol*>          root_;
-        Restore<uint32_t>               depth_;
+        Restore<LoopState>              loop_;
         Restore<bool>                   defers_;
         Restore<bool>                   flushes_;
     };
@@ -6063,8 +6126,6 @@ private:
 
     void drain_rand_bodies();
 
-    const SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& clt, std::string_view name);
-
     void emit_rand_hook(const slang::ast::ClassType& clt,
                         std::string_view             name,
                         ir::Index                    self,
@@ -6256,6 +6317,7 @@ private:
                                       ir::Index                    self,
                                       uint64_t                     object_mask,
                                       uint64_t                     static_mask,
+                                      bool                         named,
                                       hir::Builder&                b,
                                       ir::SourceLoc                l);
 
@@ -6290,7 +6352,7 @@ private:
         uint32_t                   type_goal      = 100;
         uint32_t                   goal           = 100;
         uint32_t                   at_least       = 1;
-        uint32_t                   auto_bin_max   = 64; // LRM Table 19-1's default
+        int32_t                    auto_bin_max   = 64; // LRM Table 19-1's default
         bool                       per_instance   = false;
         bool                       detect_overlap = false;
         // Read back by `h.option.get_inst_coverage`; it changes no number.
@@ -6333,6 +6395,9 @@ private:
 
     ir::Index lower_cover_option_write(const AssignmentExpression& a, const CoverOptRef& r, hir::Builder& b);
 
+    // A number outside 64 bits of either signedness.
+    using CoverWide = __int128;
+
     // The value space a coverpoint's bins live in: what `$` means, and how many
     // automatic bins 19.5.3 would create.
     struct CoverSpace {
@@ -6341,8 +6406,8 @@ private:
         bool     four      = false;
         uint64_t min       = 0;
         uint64_t max       = 0;
-        // 2^width, saturated at UINT64_MAX for a 64-bit coverpoint.
-        uint64_t cardinality = 0;
+        // 2^width.
+        CoverWide cardinality = 0;
     };
 
     // What kind of expression a folded value is: LRM 19.5 restricts the variables a
@@ -6358,7 +6423,30 @@ private:
 
     CoverSpace cover_space_of(const slang::ast::Type& t);
 
-    static uint64_t cover_trunc(int64_t v, const CoverSpace& s);
+    static uint64_t cover_cast(uint64_t v, const CoverSpace& s);
+
+    // One value of a bins range list as written.
+    struct CoverBound {
+        bool unknown   = false; // x or z bits, or a NaN
+        bool integer   = true;  // written as an integral value: not `$`, not a real
+        bool is_signed = true;
+        // The integers either side of the value; equal for an integral one.
+        CoverWide floor = 0;
+        CoverWide ceil  = 0;
+    };
+
+    CoverBound cover_bound(const Expression& e, const char* what, const CoverSpace& s);
+
+    void warn_bin_value(const Expression& e, const CoverBound& b, const CoverSpace& s);
+
+    static void cover_values_in_type(const CoverBound&            lo,
+                                     const CoverBound&            hi,
+                                     const CoverSpace&            s,
+                                     std::vector<ir::CoverRange>& out);
+
+    static void cover_merge_ranges(std::vector<ir::CoverRange>& rs, const CoverSpace& s);
+
+    static void cover_remove_excluded(ir::CoverPoint& cp, const CoverSpace& s);
 
     static bool cover_le(uint64_t a, uint64_t b, const CoverSpace& s);
 
@@ -6451,13 +6539,6 @@ private:
     bool place_in_container_payload(const Expression& e);
 
     bool container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty);
-
-    void emit_container_place_copy(ir::Place     dst,
-                                   ir::Ref       dst_ty,
-                                   ir::Place     src,
-                                   ir::Ref       src_ty,
-                                   hir::Builder& b,
-                                   ir::SourceLoc l);
 
     void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
@@ -6725,15 +6806,16 @@ private:
     };
     static constexpr uint32_t kNoBlockLabel = UINT32_MAX;
     std::vector<OpenBlock>    named_blocks_;
-    // How many user loops enclose the statement being lowered, within this body
-    // (FnScope resets it: a `break` cannot bind to a loop outside its own body).
-    // Read only by lower_break, to tell LRM 12.8's "innermost enclosing loop" from
-    // 18.17.6's "otherwise, it terminates the randsequence block".
-    uint32_t loop_depth_ = 0;
+    // FnScope resets it: a `break` cannot bind to a loop outside its own body.
+    // Read only by lower_break, which tells LRM 12.8's "innermost enclosing loop"
+    // from 18.17.6's "otherwise, it terminates the randsequence block" by the depth.
+    LoopState loop_;
     // The lowered function set of each randsequence statement (LRM 18.17). Keyed on
     // the statement: a production takes everything it reads as a formal, so its
     // body does not depend on which enclosing body generated the block.
-    ankerl::unordered_dense::map<const RandSequenceStatement*, RandSeqCtx> randseq_;
+    // Segmented, so a RandSeqCtx stays put while its production bodies are built:
+    // a randsequence inside a code block of one of them inserts another.
+    ankerl::unordered_dense::segmented_map<const RandSequenceStatement*, RandSeqCtx> randseq_;
     // Femtoseconds per wheel tick (design-wide smallest time unit); 0 == unitless.
     uint64_t tick_fs_ = 0;
     // $system shell-exec access tier (LRM §20.17.1). Off rejects $system at

@@ -345,13 +345,14 @@ void Lowerer::lower_randsequence(const RandSequenceStatement& rs, hir::Builder& 
     // The entry call. slang has already required the top production to take no
     // arguments (RandSequenceStatement::fromSyntax), and its result -- if it
     // declares one -- is discarded, so both output slots here are write-only
-    // temps: there is no frame above to unwind to, and a `break` reaching this
-    // point has already ended the block.
+    // temps. A `break` reaching this point has already ended the block (LRM
+    // 18.17.6), so its flag stops here even when the statement is itself in a
+    // production code block of another randsequence.
     std::vector<ir::Operand> args;
     if (ctx.this_var != nullptr) {
         args.push_back(this_handle(b, l));
     }
-    args.push_back(abort_lvalue(b, l));
+    args.push_back(make_arg_temp(make_int_type(1, false), b, l));
     if (!rs.firstProduction->getReturnType().isVoid()) {
         args.push_back(make_arg_temp(lower_type(rs.firstProduction->getReturnType()), b, l));
     }
@@ -1361,7 +1362,7 @@ void Lowerer::gen_prod(const RsProdBase& prod, const RandSeqCtx& rs, const RandS
         case RsProdKind::Repeat: {
             // LRM 18.17.4: the count is evaluated once, then the production is
             // generated that many times. The loop is synthesized here, so
-            // loop_depth_ is deliberately NOT raised -- "the repeat production
+            // the loop depth is deliberately NOT raised -- "the repeat production
             // statement itself cannot be terminated prematurely. A break statement
             // will terminate the entire randsequence block." A negative count runs
             // zero times; 18.17.4 requires a non-negative one.
@@ -1458,17 +1459,16 @@ void Lowerer::gen_case_arm(const RsProd::CaseProd& cp,
     }
     const RsProd::CaseItem& ci = cp.items[k];
     const ir::SourceLoc     l  = loc(*ci.expressions[0]);
-    ir::Index               pred =
-      b.binary(hir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(*ci.expressions[0], b), ty, signd, l), l);
-    for (size_t j = 1; j < ci.expressions.size(); j++) {
-        // Labels sharing one production (`1, 2 : DISK`) match as a set.
-        const ir::SourceLoc el = loc(*ci.expressions[j]);
-        pred                   = b.binary(
-          hir::Inst::Tag::Bor,
-          pred,
-          b.binary(hir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(*ci.expressions[j], b), ty, signd, el), el),
-          el);
-    }
+    // 18.17.3 evaluates all the item expressions, unlike a procedural `case`
+    // (docs/LRM_NOTES.md, note 165).
+    const ir::Index pred = match_any(
+      ci.expressions,
+      [&](const slang::ast::Expression& e) {
+          const ir::SourceLoc el = loc(e);
+          return b.binary(hir::Inst::Tag::CaseEq, sel, b.convert(lower_expr(e, b), ty, signd, el), el);
+      },
+      /*stop_at_match=*/false,
+      b);
 
     b.open_region();
     gen_prod_item(ci.item, rs, vars, b);
@@ -1548,29 +1548,19 @@ void Lowerer::emit_result_copy(ir::Place place, ir::Place temp, ir::Ref ty, hir:
     }
     switch (std::get<ir::Type>(module_.pool.get(ty)).kind) {
         case ir::Type::Kind::DynArray:
-            b.dyn_array_copy(place, temp, ty, l);
-            return;
         case ir::Type::Kind::Queue:
-            b.queue_copy(place, temp, ty, l);
-            return;
         case ir::Type::Kind::Assoc:
-            b.assoc_copy(place, temp, ty, l);
+            b.container_copy(place, temp, l);
             return;
         default:
             b.assign(place, b.load(temp, l), l);
     }
 }
 
-// The lvalue this body passes as a production call's `$abort` output. Inside a
-// production it is that production's own flag, which its own caller receives at
-// return; at the randsequence statement there is nothing above to unwind, so it
-// is a write-only temp.
+// The lvalue a production passes as the `$abort` output of a production it
+// calls: its own flag, which its own caller receives at return.
 ir::Place Lowerer::abort_lvalue(hir::Builder& b, ir::SourceLoc l) {
-    const ir::Ref bit1 = make_int_type(1, false);
-    if (fn_ctx_ != nullptr && fn_ctx_->in_randseq) {
-        return b.local(fn_ctx_->randseq_abort, bit1, l);
-    }
-    return make_arg_temp(bit1, b, l);
+    return b.local(fn_ctx_->randseq_abort, make_int_type(1, false), l);
 }
 
 // After every production call: a `break` executed anywhere below raised the
@@ -1659,19 +1649,39 @@ void Lowerer::drain_rand_bodies() {
 // The most-derived USER declaration of `pre_randomize` / `post_randomize` in
 // `clt`'s chain, or null when no class in it declares one (LRM 18.6.2). slang
 // synthesizes an empty built-in on every class, which is what BuiltIn filters
-// out. Only this one is called: an override is responsible for reaching its
-// base's with an explicit `super.pre_randomize()`, and where a class declares no
-// override the walk finds the nearest base's declaration, which is exactly what
-// the LRM's default (chaining) implementation would have run.
-const SubroutineSymbol* Lowerer::find_rand_hook(const slang::ast::ClassType& clt, std::string_view name) {
-    for (const slang::ast::ClassType* k = &clt; k != nullptr; k = base_class_of(*k)) {
-        for (const auto& m : k->membersOfType<SubroutineSymbol>()) {
-            if (m.name == name && !m.flags.has(slang::ast::MethodFlags::BuiltIn)) {
-                return &m;
+// out; a hook declared `extern` is a prototype member. Only this one is called:
+// an override is responsible for reaching its base's with an explicit
+// `super.pre_randomize()`, and where a class declares no override the walk finds
+// the nearest base's declaration, which is exactly what the LRM's default
+// (chaining) implementation would have run.
+const SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& clt, std::string_view name) {
+    for (const slang::ast::ClassType* k = &clt; k != nullptr;) {
+        if (const slang::ast::Symbol* m = k->find(name); m != nullptr) {
+            const auto* sub = m->as_if<SubroutineSymbol>();
+            if (const auto* proto = m->as_if<slang::ast::MethodPrototypeSymbol>()) {
+                sub = proto->getSubroutine();
+            }
+            if (sub != nullptr && !sub->flags.has(slang::ast::MethodFlags::BuiltIn)) {
+                return sub;
             }
         }
+        const slang::ast::Type* base = k->getBaseClass();
+        k = base != nullptr ? &base->getCanonicalType().as<slang::ast::ClassType>() : nullptr;
     }
     return nullptr;
+}
+
+const SubroutineSymbol& called_subroutine(const slang::ast::CallExpression& call) {
+    const SubroutineSymbol&  sub = *std::get<0>(call.subroutine);
+    const slang::ast::Scope* own = sub.getParentScope();
+    if (sub.flags.has(slang::ast::MethodFlags::BuiltIn) && own != nullptr &&
+        own->asSymbol().kind == SymbolKind::ClassType &&
+        (sub.name == "pre_randomize" || sub.name == "post_randomize")) {
+        if (const SubroutineSymbol* hook = find_rand_hook(own->asSymbol().as<slang::ast::ClassType>(), sub.name)) {
+            return *hook;
+        }
+    }
+    return sub;
 }
 
 void Lowerer::emit_rand_hook(const slang::ast::ClassType& clt,
@@ -1684,12 +1694,14 @@ void Lowerer::emit_rand_hook(const slang::ast::ClassType& clt,
     }
 }
 
-// Build `clt`'s `$randomize(this, mask, static_mask) -> int` (LRM 18.4). The masks are FILTERs
-// over the ordinals of object and static variables, not the active set itself: the body intersects it with the
-// object's own rand_mode mask, so a caller that does not know the callee's
-// dynamic type (the recursion into a `rand` handle, and every plain
-// `obj.randomize()`) passes all-ones and still honours modes the callee owns.
-// `randomize(x, y)` passes the subset, `randomize(null)` passes zero.
+// Build `clt`'s `$randomize(this, mask, static_mask, named) -> int` (LRM 18.4).
+// The masks are FILTERs over the ordinals of object and static variables. With
+// `named` 0 the body intersects them with the object's own rand_mode mask, so a
+// caller that does not know the callee's dynamic type (the recursion into a
+// `rand` handle, and every plain `obj.randomize()`) passes all-ones and still
+// honours modes the callee owns. With `named` 1 the masks are the active set
+// whatever rand_mode says: the arguments of `randomize(x, y)` or
+// `randomize(null)` are "the complete set of random variables" (LRM 18.11).
 //
 // Step 1 solves nothing, so the middle is a straight-line draw per active
 // property and the result is always 1. A constraint solver replaces exactly that
@@ -1716,14 +1728,16 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         // object's pre_randomize, and before any draw or the hooks of an object
         // reached from it, so a rand_mode call from those takes effect next time.
         const ir::Index        static_mask = b.load(b.local(2, u64, l), l);
+        const ir::Index        forced      = b.load(b.local(3, u64, l), l);
         const ir::Index        one         = b.constant(module_.pool.put_int(u64, 1), l);
         std::vector<ir::Index> active;
         active.reserve(rd.props.size());
         for (const RandProp& p : rd.props) {
-            const ir::Index ord   = b.constant(module_.pool.put_int(u64, p.ordinal), l);
-            const ir::Index named = b.binary(hir::Inst::Tag::Srl, p.fields ? arg_mask : static_mask, ord, l);
-            const ir::Index on    = get_mode(rand_places(p, rd, body, class_ref, b, l).mode, b, l);
-            active.push_back(b.binary(hir::Inst::Tag::Band, b.binary(hir::Inst::Tag::Band, named, one, l), on, l));
+            const ir::Index ord    = b.constant(module_.pool.put_int(u64, p.ordinal), l);
+            const ir::Index chosen = b.binary(hir::Inst::Tag::Srl, p.fields ? arg_mask : static_mask, ord, l);
+            const ir::Index mode   = get_mode(rand_places(p, rd, body, class_ref, b, l).mode, b, l);
+            const ir::Index on     = b.binary(hir::Inst::Tag::Bor, mode, forced, l);
+            active.push_back(b.binary(hir::Inst::Tag::Band, b.binary(hir::Inst::Tag::Band, chosen, one, l), on, l));
         }
         for (size_t k = 0; k < rd.props.size(); ++k) {
             b.open_region();
@@ -1739,15 +1753,14 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     }
     emit_rand_hook(clt, "post_randomize", self, b, l);
     b.ret(b.constant(module_.pool.put_int(i32, 1), l), l);
-    module_.set_function(
-      id,
-      ir::Function{ .name        = std::string(clt.name) + ".randomize",
-                    .return_type = i32,
-                    .param_types = std::vector<ir::Ref>{ class_ref, u64, u64 },
-                    .arg_dirs    = std::vector<ir::ArgDir>{ ir::ArgDir::In, ir::ArgDir::In, ir::ArgDir::In },
-                    .local_types = std::vector<ir::Ref>{ class_ref, u64, u64 },
-                    .span        = span_of(clt),
-                    .ir          = b.finish() });
+    module_.set_function(id,
+                         ir::Function{ .name        = std::string(clt.name) + ".randomize",
+                                       .return_type = i32,
+                                       .param_types = std::vector<ir::Ref>{ class_ref, u64, u64, u64 },
+                                       .arg_dirs    = std::vector<ir::ArgDir>(4, ir::ArgDir::In),
+                                       .local_types = std::vector<ir::Ref>{ class_ref, u64, u64, u64 },
+                                       .span        = span_of(clt),
+                                       .ir          = b.finish() });
 }
 
 // One active rand property's assignment (LRM 18.4, unconstrained).
@@ -1831,13 +1844,15 @@ std::optional<ir::Index> Lowerer::draw_rand_value(const slang::ast::Type& ty,
 
 // `if (h != null) h.$randomize(all)`.
 void Lowerer::emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& pointee, hir::Builder& b, ir::SourceLoc l) {
-    const ir::Ref   u64    = make_int_type(64, false);
-    const ir::Ref   ref    = lower_class_type(pointee);
+    const ir::Ref u64 = make_int_type(64, false);
+    (void)lower_class_type(pointee);
+    // An interface class is reached by its design-wide slot, and has no vtable.
+    if (!pointee.isInterface) {
+        ensure_vtable(pointee);
+    }
     const ir::Index handle = b.load(lv, l);
     b.open_region();
-    const ir::Index                  all = b.constant(module_.pool.put_int(u64, ~0ull), l);
-    const std::array<ir::Operand, 3> args{ handle, all, all };
-    b.call_virtual(randomize_fn_.at(&pointee), ensure_vtable(pointee).at(kRandomizeSlot), ref, args, l);
+    (void)emit_randomize_dispatch(pointee, handle, ~0ull, ~0ull, /*named=*/false, b, l);
     const ir::ExtraSlice then_region = b.close_region();
     b.open_region();
     const ir::ExtraSlice else_region = b.close_region();
@@ -1976,11 +1991,16 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
                                        .ir          = b.finish() });
 }
 
+// slang rewrites both randomize() and std::randomize() into a system call named
+// "randomize" (CallExpression::fromLookup); they differ in which system
+// subroutine it calls, the free one or the class method.
+bool is_scope_randomize(const slang::ast::CallExpression& call) {
+    const auto& sci = std::get<1>(call.subroutine);
+    return sci.subroutine == sci.scope->getCompilation().getSystemSubroutine("randomize");
+}
+
 // `obj.randomize()`, a bare `randomize()` in a class method, and
-// `std::randomize(...)` (LRM 18.4 / 18.12). slang rewrites all of them into one
-// system call named "randomize" (CallExpression::fromLookup), so they are
-// separated here: a scope randomize's arguments are lvalue-bound, which slang
-// wraps in an AssignmentExpression.
+// `std::randomize(...)` (LRM 18.4 / 18.12).
 ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
     const auto& sci = std::get<1>(call.subroutine);
     if (const auto* rc = std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&sci.extraInfo);
@@ -1989,7 +2009,7 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
         unsupported("inline constraints on randomize() are not supported");
     }
     const auto args = call.arguments();
-    if (!args.empty() && args[0]->kind == ExpressionKind::Assignment) {
+    if (is_scope_randomize(call)) {
         return lower_scope_randomize(call, b, l);
     }
     ir::Index                    self{};
@@ -2005,10 +2025,11 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
     // The active-set filter (LRM 18.11): every rand property by default, the
     // named subset when arguments are given, and none for `randomize(null)`.
     // Object and static variables have a mask each. The callee intersects them
-    // with the variables' rand_mode.
-    uint64_t object_mask = ~0ull;
-    uint64_t static_mask = ~0ull;
-    if (k < args.size()) {
+    // with the variables' rand_mode only when nothing is named.
+    uint64_t   object_mask = ~0ull;
+    uint64_t   static_mask = ~0ull;
+    const bool named       = k < args.size();
+    if (named) {
         object_mask = 0;
         static_mask = 0;
         for (; k < args.size(); ++k) {
@@ -2031,10 +2052,11 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
             (shared ? static_mask : object_mask) |= 1ull << it->second;
         }
     }
-    return emit_randomize_dispatch(*clt, self, object_mask, static_mask, b, l);
+    return emit_randomize_dispatch(*clt, self, object_mask, static_mask, named, b, l);
 }
 
-// `std::randomize(a, b, ...)` (LRM 18.12). The targets are ordinary variables, so
+// `std::randomize(a, b, ...)` (LRM 18.12). With no argument it changes nothing and
+// only checks its constraints, of which there are none. The targets are ordinary variables, so
 // there is no object and the draws come from the CALLING THREAD's RNG — which is
 // also why this needs no new machinery: `$urandom`'s existing analysis already
 // gives the process its own stream.
@@ -2167,7 +2189,7 @@ ir::FunctionId Lowerer::rand_slot_sig(
 
 // Signature source for a randomization dispatch through an INTERFACE-class
 // handle (LRM 8.26.9 makes `randomize()` legal there). Every class's synthesized
-// body has the same shape -- `(this, mask, static_mask) -> int` for randomize,
+// body has the same shape -- `(this, mask, static_mask, named) -> int` for randomize,
 // `(this, op, arg) -> u64` for randops -- but no concrete class is named at such
 // a site, so a never-executed stub over the interface Ref supplies the
 // FunctionType, exactly as build_pure_stub does for a pure virtual.
@@ -2180,6 +2202,9 @@ ir::FunctionId Lowerer::iface_rand_sig(ir::Ref iface_ref, bool ops) {
     const ir::Ref        i32 = make_int_type(32, false);
     const ir::Ref        ret = ops ? u64 : i32;
     std::vector<ir::Ref>    params{ iface_ref, u64, u64 };
+    if (!ops) {
+        params.push_back(u64);
+    }
     std::vector<ir::ArgDir> dirs(params.size(), ir::ArgDir::In);
     std::vector<ir::Ref>    locals = params;
     hir::Builder            b(module_);
@@ -2227,13 +2252,15 @@ ir::Index Lowerer::emit_randomize_dispatch(const slang::ast::ClassType& clt,
                                            ir::Index                    self,
                                            uint64_t                     object_mask,
                                            uint64_t                     static_mask,
+                                           bool                         named,
                                            hir::Builder&                b,
                                            ir::SourceLoc                l) {
     const ir::Ref                  ref = lower_class_type(clt);
     const ir::Ref                  u64 = make_int_type(64, false);
-    const std::array<ir::Operand, 3> args{ self,
+    const std::array<ir::Operand, 4> args{ self,
                                            b.constant(module_.pool.put_int(u64, object_mask), l),
-                                           b.constant(module_.pool.put_int(u64, static_mask), l) };
+                                           b.constant(module_.pool.put_int(u64, static_mask), l),
+                                           b.constant(module_.pool.put_int(u64, named ? 1 : 0), l) };
     if (clt.isInterface) {
         return ir::as_value(
           b.call_virtual(iface_rand_sig(ref, /*ops=*/false), 0, ref, args, l, iface_slot(kRandomizeSlot)));

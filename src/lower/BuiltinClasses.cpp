@@ -607,7 +607,7 @@ std::optional<ir::Index> Lowerer::lower_mailbox_method(const CallExpression&   c
     const auto field = [&](uint32_t idx) {
         return b.member_select(b.handle_deref(handle, ref, l), idx, ref, l);
     };
-    const auto size  = [&] { return b.queue_size(field(kMbxFifo), fifo_ty, l); };
+    const auto size   = [&] { return b.container_size(field(kMbxFifo), l); };
     const auto bound  = [&] { return b.load(field(kMbxBound), l); };
     const auto zero64 = [&] { return b.constant(module_.pool.put_int(i64, 0), l); };
     const auto one32  = [&] { return b.constant(module_.pool.put_int(int_ty, 1), l); };
@@ -808,9 +808,14 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
     const ir::Ref       u64  = make_int_type(64, false);
     const auto          args = call.arguments();
     if (sub.name == "pre_randomize" || sub.name == "post_randomize") {
-        // The synthesized default is empty (a user override is not BuiltIn and
-        // never reaches here), so an explicit call — typically
-        // `super.pre_randomize()` — has nothing to run.
+        // The synthesized default is empty. Through a class handle it reaches
+        // here only when no class up the chain declares a hook
+        // (called_subroutine), so there is nothing to run but the receiver.
+        // Through an interface class handle the implementing class's hook is
+        // not reached (#696).
+        if (call.thisClass() != nullptr) {
+            (void)lower_expr(*call.thisClass(), b);
+        }
         return std::nullopt;
     }
     if (sub.name == "srandom" || sub.name == "rand_mode") {
