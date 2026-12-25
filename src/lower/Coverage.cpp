@@ -50,18 +50,13 @@ struct CoverVariableScan : ASTVisitor<CoverVariableScan, VisitFlags::AllGood> {
     }
 };
 
-// Peel implicit conversions only, so an explicit cast keeps its own type (LRM 19.5.7).
-const Expression& peel_implicit(const Expression& e, bool integral_or_real_only) {
+// Peel implicit integral/floating conversions only, so an explicit cast keeps its own type (LRM 19.5.7).
+const Expression& peel_implicit(const Expression& e) {
     const Expression* cur = &e;
     while (const auto* conv = cur->as_if<slang::ast::ConversionExpression>()) {
-        if (!conv->isImplicit()) {
+        const slang::ast::Type& from = conv->operand().type->getCanonicalType();
+        if (!conv->isImplicit() || (!from.isIntegral() && !from.isFloating())) {
             break;
-        }
-        if (integral_or_real_only) {
-            const slang::ast::Type& from = conv->operand().type->getCanonicalType();
-            if (!from.isIntegral() && !from.isFloating()) {
-                break;
-            }
         }
         cur = &conv->operand();
     }
@@ -187,7 +182,7 @@ Lowerer::CoverBound Lowerer::cover_bound(const Expression& e, const char* what, 
     constexpr CoverWide kFar = CoverWide{ 1 } << 66;
     // slang binds a range-list value as one assigned to the coverpoint's type, and 19.5.7
     // judges the value as written.
-    const Expression*          written = &peel_implicit(e, true);
+    const Expression*          written = &peel_implicit(e);
     const slang::ConstantValue cv = fold_const(*written, Fold::Required);
     if (cv.isInteger()) {
         const slang::SVInt& b   = cv.integer();
@@ -1003,7 +998,7 @@ const slang::ast::Type& Lowerer::cover_point_effective_type(const slang::ast::Co
             return declared;
         }
     }
-    const Expression& self = peel_implicit(cp.getCoverageExpr(), false);
+    const Expression& self = peel_implicit(cp.getCoverageExpr());
     if (self.type != nullptr && self.type->getCanonicalType().isEnum()) {
         return *self.type;
     }
