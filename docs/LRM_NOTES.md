@@ -4324,15 +4324,13 @@ The base is part of the type. Against it, the rule names only signing. Deviation
 - One `$` stands for the whole of the array's name, `int$[0:1][0:2]`, and other arrays print as
 declared: `int$[$]`, `int$[]`, `int$[string]`. Against it, no rule mentions the latter.
 - The prefix is the hierarchical instance name, `top.s1.t_5`: each instance "creates a unique
-type". Against it, a module's name would fit the examples too. Deviation: the module is printed
-(#819), and a class loses its package (#817).
+type". Against it, a module's name would fit the examples too.
 - `reg` prints as `logic` and `realtime` as `real`, the two "denote the same type" rule. Against it,
-only typedefs are said to be resolved. Deviation: the source keyword is printed (#821).
+only typedefs are said to be resolved.
 - A class prints its scoped name, a net its data type, a handle its declared class, and a
 specialization adds its parameter values. The result of an operator is a plain vector, `bit
 signed[31:0]` for two `int`s, as computed values are `[n-1:0]`. Against it, `int` is as natural.
-Deviations: the operand type is kept (#820), and a typedef name is printed for a struct or enum
-alias (#783).
+Deviation: the operand type is kept (#820).
 
 Ruled by the LRM judges (Inferred).
 
