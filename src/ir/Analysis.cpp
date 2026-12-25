@@ -1743,6 +1743,7 @@ struct ValueSweep {
                 case Inst::Tag::Ferror:
                 case Inst::Tag::FreadWord:
                 case Inst::Tag::FreadMem:
+                case Inst::Tag::WriteMem:
                 case Inst::Tag::TestPlusArgs:
                 case Inst::Tag::DumpFile:
                 case Inst::Tag::DumpVars:

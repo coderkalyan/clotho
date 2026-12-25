@@ -4489,7 +4489,7 @@ private:
 
     void lower_dumpvars(const CallExpression& call, hir::Builder& b);
 
-    void lower_readmem(const CallExpression& call, bool hex, hir::Builder& b);
+    void lower_readmem(const CallExpression& call, bool hex, bool write, hir::Builder& b);
 
     void lower_timeformat(const CallExpression& call, hir::Builder& b);
 
@@ -4507,10 +4507,10 @@ private:
 
     ir::Index lower_address_arg(const Expression& expr, hir::Builder& b);
 
-    // The array a $readmem / $fread loads (LRM 21.4, 21.3.4.4), as ReadMemInfo and
-    // FreadMemInfo name it: `target` the array lvalue, or the one an indexed slice
-    // selects from, and `type` the array the load fills. `slice_end` is the last index
-    // of a slice of a queue, whose first is `slice_base`.
+    // The array a $readmem / $fread loads or a $writemem writes (LRM 21.4, 21.3.4.4, 21.5),
+    // as ReadMemInfo and FreadMemInfo name it: `target` the array lvalue, or the one an
+    // indexed slice selects from, and `type` the array the task names. `slice_end` is the
+    // last index of a slice of a queue, whose first is `slice_base`.
     struct MemTarget {
         std::optional<ir::Place> target{};
         ir::Ref                  type       = ir::Ref::Invalid;
@@ -4522,9 +4522,10 @@ private:
 
     static bool is_mem_target_shape(const Expression& e);
 
-    MemTarget lower_mem_target(const Expression& e, hir::Builder& b);
+    // `access` is what the task does with the array: a load writes it, a $writemem reads it.
+    MemTarget lower_mem_target(const Expression& e, hir::Builder& b, Access access);
 
-    void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b);
+    void lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b, Access access);
 
     std::pair<ir::Index, ir::Index> lower_queue_bounds(const RangeSelectExpression& rs, hir::Builder& b);
 

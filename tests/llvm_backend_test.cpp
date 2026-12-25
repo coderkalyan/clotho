@@ -1982,6 +1982,8 @@ TEST_CASE("large memory uses element-addressed access, not array-width integers"
 // Write `text` to `path` for a $readmem test, replacing any existing file.
 // Binary: a text-mode stream rewrites \n as \r\n on Windows, and these fixtures
 // are compared byte-for-byte against what the design reads back.
+std::string read_file(const char* path);
+
 void write_file(const char* path, std::string_view text) {
     std::FILE* f = std::fopen(path, "wb");
     REQUIRE(f != nullptr);
@@ -2807,6 +2809,60 @@ TEST_CASE("$readmem with a start or finish outside a whole memory loads nothing"
     CHECK(count_substr(err, "error: $readmemh: finish address -1 is outside the memory range [0:7]") == 2);
     CHECK(count_substr(err, "error: $readmemh: start address 9 is outside the memory range [0:7]") == 2);
     std::remove("clotho_readmem_wm_test.hex");
+}
+
+// LRM 21.5: an existing file is overwritten, by an array of no words too. A slice that hangs off
+// its array has a word, x, for each address it names, so that a load of the same slice puts the
+// others back. start and finish bound a write as they do a load.
+TEST_CASE("$writemem empties the file for an empty array and keeps the places of a slice off its array") {
+    write_file("clotho_writemem_empty.hex", "stale\n");
+    write_file("clotho_writemem_range.hex", "stale\n");
+    const std::string design = R"(
+        module m;
+            logic [7:0] d [];
+            logic [7:0] mem [0:3] = '{8'h10, 8'h11, 8'h12, 8'h13};
+            logic [7:0] nest [int][2];
+            string      name = "clotho_writemem_slice.hex";
+            logic [8*25-1:0] packed_name = "clotho_writemem_slice.hex";
+            int at = 1;
+            initial begin
+                $writememh("clotho_writemem_empty.hex", d);
+                $writememh(name, mem[at -: 3]);
+                $writememh("clotho_writemem_range.hex", mem, 0, 4);
+                $writememh("/nonexistent/clotho.hex", mem);
+                $writememh(packed_name, nest[5]);
+                $display("%0d", nest.num());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(design) == "0\n");
+    CHECK(read_file("clotho_writemem_empty.hex").empty());
+    CHECK(read_file("clotho_writemem_slice.hex") == "xx\n10\n11\n");
+    CHECK(read_file("clotho_writemem_range.hex") == "stale\n");
+    const std::string err = run_capture_stderr(design);
+    CHECK(err.find("$writememh: finish address 4 is outside the memory range [0:3]") != std::string::npos);
+    CHECK(err.find("$writememh: cannot open file '/nonexistent/clotho.hex'") != std::string::npos);
+    std::remove("clotho_writemem_empty.hex");
+    std::remove("clotho_writemem_slice.hex");
+    std::remove("clotho_writemem_range.hex");
+}
+
+// An `@` address is a 64-bit number (LRM 21.4), so an index without one is warned of and left
+// out; a negative index of a wider type is its two's complement in 64 bits.
+TEST_CASE("$writemem warns of an associative index that no address holds") {
+    const std::string err = run_capture_stderr(R"(
+        module m;
+            logic [7:0] a [bit signed [71:0]];
+            initial begin
+                a[-1] = 8'h5a;
+                a[72'h10_0000_0000_0000_0000] = 8'h07;
+                $writememh("clotho_writemem_wide.hex", a);
+            end
+        endmodule
+    )");
+    CHECK(err.find("$writememh: an index of the array has no 64-bit address") != std::string::npos);
+    CHECK(read_file("clotho_writemem_wide.hex") == "@ffffffffffffffff\n5a\n");
+    std::remove("clotho_writemem_wide.hex");
 }
 
 // A warning "shall be issued if the number of data words in the file differs from the number

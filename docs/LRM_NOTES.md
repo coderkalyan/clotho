@@ -1170,7 +1170,7 @@ is -1 for a `byte` index and `@1ff` is outside it: what `$writememh` writes must
 tasks take `start`, `finish` and `@` as 64-bit numbers, so the addresses of a wider index
 are its 64-bit values.
 
-Deviation: Clotho reads `@ff` as 255 and does not check that an address names a member (#797). A wildcard `[*]` index (7.8.1) is an unsigned one of 64 bits. As for
+Deviation: Clotho does not check that an address names a member (#797). A wildcard `[*]` index (7.8.1) is an unsigned one of 64 bits. As for
 a memory, a file of fewer words than a bounded range (`start` and `finish` both given) is warned
 of, and one of any length is not for an array whose range has no end.
 
@@ -4145,12 +4145,12 @@ Ruled by the LRM judges (Inferred; L and H, and the suppressed conversion, are T
 too wide for a 2-state integer is truncated: it is "an out of range value". Against it, "a given
 type" could include `byte`. Deviation: not checked (#634).
 - `$writememh` writes the numeric value of an enumerated element, which `$readmemh` takes back.
-Against it, "ordinal" usually means position. Deviation: not implemented (#58).
+Against it, "ordinal" usually means position.
 - A short file need not draw a warning unless the call gives both addresses, though it may: the
 example makes the "final check" only in that case. Against it, a default range is implied too.
 - Missing elements of an associative array are skipped on writing, each entry with its address:
 writing defaults would create elements on reading back. Against it, a missing element does read as
-a value. Deviation: not implemented (#58).
+a value.
 - `?` is not a digit of a data file: 21.4 lists x, z and the underscore. Against it, 5.7.1 makes
 `?` another z. Deviation: accepted (#803).
 - An underscore is allowed in an `@` address, and an x or z digit there is an error. Against it,

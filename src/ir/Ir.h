@@ -621,8 +621,10 @@ struct AssocArg {
     static constexpr auto fields = std::tuple{ &AssocArg::arg, &AssocArg::assoc_type };
 };
 
-// Extra payload for `read_mem`: a $readmemh / $readmemb load of a file into an
-// unpacked array (LRM 21.4). The filename value is the instruction's `op`: either a
+// Extra payload for `read_mem`, a $readmemh / $readmemb load of a file into an
+// unpacked array (LRM 21.4), and `write_mem`, a $writememh / $writememb of an array to
+// a file (LRM 21.5), which takes the same arguments and only reads the array; "load"
+// below means either. The filename value is the instruction's `op`: either a
 // packed-ASCII vector (the backend spills its must-bits to a byte buffer) or a
 // string value (the backend reads the rt_string handle's bytes at the call site).
 // `target` is the array lvalue the load names -- a whole memory, an element of a
@@ -652,7 +654,7 @@ struct ReadMemInfo {
     Ref type;
     // The UnpackedArray type of `target` for an indexed slice, else unused.
     Ref base_type;
-    // 1 for $readmemh, 0 for $readmemb.
+    // 1 for hex digits ($readmemh / $writememh), 0 for binary ones.
     uint32_t hex;
     // kMemSliceNone, kMemSliceUp (`+:`), kMemSliceDown (`-:`) or kMemSliceQueue.
     uint32_t slice;

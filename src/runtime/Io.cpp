@@ -1187,14 +1187,26 @@ public:
     bool bounded() const {
         return true;
     }
+    // The address a file's `@` number stands for.
+    int64_t address(uint64_t bits) const {
+        return static_cast<int64_t>(bits);
+    }
 
     bool open(int64_t addr) {
         row_ = norm_addr(left_, right_, addr);
         return row_ >= lo_word_ && row_ < lo_word_ + word_count_;
     }
 
+    // The planes of the leaves, and the index in them of leaf `leaf` of the word `open` selected.
+    const MemDest& dest() const {
+        return dest_;
+    }
+    int64_t index(int64_t leaf) const {
+        return (row_ - lo_word_) * static_cast<int64_t>(dest_.leaves) + leaf;
+    }
+
     void put(int64_t leaf, uint64_t* must, uint64_t* may, uint64_t* z) {
-        const int64_t idx = (row_ - lo_word_) * static_cast<int64_t>(dest_.leaves) + leaf;
+        const int64_t idx = index(leaf);
         if (before_.empty()) {
             mem_put(dest_, idx, must, may, z);
             return;
@@ -1286,6 +1298,15 @@ public:
     bool bounded() const {
         return false;
     }
+    // A file's `@` number is read in the width of the index, two's complement for a signed one:
+    // `@ff` is -1 for a `byte` index, which is how a $writememh writes it
+    // (docs/LRM_NOTES.md note 70).
+    int64_t address(uint64_t bits) const {
+        if (key_signed_ && key_width_ < 64 && (bits >> (key_width_ - 1)) == 1) {
+            bits |= ~uint64_t{ 0 } << key_width_;
+        }
+        return static_cast<int64_t>(bits);
+    }
 
     // Creates the element at `addr`, if the index type has that address.
     bool open(int64_t addr) {
@@ -1302,10 +1323,66 @@ public:
         field.is_signed = key_signed_ ? 1 : 0;
         field.count     = 1;
         const rt_key_table table{ rt_key_encode, &field, 1, (uint64_t{ key_width_ } + 7) / 8 };
-        auto*              entry = static_cast<uint8_t*>(rt_assoc_put_raw(h_, ops_, index_.data(), &table, alloc_));
+        select(static_cast<uint8_t*>(rt_assoc_put_raw(h_, ops_, index_.data(), &table, alloc_)));
+        return true;
+    }
+
+    // The elements there are, for a write, which creates none: `f(key, len)` for the key of
+    // each, in ascending index order or (`down`) descending. A key is the index as the backend
+    // normalizes one (emit_key_bytes): big-endian, the sign bit of a signed index flipped, so
+    // that the byte order is the numeric order.
+    template<typename F>
+    void for_each_key(bool down, F&& f) {
+        const uint8_t* key  = nullptr;
+        uint32_t       len  = 0;
+        const auto     edge = down ? rt_assoc_last : rt_assoc_first;
+        const auto     step = down ? rt_assoc_prev : rt_assoc_next;
+        for (bool more = edge(h_, &key, &len) != 0; more; more = step(h_, key, len, &key, &len) != 0) {
+            f(key, len);
+        }
+    }
+
+    // The index of `key` as an address; false when it is not a 64-bit signed number, which an
+    // index wider than 64 bits, or an unsigned one of 64, can be.
+    bool decode(const uint8_t* key, uint32_t len, int64_t& addr) const {
+        const unsigned top    = (key_width_ - 1) % 8;
+        const auto     byte   = [&](uint32_t k) {
+            return static_cast<uint8_t>(k == 0 && key_signed_ ? key[0] ^ (1u << top) : key[k]);
+        };
+        const bool negative = key_signed_ && ((byte(0) >> top) & 1u) != 0;
+        uint64_t   bits     = negative ? ~uint64_t{ 0 } : 0;
+        bool       fits     = true;
+        for (uint32_t k = 0; k < len; ++k) {
+            uint8_t b = byte(k);
+            if (k == 0 && negative) {
+                b |= static_cast<uint8_t>(0xffu << top); // the sign, up to the byte
+            }
+            if (k + 8 < len) {
+                fits = fits && b == (negative ? 0xff : 0x00);
+            } else {
+                bits = (bits << 8) | b;
+            }
+        }
+        addr = static_cast<int64_t>(bits);
+        return fits && (bits >> 63) == (negative ? 1u : 0u);
+    }
+
+    // The `@` number of address `addr`, which `address` reads back.
+    uint64_t digits_of(int64_t addr) const {
+        const auto bits = static_cast<uint64_t>(addr);
+        return key_width_ < 64 ? bits & ((uint64_t{ 1 } << key_width_) - 1) : bits;
+    }
+
+    // Make the element at `entry` the one `put` fills and `dest` describes.
+    void select(uint8_t* entry) {
         dest_.mm_base = entry;
         dest_.z_base  = dest_.four_state ? entry + z_off_ : nullptr;
-        return true;
+    }
+    void select(const uint8_t* key, uint32_t len) {
+        select(static_cast<uint8_t*>(rt_assoc_get_ptr(h_, key, len)));
+    }
+    const MemDest& dest() const {
+        return dest_;
     }
 
     void put(int64_t leaf, uint64_t* must, uint64_t* may, uint64_t* z) {
@@ -1340,7 +1417,7 @@ private:
     uint32_t             changed_ = 0;
 };
 
-// What a $readmem names, beside the destination it fills.
+// What a $readmem or a $writemem names, beside the array.
 struct LoadArgs {
     bool                hex;
     bool                has_start;
@@ -1500,7 +1577,7 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
             saw_at = true;
             // The address has to lie in the range the task names (LRM 21.4); one outside it
             // ends the load, and what was loaded before it stays.
-            const auto at = static_cast<int64_t>(at_bits);
+            const int64_t at = sink.address(at_bits);
             if (at < range_lo || at > range_hi) {
                 mem_load_report(a.site, true,
                                 fmt::format("{}: address {} in '{}' is outside the address range [{}:{}] of the load",
@@ -1553,6 +1630,163 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
                         fmt::format("{}: '{}' holds fewer words than the range [{}:{}]", task, path, range_a, end),
                         "the other words keep their value");
     }
+}
+
+// The file of a $writememh / $writememb (LRM 21.5), written in large pieces. It exists from
+// construction, empty, replacing one that was there ("there is no append mode").
+class MemFile {
+public:
+    explicit MemFile(const LoadArgs& a)
+      : args_(a)
+      , f_(std::fopen(a.path.c_str(), "wb"))
+      , words_(plane_words(a.width))
+      , planes_(size_t{ 5 } * words_ + 1) {
+        if (f_ == nullptr) {
+            std::fprintf(stderr, "%s: cannot open file '%s' for writing\n", a.task.c_str(), a.path.c_str());
+        }
+    }
+    MemFile(const MemFile&)            = delete;
+    MemFile& operator=(const MemFile&) = delete;
+    ~MemFile() {
+        if (f_ == nullptr) {
+            return;
+        }
+        flush();
+        const bool failed = std::ferror(f_) != 0;
+        if (std::fclose(f_) != 0 || failed) {
+            std::fprintf(stderr, "%s: error writing file '%s'\n", args_.task.c_str(), args_.path.c_str());
+        }
+    }
+
+    bool is_open() const {
+        return f_ != nullptr;
+    }
+
+    // An `@` address line (LRM 21.5.3).
+    void address(uint64_t at) {
+        fmt::format_to(std::back_inserter(buf_), "@{:x}\n", at);
+    }
+
+    // The leaf at storage index `idx` of `d`, as a line of the digits $display gives it, as
+    // many as the leaf's width holds.
+    void leaf(const MemDest& d, int64_t idx) {
+        uint64_t* const must = planes_.data();
+        uint64_t* const xz   = must + words_;
+        uint64_t* const z    = xz + words_;
+        uint64_t* const raw  = z + words_;
+        std::fill(planes_.begin(), planes_.end(), 0);
+        const size_t off = leaf_offset(d, idx);
+        if (d.narrow) {
+            std::memcpy(must, d.mm_base + off, (d.width + 7) / 8);
+        } else {
+            // The must plane is the low `width` bits of the slot, the may plane the next.
+            std::memcpy(raw, d.mm_base + off, (2 * size_t{ d.width } + 7) / 8);
+            for (uint32_t k = 0; k < words_; ++k) {
+                must[k] = raw[k];
+                xz[k]   = raw[k] ^ bit_group(raw, 2 * words_ + 1, d.width + 64 * k, 64);
+            }
+            if (d.z_base != nullptr) {
+                std::memcpy(z, d.z_base + off, (d.width + 7) / 8);
+            }
+        }
+        line();
+    }
+
+    // A leaf of a word that does not exist, as a read of it gives it (LRM 7.4.5, Table 7-1):
+    // x, or 0 in a 2-state array.
+    void missing_leaf(bool four_state) {
+        std::fill(planes_.begin(), planes_.end(), 0);
+        if (four_state) {
+            std::fill_n(planes_.begin() + words_, words_, ~uint64_t{ 0 });
+        }
+        line();
+    }
+
+private:
+    void line() {
+        const uint64_t* const must = planes_.data();
+        render_digits(buf_, must, must + words_, must + 2 * size_t{ words_ }, words_, args_.width, args_.hex ? 4 : 1);
+        buf_ += '\n';
+        if (buf_.size() >= size_t{ 1 } << 16) {
+            flush();
+        }
+    }
+    void flush() {
+        std::fwrite(buf_.data(), 1, buf_.size(), f_);
+        buf_.clear();
+    }
+
+    const LoadArgs&       args_;
+    std::FILE*            f_;
+    uint32_t              words_;
+    std::vector<uint64_t> planes_;
+    std::string           buf_;
+};
+
+// The words of an unpacked array, written so that a load with the same arguments puts each back:
+// `start` through `finish` in that order, up to the highest address from a `start` alone, else
+// all of them from the lowest (the loading rules of LRM 21.4; 21.5 gives the syntax only). No
+// addresses are written (21.5.3). `any` is false when the array holds no word; `fill` writes a
+// word of the range that does not exist as x, so that the ones after it keep their place in a
+// slice that hangs off its array.
+void write_words(ArrayWords& sink, RowOrder& order, const LoadArgs& a, bool any, bool fill, bool four_state) {
+    MemFile file(a);
+    if (!file.is_open() || !any) {
+        return;
+    }
+    const int64_t from = a.has_start ? a.start : sink.lo();
+    const int64_t to   = a.has_finish ? a.finish : sink.hi();
+    const int64_t dir  = to < from ? -1 : 1;
+    for (int64_t addr = from;; addr += dir) {
+        const bool exists = sink.open(addr);
+        if (exists || fill) {
+            order.restart();
+            do {
+                if (exists) {
+                    file.leaf(sink.dest(), sink.index(order.offset()));
+                } else {
+                    file.missing_leaf(four_state);
+                }
+            } while (order.next());
+        }
+        if (addr == to) {
+            break;
+        }
+    }
+}
+
+// The elements of an associative array, each after its address (LRM 21.5.3), in the order the
+// task's addresses give (21.4): those `start` through `finish` name, or from `start` up. An
+// element whose index no 64-bit address holds cannot be read back, and is warned of.
+void write_assoc_words(AssocWords& sink, RowOrder& order, const LoadArgs& a) {
+    MemFile file(a);
+    if (!file.is_open()) {
+        return;
+    }
+    const bool    down = a.has_finish && a.finish < a.start;
+    const int64_t from = !a.has_start ? INT64_MIN : down ? a.finish : a.start;
+    const int64_t to   = !a.has_finish ? INT64_MAX : down ? a.start : a.finish;
+    sink.for_each_key(down, [&](const uint8_t* key, uint32_t len) {
+        int64_t addr = 0;
+        if (!sink.decode(key, len, addr)) {
+            // A range names 64-bit addresses, so an index without one lies outside it.
+            if (!a.has_start) {
+                mem_load_report(a.site, false,
+                                fmt::format("{}: an index of the array has no 64-bit address", a.task),
+                                fmt::format("its element is not written to '{}'", a.path));
+            }
+            return;
+        }
+        if (addr < from || addr > to) {
+            return;
+        }
+        sink.select(key, len);
+        file.address(sink.digits_of(addr));
+        order.restart();
+        do {
+            file.leaf(sink.dest(), order.offset());
+        } while (order.next());
+    });
 }
 
 // The bytes of `f`, loaded into `sink` as $fread does (LRM 21.3.4.4): from `start` (default
@@ -1647,6 +1881,11 @@ int32_t read_words(Sink&         sink,
 // leaves whose value the load changed, so the caller wakes the memory's waiters only
 // when it did.
 //
+// `flags` bit9 makes it $writememh / $writememb (LRM 21.5): the same array and addresses are
+// written to the file (write_words) and nothing is loaded; 0 is returned. bit10 says the words
+// are those of an indexed slice, which a write fills in off its array. bit8 says the target
+// names no array (an invalid index or slice base), and nothing is done.
+//
 // A memory of several unpacked dimensions is a run of words of its highest dimension,
 // each a row of leaves (LRM 21.4.3): `decl_left` / `decl_right` are that dimension's
 // declared bounds, `inner` / `inner_dims` the (left, right) pairs of the others. The
@@ -1696,10 +1935,15 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
     // A narrow 2-state memory stores a single iW element (no packed must|may word).
     const bool narrow       = (flags & 32u) != 0;
     const bool slice        = (flags & 64u) != 0;
-    if (word_count <= 0) {
+    const bool write        = (flags & 512u) != 0;
+    // A write of an indexed slice, which has a word for each address even off its array.
+    const bool fill = write && (flags & 1024u) != 0;
+    // A write of a target that names an array of no words still empties the file.
+    if ((flags & 256u) != 0 || (word_count <= 0 && !write)) {
         return 0;
     }
-    const std::string task = hex ? "$readmemh" : "$readmemb";
+    const std::string task = std::string(write ? "$writemem" : "$readmem") + (hex ? "h" : "b");
+    const bool        any  = word_count > 0 || fill;
 
     // LRM 21.4: with slice syntax, start and finish "shall fall within the bounds of the
     // slice's range". An address outside it names nothing to load, so nothing is loaded. A whole
@@ -1714,10 +1958,10 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
             mem_load_report(site, true,
                             fmt::format("{}: {} address {} is outside the {} range [{}:{}]", task, which, at,
                                         slice ? "slice" : "memory", decl_left, decl_right),
-                            "nothing was loaded");
+                            write ? "nothing was written" : "nothing was loaded");
             return true;
         };
-        if (outside(has_start, start, "start") || outside(has_finish, finish, "finish")) {
+        if (any && (outside(has_start, start, "start") || outside(has_finish, finish, "finish"))) {
             return 0;
         }
     }
@@ -1726,10 +1970,6 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
     // order; otherwise it is a right-justified packed-ASCII vector (byte 0 = last
     // character, high bytes zero padding), the same layout $fopen receives.
     const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
-    std::vector<char> buf;
-    if (!read_text_file(path, buf)) {
-        return 0;
-    }
 
     // The highest dimension is `word_count` words that exist, of `order.leaves()` leaves
     // each, and the leaves of the word at position p start at storage leaf
@@ -1746,8 +1986,17 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
                         static_cast<uint64_t>(leaves),
                         static_cast<uint64_t>(ring_head),
                         static_cast<uint64_t>(ring_cap) };
-    ArrayWords    sink(dest, decl_left, decl_right, lo_word, word_count, /*track=*/true);
-    load_words(sink, order, buf, LoadArgs{ hex, has_start, has_finish, start, finish, width, task, path, site });
+    ArrayWords     sink(dest, decl_left, decl_right, lo_word, word_count, /*track=*/!write);
+    const LoadArgs args{ hex, has_start, has_finish, start, finish, width, task, path, site };
+    if (write) {
+        write_words(sink, order, args, any, fill, four_state);
+        return 0;
+    }
+    std::vector<char> buf;
+    if (!read_text_file(path, buf)) {
+        return 0;
+    }
+    load_words(sink, order, buf, args);
     return sink.changed();
 }
 
@@ -1841,20 +2090,26 @@ extern "C" uint32_t rt_readmem_assoc(const char*          path_buf,
     const bool path_forward = (flags & 16u) != 0;
     const bool narrow       = (flags & 32u) != 0;
     const bool key_signed   = (flags & 128u) != 0;
+    const bool write = (flags & 512u) != 0;
     if ((flags & 256u) != 0) {
         return 0;
     }
-    const std::string task = hex ? "$readmemh" : "$readmemb";
+    const std::string task = std::string(write ? "$writemem" : "$readmem") + (hex ? "h" : "b");
     const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+
+    RowOrder   order(inner, inner_dims);
+    AssocWords sink(handle, ops, alloc, key_width, key_signed, stride, width, z_off, four_state, narrow,
+                    order.leaves(), /*track=*/!write);
+    const LoadArgs args{ hex, has_start, has_finish, start, finish, width, task, path, site };
+    if (write) {
+        write_assoc_words(sink, order, args);
+        return 0;
+    }
     std::vector<char> buf;
     if (!read_text_file(path, buf)) {
         return 0;
     }
-
-    RowOrder   order(inner, inner_dims);
-    AssocWords sink(handle, ops, alloc, key_width, key_signed, stride, width, z_off, four_state, narrow,
-                    order.leaves(), /*track=*/true);
-    load_words(sink, order, buf, LoadArgs{ hex, has_start, has_finish, start, finish, width, task, path, site });
+    load_words(sink, order, buf, args);
     return sink.changed();
 }
 

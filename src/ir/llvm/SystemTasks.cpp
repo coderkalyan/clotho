@@ -976,13 +976,17 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
                                                uint32_t    slice,
                                                Index       slice_base,
                                                Index       slice_end,
-                                               const char* task) {
-    const Guarded g = place(target, Access::Create);
+                                               const char* task,
+                                               Access      access) {
+    // A task that only reads the array creates no entry and fires no change.
+    const bool      writes = access != Access::Read;
+    const HandleUse use    = writes ? HandleUse::Place : HandleUse::Read;
+    const Guarded   g      = place(target, access);
     if (g.is_string) {
         throw BackendError{ ErrorReason::Unsupported,
                             std::string(task) + " target is an array of strings, which is not supported" };
     }
-    emit_bounds_reports(g, /*is_write=*/true);
+    emit_bounds_reports(g, writes);
 
     const Ref  named     = slice != kMemSliceNone ? base_type : type;
     const Type named_ty  = std::get<Type>(mod_.pool.get(named));
@@ -1041,7 +1045,7 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
         const FieldLayout& planes = layout_of(slot_ty);
         MemTarget          t;
         t.assoc        = true;
-        t.assoc_handle = lv_handle_ptr(g, HandleUse::Place);
+        t.assoc_handle = lv_handle_ptr(g, use);
         t.assoc_ops    = design_.elem_ops_global(named);
         t.key_width    = key.W;
         t.key_signed   = key.is_signed;
@@ -1050,7 +1054,7 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
         t.four_state   = four_state;
         t.z_off        = has_z ? static_cast<uint32_t>(planes.offset(1)) : 0;
         t.inner        = mem_inner_dims(type);
-        t.assoc_valid  = g.valid();
+        t.valid        = g.valid();
         t.place        = static_cast<const LValueInfo&>(g);
         t.container    = true;
         return t;
@@ -1065,7 +1069,7 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     llvm::Value* cap  = zero;
     llvm::Value* len  = nullptr;
     if (container) {
-        llvm::Value* h = lv_handle_ptr(g, HandleUse::Place);
+        llvm::Value* h = lv_handle_ptr(g, use);
         if (queue) {
             data = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(queue_slot_ty(), h, 0));
             head = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), h, 1));
@@ -1084,6 +1088,7 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     llvm::Value* right_addr = container && slice == kMemSliceNone ? b_.CreateSub(len, b_.getInt64(1))
                                                                    : b_.getInt64(loaded.right);
     llvm::Value*  first      = zero; // leaves from the start of the target
+    llvm::Value*  valid      = g.valid();
     llvm::Value* ring_first = head;
     if (slice == kMemSliceQueue) {
         // LRM 7.10.1.
@@ -1113,7 +1118,10 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
         llvm::Value* wlo = smax(zero, b_.CreateNeg(pos));
         llvm::Value* whi = smin(b_.getInt64(words), b_.CreateSub(size, pos));
         count            = b_.CreateSelect(b_.CreateICmpSGT(whi, wlo), b_.CreateSub(whi, wlo), zero);
-        count            = b_.CreateSelect(any_unknown(slice_base), zero, count);
+        llvm::Value* unknown = any_unknown(slice_base);
+        count                = b_.CreateSelect(unknown, zero, count);
+        llvm::Value* known   = b_.CreateNot(unknown);
+        valid                = valid != nullptr ? b_.CreateAnd(valid, known) : known;
         lo               = wlo;
         first = b_.CreateAdd(first, b_.CreateMul(b_.CreateAdd(pos, wlo), b_.getInt64(word_leaves)));
     }
@@ -1161,6 +1169,7 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     t.ring_cap   = queue ? cap : zero;
     t.place      = static_cast<const LValueInfo&>(g);
     t.container  = container;
+    t.valid      = valid;
     return t;
 }
 
@@ -1224,7 +1233,7 @@ void BodyEmitter::lower_fread_mem(Index i) {
     const Index fdi  = ir_->payload(i).op_extra.op;
     const auto  info = ir_->extra_data<FreadMemInfo>(ir_->payload(i).op_extra.extra);
     const MemTarget t = resolve_mem_target(
-      info.target, info.type, info.base_type, info.slice, info.slice_base, info.slice_end, "$fread");
+      info.target, info.type, info.base_type, info.slice, info.slice_base, info.slice_end, "$fread", Access::Create);
 
     llvm::Value*   fd     = cast(must_of(fdi), 32, true);
     const auto     i64_of = [&](Index idx) { return cast(must_of(idx), 64, true); };
@@ -1236,8 +1245,8 @@ void BodyEmitter::lower_fread_mem(Index i) {
 
     if (t.assoc) {
         llvm::Value* aflags = b_.getInt32(flags | (t.four_state ? 8u : 0u) | (t.key_signed ? 16u : 0u));
-        if (t.assoc_valid != nullptr) {
-            aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(32)));
+        if (t.valid != nullptr) {
+            aflags = b_.CreateOr(aflags, b_.CreateSelect(t.valid, b_.getInt32(0), b_.getInt32(32)));
         }
         llvm::Value* r = b_.CreateCall(RUNTIME_FN(rt_fread_assoc),
                                        { fd,
@@ -1284,11 +1293,20 @@ void BodyEmitter::lower_fread_mem(Index i) {
     set_value(i, two_val(r));
 }
 
+// $readmemh / $readmemb (LRM 21.4) and $writememh / $writememb (LRM 21.5): one runtime call
+// with the same arguments. A write (flag bit9) only reads the array.
 void BodyEmitter::lower_readmem(Index i) {
     const auto      info  = ir_->extra_data<ReadMemInfo>(ir_->payload(i).op_extra.extra);
     const Index     fname = ir_->payload(i).op_extra.op;
-    const MemTarget t = resolve_mem_target(
-      info.target, info.type, info.base_type, info.slice, info.slice_base, info.slice_end, "$readmem");
+    const bool      write = ir_->tag(i) == Inst::Tag::WriteMem;
+    const MemTarget t     = resolve_mem_target(info.target,
+                                               info.type,
+                                               info.base_type,
+                                               info.slice,
+                                               info.slice_base,
+                                               info.slice_end,
+                                               write ? "$writemem" : "$readmem",
+                                               write ? Access::Read : Access::Create);
 
     // LRM 21.4. Flags bit 4 skips packed-vector byte reversal for string-object filenames.
     const ValueType fty          = type_of(fname);
@@ -1314,13 +1332,18 @@ void BodyEmitter::lower_readmem(Index i) {
 
     const uint32_t flags = (info.hex ? 1u : 0u) | (has_start ? 2u : 0u) | (has_finish ? 4u : 0u) |
                            (t.four_state ? 8u : 0u) | (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
-                           (info.slice != kMemSliceNone ? 64u : 0u);
+                           (info.slice != kMemSliceNone ? 64u : 0u) | (write ? 512u : 0u) |
+                           (info.slice == kMemSliceUp || info.slice == kMemSliceDown ? 1024u : 0u);
+    const auto with_valid = [&](uint32_t bits) -> llvm::Value* {
+        llvm::Value* f = b_.getInt32(bits);
+        if (t.valid != nullptr) {
+            f = b_.CreateOr(f, b_.CreateSelect(t.valid, b_.getInt32(0), b_.getInt32(256)));
+        }
+        return f;
+    };
 
     if (t.assoc) {
-        llvm::Value* aflags = b_.getInt32(flags | (t.key_signed ? 128u : 0u));
-        if (t.assoc_valid != nullptr) {
-            aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(256)));
-        }
+        llvm::Value* aflags = with_valid(flags | (t.key_signed ? 128u : 0u));
         llvm::Value* changed = b_.CreateCall(RUNTIME_FN(rt_readmem_assoc),
                                              { path,
                                                path_len,
@@ -1337,7 +1360,9 @@ void BodyEmitter::lower_readmem(Index i) {
                                                aflags,
                                                alloc_site_global(loc_text(i), "associative array"),
                                                loc_global(loc_text(i)) });
-        finish_mem_load(t, changed, "readmem");
+        if (!write) {
+            finish_mem_load(t, changed, "readmem");
+        }
         return;
     }
 
@@ -1358,9 +1383,11 @@ void BodyEmitter::lower_readmem(Index i) {
                                            t.ring_cap,
                                            start,
                                            finish,
-                                           b_.getInt32(flags),
+                                           with_valid(flags),
                                            loc_global(loc_text(i)) });
-    finish_mem_load(t, changed, "readmem");
+    if (!write) {
+        finish_mem_load(t, changed, "readmem");
+    }
 }
 
 llvm::Constant* Emitter::finishing_gv() {

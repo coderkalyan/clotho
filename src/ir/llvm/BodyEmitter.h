@@ -1515,7 +1515,9 @@ private:
         uint32_t        key_width    = 0;
         bool            key_signed   = false;
         uint32_t        z_off        = 0;
-        llvm::Value*    assoc_valid  = nullptr;
+        // i1: false when an invalid index or an unknown slice base leaves the target naming
+        // no array; null when it cannot.
+        llvm::Value* valid = nullptr;
         LValueInfo place;
         bool       container = false;
     };
@@ -1526,7 +1528,8 @@ private:
                                  uint32_t    slice,
                                  Index       slice_base,
                                  Index       slice_end,
-                                 const char* task);
+                                 const char* task,
+                                 Access      access);
 
     void finish_mem_load(const MemTarget& t, llvm::Value* changed, const char* prefix);
 

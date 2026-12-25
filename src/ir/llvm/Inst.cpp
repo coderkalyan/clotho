@@ -1437,6 +1437,7 @@ void BodyEmitter::lower_inst(Index i) {
             return;
 
         case Inst::Tag::ReadMem:
+        case Inst::Tag::WriteMem:
             lower_readmem(i);
             return;
 
