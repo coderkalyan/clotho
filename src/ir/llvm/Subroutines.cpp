@@ -1105,14 +1105,16 @@ void BodyEmitter::lower_task(FunctionId id) {
 
     frame_     = entry_alloca(frame_ty_, "frame");
     sched_ptr_ = entry_alloca(sched_word_ty(), "task_sched");
-    // LRM 16.4.2. Read in the ramp while the caller is running; republish after each park.
+    const DesignQueries::BodyRun run = design_.queries_->body_run(id);
+    // LRM 16.4.2. Read in the ramp while the caller is running; republish after each park. A
+    // runtime-ramped body publishes null, so that it never inherits a stale generation.
     if (decls_.gen_gv != nullptr && design_.fn_needs_gen(id)) {
         gen_slot_ = entry_alloca(raw_ptr_ty(), "gen");
         llvm::Value* init;
         if (f.is_fork_child && design_.facts_.fn_report[static_cast<uint32_t>(id)] != 0) {
             init           = b_.CreateCall(RUNTIME_FN(rt_gen_cell_alloc), {});
             owns_gen_cell_ = true;
-        } else if (f.is_fork_child || design_.gen_root_[static_cast<uint32_t>(id)] != 0) {
+        } else if (run != DesignQueries::BodyRun::Called) {
             init = llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(ctx_));
         } else {
             init = load_gen();
@@ -1132,8 +1134,9 @@ void BodyEmitter::lower_task(FunctionId id) {
     // Process control (LRM 9.7). A fork child takes a pooled control block linked
     // as a child of the spawning thread, and a $strobe or $monitor body one with no
     // parent: it runs in Postponed, where the thread that scheduled it may have
-    // ended, and $monitor has none. A plain task carries the caller's block (LRM 13.3).
-    const bool postponed   = design_.queries_->fn_is_postponed(id);
+    // ended, and $monitor has none. A plain task carries the caller's block (LRM 13.3), and
+    // so does an assertion action block, which is left to the rewrite of assertions.
+    const bool postponed   = run == DesignQueries::BodyRun::Postponed;
     const bool own_process = f.is_fork_child || postponed;
     if (design_.design_uses_process_) {
         llvm::Value* caller = fn_->getArg(sig_->process);
@@ -1213,7 +1216,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     }
     emit_pcb_acts_link();
     // A fork child or a runtime-ramped body is its own thread: publish its generation.
-    if (gen_slot_ != nullptr && (f.is_fork_child || design_.gen_root_[static_cast<uint32_t>(id)] != 0)) {
+    if (gen_slot_ != nullptr && run != DesignQueries::BodyRun::Called) {
         store_gen(b_.CreateLoad(raw_ptr_ty(), gen_slot_));
     }
     if (!coro().fork_disable_nodes.empty()) {

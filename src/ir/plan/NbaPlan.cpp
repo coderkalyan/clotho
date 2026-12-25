@@ -129,8 +129,9 @@ void NbaPlan::join_instances(const Module& m, const DesignFacts& facts) {
         return a;
     });
     each_member([](const std::vector<NbaLeaf>& mark, std::span<NbaLeaf> own) {
-        // A definition's specializations can give a member types with different leaves. No handle
-        // names both, so a leaf one of them lacks is no concern of it, and a mask too many is harmless.
+        // Storage the compiler numbers within an instance can give one member types with different
+        // leaves. No code reaches both through one handle, so a leaf one of them lacks is no concern
+        // of it, and a mask too many is harmless.
         std::copy_n(mark.begin(), own.size(), own.begin());
     });
 }

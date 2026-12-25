@@ -95,8 +95,14 @@ public:
     // Whether the function draws from a generator state of its own (LRM 18.14).
     bool fn_owns_rng(FunctionId id) const;
 
-    // Whether the function is the body of a $strobe or $monitor (LRM 21.2).
-    bool fn_is_postponed(FunctionId id) const;
+    // What runs a function's body.
+    enum class BodyRun : uint8_t {
+        Called,    // the thread that calls it
+        Forked,    // a thread of its own (LRM 9.3.2)
+        Postponed, // $strobe or $monitor: the Postponed region (LRM 4.4.2.9)
+        Reactive,  // an assertion action block: the Reactive region (LRM 4.4.2.5)
+    };
+    BodyRun body_run(FunctionId id) const;
 
     // Whether the process (an index into Module::processes()) reaches a draw.
     bool proc_draws_rng(size_t proc) const;
@@ -144,6 +150,7 @@ public:
 private:
     // The constructor's steps.
     void build_shared_home_fns();
+    void build_body_runs();
     void build_rng_fns(bool process_randstate);
     void build_may_finish();
 
@@ -152,7 +159,7 @@ private:
     const Module&   mod_;
     const CallGraph calls_;
 
-    std::vector<bool> postponed_fns_;
+    std::vector<BodyRun> body_runs_;
     std::vector<bool> rng_own_fns_;
     std::vector<bool> rng_procs_;
 
