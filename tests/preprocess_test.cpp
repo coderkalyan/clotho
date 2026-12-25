@@ -327,3 +327,25 @@ endmodule
     }
 }
 
+// -- comments inside stringified macro text (LRM 5.2, 22.5.1) -----------
+
+TEST_CASE("comments inside macro stringify text leave a space") {
+    ScratchDir dir;
+    const auto top = dir.write("top.sv", R"(
+`define BLOCK `"a/* comment */b`"
+`define LINE `"a// comment \
+b`"
+`define TRIPLE `"""a/* comment */b`"""
+`define ARG(x) `"x`"
+module t;
+  initial begin
+    $display(`BLOCK);
+    $display(`LINE);
+    $display(`TRIPLE);
+    $display(`ARG(p/* c */q));
+  end
+endmodule
+)");
+    CHECK(run_args({ top.string() }) == "a b\na b\na b\np q\n");
+}
+
