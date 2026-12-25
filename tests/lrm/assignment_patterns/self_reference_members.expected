@@ -1,0 +1,8 @@
+string members: two one
+string elements: r l
+structure members: 3 4 1 2
+member and part: 4 3 3 4
+rows: 3 4 1 2
+default row: 1 2 1 2
+slices: 2 3 0 1
+slice copy: 2 2 3 0

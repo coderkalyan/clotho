@@ -251,3 +251,49 @@ TEST_CASE("associative array literal: unsupported shapes are rejected") {
         endmodule
     )").find("aggregate value element") != std::string::npos);
 }
+
+// A blocking or nonblocking assignment evaluates its right side completely before the index
+// expressions of its target, also where one of those calls a function that writes what the
+// right side read. The LRM leaves the order of the elements of a pattern open (10.9);
+// Clotho's is left to right, so a later element's function does not change an earlier one.
+TEST_CASE("assignment: the right side is read before the target's index and before later elements run") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { int x; int y; } P;
+            typedef struct { P p; int k; } R;
+            typedef struct { string s; int k; } S;
+            P a, kept [2];
+            R r;
+            S s;
+            int arr [2], mat [2][2];
+            string t, names [2], table_ [int];
+            function automatic int clobber();
+                a = '{8, 9};
+                arr = '{8, 9};
+                t = "new";
+                return 1;
+            endfunction
+            function automatic void reset();
+                a = '{1, 2};
+                arr = '{1, 2};
+                t = "old";
+            endfunction
+            initial begin
+                reset(); kept[clobber()] = a;
+                $display("%0d %0d", kept[1].x, kept[1].y);
+                reset(); kept[clobber()] <= a;
+                #1 $display("%0d %0d", kept[1].x, kept[1].y);
+                reset(); names[clobber()] = t;
+                $display("%s", names[1]);
+                reset(); table_[clobber()] = t;
+                $display("%s", table_[1]);
+                reset(); r = '{a, clobber()};
+                $display("%0d %0d %0d", r.p.x, r.p.y, r.k);
+                reset(); s = '{t, clobber()};
+                $display("%s %0d", s.s, s.k);
+                reset(); mat = '{arr, '{clobber(), 7}};
+                $display("%0d %0d %0d %0d", mat[0][0], mat[0][1], mat[1][0], mat[1][1]);
+            end
+        endmodule
+    )") == "1 2\n1 2\nold\nold\n1 2 1\nold 1\n1 2 1 7\n");
+}

@@ -780,16 +780,17 @@ ir::Index Lowerer::true_const(hir::Builder& b, ir::SourceLoc l) {
 // 5 iterations instead of 39, and two forked calls to the same task clobbered
 // each other's count. A process has no frame and is single-activation, so
 // there the cell stays a module Signal and the emitted code is unchanged.
-Lowerer::TempCell Lowerer::make_temp_cell(ir::Ref type, std::string_view role) {
+Lowerer::TempCell Lowerer::make_temp_cell(ir::Ref type, std::string_view role, bool force_agg) {
     if (fn_ctx_ != nullptr) {
         const auto idx = static_cast<uint32_t>(fn_ctx_->local_types.size());
         fn_ctx_->local_types.push_back(type);
         return TempCell{ .type = type, .is_local = true, .local = idx };
     }
     ir::SignalInfo info;
-    info.name = prefix_ + "__" + std::string(role) + std::to_string(next_temp_id());
-    info.type = type;
-    info.dir  = ir::SignalInfo::Direction::Internal;
+    info.name      = prefix_ + "__" + std::string(role) + std::to_string(next_temp_id());
+    info.type      = type;
+    info.dir       = ir::SignalInfo::Direction::Internal;
+    info.force_agg = force_agg;
 
     return TempCell{ .type = type, .sig = register_hidden_signal(std::move(info)) };
 }
@@ -830,6 +831,10 @@ uint32_t Lowerer::fn_local(const ValueSymbol& vs) {
     const auto idx = static_cast<uint32_t>(fn_ctx_->local_types.size());
     fn_ctx_->local_types.push_back(lower_type(vs.getType()));
     fn_ctx_->localmap[&vs] = idx;
+    if (const auto* formal = vs.as_if<slang::ast::FormalArgumentSymbol>();
+        formal != nullptr && formal->direction == slang::ast::ArgumentDirection::Ref) {
+        fn_ctx_->ref_locals.push_back(idx);
+    }
 
     return idx;
 }

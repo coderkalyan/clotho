@@ -573,7 +573,7 @@ ir::Signal Lowerer::synth_event_net(const Expression& e) {
     const ir::Signal    tmp = declare_temp(ty, "event");
     const ir::SourceLoc l   = loc(e);
 
-    hir::Builder    b(module_);
+    hir::Builder    b(module_, this);
     const ir::Place dst = b.signal(tmp, l);
     const ir::Index rhs = b.convert(lower_expr(e, b), ty, e.type->isSigned(), l);
     b.assign(dst, rhs, l);
@@ -1469,7 +1469,7 @@ void Lowerer::lower_clocking_block(const ClockingBlockSymbol& cb) {
     const ir::Signal           clock = event_signal(ev.expr);
     const ir::Edge             edge  = to_edge(ev.edge);
 
-    hir::Builder b(module_);
+    hir::Builder b(module_, this);
     // This slot's clocking signal against the value it held at the previous
     // slot's Observed point -- the detection a monitor uses, for the same
     // reason. Taking it at the settled point is what makes the block step once
@@ -1548,7 +1548,7 @@ void Lowerer::lower_clocking_drives(const ClockingBlockSymbol& cb) {
     const ClockingBlockState& st = it->second;
     const ir::SourceLoc       l  = to_source_loc(cb.location);
 
-    hir::Builder    b(module_);
+    hir::Builder    b(module_, this);
     const ir::Index fired = load_signal(st.fired, b, l);
     b.open_region();
     for (const ClockVarState& cv : st.vars) {

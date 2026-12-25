@@ -385,7 +385,7 @@ void Lowerer::declare_capture_formals(const RandSeqCtx&        rs,
         }
         param_types.push_back(lower_type(cap.sym->getType()));
         arg_dirs.push_back(ir::ArgDir::Ref);
-        fn_local(*cap.sym);
+        ctx.ref_locals.push_back(fn_local(*cap.sym));
     }
 }
 
@@ -410,6 +410,7 @@ void Lowerer::declare_rand_join_formals(const RsProd&            p,
         }
         param_types.push_back(ctx.local_types[k]);
         arg_dirs.push_back(ir::ArgDir::Ref);
+        ctx.ref_locals.push_back(k);
     }
 }
 
@@ -585,7 +586,7 @@ void Lowerer::build_production(const RsProd& p, const RandSeqCtx& rs, ir::Functi
     const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
     const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
     const FnScope                          fn_scope(*this, &ctx);
-    hir::Builder                           b(module_);
+    hir::Builder                           b(module_, this);
     std::vector<ir::Ref>                   param_types;
     std::vector<ir::ArgDir>                arg_dirs;
 
@@ -646,9 +647,9 @@ void Lowerer::build_production(const RsProd& p, const RandSeqCtx& rs, ir::Functi
                                        .return_type = module_.pool.void_type,
                                        .param_types = std::move(param_types),
                                        .arg_dirs    = std::move(arg_dirs),
-                                       .local_types = std::move(ctx.local_types),
                                        .is_task     = rs.is_task,
-                                       .ir          = b.finish() });
+                                       .ir          = b.finish(),
+                                       .local_types = std::move(ctx.local_types) });
     if (failure) {
         throw *failure;
     }
@@ -676,7 +677,7 @@ void Lowerer::build_production_plan(const RsProd& p, const RandSeqCtx& rs, ir::F
     const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
     const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
     const FnScope                          fn_scope(*this, &ctx);
-    hir::Builder                           b(module_);
+    hir::Builder                           b(module_, this);
     std::vector<ir::Ref>                   param_types;
     std::vector<ir::ArgDir>                arg_dirs;
 
@@ -734,9 +735,9 @@ void Lowerer::build_production_plan(const RsProd& p, const RandSeqCtx& rs, ir::F
                                        .return_type = module_.pool.void_type,
                                        .param_types = std::move(param_types),
                                        .arg_dirs    = std::move(arg_dirs),
-                                       .local_types = std::move(ctx.local_types),
                                        .is_task     = rs.is_task,
-                                       .ir          = b.finish() });
+                                       .ir          = b.finish(),
+                                       .local_types = std::move(ctx.local_types) });
     if (failure) {
         throw *failure;
     }
@@ -763,7 +764,7 @@ void Lowerer::build_production_step(const RsProd& p, const RandSeqCtx& rs, ir::F
     const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
     const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
     const FnScope                          fn_scope(*this, &ctx);
-    hir::Builder                           b(module_);
+    hir::Builder                           b(module_, this);
     std::vector<ir::Ref>                   param_types;
     std::vector<ir::ArgDir>                arg_dirs;
 
@@ -813,7 +814,7 @@ void Lowerer::build_production_step(const RsProd& p, const RandSeqCtx& rs, ir::F
     for (const VariableSymbol* vs : rule_var_syms) {
         param_types.push_back(lower_type(vs->getType()));
         arg_dirs.push_back(ir::ArgDir::Ref);
-        fn_local(*vs);
+        ctx.ref_locals.push_back(fn_local(*vs));
     }
     declare_capture_formals(rs, ctx, param_types, arg_dirs);
 
@@ -836,9 +837,9 @@ void Lowerer::build_production_step(const RsProd& p, const RandSeqCtx& rs, ir::F
                                        .return_type = module_.pool.void_type,
                                        .param_types = std::move(param_types),
                                        .arg_dirs    = std::move(arg_dirs),
-                                       .local_types = std::move(ctx.local_types),
                                        .is_task     = rs.is_task,
-                                       .ir          = b.finish() });
+                                       .ir          = b.finish(),
+                                       .local_types = std::move(ctx.local_types) });
     if (failure) {
         throw *failure;
     }
@@ -1714,7 +1715,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     const ir::SourceLoc l   = to_source_loc(clt.location);
     const ir::Ref       u64 = make_int_type(64, false);
     const ir::Ref       i32 = make_int_type(32, false);
-    hir::Builder                b(module_);
+    hir::Builder                b(module_, this);
     // A copy: a static property's initializer is lowered where the property is
     // first declared, which can be in this body, and can lay out a class and so
     // grow class_rand_.
@@ -1758,9 +1759,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                                        .return_type = i32,
                                        .param_types = std::vector<ir::Ref>{ class_ref, u64, u64, u64 },
                                        .arg_dirs    = std::vector<ir::ArgDir>(4, ir::ArgDir::In),
-                                       .local_types = std::vector<ir::Ref>{ class_ref, u64, u64, u64 },
                                        .span        = span_of(clt),
-                                       .ir          = b.finish() });
+                                       .ir          = b.finish(),
+                                       .local_types = std::vector<ir::Ref>{ class_ref, u64, u64, u64 } });
 }
 
 // One active rand property's assignment (LRM 18.4, unconstrained).
@@ -1931,7 +1932,7 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
     const Restore<const Scope*> decl_scope(scope_, clt.getParentScope());
     const ir::SourceLoc l   = to_source_loc(clt.location);
     const ir::Ref       u64 = make_int_type(64, false);
-    hir::Builder                b(module_);
+    hir::Builder                b(module_, this);
     const ClassRand             rd = class_rand_.at(&clt); // a copy, as in build_randomize_body
     if (rd.present) {
         const ir::Index self    = b.load(b.local(0, class_ref, l), l);
@@ -1979,16 +1980,15 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
         }
     }
     b.ret(b.constant(module_.pool.put_int(u64, 0), l), l);
-    module_.set_function(id,
-                         ir::Function{ .name        = std::string(clt.name) + ".randops",
-                                       .return_type = u64,
-                                       .param_types = std::vector<ir::Ref>{ class_ref, u64, u64 },
-                                       .arg_dirs    = std::vector<ir::ArgDir>{ ir::ArgDir::In,
-                                                                               ir::ArgDir::In,
-                                                                               ir::ArgDir::In },
-                                       .local_types = std::vector<ir::Ref>{ class_ref, u64, u64 },
-                                       .span        = span_of(clt),
-                                       .ir          = b.finish() });
+    module_.set_function(
+      id,
+      ir::Function{ .name        = std::string(clt.name) + ".randops",
+                    .return_type = u64,
+                    .param_types = std::vector<ir::Ref>{ class_ref, u64, u64 },
+                    .arg_dirs    = std::vector<ir::ArgDir>{ ir::ArgDir::In, ir::ArgDir::In, ir::ArgDir::In },
+                    .span        = span_of(clt),
+                    .ir          = b.finish(),
+                    .local_types = std::vector<ir::Ref>{ class_ref, u64, u64 } });
 }
 
 // slang rewrites both randomize() and std::randomize() into a system call named
@@ -2207,7 +2207,7 @@ ir::FunctionId Lowerer::iface_rand_sig(ir::Ref iface_ref, bool ops) {
     }
     std::vector<ir::ArgDir> dirs(params.size(), ir::ArgDir::In);
     std::vector<ir::Ref>    locals = params;
-    hir::Builder            b(module_);
+    hir::Builder            b(module_, this);
     b.ret(b.constant(module_.pool.put_int(ret, 0), ir::SourceLoc{}), ir::SourceLoc{});
     const ir::FunctionId id = module_.reserve_function(ret);
     module_.set_function(id,
@@ -2215,8 +2215,8 @@ ir::FunctionId Lowerer::iface_rand_sig(ir::Ref iface_ref, bool ops) {
                                        .return_type = ret,
                                        .param_types = std::move(params),
                                        .arg_dirs    = std::move(dirs),
-                                       .local_types = std::move(locals),
-                                       .ir          = b.finish() });
+                                       .ir          = b.finish(),
+                                       .local_types = std::move(locals) });
     // The stub belongs to no class, so it belongs to no unit: every unit that
     // dispatches through the interface imports it from the glue unit, under a
     // name unique per interface type (and per Lowerer that built one).

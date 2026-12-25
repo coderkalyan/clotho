@@ -708,9 +708,6 @@ struct Function {
     // formal is non-In (tasks always, and a function with a ref formal); empty for
     // a plain all-input function.
     std::vector<ArgDir> arg_dirs;
-    // Storage type of every frame local, indexed by the Local handle's index:
-    // the parameter copies, the return variable, and body-local declarations.
-    std::vector<Ref> local_types;
     // Set for a subroutine reached through a VIRTUAL INTERFACE handle (LRM 25.9):
     // formal 0 is the handle, and the whole body addresses signals through the
     // instance it names rather than the one the body was lowered against.
@@ -800,6 +797,11 @@ struct Function {
     std::string unit_key;
     // The lowered body.
     Ir ir;
+    // Storage type of every frame local, indexed by the Local handle's index:
+    // the parameter copies, the return variable, body-local declarations and
+    // temporaries. It follows `ir` so that an initializer takes it after the
+    // body is built, which adds temporaries to it (hir::Builder::finish()).
+    std::vector<Ref> local_types;
 
     bool operator==(const Function&) const = default;
 };

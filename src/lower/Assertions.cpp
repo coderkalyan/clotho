@@ -1852,7 +1852,7 @@ ir::FunctionId Lowerer::build_action_body(const Statement&        body,
     ctx.is_task     = true;
     const FnScope fn_scope(*this, &ctx);
 
-    hir::Builder               b(module_);
+    hir::Builder               b(module_, this);
     const hir::Builder::Mark   body_mark = b.mark();
     std::optional<LowerError>  failure;
     try {
@@ -1879,9 +1879,9 @@ ir::FunctionId Lowerer::build_action_body(const Statement&        body,
                                        .return_type = module_.pool.void_type,
                                        .param_types = {},
                                        .arg_dirs    = {},
-                                       .local_types = std::move(ctx.local_types),
                                        .is_task     = true,
-                                       .ir          = b.finish() });
+                                       .ir          = b.finish(),
+                                       .local_types = std::move(ctx.local_types) });
     if (failure) {
         throw *failure;
     }
@@ -1903,7 +1903,7 @@ ir::FunctionId Lowerer::build_default_fail_body(const ir::AssertionMonitor& mon)
     const ir::FunctionId id = module_.reserve_function(module_.pool.void_type);
     const ir::SourceLoc  l  = mon.span.start;
 
-    hir::Builder b(module_);
+    hir::Builder b(module_, this);
     emit_report(b, static_cast<uint32_t>(ir::Severity::Error), mon.banner, "assertion failed", {}, l, 0);
     b.ret_void(l);
 
@@ -1912,9 +1912,9 @@ ir::FunctionId Lowerer::build_default_fail_body(const ir::AssertionMonitor& mon)
                                        .return_type = module_.pool.void_type,
                                        .param_types = {},
                                        .arg_dirs    = {},
-                                       .local_types = {},
                                        .is_task     = true,
-                                       .ir          = b.finish() });
+                                       .ir          = b.finish(),
+                                       .local_types = {} });
     return id;
 }
 
@@ -1973,7 +1973,7 @@ void Lowerer::add_cover_report(const std::string&         banner,
                                const std::string&         fmt,
                                std::span<const ir::Signal> counters,
                                ir::SourceSpan             span) {
-    hir::Builder b(module_);
+    hir::Builder b(module_, this);
     emit_cover_record(banner, fmt, counters, span.start, 0, b);
     add_process(
       ir::Process{ .activation = ir::Activation::Final, .span = span, .ir = b.finish(), .scope = cur_scope_id() });
@@ -2042,7 +2042,7 @@ void Lowerer::finalize_sva_history() {
         return;
     }
     if (!preinit_) {
-        preinit_.emplace(module_);
+        preinit_.emplace(module_, this);
     }
     hir::Builder& b = *preinit_;
     for (const auto& [live, entry] : sva_history_seeds_) {
@@ -2232,7 +2232,7 @@ void Lowerer::finalize_preponed() {
         const uint32_t scope = it != signal_scope_.end() ? it->second : ir::Process::no_scope;
         const auto [pos, fresh] = at.try_emplace(scope, bodies.size());
         if (fresh) {
-            bodies.push_back(Body{ scope, std::make_unique<hir::Builder>(module_) });
+            bodies.push_back(Body{ scope, std::make_unique<hir::Builder>(module_, this) });
         }
         return *bodies[pos->second].b;
     };

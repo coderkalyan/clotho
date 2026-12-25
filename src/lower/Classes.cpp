@@ -863,7 +863,7 @@ ir::FunctionId Lowerer::iface_unreachable_id() {
     }
     const ir::FunctionId id   = module_.reserve_function(module_.pool.void_type);
     module_.iface_unreachable = id;
-    hir::Builder b(module_);
+    hir::Builder b(module_, this);
     b.severity(static_cast<uint32_t>(ir::Severity::Fatal),
                "",
                "internal: interface method dispatched on a class that does not implement it",
@@ -929,7 +929,7 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
     const bool          is_task     = proto.subroutineKind == slang::ast::SubroutineKind::Task;
     const bool          is_void     = proto.getReturnType().isVoid();
     const ir::Ref       return_type = is_void ? module_.pool.void_type : lower_type(proto.getReturnType());
-    hir::Builder        b(module_);
+    hir::Builder        b(module_, this);
     const ir::SourceLoc el = to_source_loc(proto.location);
     if (is_void) {
         b.ret_void(el);
@@ -946,10 +946,10 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
                                        .return_type = return_type,
                                        .param_types = std::move(param_types),
                                        .arg_dirs    = std::move(arg_dirs),
-                                       .local_types = std::move(local_types),
                                        .is_task     = is_task,
                                        .span        = span_of(proto),
-                                       .ir          = b.finish() });
+                                       .ir          = b.finish(),
+                                       .local_types = std::move(local_types) });
 }
 
 // The slot map of `clt`, numbering the class first if nothing has yet.
@@ -1230,7 +1230,7 @@ void Lowerer::build_copy_thunk(const slang::ast::ClassType& clt, ir::Ref class_r
     std::vector<ir::Ref>    param_types{ class_ref };
     std::vector<ir::ArgDir> arg_dirs{ ir::ArgDir::In };
     std::vector<ir::Ref>    local_types{ class_ref };
-    hir::Builder            b(module_);
+    hir::Builder            b(module_, this);
     const ir::SourceLoc     el  = to_source_loc(clt.location);
     const ir::Index         src = b.load(b.local(0, class_ref, el), el);
     const ir::Index         dst = b.class_new(class_ref, el);
@@ -1241,9 +1241,9 @@ void Lowerer::build_copy_thunk(const slang::ast::ClassType& clt, ir::Ref class_r
                                        .return_type = class_ref,
                                        .param_types = std::move(param_types),
                                        .arg_dirs    = std::move(arg_dirs),
-                                       .local_types = std::move(local_types),
                                        .span        = span_of(clt),
-                                       .ir          = b.finish() });
+                                       .ir          = b.finish(),
+                                       .local_types = std::move(local_types) });
 }
 
 // Run class `clt`'s constructor `ctor` (may be null) against object `handle`
@@ -1396,7 +1396,7 @@ void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt,
             // than per-frame or once. A plain `assign` (the two arms below)
             // would bit-blast the aggregate's storage, or the container's
             // {ptr,len}-shaped handle, instead of building it.
-            emit_struct_store(lv, lower_type(prop.getType()), *init, b, il);
+            emit_agg_store(lv, lower_type(prop.getType()), *init, b, il);
         } else if (prop.getType().getCanonicalType().isString()) {
             b.assign(lv, lower_expr(*init, b), il);
         } else {

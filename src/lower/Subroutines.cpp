@@ -869,7 +869,7 @@ void Lowerer::build_dpi_import(const SubroutineSymbol& sub, ir::FunctionId id) {
 
     // Emit a trivial void Ret so the (never-lowered) Ir is well-formed for the
     // whole-function scans in the backend (nba shadow, ptr-arg signals).
-    hir::Builder        b(module_);
+    hir::Builder        b(module_, this);
     const ir::SourceLoc el = to_source_loc(sub.location);
     b.ret_void(el);
 
@@ -884,7 +884,6 @@ void Lowerer::build_dpi_import(const SubroutineSymbol& sub, ir::FunctionId id) {
                                        .return_type         = ret_ty,
                                        .param_types         = std::move(param_types),
                                        .arg_dirs            = std::move(arg_dirs),
-                                       .local_types         = std::move(local_types),
                                        .is_dpi              = true,
                                        .is_pure             = sub.flags.has(MethodFlags::Pure),
                                        .is_dpi_task         = is_task,
@@ -897,7 +896,8 @@ void Lowerer::build_dpi_import(const SubroutineSymbol& sub, ir::FunctionId id) {
                                                                 ? dpi_scope_text(*sub.getParentScope())
                                                                 : std::string(),
                                        .span                = span_of(sub),
-                                       .ir                  = b.finish() });
+                                       .ir                  = b.finish(),
+                                       .local_types         = std::move(local_types) });
 }
 
 // Classify a 1-D DPI open-array formal (LRM 35.5.6.2). Records DpiCType::OpenArray
@@ -1519,7 +1519,7 @@ void Lowerer::build_task(const SubroutineSymbol& sub, ir::FunctionId id) {
     const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
     const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
     const FnScope fn_scope(*this, &ctx);
-    hir::Builder                           b(module_);
+    hir::Builder                           b(module_, this);
     std::vector<ir::Ref>    param_types;
     std::vector<ir::ArgDir> arg_dirs;
 
@@ -1569,15 +1569,15 @@ void Lowerer::build_task(const SubroutineSymbol& sub, ir::FunctionId id) {
                                        .return_type     = module_.pool.void_type,
                                        .param_types     = std::move(param_types),
                                        .arg_dirs        = std::move(arg_dirs),
-                                       .local_types     = std::move(ctx.local_types),
                                        .takes_iface_ctx = ctx_member.has_value(),
                                        .ctx_member      = ctx_member.value_or(ir::Signal{ 0 }),
                                        .is_task         = true,
                                        // The activation links itself onto the target's list
                                        // on entry (LRM 9.6.2).
                                        .disable_target = disable_target,
-                                       .span        = span_of(sub),
-                                       .ir          = b.finish() });
+                                       .span           = span_of(sub),
+                                       .ir             = b.finish(),
+                                       .local_types    = std::move(ctx.local_types) });
 }
 
 // Lower one `fork` child statement (LRM 9.3.2) into a synthetic fork-child
@@ -1662,7 +1662,7 @@ ir::FunctionId Lowerer::build_fork_child(const Statement&                    bod
     body.visit(nested);
     ctx.fork_refs = std::move(nested.candidates);
 
-    hir::Builder               b(module_);
+    hir::Builder               b(module_, this);
     const hir::Builder::Mark   body_mark = b.mark();
     std::optional<LowerError>  failure;
     try {
@@ -1693,12 +1693,12 @@ ir::FunctionId Lowerer::build_fork_child(const Statement&                    bod
                                        .return_type   = module_.pool.void_type,
                                        .param_types   = std::move(param_types),
                                        .arg_dirs      = std::move(arg_dirs),
-                                       .local_types   = std::move(ctx.local_types),
                                        .is_task       = true,
                                        .is_fork_child = true,
                                        .fork_kind     = kind,
                                        .fork_targets  = std::move(fork_targets),
-                                       .ir            = b.finish() });
+                                       .ir            = b.finish(),
+                                       .local_types   = std::move(ctx.local_types) });
     if (failure) {
         throw *failure;
     }
@@ -1735,7 +1735,7 @@ ir::FunctionId Lowerer::build_deferred_body(std::span<const Expression* const> a
     ctx.is_task     = true;
     const FnScope fn_scope(*this, &ctx);
 
-    hir::Builder               b(module_);
+    hir::Builder               b(module_, this);
     const hir::Builder::Mark   body_mark = b.mark();
     std::optional<LowerError>  failure;
     try {
@@ -1776,9 +1776,9 @@ ir::FunctionId Lowerer::build_deferred_body(std::span<const Expression* const> a
                                        .return_type = module_.pool.void_type,
                                        .param_types = {},
                                        .arg_dirs    = {},
-                                       .local_types = std::move(ctx.local_types),
                                        .is_task     = true,
-                                       .ir          = b.finish() });
+                                       .ir          = b.finish(),
+                                       .local_types = std::move(ctx.local_types) });
     if (failure) {
         throw *failure;
     }
@@ -1920,7 +1920,7 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
     // another builder's Index; this body's own `this` formal is the right one).
     const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
     const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
-    hir::Builder                           b(module_);
+    hir::Builder                           b(module_, this);
     std::vector<ir::Ref>    param_types;
     std::vector<ir::ArgDir> arg_dirs;
 
@@ -2013,11 +2013,11 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
                                        .return_type     = return_type,
                                        .param_types     = std::move(param_types),
                                        .arg_dirs        = std::move(arg_dirs),
-                                       .local_types     = std::move(ctx.local_types),
                                        .takes_iface_ctx = ctx_member.has_value(),
                                        .ctx_member      = ctx_member.value_or(ir::Signal{ 0 }),
                                        .span            = span_of(sub),
-                                       .ir              = b.finish() });
+                                       .ir              = b.finish(),
+                                       .local_types     = std::move(ctx.local_types) });
 }
 
 // Lower a user function call: the actuals (resized to the parameter types)
@@ -2410,7 +2410,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             //     wait queue unserviced -- `always @(s.a)` would not wake.
             const bool        flat   = !contains_struct_ref(pty);
             const Expression* actual = actuals[i];
-            if (actual->kind == ExpressionKind::Assignment) {
+            if (dir != slang::ast::ArgumentDirection::In && actual->kind == ExpressionKind::Assignment) {
                 actual = &actual->as<AssignmentExpression>().left();
             }
             const Expression& src = unwrap_conversion(*actual);
@@ -2740,16 +2740,7 @@ ir::Place Lowerer::lower_ref_actual(const Expression& actual, hir::Builder& b) {
 // Local; in a process it is a module Signal (a process has no frame). The same
 // place is reused for copy-in, the call operand, and copy-out.
 ir::Place Lowerer::make_arg_temp(ir::Ref type, hir::Builder& b, ir::SourceLoc l) {
-    if (fn_ctx_ != nullptr) {
-        const auto idx = static_cast<uint32_t>(fn_ctx_->local_types.size());
-        fn_ctx_->local_types.push_back(type);
-        return b.local(idx, type, l);
-    }
-    ir::SignalInfo info;
-    info.name = prefix_ + "__taskarg" + std::to_string(next_temp_id());
-    info.type = type;
-    info.dir  = ir::SignalInfo::Direction::Internal;
-    return b.signal(register_hidden_signal(std::move(info)), l);
+    return make_temp_cell(type, "taskarg").lv(b, l);
 }
 
 // A fresh canonical-aggregate array temp for a by-value whole-array actual: a
@@ -2758,17 +2749,26 @@ ir::Place Lowerer::make_arg_temp(ir::Ref type, hir::Builder& b, ir::SourceLoc l)
 // (whose flat storage would otherwise be may-z-narrowed). Either way its layout
 // is memcpy-compatible with the callee's canonical aggregate formal.
 ir::Place Lowerer::make_canonical_agg_temp(ir::Ref type, hir::Builder& b, ir::SourceLoc l) {
-    if (fn_ctx_ != nullptr) {
-        const auto idx = static_cast<uint32_t>(fn_ctx_->local_types.size());
-        fn_ctx_->local_types.push_back(type);
-        return b.local(idx, type, l);
-    }
-    ir::SignalInfo info;
-    info.name      = prefix_ + "__aggarg" + std::to_string(next_temp_id());
-    info.type      = type;
-    info.dir       = ir::SignalInfo::Direction::Internal;
-    info.force_agg = true;
-    return b.signal(register_hidden_signal(std::move(info)), l);
+    return make_temp_cell(type, "aggarg", /*force_agg=*/true).lv(b, l);
+}
+
+hir::Storage::Site Lowerer::site() const {
+    return { scope_stack_.empty() ? nullptr : scope_stack_.back(), fn_ctx_ };
+}
+
+ir::Place Lowerer::temporary(ir::Ref type, ir::Builder& mir, ir::SourceLoc loc) {
+    // Only copies reach it, which give it the layout of what is copied (ir::mark_never_z).
+    return make_temp_cell(type, "copy").lv(mir, loc);
+}
+
+bool Lowerer::is_ref(uint32_t index) const {
+    return fn_ctx_ != nullptr && std::ranges::contains(fn_ctx_->ref_locals, index);
+}
+
+void Lowerer::misused_value(ir::SourceLoc loc) {
+    throw LowerError{ ErrorReason::Internal,
+                      "internal: a struct, array or container value reached an instruction that takes none",
+                      { loc, loc } };
 }
 
 } // namespace clotho::lower

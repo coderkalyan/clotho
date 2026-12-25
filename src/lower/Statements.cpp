@@ -144,7 +144,7 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
             // trusted, because the cost of being wrong is silence.
             internal_error("internal: an `expect` as a module item");
         }
-        hir::Builder b(module_);
+        hir::Builder b(module_, this);
         // `ap: assert property (...)` is the statement wrapped in a block named
         // for its label, which unwrap_blocks stepped through, so lower_stmt never
         // opened it. Open it here: the label is part of the scope the assertion's
@@ -250,7 +250,7 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
     }
     const bool looping = activation == ir::Activation::Always && !infer && wait_events.empty();
 
-    hir::Builder b(module_);
+    hir::Builder b(module_, this);
     if (handle_loop) {
         lower_inferred_loop(*body, comb, b, to_source_loc(sym.location));
     } else if (looping) {
@@ -1093,7 +1093,7 @@ void Lowerer::lower_var_decl(const VariableSymbol& vs, hir::Builder& b, bool for
     if (const Expression* init = vs.getInitializer()) {
         const ir::SourceLoc l = loc(*init);
         if (is_aggregate(vs.getType()) || is_unpacked_container(vs.getType())) {
-            emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, b, l);
+            emit_agg_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, b, l);
         } else {
             const ir::Place dst = value_lvalue(vs, b, l);
             const ir::Index rhs = lower_expr(*init, b);
@@ -1240,7 +1240,7 @@ void Lowerer::lower_var_initializer(const VariableSymbol& vs) {
     if (init == nullptr) {
         if (aggregate_has_field_defaults(vs.getType())) {
             if (!preinit_) {
-                preinit_.emplace(module_);
+                preinit_.emplace(module_, this);
             }
             hir::Builder&       b = *preinit_;
             const ir::SourceLoc l = to_source_loc(vs.location);
@@ -1249,12 +1249,12 @@ void Lowerer::lower_var_initializer(const VariableSymbol& vs) {
         return;
     }
     if (!preinit_) {
-        preinit_.emplace(module_);
+        preinit_.emplace(module_, this);
     }
     hir::Builder&       b = *preinit_;
     const ir::SourceLoc l = loc(*init);
     if (is_aggregate(vs.getType()) || is_unpacked_container(vs.getType())) {
-        emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, b, l);
+        emit_agg_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, b, l);
     } else {
         const ir::Place dst = value_lvalue(vs, b, l);
         const ir::Index rhs = lower_expr(*init, b);
@@ -1269,7 +1269,21 @@ void Lowerer::finalize_preinit(uint32_t scope) {
     if (!preinit_) {
         return;
     }
-    add_process(ir::Process{ .activation = ir::Activation::PreInit, .ir = preinit_->finish(), .scope = scope });
+    // The body is `scope`'s, whatever was open while it was filled: storage that finish()
+    // adds goes there.
+    ir::InstanceScope* node = nullptr;
+    if (scope != ir::Process::no_scope && (scope_stack_.empty() || scope_stack_.back()->id != scope)) {
+        node = find_node(scope);
+    }
+    if (node != nullptr) {
+        scope_stack_.push_back(node);
+    }
+    preinit_->move_to_current_site();
+    ir::Ir body = preinit_->finish();
+    if (node != nullptr) {
+        scope_stack_.pop_back();
+    }
+    add_process(ir::Process{ .activation = ir::Activation::PreInit, .ir = std::move(body), .scope = scope });
     preinit_.reset();
 }
 
