@@ -4596,6 +4596,11 @@ private:
 
     ir::Index bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l);
 
+    ir::Index lower_array_query(std::string_view      name,
+                                const CallExpression& call,
+                                hir::Builder&         b,
+                                const ir::SourceLoc   l);
+
     ir::Index bitstream_width(ir::Place lv, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
 
     void emit_cast_fatal(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);

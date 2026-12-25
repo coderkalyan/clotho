@@ -1661,6 +1661,7 @@ struct ValueSweep {
                 case Inst::Tag::ProgramExit:
                 case Inst::Tag::CaseViol:
                 case Inst::Tag::TaggedCheck:
+                case Inst::Tag::ReportIf:
                 case Inst::Tag::Severity:
                 case Inst::Tag::Fflush:
                 case Inst::Tag::SimTime:

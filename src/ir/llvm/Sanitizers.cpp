@@ -183,6 +183,25 @@ void BodyEmitter::emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueI
       is_write);
 }
 
+void BodyEmitter::lower_report_if(Index i) {
+    const auto& p = ir_->payload(i).op_imm;
+    switch (static_cast<ReportKind>(p.imm)) {
+        case ReportKind::QueryDimForbidden:
+            if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
+                return;
+            }
+            emit_bounds_report(
+              BoundsCheck{
+                .inrange = b_.CreateIsNull(must_of(value_of(p.op), type_of(p.op).four_state)),
+                .index   = b_.getInt64(0),
+                .extent  = b_.getInt64(0),
+                .site    = bounds_site_global(loc_text(i), loc_text(i), "", BoundsWhat::QueryDim, 0, 0),
+              },
+              /*is_write=*/false);
+            return;
+    }
+}
+
 // Emitted before the access so the report fires regardless of whether the access proceeds.
 void BodyEmitter::emit_bounds_report(const BoundsCheck& bc, bool is_write) {
     auto* fn   = b_.GetInsertBlock()->getParent();

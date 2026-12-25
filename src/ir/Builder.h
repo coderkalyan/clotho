@@ -688,6 +688,8 @@ public:
     // $fflush: flush the descriptor `handle`'s output buffers. The no-argument
     // form passes a constant 0 (the runtime flushes every open stream).
     Index fflush(Index handle, SourceLoc loc);
+    // Report an event of `kind` at `loc` when the 1-bit `predicate` is true.
+    Index report_if(Index predicate, ReportKind kind, SourceLoc loc);
     // $readmemh / $readmemb: load the file `filename` names into the array at
     // `target`, which `info` describes (ReadMemInfo; its `target` is set here).
     Index read_mem(Index filename, Place target, ReadMemInfo info, SourceLoc loc);

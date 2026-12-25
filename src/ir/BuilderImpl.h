@@ -1191,6 +1191,11 @@ Index BasicBuilder<I>::severity(uint32_t                level,
 }
 
 template<class I>
+Index BasicBuilder<I>::report_if(Index predicate, ReportKind kind, SourceLoc loc) {
+    return emit({ Tag::ReportIf, InstPayload{ .op_imm = { predicate, static_cast<uint32_t>(kind) } } }, loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::fflush(Index handle, SourceLoc loc) {
     return emit({ Tag::Fflush, builder_detail::pay(&InstPayload::unary, handle) }, loc);
 }

@@ -595,10 +595,14 @@ extern "C" void rt_bounds_report(const rt_bounds_site* site,
             case RT_BOUNDS_ASSOC_KEY:
                 noun = "associative array key is invalid (x or z)";
                 break;
+            case RT_BOUNDS_QUERY_DIM:
+                noun = "array query on an associative dimension without an integral index";
+                break;
             default:
                 break;
         }
-        if (site->what == RT_BOUNDS_EMPTY_POP || site->what == RT_BOUNDS_ASSOC_KEY) {
+        if (site->what == RT_BOUNDS_EMPTY_POP || site->what == RT_BOUNDS_ASSOC_KEY ||
+            site->what == RT_BOUNDS_QUERY_DIM) {
             // No index and no bound to name: x/z makes ANY key invalid, not just
             // one outside some range (LRM 7.8.4 / 7.8.5), so the headline is the
             // whole finding, same as an empty-queue pop.
@@ -635,7 +639,9 @@ extern "C" void rt_bounds_report(const rt_bounds_site* site,
             r.under_column = acc.column;
             r.under_width  = n;
         }
-        r.notes.push_back(fmt::format("{} '{}' at {}", write ? "write to" : "read of", site->name, time_text(now)));
+        r.notes.push_back(site->what == RT_BOUNDS_QUERY_DIM
+                            ? fmt::format("evaluated at {}, the result is x", time_text(now))
+                            : fmt::format("{} '{}' at {}", write ? "write to" : "read of", site->name, time_text(now)));
         return r;
     });
 }

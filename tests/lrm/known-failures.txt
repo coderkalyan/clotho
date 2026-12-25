@@ -764,9 +764,6 @@ bug "query_functions/bits_function_string_illegal" #333 `$bits` of a call return
 bug "query_functions/bits_function_queue_illegal" #333 `$bits` of a call returning a queue or string is accepted
 bug "query_functions/bits_real_illegal" #504 illegal code accepted
 bug "query_functions/bits_unpacked_union_illegal" #504 illegal code accepted
-bug "query_functions/bounds_associative_empty" #777 array queries on an associative array return the index type, and #778 `$right` of an associative array with a signed index is -1
-bug "query_functions/bounds_associative" #777 array queries on an associative array return the index type, and #778 `$right` of an associative array with a signed index is -1
-bug "query_functions/bounds_associative_wide" #777 array queries on an associative array return the index type
 bug "query_functions/bounds_part_select" #815 a part-select or slice keeps the selected indices as its range
 bug "query_functions/bounds_slice" #815 a part-select or slice keeps the selected indices as its range
 bug "query_functions/dimensions_constant_queue_illegal" #504 illegal code accepted
@@ -2166,18 +2163,7 @@ refused "query_functions/bits_implementing_class" TODO: Non-integral leaf or ele
 refused "query_functions/bits_local_property_illegal" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_null_handle" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_this" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/bounds_string" #119 `$size`, `$left` and `$right` of a `string` are refused
-refused "query_functions/dimension_out_of_range_constant" #167 a constant out-of-range dimension in an array query function is an error, not `x`
-refused "query_functions/dimension_out_of_range" #167 a constant out-of-range dimension in an array query function is an error, not `x`
-refused "query_functions/dimension_past_element" #167 a constant out-of-range dimension in an array query function is an error, not `x`
-refused "query_functions/dimension_variable_inner_dynamic" #779 an array query with a run-time dimension argument is refused
-refused "query_functions/dimension_unknown" #167 a constant out-of-range dimension in an array query function is an error, not `x`, and #779 an array query with a run-time dimension argument is refused
-refused "query_functions/dimension_variable_queue" #779 an array query with a run-time dimension argument is refused
-refused "query_functions/dimension_variable" #779 an array query with a run-time dimension argument is refused
-refused "query_functions/dimension_wide" #779 an array query with a run-time dimension argument is refused
 refused "query_functions/isunbounded_hierarchical" #116 `$isunbounded` of a path
-refused "query_functions/query_instance" #779 an array query with a run-time dimension argument is refused
-refused "query_functions/size_hierarchical" #780 array queries of a hierarchical reference are refused
 refused "math_and_bit_functions/bit_vector_nested" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 refused "math_and_bit_functions/bit_vector_sensitivity" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
 refused "math_and_bit_functions/bit_vector_unpacked" #784 `$countones` and `$countbits` do not count the bits of aggregate operands

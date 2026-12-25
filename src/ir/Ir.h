@@ -1603,6 +1603,15 @@ struct TaggedNameEntry {
     static constexpr auto fields = std::tuple{ &TaggedNameEntry::name_at, &TaggedNameEntry::name_len };
 };
 
+// What a `report_if` reports. The kind selects the runtime report and the sanitizer that
+// gates it, so a new report-only check adds a kind here and no instruction.
+enum class ReportKind : uint32_t {
+    // An array query function's run-time dimension number selects a dimension LRM 20.7
+    // forbids (an associative one without an integral index type). The query answers 'x;
+    // `--sanitize=bounds` reports it.
+    QueryDimForbidden,
+};
+
 // Extra payload for `tagged_check`: everything the LRM 11.9 diagnostic needs
 // about one guarded tagged-union member access. All of it is compile-time; only
 // the tag value itself arrives as the instruction's operand.

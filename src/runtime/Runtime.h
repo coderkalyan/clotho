@@ -250,6 +250,10 @@ typedef enum rt_bounds_what {
     // RT_BOUNDS_EMPTY_POP) there is no bound to report -- x/z is the whole
     // finding.
     RT_BOUNDS_ASSOC_KEY = 6,
+    // An array query function whose run-time dimension number selects a dimension LRM
+    // 20.7 forbids (an associative one without an integral index type). No index and no
+    // bound: the report is the fact itself.
+    RT_BOUNDS_QUERY_DIM = 7,
 } rt_bounds_what;
 
 // The source position of an expression or statement, emitted by the backend as a

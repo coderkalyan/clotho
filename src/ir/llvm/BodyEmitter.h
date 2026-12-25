@@ -1326,13 +1326,14 @@ private:
 
     // The rt_bounds_what enum (Runtime.h), which picks the report's wording.
     enum class BoundsWhat : int32_t {
-        Element   = 0,
-        Bit       = 1,
-        Part      = 2,
-        Char      = 3,
-        QueueOp   = 4,
-        EmptyPop  = 5,
-        AssocKey  = 6,
+        Element  = 0,
+        Bit      = 1,
+        Part     = 2,
+        Char     = 3,
+        QueueOp  = 4,
+        EmptyPop = 5,
+        AssocKey = 6,
+        QueryDim = 7,
     };
 
     // -- Places --
@@ -1400,6 +1401,7 @@ private:
     void emit_divzero_check(llvm::Value* divisor_zero);
 
     void lower_tagged_check(Index i);
+    void lower_report_if(Index i);
 
     llvm::Constant* tagged_site_global(const SourceText& at, const TaggedCheckInfo& info);
 

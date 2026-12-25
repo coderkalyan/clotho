@@ -4336,7 +4336,7 @@ a packed struct alone reports 1.
 - A scalar has the range `[0:0]`: an n-bit type is treated as `[n-1:0]`. Against it, a scalar has
 no range. Deviation: it has no dimension (#781).
 - A string answers like a dynamic array of bytes: `$left`, `$right`, `$size` and `$increment` of
-`"abc"` give 0, 2, 3 and -1. Against it, 6.24.3 says so for casts. Deviation: refused (#119).
+`"abc"` give 0, 2, 3 and -1. Against it, 6.24.3 says so for casts.
 - `$dimensions` of an array with a string index is legal: the ban is on "use on associative array
 dimensions", and it names none. Against it, "these functions" could include it.
 
@@ -4345,20 +4345,27 @@ Ruled by the LRM judges (Inferred).
 ## 252. Bounds and dimension arguments of the array query functions (20.7)
 
 - A dimension argument with an x or z bit gives x, as an unknown index is treated like one out of
-bounds. Against it, 20.7 does not mention unknown values. Deviation: a constant one is an error
-(#167).
+bounds. Against it, 20.7 does not mention unknown values.
 - A part-select or an operator result has the range `[n-1:0]`, and an unpacked slice `[0:n-1]`:
 they are bounds of a type, which is fixed at elaboration while the position need not be. Against
 it, 21.4 speaks of "the bounds of the slice's range". Deviation: the selected indices are kept
 (#815).
 - The functions that ask about one dimension are illegal on a wildcard index, since `*` is no
-"index types with integral values". Against it, the indices are integral. A run-time dimension
-crashes (#166).
+"index types with integral values". Against it, the indices are integral.
 - A bound that does not fit the 32-bit result keeps its low bits, so an `int unsigned` key of
 `32'hF0000000` makes `$high` negative. Against it, the result is then not the highest index.
-Deviation: the result has the index type (#777).
+The maintainer's decision below covers wider index types.
 
 Ruled by the LRM judges (Inferred).
+
+Maintainer's decisions:
+
+- A run-time dimension number that selects an associative dimension without an integral index
+type gives x, where a constant one is an error. `--sanitize=bounds` reports it.
+- A query on an associative dimension whose index type is wider than 32 bits returns a 4-state
+value of that width and signedness, a deliberate departure from "The return type is integer":
+the same clause asks for the lowest and highest allocated index, which an `integer` cannot
+hold. For an unsigned index type, the -1 of `$increment` is then all ones.
 
 ## 253. `$random`, seeds and `$dist_*` (18.13, 20.14, Annex N)
 

@@ -404,43 +404,77 @@ TEST_CASE("a constant x index into a one-bit vector reads x and writes nothing (
           "0\n");
 }
 
-// A dimension argument out of range for the operand's total dimension count
-// is a slang FRONTEND diagnostic ("N is not a valid dimension for '...'"),
-// not a runtime 'x, for a dynamically-sized operand exactly as for a fixed
-// one -- verified directly against clotho and unaffected by the runtime
-// path above (checkArguments / checkDim run during binding, before Clotho
-// ever lowers the call). Pinned here so a change to that boundary is caught.
-// TODO(#167): LRM 20.7 returns 'x for an out-of-range dimension; slang rejects it.
-TEST_CASE("array query functions (LRM 20.7): an out-of-range dimension on a dynamic operand is unsupported") {
-    const LowerResult r = lower_text(R"(
+// LRM 20.7: a dimension number that is only known at run time. It counts as the number it
+// is, whatever its width and sign; a dimension the operand does not have, a variable-sized
+// one past the first (20.7.1) and an associative one without an integral index give x.
+TEST_CASE("array query functions (LRM 20.7): a run-time dimension number") {
+    constexpr std::string_view src = R"(
+        module sub;
+            int f [3][4];
+        endmodule
         module t;
-            int d[];
+            sub u();
+            string s = "abc";
+            bit dd [][3];
+            int as [string][3];
+            int aw [*];
+            int ia [3][string];
+            integer n;
+            bit b;
+            bit signed [1:0] neg;
+            logic [69:0] big;
+            `define SHOW(x, n) $display("%0d %0d %0d %0d %0d %0d", $left(x, n), \
+                $right(x, n), $low(x, n), $high(x, n), $increment(x, n), $size(x, n))
             initial begin
-                d = new [4];
-                $display("%0d", $left(d, 3));
+                dd = new [5];
+                for (n = 1; n <= 2; n++) begin
+                    `SHOW(s, n);
+                    `SHOW(dd, n);
+                    `SHOW(as, n);
+                    `SHOW(aw, n);
+                    `SHOW(ia, n);
+                end
+                b = 0; $display("%0d", $size(dd, b));
+                neg = -2; $display("%0d", $size(dd, neg));
+                big = {1'b1, 69'd1}; $display("%0d", $size(dd, big));
+                $display("%0d %0d %0d", $size(aw, 2), $dimensions(u.f), $unpacked_dimensions(u.f));
             end
         endmodule
-    )");
-    clotho::test::check_error(r, ErrorReason::Unsupported, "not a valid dimension");
+    )";
+    CHECK(run_capture(src) == "0 2 0 2 -1 3\n"
+                              "0 4 0 4 -1 5\n"
+                              "x x x x x x\n"
+                              "x x x x x x\n"
+                              "0 2 0 2 -1 3\n"
+                              "x x x x x x\n"
+                              "0 2 0 2 -1 3\n"
+                              "0 2 0 2 -1 3\n"
+                              "31 0 0 31 1 32\n"
+                              "x x x x x x\n"
+                              "x\nx\nx\n"
+                              "32 3 2\n");
 }
 
-// A dimension argument that is not itself a compile-time constant cannot be
-// resolved by Clotho's runtime lowering either (LRM 20.7.1 only defines the
-// dim-absent/dim=1 and fixed-inner-dimension shapes, both of which fold);
-// refused loudly rather than silently treated as dim 1.
-TEST_CASE("array query functions (LRM 20.7): a non-constant dimension argument on a dynamic operand is refused") {
-    const LowerResult r = lower_text(R"(
+// docs/LRM_NOTES.md note 252: a query on an associative dimension returns integer, but a
+// 4-state value of the index type where that is wider than 32 bits.
+TEST_CASE("array query functions (LRM 20.7): the result type of an associative dimension") {
+    constexpr std::string_view src = R"(
         module t;
-            int d[];
+            int w [longint];
+            int m [byte];
+            integer n = 1;
             initial begin
-                int k;
-                d = new [4];
-                k = 1;
-                $display("%0d", $left(d, k));
+                $display("%0d %0d %0d %0d", $low(w), $high(w, n), $low(m), $bits($high(w)));
+                w[-5] = 1;
+                w[64'sd1099511627776] = 1;
+                $display("%0d %0d %0d %0d", $low(w), $high(w, n), $right(w), $size(w));
+                $display("%0d %0d %0d", $typename($low(m)) == "integer", $increment(m), $bits($low(m, n)));
             end
         endmodule
-    )");
-    clotho::test::check_error(r, ErrorReason::Unsupported, "non-constant dimension argument");
+    )";
+    CHECK(run_capture(src) == "x x x 64\n"
+                              "-5 1099511627776 9223372036854775807 2\n"
+                              "1 -1 32\n");
 }
 
 // The `iff` guard (LRM 9.4.2.3) must be honored, not dropped: a posedge with the
