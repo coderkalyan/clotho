@@ -37,7 +37,8 @@ pub(crate) enum Settled {
         /// The value of each expression, at its [`Expr::index`].
         values: Vec<Value>,
         /// The enabled constraints that depend on random variables, in the order they
-        /// were made.
+        /// were made, then [`Model::declared`] of each random variable that has one,
+        /// in the order of the variables (18.3).
         constraints: Vec<Expr>,
     },
 }
@@ -64,6 +65,9 @@ pub(crate) fn settle(model: &Model, request: Request) -> Result<Settled, Invalid
             Value::Random => constraints.push(expr),
         }
     }
+    let random = request.values.iter().enumerate();
+    let random = random.filter(|&(_, &value)| value == Value::Random);
+    constraints.extend(random.filter_map(|(number, _)| model.declared(number)));
     Ok(if is_false {
         Settled::NoSolution
     } else {

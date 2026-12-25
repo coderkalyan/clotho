@@ -34,14 +34,16 @@
 
 mod evaluate;
 mod model;
+#[expect(dead_code, reason = "used by drawing")]
+mod narrow;
 #[cfg(test)]
 mod reference;
 mod request;
-#[cfg_attr(not(test), expect(dead_code, reason = "used by narrowing"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "used by drawing"))]
 mod rules;
-#[cfg_attr(not(test), expect(dead_code, reason = "used by narrowing"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "used by drawing"))]
 mod set;
-#[cfg_attr(not(test), expect(dead_code, reason = "used by narrowing"))]
+#[cfg_attr(not(test), expect(dead_code, reason = "used by drawing"))]
 mod settle;
 mod width;
 

@@ -256,8 +256,9 @@ pub enum OperandError {
         /// The width it has to fit.
         width: Width,
     },
-    /// A table has no entries. [`ModelError::operand`] is then 1, the position of
-    /// the entries after the index.
+    /// A table has no entries, or a [`variable_in`](ModelBuilder::variable_in) no
+    /// values. [`ModelError::operand`] is then the position of the empty list: 1
+    /// after the index of a table, and 0 for the values of a variable.
     Empty,
     /// An extension to a smaller width or a truncation to a larger one.
     Resize {
@@ -291,7 +292,7 @@ impl fmt::Display for ModelError {
             OperandError::DoesNotFitSigned { value, width } => {
                 write!(f, "{value} does not fit signed width {}", width.bits())
             }
-            OperandError::Empty => f.write_str("the table has no entries"),
+            OperandError::Empty => f.write_str("the list of values is empty"),
             OperandError::Resize { from, to } => write!(
                 f,
                 "width {} cannot be changed to {} by this operator",
@@ -317,12 +318,14 @@ pub struct Model {
     /// Each node with its width, operands before the nodes that use them.
     nodes: Vec<(Node, Width)>,
     variables: Vec<Expr>,
+    /// For each variable made with [`ModelBuilder::variable_in`], the Boolean that
+    /// says whether it has one of its values.
+    declared: Vec<Option<Expr>>,
     constraints: Vec<Expr>,
 }
 
 impl Model {
     /// What `expr` is. Panics if the model has no such expression.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by narrowing"))]
     pub(crate) fn node(&self, expr: Expr) -> &Node {
         &self.nodes[expr.index()].0
     }
@@ -343,6 +346,20 @@ impl Model {
         &self.variables
     }
 
+    /// The constraint that the variable with this number is subject to while it is
+    /// random, if it was made with [`ModelBuilder::variable_in`]. It is not among the
+    /// [`constraints`](Self::constraints).
+    pub(crate) fn declared(&self, number: usize) -> Option<Expr> {
+        self.declared[number]
+    }
+
+    /// The expression with this [`Expr::index`], which the model has to have.
+    pub(crate) fn expression(&self, index: usize) -> Expr {
+        debug_assert!(index < self.nodes.len());
+        // Every index of a model fits, as `ModelBuilder::push` checks.
+        Expr(index as u32)
+    }
+
     /// The constraints, in the order they were made.
     pub(crate) fn constraints(&self) -> impl Iterator<Item = (ConstraintId, Expr)> {
         let constraints = self.constraints.iter().enumerate();
@@ -353,7 +370,8 @@ impl Model {
     /// the variables, given in the order they were made.
     ///
     /// This is the answer of a call in which no variable is random, such as
-    /// `randomize(null)` (18.11.1).
+    /// `randomize(null)` (18.11.1), so the values declared with
+    /// [`variable_in`](ModelBuilder::variable_in) do not matter.
     ///
     /// Panics if there is not one value per variable or a value does not fit its
     /// width.
@@ -426,7 +444,29 @@ impl ModelBuilder {
         let number = self.model.variables.len();
         let expr = self.push(Node::Variable(number), width);
         self.model.variables.push(expr);
+        self.model.declared.push(None);
         Variable { number, expr }
+    }
+
+    /// A [`variable`](Self::variable) that takes only the values of `ranges` while it
+    /// is random, as an active random variable of an enumerated type takes only its
+    /// named constants (18.3). In a call where it is not random it can hold any value
+    /// of its width.
+    ///
+    /// The ranges may be in any order, and one whose start is above its end is empty.
+    /// There has to be at least one value, and each has to fit `width`.
+    pub fn variable_in(&mut self, width: Width, ranges: &[RangeInclusive<u64>]) -> Variable {
+        let name = "variable_in";
+        let variable = self.variable(width);
+        if let Some(ranges) = self.join_fitting(name, width, ranges) {
+            if ranges.is_empty() {
+                self.record(name, 0, OperandError::Empty);
+            }
+            let value = variable.expr;
+            let inside = self.push(Node::Inside { value, ranges }, Width::BOOLEAN);
+            self.model.declared[variable.number] = Some(inside);
+        }
+        variable
     }
 
     /// The constant `value`, which has to fit `width`.
@@ -681,15 +721,10 @@ impl ModelBuilder {
     /// operands.
     pub fn inside(&mut self, value: Expr, ranges: &[RangeInclusive<u64>]) -> Expr {
         let width = self.width(value);
-        let too_large =
-            |range: &RangeInclusive<u64>| !range.is_empty() && *range.end() > width.max_value();
-        if let Some(position) = ranges.iter().position(too_large) {
-            let value = *ranges[position].end();
-            let problem = OperandError::DoesNotFit { value, width };
-            return self.fail("inside", position, problem);
+        match self.join_fitting("inside", width, ranges) {
+            Some(ranges) => self.push(Node::Inside { value, ranges }, Width::BOOLEAN),
+            None => self.placeholder(),
         }
-        let ranges = join(ranges.iter().cloned());
-        self.push(Node::Inside { value, ranges }, Width::BOOLEAN)
     }
 
     /// [`inside`](Self::inside) with the value and the bounds read as two's
@@ -793,6 +828,28 @@ impl ModelBuilder {
                 *place.insert(Expr(number))
             }
         }
+    }
+
+    /// `ranges` joined, or `None` with the error recorded if a nonempty one of them
+    /// does not fit `width`.
+    fn join_fitting(
+        &mut self,
+        operator: &'static str,
+        width: Width,
+        ranges: &[RangeInclusive<u64>],
+    ) -> Option<Box<[RangeInclusive<u64>]>> {
+        let too_large =
+            |range: &RangeInclusive<u64>| !range.is_empty() && *range.end() > width.max_value();
+        if let Some(position) = ranges.iter().position(too_large) {
+            let value = *ranges[position].end();
+            self.record(
+                operator,
+                position,
+                OperandError::DoesNotFit { value, width },
+            );
+            return None;
+        }
+        Some(join(ranges.iter().cloned()))
     }
 
     /// Keeps the error unless there is an earlier one.

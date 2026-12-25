@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 
 use crate::evaluate::evaluate;
 use crate::model::{BinaryOperator, ConstraintId, Expr, Model, ModelBuilder, Node};
+use crate::narrow::{Group, Narrowed};
 use crate::request::{Request, Value};
 use crate::width::Width;
 
@@ -134,7 +135,8 @@ pub(crate) fn evaluate_all(model: &Model, values: &[u64]) -> Vec<Option<u64>> {
 }
 
 /// Every combination of values of the variables that a request allows, in ascending
-/// order: known variables have their value and random ones every value.
+/// order: known variables have their value and random ones every value, or every
+/// one that they were declared to take while random (18.3).
 ///
 /// A variable in error has the value 0. This is only meaningful if no constraint in
 /// force is invalid, because then none of them depends on such a variable.
@@ -157,7 +159,12 @@ pub(crate) fn combinations(model: &Model, values: &[Value]) -> impl Iterator<Ite
     }
     let bits: u32 = random.iter().map(|(_, width)| width.bits()).sum();
     assert!(bits <= MAX_RANDOM_BITS, "{bits} random bits are too many");
-    (0..1u64 << bits).map(move |code| {
+    // The expressions that say a random variable has one of its declared values.
+    let declared: Vec<Expr> = random
+        .iter()
+        .filter_map(|&(number, _)| model.declared(number))
+        .collect();
+    let combinations = (0..1u64 << bits).map(move |code| {
         let mut combination = fixed.clone();
         // The first random variable takes the highest bits of the code.
         let mut below = bits;
@@ -166,6 +173,12 @@ pub(crate) fn combinations(model: &Model, values: &[Value]) -> impl Iterator<Ite
             combination[number] = (code >> below) & width.max_value();
         }
         combination
+    });
+    combinations.filter(move |combination| {
+        declared.is_empty() || {
+            let results = evaluate_all(model, combination);
+            declared.iter().all(|expr| results[expr.index()] == Some(1))
+        }
     })
 }
 
@@ -193,11 +206,92 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
     Answer::Solutions(combinations(model, request.values).filter(holds).collect())
 }
 
-/// The splitmix64 generator, which gives the same problems on every run.
-struct SplitMix64(u64);
+/// The only value of an expression, if its domain has one and it is defined.
+fn single(narrowed: &Narrowed, expr: Expr) -> Option<u64> {
+    let domain = narrowed.domain(expr);
+    if domain.may_be_undefined {
+        None
+    } else {
+        domain.values.as_single()
+    }
+}
+
+/// The number of the variable that `expr` is.
+pub(crate) fn variable_number(model: &Model, expr: Expr) -> usize {
+    match model.nodes()[expr.index()].0 {
+        Node::Variable(number) => number,
+        ref node => panic!("{node:?} is not a variable"),
+    }
+}
+
+/// The value of `expr` when the variables of `group` have the values `assignment`
+/// gives them, one per variable of the model. An operand with a single value is that
+/// value, so that no variable outside the group is read.
+fn value_in_group(
+    model: &Model,
+    narrowed: &Narrowed,
+    group: &Group,
+    assignment: &[u64],
+    expr: Expr,
+) -> Option<u64> {
+    let (node, width) = &model.nodes()[expr.index()];
+    if let Node::Variable(_) = node {
+        assert!(
+            group.variables.contains(&expr),
+            "{expr:?} is read by another group than its own"
+        );
+    }
+    let operand = |operand: Expr| {
+        let value = single(narrowed, operand)
+            .or_else(|| value_in_group(model, narrowed, group, assignment, operand));
+        (model.width(operand), value)
+    };
+    evaluate(node, *width, assignment, operand)
+}
+
+/// The solutions of a group: the combinations of its variables' domain values for
+/// which every unsettled node has a value that its domain contains. Each has one value
+/// per variable of the group, in that order, and they are ascending.
+///
+/// Panics if the variables have more than [`MAX_RANDOM_BITS`] bits together.
+pub(crate) fn group_solutions(model: &Model, narrowed: &Narrowed, group: &Group) -> Vec<Vec<u64>> {
+    let mut combinations = vec![Vec::new()];
+    let mut size = 1;
+    for &variable in &group.variables {
+        let values = &narrowed.domain(variable).values;
+        size *= values.count();
+        assert!(size <= 1 << MAX_RANDOM_BITS, "too many combinations");
+        let count = u64::try_from(values.count()).expect("few values");
+        combinations = combinations
+            .iter()
+            .flat_map(|combination: &Vec<u64>| {
+                (0..count).map(move |index| {
+                    let mut combination = combination.clone();
+                    combination.push(values.nth(index));
+                    combination
+                })
+            })
+            .collect();
+    }
+    let mut assignment = vec![0; model.variables().len()];
+    combinations.retain(|combination| {
+        for (&variable, &value) in group.variables.iter().zip(combination) {
+            assignment[variable_number(model, variable)] = value;
+        }
+        group.unsettled.iter().all(|&expr| {
+            let value = value_in_group(model, narrowed, group, &assignment, expr);
+            narrowed.domain(expr).contains(value)
+        })
+    });
+    combinations
+}
+
+/// The splitmix64 generator, which gives the same problems and random words on every
+/// run.
+pub(crate) struct SplitMix64(pub(crate) u64);
 
 impl SplitMix64 {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut mixed = self.0;
         mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -229,8 +323,7 @@ impl Problem {
             variables: Vec::new(),
         };
         for _ in 0..3 + generator.random.below(3) {
-            let width = generator.width();
-            let variable = generator.builder.variable(width).expr();
+            let variable = generator.variable();
             generator.variables.push(variable);
         }
         let constraints = 1 + generator.random.below(3);
@@ -260,6 +353,8 @@ impl Problem {
         }
         let constraints: Vec<_> = model.constraints().map(|(_, expr)| expr).collect();
         writeln!(description, "  constraints: {constraints:?}").unwrap();
+        let declared: Vec<_> = (0..variables.len()).map(|n| model.declared(n)).collect();
+        writeln!(description, "  declared: {declared:?}").unwrap();
         writeln!(description, "  values: {values:?}").unwrap();
         writeln!(description, "  enabled: {enabled:?}").unwrap();
         Problem {
@@ -290,6 +385,24 @@ impl Generator {
     /// A width from 1 to 4 bits.
     fn width(&mut self) -> Width {
         width(1 + self.random.below(4))
+    }
+
+    /// A new variable, in about one case in five with declared values.
+    fn variable(&mut self) -> Expr {
+        let width = self.width();
+        let variable = if self.random.below(5) == 0 {
+            let ranges: Vec<_> = (0..1 + self.random.below(3))
+                .map(|_| {
+                    let start = self.random.below(width.max_value() + 1);
+                    let length = self.random.below(width.max_value() + 1 - start);
+                    start..=start + length
+                })
+                .collect();
+            self.builder.variable_in(width, &ranges)
+        } else {
+            self.builder.variable(width)
+        };
+        variable.expr()
     }
 
     /// A Boolean to require: a comparison, an implication or a connective.
