@@ -4482,8 +4482,7 @@ number may be macros. Against it, the ban on split tokens could cover the contac
 - A formal named in another formal's default is not replaced: expansion "does not introduce new uses
 of the formal arguments". Against it, the sentence is about macro usages.
 - A comment counts as one space and its commas and parentheses separate nothing: `` `"a/**/b`" `` is
-`"a b"`. Against it, a comment "shall not become part of the substituted text". Deviation: no space
-is left (#824).
+`"a b"`. Against it, a comment "shall not become part of the substituted text".
 - A comma directly inside `[]` belongs to the argument, as in `m[i,j]`. Against it, the syntax box
 asks for an expression.
 - The `MACRO4` example of 22.5.1 has typing errors, two kinds of dash among them; the behaviour it
@@ -4495,7 +4494,7 @@ Ruled by the LRM judges (Inferred; a string literal between `` `" `` is Text).
 
 - `` `__LINE__ `` in macro text gives the line on which the usage ends, and in an argument its own
 line: text waits "until the macro is used", and lines count "as each line is read". Against it, the
-first line of the usage serves messages better. Deviation: the first line (#825).
+first line of the usage serves messages better.
 - The condition of `` `ifdef `` may stand on the next line: the directive runs to `` `endif ``.
 Against it, support for several lines is to be specified.
 - A `` `pragma `` ends at its newline: "compiler directives shall be all on one line". Against it,
