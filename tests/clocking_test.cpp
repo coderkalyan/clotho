@@ -182,6 +182,59 @@ TEST_CASE("an edge-based skew is refused") {
                    "edge-based clocking skew is not supported");
 }
 
+// LRM 14.3: the skew is "either a time literal or a constant expression that evaluates to a
+// non-negative integer value". An x or z bit and a real without a unit are neither, so each is
+// illegal, for an input, an output and a default, which a block without clockvars also refuses.
+TEST_CASE("a clocking skew that is no time literal or non-negative integer is illegal") {
+    for (const std::string skew : { "input #(4'bx) d;",
+                                    "output #(4'bx) d;",
+                                    "input #1.5 d;",
+                                    "default input #1.5;",
+                                    "default output #(4'bx);" }) {
+        INFO(skew);
+        const LowerResult r = lower_text(std::string("module t;\n"
+                                                     "  bit clk = 0, d = 0;\n"
+                                                     "  clocking cb @(posedge clk);\n"
+                                                     "    ") +
+                                         skew +
+                                         "\n"
+                                         "  endclocking\n"
+                                         "  initial #1 $finish;\n"
+                                         "endmodule\n");
+        const Diagnostic& e = clotho::test::check_error(r, ErrorReason::Illegal, "non-negative integer");
+        CHECK(e.rendered.find(":4:") != std::string::npos);
+    }
+}
+
+// LRM 14.3 takes a time literal as a skew, and LRM 5.8 gives `0ns` the value zero, so it is an
+// explicit `#0`: it samples as `#0` does. A constant that evaluates to zero is one too.
+TEST_CASE("an explicit zero skew written as a time literal or a constant samples like #0") {
+    for (const std::string zero : { "#0ns", "#(4'b0)" }) {
+        INFO(zero);
+        const std::string src = std::string("module t;\n"
+                                            "  bit clk = 0;\n"
+                                            "  bit a = 0, b = 0;\n"
+                                            "  clocking cb @(posedge clk);\n"
+                                            "    input ") +
+                                zero +
+                                " a;\n"
+                                "    input #1step b;\n"
+                                "  endclocking\n"
+                                "  always #5 clk = ~clk;\n"
+                                "  initial #5 begin a = 1; b = 1; end\n"
+                                "  always @(cb) $display(\"[%0t] a=%b b=%b\", $time, cb.a, cb.b);\n"
+                                "  initial #16 $finish;\n"
+                                "endmodule\n";
+        CHECK(run_capture(src) == "[5] a=1 b=0\n[15] a=1 b=1\n");
+    }
+    CHECK(lower_text("module t;\n"
+                     "  bit clk = 0, d = 0;\n"
+                     "  clocking cb @(posedge clk); output #0ns d; endclocking\n"
+                     "  initial #1 $finish;\n"
+                     "endmodule\n")
+            .ok);
+}
+
 // The Observed body detects its own edge from a one-slot history of the clocking
 // signal, which a level-sensitive clock has no single answer for.
 TEST_CASE("a level-sensitive clocking event is refused") {
