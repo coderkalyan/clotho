@@ -1337,10 +1337,11 @@ void BodyEmitter::lower_readmem(Index i) {
     // only the elements they hold.
     const bool fixed =
       info.slice == kMemSliceUp || info.slice == kMemSliceDown || (info.slice == kMemSliceNone && !t.container);
-    const uint32_t flags = (info.hex ? 1u : 0u) | (has_start ? 2u : 0u) | (has_finish ? 4u : 0u) |
-                           (t.four_state ? 8u : 0u) | (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
-                           (info.slice != kMemSliceNone ? 64u : 0u) | (write ? 512u : 0u) |
-                           (write && fixed ? 1024u : 0u);
+    const uint32_t flags = (info.hex ? rt_mem_hex : 0u) | (has_start ? rt_mem_start : 0u) |
+                           (has_finish ? rt_mem_finish : 0u) | (t.four_state ? rt_mem_four_state : 0u) |
+                           (fname_is_str ? rt_mem_path_forward : 0u) | (!t.four_state ? rt_mem_narrow : 0u) |
+                           (info.slice != kMemSliceNone ? rt_mem_slice : 0u) | (write ? rt_mem_write : 0u) |
+                           (write && fixed ? rt_mem_fixed : 0u);
     // For a write, an address with an x or z bit, or one that 64 bits do not hold, is an error
     // (bit11). The addresses of an unsigned associative index are unsigned numbers.
     const bool unsigned_index = t.assoc && !t.key_signed;
@@ -1355,17 +1356,17 @@ void BodyEmitter::lower_readmem(Index i) {
                                         ? b_.CreateIsNull(b_.CreateLShr(v, 64))
                                         : b_.CreateICmpEQ(b_.CreateSExt(cast(v, 64, true), v->getType()), v);
             llvm::Value* const bad  = b_.CreateOr(any_unknown(at), b_.CreateNot(fits));
-            f                       = b_.CreateOr(f, b_.CreateSelect(bad, b_.getInt32(2048), b_.getInt32(0)));
+            f = b_.CreateOr(f, b_.CreateSelect(bad, b_.getInt32(rt_mem_bad_address), b_.getInt32(0)));
         }
         return f;
     };
 
     if (t.assoc) {
-        llvm::Value* aflags = with_bad(flags | (t.key_signed ? 128u : 0u));
+        llvm::Value* aflags = with_bad(flags | (t.key_signed ? rt_mem_signed_index : 0u));
         // An entry that is not there reads as an empty array (LRM Table 7-1), so a write
         // empties the file; a load has nothing to fill.
         if (!write && t.assoc_valid != nullptr) {
-            aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(256)));
+            aflags = b_.CreateOr(aflags, b_.CreateSelect(t.assoc_valid, b_.getInt32(0), b_.getInt32(rt_mem_no_array)));
         }
         llvm::Value* changed = b_.CreateCall(RUNTIME_FN(rt_readmem_assoc),
                                              { path,

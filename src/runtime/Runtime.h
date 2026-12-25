@@ -954,6 +954,22 @@ void rt_fread_range_report(const rt_loc* site, int64_t start, int64_t decl_left,
 // §21.3.6).
 void rt_fflush(int32_t desc);
 
+// The `flags` of rt_readmem and rt_readmem_assoc, as described at each.
+enum {
+    rt_mem_hex          = 1u << 0,
+    rt_mem_start        = 1u << 1,
+    rt_mem_finish       = 1u << 2,
+    rt_mem_four_state   = 1u << 3,
+    rt_mem_path_forward = 1u << 4,
+    rt_mem_narrow       = 1u << 5,
+    rt_mem_slice        = 1u << 6,
+    rt_mem_signed_index = 1u << 7,
+    rt_mem_no_array     = 1u << 8,
+    rt_mem_write        = 1u << 9,
+    rt_mem_fixed        = 1u << 10,
+    rt_mem_bad_address  = 1u << 11,
+};
+
 // $readmemh / $readmemb (LRM 1800-2023 §21.4): load a hex/binary text file into an
 // unpacked-array memory. `path_buf`/`path_len` carry the filename as a packed-ASCII
 // vector, or as bytes in natural order when flags bit4 is set (a string-object
