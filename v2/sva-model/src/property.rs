@@ -2,10 +2,32 @@
 
 //! Unclocked properties without local variables (F.3.2) and their neutral
 //! satisfaction (F.5.3.1).
+//!
+//! The model is not a literal copy of the text in these places.
+//!
+//! - The only infinite words are a finite word followed by ⊤^ω or ⊥^ω. F.5.3
+//!   builds no other from a finite one, and what its rules make of such a word
+//!   (w^{i..}, w^{0,i}⊤^ω, w^{0,i}⊥^ω and w̄) is one again.
+//! - Where a rule quantifies over 0 ≤ i < |w|, one index stands for the whole
+//!   tail, because the rule asks the same of each index there. w^i and w^{i..}
+//!   do not depend on it. Of the j in the tail, `until` asks the least of P1
+//!   with the first. In `weak` and `accept_on`, w^{0,i}⊤^ω is w itself after
+//!   ⊤^ω. After ⊥^ω, `weak` finds no match that reaches a ⊥, and no ⊥
+//!   satisfies the b of `accept_on`.
+//! - A match is looked for in a prefix of the word, and only as far as the
+//!   answer takes. A ⊥ is no part of a match (see [`tight`]), so only a tail
+//!   of ⊤ adds any, and `horizon` and `longest` bound how much of it can
+//!   matter.
+//! - The rules apply to the empty word as to any other. F.5.3.1 states them
+//!   for a nonempty w, but its `nexttime` rule and F.5.3.2 reach the empty
+//!   word.
 
 use std::ops::Range;
 
-use crate::{Bool, Letter, Seq, Valuation, admits_empty, horizon, nondegenerate, satisfies, tight};
+use crate::{
+    Bool, Letter, Seq, Spans, Valuation, admits_empty, nondegenerate, satisfies, tight,
+    tight_before_top,
+};
 
 /// What follows the letters of an infinite word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -33,10 +55,6 @@ impl Tail {
 }
 
 /// A word over Σ (F.5): finite, or a finite word followed by ⊤^ω or ⊥^ω.
-///
-/// F.5.3 builds no other infinite word from a finite one, and what its rules
-/// make of a word (w^{i..}, w^{0,i}⊤^ω, w^{0,i}⊥^ω and w̄) is again one of
-/// these.
 #[derive(Clone, Debug)]
 pub struct Word<Z> {
     /// The letters before the tail, or all of them.
@@ -67,16 +85,6 @@ impl<Z: Clone> Word<Z> {
         })
     }
 
-    /// The first `n` letters, or the whole word if it has fewer.
-    fn first(&self, n: usize) -> Vec<Letter<Z>> {
-        let n = if self.tail.is_some() {
-            n
-        } else {
-            n.min(self.letters.len())
-        };
-        (0..n).map(|i| self.letter(i)).collect()
-    }
-
     /// w^{i..}.
     fn suffix(&self, i: usize) -> Self {
         Self {
@@ -87,9 +95,8 @@ impl<Z: Clone> Word<Z> {
 
     /// w^{0,i-1} followed by ⊤^ω or ⊥^ω.
     fn cut(&self, i: usize, tail: Tail) -> Self {
-        assert!(self.tail.is_some() || i <= self.letters.len());
         Self {
-            letters: self.first(i),
+            letters: (0..i).map(|i| self.letter(i)).collect(),
             tail: Some(tail),
         }
     }
@@ -165,10 +172,6 @@ pub enum TopLevel {
 ///
 /// Weak and strong satisfaction by a finite word (F.5.3.2) are neutral
 /// satisfaction by that word followed by ⊤^ω and by ⊥^ω.
-///
-/// The annex states the rules for a nonempty `w`, and its rule for `nexttime`
-/// applies them to w^{1..}, which is empty when |w| = 1. They are applied to
-/// the empty word as they are written.
 #[must_use]
 pub fn neutral<Z: Valuation + Clone>(w: &Word<Z>, p: &Property) -> bool {
     match p {
@@ -177,10 +180,6 @@ pub fn neutral<Z: Valuation + Clone>(w: &Word<Z>, p: &Property) -> bool {
         // There exists 0 ≤ j < |w| so that w^{0,j} ⊨ R tightly.
         Property::Strong(r) => strong(w, &r.0),
         // For every 0 ≤ j < |w|, w^{0,j}⊤^ω ⊨ strong(R).
-        //
-        // For the j in the tail of w that is one question. After ⊤^ω the
-        // word asked about is w itself. After ⊥^ω its prefixes that reach a
-        // ⊥ are no match (see `horizon`), and the others do not depend on j.
         Property::Weak(r) => w.indices().all(|j| strong(&w.cut(j + 1, Tail::Top), &r.0)),
         // For every 0 ≤ j < |w| so that w̄^{0,j} ⊨ R tightly, w^{j..} ⊨ P.
         Property::Implication(r, p) => ends(&w.dual(), &r.0)
@@ -190,10 +189,7 @@ pub fn neutral<Z: Valuation + Clone>(w: &Word<Z>, p: &Property) -> bool {
         Property::And(p1, p2) => neutral(w, p1) && neutral(w, p2),
         // |w| = 0 or w^{1..} ⊨ P.
         Property::Nexttime(p) => w.is_empty() || neutral(&w.suffix(1), p),
-        // There exists 0 ≤ j < |w| so that w^{j..} ⊨ P2 and for every
-        // 0 ≤ i < j, w^{i..} ⊨ P1; or for every 0 ≤ i < |w|, w^{i..} ⊨ P1.
-        //
-        // Of the j in the tail of w, the first asks the least of P1.
+        // P2 from some j and P1 from every i < j, or P1 from every i.
         Property::Until(p1, p2) => {
             let p1_from = |i| neutral(&w.suffix(i), p1);
             w.indices()
@@ -201,9 +197,6 @@ pub fn neutral<Z: Valuation + Clone>(w: &Word<Z>, p: &Property) -> bool {
                 || w.indices().all(p1_from)
         }
         // w ⊨ P, or for some 0 ≤ i < |w|, w^i ⊨ b and w^{0,i-1}⊤^ω ⊨ P.
-        //
-        // An i in the tail of w has w^i ⊨ b only after ⊤^ω, and then the
-        // word asked about is w itself for every such i.
         Property::AcceptOn(b, p) => {
             neutral(w, p)
                 || w.indices()
@@ -212,24 +205,32 @@ pub fn neutral<Z: Valuation + Clone>(w: &Word<Z>, p: &Property) -> bool {
     }
 }
 
-/// w ⊨ strong(R).
-fn strong<Z: Valuation + Clone>(w: &Word<Z>, r: &Seq) -> bool {
-    !ends(w, r).is_empty()
+/// Tight satisfaction over as much of `w` as it takes to see a match of `from`
+/// letters or more, if a prefix of `w` is one. `from` is at most one more than
+/// the letters before the tail.
+fn spans<Z: Valuation + Clone>(w: &Word<Z>, r: &Seq, from: usize) -> Spans {
+    match w.tail {
+        Some(Tail::Top) => tight_before_top(&w.letters, r, from),
+        Some(Tail::Bottom) | None => tight(&w.letters, r),
+    }
 }
 
-/// The j for which w^{0,j} tightly satisfies R.
-///
-/// An infinite word has longer prefixes than the ones tried here. After ⊥^ω
-/// none of them is a match. After ⊤^ω, if one is a match then so is one that
-/// is tried (see `horizon` for both). That is all the rules ask about the
-/// matches that end in the tail: `strong` whether there is one, and the
-/// implication what w^{j..} is there, which is the same word for every j.
+/// w ⊨ strong(R).
+fn strong<Z: Valuation + Clone>(w: &Word<Z>, r: &Seq) -> bool {
+    spans(w, r, 1).has_prefix_from(1)
+}
+
+/// The j for which w^{0,j} tightly satisfies R. All those in the tail are
+/// given as one, the first index there.
 fn ends<Z: Valuation + Clone>(w: &Word<Z>, r: &Seq) -> Vec<usize> {
-    let prefix = w.first(w.letters.len() + horizon(r));
-    let spans = tight(&prefix, r);
-    (0..prefix.len())
+    let tail = w.letters.len();
+    let spans = spans(w, r, tail + 1);
+    let mut ends: Vec<usize> = (0..spans.len)
         .filter(|&j| spans.holds(0, j + 1))
-        .collect()
+        .map(|j| j.min(tail))
+        .collect();
+    ends.dedup();
+    ends
 }
 
 /// w ⊨ T (F.5.3.1): `t` passes on `w`.

@@ -374,3 +374,43 @@ fn a_property_takes_only_sequences_that_match_a_nonempty_word() {
     assert!(Antecedent::new(never()).is_none());
     assert!(Antecedent::new(Seq::Empty).is_none());
 }
+
+#[test]
+fn writing_out_letters_of_the_tail_changes_no_answer() {
+    let aa = || concat(prop(A), prop(A));
+    let a_until_b = || concat(repeat(prop(A)), prop(B));
+    let properties = [
+        strong(a_then_b()),
+        strong(six()),
+        weak(six()),
+        weak(a_until_b()),
+        strong(first_match(a_until_b())),
+        implies(repeat(prop(A)), strong(prop(B))),
+        implies(six(), weak(a_then_b())),
+        implies(first_match(a_until_b()), nexttime(strong(prop(A)))),
+        not(weak(a_until_b())),
+        Property::Or(Box::new(strong(aa())), Box::new(weak(a_then_b()))),
+        Property::And(Box::new(weak(aa())), Box::new(strong(a_until_b()))),
+        nexttime(nexttime(weak(prop(A)))),
+        until(strong(aa()), weak(prop(B))),
+        accept_on(B, strong(aa())),
+        not(accept_on(A, not(implies(prop(B), strong(six()))))),
+    ];
+    let words = all_words(2, 3);
+    for p in properties {
+        for t in [
+            TopLevel::DisableIff(Bool::Prop(B), p.clone()),
+            TopLevel::Plain(p),
+        ] {
+            for w in words.iter().filter(|w| w.tail.is_some()) {
+                let tail = at(w, w.letters.len()).expect("the word has a tail");
+                let answers = |w: &W| (passes(w, &t), disabled(w, &t));
+                let mut longer = w.clone();
+                for _ in 0..3 {
+                    longer.letters.push(tail);
+                    assert_eq!(answers(&longer), answers(w), "{t:?} on {w:?}");
+                }
+            }
+        }
+    }
+}
