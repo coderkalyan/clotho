@@ -1,0 +1,69 @@
+diff --git a/source/parsing/Parser.cpp b/source/parsing/Parser.cpp
+index 4da47a2ce..bbfa392f1 100644
+--- a/source/parsing/Parser.cpp
++++ b/source/parsing/Parser.cpp
+@@ -877,9 +877,8 @@ DataDeclarationSyntax& Parser::parseDataDeclaration(AttrList attributes) {
+         }
+     }
+ 
+-    auto& dataType = parseDataType(hasVar ? TypeOptions::AllowImplicit : TypeOptions::None);
+-    if (dataType.kind == SyntaxKind::TypeReference && !hasVar)
+-        addDiag(diag::TypeRefDeclVar, dataType.getFirstToken().location());
++    auto& dataType = parseVariableDataType(hasVar, hasVar ? TypeOptions::AllowImplicit
++                                                          : TypeOptions::None);
+ 
+     Token semi;
+     auto declarators = parseDeclarators(semi);
+@@ -889,9 +888,8 @@ DataDeclarationSyntax& Parser::parseDataDeclaration(AttrList attributes) {
+ 
+ LocalVariableDeclarationSyntax& Parser::parseLocalVariableDeclaration() {
+     auto var = consumeIf(TokenKind::VarKeyword);
+-    auto& dataType = parseDataType(var ? TypeOptions::AllowImplicit : TypeOptions::None);
+-    if (dataType.kind == SyntaxKind::TypeReference && !var)
+-        addDiag(diag::TypeRefDeclVar, dataType.getFirstToken().location());
++    auto& dataType = parseVariableDataType(bool(var), var ? TypeOptions::AllowImplicit
++                                                          : TypeOptions::None);
+ 
+     Token semi;
+     auto declarators = parseDeclarators(semi);
+@@ -899,6 +897,15 @@ LocalVariableDeclarationSyntax& Parser::parseLocalVariableDeclaration() {
+     return factory.localVariableDeclaration(nullptr, var, dataType, declarators, semi);
+ }
+ 
++DataTypeSyntax& Parser::parseVariableDataType(bool hasVar, bitmask<TypeOptions> options) {
++    // IEEE 1800-2023 Annex A, footnote 18: a type_reference in a variable
++    // declaration "shall be preceded by the var keyword".
++    auto& dataType = parseDataType(options);
++    if (dataType.kind == SyntaxKind::TypeReference && !hasVar)
++        addDiag(diag::TypeRefDeclVar, dataType.getFirstToken().location());
++    return dataType;
++}
++
+ DeclaratorSyntax& Parser::parseDeclarator(bool allowMinTypMax, bool requireInitializers) {
+     auto name = expect(TokenKind::Identifier);
+     auto dimensions = parseDimensionList();
+diff --git a/source/parsing/Parser_statements.cpp b/source/parsing/Parser_statements.cpp
+index 82b1776e3..cadca31e5 100644
+--- a/source/parsing/Parser_statements.cpp
++++ b/source/parsing/Parser_statements.cpp
+@@ -364,7 +364,7 @@ DoWhileStatementSyntax& Parser::parseDoWhileStatement(NamedLabelSyntax* label,
+ SyntaxNode& Parser::parseForInitializer() {
+     if (isVariableDeclaration()) {
+         auto varKeyword = consumeIf(TokenKind::VarKeyword);
+-        auto& type = parseDataType();
++        auto& type = parseVariableDataType(bool(varKeyword), TypeOptions::None);
+         auto& decl = parseDeclarator(/* allowMinTypMax */ false,
+                                      /* requireInitializers */ true);
+         auto& result = factory.forVariableDeclaration(varKeyword, &type, decl);
+diff --git a/include/slang/parsing/Parser.h b/include/slang/parsing/Parser.h
+index e2f1ed2c4..683e8e76d 100644
+--- a/include/slang/parsing/Parser.h
++++ b/include/slang/parsing/Parser.h
+@@ -292,6 +292,7 @@ private:
+     syntax::MemberSyntax& parseVariableDeclaration(AttrList attributes);
+     syntax::DataDeclarationSyntax& parseDataDeclaration(AttrList attributes);
+     syntax::LocalVariableDeclarationSyntax& parseLocalVariableDeclaration();
++    syntax::DataTypeSyntax& parseVariableDataType(bool hasVar, bitmask<TypeOptions> options);
+     syntax::MemberSyntax& parseNetDeclaration(AttrList attributes);
+     syntax::DriveStrengthSyntax* parseDriveStrength();
+     syntax::NetStrengthSyntax* parsePullStrength(Token type);
