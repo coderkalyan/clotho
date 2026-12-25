@@ -471,9 +471,13 @@ bool vcd_scan_section(VcdSection s) {
     for (uint32_t i = 0; i < nvars; ++i) {
         VcdVar& v = g_vcd.vars[i];
         if (s == VcdSection::Off) {
-            // An event has no value to make unknown, and `1<id>` here would read as
-            // a trigger that never happened.
+            // An event has no value to make unknown. One that triggered in this step while
+            // the dump was on did trigger (21.7.1.4 records what changes while dumping is
+            // on), so its pulse is written; one that did not trigger is not.
             if (v.is_event) {
+                if (g_vcd.epoch[i] != 0) {
+                    any |= vcd_scan_var(i, false);
+                }
                 continue;
             }
             const uint32_t nw = v.nwords;

@@ -4202,7 +4202,8 @@ tasks and named or generate blocks belong to their module. Against it, 23.6 call
 Deviation: only the whole design is dumped (#62).
 - A block is no argument of `$dumpvars`: arguments "can specify entire modules or individual
 variables". Against it, they "specify which scopes of the model to dump".
-- `$dumpoff` leaves out reals, which have no x, and events, which would read as triggered. Against
+- `$dumpoff` leaves out reals, which have no x, and events, which would read as triggered, except an
+event that triggered in the step while dumping was on (21.7.1.4 records those changes). Against
 it, "every selected variable is dumped as an x value". Deviation: a real is written as `rNaN`.
 - `$dumpon` while on, `$dumpoff` while off, and either before `$dumpvars` write nothing, and so does
 `$dumpall` while off: nothing is recorded outside "the simulation period during which the dump

@@ -773,6 +773,17 @@ TEST_CASE("vcd: an escaped name keeps its backslash, and a dot in it is part of 
                                         "upscope\n");
 }
 
+TEST_CASE("vcd: an event triggered before $dumpoff in the same step is written") {
+    // LRM 21.7.1.4: while dumping is on, the dump records the changes of the time step,
+    // and an event's trigger is one. The $dumpoff checkpoint then shows k as x.
+    const std::string src = R"(
+        module top; reg k; event e;
+          initial begin $dumpfile("OUT.vcd"); k = 0; $dumpvars; #1 k = 1; ->e; $dumpoff; end
+        endmodule
+    )";
+    CHECK(changes_of(run_vcd(src)) == "#0\n0!\n#1\nx!\n1\"\n");
+}
+
 TEST_CASE("vcd: $dumplimit(0) leaves the dump uncapped") {
     const std::string src = R"(
         module top;
