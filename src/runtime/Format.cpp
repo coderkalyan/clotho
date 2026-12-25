@@ -772,7 +772,8 @@ void render_p_scalar(std::string& out, const rt_arg& a) {
 // (LRM §21.3.3's $sformat / $sformatf exception) and none of that happened, so
 // every check is made here against the design instead.
 void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg* argv, const rt_fmt_dyn* dyn) {
-    uint32_t ai = 0;
+    uint32_t ai      = 0;
+    uint32_t missing = 0;
     for (size_t pos = 0; pos < fmt.size();) {
         if (fmt[pos] != '%') {
             out += fmt[pos++];
@@ -808,9 +809,8 @@ void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg*
         }
         if (ai >= argc) {
             if (dyn != nullptr) {
-                dynfmt_fatal(dyn, "a runtime format string has more conversion specifications than "
-                                  "arguments: " + spec_name(spec.conv) + " has none left to consume "
-                                  "(LRM §21.2.1.1)");
+                ++missing;
+                continue;
             }
             format_fatal("format specifier without a matching argument");
         }
@@ -835,6 +835,19 @@ void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg*
             dynfmt_fatal(dyn, "%v (net signal strength) is not supported [unsupported-construct]");
         }
         render_arg(out, a, spec, dyn);
+    }
+    if (dyn != nullptr && missing != 0) {
+        dynfmt_warn(dyn,
+                    fmt::format("a runtime format string has {} more conversion {} than arguments (LRM 21.3.3)",
+                                missing,
+                                missing == 1 ? "specification" : "specifications"));
+    } else if (dyn != nullptr && ai < argc) {
+        const uint32_t extra = argc - ai;
+        dynfmt_warn(dyn,
+                    fmt::format("a runtime format string has {} extra {} not consumed by any conversion specification "
+                                "(LRM 21.3.3)",
+                                extra,
+                                extra == 1 ? "argument" : "arguments"));
     }
 }
 

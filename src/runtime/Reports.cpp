@@ -1012,6 +1012,15 @@ namespace rt_internal {
     alloc_fatal(dyn != nullptr ? dyn->site : nullptr, rt_diag_now(), what);
 }
 
+void dynfmt_warn(const rt_fmt_dyn* dyn, const std::string& what) {
+    static constexpr rt_loc unknown{ "<unknown>", "", 0, 0, 0 };
+    const rt_alloc_site*    site = dyn != nullptr ? dyn->site : nullptr;
+    print_report({ .kind     = ReportKind::Warning,
+                   .headline = what,
+                   .loc      = site != nullptr ? site->loc : &unknown,
+                   .notes    = { fmt::format("at {}", time_text(rt_diag_now())) } });
+}
+
 } // namespace rt_internal
 
 extern "C" uint64_t rt_diag_now(void) {

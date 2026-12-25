@@ -32,8 +32,7 @@ struct FormatSpec {
     // as the C zero-pad flag (LRM §21.2.1.2 Table 21-2 grants %e/%f/%g the full
     // C formatting specification).
     bool     zero_pad;
-    // C '#' alternative-form flag, honored by the real conversions only (the
-    // frontend emits %#g for a bare real display argument).
+    // C '#' alternative-form flag, honored by the real conversions only.
     bool     alt;
     char     conv;
     uint32_t width;

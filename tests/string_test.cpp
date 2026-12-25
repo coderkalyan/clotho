@@ -1644,6 +1644,46 @@ TEST_CASE("%p of a scalar, a real and a string through a runtime format") {
     )") == "[-3|1.5|\"qq\"]\n[\"qq\"]\n");
 }
 
+// LRM 21.3.3: a runtime format with too few or too many arguments issues a
+// warning and continues execution for both $sformat and $sformatf.
+TEST_CASE("runtime format warns and continues on argument count mismatch (LRM 21.3.3)") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            string    fmt, s;
+            reg [7:0] v;
+            initial begin
+                fmt = "%0d";
+                $sformat(s, fmt, 1, 2);
+                $display("many:%s", s);
+                fmt = "%0d %0d %0d";
+                $sformat(s, fmt, 1);
+                $display("few:%s", s);
+                fmt = "%0d %0d";
+                $display("f_few:%s", $sformatf(fmt, 7));
+                fmt = "plain";
+                $display("f_many:%s", $sformatf(fmt, 9));
+                fmt = "%%";
+                $display("ok:%s", $sformatf(fmt));
+                fmt = "%0d";
+                $sformat(v, fmt, 5, 6);
+                $display("vec:%s", v);
+            end
+        endmodule
+    )");
+    CHECK(test::design_exit_code(run) == 0);
+    CHECK(run.out == "many:1\nfew:1  \nf_few:7 \nf_many:plain\nok:%\nvec:5\n");
+    auto count = [&](std::string_view needle) {
+        size_t n = 0;
+        for (size_t at = run.err.find(needle); at != std::string::npos; at = run.err.find(needle, at + needle.size())) {
+            ++n;
+        }
+        return n;
+    };
+    CHECK(count("warning:") == 5u);
+    CHECK(count("extra") == 3u);
+    CHECK(count("more conversion specification") == 2u);
+}
+
 // $psprintf (a nonstandard tool alias for $sformatf, LRM 21.3.3) dispatches
 // through the identical lowering -- slang models both via the same
 // SFormatFunction class, differing only by the nonstandard-extension warning.
