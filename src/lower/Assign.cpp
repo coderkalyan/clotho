@@ -1217,7 +1217,7 @@ ir::Index Lowerer::lower_packed_pattern(const Expression& expr, hir::Builder& b)
     return b.concat(parts, l);
 }
 
-// An operand of an aggregate equality as an lvalue of its own type. A variable,
+// An operand of an aggregate equality, or an array of byte to format, as an lvalue of its own type. A variable,
 // member, element, call result, `?:` or fixed-array slice already is one
 // (lower_array_operand / lower_lvalue); a queue rvalue materializes through
 // materialize_queue_rvalue; anything else (a `T'{...}` cast pattern) is built into
