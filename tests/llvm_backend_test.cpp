@@ -1455,6 +1455,35 @@ TEST_CASE("%t rounds a tie in the last digit away from zero") {
     )") == "1.3 ns\n3 ns\n");
 }
 
+// A real %t operand keeps the digits below the tick: 1.0625 ns under a 1ns tick and 3 digits shows
+// 1.063 ns, a tie rounded away from zero (LRM 20.4.3, docs/LRM_NOTES.md, note 40). The exact binary
+// values here make the tie exact. A 1ns module under a 1ps tick scales the real by its ticks per unit
+// and reaches the same text.
+TEST_CASE("%t of a real keeps the digits below the tick") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          string f;
+          initial begin
+            f = "%t";
+            $timeformat(-9, 3, " ns", 0);
+            $display("%t %t", 1.0625, -1.0625);
+            $display("[%s]", $sformatf(f, 1.0625));
+          end
+        endmodule
+    )") == "1.063 ns -1.063 ns\n[1.063 ns]\n");
+    CHECK(run_capture(R"(`timescale 1ps / 1ps
+        module u;
+        endmodule
+        `timescale 1ns / 1ps
+        module t;
+          initial begin
+            $timeformat(-9, 3, " ns", 0);
+            $display("%t", 1.0625);
+          end
+        endmodule
+    )") == "1.063 ns\n");
+}
+
 // LRM Syntax 20-5: $timeformat takes four arguments or none.
 TEST_CASE("$timeformat rejects wrong argument counts (LRM 20.4.3)") {
     for (const char* call : { "$timeformat(-9);", "$timeformat(-9, 2);", "$timeformat(-9, 2, \" ns\");" }) {

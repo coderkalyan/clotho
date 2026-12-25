@@ -4699,11 +4699,7 @@ private:
 
     ir::Index scaled_delay(const Expression& amount, hir::Builder& b);
 
-    ir::Index saturating_ticks(ir::Index     scaled,
-                               uint64_t      tick_mul,
-                               hir::Builder& b,
-                               ir::SourceLoc l,
-                               bool          is_signed = false);
+    ir::Index saturating_ticks(ir::Index scaled, uint64_t tick_mul, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_string_arg(const Expression& expr, hir::Builder& b);
 

@@ -481,8 +481,8 @@ text, and so does iverilog.
 
 A real operand is rounded once, from its exact value, to the digits shown, ties away from zero:
 3.14.1 rounds delays only, and "The time precision does not cause rounding of these values"
-(20.3.1). Against it, 3.14.1 says "time values" are accurate to within the precision. Deviation:
-Clotho rounds it to a tick of the global precision first. Ruled by the LRM judges (Inferred).
+(20.3.1). Against it, 3.14.1 says "time values" are accurate to within the precision. Ruled by the
+LRM judges (Inferred).
 
 A time whose tick count (the operand times the module's ticks per unit) does not
 fit 63 bits is shown as the largest count of its sign, +-(2**63 - 1) ticks, for an
@@ -491,7 +491,7 @@ count saturates (`saturating_ticks`), instead of keeping the low 64 bits of the
 product. iverilog prints the exact count. An operand with an x or z bit has no
 count at all: note 41.
 
-Code: `src/lower/Assign.cpp` (`scale_to_ticks`), `src/lower/SystemTasks.cpp` (`saturating_ticks`), `src/runtime/Format.cpp` (`render_time`, `coerce_dyn_arg`, `integral_time_ticks`, `real_time_ticks`). Tests: `tests/llvm_backend_test.cpp` ("%t of a negative operand prints its sign in a constant and in a runtime format", "%t of a time beyond 2**63 ticks saturates in a constant and in a runtime format"), `tests/real_test.cpp` ("a real delay beyond 2**63 ticks saturates instead of wrapping into an early event").
+Code: `src/lower/Assign.cpp` (`scale_to_ticks`), `src/lower/SystemTasks.cpp` (`saturating_ticks`), `src/runtime/Format.cpp` (`render_time`, `render_time_real`, `coerce_dyn_arg`, `integral_time_ticks`). Tests: `tests/llvm_backend_test.cpp` ("%t of a negative operand prints its sign in a constant and in a runtime format", "%t of a time beyond 2**63 ticks saturates in a constant and in a runtime format"), `tests/real_test.cpp` ("a real delay beyond 2**63 ticks saturates instead of wrapping into an early event").
 
 ## 41. `%t` of an operand with an x or z bit (21.2.1.3, 20.4.3)
 
