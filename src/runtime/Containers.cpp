@@ -399,9 +399,7 @@ extern "C" void rt_queue_append_range(rt_queue*            dst,
         from += count;
     });
     dst->len = len;
-    if (exceeds_bound(len, bound)) {
-        rt_queue_drop_tail(dst, ops, bound, site);
-    }
+    apply_bound(dst, ops, bound, site);
     ++dst->epoch;
 }
 

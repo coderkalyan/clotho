@@ -77,6 +77,14 @@ inline bool exceeds_bound(uint64_t len, uint64_t bound) {
     return bound != 0 && len > bound + 1;
 }
 
+// Discard the elements past the bound, which every write to a queue owes. Only the test is
+// here, so that it is inlined into a design; dropping is rt_queue_drop_tail's.
+inline void apply_bound(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site) {
+    if (exceeds_bound(h->len, bound)) [[unlikely]] {
+        rt_queue_drop_tail(h, ops, bound, site);
+    }
+}
+
 inline Sequence sequence_of(const rt_dynarr* h, uint64_t stride) {
     return { static_cast<uint8_t*>(h->data), 0, h->len, h->len, stride };
 }

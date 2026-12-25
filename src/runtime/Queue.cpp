@@ -36,6 +36,7 @@
 #include "RuntimeInternal.h"
 #endif
 
+using rt_internal::apply_bound;
 using rt_internal::copy_element;
 using rt_internal::destroy_element;
 using rt_internal::exceeds_bound;
@@ -62,14 +63,6 @@ void q_rotate_tail_to(const Sequence& s, uint64_t i, uint64_t tail) {
     }
 }
 
-// Keep the elements a bounded queue has room for. Only the test is here; dropping is
-// rt_queue_drop_tail's.
-void q_apply_bound_ops(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, const rt_alloc_site* site) {
-    if (exceeds_bound(h->len, bound)) [[unlikely]] {
-        rt_queue_drop_tail(h, ops, bound, site);
-    }
-}
-
 } // namespace
 
 extern "C" void rt_queue_push_back(rt_queue*            h,
@@ -83,7 +76,7 @@ extern "C" void rt_queue_push_back(rt_queue*            h,
         copy_element(ops, sequence_of(h, ops->stride).at(h->len), elem, site);
     }
     h->len += 1;
-    q_apply_bound_ops(h, ops, bound, site);
+    apply_bound(h, ops, bound, site);
     // Bumped even when the ring did not have to grow: `len` changed, so q[$]
     // names a different element than it did before.
     ++h->epoch;
@@ -101,7 +94,7 @@ extern "C" void rt_queue_push_front(rt_queue*            h,
         copy_element(ops, sequence_of(h, ops->stride).at(0), elem, site);
     }
     h->len += 1;
-    q_apply_bound_ops(h, ops, bound, site);
+    apply_bound(h, ops, bound, site);
     // Every live element's logical index shifted up by one, so this reindexes
     // the whole queue even when the ring did not move.
     ++h->epoch;
@@ -146,7 +139,7 @@ extern "C" void rt_queue_insert(rt_queue*            h,
         q_rotate_tail_to(s, i, s.len);
     }
     h->len += 1;
-    q_apply_bound_ops(h, ops, bound, site);
+    apply_bound(h, ops, bound, site);
     ++h->epoch;
 }
 
