@@ -831,7 +831,7 @@ ir::CoverPoint Lowerer::cover_point_model(const slang::ast::CoverpointSymbol& cp
         const auto& bin = m.as<slang::ast::CoverageBinSymbol>();
         cover_expand_bin(bin, space, opts, out);
         bin_src.resize(out.bins.size(), &bin);
-        if (bin.binsKind == slang::ast::CoverageBinSymbol::Bins && !bin.isDefault) {
+        if (bin.binsKind == slang::ast::CoverageBinSymbol::Bins) {
             any_real_bin = true;
         }
     }

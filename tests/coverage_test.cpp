@@ -1029,3 +1029,82 @@ TEST_CASE("type_option strobe and real_interval cannot be assigned procedurally 
     )")
             .find("type_option.merge_instances' is not supported") != std::string::npos);
 }
+
+// LRM 19.5.3: automatic bins are created only when a coverpoint defines no bins
+// except ignored or illegal bins. A default bin is neither, so it suppresses
+// automatic bins (including with ignore_bins / illegal_bins and negative auto_bin_max).
+TEST_CASE("a coverpoint with only a default bin gets no automatic bins (LRM 19.5.3)") {
+    CHECK(run_capture(R"(
+        module t;
+          bit [3:0] a = 7;
+          int n, tot;
+          covergroup cg_def;
+            cp: coverpoint a { bins rest = default; }
+          endgroup
+          covergroup cg_ign;
+            cp: coverpoint a { ignore_bins ig = {1, 2}; bins rest = default; }
+          endgroup
+          covergroup cg_ill;
+            cp: coverpoint a { illegal_bins bad = {2}; bins rest = default; }
+          endgroup
+          covergroup cg_w0;
+            option.weight = 0;
+            cp: coverpoint a { bins rest = default; }
+          endgroup
+          covergroup cg_only_ign;
+            cp: coverpoint a { ignore_bins ig = {1, 2}; }
+          endgroup
+          cg_def      c1 = new;
+          cg_ign      c2 = new;
+          cg_ill      c3 = new;
+          cg_w0       c4 = new;
+          cg_only_ign c5 = new;
+          initial begin
+            c1.sample(); c2.sample(); c3.sample(); c4.sample(); c5.sample();
+            void'(c1.cp.get_inst_coverage(n, tot)); $display("def %0d/%0d", n, tot);
+            void'(c2.cp.get_inst_coverage(n, tot)); $display("ign %0d/%0d", n, tot);
+            void'(c3.cp.get_inst_coverage(n, tot)); $display("ill %0d/%0d", n, tot);
+            $display("cg1 %0.1f", c1.get_inst_coverage(n, tot));
+            $display("cg1n %0d/%0d", n, tot);
+            $display("cg0 %0.1f", c4.get_inst_coverage(n, tot));
+            $display("cg0n %0d/%0d", n, tot);
+            void'(c5.cp.get_inst_coverage(n, tot)); $display("only_ign %0d/%0d", n, tot);
+          end
+        endmodule
+    )") == "def 0/0\nign 0/0\nill 0/0\ncg1 0.0\ncg1n 0/0\ncg0 100.0\ncg0n 0/0\nonly_ign 1/14\n");
+
+    const LowerResult neg_max = lower_text(R"(
+        module t;
+          bit [2:0] u;
+          covergroup cg;
+            option.auto_bin_max = -1;
+            coverpoint u { bins o = default; }
+          endgroup
+          cg c = new;
+        endmodule
+    )");
+    REQUIRE_MESSAGE(neg_max.ok, neg_max.diagnostic_text());
+
+    CHECK(reject(R"(
+        module t;
+          bit [2:0] u;
+          covergroup cg;
+            coverpoint u { bins s = default sequence; }
+          endgroup
+          cg c = new;
+        endmodule
+    )")
+            .find("transition coverage bin") != std::string::npos);
+
+    CHECK(reject(R"(
+        module t;
+          bit [1:0] a, b;
+          covergroup cg;
+            cp: coverpoint a { bins rest = default; }
+            cr: cross cp, b;
+          endgroup
+          cg c = new;
+        endmodule
+    )")
+            .find("cross coverage") != std::string::npos);
+}
