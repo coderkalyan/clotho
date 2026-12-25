@@ -6548,6 +6548,8 @@ private:
 
     uint32_t cover_type_of(const slang::ast::CovergroupType& cgt);
 
+    uint32_t build_cover_type(const slang::ast::CovergroupType& cgt);
+
     ir::CoverPoint cover_point_model(const slang::ast::CoverpointSymbol& cp, const CoverOpts& gopts,
                                      CoverOpts& resolved);
 

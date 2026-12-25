@@ -728,103 +728,107 @@ uint32_t Lowerer::cover_type_of(const slang::ast::CovergroupType& cgt) {
     }
     const Restore<slang::SourceRange> cg_at(cur_range_, loc_range(cgt.location, cur_range_));
     try {
-        if (cgt.getBaseGroup() != nullptr) {
-            // TODO: `covergroup extends` (LRM 19.4.1). Inherited members arrive as
-            // TransparentMemberSymbol wrappers, coverpoints override by name, and a
-            // derived group is a separate type for get_coverage().
-            unsupported("a derived covergroup (LRM 19.4.1) is not supported");
-        }
-        if (!cgt.getArguments().empty()) {
-            // TODO: covergroup formals (LRM 19.3). An `input` formal is a value
-            // captured at construction; a `ref` formal tracks the actual, which
-            // needs the instance record to carry the storage a coverpoint re-reads.
-            unsupported("covergroup arguments are not supported");
-        }
-        const slang::ast::CovergroupBodySymbol& body = cgt.getBody();
-        const slang::ast::SubroutineSymbol*     samp = nullptr;
-        if (const Symbol* s = body.find("sample"); s != nullptr && s->kind == SymbolKind::Subroutine) {
-            samp = &s->as<slang::ast::SubroutineSymbol>();
-        }
-        if (samp != nullptr && !samp->getArguments().empty()) {
-            // TODO: `with function sample(args)` (LRM 19.8.1). The formals become
-            // the sample body's own, and a coverpoint may name one -- which is the
-            // shape a UVM monitor uses to sample values it holds locally.
-            unsupported("a covergroup with a custom sample method (LRM 19.8.1) is not supported");
-        }
-
-        ir::CoverType ct;
-        ct.name   = cover_group_name(cgt);
-        ct.banner = banner_at(cgt.location);
-        CoverOpts gopts;
-        for (const slang::ast::CoverageOptionSetter& set : body.options) {
-            cover_apply_option(set, gopts);
-        }
-        ct.weight       = gopts.weight;
-        ct.type_weight  = gopts.type_weight;
-        ct.type_goal    = gopts.type_goal;
-        ct.goal         = gopts.goal;
-        ct.per_instance = gopts.per_instance;
-        ct.inst_name    = gopts.name;
-        ct.inst_comment = gopts.comment;
-        ct.type_comment = gopts.type_comment;
-        ct.at_least     = gopts.at_least;
-
-        std::vector<const slang::ast::CoverpointSymbol*> points;
-        for (const Symbol& m : body.members()) {
-            const Restore<slang::SourceRange> mem_at(cur_range_, loc_range(m.location, cur_range_));
-            switch (m.kind) {
-                case SymbolKind::Coverpoint:
-                    points.push_back(&m.as<slang::ast::CoverpointSymbol>());
-                    break;
-                case SymbolKind::CoverCross:
-                    // TODO: `cross` (LRM 19.6). The cartesian product of target bins
-                    // plus the binsof / intersect / with select algebra; see
-                    // docs/design/functional-coverage.md.
-                    unsupported("cross coverage (LRM 19.6) is not supported");
-                case SymbolKind::TransparentMember:
-                    // Only a derived covergroup has these, and that is refused above.
-                    unsupported("an inherited covergroup member is not supported");
-                default:
-                    // slang pre-populates the body with `option` / `type_option`
-                    // properties and the six built-in methods; nothing else is
-                    // behavioral.
-                    break;
-            }
-        }
-        if (points.empty()) {
-            // LRM 19.11: a covergroup with no coverpoints or crosses has a zero
-            // denominator, which is legal and scores 0.0 (or 100.0 at weight 0).
-            // Nothing to refuse -- the runtime implements that table.
-        }
-        std::vector<CoverOpts> point_opts;
-        for (const slang::ast::CoverpointSymbol* cp : points) {
-            CoverOpts resolved;
-            ct.points.push_back(cover_point_model(*cp, gopts, resolved));
-            point_opts.push_back(std::move(resolved));
-        }
-
-        const uint32_t idx = static_cast<uint32_t>(module_.cover_types.size());
-        module_.cover_types.push_back(std::move(ct));
-        own_cover_type(idx, cgt);
-        // Insert BEFORE building the sample body: a coverpoint expression cannot
-        // reach this covergroup, but the body build reads cover_decls_ for the
-        // index, and an exception from it must not leave a half-built entry that a
-        // later `new` of the same type would reuse.
-        cover_decls_.emplace(&cgt,
-                             CoverDecl{ .type_idx   = idx,
-                                        .sample     = ir::FunctionId{},
-                                        .points     = points,
-                                        .group      = gopts,
-                                        .point_opts = std::move(point_opts) });
-        const ir::FunctionId sid  = build_cover_sample(cgt, idx, points);
-        cover_decls_[&cgt].sample = sid;
-        cover_event_process(cgt, idx, sid);
-        return idx;
+        return build_cover_type(cgt);
     } catch (const LowerError& e) {
         cover_decls_.erase(&cgt);
         cover_failed_.emplace(&cgt, e);
         throw;
     }
+}
+
+uint32_t Lowerer::build_cover_type(const slang::ast::CovergroupType& cgt) {
+    if (cgt.getBaseGroup() != nullptr) {
+        // TODO: `covergroup extends` (LRM 19.4.1). Inherited members arrive as
+        // TransparentMemberSymbol wrappers, coverpoints override by name, and a
+        // derived group is a separate type for get_coverage().
+        unsupported("a derived covergroup (LRM 19.4.1) is not supported");
+    }
+    if (!cgt.getArguments().empty()) {
+        // TODO: covergroup formals (LRM 19.3). An `input` formal is a value
+        // captured at construction; a `ref` formal tracks the actual, which
+        // needs the instance record to carry the storage a coverpoint re-reads.
+        unsupported("covergroup arguments are not supported");
+    }
+    const slang::ast::CovergroupBodySymbol& body = cgt.getBody();
+    const slang::ast::SubroutineSymbol*     samp = nullptr;
+    if (const Symbol* s = body.find("sample"); s != nullptr && s->kind == SymbolKind::Subroutine) {
+        samp = &s->as<slang::ast::SubroutineSymbol>();
+    }
+    if (samp != nullptr && !samp->getArguments().empty()) {
+        // TODO: `with function sample(args)` (LRM 19.8.1). The formals become
+        // the sample body's own, and a coverpoint may name one -- which is the
+        // shape a UVM monitor uses to sample values it holds locally.
+        unsupported("a covergroup with a custom sample method (LRM 19.8.1) is not supported");
+    }
+
+    ir::CoverType ct;
+    ct.name   = cover_group_name(cgt);
+    ct.banner = banner_at(cgt.location);
+    CoverOpts gopts;
+    for (const slang::ast::CoverageOptionSetter& set : body.options) {
+        cover_apply_option(set, gopts);
+    }
+    ct.weight       = gopts.weight;
+    ct.type_weight  = gopts.type_weight;
+    ct.type_goal    = gopts.type_goal;
+    ct.goal         = gopts.goal;
+    ct.per_instance = gopts.per_instance;
+    ct.inst_name    = gopts.name;
+    ct.inst_comment = gopts.comment;
+    ct.type_comment = gopts.type_comment;
+    ct.at_least     = gopts.at_least;
+
+    std::vector<const slang::ast::CoverpointSymbol*> points;
+    for (const Symbol& m : body.members()) {
+        const Restore<slang::SourceRange> mem_at(cur_range_, loc_range(m.location, cur_range_));
+        switch (m.kind) {
+            case SymbolKind::Coverpoint:
+                points.push_back(&m.as<slang::ast::CoverpointSymbol>());
+                break;
+            case SymbolKind::CoverCross:
+                // TODO: `cross` (LRM 19.6). The cartesian product of target bins
+                // plus the binsof / intersect / with select algebra; see
+                // docs/design/functional-coverage.md.
+                unsupported("cross coverage (LRM 19.6) is not supported");
+            case SymbolKind::TransparentMember:
+                // Only a derived covergroup has these, and that is refused above.
+                unsupported("an inherited covergroup member is not supported");
+            default:
+                // slang pre-populates the body with `option` / `type_option`
+                // properties and the six built-in methods; nothing else is
+                // behavioral.
+                break;
+        }
+    }
+    if (points.empty()) {
+        // LRM 19.11: a covergroup with no coverpoints or crosses has a zero
+        // denominator, which is legal and scores 0.0 (or 100.0 at weight 0).
+        // Nothing to refuse -- the runtime implements that table.
+    }
+    std::vector<CoverOpts> point_opts;
+    for (const slang::ast::CoverpointSymbol* cp : points) {
+        CoverOpts resolved;
+        ct.points.push_back(cover_point_model(*cp, gopts, resolved));
+        point_opts.push_back(std::move(resolved));
+    }
+
+    const uint32_t idx = static_cast<uint32_t>(module_.cover_types.size());
+    module_.cover_types.push_back(std::move(ct));
+    own_cover_type(idx, cgt);
+    // Insert BEFORE building the sample body: a coverpoint expression cannot
+    // reach this covergroup, but the body build reads cover_decls_ for the
+    // index, and an exception from it must not leave a half-built entry that a
+    // later `new` of the same type would reuse.
+    cover_decls_.emplace(&cgt,
+                         CoverDecl{ .type_idx   = idx,
+                                    .sample     = ir::FunctionId{},
+                                    .points     = points,
+                                    .group      = gopts,
+                                    .point_opts = std::move(point_opts) });
+    const ir::FunctionId sid  = build_cover_sample(cgt, idx, points);
+    cover_decls_[&cgt].sample = sid;
+    cover_event_process(cgt, idx, sid);
+    return idx;
 }
 
 // One coverpoint's model. The coverage expression's own type decides the value
