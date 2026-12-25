@@ -2695,6 +2695,14 @@ void rt_dpi_pack_logicvec(const uint32_t* must, const uint32_t* may, const uint3
                           uint32_t nchunks, uint32_t* out);
 void rt_dpi_unpack_logicvec(const uint32_t* in, uint32_t nchunks, uint32_t* must, uint32_t* may,
                             uint32_t* z);
+// Copies n elements of a descending open array (LRM H.7.3) between storage and the C copy: element
+// k of `src` goes to element n-1-k of `dst`. Both ends are strided, `elem_bytes` each.
+void rt_dpi_oa_reverse_copy(void*       dst,
+                            uint32_t    dst_stride,
+                            const void* src,
+                            uint32_t    src_stride,
+                            uint32_t    n,
+                            uint32_t    elem_bytes);
 
 // Copy a NUL-terminated C string into an SV string handle — the copy-out for a
 // DPI import that returns `string` (LRM 35.5.6). The C retains ownership of `p`;
@@ -2729,9 +2737,9 @@ const char* rt_svdpi_scope_name(void);
 // -- DPI open arrays (LRM 35.5.6.2) --
 //
 // Clotho's backing for a 1-D svOpenArrayHandle: the JIT builds one per call and
-// the svdpi accessors (Svdpi.cpp) read it. `data` points at the element buffer —
-// the design array itself for a zero-copy 2-state (named-scalar) element, or a
-// marshaled contiguous svBitVecVal/svLogicVecVal buffer for a packed element.
+// the svdpi accessors (Svdpi.cpp) read it. `data` points at the elements in C order, the
+// element of lowest index first (H.7.3): the design array itself for a zero-copy 2-state
+// (named-scalar) element of an ascending range, or a marshaled contiguous buffer otherwise.
 typedef struct rt_svopen {
     void*    data;
     int32_t  left;
