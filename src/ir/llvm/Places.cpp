@@ -144,30 +144,22 @@ Guarded BodyEmitter::slice_place(Guarded lv, const ArrSlice& as) {
 // An element of a dynamic array (LRM 7.5) or a queue (7.10). The buffer is addressed only
 // below its length, and an x or z index is invalid like one out of range (7.4.5).
 Guarded BodyEmitter::container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access) {
-    const bool    queue = is_queue_type(box.type);
-    const DynElem e     = design_.dynarr_elem(box.type);
-    auto* const   slot  = queue ? queue_slot_ty() : dynarr_slot_ty();
+    const DynElem e = design_.dynarr_elem(box.type);
     // A write to an element is a change of the container (LRM 9.4.3).
     llvm::Value* const handle = lv_handle_ptr(box, access == Access::Read ? HandleUse::Read : HandleUse::Mutate);
-    const auto         word   = [&](unsigned field) -> llvm::Value* {
-        return b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(slot, handle, field));
-    };
-    llvm::Value* const data = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(slot, handle, 0));
-    llvm::Value* const head = queue ? word(1) : nullptr;
-    llvm::Value* const len  = word(queue ? 2 : 1);
-    llvm::Value* const cap  = queue ? word(3) : nullptr;
+    const SequenceFields seq    = load_sequence(handle, box.type);
 
-    const ElemBelow    ei      = elem_index_below(value_of(es.index), type_of(es.index), len);
+    const ElemBelow    ei      = elem_index_below(value_of(es.index), type_of(es.index), seq.len);
     llvm::Value* const unknown = any_unknown(es.index);
     llvm::Value* const inrange = b_.CreateAnd(ei.below, b_.CreateNot(unknown));
-    llvm::Value* const pos     = queue ? queue_ring_slot(head, ei.idx64, cap) : ei.idx64;
+    llvm::Value* const pos     = sequence_slot(seq, ei.idx64);
 
     LValue el;
     if (e.is_agg || e.is_handle) {
-        el = dyn_agg_elem_lvalue(box, e, data, pos);
+        el = dyn_agg_elem_lvalue(box, e, seq.data, pos);
     } else {
         el.type          = e.elem_type;
-        el.base          = b_.CreateInBoundsGEP(e.slot_ty, data, cast(pos, 32, false));
+        el.base          = b_.CreateInBoundsGEP(e.slot_ty, seq.data, cast(pos, 32, false));
         el.slot_ty       = e.slot_ty;
         el.is_signal     = box.is_signal;
         el.sig           = box.sig;
@@ -183,8 +175,8 @@ Guarded BodyEmitter::container_elem_place(const Guarded& box, Index at, const El
         }
     }
     el.epoch_chain = box.epoch_chain;
-    el.epoch_chain.push_back(b_.CreateStructGEP(slot, handle, handle_epoch_field(box.type)));
-    return element_select(el, box, at, es.index, inrange, unknown, len);
+    el.epoch_chain.push_back(b_.CreateStructGEP(handle_slot_ty(box.type), handle, handle_epoch_field(box.type)));
+    return element_select(el, box, at, es.index, inrange, unknown, seq.len);
 }
 
 // The entry `key` of an associative array, or without a key the array's `'{default: v}` slot

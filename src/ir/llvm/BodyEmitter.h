@@ -1810,13 +1810,21 @@ private:
 
     llvm::Value* container_len(llvm::Value* handle, Ref type);
 
-    std::pair<llvm::Value*, llvm::Value*> container_len_base(llvm::Value* handle, Ref type);
+    // What the handle of a queue or dynamic array says about where the elements are, as
+    // rt_internal::Sequence does in the runtime. `head` and `cap` are null for a dynamic
+    // array, whose element at position i is in slot i.
+    struct SequenceFields {
+        llvm::Value* data = nullptr;
+        llvm::Value* head = nullptr;
+        llvm::Value* len  = nullptr;
+        llvm::Value* cap  = nullptr;
+    };
 
-    llvm::Value* queue_ring_slot(llvm::Value* head, llvm::Value* idx, llvm::Value* cap);
+    SequenceFields load_sequence(llvm::Value* handle, Ref type);
 
-    LValue container_elem_lvalue(llvm::Value* handle, llvm::Value* data, Ref type, const DynElem& e, llvm::Value* idx);
+    llvm::Value* sequence_slot(const SequenceFields& s, llvm::Value* idx);
 
-    LValue tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* idx);
+    LValue buffer_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* slot);
 
     Plane emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode);
 

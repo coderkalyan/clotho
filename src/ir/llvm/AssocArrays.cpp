@@ -360,7 +360,7 @@ Plane BodyEmitter::emit_assoc_eq_loop(const Guarded& lhs, const Guarded& rhs, Re
     // The two may differ in whether their elements have a z word.
     const auto elem_lv = [&](llvm::Value* slot, const Guarded& map) {
         const DynElem ve = design_.dynarr_elem(map.type);
-        LValue        lv = tmp_elem_lvalue(b_.CreateLoad(raw_ptr_ty(), slot), ve, b_.getInt64(0));
+        LValue        lv = buffer_elem_lvalue(b_.CreateLoad(raw_ptr_ty(), slot), ve, b_.getInt64(0));
         lv.is_string     = ve.is_string;
         return Guarded(lv);
     };

@@ -134,8 +134,7 @@ void BodyEmitter::emit_queue_bounds_check(Index             at,
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
         return;
     }
-    llvm::Value* len   = b_.CreateLoad(b_.getInt64Ty(),
-                                       b_.CreateStructGEP(queue_slot_ty(), handle, 2));
+    llvm::Value* len   = container_len(handle, named.type);
     llvm::Value* index = bounds_index(idx_expr);
     llvm::Value* hi    = allow_append ? b_.CreateICmpSLE(index, len) : b_.CreateICmpSLT(index, len);
     emit_bounds_report(BoundsCheck{
@@ -154,8 +153,7 @@ void BodyEmitter::emit_empty_pop_bounds_check(Index at, llvm::Value* handle, con
     if (!sanitizer_on(config_.sanitizers, Sanitizer::Bounds)) {
         return;
     }
-    llvm::Value* len = b_.CreateLoad(b_.getInt64Ty(),
-                                     b_.CreateStructGEP(queue_slot_ty(), handle, 2));
+    llvm::Value* len = container_len(handle, named.type);
     emit_bounds_report(BoundsCheck{
                          .inrange = b_.CreateICmpNE(len, b_.getInt64(0)),
                          .index   = b_.getInt64(0),

@@ -222,15 +222,16 @@ llvm::Value* BodyEmitter::build_dpi_dynarray_desc(const LValue& lv, Ref arr_ref,
                             "DPI open-array over a dynamic array supports only "
                             "byte/shortint/int/longint (zero-copy) elements so far" };
     }
-    llvm::Value* handle = lv.base; // &rt_dynarr { data, len }
-    llvm::Value* data =
-      b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 0));
-    llvm::Value* len = b_.CreateZExtOrTrunc(
-      b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 1)),
-      b_.getInt32Ty());
-    const uint32_t ew = e.width;
-    return emit_svopen(data, b_.getInt32(0), b_.CreateSub(len, b_.getInt32(1)), len,
-                       b_.getInt32(ew / 8), b_.getInt32(ew), b_.getInt32(0));
+    const SequenceFields seq = load_sequence(lv.base, lv.type);
+    llvm::Value* const   len = b_.CreateZExtOrTrunc(seq.len, b_.getInt32Ty());
+    const uint32_t       ew  = e.width;
+    return emit_svopen(seq.data,
+                       b_.getInt32(0),
+                       b_.CreateSub(len, b_.getInt32(1)),
+                       len,
+                       b_.getInt32(ew / 8),
+                       b_.getInt32(ew),
+                       b_.getInt32(0));
 }
 
 // LRM 35.5.6.2. Named-scalar arrays are zero-copy; packed arrays marshal via svVecVal.

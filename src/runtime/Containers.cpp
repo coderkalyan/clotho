@@ -13,6 +13,8 @@
 #include "Sequence.h"
 #include "Sort.h"
 
+#include <algorithm>
+#include <cassert>
 #include <type_traits>
 
 using namespace rt_internal;
@@ -73,14 +75,19 @@ void elem_init_unpublished(const rt_elem_ops* o, uint8_t* buf, uint64_t first, u
 // A Sequence says where the elements are. What an operation does to the handle around them
 // (its buffer, its relocation epoch, a queue's bound) is written once for both handle types.
 
-// Copy the first `n` elements of `src` into the uninitialized buffer `out`, one after the
-// other.
-void copy_elements(uint8_t* out, Sequence src, uint64_t n, const rt_elem_ops* ops, const rt_alloc_site* site) {
+// Copy the elements of `src` at positions [lo, hi) into the uninitialized buffer `out`, one
+// after the other.
+void copy_elements(uint8_t*             out,
+                   Sequence             src,
+                   uint64_t             lo,
+                   uint64_t             hi,
+                   const rt_elem_ops*   ops,
+                   const rt_alloc_site* site) {
     if (!elem_managed(ops)) {
-        src.copy_bytes(out, 0, n);
+        src.copy_bytes(out, lo, hi);
         return;
     }
-    src.runs(0, n, [&](const uint8_t* first, uint64_t count) {
+    src.runs(lo, hi, [&](const uint8_t* first, uint64_t count) {
         for (uint64_t i = 0; i < count; ++i) {
             copy_element(ops, out, first + i * src.stride, site);
             out += src.stride;
@@ -141,7 +148,7 @@ void assign(Dst* dst, const Src* src, const rt_elem_ops* ops, uint64_t bound, co
     }
     const uint64_t n   = bounded_length(src->len, bound, site);
     auto*          buf = static_cast<uint8_t*>(rt_alloc_elems_checked(n, ops->stride, site, rt_diag_now()));
-    copy_elements(buf, sequence_of(src, ops->stride), n, ops, site);
+    copy_elements(buf, sequence_of(src, ops->stride), 0, n, ops, site);
     adopt(dst, buf, n);
 }
 
@@ -211,7 +218,7 @@ extern "C" void rt_dynarr_new_copy(rt_dynarr* h, const rt_elem_ops* ops, int64_t
     uint8_t* buf = static_cast<uint8_t*>(
         zeroed ? rt_zalloc_elems_checked(count, stride, site, rt_diag_now())
                : rt_alloc_elems_checked(count, stride, site, rt_diag_now()));
-    copy_elements(buf, sequence_of(src, stride), copy, ops, site);
+    copy_elements(buf, sequence_of(src, stride), 0, copy, ops, site);
     if (!zeroed) {
         elem_init_unpublished(ops, buf, copy, count);
     }
@@ -367,9 +374,59 @@ extern "C" void rt_dynarr_shuffle(rt_dynarr* h, const rt_elem_ops* ops, uint64_t
 //
 // A queue is a growable ring buffer: `base` holds `cap` element slots, the first live
 // element at slot `head`. The operations that change a queue one element at a time (push,
-// pop, insert, delete, append a range) and the ring's growth live in Queue.cpp, which is
+// pop, insert, delete) and the ring's growth for one of them live in Queue.cpp, which is
 // also built as bitcode for the backend to link into a design; what is here works on a
 // whole queue.
+
+namespace {
+
+// Make the ring hold `need` elements without growing again. Doubles the capacity as
+// rt_queue_grow does, so that appending repeatedly stays amortised O(1).
+void reserve(rt_queue* h, uint64_t need, uint64_t stride, const rt_alloc_site* site) {
+    if (need <= h->cap) {
+        return;
+    }
+    uint64_t cap = h->cap < 4 ? 4 : h->cap;
+    while (cap < need) {
+        cap *= 2;
+    }
+    auto* const    buf = static_cast<uint8_t*>(rt_alloc_elems_checked(cap, stride, site, rt_diag_now()));
+    const Sequence s   = sequence_of(h, stride);
+    s.copy_bytes(buf, 0, s.len);
+    buffer_free(h->base, h->cap * stride);
+    h->base = buf;
+    h->head = 0;
+    h->cap  = cap;
+}
+
+} // namespace
+
+extern "C" void rt_queue_append_range(rt_queue*            dst,
+                                      const rt_queue*      src,
+                                      const rt_elem_ops*   ops,
+                                      uint64_t             bound,
+                                      int64_t              lo,
+                                      int64_t              hi,
+                                      const rt_alloc_site* site) {
+    assert(dst != src && "the source is not changed while it is read");
+    const auto first = static_cast<uint64_t>(std::max<int64_t>(lo, 0));
+    const auto end   = static_cast<uint64_t>(std::min(hi, static_cast<int64_t>(src->len) - 1) + 1);
+    if (hi < 0 || first >= end) {
+        return;
+    }
+    const uint64_t len = dst->len + (end - first);
+    reserve(dst, len, ops->stride, site);
+    uint64_t from = first;
+    sequence_of(dst, ops->stride).runs(dst->len, len, [&](uint8_t* out, uint64_t count) {
+        copy_elements(out, sequence_of(src, ops->stride), from, from + count, ops, site);
+        from += count;
+    });
+    dst->len = len;
+    if (bound != 0 && len > bound + 1) {
+        rt_queue_drop_tail(dst, ops, bound, site);
+    }
+    ++dst->epoch;
+}
 
 extern "C" void rt_queue_delete_all(rt_queue* h, const rt_elem_ops* ops) {
     clear(h, ops);

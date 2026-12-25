@@ -22,7 +22,7 @@ namespace rt_internal {
 // The slot of position `i` in a ring of `cap` slots whose first element is at slot `head`.
 // Requires head < cap and i <= cap. A conditional subtract, as in Rust's VecDeque, instead
 // of a remainder, which is a 64-bit division on every element access. The backend emits the
-// same sequence (BodyEmitter::queue_ring_slot).
+// same sequence (BodyEmitter::sequence_slot).
 inline uint64_t ring_slot(uint64_t head, uint64_t cap, uint64_t i) {
     const uint64_t s = head + i;
     return s >= cap ? s - cap : s;

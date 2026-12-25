@@ -4,8 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The queue engine's element operations (LRM 7.10.2): push, pop, insert, delete
-// and range append, plus the two memory-managing halves they call out of line,
+// The queue engine's element operations (LRM 7.10.2): push, pop, insert and
+// delete, plus the two memory-managing halves they call out of line,
 // growing the ring and dropping a bounded queue's overflow.
 //
 // Built twice. The runtime compiles this file like every other source. CMakeLists
@@ -68,19 +68,6 @@ void q_apply_bound_ops(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, cons
     }
 }
 
-// Append one element at the tail WITHOUT touching the epoch or the bound. The bump
-// is left to the caller so that appending a whole range costs one epoch step
-// instead of one per element, and so does the bound: an overflowing range append is
-// one operation and reports once.
-void q_push_back_raw(rt_queue* h, const rt_elem_ops* ops, const void* elem, const rt_alloc_site* site) {
-    if (h->len == h->cap) [[unlikely]] {
-        rt_queue_grow(h, ops, h->len, elem, site);
-    } else {
-        copy_element(ops, sequence_of(h, ops->stride).at(h->len), elem, site);
-    }
-    h->len += 1;
-}
-
 } // namespace
 
 extern "C" void rt_queue_push_back(rt_queue*            h,
@@ -88,7 +75,12 @@ extern "C" void rt_queue_push_back(rt_queue*            h,
                                    uint64_t             bound,
                                    const void*          elem,
                                    const rt_alloc_site* site) {
-    q_push_back_raw(h, ops, elem, site);
+    if (h->len == h->cap) [[unlikely]] {
+        rt_queue_grow(h, ops, h->len, elem, site);
+    } else {
+        copy_element(ops, sequence_of(h, ops->stride).at(h->len), elem, site);
+    }
+    h->len += 1;
     q_apply_bound_ops(h, ops, bound, site);
     // Bumped even when the ring did not have to grow: `len` changed, so q[$]
     // names a different element than it did before.
@@ -168,36 +160,6 @@ extern "C" void rt_queue_delete_idx(rt_queue* h, const rt_elem_ops* ops, uint64_
     }
     h->len -= 1;
     ++h->epoch;
-}
-
-extern "C" void rt_queue_append_range(rt_queue*            dst,
-                                      const rt_queue*      src,
-                                      const rt_elem_ops*   ops,
-                                      uint64_t             bound,
-                                      int64_t              lo,
-                                      int64_t              hi,
-                                      const rt_alloc_site* site) {
-    if (src->len == 0) {
-        return;
-    }
-    const int64_t last = static_cast<int64_t>(src->len) - 1;
-    if (lo < 0) {
-        lo = 0;
-    }
-    if (hi > last) {
-        hi = last;
-    }
-    // Each source element is deep-copied through the shared push body (which
-    // copy-constructs a managed element). dst never aliases src, so growing dst
-    // cannot relocate src's buffer mid-loop. The raw form is used so the whole
-    // append advances the epoch once rather than once per element.
-    for (int64_t i = lo; i <= hi; ++i) {
-        q_push_back_raw(dst, ops, sequence_of(src, ops->stride).at(static_cast<uint64_t>(i)), site);
-    }
-    q_apply_bound_ops(dst, ops, bound, site);
-    if (lo <= hi) {
-        ++dst->epoch;
-    }
 }
 
 #if !defined(CLOTHO_BITCODE_IMAGE)

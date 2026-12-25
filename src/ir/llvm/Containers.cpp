@@ -800,71 +800,51 @@ void BodyEmitter::lower_container_sort(Index i) {
 // The number of elements of a queue or dynamic array.
 llvm::Value* BodyEmitter::container_len(llvm::Value* handle, Ref type) {
     return b_.CreateLoad(b_.getInt64Ty(),
-                         is_queue_type(type) ? b_.CreateStructGEP(queue_slot_ty(), handle, 2)
-                                             : b_.CreateStructGEP(dynarr_slot_ty(), handle, 1));
+                         is_queue_type(type)
+                           ? b_.CreateStructGEP(queue_slot_ty(), handle, rt_types::field_index<&rt_queue::len>)
+                           : b_.CreateStructGEP(dynarr_slot_ty(), handle, rt_types::field_index<&rt_dynarr::len>));
 }
 
-std::pair<llvm::Value*, llvm::Value*> BodyEmitter::container_len_base(llvm::Value* handle, Ref type) {
-    llvm::Value* const len = container_len(handle, type);
-    return { len, b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(handle_slot_ty(type), handle, 0)) };
-}
-
-// Requires `idx < len <= cap`. No nuw/nsw so out-of-range results stay defined.
-llvm::Value* BodyEmitter::queue_ring_slot(llvm::Value* head, llvm::Value* idx, llvm::Value* cap) {
-    llvm::Value* sum = b_.CreateAdd(head, idx);
-    return b_.CreateSelect(b_.CreateICmpUGE(sum, cap), b_.CreateSub(sum, cap), sum);
-}
-
-LValue BodyEmitter::container_elem_lvalue(llvm::Value*   handle,
-                                      llvm::Value*   data,
-                                      Ref            type,
-                                      const DynElem& e,
-                                      llvm::Value*   idx) {
-    llvm::Value* phys = idx;
+BodyEmitter::SequenceFields BodyEmitter::load_sequence(llvm::Value* handle, Ref type) {
+    const auto field = [&](llvm::Type* as, llvm::StructType* st, unsigned index) -> llvm::Value* {
+        return b_.CreateLoad(as, b_.CreateStructGEP(st, handle, index));
+    };
+    SequenceFields s;
     if (is_queue_type(type)) {
-        llvm::Value* head = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 1));
-        llvm::Value* cap  = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 3));
-        phys              = queue_ring_slot(head, idx, cap);
+        s.data = field(raw_ptr_ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::base>);
+        s.head = field(b_.getInt64Ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::head>);
+        s.len  = field(b_.getInt64Ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::len>);
+        s.cap  = field(b_.getInt64Ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::cap>);
+        return s;
     }
-    if (e.is_agg || e.is_handle) {
-        return dyn_agg_elem_lvalue(LValueInfo{}, e, data, phys);
-    }
-    LValue el;
-    el.type        = e.elem_type;
-    el.base        = b_.CreateInBoundsGEP(e.slot_ty, data, cast(phys, 32, false));
-    el.slot_ty     = e.slot_ty;
-    el.has_z       = e.has_z;
-    el.four_state  = e.four_state;
-    el.store_width = e.width;
-    el.bit_off     = b_.getInt64(0);
-    el.width       = e.width;
-    return el;
+    s.data = field(raw_ptr_ty(), dynarr_slot_ty(), rt_types::field_index<&rt_dynarr::data>);
+    s.len  = field(b_.getInt64Ty(), dynarr_slot_ty(), rt_types::field_index<&rt_dynarr::len>);
+    return s;
 }
 
-// Always linear (no ring wrap), even when the destination key leaf is a queue.
-LValue BodyEmitter::tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* idx) {
-    if (e.is_agg || e.is_handle) {
-        return dyn_agg_elem_lvalue(LValueInfo{}, e, data, idx);
+// The slot of position `idx`. In a queue, requires `idx < len <= cap`. No nuw/nsw so
+// out-of-range results stay defined.
+llvm::Value* BodyEmitter::sequence_slot(const SequenceFields& s, llvm::Value* idx) {
+    if (s.head == nullptr) {
+        return idx;
     }
-    LValue el;
-    el.type        = e.elem_type;
-    el.base        = b_.CreateInBoundsGEP(e.slot_ty, data, cast(idx, 32, false));
-    el.slot_ty     = e.slot_ty;
-    el.has_z       = e.has_z;
-    el.four_state  = e.four_state;
-    el.store_width = e.width;
-    el.bit_off     = b_.getInt64(0);
-    el.width       = e.width;
-    return el;
+    llvm::Value* sum = b_.CreateAdd(s.head, idx);
+    return b_.CreateSelect(b_.CreateICmpUGE(sum, s.cap), b_.CreateSub(sum, s.cap), sum);
+}
+
+// The element in slot `slot` of the buffer `data`.
+LValue BodyEmitter::buffer_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* slot) {
+    if (e.is_agg || e.is_handle) {
+        return dyn_agg_elem_lvalue(LValueInfo{}, e, data, slot);
+    }
+    return elem_scratch_lvalue(b_.CreateInBoundsGEP(e.slot_ty, data, cast(slot, 32, false)), e);
 }
 
 // LRM 11.4.5, 7.10.
 Plane BodyEmitter::emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode) {
-    llvm::Value* ha      = lv_handle_ptr(lhs, HandleUse::Read);
-    llvm::Value* hb      = lv_handle_ptr(rhs, HandleUse::Read);
-    const auto [la, ba]  = container_len_base(ha, type);
-    const auto [lb, bb]  = container_len_base(hb, type);
-    llvm::Value* size_eq = b_.CreateICmpEQ(la, lb);
+    const SequenceFields sa      = load_sequence(lv_handle_ptr(lhs, HandleUse::Read), type);
+    const SequenceFields sb      = load_sequence(lv_handle_ptr(rhs, HandleUse::Read), type);
+    llvm::Value*         size_eq = b_.CreateICmpEQ(sa.len, sb.len);
 
     auto* i1   = b_.getInt1Ty();
     auto* must = entry_alloca(i1, "ceq.must");
@@ -882,14 +862,14 @@ Plane BodyEmitter::emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs
 
     b_.SetInsertPoint(head);
     llvm::Value* i = b_.CreateLoad(b_.getInt64Ty(), idx);
-    b_.CreateCondBr(b_.CreateICmpULT(i, la), body, done);
+    b_.CreateCondBr(b_.CreateICmpULT(i, sa.len), body, done);
 
     b_.SetInsertPoint(body);
     llvm::Value* k = b_.CreateLoad(b_.getInt64Ty(), idx);
     // The two may differ in whether their elements have a z word.
     const Ref   element = std::get<Type>(mod_.pool.get(type)).element;
-    const Plane e_eq    = lower_agg_eq(container_elem_lvalue(ha, ba, type, design_.dynarr_elem(lhs.type), k),
-                                       container_elem_lvalue(hb, bb, type, design_.dynarr_elem(rhs.type), k),
+    const Plane e_eq    = lower_agg_eq(buffer_elem_lvalue(sa.data, design_.dynarr_elem(lhs.type), sequence_slot(sa, k)),
+                                       buffer_elem_lvalue(sb.data, design_.dynarr_elem(rhs.type), sequence_slot(sb, k)),
                                        element,
                                        mode);
     const Plane acc     = lower_logical(Inst::Tag::Land,
