@@ -1,0 +1,8 @@
+++ num 1 value 10
++= num 1 value 10
+literal num 1 value 10
+z num 1 value 10
+member num 1 value 10
+method num 1 size 1
+outer num 1 value 10
+inner num 1 value 10

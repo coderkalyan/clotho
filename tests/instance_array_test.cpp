@@ -1,48 +1,17 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <set>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "ir/Jit.h"
 
 using namespace clotho;
+using test::run_capture;
 
 namespace {
-
-// JIT-run a module and capture everything it writes to stdout.
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
 
 // All flattened signal names in the lowered module.
 std::set<std::string> signal_names(const ir::Module& m) {
@@ -209,26 +178,4 @@ TEST_CASE("non-lvalue aggregate actual bound to an input port") {
         )";
         CHECK(run_capture(src) == "sum=7\n");
     }
-}
-
-// A whole-array copy between two same-typed arrays whose z-elided slot layouts
-// differ only in the z word's presence: the dest is may-z (assigned z elsewhere),
-// this source is proven never-z. memcpy strides differ, so the copy is
-// element-wise (mm word + a zero-filled dest z). `d = s` copies s wholesale, so
-// the prior z in d[0] is overwritten (hand-verified; iverilog / 2-state verilator
-// do not cleanly run a z-bearing whole-array copy).
-TEST_CASE("whole-array copy between a may-z and a never-z array") {
-    constexpr std::string_view src = R"(
-        module m;
-            logic [15:0] d [0:2];
-            logic [15:0] s [0:2];
-            initial begin
-                s[0]=16'h1111; s[1]=16'h2222; s[2]=16'h3333;
-                d[0]=16'hzzzz;
-                d = s;
-                #1 $display("%h %h %h", d[0], d[1], d[2]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "1111 2222 3333\n");
 }

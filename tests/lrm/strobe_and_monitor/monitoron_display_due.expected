@@ -1,0 +1,6 @@
+monitor 0: a=0
+monitor 10: a=1
+10: after monitoron
+monitor 10: a=1
+monitor 20: a=2
+20: after monitoron

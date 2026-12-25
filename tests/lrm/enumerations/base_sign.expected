@@ -1,0 +1,8 @@
+byte variable -6
+byte member -6
+byte unsigned variable 200
+byte unsigned member 200
+signed vector variable -3
+signed vector member -3
+vector variable 13
+vector member 13

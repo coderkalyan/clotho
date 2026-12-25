@@ -46,8 +46,6 @@ OPCODE(ClassIsA,              "class_is_a",               OpType,      fx::none,
 
 // -- State access --
 OPCODE(Load,                  "load",                     Unary,       fx::hw,      ty::first)
-OPCODE(Store,                 "store",                    Binary,      fx::hw,      ty::none)
-OPCODE(StoreNb,               "store_nb",                 Binary,      fx::hw,      ty::none)
 // `lhs <= #d rhs` (LRM 9.4.5): samples rhs now, does not block the process. This and the other
 // deferred stores block thunk elision: their record slot is anchored on the coroutine.
 OPCODE(StoreNbDelay,          "store_nb_delay",           OpExtra,     fx::blocks,  ty::none,      StoreNbDelayInfo)
@@ -515,8 +513,5 @@ OPCODE(ProgramExit,           "program_exit",             None,        fx::none,
 // Testbench code by construction, so both block thunk elision.
 OPCODE(CoverQuery,            "cover_query",              Extra,       fx::blocks,  ty::custom,    CoverInfo)
 OPCODE(CoverCtl,              "cover_ctl",                Extra,       fx::blocks,  ty::none,      CoverInfo)
-// A nonblocking store that a `force` or procedural `assign` can override: the NBA region drops it
-// while either is set, because LRM 10.6.2 decides at the update. Simulation only.
-OPCODE(StoreNbGated,          "store_nb_gated",           OpExtra,     fx::none,    ty::none,      StoreNbGatedInfo)
 // The object's identity number, 0 for null: what a handle formats as, the same in every run.
 OPCODE(HandleIdentity,        "handle_identity",          Unary,       fx::none,    ty::word)

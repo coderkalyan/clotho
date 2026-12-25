@@ -1,0 +1,5 @@
+fgets to end 1
+fgets to newline 0
+fscanf to end 1
+fscanf to newline 0
+fread past end 1

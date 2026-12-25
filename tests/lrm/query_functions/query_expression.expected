@@ -1,0 +1,5 @@
+a+w: 1, size 16
+concatenation: size 24
+part-select: size 6
+unpacked slice: 2, size 2
+literal: left 7 right 0

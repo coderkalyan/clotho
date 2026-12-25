@@ -1,0 +1,2 @@
+struct{bit A;bit B;}top.AB_t
+struct{bit A;bit B;}top.AB_t$[0:9]

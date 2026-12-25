@@ -1,0 +1,11 @@
+array index [abc] [Xef]
+array putc [abc] [XeZ]
+array concat [abc] [XeZ-abc]
+array itoa [abc] [77]
+array read c
+struct index [gYi]
+struct putc [gYZ]
+struct itoa [77]
+class index [jYl]
+class putc [jYZ]
+class itoa [77]

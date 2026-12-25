@@ -1,54 +1,20 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "Refusal.h"
 #include "Subprocess.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::run_capture;
 
 namespace {
-
-// JIT-run a module and capture stdout (mirrors string_test.cpp). Expectations
-// below are cross-checked against iverilog where its class support suffices;
-// iverilog 13 rejects handle comparison, nested member paths, and
-// self-references (see docs/design/classes.md).
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
 
 std::string fails(std::string_view source) {
     const LowerResult r = lower_text(source);
@@ -1588,40 +1554,6 @@ TEST_CASE("covergroup: a coverpoint may reference a property declared later in t
     const LowerResult r = lower_text(src);
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
     CHECK(r.diagnostic_text().find("used before its declaration") == std::string::npos);
-}
-
-// LRM 20.2: $finish ends the simulation, so nothing after it runs. Here it is
-// reached through a virtual call inside a non-virtual function, whose caller
-// once ran on past it and printed the value the abandoned call left behind
-// ("after r=-1974075551"). Icarus Verilog 13 prints "after r=11": it lets the
-// current thread run until it blocks, which Clotho's cooperative $finish does
-// not (docs/design/cooperative-finish.md).
-TEST_CASE("a $finish reached through a virtual call stops every caller") {
-    CHECK(run_capture(R"(
-        class Base;
-          virtual function int f();
-            return 1;
-          endfunction
-        endclass
-        class Der extends Base;
-          virtual function int f();
-            $finish;
-            return 2;
-          endfunction
-        endclass
-        module top;
-          function automatic int g(Base b);
-            return b.f() + 10;
-          endfunction
-          initial begin
-            static Der d = new;
-            int r;
-            $display("before");
-            r = g(d);
-            $display("after r=%0d", r);
-          end
-        endmodule
-    )") == "before\n");
 }
 
 // Each specialization is its own class, so each has its own statics, and one

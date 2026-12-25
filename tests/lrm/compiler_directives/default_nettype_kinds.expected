@@ -1,0 +1,8 @@
+wire x
+tri x
+wand 0
+triand 0
+wor 1
+trior 1
+tri0 0
+tri1 1

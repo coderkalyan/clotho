@@ -506,16 +506,18 @@ protected:
 
     void carry_gc_place(LValueInfo& to, const LValueInfo& from);
     // The first members of a deferred store's record after its rt_intra_rec header: the value
-    // and its z plane, or an aggregate's destination and size.
+    // and its z plane, or an aggregate's destination and the shape of its leaf.
     static constexpr unsigned kIntraValue    = 1;
     static constexpr unsigned kIntraZ        = 2;
     static constexpr unsigned kIntraAggDest  = 1;
-    static constexpr unsigned kIntraAggBytes = 2;
+    static constexpr unsigned kIntraAggShape = 2;
 
     uint32_t intra_rec_mask(const SignalSlot& s) const;
     uint32_t intra_rec_mm_ptr(const SignalSlot& s) const;
     uint32_t intra_rec_z_ptr(const SignalSlot& s) const;
     uint32_t intra_rec_ctx(const SignalSlot& s) const;
+    llvm::ArrayType* leaf_bytes_ty(std::span<const RecordShape> shapes);
+
     llvm::StructType* arr_rec_ty(const SignalSlot& s);
     uint32_t arr_rec_z_ptr(const SignalSlot&) const;
     uint32_t arr_rec_z_val(const SignalSlot&) const;

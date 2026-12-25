@@ -1,0 +1,5 @@
+empty first 0 exists 1
+empty next 0 exists 1 value 7
+nested last 1 value 20
+string first 1 value k
+next 1 value 20 calls 1

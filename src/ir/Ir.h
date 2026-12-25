@@ -2254,9 +2254,10 @@ public:
 // an override from any other store. The frontend marks them, by instruction index in a
 // sparse table of the body (Ir::override_mark), the way a construct's end is recorded.
 //
-// A mark changes nothing about its store and names only instructions the body has anyway
+// In MIR a mark changes nothing about its store and names only instructions the body has anyway
 // (lvalues the lowering emitted for the statement), never a signal handle: no analysis reads
-// it, and a design's generated code is what it was without it. Only a backend that plants the
+// it, and a design's generated code is what it was without it. In HIR it is also what lets the
+// write pass a force (hir::Builder::assign). Only a backend that plants the
 // trace (a build with CLOTHO_EXTRA_ASSERTS, SimulationConfig::trace_check) looks at one, to
 // report an event after the store.
 enum class OverrideKind : uint8_t {

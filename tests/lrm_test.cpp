@@ -115,10 +115,16 @@ Outcome judge_rejection(const test::Lowering& l, uint32_t line) {
 // A design that never stopped printing has megabytes of output.
 constexpr size_t shown = 4000;
 
-// Passes when the run of a design prints `expected` and ends normally.
-Outcome judge_run(const test::DesignRun& run, std::string_view expected) {
-    const int code = test::design_exit_code(run);
-    if (code == 0 && run.out == expected && !reports_problem(run.err)) {
+// Whether a design may report a problem on stderr: only if a .warns file says so.
+enum class Reports { None, Allowed, Required };
+
+// Passes when the run of a design prints `expected`, ends normally and reports a problem
+// as `reports` says.
+Outcome judge_run(const test::DesignRun& run, std::string_view expected, Reports reports = Reports::None) {
+    const int  code    = test::design_exit_code(run);
+    const bool problem = reports_problem(run.err);
+    const bool err_ok  = reports == Reports::Allowed || problem == (reports == Reports::Required);
+    if (code == 0 && run.out == expected && err_ok) {
         return {};
     }
     return { test::design_crashed(run) ? Kind::Crashed : Kind::Wrong,
@@ -149,13 +155,26 @@ std::optional<uint32_t> illegal_line(std::string_view text) {
     return end.ec == std::errc() && *end.ptr == '\n' && line != 0 ? std::optional(line) : std::nullopt;
 }
 
-// Judges the design by the .expected or .illegal file beside it. It is lowered in this
+// What the `report:` line of a .warns file says, which must also have a `clause:` line.
+std::optional<Reports> reports_of(std::string_view text) {
+    const std::string all = "\n" + std::string(text) + "\n";
+    if (all.find("\nclause: ") == std::string::npos) {
+        return std::nullopt;
+    }
+    if (all.find("\nreport: required\n") != std::string::npos) {
+        return Reports::Required;
+    }
+    return all.find("\nreport: allowed\n") != std::string::npos ? std::optional(Reports::Allowed) : std::nullopt;
+}
+
+// Judges the design by the files beside it. It is lowered in this
 // process, where the suite's checks of every lowered design (Twin.h, ConfigMatrix.h) are
 // installed, unless `child` names the mode of the test binary (Subprocess.h) to lower it
 // in: the bug of a known failure may end the process that compiles it.
 Outcome judge_files(const fs::path& design, std::string_view child) {
     fs::path   expected = design;
     fs::path   illegal  = design;
+    fs::path   warns    = design;
     const bool prints   = fs::exists(expected.replace_extension(".expected"));
     const bool rejects  = fs::exists(illegal.replace_extension(".illegal"));
     if (prints == rejects) {
@@ -165,6 +184,13 @@ Outcome judge_files(const fs::path& design, std::string_view child) {
     const std::optional<uint32_t> line      = illegal_line(violation);
     if (rejects && !line) {
         return { Kind::BadTest, "the .illegal file needs a `clause: ` and a `line: ` line" };
+    }
+    const bool                   may_report = fs::exists(warns.replace_extension(".warns"));
+    const std::optional<Reports> reports    = may_report ? reports_of(read_file(warns)) : Reports::None;
+    if (!reports || (may_report && rejects)) {
+        return { Kind::BadTest,
+                 "a .warns file belongs beside a .expected file and needs a `clause: ` line and "
+                 "`report: allowed` or `report: required`" };
     }
 
     test::Lowering lowering;
@@ -195,7 +221,7 @@ Outcome judge_files(const fs::path& design, std::string_view child) {
     }
     const test::DesignRun run = test::run_design_captured(read_file(design));
     require_started(run);
-    return judge_run(run, read_file(expected));
+    return judge_run(run, read_file(expected), *reports);
 }
 
 // The outcome `judgment` returns, or a failed check of the suite when it throws: the
@@ -299,7 +325,7 @@ TEST_CASE("lrm runner: every file of a suite is a design or belongs to one") {
         INFO(file.string());
         const fs::path ext    = file.extension();
         fs::path       design = file;
-        CHECK((ext == ".sv" || ext == ".expected" || ext == ".illegal"));
+        CHECK((ext == ".sv" || ext == ".expected" || ext == ".illegal" || ext == ".warns"));
         CHECK(fs::exists(design.replace_extension(".sv")));
     }
 }
@@ -336,7 +362,8 @@ struct Scratch {
 
     Scratch(std::string_view                  text,
             const std::optional<std::string>& expected,
-            const std::optional<std::string>& illegal) {
+            const std::optional<std::string>& illegal,
+            const std::optional<std::string>& warns = {}) {
         fs::create_directories(dir);
         const auto write = [&](const char* name, std::string_view content) {
             std::ofstream(dir / name, std::ios::binary) << content;
@@ -347,6 +374,9 @@ struct Scratch {
         }
         if (illegal) {
             write("t.illegal", *illegal);
+        }
+        if (warns) {
+            write("t.warns", *warns);
         }
     }
     ~Scratch() {
@@ -362,8 +392,11 @@ struct Scratch {
 
 // How the design `text` with the given files fares, lowered as an unlisted design is and
 // as a listed one is, which must agree.
-Kind judged(std::string_view text, std::optional<std::string> expected, std::optional<std::string> illegal) {
-    const Scratch scratch(text, expected, illegal);
+Kind judged(std::string_view           text,
+            std::optional<std::string> expected,
+            std::optional<std::string> illegal,
+            std::optional<std::string> warns = {}) {
+    const Scratch scratch(text, expected, illegal, warns);
     const Outcome outcome = judge(scratch.design());
     INFO(outcome.detail);
     CHECK(judge(scratch.design(), test::lower_design_flag).kind == outcome.kind);
@@ -434,6 +467,26 @@ TEST_CASE("lrm runner: a thrown check and an aborted child are not wrong results
     // The child that compiles a design, then the child that runs one.
     CHECK(judge(scratch.design(), test::abort_flag).kind == Kind::Crashed);
     CHECK(judge_run(test::run_mode_captured(test::abort_flag, scratch.design()), "").kind == Kind::Crashed);
+}
+
+TEST_CASE("lrm runner: a .warns file lets or makes a design report a problem") {
+    constexpr std::string_view silent = "module t;\n  initial $display(\"hi\");\nendmodule\n";
+    constexpr std::string_view reporting =
+      "module t;\n  initial begin $display(\"hi\"); $warning(\"w\"); end\nendmodule\n";
+    constexpr std::string_view fatal    = "module t;\n  initial begin $display(\"hi\"); $fatal; end\nendmodule\n";
+    const std::string          allowed  = "clause: 7.4.5\nreport: allowed\n";
+    const std::string          required = "clause: 7.10.5\nreport: required\n";
+    CHECK(judged(silent, "hi\n", {}, allowed) == Kind::Pass);
+    CHECK(judged(reporting, "hi\n", {}, allowed) == Kind::Pass);
+    CHECK(judged(silent, "hi\n", {}, required) == Kind::Wrong);
+    CHECK(judged(reporting, "hi\n", {}, required) == Kind::Pass);
+    // The output and the exit status count as for any other design.
+    CHECK(judged(reporting, "ho\n", {}, required) == Kind::Wrong);
+    CHECK(judged(fatal, "hi\n", {}, allowed) == Kind::Wrong);
+
+    CHECK(judged(silent, "hi\n", {}, "report: allowed\n") == Kind::BadTest);
+    CHECK(judged(silent, "hi\n", {}, "clause: 7.4.5\nreport: maybe\n") == Kind::BadTest);
+    CHECK(judged(silent, {}, "clause: 6.10\nline: 1\n", allowed) == Kind::BadTest);
 }
 
 TEST_CASE("lrm runner: a .illegal file names a clause and a line") {

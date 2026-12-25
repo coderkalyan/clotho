@@ -1,0 +1,5 @@
+filled 4: [x] [yz] [a much longer string than the others] []
+deleted 3: [x] [yz] []
+front [x]
+back []
+changed 1: [yz!]

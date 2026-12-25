@@ -1,0 +1,4 @@
+bits 32
+difference -2
+all x x
+one z x
