@@ -599,7 +599,6 @@ bug "array_locator_methods/index_renamed_only" #383 legal code rejected
 bug "array_locator_methods/index_old_name" #504 illegal code accepted
 bug "array_ordering_and_reduction/and_real_with" #383 legal code rejected
 bug "array_ordering_and_reduction/reduce_empty" #737 `product` and `and` of an empty array give 0
-bug "array_ordering_and_reduction/reduce_one_element" #740 a reduction of a one-element array does not return the element
 bug "array_ordering_and_reduction/sort_key_index" #718 `item.index` on a string element stops with an internal error
 bug "array_ordering_and_reduction/sort_slice" #720 an assignment to a queue slice is silently dropped
 bug "array_ordering_and_reduction/sum_in_always_comb" #383 legal code rejected
