@@ -349,6 +349,8 @@ protected:
     struct NbaTarget {
         Signal sig;
         bool   whole;
+        // Through a virtual interface handle, so `sig` stands for the member of any instance.
+        bool via_handle = false;
     };
     NbaTarget nba_target(const Ir& ir, Index lv) const;
 

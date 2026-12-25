@@ -191,6 +191,7 @@ private:
                              const RecordPlan&  records);
 
     void classify_intra_target(const NbaTarget& t);
+    void classify_handle_lists();
 
     void classify_ordered_plain(const Ir& ir);
 
@@ -437,17 +438,10 @@ private:
     // place (a whole-aggregate nonblocking store), else one word.
     uint64_t gc_store_bytes(const LValueInfo& lv) const;
 
-    uint32_t intra_idx(Signal sig) const;
-
-    // The list that a write of `sig` by name files its record in. It is the list of
-    // intra_idx(sig), except that a member which a handle also writes shares one list
-    // among all instances, so that its updates keep their order (LRM 4.6 b)).
-    uint32_t          intra_list(Signal sig) const;
+    uint32_t          intra_idx(Signal sig) const;
     bool              is_intra_target(Signal sig) const;
     llvm::StructType* intra_rec_ty(const SignalSlot& s);
-    uint32_t intra_rec_trigs(const SignalSlot& s);
-    // The record field of an aggregate's instance, present when intra_ptr is set.
-    uint32_t intra_rec_agg_ctx(const SignalSlot& s);
+    uint32_t          intra_rec_trigs(const SignalSlot& s);
     bool intra_rec_rooted(const SignalSlot& s);
     uint32_t intra_agg_payload(const SignalSlot& s);
 
@@ -746,6 +740,10 @@ private:
     std::vector<Signal> string_nba_sigs_;
 
     std::vector<Signal>     intra_nba_sigs_;
+    // The members a handle files delayed updates for, and for each the RecordPart::IfaceList
+    // field that holds the number of an instance's list.
+    std::vector<Signal>                              handle_intra_sigs_;
+    ankerl::unordered_dense::map<uint32_t, uint32_t> list_field_;
 
     // LRM 10.3.3. Commits pre-active, unlike procedural `<= #d`.
     std::vector<Signal>     inertial_sigs_;

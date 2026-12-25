@@ -882,14 +882,9 @@ void DesignEmitter::assign_id_fields() {
                     rep = id_val_[si][f];
                 }
             }
-            // A member's delayed updates go to one list however it is written (intra_list).
-            // A continuous assignment keeps its own: its delay state is found by that
-            // number (LRM 10.3.3).
-            const bool one_list = f == static_cast<uint32_t>(IdFamily::Intra);
             for (const Signal sig : member) {
-                const auto si     = static_cast<uint32_t>(sig);
-                const bool shares = one_list && slots_[si].intra_ptr && !std::ranges::contains(inertial_sigs_, sig);
-                if (slots_[si].vif_rec && (id_val_[si][f] == no_id || shares)) {
+                const auto si = static_cast<uint32_t>(sig);
+                if (slots_[si].vif_rec && id_val_[si][f] == no_id) {
                     id_val_[si][f] = rep;
                 }
             }

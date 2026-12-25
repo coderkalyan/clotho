@@ -569,3 +569,25 @@ TEST_CASE("delayed writes with event lists in instances that a handle also write
         endmodule
     )") == "12 11 14 13\n");
 }
+
+// LRM 4.4.2.4, 9.4.5. A handle that writes a member changes nothing about the updates by
+// name: an event control on another instance's member sees its changes, and an update is made
+// in the NBA region, beside an instance whose member is continuously assigned.
+TEST_CASE("updates by name of a member that a handle also writes") {
+    CHECK(run_capture(R"(
+        interface bus; int p = 0, x; endinterface
+        module top;
+          bus a(); bus b(); bus c();
+          virtual bus v = b, w = c;
+          int n = 0;
+          assign #2 a.x = 5;
+          initial begin
+            c.x = 1; a.p <= #9 0; n <= @(b.p) 6; b.p <= #1 1; c.x <= #3 9;
+            #2 $display("%0d", n);
+            v.p <= 3;
+            #1 $display("%0d", c.x);
+            #1 w.x <= 4;
+          end
+        endmodule
+    )") == "6\n1\n");
+}
