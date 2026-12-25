@@ -175,6 +175,41 @@ void BodyEmitter::lower_reactive_pend(Index i) {
     emit_reactive_push(b_, hdl);
 }
 
+// LRM 21.2.3. $monitoron displays the active list at once. rt_monitor_on returns the
+// body of that list, or null when none is set up; the body runs here, as the
+// Postponed drain runs it (monitor bodies never suspend), and its emit prints it
+// unconditionally. The flag is set even when no body runs.
+void BodyEmitter::lower_monitor_on() {
+    llvm::Value* ramp = b_.CreateCall(RUNTIME_FN(rt_monitor_on), {});
+    if (!design_.design_uses_monitor_) {
+        return;
+    }
+    auto*        fn      = b_.GetInsertBlock()->getParent();
+    auto*        run_bb  = llvm::BasicBlock::Create(ctx_, "monitoron.run", fn);
+    auto*        cont_bb = llvm::BasicBlock::Create(ctx_, "monitoron.cont", fn);
+    auto*        ptr_ty  = llvm::PointerType::getUnqual(ctx_);
+    llvm::Value* null    = llvm::ConstantPointerNull::get(ptr_ty);
+    b_.CreateCondBr(b_.CreateICmpNE(ramp, null), run_bb, cont_bb);
+    b_.SetInsertPoint(run_bb);
+    // Same caller as the Postponed drain's monitor run, rather than this process's.
+    const Caller caller{
+        .rng = design_.sym(design_.rng_global_), .wheel = wheel_, .process = null, .home = b_.getInt8(0)
+    };
+    llvm::Value* record = record_slot();
+    b_.CreateStore(null, record);
+    // CallArgs refers to its signature, so the signature is a named local.
+    const Signature sig    = plain_task_convention(mod_);
+    CallArgs        call   = begin_call(sig, caller, record);
+    llvm::Value*    active = b_.CreateCall(RUNTIME_FN(rt_monitor_active_record), {});
+    llvm::Value*    hdl    = emit_call(call, ramp, active);
+    emit_trace_spawn(b_, hdl, RT_TRACE_ORG_MONITOR, trace_here(), in_coroutine_body() ? coro().handle : nullptr);
+    emit_trace_dispatch(b_, hdl, RT_TRACE_INLINE);
+    b_.CreateCall(coro_intr(llvm::Intrinsic::coro_resume), { hdl });
+    b_.CreateCall(coro_intr(llvm::Intrinsic::coro_destroy), { hdl });
+    b_.CreateBr(cont_bb);
+    b_.SetInsertPoint(cont_bb);
+}
+
 // LRM 16.17. Drained whole and reset to zero (not a ring).
 llvm::GlobalVariable* DesignEmitter::expect_queue(uint32_t monitor) {
     if (const auto it = decls_.expect_queue.find(monitor); it != decls_.expect_queue.end()) {

@@ -1307,7 +1307,7 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         }
         case Inst::Tag::MonitorOn:
-            b_.CreateCall(RUNTIME_FN(rt_monitor_on), {});
+            lower_monitor_on();
             return;
         case Inst::Tag::MonitorOff:
             b_.CreateCall(RUNTIME_FN(rt_monitor_off), {});

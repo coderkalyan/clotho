@@ -333,12 +333,18 @@ extern "C" void rt_monitor_off() {
     g_monitor.enabled = false;
 }
 
-extern "C" void rt_monitor_on() {
+// $monitoron turns the flag on and, when a list is set up, returns its body for
+// the caller to run at once, so the display is immediate (LRM 21.2.3). A call
+// that turns the flag on from off also makes that display the baseline of the
+// end-of-step check, so the values are not displayed again in the same step.
+extern "C" void* rt_monitor_on() {
+    g_monitor.rebase  = !g_monitor.enabled;
     g_monitor.enabled = true;
-    if (g_monitor.has) {
-        g_monitor.primed = false; // $monitoron reprints the current values
-        g_monitor.last.clear();
+    if (!g_monitor.has) {
+        return nullptr;
     }
+    g_monitor.immediate = true;
+    return g_monitor.ramp;
 }
 
 extern "C" void* rt_monitor_active_ramp() {
@@ -386,16 +392,24 @@ std::string monitor_key_image(uint32_t argc, const rt_arg* argv) {
 } // namespace
 
 // $monitor's print (LRM 21.2.2): a monitor prints when an argument other than
-// $time, $stime or $realtime changes value, and once when it is armed or
-// re-enabled (`primed`). Change is a change of value, not of rendered text.
+// $time, $stime or $realtime changes value, and once when it is armed (`primed`).
+// Change is a change of value, not of rendered text. The display of $monitoron
+// (`immediate`) prints whatever the values are.
 extern "C" void rt_monitor_emit(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv) {
     io_ensure_init();
     std::string key = monitor_key_image(argc, argv);
-    if (g_monitor.primed && key == g_monitor.last) {
-        return;
+    if (std::exchange(g_monitor.immediate, false)) {
+        if (g_monitor.rebase) {
+            g_monitor.primed = true;
+            g_monitor.last   = std::move(key);
+        }
+    } else {
+        if (g_monitor.primed && key == g_monitor.last) {
+            return;
+        }
+        g_monitor.primed = true;
+        g_monitor.last   = std::move(key);
     }
-    g_monitor.primed = true;
-    g_monitor.last   = std::move(key);
     std::string out;
     render(out, { fmt, fmt_len }, argc, argv);
     write_raw(desc, out);

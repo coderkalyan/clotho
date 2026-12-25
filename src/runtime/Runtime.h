@@ -86,10 +86,11 @@ void* rt_strobe_pop(void);
 // + resumes that body with rt_monitor_active_record, which renders its arguments
 // and calls rt_monitor_emit — which prints only when the value of an argument
 // changed since the last emit, ignoring the $time / $stime / $realtime arguments
-// (rt_arg flags bit 3). $monitoroff maps to rt_monitor_off, $monitoron to rt_monitor_on.
+// (rt_arg flags bit 3). $monitoroff maps to rt_monitor_off. $monitoron maps to
+// rt_monitor_on, which returns the body to run at once for its immediate display.
 void  rt_monitor_set(void* ramp, void* record);
 void  rt_monitor_off(void);
-void  rt_monitor_on(void);
+void* rt_monitor_on(void);
 void* rt_monitor_active_ramp(void);
 void* rt_monitor_active_record(void);
 void  rt_monitor_emit(int32_t desc, const char* fmt, uint32_t fmt_len, uint32_t argc, const rt_arg* argv);

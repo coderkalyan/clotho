@@ -4063,7 +4063,7 @@ Ruled by the LRM judges (Inferred).
 
 - `$monitoron` displays at once, and a later change in the same step displays again: it "shall
 produce a display immediately after it is invoked". Against it, "immediately" may only mean
-without waiting for a change. Deviation: it displays at the end of the step (#812).
+without waiting for a change.
 - `$monitoroff`, or a new `$monitor`, cancels the display already due for the step: only one list
 "can be active at any one time". Against it, the display was already due.
 - `$monitor` without arguments does nothing and leaves the active list running, and an early
