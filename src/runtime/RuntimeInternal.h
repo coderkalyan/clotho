@@ -132,6 +132,7 @@ void render_time(std::string& out, uint64_t ticks, bool negative);
 // text in hand. Reported in the ordinary located-fatal shape (headline, source
 // caret, simulation time) and defined with that block below.
 [[noreturn]] void dynfmt_fatal(const rt_fmt_dyn* dyn, const std::string& what);
+void              dynfmt_warn(const rt_fmt_dyn* dyn, const std::string& what);
 
 // A specifier rendered back as source text, so a dynfmt_fatal headline can name
 // the conversion the format asked for.
@@ -496,6 +497,13 @@ extern MonitorState g_monitor;
 // deallocates) once fully drained, so steady-state $strobe use allocates once.
 extern std::vector<void*> g_strobe_queue;
 inline size_t             g_strobe_read = 0;
+
+double text_to_real(const char* first, const char* last);
+
+void real_to_words(double v, uint64_t* out, uint32_t words);
+
+double wide_to_double(const uint64_t* val, uint32_t width, bool is_signed);
+float  wide_to_float(const uint64_t* val, uint32_t width, bool is_signed);
 
 inline bool scan_ws(int c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';

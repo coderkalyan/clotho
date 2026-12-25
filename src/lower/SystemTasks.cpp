@@ -3,6 +3,8 @@
 #include "lower/Lowerer.h"
 
 #include "slang/ast/SystemSubroutine.h"
+#include "slang/parsing/LexerFacts.h"
+#include "slang/text/CharInfo.h"
 
 namespace clotho::lower {
 
@@ -583,9 +585,10 @@ ir::Index Lowerer::lower_string_arg(const Expression& expr, hir::Builder& b) {
 // Collect the non-suppressed conversion characters of a $fscanf / $sscanf
 // format literal, in argument order, rejecting unsupported conversions.
 // Mirrors the runtime scanner: a leading '*' suppresses (consumes no arg), an
-// optional field width follows, then the conversion char. Blocks %f/%e/%g (no
-// reals) and %v/%m/%t/%u/%z. The caller pairs each returned char with its
-// output argument to check the destination kind.
+// optional field width follows, then the conversion char, in either case
+// (docs/LRM_NOTES.md, note 267) and returned in lower case. Blocks
+// %v/%m/%t/%u/%z. The caller pairs each returned char with its output argument
+// to check the destination kind.
 std::vector<char> Lowerer::scan_conversion_chars(std::string_view fmt) {
     std::vector<char> convs;
     for (size_t i = 0; i < fmt.size(); ++i) {
@@ -599,32 +602,17 @@ std::vector<char> Lowerer::scan_conversion_chars(std::string_view fmt) {
         if (fmt[i] == '%') {
             continue;
         }
-        bool suppress = false;
-        if (fmt[i] == '*') {
-            suppress = true;
-            ++i;
-        }
-        while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') {
-            ++i;
-        }
-        if (i >= fmt.size()) {
+        const clotho::ScanSpec spec = clotho::parse_scan_spec(fmt.substr(i));
+        if (!spec.ok) {
             break;
         }
-        switch (fmt[i]) {
-            case 'd':
-            case 'o':
-            case 'b':
-            case 'h':
-            case 'x':
-            case 'c':
-            case 's':
-                break;
-            default:
-                // TODO: %f/%e/%g need real support; %v/%m/%t/%u/%z unimplemented.
-                unsupported(std::string("$fscanf / $sscanf conversion %") + fmt[i] + " is not supported");
+        i += spec.length - 1;
+        if (std::string_view("dobhxefgcs").find(spec.conv) == std::string_view::npos) {
+            // TODO: %v/%m/%t/%u/%z unimplemented.
+            unsupported(std::string("$fscanf / $sscanf conversion %") + fmt[i] + " is not supported");
         }
-        if (!suppress) {
-            convs.push_back(fmt[i]);
+        if (!spec.suppress) {
+            convs.push_back(spec.conv);
         }
     }
     return convs;
@@ -662,12 +650,9 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, hir::
     for (size_t k = 0; k < out_args.size(); ++k) {
         const Expression&       actual = unwrap_lvalue_elem(*out_args[k]);
         const slang::ast::Type& type   = actual.type->getCanonicalType();
-        // TODO: a real destination (LRM 21.3.4.3); the scan engine has no real conversion.
-        if (type.isFloating()) {
-            unsupported("$fscanf / $sscanf into a real variable is not supported");
-        }
+        check_scan_target("$fscanf / $sscanf", convs[k], type);
         // The integer specifiers "shall not be used with any unpacked aggregate data type"
-        // (LRM 21.3.4.3).
+        // (LRM 21.3.4.3), and a real does not convert to one.
         // TODO: %s into an unpacked array of byte.
         if (type.isUnpackedArray() || type.isUnpackedStruct() || type.isUnpackedUnion()) {
             if (convs[k] != 's') {
@@ -677,7 +662,7 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, hir::
             unsupported("$fscanf / $sscanf into an unpacked aggregate destination is not supported");
         }
         // What is left has no number or text to hold: a handle, an event, a chandle or a virtual interface.
-        if (!type.isIntegral() && !type.isString()) {
+        if (!type.isIntegral() && !type.isString() && !type.isFloating()) {
             illegal("$fscanf / $sscanf shall not read into a variable of type '" + actual.type->toString() +
                     "' (LRM 21.3.4.3)");
         }
@@ -696,6 +681,16 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, hir::
         write_task_result_if_above(matched, static_cast<uint32_t>(k), targets[k], temps[k], b, l);
     }
     return matched;
+}
+
+// Rejects a conversion of $fscanf, $sscanf or $value$plusargs whose value no cast converts to
+// `type`: a real number to anything but a number, or text to a real (docs/LRM_NOTES.md, note 267).
+void Lowerer::check_scan_target(std::string_view task, char conv, const slang::ast::Type& type) {
+    const bool number = type.isIntegral() || type.isFloating();
+    if (clotho::ScanSpec::is_real(conv) ? !number : conv == 's' && type.isFloating()) {
+        illegal(std::string(task) + " conversion %" + conv + " shall not read into a variable of type '" +
+                type.toString() + "', to which its value does not convert (LRM 21.3.4.3, 6.24.1)");
+    }
 }
 
 // Whether `e` names fewer bits than the packed value it selects from has.
@@ -719,8 +714,8 @@ bool Lowerer::is_packed_select(const Expression& e) {
 
 // The type of the temporary for a number: the actual's own.
 ir::Ref Lowerer::value_temp_type(const Expression& actual) {
-    return actual.type->isString() ? module_.pool.string_type
-                                   : make_int_type(actual.type->getBitWidth(), actual.type->isFourState());
+    return actual.type->isIntegral() ? make_int_type(actual.type->getBitWidth(), actual.type->isFourState())
+                                     : lower_type(*actual.type);
 }
 
 // The type of the temporary for text: a vector of whole bytes for an integral actual, whose
@@ -2193,8 +2188,7 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
     // a compile-time string literal of the form "plusarg_string%[0-9]*conv"
     // for now (a runtime user_string, which the LRM's own ieee1364_example
     // exercises via a `pstring` variable, is a documented gap). Supported
-    // conversions: d/o/b/h/x/s; %e/%f/%g need real support (the same gap
-    // as $fscanf/$sscanf's own %f/%e/%g, see scan_conversion_chars).
+    // conversions: d/o/b/h/x/e/f/g/s.
     if (name == "$value$plusargs") {
         const auto args = call.arguments();
         if (args.size() != 2) {
@@ -2213,41 +2207,18 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
         if (pct == std::string_view::npos) {
             illegal("$value$plusargs user_string must end in a %conversion (LRM 21.6)");
         }
-        size_t i = pct + 1;
-        while (i < us.size() && us[i] >= '0' && us[i] <= '9') {
-            ++i; // "leading 0 forms" (LRM §21.6) — no width semantics here.
-        }
-        if (i >= us.size() || i + 1 != us.size()) {
+        // "Leading 0 forms" are valid, and no width has a meaning here (LRM 21.6).
+        const clotho::ScanSpec spec = clotho::parse_scan_spec(us.substr(pct + 1));
+        if (!spec.ok || spec.suppress || pct + 1 + spec.length != us.size()) {
             illegal("$value$plusargs user_string must end in a %[0-9]*<conv> (LRM 21.6)");
         }
-        const char conv = static_cast<char>(std::tolower(static_cast<unsigned char>(us[i])));
-        switch (conv) {
-            case 'd':
-            case 'o':
-            case 'b':
-            case 'h':
-            case 'x':
-            case 's':
-                break;
-            case 'e':
-            case 'f':
-            case 'g':
-                // TODO: %e/%f/%g need real support.
-                unsupported(std::string("$value$plusargs conversion %") + us[i] + " is not supported");
-            default:
-                illegal(std::string("$value$plusargs conversion %") + us[i] +
-                        " is not one of the valid format strings (LRM 21.6)");
-        }
-        // %e/%f/%g are refused above. The integral conversions have no plane
-        // storage to write here -- a real slot holds an IEEE-754 double, so the
-        // parsed bit pattern would land in its mantissa and the design would read
-        // a silently wrong number (`+V=12` with %d read back as 0.000000). Refused
-        // rather than guessed; the LRM gives no meaning to an integral conversion
-        // into a real variable.
-        if (args[1]->type->isFloating()) {
-            unsupported(std::string("$value$plusargs %") + us[i] + " into a real variable is not supported");
+        const char conv = spec.conv;
+        if (std::string_view("dobhxefgs").find(conv) == std::string_view::npos) {
+            illegal(std::string("$value$plusargs conversion %") + us.back() +
+                    " is not one of the valid format strings (LRM 21.6)");
         }
         const Expression& actual = unwrap_lvalue_elem(*args[1]);
+        check_scan_target("$value$plusargs", conv, actual.type->getCanonicalType());
         // TODO: %s into a select: the LRM does not say which end of the text is kept.
         if (conv == 's' && is_packed_select(actual)) {
             unsupported(
@@ -2256,9 +2227,9 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
         }
         // TODO: a number into an array of byte: the LRM does not say how its bytes are laid out.
         if (conv != 's' && actual.type->isUnpackedArray()) {
-            unsupported(std::string("$value$plusargs %") + us[i] + " into an unpacked array is not supported");
+            unsupported(std::string("$value$plusargs %") + us.back() + " into an unpacked array is not supported");
         }
-        const ir::Ref    type  = actual.type->isIntegral() ? value_temp_type(actual) : text_temp_type(actual);
+        const ir::Ref type = conv == 's' && !actual.type->isIntegral() ? text_temp_type(actual) : value_temp_type(actual);
         const AssignTarget target = bind_target(actual, b);
         const ir::Place    value  = make_arg_temp(type, b, loc(actual));
         const ir::Index    found  = b.value_plusargs(value, us.substr(0, pct), conv, l);
@@ -2557,7 +2528,35 @@ bool Lowerer::inside_instance() const {
 // The generate blocks between `scope` and the instance body that holds it
 // (".gen[0].blk"), spelled as the flattened signal names spell them. A block is
 // part of the instance's body, so these are static text after the path.
-std::string Lowerer::generate_path(const Scope* scope) {
+// Format one identifier for `%m` (LRM 5.6.1, 23.6): a name containing
+// non-identifier characters or matching a keyword keeps its leading backslash
+// and trailing space; a valid simple identifier is written bare.
+std::string Lowerer::escape_sv_ident(std::string_view text) {
+    if (text.empty()) {
+        return {};
+    }
+    bool needs_escape = !slang::isValidCIdChar(text[0]) || slang::isDecimalDigit(text[0]);
+    for (size_t i = 1; !needs_escape && i < text.size(); ++i) {
+        if (!slang::isValidCIdChar(text[i]) && text[i] != '$') {
+            needs_escape = true;
+        }
+    }
+    if (!needs_escape &&
+        slang::parsing::LexerFacts::getKeywordTable(slang::parsing::KeywordVersion::v1800_2023)->contains(text)) {
+        needs_escape = true;
+    }
+    if (!needs_escape) {
+        return std::string(text);
+    }
+    std::string out;
+    out.reserve(text.size() + 2);
+    out += '\\';
+    out += text;
+    out += ' ';
+    return out;
+}
+
+std::string Lowerer::build_generate_path(const Scope* scope, bool escape) {
     std::string path;
     for (const Scope* s = scope; s != nullptr; s = s->asSymbol().getParentScope()) {
         const Symbol& sym = s->asSymbol();
@@ -2567,14 +2566,23 @@ std::string Lowerer::generate_path(const Scope* scope) {
         if (sym.kind != SymbolKind::GenerateBlock) {
             continue;
         }
-        const auto&  block = sym.as<GenerateBlockSymbol>();
-        const Scope* up    = sym.getParentScope();
-        const bool   entry = up != nullptr && up->asSymbol().kind == SymbolKind::GenerateBlockArray;
-        path.insert(0,
-                    "." + (entry ? gen_entry_name(up->asSymbol().as<GenerateBlockArraySymbol>(), block)
-                                 : std::string(block.getExternalName())));
+        const auto&       block = sym.as<GenerateBlockSymbol>();
+        const Scope*      up    = sym.getParentScope();
+        const bool        entry = up != nullptr && up->asSymbol().kind == SymbolKind::GenerateBlockArray;
+        const std::string seg =
+          entry ? gen_entry_name(up->asSymbol().as<GenerateBlockArraySymbol>(), block, escape)
+                : (escape ? escape_sv_ident(block.getExternalName()) : std::string(block.getExternalName()));
+        path.insert(0, "." + seg);
     }
     return path;
+}
+
+std::string Lowerer::generate_path(const Scope* scope) {
+    return build_generate_path(scope, /*escape=*/true);
+}
+
+std::string Lowerer::plain_generate_path(const Scope* scope) {
+    return build_generate_path(scope, /*escape=*/false);
 }
 
 // The scope name up to the end of the instance's own scopes: the path of the
@@ -2605,31 +2613,34 @@ Lowerer::ScopeName Lowerer::hier_name() const {
     if (fn_ctx_ != nullptr && fn_ctx_->invoking_scope) {
         name = *fn_ctx_->invoking_scope;
     } else {
-        name = instance_scope();
+        name           = instance_scope();
+        bool colon_sep = false;
         if (!name.in_instance && name.text.empty() && scope_ != nullptr) {
             // A package / $unit subroutine sits under no instance, so %m still owes the
-            // scope chain (LRM 21.2.1.3, Verilator renders `pkg.fn`). UVM's
+            // scope chain (LRM 21.2.1.5, 37.10: packages and $unit join with "::"). UVM's
             // uvm_instance_scope (base/uvm_misc.svh) scans %m backwards for a '.' / ':'
             // separated prefix and reports SCPSTR -- 128 times, then a BUILDERR fatal --
             // when there is none, so the package segment is load-bearing, not cosmetic.
             for (const Scope* s = scope_; s != nullptr; s = s->asSymbol().getParentScope()) {
                 const Symbol& sym = s->asSymbol();
                 if (sym.kind == SymbolKind::Package) {
-                    name.text = std::string(sym.name);
+                    name.text = escape_sv_ident(sym.name);
+                    colon_sep = true;
                     break;
                 }
                 if (sym.kind == SymbolKind::CompilationUnit) {
                     name.text = "$unit";
+                    colon_sep = true;
                     break;
                 }
             }
         }
         if (fn_ctx_ != nullptr && !fn_ctx_->name_prefix.empty()) {
-            // A method is a scope of its class (LRM 8.3, 21.2.1.5): its classes,
-            // outermost first, come between the instance / package and the
-            // subroutine (iverilog and Verilator: `t.C.run`). The defining class
-            // names it, whatever handle the call went through; a specialization
-            // of a parameterized class keeps the declaration's plain name.
+            // A method is a scope of its class (LRM 8.3, 21.2.1.5, 37.10): its classes,
+            // outermost first, join with "::" between the instance / package and the
+            // subroutine (`top.C::who`). The defining class names it, whatever handle
+            // the call went through; a specialization of a parameterized class keeps the
+            // declaration's plain name.
             std::string  classes;
             const Scope* from = fn_ctx_->sym != nullptr ? fn_ctx_->sym->getParentScope() : nullptr;
             for (const Scope* s = from; s != nullptr; s = s->asSymbol().getParentScope()) {
@@ -2639,12 +2650,13 @@ Lowerer::ScopeName Lowerer::hier_name() const {
                     break;
                 }
                 if (sym.kind == SymbolKind::ClassType) {
-                    classes.insert(0, std::string(sym.name) + ".");
+                    classes.insert(0, escape_sv_ident(sym.name) + "::");
                 }
             }
-            name.text += '.';
+            const std::string_view sub_name(fn_ctx_->name_prefix.data(), fn_ctx_->name_prefix.size() - 1);
+            name.text += colon_sep ? "::" : ".";
             name.text += classes;
-            name.text.append(fn_ctx_->name_prefix, 0, fn_ctx_->name_prefix.size() - 1);
+            name.text += escape_sv_ident(sub_name);
         }
     }
     for (const OpenBlock& nb : named_blocks_) {
@@ -2652,7 +2664,7 @@ Lowerer::ScopeName Lowerer::hier_name() const {
             continue; // already in invoking_scope
         }
         name.text += '.';
-        name.text += nb.sym->name;
+        name.text += escape_sv_ident(nb.sym->name);
     }
     return name;
 }
@@ -2786,8 +2798,7 @@ void Lowerer::append_format_literal(std::string&              fmt,
             const ScopeName name = hier_name();
             if (name.in_instance) {
                 fmt += "%s";
-                pending.push_back(
-                  PendingSpec{ .conv = 's', .bound = b.inst_path(to_source_loc(cur_range_.start())) });
+                pending.push_back(PendingSpec{ .conv = 's', .bound = b.inst_path(to_source_loc(cur_range_.start())) });
             }
             append_escaped(fmt, name.text);
         } else if (conv == 'l') {
@@ -2837,6 +2848,10 @@ std::optional<std::string_view> Lowerer::handle_p_name(const slang::ast::Type& c
     }
     if (ct.isEvent()) {
         return "event";
+    }
+    if (ct.isNull()) {
+        // A bare `null` literal is always null (LRM 21.2.1.6).
+        return "null";
     }
     return std::nullopt;
 }
@@ -2943,17 +2958,51 @@ void Lowerer::append_print_desc(std::string& desc, const slang::ast::Type& sty) 
 }
 
 Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& b) {
-    if (const Expression& src = unwrap_conversion(arg); src.kind == ExpressionKind::StringLiteral) {
+    // Strip only implicit conversions so an explicit cast keeps its own type
+    // (LRM 6.24.1, 6.24.3, 21.2.1.6).
+    const Expression& src = arg.unwrapImplicitConversions();
+    if (src.kind == ExpressionKind::StringLiteral) {
         // "A string data type or string literal shall print its value as a string
         // enclosed in quotes." A bare literal is an integral packed value (LRM 5.9).
         return { b.constant(string_value_ref(src.as<StringLiteral>().getValue()), loc(arg)),
                  module_.pool.string_type,
                  std::string(1, static_cast<char>(ir::PrintKind::String)) };
     }
+    if (arg.type->isNull()) {
+        // slang types the bare `null` literal as NullType, which lower_type rejects.
+        // Print it as a null handle word (LRM 21.2.1.6).
+        std::string desc;
+        append_print_desc(desc, *arg.type);
+        const ir::Ref i64 = make_int_type(64, false);
+        return { b.constant(module_.pool.put_int(i64, 0), loc(arg)), i64, std::move(desc) };
+    }
     const ir::Ref ty = lower_type(*arg.type);
     std::string   desc;
     append_print_desc(desc, *arg.type);
     if (is_agg_abi_ref(ty) || is_handle_ref(ty)) {
+        if (src.kind == ExpressionKind::Conversion) {
+            const auto& cv = src.as<ConversionExpression>();
+            if (cv.conversionKind == ConversionKind::BitstreamCast && is_agg_abi_ref(ty) && arg.type->isFixedSize() &&
+                cv.operand().type->isFixedSize()) {
+                const ir::SourceLoc l   = loc(arg);
+                const Expression*   cur = &cv.operand();
+                while (cur->kind == ExpressionKind::Conversion &&
+                       cur->as<ConversionExpression>().conversionKind == ConversionKind::BitstreamCast &&
+                       cur->type->isFixedSize() && cur->as<ConversionExpression>().operand().type->isFixedSize()) {
+                    cur = &cur->as<ConversionExpression>().operand();
+                }
+                const ir::Index raw =
+                  is_agg_bitstream_operand(*cur)
+                    ? serialize_agg_lvalue(lower_agg_eq_operand(*cur, b), lower_type(*cur->type), b, l)
+                    : lower_expr(*cur, b);
+                const ir::Place tmp = make_canonical_agg_temp(ty, b, l);
+                StreamUnpack    u{ .src = raw, .pos = static_cast<uint32_t>(arg.type->getBitstreamWidth()) };
+                unpack_stream_agg(tmp, ty, u, b, l);
+                return { tmp, ty, std::move(desc) };
+            }
+        }
+        // Any other cast is dropped, which is right between arrays of one element type: they print
+        // alike. A bit-stream cast to or from a dynamically sized type prints wrongly (#744).
         // An indexed slice of an unpacked array has no storage of its own (its first
         // position is a run-time value), so lower_array_operand copies it into a temp.
         return { lower_array_operand(unwrap_conversion(arg), b), ty, std::move(desc) };
@@ -3024,10 +3073,10 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
             if (next < pending.size()) {
                 conv = pending[next++].conv; // consumed by an earlier specifier
             } else if (fl) {
-                // Bare real: the "default decimal format" (LRM §21.2.1.1)
-                // is unpinned for reals; %#g (6 significant digits,
-                // trailing zeros kept) matches iverilog byte for byte.
-                fmt += "%#g";
+                // Bare real: LRM 21.2.1.1 prints it with the default decimal
+                // format, matching the 20.3.3 example ($monitor($realtime,,...):
+                // 0, 1.6, 3.2), i.e. %g without trailing zeros.
+                fmt += "%g";
             } else {
                 // Bare value default: the task's radix, auto-sized; a string or an
                 // array of byte formats as a string (LRM §21.2.1.1).

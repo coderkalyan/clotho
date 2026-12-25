@@ -6,6 +6,7 @@
 
 // Value formatting for $display, $sformatf and friends.
 
+#include "NumberText.h"
 #include "RuntimeInternal.h"
 
 using namespace rt_internal;
@@ -478,25 +479,43 @@ void render_unformatted(std::string& out, const rt_arg& a, bool four_state) {
     }
 }
 
-// Round half away from zero into a signed 64-bit, the pair the backend's
-// lower_ftoi emits for Inst::Tag::FtoI: LRM 6.12.1's real-to-integer conversion,
-// the integer then cut to 64 bits (10.7), so a finite magnitude of 2**63 or more
-// keeps its low 64 bits. NaN and infinity have no integer value and saturate, as
-// in the backend.
+// The low `words` words of the finite `v` rounded half away from zero, in two's complement (LRM
+// 6.12.1, 10.7). What the backend's lower_ftoi emits for Inst::Tag::FtoI.
+void real_to_words(double v, uint64_t* out, uint32_t words) {
+    std::fill_n(out, words, 0);
+    int            exponent = 0;
+    const double   fraction = std::frexp(std::round(std::fabs(v)), &exponent);
+    const auto     mantissa = static_cast<uint64_t>(std::ldexp(fraction, 53)); // * 2**(exponent - 53)
+    const int      up       = exponent - 53;
+    if (up <= 0) {
+        out[0] = mantissa >> std::min(-up, 63);
+    } else {
+        const auto     at    = static_cast<uint32_t>(up) / 64;
+        const uint32_t shift = static_cast<uint32_t>(up) % 64;
+        if (at < words) {
+            out[at] = mantissa << shift;
+        }
+        if (shift != 0 && at + 1 < words) {
+            out[at + 1] = mantissa >> (64 - shift);
+        }
+    }
+    if (v < 0) {
+        wide_negate(out, words);
+    }
+}
+
+// real_to_words for 64 bits, as a signed value. NaN and infinity have no integer value: they
+// give 0 and saturate, as in the backend.
 int64_t sat_round_i64(double v) {
     if (std::isnan(v)) {
         return 0;
     }
-    const double r = std::round(v);
-    if (std::isinf(r)) {
-        return r < 0 ? INT64_MIN : INT64_MAX;
+    if (std::isinf(v)) {
+        return v < 0 ? INT64_MIN : INT64_MAX;
     }
-    if (r > -9223372036854775808.0 && r < 9223372036854775808.0) {
-        return static_cast<int64_t>(r);
-    }
-    // fmod is exact, and the magnitude's remainder below 2**64 is an integer.
-    const auto low = static_cast<uint64_t>(std::fmod(std::fabs(r), 18446744073709551616.0));
-    return static_cast<int64_t>(r < 0 ? uint64_t{ 0 } - low : low);
+    uint64_t low = 0;
+    real_to_words(v, &low, 1);
+    return static_cast<int64_t>(low);
 }
 
 // The tick count of an integral %t operand under a RUNTIME format: what
@@ -559,11 +578,13 @@ int64_t real_time_ticks(double v, uint64_t mul) {
     return sat_round_i64(scaled);
 }
 
-// The value of the `width`-bit little-endian word array `val` as a double, rounded
+// The value of the `width`-bit little-endian word array `val` as a T, rounded
 // once to nearest even (LRM §6.12.1; the same result as the codegen's integral to
 // real conversion), negative if `is_signed` and the top bit is set. A value past
-// the double range is an infinity. Unknown bits read as 0: `val` is the must plane.
-double wide_to_double(const uint64_t* val, uint32_t width, bool is_signed) {
+// the range of T is an infinity. Unknown bits read as 0: `val` is the must plane.
+template<typename T>
+static T words_to_fp(const uint64_t* val, uint32_t width, bool is_signed) {
+    constexpr int         digits = std::numeric_limits<T>::digits;
     const uint32_t        words = plane_words(width);
     std::vector<uint64_t> mag(val, val + words);
     const uint32_t        top      = width - 1;
@@ -588,27 +609,35 @@ double wide_to_double(const uint64_t* val, uint32_t width, bool is_signed) {
         }
     }
     if (msb < 0) {
-        return 0.0;
+        return T{ 0 };
     }
-    double r = 0.0;
+    T r{ 0 };
     if (msb < 64) {
-        r = static_cast<double>(mag[0]);
+        r = static_cast<T>(mag[0]);
     } else {
         uint64_t m = 0;
-        for (int64_t i = msb; i > msb - 53; --i) {
+        for (int64_t i = msb; i > msb - digits; --i) {
             m = (m << 1) | bit(i);
         }
-        const bool guard  = bit(msb - 53) != 0;
+        const bool guard  = bit(msb - digits) != 0;
         bool       sticky = false;
-        for (int64_t i = msb - 54; i >= 0 && !sticky; --i) {
+        for (int64_t i = msb - digits - 1; i >= 0 && !sticky; --i) {
             sticky = bit(i) != 0;
         }
         if (guard && (sticky || (m & 1u) != 0)) {
             ++m;
         }
-        r = std::ldexp(static_cast<double>(m), static_cast<int>(msb - 52));
+        r = std::ldexp(static_cast<T>(m), static_cast<int>(msb) - digits + 1);
     }
     return negative ? -r : r;
+}
+
+double wide_to_double(const uint64_t* val, uint32_t width, bool is_signed) {
+    return words_to_fp<double>(val, width, is_signed);
+}
+
+float wide_to_float(const uint64_t* val, uint32_t width, bool is_signed) {
+    return words_to_fp<float>(val, width, is_signed);
 }
 
 // Reconcile one descriptor with the conversion a RUNTIME format asked for.
@@ -772,7 +801,8 @@ void render_p_scalar(std::string& out, const rt_arg& a) {
 // (LRM §21.3.3's $sformat / $sformatf exception) and none of that happened, so
 // every check is made here against the design instead.
 void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg* argv, const rt_fmt_dyn* dyn) {
-    uint32_t ai = 0;
+    uint32_t ai      = 0;
+    uint32_t missing = 0;
     for (size_t pos = 0; pos < fmt.size();) {
         if (fmt[pos] != '%') {
             out += fmt[pos++];
@@ -808,9 +838,8 @@ void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg*
         }
         if (ai >= argc) {
             if (dyn != nullptr) {
-                dynfmt_fatal(dyn, "a runtime format string has more conversion specifications than "
-                                  "arguments: " + spec_name(spec.conv) + " has none left to consume "
-                                  "(LRM §21.2.1.1)");
+                ++missing;
+                continue;
             }
             format_fatal("format specifier without a matching argument");
         }
@@ -835,6 +864,19 @@ void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg*
             dynfmt_fatal(dyn, "%v (net signal strength) is not supported [unsupported-construct]");
         }
         render_arg(out, a, spec, dyn);
+    }
+    if (dyn != nullptr && missing != 0) {
+        dynfmt_warn(dyn,
+                    fmt::format("a runtime format string has {} more conversion {} than arguments (LRM 21.3.3)",
+                                missing,
+                                missing == 1 ? "specification" : "specifications"));
+    } else if (dyn != nullptr && ai < argc) {
+        const uint32_t extra = argc - ai;
+        dynfmt_warn(dyn,
+                    fmt::format("a runtime format string has {} extra {} not consumed by any conversion specification "
+                                "(LRM 21.3.3)",
+                                extra,
+                                extra == 1 ? "argument" : "arguments"));
     }
 }
 

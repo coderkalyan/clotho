@@ -445,7 +445,6 @@ bug "covergroups/embedded_this" #383 legal code rejected, and TODO: Functional c
 bug "covergroups/illegal_assign_in_derived_new" #504 illegal code accepted
 bug "coverpoint_value_bins/bins_array_in_list" #383 legal code rejected
 bug "coverpoint_value_bins/bins_function_state" #504 illegal code accepted
-bug "coverpoint_value_bins/open_array_duplicates" #662 `bins b[]` makes one bin for each repeat of a value
 bug "coverpoint_value_bins/set_name_visibility" #383 legal code rejected, and TODO: Functional coverage beyond constant integral bins sampled by one event
 bug "coverage_options/cross_option_struct_order" #383 legal code rejected
 bug "coverage_options/illegal_assign_weight_real" #504 illegal code accepted
@@ -477,7 +476,6 @@ bug "structures/net_ignores_defaults" #331 an undriven member of an unpacked-str
 bug "structures/default_array_member" #272 the default value of a type is computed in eight places that disagree
 bug "structures/packed_dimension_signed" #480 treated as signed
 bug "structures/default_of_structure_member" #272 the default value of a type is computed in eight places that disagree
-bug "structures/parameter_from_function" #272 the default value of a type is computed in eight places that disagree
 bug "unions_and_pattern_matching/binding_is_writable" #383 legal code rejected
 bug "unions_and_pattern_matching/bits_of_unpacked_union" #504 illegal code accepted
 bug "unions_and_pattern_matching/compare_unpacked_unions" #504 illegal code accepted
@@ -601,15 +599,6 @@ bug "array_ordering_and_reduction/sort_slice" #720 an assignment to a queue slic
 bug "array_ordering_and_reduction/sum_in_always_comb" #383 legal code rejected
 bug "array_ordering_and_reduction/sum_real_with" #383 legal code rejected
 bug "display_formatting/real_c_flags" #383 legal code rejected
-bug "display_formatting/real_default_format" #807 a real with no format specification prints as `%#g`, not `%g`
-bug "display_formatting/scope_class_nested" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
-bug "display_formatting/scope_class_fork" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
-bug "display_formatting/scope_class" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
-bug "display_formatting/scope_class_parameterized" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
-bug "display_formatting/scope_compilation_unit" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
-bug "display_formatting/scope_escaped_name" #809 `%m` drops the backslash and space of escaped names
-bug "display_formatting/scope_percent_in_name" #809 `%m` drops the backslash and space of escaped names
-bug "display_formatting/scope_package" #808 `%m` joins package, class and `$unit` scopes with `.` instead of `::`
 bug "strobe_and_monitor/descriptor_read_at_call" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
 bug "strobe_and_monitor/fclose_keeps_other_files" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
 bug "strobe_and_monitor/fclose_cancels_fmonitor" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
@@ -630,10 +619,7 @@ bug "file_output_and_string_formatting/fopen_vector_arguments" #383 legal code r
 bug "file_output_and_string_formatting/output_byte_types" #383 legal code rejected
 bug "file_output_and_string_formatting/runtime_pattern_enum" #772 `%p` in a run-time format prints an enum or packed struct as a number
 bug "file_output_and_string_formatting/runtime_pattern_singular" #772 `%p` in a run-time format prints an enum or packed struct as a number
-bug "file_output_and_string_formatting/sformatf_too_few" #773 a wrong argument count for a run-time format is fatal or silent
 bug "file_output_and_string_formatting/sformat_to_enum" #504 illegal code accepted
-bug "file_output_and_string_formatting/sformat_too_many" #773 a wrong argument count for a run-time format is fatal or silent
-bug "file_output_and_string_formatting/sformat_too_few" #773 a wrong argument count for a run-time format is fatal or silent
 bug "file_input/byte_values" #624 `$ungetc` returns the character instead of 0
 bug "file_input/fread_range" #799 `$fread` with an x or z `start` loads from address 0
 bug "file_input/fread_struct_memory" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets, and #383 legal code rejected
@@ -649,8 +635,6 @@ bug "file_input/ungetc_next" #624 `$ungetc` returns the character instead of 0
 bug "memory_files/assoc_entry_unknown_key" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "memory_files/assoc_enum_index_gap" #797 `$readmem` misreads negative and unnamed indices of an associative array
 bug "memory_files/assoc_enum_index_unnamed" #797 `$readmem` misreads negative and unnamed indices of an associative array
-bug "memory_files/file_address_after_last" #798 `$readmem` ignores a later `@` once a run has reached the end of the memory
-bug "memory_files/question_mark_digit" #803 `$readmem` takes `?` in a data file as a z digit
 bug "memory_files/read_enum_out_of_range" #634 `$readmem` loads a value that is no member of an enum
 bug "memory_files/read_enum_unnamed" #634 `$readmem` loads a value that is no member of an enum
 bug "memory_files/read_enum_unknown" #634 `$readmem` loads a value that is no member of an enum
@@ -1958,29 +1942,20 @@ refused "file_input/fread_count_only" #761 `$fread` refuses an omitted `start` b
 refused "file_input/fread_integral_start" #762 `$fread` into an integral variable refuses `start` and `count`
 refused "file_input/illegal_scan_logic_array" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_excess_arguments" #764 `$fscanf` and `$sscanf` refuse excess output arguments
-refused "file_input/scan_mixed_types" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
 refused "file_input/scan_native_endian" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_path" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
-refused "file_input/scan_real_chars" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
-refused "file_input/scan_real_overflow" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
-refused "file_input/scan_real_point" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
-refused "file_input/scan_real" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
-refused "file_input/scan_shortreal" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
 refused "file_input/scan_string_bytes" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_strength" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
-refused "file_input/scan_suppress_real" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
 refused "file_input/scan_time_default" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_time" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_unknown_format" #87 scan and plusargs tasks require a literal format or search string
-refused "file_input/scan_uppercase_other" #765 `$fscanf` and `$sscanf` refuse uppercase conversion codes, and #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused, and #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
+refused "file_input/scan_uppercase_other" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_u_struct" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
-refused "file_input/scan_uppercase" #765 `$fscanf` and `$sscanf` refuse uppercase conversion codes
 refused "file_input/scan_u_union" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_u_units" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_u_whitespace" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_u_words" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/scan_variable_format" #87 scan and plusargs tasks require a literal format or search string
-refused "file_input/scan_width_real" #86 `%e`, `%f`, `%g` scan conversions and `real` destinations are refused
 refused "file_input/scan_z_words" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `%v`, `%m` and `%s` into a `byte` array are refused
 refused "file_input/sscanf_from_bytes" #145 `$sscanf` from an unpacked array of `byte` is refused
 refused "file_input/sscanf_into_source" #87 scan and plusargs tasks require a literal format or search string
@@ -2029,3 +2004,5 @@ refused "dpi/signature_exports" #504 illegal code accepted, and TODO: Unpacked s
 refused "display_formatting/string_integer_format" #90 `%d`, `%h` and other non-`%s` conversions of a `string` argument are refused
 refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
+refused "formatted_input/plusargs_string_variable" #87 the search string has to be a literal
+refused "formatted_input/scan_format_variable" #87 the format has to be a literal

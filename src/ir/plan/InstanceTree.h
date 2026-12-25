@@ -19,7 +19,11 @@ namespace clotho::ir {
 // One instance of a module, interface or program.
 struct Instance {
     const InstanceScope& decl;
-    std::string          path; // its hierarchical name, from the top
+    std::string          path;      // its hierarchical name, from the top
+    std::string          hier_path; // as `%m` prints it (LRM 23.6); empty when equal to `path`
+    const std::string&   escaped_path() const {
+        return hier_path.empty() ? path : hier_path;
+    }
     // The signals it defines, in its unit's order.
     std::span<const Signal> signals;
     // The signals its unit's code imports, in the unit's order without those that name no
@@ -97,7 +101,7 @@ public:
     }
 
 private:
-    void add(const Module& mod, const InstanceScope& scope, std::string path);
+    void add(const Module& mod, const InstanceScope& scope, std::string path, std::string hier_path);
 
     std::vector<Instance>                            instances_;
     std::vector<uint32_t>                            bottom_up_;

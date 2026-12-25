@@ -3345,6 +3345,142 @@ TEST_CASE("$readmemh into an associative array addresses the values of its index
     }
 }
 
+// Unsigned 64-bit associative indices order as unsigned numbers (LRM 21.4, 21.4.1),
+// zero-extend into wider unsigned indices, and stop at UINT64_MAX without wrapping.
+TEST_CASE("memory loads handle unsigned 64-bit associative addresses above 2^63-1") {
+    write_file("clotho_readmem_u64_1.hex", "11 22 33\n");
+    write_file("clotho_readmem_u64_2.hex", "@8000000000000000 aa\n@ffffffffffffffff bb\n");
+    write_file("clotho_fread_u64.bin", "\x41\x42\x43");
+    std::string design = R"(
+        module m;
+            logic [7:0] a [bit [63:0]], d [bit [63:0]], rt [bit [63:0]], w [bit [127:0]];
+            logic [7:0] fa [bit [63:0]];
+            integer fd, rc;
+            initial begin
+                $readmemh("@U1@", a, 5, 64'hffff_ffff_ffff_ffff);
+                $display("up %0d %h %h %h", a.num(), a[5], a[6], a[7]);
+                $readmemh("@U1@", d, 64'hffff_ffff_ffff_ffff, 5);
+                $display("down %0d %h %h %h",
+                          d.num(),
+                          d[64'hffff_ffff_ffff_ffff],
+                          d[64'hffff_ffff_ffff_fffe],
+                          d[64'hffff_ffff_ffff_fffd]);
+                $readmemh("@U2@", a);
+                $display("at %h %h", a[64'h8000_0000_0000_0000], a[64'hffff_ffff_ffff_ffff]);
+                $writememh("clotho_readmem_u64_rt.hex", a, 64'h8000_0000_0000_0000, 64'hffff_ffff_ffff_ffff);
+                $readmemh("clotho_readmem_u64_rt.hex", rt);
+                $display("rt %0d %h %h", rt.num(), rt[64'h8000_0000_0000_0000], rt[64'hffff_ffff_ffff_ffff]);
+                $readmemh("@U2@", w);
+                $display("wide %0d %h", w.num(), w[128'h0000_0000_0000_0000_8000_0000_0000_0000]);
+                $readmemh("@U1@", fa, 64'hffff_ffff_ffff_fffe);
+                $display("cap %0d %h %h", fa.num(), fa[64'hffff_ffff_ffff_fffe], fa[64'hffff_ffff_ffff_ffff]);
+                fa.delete();
+                fd = $fopen("@FB@", "rb");
+                rc = $fread(fa, fd, 64'hffff_ffff_ffff_fffe);
+                $display("fread %0d %0d %h %h next=%h",
+                         rc,
+                         fa.num(),
+                         fa[64'hffff_ffff_ffff_fffe],
+                         fa[64'hffff_ffff_ffff_ffff],
+                         $fgetc(fd));
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    design = with_path(design, "@U1@", "clotho_readmem_u64_1.hex");
+    design = with_path(design, "@U2@", "clotho_readmem_u64_2.hex");
+    design = with_path(design, "@FB@", "clotho_fread_u64.bin");
+    CHECK(run_capture(design) == "up 3 11 22 33\n"
+                                 "down 3 11 22 33\n"
+                                 "at aa bb\n"
+                                 "rt 2 aa bb\n"
+                                 "wide 2 aa\n"
+                                 "cap 2 11 22\n"
+                                 "fread 2 2 41 42 next=00000043\n");
+    std::remove("clotho_readmem_u64_1.hex");
+    std::remove("clotho_readmem_u64_2.hex");
+    std::remove("clotho_readmem_u64_rt.hex");
+    std::remove("clotho_fread_u64.bin");
+}
+
+// LRM 21.4.1: diagnostics for an unsigned associative index format addresses and ranges as unsigned.
+TEST_CASE("$readmemh reports unsigned associative addresses with unsigned formatting") {
+    write_file("clotho_readmem_u64_diag1.hex", "@ffffffffffffffff 1 @5 6\n");
+    write_file("clotho_readmem_u64_diag2.hex", "11 22 33\n");
+    std::string design = R"(
+        module m;
+            logic [7:0] lu [longint unsigned];
+            logic [7:0] ls [longint];
+            initial begin
+                $readmemh("@D1@", lu);
+                $display("%0d", lu.num());
+                $readmemh("@D1@", lu, 5, 10);
+                $readmemh("@D2@", lu, 64'hffff_ffff_ffff_fffe);
+                $readmemh("@D1@", ls, 5, 10);
+            end
+        endmodule
+    )";
+    design = with_path(design, "@D1@", "clotho_readmem_u64_diag1.hex");
+    design = with_path(design, "@D2@", "clotho_readmem_u64_diag2.hex");
+    CHECK(run_capture(design) == "2\n");
+    const std::string err = run_capture_stderr(design);
+    CHECK(err.find("error: $readmemh: address 18446744073709551615 in 'clotho_readmem_u64_diag1.hex' is outside the "
+                   "address range [5:10] of the load") != std::string::npos);
+    CHECK(err.find("warning: $readmemh: 'clotho_readmem_u64_diag2.hex' holds more words than the range "
+                   "[18446744073709551614:18446744073709551615]") != std::string::npos);
+    CHECK(err.find("error: $readmemh: address -1 in 'clotho_readmem_u64_diag1.hex' is outside the address range "
+                   "[5:10] of the load") != std::string::npos);
+    std::remove("clotho_readmem_u64_diag1.hex");
+    std::remove("clotho_readmem_u64_diag2.hex");
+}
+
+// LRM 21.4 (docs/LRM_NOTES.md note 69): a later @ address starts a new run even after
+// an earlier run passed the end of the memory; syntax errors and out-of-range addresses
+// after an overflow still terminate the load.
+TEST_CASE("$readmemh resumes at a later @ address after reaching the end of the range") {
+    write_file("clotho_readmem_after1.hex", "@2 22 33 44 55 @0 00 11\n");
+    write_file("clotho_readmem_after2.hex", "@1 11 22 33 @3 99\n");
+    write_file("clotho_readmem_after3.hex", "@1 aa bb cc @0 dd ee\n");
+    write_file("clotho_readmem_after4.hex", "@2 22 33 1g @0 00 11\n");
+    write_file("clotho_readmem_after5.hex", "@2 22 33 44 @9 00\n");
+    std::string design = R"(
+        module m;
+            logic [7:0] mem [0:3] = '{default: 8'hee};
+            logic [7:0] dn [0:3] = '{default: 8'hee};
+            logic [7:0] m2 [0:1][0:1] = '{default: '{default: 8'hee}};
+            logic [7:0] bad [0:3] = '{default: 8'hee};
+            logic [7:0] oor [0:3] = '{default: 8'hee};
+            initial begin
+                $readmemh("@A1@", mem);
+                $display("up %h %h %h %h", mem[0], mem[1], mem[2], mem[3]);
+                $readmemh("@A2@", dn, 3, 0);
+                $display("dn %h %h %h %h", dn[0], dn[1], dn[2], dn[3]);
+                $readmemh("@A3@", m2);
+                $display("m2 %h %h %h %h", m2[0][0], m2[0][1], m2[1][0], m2[1][1]);
+                $readmemh("@A4@", bad);
+                $display("bad %h %h %h %h", bad[0], bad[1], bad[2], bad[3]);
+                $readmemh("@A5@", oor);
+                $display("oor %h %h %h %h", oor[0], oor[1], oor[2], oor[3]);
+            end
+        endmodule
+    )";
+    for (int k = 1; k <= 5; ++k) {
+        design = with_path(design, "@A" + std::to_string(k) + "@", "clotho_readmem_after" + std::to_string(k) + ".hex");
+    }
+    CHECK(run_capture(design) == "up 00 11 22 33\n"
+                                 "dn 22 11 ee 99\n"
+                                 "m2 dd ee aa bb\n"
+                                 "bad ee ee 22 33\n"
+                                 "oor ee ee 22 33\n");
+    const std::string err = run_capture_stderr(design);
+    CHECK(count_substr(err, "holds more words than the range") == 4);
+    CHECK(count_substr(err, "which is no number, address or comment") == 1);
+    CHECK(count_substr(err, "outside the address range") == 1);
+    for (int k = 1; k <= 5; ++k) {
+        std::remove(("clotho_readmem_after" + std::to_string(k) + ".hex").c_str());
+    }
+}
+
 // An entry of an associative array that is itself an array or an associative array is loaded as
 // the array it is, and created by the load as a store to it would be (7.8.7); its slice
 // is a slice of that array. An x or z key names no array: nothing is created, and the file is
@@ -3887,6 +4023,19 @@ TEST_CASE("$fscanf parses integer fields") {
     std::remove(path);
 }
 
+// A width past 32 bits does not wrap to a small one or to none.
+TEST_CASE("$sscanf with a field width of more than 32 bits") {
+    CHECK(run_capture(R"(
+module t;
+  int n, a = 0, b = 0;
+  initial begin
+    n = $sscanf("123 456", "%4294967297d%d", a, b);
+    $display("%0d %0d %0d", n, a, b);
+  end
+endmodule
+)") == "2 123 456\n");
+}
+
 // LRM Table 21-7, and docs/LRM_NOTES.md note 88 for what it leaves open.
 TEST_CASE("$sscanf numeric fields take every character of their set") {
     CHECK(run_capture(R"(
@@ -4006,6 +4155,51 @@ TEST_CASE("$readmemh ignores an underscore in an address and in a number") {
     )";
     CHECK(run_capture(src) == "xx ab xx\n");
     std::remove(path);
+}
+
+// LRM 21.4: $readmem files allow x, X, z, Z and _, not ?. Scan functions keep ? (Table 21-7).
+TEST_CASE("$readmem rejects ? as a digit while $sscanf accepts it") {
+    write_file("clotho_readmem_q1.hex", "11 1? 33\n");
+    write_file("clotho_readmem_q2.hex", "11 ?1 33\n");
+    write_file("clotho_readmem_q3.bin", "00000001 0000001? 00000010\n");
+    write_file("clotho_readmem_q4.hex", "1x 1X 1z 1Z 1_2\n");
+    std::string design = R"(
+        module m;
+            logic [7:0] a [0:2] = '{default: 8'hee};
+            logic [7:0] b [0:2] = '{default: 8'hee};
+            logic [7:0] c [0:2] = '{default: 8'hee};
+            logic [7:0] ok [0:4];
+            logic [7:0] sh, sb;
+            initial begin
+                $readmemh("@Q1@", a);
+                $readmemh("@Q2@", b);
+                $readmemb("@Q3@", c);
+                $readmemh("@Q4@", ok);
+                void'($sscanf("1?", "%h", sh));
+                void'($sscanf("1?", "%b", sb));
+                $display("a %h %h %h", a[0], a[1], a[2]);
+                $display("b %h %h %h", b[0], b[1], b[2]);
+                $display("c %h %h %h", c[0], c[1], c[2]);
+                $display("ok %h %h %h %h %h", ok[0], ok[1], ok[2], ok[3], ok[4]);
+                $display("scan %h %b", sh, sb);
+            end
+        endmodule
+    )";
+    for (int k = 1; k <= 4; ++k) {
+        const char* ext = k == 3 ? ".bin" : ".hex";
+        design = with_path(design, "@Q" + std::to_string(k) + "@", "clotho_readmem_q" + std::to_string(k) + ext);
+    }
+    CHECK(run_capture(design) == "a 11 ee ee\n"
+                                 "b 11 ee ee\n"
+                                 "c 01 ee ee\n"
+                                 "ok 1x 1x 1z 1z 12\n"
+                                 "scan 1z 0000001z\n");
+    const std::string err = run_capture_stderr(design);
+    CHECK(count_substr(err, "which is no number, address or comment") == 3);
+    for (int k = 1; k <= 4; ++k) {
+        const char* ext = k == 3 ? ".bin" : ".hex";
+        std::remove(("clotho_readmem_q" + std::to_string(k) + ext).c_str());
+    }
 }
 
 // The clause's two zero-store outcomes (LRM 21.3.4.3): a matching failure on a
