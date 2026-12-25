@@ -2299,7 +2299,8 @@ public:
 enum class OverrideKind : uint8_t {
     // The store writes the state signal that is its lvalue: a variable's `force_site` (a
     // `force` site's id, zero for `release`), its `assign_site` (an `assign` site's id, zero
-    // for `deassign`), or the `active` flag of one force site of a net (1, zero for `release`).
+    // for `deassign`), or the `owned` mask of one force site of a net, which the force
+    // statement gives all of the site's bits.
     ForceState,
     AssignState,
     SiteState,
@@ -2312,9 +2313,13 @@ enum class OverrideKind : uint8_t {
     ForceApply,
     AssignApply,
     SiteApply,
-    // The store is the net resolver's one store of a net that has force sites: the fold of
-    // its drivers with every active site laid over it.
+    // The store is the net resolver's one store of a net that has force sites: the value
+    // of its drivers with every force site's bits laid over it. A store, or the copy of a
+    // whole unpacked net.
     Resolve,
+    // The store is a `release` taking bits from the `owned` mask of one force site of a
+    // net; the mask it leaves may still have bits.
+    SiteRelease,
 };
 
 struct OverrideMark {

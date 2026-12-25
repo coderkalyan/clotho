@@ -64,18 +64,21 @@ enum {
 // rt_trace_override_state, _apply and _resolve, in the order of ir::OverrideKind (Trace.cpp
 // checks it).
 enum {
-    // A variable's `force_site`, its `assign_site` and the `active` flag of a net's force site
-    // written: a force or an assign began, or a release or a deassign ended it.
-    RT_TRACE_OVR_FORCE_STATE = 64,
+    // A variable's `force_site`, its `assign_site` and the `owned` mask of a net's force site
+    // written: a force or an assign began, or a release or a deassign ended it (a net's release
+    // is RT_TRACE_OVR_SITE_RELEASE).
+    RT_TRACE_OVR_FORCE_STATE  = 64,
     RT_TRACE_OVR_ASSIGN_STATE = 65,
-    RT_TRACE_OVR_SITE_STATE = 66,
+    RT_TRACE_OVR_SITE_STATE   = 66,
     // A store gave the target the value of the override: a variable's (force or assign layer),
     // or a net's, by the force statement itself.
-    RT_TRACE_OVR_FORCE_APPLY = 67,
+    RT_TRACE_OVR_FORCE_APPLY  = 67,
     RT_TRACE_OVR_ASSIGN_APPLY = 68,
-    RT_TRACE_OVR_SITE_APPLY = 69,
+    RT_TRACE_OVR_SITE_APPLY   = 69,
     // The net resolver stored a net that has force sites.
     RT_TRACE_OVR_RESOLVE = 70,
+    // A `release` took bits from the `owned` mask of a net's force site.
+    RT_TRACE_OVR_SITE_RELEASE = 71,
 };
 
 // The facts of a seed row's processes, ORed into the kind of its origin (RT_TRACE_ORG_PROCESS)
@@ -541,9 +544,10 @@ void rt_trace_inertial_fire(const void* rec, uint32_t current);
 void rt_trace_inertial_applied(const void* rec);
 
 // A store wrote the state signal of an override: a variable's `force_site` or `assign_site`, or the
-// `active` flag of a net's force site (`site->kind` RT_TRACE_OVR_FORCE_STATE, _ASSIGN_STATE or
-// _SITE_STATE). `state` is the storage of that 32-bit signal, which the checker reads: the id of
-// the site now in force, or zero once it is released (a `release`, a `deassign`).
+// `owned` mask of a net's force site (`site->kind` RT_TRACE_OVR_FORCE_STATE, _ASSIGN_STATE,
+// _SITE_STATE or _SITE_RELEASE). `state` is the storage of that signal, at least 32 bits, which the
+// checker reads: the id of a variable's site now in force, or zero once it is released (a
+// `release`, a `deassign`); or a net site's mask.
 void rt_trace_override_state(const rt_trace_control* site, const void* state);
 
 // A store gave the target at `x` (the address of the signal's storage, `shape` how to read it,

@@ -485,11 +485,12 @@ private:
         const auto signal_before = [&](Index x) {
             return x != kNoIndex && static_cast<uint32_t>(x) < static_cast<uint32_t>(at) && ir_.tag(x) == Tag::Signal;
         };
-        bool ok = ir_.tag(at) == Tag::Store;
+        bool ok = ir_.tag(at) == Tag::Store || (mark.kind == OverrideKind::Resolve && ir_.tag(at) == Tag::AggCopy);
         switch (mark.kind) {
             case OverrideKind::ForceState:
             case OverrideKind::AssignState:
             case OverrideKind::SiteState:
+            case OverrideKind::SiteRelease:
                 ok = ok && ir_.tag(ir_.payload(at).binary.l) == Tag::Signal && mark.state == kNoIndex &&
                      mark.shadow == kNoIndex;
                 break;

@@ -21,6 +21,7 @@ static_assert(RT_TRACE_OVR_FORCE_APPLY == RT_TRACE_OVR_FORCE_STATE + static_cast
 static_assert(RT_TRACE_OVR_ASSIGN_APPLY == RT_TRACE_OVR_FORCE_STATE + static_cast<uint32_t>(OverrideKind::AssignApply));
 static_assert(RT_TRACE_OVR_SITE_APPLY == RT_TRACE_OVR_FORCE_STATE + static_cast<uint32_t>(OverrideKind::SiteApply));
 static_assert(RT_TRACE_OVR_RESOLVE == RT_TRACE_OVR_FORCE_STATE + static_cast<uint32_t>(OverrideKind::Resolve));
+static_assert(RT_TRACE_OVR_SITE_RELEASE == RT_TRACE_OVR_FORCE_STATE + static_cast<uint32_t>(OverrideKind::SiteRelease));
 
 bool Emitter::trace_on() const {
 #ifdef CLOTHO_EXTRA_ASSERTS
@@ -775,6 +776,7 @@ void BodyEmitter::emit_trace_override(Index store, const OverrideMark& mark, con
         case OverrideKind::ForceState:
         case OverrideKind::AssignState:
         case OverrideKind::SiteState:
+        case OverrideKind::SiteRelease:
             b_.CreateCall(RUNTIME_FN(rt_trace_override_state), { site, slot_ptr(lv) });
             return;
         case OverrideKind::ForceApply:
