@@ -1853,9 +1853,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
               lower_lvalue(a.left(), b, Access::Write), val, b, loc(a), { hir::When::Nonblocking, t ? &*t : nullptr });
             return val;
         }
-        const bool string_lhs =
-          is_string_expr(a.left()) || (a.left().kind == ExpressionKind::ElementSelect &&
-                                       is_string_expr(a.left().as<ElementSelectExpression>().value()));
+        const bool string_lhs = is_string_expr(a.left()) || in_string_char(a.left());
         if (string_lhs || is_unpacked_array(a.left())) {
             // TODO: intra-assignment timing on a string / whole-array target —
             // the string/array store paths evaluate the LHS before the RHS, so
@@ -1964,9 +1962,9 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         unsupported("whole unpacked array assignment is not supported");
     }
 
-    // `s[i] = c` (LRM 6.16.2). The element has type byte, so the selected base tells it apart.
-    if (a.left().kind == ExpressionKind::ElementSelect &&
-        is_string_expr(a.left().as<ElementSelectExpression>().value())) {
+    // `s[i] = c` (LRM 6.16.2), and a bit or part of a character. The element has type byte, so the
+    // selected base tells it apart.
+    if (in_string_char(a.left())) {
         const AssignTarget target = bind_target(a.left(), b);
         const ir::Index    chr    = lower_expr(a.right(), b);
         write_target(target, chr, b, loc(a), when);

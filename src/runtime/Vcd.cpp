@@ -793,7 +793,7 @@ bool vcd_capped() {
 } // namespace
 
 extern "C" void rt_vcd_open(const char* path_buf, uint32_t path_len, uint32_t forward) {
-    g_vcd.path = forward != 0 ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
+    g_vcd.path = forward != 0 ? std::string(path_buf, path_len) : unpack_string(path_buf, path_len);
 }
 
 // Open the dump and write its header up to the timescale. False if the file cannot be opened.

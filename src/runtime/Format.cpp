@@ -902,10 +902,11 @@ void io_ensure_init() {
     if (mcd_channels[0].file != nullptr) {
         return;
     }
-    mcd_channels[0] = { stdout };
+    // LRM 21.3.1: STDOUT and STDERR are pre-opened for append.
+    mcd_channels[0] = { .file = stdout, .append = true };
     fd_streams      = { { .file = stdin, .writable = false },
-                        { .file = stdout, .readable = false },
-                        { .file = stderr, .readable = false } };
+                        { .file = stdout, .readable = false, .append = true },
+                        { .file = stderr, .readable = false, .append = true } };
 }
 
 // Reconstruct a string from a right-justified packed-ASCII vector: byte 0 is the
@@ -919,6 +920,18 @@ std::string unpack_ascii(const char* buf, uint32_t len) {
     }
     for (uint32_t k = hi; k-- > 0;) {
         s.push_back(static_cast<char>(buf[k]));
+    }
+    return s;
+}
+
+// Reconstruct a string from a right-justified packed-ASCII vector, dropping
+// all NUL bytes (LRM 6.16: converting to string removes "\0").
+std::string unpack_string(const char* buf, uint32_t len) {
+    std::string s;
+    for (uint32_t k = len; k-- > 0;) {
+        if (buf[k] != 0) {
+            s.push_back(static_cast<char>(buf[k]));
+        }
     }
     return s;
 }

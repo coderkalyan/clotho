@@ -1893,3 +1893,77 @@ TEST_CASE("a cast of a popped array is not dropped (LRM 6.24.3)") {
         }
     }
 }
+
+// LRM 7.10.1, Table 7-1: reading past a queue's last element in a constant function
+// yields the element default instead of throwing std::out_of_range, and methods on an
+// out-of-range nested queue do nothing (returning the default for pop).
+TEST_CASE("constant function reads past a queue or dynamic array return defaults (LRM 7.10.1)") {
+    constexpr std::string_view src = R"(
+        module m;
+            function automatic int f_pos(); int q[$]; q.push_back(1); return q[1]; endfunction
+            function automatic int f_neg(); int q[$]; q.push_back(1); return q[-1]; endfunction
+            function automatic int f_x();   int q[$]; q.push_back(1); return q[1'bx]; endfunction
+            function automatic int f_p1();  int q[$]; q.push_back(1); return q[$+1]; endfunction
+            function automatic int f_emp(); int q[$]; return q[0]; endfunction
+            function automatic logic f_4s(); logic q[$]; q.push_back(1'b1); return q[1]; endfunction
+            function automatic logic f_4s_p1(); logic q[$]; q.push_back(1'b1); return q[$+1]; endfunction
+            function automatic int f_da();  int d[]; d = new[1]; d[0] = 7; return d[1]; endfunction
+            function automatic int f_slice(); int q[$] = '{10, 20, 30}; int s[$] = q[2:5]; return s.size(); endfunction
+            function automatic int f_nested(); int qq[$][$]; return qq[0][0]; endfunction
+            function automatic int f_nested_p1(); int qq[$][$]; qq.push_back('{1}); return qq[$+1][0]; endfunction
+            function automatic int f_pop_oob(); int qq[$][$]; return qq[5].pop_front(); endfunction
+            function automatic int f_pop_back_oob(); int qq[$][$]; return qq[5].pop_back(); endfunction
+            function automatic int f_push_oob(); int qq[$][$]; qq[5].push_back(1); return qq.size(); endfunction
+            function automatic int f_ins_oob(); int qq[$][$]; qq[5].insert(0, 1); return qq.size(); endfunction
+            function automatic int f_del_oob(); int qq[$][$]; qq[5].delete(0); return qq.size(); endfunction
+            function automatic int f_del_all_oob(); int qq[$][$]; qq[5].delete(); return qq.size(); endfunction
+            function automatic int f_write_p1(); int q[$]; q[$+1] = 42; return q[0]; endfunction
+
+            localparam int C1 = f_pos(), C2 = f_neg(), C3 = f_x(), C4 = f_p1(), C5 = f_emp();
+            localparam logic C6 = f_4s(), C7 = f_4s_p1();
+            localparam int C8 = f_da(), C9 = f_slice(), C10 = f_nested(), C11 = f_nested_p1();
+            localparam int C12 = f_pop_oob(), C13 = f_pop_back_oob(), C14 = f_push_oob();
+            localparam int C15 = f_ins_oob(), C16 = f_del_oob(), C17 = f_del_all_oob();
+            localparam int C18 = f_write_p1();
+
+            initial begin
+                $display("c=%0d,%0d,%0d,%0d,%0d,%b,%b,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d,%0d",
+                         C1, C2, C3, C4, C5, C6, C7, C8, C9, C10, C11, C12, C13, C14, C15, C16, C17, C18);
+                $display("r=%0d,%0d,%0d,%0d,%b,%0d,%0d",
+                         f_pos(), f_neg(), f_x(), f_emp(), f_4s(), f_da(), f_nested());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "c=0,0,0,0,0,x,x,0,1,0,0,0,0,0,0,0,0,42\n"
+                              "r=0,0,0,0,x,0,0\n");
+}
+
+// LRM 7.10, 7.10.4: `$` stands for `size() - 1`, so on an empty queue it widens
+// as signed -1 rather than zero-extended 2^32-1 when combined with a wide unsigned value.
+TEST_CASE("constant function widens queue $ as signed -1 in wide unsigned index (LRM 7.10)") {
+    constexpr std::string_view src = R"(
+        module m;
+            function automatic int f_u64(); int q[$]; longint unsigned one = 1; q[$+one] = 5; return q.size(); endfunction
+            function automatic int f_u64_rev(); int q[$]; longint unsigned one = 1; q[one+$] = 5; return q.size(); endfunction
+            function automatic int f_u128(); int q[$]; logic [127:0] one = 1; q[$+one] = 5; return q.size(); endfunction
+            function automatic int f_nonempty(); int q[$] = '{10, 20}; longint unsigned one = 1; q[$+one] = 30; return q.size(); endfunction
+            function automatic int f_slice_empty(); int q[$]; longint unsigned one = 1; int s[$] = q[0:$+one]; return s.size(); endfunction
+            function automatic int f_slice_nonempty(); int q[$] = '{10, 20, 30}; longint unsigned one = 1; int s[$] = q[0:$-one]; return s.size(); endfunction
+            function automatic int f_s64(); int q[$]; longint signed one = 1; q[$+one] = 5; return q.size(); endfunction
+            function automatic int f_read(); int q[$]; longint unsigned one = 1; q[$+one] = 42; return q[0]; endfunction
+            function automatic int f_nested(); int qq[$][$]; longint unsigned one = 1; qq[$+one].push_back(7); return qq[0][0]; endfunction
+            function automatic longint unsigned f_expr(); int q[$]; longint unsigned one = 1; return q.size() - 1 + one; endfunction
+
+            localparam int A = f_u64(), B = f_u64_rev(), C = f_u128(), D = f_nonempty();
+            localparam int E = f_slice_empty(), F = f_slice_nonempty(), G = f_s64();
+            localparam int H = f_read(), I = f_nested();
+            localparam longint unsigned EX = f_expr();
+
+            initial begin
+                $display("%0d %0d %0d %0d %0d %0d %0d %0d %0d", A, B, C, D, E, F, G, H, I);
+                $display("expr c=%0h r=%0h", EX, f_expr());
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 1 1 3 0 2 1 42 7\nexpr c=0 r=0\n");
+}

@@ -3890,27 +3890,31 @@ TEST_CASE("a design's leaked $fopen channels do not exhaust the next design's") 
 }
 
 // $fgetc returns bytes then -1 at EOF; $ungetc pushes a byte back for the next
-// read; $feof reports the end condition (LRM §21.3.4).
+// read and returns 0 on success (LRM 21.3.4.1); $feof reports the end condition.
 TEST_CASE("$fgetc / $ungetc / $feof") {
     const char* path = "clotho_fgetc_test.txt";
     write_file(path, "AB");
     const std::string src = std::string(R"(
         module m;
-            integer fd, c1, c2, c3, c4, eof;
+            integer fd, c1, r1, r2, r3, c2, c3, c4, eof;
             initial begin
                 fd = $fopen(")") + path + R"(", "r");
                 c1 = $fgetc(fd);        // 'A'
-                c2 = $ungetc(c1, fd);   // -> 'A'
+                r1 = $ungetc(c1, fd);   // -> 0
                 c2 = $fgetc(fd);        // 'A' again
+                r2 = $ungetc(0, fd);    // NUL byte -> 0
+                c3 = $fgetc(fd);        // 0
+                r3 = $ungetc(-1, fd);   // EOF -> -1
+                $display("%0d %0d %0d %0d %0d %0d", c1, r1, c2, r2, c3, r3);
                 c3 = $fgetc(fd);        // 'B'
                 c4 = $fgetc(fd);        // EOF
                 eof = $feof(fd);
-                $display("%0d %0d %0d %0d %0d", c1, c2, c3, c4, eof);
+                $display("%0d %0d %0d", c3, c4, eof);
                 $fclose(fd);
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "65 65 66 -1 1\n");
+    CHECK(run_capture(src) == "65 0 65 0 0 -1\n66 -1 1\n");
     std::remove(path);
 }
 
@@ -4088,6 +4092,76 @@ TEST_CASE("$ungetc fails on a file opened for writing only") {
     std::remove(path);
 }
 
+// LRM 21.3.6: $fflush(0) names no stream and does not flush other streams or clear
+// their error status; no-argument $fflush() flushes every open stream.
+TEST_CASE("$fflush(0) leaves other streams untouched while $fflush() flushes all") {
+    const char* path = "clotho_fflush_zero_test.txt";
+    const std::string src = std::string(R"(
+        module m;
+            integer a, bad, c, n0, n1, n2, n3;
+            string s;
+            initial begin
+                a = $fopen(")") + path + R"(", "w");
+                bad = $fopen("/nonexistent/clotho_missing_file", "r");
+                c = $fgetc(a);
+                n0 = $ferror(a, s);
+                $fflush(0);
+                n1 = $ferror(a, s);
+                $fflush(bad);
+                n2 = $ferror(a, s);
+                $fflush();
+                n3 = $ferror(a, s);
+                $display("%0d %0d %0d %0d", n0 != 0, n1 == n0, n2 == n0, n3 == 0);
+                $fclose(a);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 1 1 1\n");
+    std::remove(path);
+}
+
+// LRM 6.16: converting a literal or packed vector to string removes every "\0".
+TEST_CASE("file names with embedded NUL bytes drop them") {
+    const char* short_path = "clotho_nul_a";
+    const char* full_path  = "clotho_nul_ab.hex";
+    const char* out_path   = "clotho_nul_ab.out";
+    const char* mcd_path   = "clotho_nul_ab.mcd";
+    write_file(short_path, "11\n");
+    write_file(full_path, "22\n");
+    std::remove(out_path);
+    std::remove(mcd_path);
+    const std::string src = R"(
+        module m;
+            reg [7:0] m1 [0:0], m2 [0:0], m3 [0:0];
+            reg [143:0] pv = "clotho_nul_a\000b.hex";
+            string s;
+            int fd, mcd;
+            initial begin
+                $readmemh("clotho_nul_a\000b.hex", m1);
+                s = "clotho_nul_a\000b.hex";
+                $readmemh(s, m2);
+                $readmemh(pv, m3);
+                $display("%h %h %h", m1[0], m2[0], m3[0]);
+                fd = $fopen("clotho_nul_a\000b.hex", "r\000b");
+                void'($fgets(s, fd));
+                $fclose(fd);
+                $display("fopen %s", s);
+                $writememh("clotho_nul_a\000b.out", m1);
+                mcd = $fopen("clotho_nul_a\000b.mcd");
+                $fwrite(mcd, "ok");
+                $fclose(mcd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "22 22 22\nfopen 22\n\n");
+    CHECK(read_file(out_path).find("22") != std::string::npos);
+    CHECK(read_file(mcd_path) == "ok");
+    std::remove(short_path);
+    std::remove(full_path);
+    std::remove(out_path);
+    std::remove(mcd_path);
+}
+
 // $ferror reports a clear stream as code 0 (the message write-back path).
 TEST_CASE("$ferror on a clear stream returns 0") {
     const char* path = "clotho_ferror_test.txt";
@@ -4226,6 +4300,85 @@ TEST_CASE("$sscanf takes a null character as white space") {
             end
         endmodule
     )") == "2 1 2\n2 a b\n2 1 A\n");
+}
+
+// LRM 21.3.4.3: "For all descriptors except the character c, white space leading an input field
+// is ignored", and Table 21-7 lists % among the descriptors.
+TEST_CASE("$sscanf skips white space before a % in the format") {
+    CHECK(run_capture(R"(
+        module m;
+            integer n, a;
+            initial begin
+                a = 0; n = $sscanf(" %7", "%%%d", a);      $display("%0d %0d", n, a);
+                a = 0; n = $sscanf("\t\n\f%7", "%%%d", a); $display("%0d %0d", n, a);
+                a = 0; n = $sscanf("%7", "%%%d", a);      $display("%0d %0d", n, a);
+                a = 0; n = $sscanf("  x", "%%");          $display("%0d %0d", n, a);
+                a = 0; n = $sscanf("  ", "%%%d", a);      $display("%0d %0d", n, a);
+            end
+        endmodule
+    )") == "1 7\n1 7\n1 7\n0 0\n-1 0\n");
+}
+
+// LRM 21.3.4.3 a): white space is blanks, tabs, newlines and formfeeds. A vertical tab is none of
+// them, so it is a character of the field.
+TEST_CASE("$sscanf does not skip a vertical tab as white space") {
+    CHECK(run_capture(R"(
+        module m;
+            integer n, i;
+            reg [23:0] s;
+            initial begin
+                i = 7; n = $sscanf("\v5", "%d", i);    $display("%0d %0d", n, i);
+                i = 7; n = $sscanf("\f5", "%d", i);    $display("%0d %0d", n, i);
+                i = 7; n = $sscanf("\t\n 5", "%d", i); $display("%0d %0d", n, i);
+                i = 7; n = $sscanf(" \v5", "%d", i);   $display("%0d %0d", n, i);
+                n = $sscanf("\vab", "%s", s);          $display("%0d %h", n, s);
+            end
+        endmodule
+    )") == "0 7\n1 5\n1 5\n0 7\n1 0b6162\n");
+}
+
+// LRM 21.3.4.3: "If the format is exhausted while arguments remain, the excess arguments are ignored."
+// A suppressed conversion is no argument, so its position does not count.
+TEST_CASE("$sscanf ignores output arguments beyond the conversions") {
+    CHECK(run_capture(R"(
+        module m;
+            integer n, a, b;
+            initial begin
+                b = 99; n = $sscanf("5 6", "%d", a, b);    $display("%0d %0d %0d", n, a, b);
+                b = 99; n = $sscanf("5 6", "%*d%d", a, b); $display("%0d %0d %0d", n, a, b);
+                b = 99; n = $sscanf("5 6", "%d%*d", a, b); $display("%0d %0d %0d", n, a, b);
+                a = 7; b = 99; n = $sscanf("5", "", a, b); $display("%0d %0d %0d", n, a, b);
+            end
+        endmodule
+    )") == "1 5 99\n1 6 99\n1 5 99\n0 7 99\n");
+}
+
+TEST_CASE("$fscanf ignores output arguments beyond the conversions") {
+    const char* path = "clotho_fscanf_excess_test.txt";
+    write_file(path, "5 6\n");
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, n, a, b;
+            initial begin
+                fd = $fopen(")") +
+                            path + R"(", "r");
+                b = 99;
+                n = $fscanf(fd, "%d", a, b); $display("%0d %0d %0d", n, a, b);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 5 99\n");
+    std::remove(path);
+}
+
+// LRM 21.3.4.3: "If there are insufficient arguments for the format, the behavior is undefined",
+// so the lowering still refuses fewer output arguments than conversions.
+TEST_CASE("$sscanf with fewer output arguments than conversions is refused") {
+    const LowerResult r = lower_text(R"(module m; int a, n; initial n = $sscanf("5 6", "%d %d", a); endmodule)");
+    CHECK(!r.ok);
+    CHECK(r.diagnostic_text().find("$fscanf / $sscanf has 2 conversion(s) but 1 output argument(s)") !=
+          std::string::npos);
 }
 
 // The offending character is left unread (LRM 21.3.4.3), and a null in a file is no white space.
@@ -4481,6 +4634,184 @@ TEST_CASE("$fread start and count follow the declared address range") {
     )";
     CHECK(run_capture(src) == "2 3 2 0\n41 42 43 45 xx 46 47\n");
     CHECK(run_capture_stderr(src).empty());
+    std::remove(path);
+}
+
+// LRM 21.3.4.4: start and count are ignored when $fread loads an integral variable.
+TEST_CASE("$fread into an integral variable ignores start and count") {
+    const char* path = "clotho_fread_integral_args_test.bin";
+    write_file(path, std::string("ABCDEFGH", 8));
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, a, b, c, d, sx;
+            logic [15:0] v;
+            logic [15:0] w;
+            initial begin
+                fd = $fopen(")") + path + R"(", "rb");
+                a = $fread(v, fd, 2, 1);
+                b = $fread(w, fd, 99);
+                $display("%0d %h %0d %h", a, v, b, w);
+                c = $fread(v, fd, , 1);
+                d = $fread(w, fd, sx, 0);
+                $display("%0d %h %0d %h", c, v, d, w);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "2 4142 2 4344\n2 4546 2 4748\n");
+    std::remove(path);
+}
+
+// LRM 21.3.4.4: $fread(mem, fd, , count) leaves start omitted and begins at the lowest address.
+TEST_CASE("$fread accepts omitted start and count arguments") {
+    const char* path = "clotho_fread_empty_args_test.bin";
+    write_file(path, std::string("ABCDEFGH", 8));
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, a, b, c, d, e;
+            logic [7:0] up [0:3];
+            logic [7:0] off [5:2];
+            logic [7:0] dyn [];
+            logic [7:0] aa [int];
+            initial begin
+                up = '{default: "."};
+                off = '{default: "."};
+                dyn = '{".", ".", "."};
+                fd = $fopen(")") + path + R"(", "rb");
+                a = $fread(up, fd, , 1);
+                b = $fread(off, fd, , 2);
+                c = $fread(dyn, fd, , 1);
+                d = $fread(aa, fd, , 1);
+                e = $fread(up, fd, 2);
+                $display("%0d %c%c%c%c | %0d %c%c%c%c | %0d %c%c%c | %0d %c | %0d",
+                         a, up[0], up[1], up[2], up[3],
+                         b, off[2], off[3], off[4], off[5],
+                         c, dyn[0], dyn[1], dyn[2],
+                         d, aa[0], e);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 A.FG | 2 BC.. | 1 D.. | 1 E | 2\n");
+    std::remove(path);
+}
+
+// docs/LRM_NOTES.md note 55: an x or z bit in $fread's start names no element (loads nothing,
+// returns 0, leaves the file position unmoved); an x or z bit in count reads as 0.
+TEST_CASE("$fread with an x or z start or count loads nothing") {
+    const char* path = "clotho_fread_xz_test.bin";
+    write_file(path, std::string("ABCD", 4));
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, a, b, c, d, e, f, g;
+            logic [7:0] mem [0:1];
+            logic [7:0] aa [int];
+            logic [3:0] sx, sz, px, pz;
+            initial begin
+                mem = '{default: "."};
+                sx = 4'bxxxx;
+                sz = 4'bzzzz;
+                px = 4'b001x;
+                pz = 4'b001z;
+                fd = $fopen(")") + path + R"(", "rb");
+                a = $fread(mem, fd, sx);
+                b = $fread(mem, fd, sz);
+                c = $fread(mem, fd, px);
+                d = $fread(mem, fd, pz);
+                e = $fread(aa, fd, sx);
+                f = $fread(mem, fd, 0, px);
+                g = $fread(mem, fd, 0, pz);
+                $display("%0d %0d %0d %0d %0d %0d %0d %c%c %0d %c",
+                         a, b, c, d, e, f, g, mem[0], mem[1], aa.num(), $fgetc(fd));
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0 0 0 0 0 0 0 .. 0 A\n");
+    CHECK(run_capture_stderr(src).empty());
+    std::remove(path);
+}
+
+// LRM 21.3.1 and 21.3.5: STDOUT, STDERR, and append-mode files cannot have earlier
+// output overwritten after $rewind or $fseek.
+TEST_CASE("$rewind on STDOUT, STDERR, and append files preserves earlier output") {
+    constexpr std::string_view stdout_src = R"(
+        module m;
+            integer c;
+            initial begin
+                $fwrite(32'h8000_0001, "first\n");
+                c = $rewind(32'h8000_0001);
+                $fwrite(32'h8000_0001, "second\n");
+                c = $rewind(32'h8000_0001);
+                $display("disp1");
+                c = $rewind(32'h8000_0001);
+                $display("disp2");
+                c = $fseek(32'h8000_0001, 0, 0);
+                $fwrite(1, "mcd\n");
+                $fwrite(32'h8000_0002, "err1\n");
+                c = $rewind(32'h8000_0002);
+                $fwrite(32'h8000_0002, "err2\n");
+            end
+        endmodule
+    )";
+    const LowerResult r = lower_text(stdout_src);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    REQUIRE(r.module != nullptr);
+
+    std::FILE* out_tmp = std::tmpfile();
+    std::FILE* err_tmp = std::tmpfile();
+    REQUIRE(out_tmp != nullptr);
+    REQUIRE(err_tmp != nullptr);
+    std::fflush(stdout);
+    std::fflush(stderr);
+    const int saved_out = dup(fileno(stdout));
+    const int saved_err = dup(fileno(stderr));
+    dup2(fileno(out_tmp), fileno(stdout));
+    dup2(fileno(err_tmp), fileno(stderr));
+
+    ir::run_jit(*r.module);
+
+    std::fflush(stdout);
+    std::fflush(stderr);
+    dup2(saved_out, fileno(stdout));
+    dup2(saved_err, fileno(stderr));
+    close(saved_out);
+    close(saved_err);
+
+    auto slurp = [](std::FILE* f) {
+        std::rewind(f);
+        std::string s;
+        char        buf[256];
+        size_t      n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
+            s.append(buf, n);
+        }
+        std::fclose(f);
+        return s;
+    };
+    CHECK(slurp(out_tmp) == "first\nsecond\ndisp1\ndisp2\nmcd\n");
+    CHECK(slurp(err_tmp) == "err1\nerr2\n");
+
+    const char* path = "clotho_rewind_append_test.txt";
+    for (const char* mode : { "a", "ab", "a+", "a+b", "ab+" }) {
+        CAPTURE(mode);
+        std::remove(path);
+        const std::string src = std::string(R"(
+            module m;
+                integer fd, c;
+                initial begin
+                    fd = $fopen(")") +
+                                path + R"(", ")" + mode + R"(");
+                    $fwrite(fd, "first\n");
+                    c = $rewind(fd);
+                    $fwrite(fd, "XX\n");
+                    $fclose(fd);
+                end
+            endmodule
+        )";
+        CHECK(run_capture(src).empty());
+        CHECK(read_file(path) == "first\nXX\n");
+    }
     std::remove(path);
 }
 

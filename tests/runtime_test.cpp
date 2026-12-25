@@ -604,6 +604,12 @@ TEST_CASE("rt_string_atoreal accepts leading whitespace and '+', unlike atoi") {
     CHECK(rt_string_atoreal(&none.s) == 0.0);
 }
 
+// LRM 21.3.4.3 a): a vertical tab is no white space, so the leading white space of atoreal does not skip it.
+TEST_CASE("rt_string_atoreal does not skip a vertical tab") {
+    Str vt{ "\v3.14" };
+    CHECK(rt_string_atoreal(&vt.s) == 0.0);
+}
+
 TEST_CASE("rt_string itoa family formats sign + magnitude, not two's-complement") {
     Str d;
     rt_string_itoa(&d.s, 123, &kSite);

@@ -980,6 +980,67 @@ TEST_CASE("string literal assigns element-wise into an unpacked byte array via p
     CHECK(run_capture(src) == "104 105 0 0 0\n");
 }
 
+// -- Bits of a string character (LRM 6.16.2, 6.16.3, 11.5.1) --
+//
+// A character has no storage of its own: a bit or part of it reads a copy of the character and
+// writes back the whole character. Out-of-range characters read as 0 and take no write (6.16.2,
+// 6.16.3). Expected values come from the LRM and the bits of the ASCII codes: 'A' is 8'h41, 'B' is
+// 8'h42.
+TEST_CASE("a bit or part of a string character reads the bits of the character") {
+    constexpr std::string_view src = R"(
+        module m;
+            string s = "A";
+            string e;
+            int i = 3;
+            initial begin
+                $display("%b %b %h", s[0][3:0], s[0][6], s[0][7:4]);
+                $display("%b %b", s[0][i], s[0][i +: 2]);
+                $display("%b %0d", s[5][3:0], e[0][3:0]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0001 1 4\n0 00\n0000 0\n");
+}
+
+TEST_CASE("a write to a bit or part of a string character stores the character") {
+    constexpr std::string_view src = R"(
+        module m;
+            string s = "A";
+            string t = "AB";
+            task automatic set(output bit [3:0] x);
+                x = 4'hf;
+            endtask
+            initial begin
+                s[0][3:0] = 4'h5;
+                s[0][3] = 1'b1;
+                s[0][3:0] += 4'h1;
+                t[1][7:4] = 4'h3;
+                t[5][2] = 1'b1;
+                t[0][7:0] = 8'h00;
+                set(t[0][3:0]);
+                $display("%s %s", s, t);
+            end
+        endmodule
+    )";
+    // 'A' = 41: [3:0] = 5 gives 45 ('E'), bit 3 set gives 4d ('M'), +1 in [3:0] gives 4e ('N').
+    // 'B' = 42: [7:4] = 3 gives 32 ('2'). Out of range and a zero byte leave t unchanged. The
+    // output actual sets [3:0] of 'A' to f, giving 4f ('O').
+    CHECK(run_capture(src) == "N O2\n");
+}
+
+// A bit of a character is a target of a wait like any variable: the write that changes it wakes
+// the wait, which the bits of the character (LRM 9.4.2) decide.
+TEST_CASE("a change of a bit of a string character wakes a wait on it") {
+    constexpr std::string_view src = R"(
+        module m;
+            string s = "A";
+            initial begin #1 s[0][3] = 1'b1; end
+            initial begin @(s[0][3]); $display("woke at %0t", $time); end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "woke at 1\n");
+}
+
 // -- Aggregates whose leaves own heap, passed BY VALUE (LRM 13.5.1, 7.4) --
 //
 // An unpacked array of strings (or any aggregate with a string / container leaf)
@@ -1458,6 +1519,15 @@ TEST_CASE("string nonblocking targets that stay refused") {
             module m;
                 string s;
                 initial begin s = "abc"; s[0] <= "z"; end
+            endmodule
+        )",
+                       "nonblocking assignment to a string");
+    }
+    SUBCASE("one bit of a character") {
+        check_rejected(R"(
+            module m;
+                string s;
+                initial begin s = "abc"; s[0][3:0] <= 4'h1; end
             endmodule
         )",
                        "nonblocking assignment to a string");

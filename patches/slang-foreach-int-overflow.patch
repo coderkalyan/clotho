@@ -1,0 +1,23 @@
+diff --git a/source/ast/statements/LoopStatements.cpp b/source/ast/statements/LoopStatements.cpp
+index d177838..ac48f1b 100644
+--- a/source/ast/statements/LoopStatements.cpp
++++ b/source/ast/statements/LoopStatements.cpp
+@@ -524,7 +524,8 @@ ER ForeachLoopStatement::evalRecursive(EvalContext& context, const ConstantValue
+             isDescending = false;
+         }
+ 
+-        for (int32_t i = range.left; isDescending ? i >= range.right : i <= range.right;
++        // Use int64_t so stepping past INT32_MAX or INT32_MIN does not overflow signed int32_t.
++        for (int64_t i = range.left; isDescending ? i >= range.right : i <= range.right;
+              isDescending ? i-- : i++) {
+ 
+             *local = SVInt(32, uint64_t(i), true);
+@@ -533,7 +534,7 @@ ER ForeachLoopStatement::evalRecursive(EvalContext& context, const ConstantValue
+             if (currDims.size() > 1) {
+                 size_t index = size_t(i);
+                 if (dim.range)
+-                    index = (size_t)range.reverse().translateIndex(i);
++                    index = (size_t)range.reverse().translateIndex(int32_t(i));
+ 
+                 result = evalRecursive(context, elements.empty() ? nullptr : elements[index],
+                                        currDims.subspan(1));
