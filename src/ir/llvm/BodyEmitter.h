@@ -1000,7 +1000,7 @@ private:
 
     void lower_string_constant(Index i, Ref ref);
 
-    llvm::Value* inst_path_handle(uint32_t scope);
+    llvm::Value* inst_path_handle(uint32_t scope, bool hier = false);
 
     uint32_t body_scope() const;
 

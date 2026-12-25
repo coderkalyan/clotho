@@ -114,6 +114,8 @@ public:
     // The hierarchical path of the instance the body belongs to, as a string value
     // (Inst::Tag::InstPath).
     Index inst_path(SourceLoc loc);
+    // The hierarchical path of the instance for `%m`, keeping escaped identifiers (LRM 23.6).
+    Index hier_path(SourceLoc loc);
 
     // -- Named events (LRM 15.5) --
     // `-> e`: blocking trigger of the event whose synthetic signal is `sig`.

@@ -89,7 +89,10 @@ void Lowerer::lower_instance(const InstanceSymbol& inst,
         // instances of the same name in distinct generate entries do not
         // collide. `leaf_name` is the instance segment (its own name, or
         // arr[i] for an instance array).
-        fresh.name     = node_rel_ + std::string(leaf_name);
+        const std::string leaf_hier =
+          inst.arrayPath.empty() ? escape_sv_ident(inst.name) : instance_array_element_name(inst, /*escape=*/true);
+        fresh.name      = node_rel_ + std::string(leaf_name);
+        fresh.hier_name = node_hier_rel_ + leaf_hier;
         fresh.def_name = std::string(inst.getDefinition().name);
         own_scope(body, ir::Owner{ .kind = ir::Owner::Kind::Scope, .index = fresh.id });
         scope_prefix_[fresh.id] = self_prefix;
@@ -111,8 +114,10 @@ void Lowerer::lower_instance(const InstanceSymbol& inst,
     scope_stack_.push_back(self);
     // This instance's own members are named relative to it, so the
     // generate-path accumulator resets here and is restored after the walk.
-    const std::string saved_node_rel = node_rel_;
+    const std::string saved_node_rel      = node_rel_;
+    const std::string saved_node_hier_rel = node_hier_rel_;
     node_rel_.clear();
+    node_hier_rel_.clear();
 
     // This instance's delay / $time multiplier: its time unit divided by the
     // wheel tick. Both are powers of ten and the unit is never finer than the
@@ -159,7 +164,8 @@ void Lowerer::lower_instance(const InstanceSymbol& inst,
         register_iface_instance(body, self->id);
     }
 
-    node_rel_ = saved_node_rel;
+    node_rel_      = saved_node_rel;
+    node_hier_rel_ = saved_node_hier_rel;
     if (pass == Pass::Emit) {
         finalize_preinit(self->id);
     }
@@ -1028,11 +1034,14 @@ void Lowerer::lower_members(const Scope&       scope,
                     // name segment accumulates into node_rel_ to keep the
                     // enclosed instances' node names unique (see
                     // lower_instance / lower_generate_block).
-                    const std::string saved_node_rel = node_rel_;
+                    const std::string saved_node_rel      = node_rel_;
+                    const std::string saved_node_hier_rel = node_hier_rel_;
                     node_rel_ += std::string(gb.getExternalName()) + ".";
+                    node_hier_rel_ += escape_sv_ident(gb.getExternalName()) + ".";
                     lower_generate_block(
                       gb, self_prefix + gb.getExternalName() + ".", self_mul, pass, node, child_cursor);
-                    node_rel_ = saved_node_rel;
+                    node_rel_      = saved_node_rel;
+                    node_hier_rel_ = saved_node_hier_rel;
                     prefix_   = self_prefix;
                     scope_    = &scope;
                 }
@@ -1046,11 +1055,14 @@ void Lowerer::lower_members(const Scope&       scope,
                     if (e->isUninstantiated) {
                         continue;
                     }
-                    const std::string saved_node_rel = node_rel_;
+                    const std::string saved_node_rel      = node_rel_;
+                    const std::string saved_node_hier_rel = node_hier_rel_;
                     node_rel_ += gen_entry_name(ga, *e) + ".";
+                    node_hier_rel_ += gen_entry_name(ga, *e, /*escape=*/true) + ".";
                     lower_generate_block(
                       *e, self_prefix + gen_entry_name(ga, *e) + ".", self_mul, pass, node, child_cursor);
-                    node_rel_ = saved_node_rel;
+                    node_rel_      = saved_node_rel;
+                    node_hier_rel_ = saved_node_hier_rel;
                 }
                 prefix_ = self_prefix;
                 scope_  = &scope;
@@ -1280,8 +1292,8 @@ void Lowerer::lower_instance_array(const InstanceArraySymbol& arr,
 // zero-based) index per dimension, and adding each dimension's lower
 // bound recovers the source-code index regardless of whether that
 // dimension's range counts up or down.
-std::string Lowerer::instance_array_element_name(const InstanceSymbol& elem) {
-    std::string                                 name(elem.getArrayName());
+std::string Lowerer::instance_array_element_name(const InstanceSymbol& elem, bool escape) {
+    std::string name = escape ? escape_sv_ident(elem.getArrayName()) : std::string(elem.getArrayName());
     slang::SmallVector<slang::ConstantRange, 4> dims;
     elem.getArrayDimensions(dims);
     SLANG_ASSERT(dims.size() == elem.arrayPath.size());
@@ -1296,8 +1308,10 @@ std::string Lowerer::instance_array_element_name(const InstanceSymbol& elem) {
 // Hierarchical-path segment for one loop-generate entry: <array>[<index>].
 // The entry's own name is empty; the genvar value (its arrayIndex) supplies
 // the subscript.
-std::string Lowerer::gen_entry_name(const GenerateBlockArraySymbol& array, const GenerateBlockSymbol& entry) {
-    std::string name = array.getExternalName();
+std::string Lowerer::gen_entry_name(const GenerateBlockArraySymbol& array,
+                                    const GenerateBlockSymbol&      entry,
+                                    bool                            escape) {
+    std::string name = escape ? escape_sv_ident(array.getExternalName()) : std::string(array.getExternalName());
     if (entry.arrayIndex != nullptr) {
         name += '[';
         name += entry.arrayIndex->toString(slang::LiteralBase::Decimal, /*includeBase=*/false);

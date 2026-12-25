@@ -34,6 +34,8 @@ struct FlatInstance {
     uint32_t slot   = kNone;
     // InstanceScope name: the root's name or the slot's.
     std::string name;
+    // Escaped hierarchical name segment for `%m` (LRM 5.6.1, 23.6).
+    std::string hier_name;
     // Flat signal name prefix.
     std::string prefix;
     // InstanceScope id, or Process::no_scope for a Static unit's instance.
@@ -114,7 +116,7 @@ private:
         root_inst_.reserve(d_.roots.size());
         instances_of_.resize(d_.units.size());
         for (const Root& r : d_.roots) {
-            const uint32_t ri = add_instance(r.unit, kNone, kNone, r.name, r.prefix);
+            const uint32_t ri = add_instance(r.unit, kNone, kNone, r.name, r.hier_name, r.prefix);
             root_inst_.push_back(ri);
 
             // (instance, next slot to expand)
@@ -131,23 +133,30 @@ private:
                 const ChildSlot& cs     = u.children[slot];
                 assert(d_.unit(cs.unit).kind == UnitKind::Module && "only a module-like body is instantiated");
                 assert(cs.bindings.size() == d_.unit(cs.unit).bound_ports.size());
-                const uint32_t ci = add_instance(cs.unit, parent, slot, cs.name, insts_[parent].prefix + cs.name + ".");
+                const uint32_t ci =
+                  add_instance(cs.unit, parent, slot, cs.name, cs.hier_name, insts_[parent].prefix + cs.name + ".");
                 insts_[parent].children[slot] = ci;
                 stack.emplace_back(ci, 0);
             }
         }
     }
 
-    uint32_t add_instance(UnitId unit, uint32_t parent, uint32_t slot, std::string name, std::string prefix) {
+    uint32_t add_instance(UnitId      unit,
+                          uint32_t    parent,
+                          uint32_t    slot,
+                          std::string name,
+                          std::string hier_name,
+                          std::string prefix) {
         const Unit&    u  = d_.unit(unit);
         const uint32_t ii = static_cast<uint32_t>(insts_.size());
         assert(u.kind == UnitKind::Module || parent == kNone);
         FlatInstance fi;
-        fi.unit   = unit;
-        fi.parent = parent;
-        fi.slot   = slot;
-        fi.name   = std::move(name);
-        fi.prefix = std::move(prefix);
+        fi.unit      = unit;
+        fi.parent    = parent;
+        fi.slot      = slot;
+        fi.name      = std::move(name);
+        fi.hier_name = std::move(hier_name);
+        fi.prefix    = std::move(prefix);
         if (u.kind == UnitKind::Module) {
             fi.scope = m_.alloc_scope_id();
         }
@@ -654,9 +663,10 @@ private:
                 continue;
             }
             InstanceScope s;
-            s.id       = fi.scope;
-            s.name     = fi.name;
-            s.def_name = u.def_name;
+            s.id        = fi.scope;
+            s.name      = fi.name;
+            s.hier_name = fi.hier_name;
+            s.def_name  = u.def_name;
             s.unit_key = unit_keys_[static_cast<uint32_t>(fi.unit)];
             s.unit     = static_cast<uint32_t>(fi.unit);
             // A port the instance declares but its parent supplies the storage of

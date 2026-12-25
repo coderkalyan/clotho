@@ -143,7 +143,7 @@ void Lowerer::emit_report(hir::Builder&               b,
                           std::span<const ir::FmtArg> args,
                           ir::SourceLoc               l,
                           uint32_t                    defer) {
-    const ScopeName scope = hier_name();
+    const ScopeName scope = hier_name(/*escape=*/false);
     if (!scope.in_instance) {
         std::string banner = where;
         if (scope.text.empty()) {

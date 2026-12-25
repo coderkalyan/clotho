@@ -1991,7 +1991,7 @@ void Lowerer::emit_cover_record(const std::string&          banner,
         args.push_back(ir::FmtArg{ .value = b.load(b.signal(c, l), l) });
     }
     const auto      level = static_cast<uint32_t>(ir::Severity::Cover);
-    const ScopeName scope = hier_name();
+    const ScopeName scope = hier_name(/*escape=*/false);
     if (!scope.in_instance) {
         b.severity(level, banner + scope.text, fmt, args, l, defer);
         return;

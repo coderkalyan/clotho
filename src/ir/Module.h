@@ -132,6 +132,8 @@ struct InstanceScope {
     uint32_t id = 0;
     // Instance name (the top module's name for a top scope).
     std::string name;
+    // Hierarchical name segment for `%m` (LRM 5.6.1, 23.6), keeping `\name ` on escaped names.
+    std::string hier_name;
     // Module definition name. Instances of one definition with the same
     // parameterization declare identical signal type sequences, so the backend
     // keys state-type deduplication on this (verified against field types).

@@ -117,6 +117,11 @@ Index BasicBuilder<I>::inst_path(SourceLoc loc) {
 }
 
 template<class I>
+Index BasicBuilder<I>::hier_path(SourceLoc loc) {
+    return emit({ Tag::HierPath, builder_detail::no_payload() }, loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::event_new(SourceLoc loc) {
     return emit({ Tag::EventNew, builder_detail::no_payload() }, loc);
 }

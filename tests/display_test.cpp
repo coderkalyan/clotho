@@ -218,18 +218,64 @@ TEST_CASE("%m inside a class method names the class") {
            "unit_fn $unit::uf $unit::uf\nunit $unit::U::run $unit::U::run\n");
 }
 
-// A `%` in an instance's name is text, not a conversion: the name may be an escaped
-// identifier.
-TEST_CASE("%m prints the % of an escaped instance name literally") {
+// `%m` keeps the backslash and trailing space of escaped identifiers (including
+// keywords) and leaves valid simple identifiers bare (LRM 5.6.1, 23.6). Constant
+// `$sformatf("%m")` evaluated by slang must match. A `%` in an escaped name is
+// text, not a conversion.
+TEST_CASE("%m prints escaped names with backslash and space and keeps % literal") {
     CHECK(run_capture(R"(
         module leaf;
-            initial $display("in %m");
+            localparam string S = $sformatf("%m|");
+            initial $display("in %m|%s", S);
+        endmodule
+        module mid;
+            leaf u ();
         endmodule
         module top;
             leaf \u%d ();
             leaf \v%s ();
+            leaf \a+b ();
+            leaf \wire ();
+            leaf \cpu3 ();
+            mid \c*d ();
         endmodule
-    )") == "in top.u%d\nin top.v%s\n");
+    )") == "in top.\\u%d |top.\\u%d |\nin top.\\v%s |top.\\v%s |\n"
+           "in top.\\a+b |top.\\a+b |\nin top.\\wire |top.\\wire |\n"
+           "in top.cpu3|top.cpu3|\nin top.\\c*d .u|top.\\c*d .u|\n");
+}
+
+TEST_CASE("%m escapes generate blocks, subroutines, classes, packages and named blocks") {
+    CHECK(run_capture(R"(
+        package \p+k ;
+            function automatic void \f+n ();
+                $display("pk %m");
+            endfunction
+        endpackage
+        module leaf;
+            initial $display("arr %m");
+        endmodule
+        module top;
+            leaf \m+a [0:1] ();
+            if (1) begin : \g+1
+                initial begin : \b+1
+                    $display("blk %m");
+                end
+            end
+            for (genvar i = 0; i < 1; i++) begin : \wire
+                initial $display("gen %m");
+            end
+            class \c+1 ;
+                static function void \s+1 ();
+                    $display("cls %m");
+                endfunction
+            endclass
+            initial begin
+                \p+k ::\f+n ();
+                \c+1 ::\s+1 ();
+            end
+        endmodule
+    )") == "arr top.\\m+a [0]\narr top.\\m+a [1]\nblk top.\\g+1 .\\b+1 \n"
+           "gen top.\\wire [0]\npk \\p+k ::\\f+n \ncls top.\\c+1 ::\\s+1 \n");
 }
 
 // -- Rejections: everything unimplemented fails loudly at lower time --

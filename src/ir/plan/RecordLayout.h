@@ -134,6 +134,7 @@ enum class RecordPart : uint8_t {
     Bind,            // for each signal it imports, kBindFields of them
     FunctionRecord,  // for each function it imports, the record of the instance that has it
     Name,            // its path, a string handle
+    HierName,        // its `%m` path with escaped identifiers kept, a string handle
     DeferGeneration, // for each process (LRM 16.4.2)
     ProcessIndex,    // for each process
     Program,         // which program instance it is (LRM 24.3)
@@ -165,6 +166,7 @@ constexpr std::optional<Cell> cell_of(RecordPart part) {
         case RecordPart::Bind:
         case RecordPart::FunctionRecord:
         case RecordPart::Name:
+        case RecordPart::HierName:
         case RecordPart::Expect:
             return Cell::Pointer;
         case RecordPart::DeferGeneration:

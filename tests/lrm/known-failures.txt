@@ -606,8 +606,6 @@ bug "array_ordering_and_reduction/sort_slice" #720 an assignment to a queue slic
 bug "array_ordering_and_reduction/sum_in_always_comb" #383 legal code rejected
 bug "array_ordering_and_reduction/sum_real_with" #383 legal code rejected
 bug "display_formatting/real_c_flags" #383 legal code rejected
-bug "display_formatting/scope_escaped_name" #809 `%m` drops the backslash and space of escaped names
-bug "display_formatting/scope_percent_in_name" #809 `%m` drops the backslash and space of escaped names
 bug "strobe_and_monitor/descriptor_read_at_call" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
 bug "strobe_and_monitor/fclose_keeps_other_files" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`
 bug "strobe_and_monitor/fclose_cancels_fmonitor" #289 only one of `$monitor` and all `$fmonitor`s is active, and `$fclose` does not cancel `$fmonitor` or `$fstrobe`

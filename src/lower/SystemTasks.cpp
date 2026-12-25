@@ -3,6 +3,8 @@
 #include "lower/Lowerer.h"
 
 #include "slang/ast/SystemSubroutine.h"
+#include "slang/parsing/LexerFacts.h"
+#include "slang/text/CharInfo.h"
 
 namespace clotho::lower {
 
@@ -2557,7 +2559,35 @@ bool Lowerer::inside_instance() const {
 // The generate blocks between `scope` and the instance body that holds it
 // (".gen[0].blk"), spelled as the flattened signal names spell them. A block is
 // part of the instance's body, so these are static text after the path.
-std::string Lowerer::generate_path(const Scope* scope) {
+// Format one identifier for `%m` (LRM 5.6.1, 23.6): a name containing
+// non-identifier characters or matching a keyword keeps its leading backslash
+// and trailing space; a valid simple identifier is written bare.
+std::string Lowerer::escape_sv_ident(std::string_view text) {
+    if (text.empty()) {
+        return {};
+    }
+    bool needs_escape = !slang::isValidCIdChar(text[0]) || slang::isDecimalDigit(text[0]);
+    for (size_t i = 1; !needs_escape && i < text.size(); ++i) {
+        if (!slang::isValidCIdChar(text[i]) && text[i] != '$') {
+            needs_escape = true;
+        }
+    }
+    if (!needs_escape &&
+        slang::parsing::LexerFacts::getKeywordTable(slang::parsing::KeywordVersion::v1800_2023)->contains(text)) {
+        needs_escape = true;
+    }
+    if (!needs_escape) {
+        return std::string(text);
+    }
+    std::string out;
+    out.reserve(text.size() + 2);
+    out += '\\';
+    out += text;
+    out += ' ';
+    return out;
+}
+
+std::string Lowerer::generate_path(const Scope* scope, bool escape) {
     std::string path;
     for (const Scope* s = scope; s != nullptr; s = s->asSymbol().getParentScope()) {
         const Symbol& sym = s->asSymbol();
@@ -2570,9 +2600,10 @@ std::string Lowerer::generate_path(const Scope* scope) {
         const auto&  block = sym.as<GenerateBlockSymbol>();
         const Scope* up    = sym.getParentScope();
         const bool   entry = up != nullptr && up->asSymbol().kind == SymbolKind::GenerateBlockArray;
-        path.insert(0,
-                    "." + (entry ? gen_entry_name(up->asSymbol().as<GenerateBlockArraySymbol>(), block)
-                                 : std::string(block.getExternalName())));
+        const std::string seg =
+          entry ? gen_entry_name(up->asSymbol().as<GenerateBlockArraySymbol>(), block, escape)
+                : (escape ? escape_sv_ident(block.getExternalName()) : std::string(block.getExternalName()));
+        path.insert(0, "." + seg);
     }
     return path;
 }
@@ -2600,12 +2631,15 @@ Lowerer::ScopeName Lowerer::instance_scope() const {
 // the body. A synthetic body that is not a scope of its own (a fork child, a
 // deferred print, an assertion action block, a production) names the scope that
 // created it (FnCtx::invoking_scope), whose instance part it reads the same way.
-Lowerer::ScopeName Lowerer::hier_name() const {
+Lowerer::ScopeName Lowerer::hier_name(bool escape) const {
     ScopeName name;
     if (fn_ctx_ != nullptr && fn_ctx_->invoking_scope) {
         name = *fn_ctx_->invoking_scope;
     } else {
         name = instance_scope();
+        if (escape && name.in_instance) {
+            name.text = generate_path(scope_, /*escape=*/true);
+        }
         bool colon_sep = false;
         if (!name.in_instance && name.text.empty() && scope_ != nullptr) {
             // A package / $unit subroutine sits under no instance, so %m still owes the
@@ -2616,7 +2650,7 @@ Lowerer::ScopeName Lowerer::hier_name() const {
             for (const Scope* s = scope_; s != nullptr; s = s->asSymbol().getParentScope()) {
                 const Symbol& sym = s->asSymbol();
                 if (sym.kind == SymbolKind::Package) {
-                    name.text = std::string(sym.name);
+                    name.text = escape ? escape_sv_ident(sym.name) : std::string(sym.name);
                     colon_sep = true;
                     break;
                 }
@@ -2642,12 +2676,13 @@ Lowerer::ScopeName Lowerer::hier_name() const {
                     break;
                 }
                 if (sym.kind == SymbolKind::ClassType) {
-                    classes.insert(0, std::string(sym.name) + "::");
+                    classes.insert(0, (escape ? escape_sv_ident(sym.name) : std::string(sym.name)) + "::");
                 }
             }
+            const std::string_view sub_name(fn_ctx_->name_prefix.data(), fn_ctx_->name_prefix.size() - 1);
             name.text += colon_sep ? "::" : ".";
             name.text += classes;
-            name.text.append(fn_ctx_->name_prefix, 0, fn_ctx_->name_prefix.size() - 1);
+            name.text += escape ? escape_sv_ident(sub_name) : std::string(sub_name);
         }
     }
     for (const OpenBlock& nb : named_blocks_) {
@@ -2655,7 +2690,7 @@ Lowerer::ScopeName Lowerer::hier_name() const {
             continue; // already in invoking_scope
         }
         name.text += '.';
-        name.text += nb.sym->name;
+        name.text += escape ? escape_sv_ident(nb.sym->name) : std::string(nb.sym->name);
     }
     return name;
 }
@@ -2786,11 +2821,10 @@ void Lowerer::append_format_literal(std::string&              fmt,
         }
         const char conv = check_specifier(spec);
         if (conv == 'm') {
-            const ScopeName name = hier_name();
+            const ScopeName name = hier_name(/*escape=*/true);
             if (name.in_instance) {
                 fmt += "%s";
-                pending.push_back(
-                  PendingSpec{ .conv = 's', .bound = b.inst_path(to_source_loc(cur_range_.start())) });
+                pending.push_back(PendingSpec{ .conv = 's', .bound = b.hier_path(to_source_loc(cur_range_.start())) });
             }
             append_escaped(fmt, name.text);
         } else if (conv == 'l') {

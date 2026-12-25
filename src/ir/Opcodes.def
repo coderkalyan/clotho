@@ -23,6 +23,7 @@ OPCODE(Local,                 "local",                    Local,       fx::synth
 // keeps that text apart and joins them when it runs, because a concatenation would make a
 // temporary per activation.
 OPCODE(InstPath,              "inst_path",                None,        fx::none,    ty::str)
+OPCODE(HierPath,              "hier_path",                None,        fx::none,    ty::str)
 
 // -- Lvalue derivation --
 OPCODE(BitSelect,             "bit_select",               Binary,      fx::synth,   ty::custom)

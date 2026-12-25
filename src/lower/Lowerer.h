@@ -1669,9 +1669,11 @@ private:
                               ir::InstanceScope&         node,
                               size_t&                    child_cursor);
 
-    static std::string instance_array_element_name(const InstanceSymbol& elem);
+    static std::string instance_array_element_name(const InstanceSymbol& elem, bool escape = false);
 
-    static std::string gen_entry_name(const GenerateBlockArraySymbol& array, const GenerateBlockSymbol& entry);
+    static std::string gen_entry_name(const GenerateBlockArraySymbol& array,
+                                      const GenerateBlockSymbol&      entry,
+                                      bool                            escape = false);
 
     // Source extent of the construct currently being lowered, tracked at the
     // statement / expression / member-declaration dispatch boundaries so an
@@ -4759,11 +4761,13 @@ private:
 
     bool inside_instance() const;
 
-    static std::string generate_path(const Scope* scope);
+    static std::string escape_sv_ident(std::string_view text);
+
+    static std::string generate_path(const Scope* scope, bool escape = false);
 
     ScopeName instance_scope() const;
 
-    ScopeName hier_name() const;
+    ScopeName hier_name(bool escape = true) const;
 
     std::string lib_cell_name() const;
 
@@ -6904,6 +6908,7 @@ private:
     // two same-named instances in distinct generate entries get distinct anchors
     // (@clotho.inst.<hier>). Reset entering an instance, restored on exit.
     std::string node_rel_;
+    std::string node_hier_rel_;
     // True when flattened paths omit the single top instance's name (the
     // single-top case); %m and $printtimescale re-prepend module_.name.
     bool top_elided_ = false;

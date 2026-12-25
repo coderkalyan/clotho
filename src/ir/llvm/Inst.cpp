@@ -157,8 +157,8 @@ FunctionId BodyEmitter::call_func_id(Index i) const {
 void BodyEmitter::build_str_temps() {
     for (size_t k = 0; k < ir_->inst_count(); ++k) {
         const auto i = static_cast<Index>(k);
-        if (ir_->tag(i) == Inst::Tag::InstPath) {
-            set_str(i, inst_path_handle(body_scope()));
+        if (ir_->tag(i) == Inst::Tag::InstPath || ir_->tag(i) == Inst::Tag::HierPath) {
+            set_str(i, inst_path_handle(body_scope(), ir_->tag(i) == Inst::Tag::HierPath));
             continue;
         }
         if (!produces_string_temp(i)) {
@@ -1297,6 +1297,7 @@ void BodyEmitter::lower_inst(Index i) {
             return;
 
         case Inst::Tag::InstPath:
+        case Inst::Tag::HierPath:
             return;
 
         case Inst::Tag::Ferror:
@@ -1517,8 +1518,9 @@ uint32_t BodyEmitter::body_scope() const {
 }
 
 // Borrowed read-only rt_string pointing at constant bytes. Do not write through it.
-llvm::GlobalVariable* DesignEmitter::inst_path_global(uint32_t anchor) {
-    llvm::GlobalVariable*& slot = decls_.inst_path_gvs[anchor];
+llvm::GlobalVariable* DesignEmitter::inst_path_global(uint32_t anchor, bool hier) {
+    auto&                  map  = hier ? decls_.inst_hier_path_gvs : decls_.inst_path_gvs;
+    llvm::GlobalVariable*& slot = map[anchor];
     if (slot != nullptr) {
         return slot;
     }
@@ -1529,7 +1531,7 @@ llvm::GlobalVariable* DesignEmitter::inst_path_global(uint32_t anchor) {
     auto*              i64    = b_.getInt64Ty();
     auto*              pad_ty = llvm::ArrayType::get(i8, sizeof(rt_string) - sizeof(rt_string_heap) - 1);
     auto*              ty     = llvm::StructType::get(ctx_, { raw_ptr_ty(), i64, i64, pad_ty, i8 }, /*isPacked=*/true);
-    const std::string& path   = tree_[anchor].path;
+    const std::string& path   = hier ? tree_[anchor].hier_path : tree_[anchor].path;
     llvm::Module&      root   = root_env_.llmod;
 
     llvm::Constant* text  = llvm::ConstantDataArray::getString(ctx_, path, /*AddNull=*/true);
@@ -1545,18 +1547,18 @@ llvm::GlobalVariable* DesignEmitter::inst_path_global(uint32_t anchor) {
     return slot;
 }
 
-llvm::Value* BodyEmitter::inst_path_handle(uint32_t scope) {
+llvm::Value* BodyEmitter::inst_path_handle(uint32_t scope, bool hier) {
     const uint32_t anchor = design_.tree_.of_scope(scope);
     if (anchor == InstanceTree::none) {
         internal_error("internal: inst_path in a body that belongs to no instance");
     }
     if (own_ctx_ != nullptr && anchor == own_anchor_) {
-        return ctx_field(anchor, RecordPart::Name);
+        return ctx_field(anchor, hier ? RecordPart::HierName : RecordPart::Name);
     }
     if (own_anchor_ != SignalSlot::no_anchor) {
         design_.taint("reads the name of an instance it has no record of");
     }
-    return design_.sym(design_.inst_path_global(anchor));
+    return design_.sym(design_.inst_path_global(anchor, hier));
 }
 
 void BodyEmitter::lower_string_concat(Index i) {
