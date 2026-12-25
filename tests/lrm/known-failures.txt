@@ -636,7 +636,6 @@ bug "vcd_files/dumpfile_integral" #383 legal code rejected, and #62 `$dumpvars` 
 bug "vcd_files/event_merge" #832 VCD: a dumped event keeps the object it named at `$dumpvars`
 bug "vcd_files/scope_function" #1032 VCD: the return variable of a static function is missing when the body only writes it
 bug "vcd_files/undone_change" #839 VCD: a variable that changes and returns in a step is not written
-bug "vcd_files/version_literal" #768 VCD: $version does not show the $dumpfile call
 bug "time_and_simulation_control/finish_out_of_range" #826 `$finish(3)` is accepted with a warning, not refused
 bug "time_and_simulation_control/printtimescale_root_unit" #827 the global precision ignores a `timescale no element follows
 bug "time_and_simulation_control/timeformat_out_of_range" #576 `$timeformat` accepts units and precision numbers outside the legal range
@@ -1074,7 +1073,6 @@ bug "virtual_interfaces/static_property_method" #432 the static property of the 
 bug "virtual_interfaces/handle_string_wakes_name" #276 a write through a handle does not wake a waiter by name
 bug "virtual_interfaces/handle_delayed_element_wakes_name" #510 a timed write through a handle in shared code
 bug "virtual_interfaces/object_wait_own_class" #430 properties after a waited one are read at the wrong place
-bug "vcd_files/version_variable" #768 VCD: $version does not show the $dumpfile call
 bug "file_output_and_string_formatting/runtime_scope" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
 bug "file_output_and_string_formatting/runtime_strength" TODO: %v strength format
 refused "packages/package_checker" TODO: Checkers
