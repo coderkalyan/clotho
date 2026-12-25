@@ -397,11 +397,14 @@ void report_violation(const ir::ScheduleViolation& v, std::vector<Diagnostic>& o
                         .diagnostic());
         return;
     }
+    // `at` is the statement itself when the thread writes it (site == at), else the call.
+    const std::string what = "nonblocking assignment, `->>`, clocking drive or fork..join_none; LRM 13.4.4";
+    const std::string tail =
+      std::string(ir::describe(kind).name) + ", which is not a thread of an initial or always procedure";
     Diagnostic d = LowerError{
         ErrorReason::Illegal,
-        "a function that schedules an event (nonblocking assignment, `->>`, clocking drive or "
-        "fork..join_none; LRM 13.4.4) is called from " +
-          std::string(ir::describe(kind).name) + ", which is not a thread of an initial or always procedure",
+        site == at ? "a statement that schedules an event (" + what + ") is in " + tail
+                   : "a function that schedules an event (" + what + ") is called from " + tail,
         ir::SourceSpan{ at, at }
     }.diagnostic();
     if (site != at) {
