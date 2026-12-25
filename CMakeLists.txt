@@ -491,6 +491,12 @@ FetchContent_Declare(
   # it and it cannot name one. slang looked in the subroutine first. The labels of an
   # enum type that a formal declares inline stay visible. Not upstream.
   #
+  # slang-defparam-instance-array: LRM 23.10.1 allows a `defparam` anywhere in the
+  # design. slang's search for defparams and binds skipped instance arrays, so one
+  # inside an element was ignored. The same clause lets such a `defparam` change
+  # nothing outside its element, which slang checked against the whole array. Not
+  # upstream.
+  #
   # slang-matching-type-hash: LRM 8.25 makes specializations over matching types
   # (6.22.1) one class. slang compared their hashes first, which told `int` from
   # `bit signed [31:0]` and one declaration of `virtual I` from another. It also checked

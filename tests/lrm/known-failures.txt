@@ -172,8 +172,7 @@ bug "parameters/class_scope_type_param_illegal" #504 illegal code accepted
 bug "parameters/const_from_variable_illegal" #504 illegal code accepted
 bug "parameters/defparam_array_port_width_illegal" #504 illegal code accepted
 bug "parameters/defparam_rhs_package_illegal" #504 illegal code accepted
-bug "parameters/defparam_sibling_array_instance_illegal" #504 illegal code accepted
-bug "parameters/instance_array_params" #550 defparam inside an instance array
+bug "parameters/defparam_sibling_array_instance_illegal" #114 the first defparam wins
 bug "parameters/no_default_defparam_illegal" #504 illegal code accepted
 bug "parameters/program_defparam" #383 legal code rejected
 bug "parameters/type_param_hierarchical_illegal" #504 illegal code accepted
@@ -236,7 +235,6 @@ bug "programs/illegal_anonymous_reads_program" #504 illegal code accepted
 bug "programs/port_design_change" #584 a shared net resolves in Reactive
 bug "programs/program_defparam" #383 legal code rejected
 bug "class_objects/this_in_initializer" #504 illegal code accepted
-bug "class_inheritance/const_instance_in_subclass" #504 illegal code accepted
 bug "class_inheritance/const_instance_twice" #504 illegal code accepted
 bug "class_inheritance/local_name_outer" #383 legal code rejected
 bug "class_inheritance/override_const_ref" #504 illegal code accepted
@@ -439,7 +437,6 @@ bug "covergroups/block_event_objects" #383 legal code rejected
 bug "covergroups/derived_overrides_cross" #383 legal code rejected, and #117 `covergroup extends` hides inherited coverpoints, and TODO: Functional coverage beyond constant integral bins sampled by one event
 bug "covergroups/derived_overrides_default" #117 `covergroup extends` hides inherited coverpoints, and #117 `covergroup extends` hides inherited coverpoints
 bug "covergroups/embedded_this" #383 legal code rejected, and TODO: Functional coverage beyond constant integral bins sampled by one event
-bug "covergroups/illegal_assign_in_derived_new" #504 illegal code accepted
 bug "coverpoint_value_bins/bins_array_in_list" #383 legal code rejected
 bug "coverpoint_value_bins/bins_function_state" #504 illegal code accepted
 bug "coverpoint_value_bins/set_name_visibility" #383 legal code rejected, and TODO: Functional coverage beyond constant integral bins sampled by one event

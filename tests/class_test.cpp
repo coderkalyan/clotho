@@ -2257,6 +2257,46 @@ TEST_CASE("extern function new with default inherits base constructor arguments 
                   no_base.diagnostic_text());
 }
 
+// LRM 8.19: an instance constant is assigned only in the constructor of the class that declares
+// it. A constructor of another class, a derived one included, may not assign it, nor may a
+// method call that changes it.
+TEST_CASE("an instance constant is assigned only by a constructor of its own class") {
+    CHECK(fails(R"(
+        class A; const int q[$]; function new(); q.push_back(1); endfunction endclass
+        class B; function new(A a); a.q.push_back(2); endfunction endclass
+        module t; initial begin A a; B b; a = new; b = new(a); end endmodule
+    )")
+            .find("read-only variable") != std::string::npos);
+
+    CHECK(fails(R"(
+        class A; const int v; function new(); v = 1; endfunction endclass
+        class B; function new(A a); a.v = 2; endfunction endclass
+        module t; initial begin A a; B b; a = new; b = new(a); end endmodule
+    )")
+            .find("read-only variable") != std::string::npos);
+
+    CHECK(fails(R"(
+        class A; const int v; endclass
+        class D extends A; function new(); super.new(); v = 3; endfunction endclass
+        module t; initial begin D d; d = new; end endmodule
+    )")
+            .find("read-only variable") != std::string::npos);
+
+    CHECK(run_capture(R"(
+        module t;
+            class A;
+                const int v;
+                const int q[$];
+                function new(); v = 1; q.push_back(1); endfunction
+            endclass
+            initial begin
+                A a = new;
+                $display("%0d %p", a.v, a.q);
+            end
+        endmodule
+    )") == "1 '{1}\n");
+}
+
 // LRM 8.23: `A::f()` names A's version of the method, as `super.f()` does (LRM 8.15), so it
 // does not dispatch on the object. `f()` and `this.f()` stay virtual, and so does a call through
 // a handle, which `super.obj.f()` is: the handle's object decides.

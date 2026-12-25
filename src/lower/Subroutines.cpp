@@ -1166,12 +1166,21 @@ void Lowerer::apply_time_scale(const Scope& scope) {
 // LRM 25.9. The call names a subroutine of the handle's interface type; which body it runs
 // is up to the handle, so the call gets the types of the subroutine here and the bodies
 // later (build_vif_targets).
-uint32_t Lowerer::vif_method(const SubroutineSymbol& sub) {
+uint32_t Lowerer::vif_method(const CallExpression& call, const SubroutineSymbol& sub) {
     const slang::ast::InstanceBodySymbol* iface = interface_of(sub);
     if (iface == nullptr) {
         internal_error("internal: a subroutine called through a virtual interface is outside an interface body");
     }
-    const auto&           body = *iface;
+    const auto& body = *iface;
+    // The handle's record is that of its own instance, which a nested instance's subroutine
+    // would be run on (vif_member_signal refuses a member of one for the same reason).
+    if (const slang::ast::InstanceBodySymbol* named = vif_named_body(*call.thisClass());
+        named != nullptr && !named->hasSameType(body)) {
+        unsupported("a call of '" + std::string(sub.name) +
+                    "' through a virtual interface is not supported: it is a subroutine of interface '" +
+                    std::string(body.getDefinition().name) + "' instantiated inside '" +
+                    std::string(named->getDefinition().name) + "', a separate instance the handle does not name");
+    }
     std::vector<uint32_t> path = member_ordinal_path(sub, body);
     for (uint32_t m = 0; m < vif_defs_->methods.size(); ++m) {
         const VifMethod& known = vif_defs_->methods[m];
@@ -2159,7 +2168,7 @@ std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, 
     // formal-side guards (e.g. ref-arg restrictions) before arg marshaling. A
     // virtual call instead sources its callee from the vtable below, never
     // function_id(sub), which would lower slang's degenerate pure subroutine.
-    const std::optional<uint32_t> method    = is_vif_call(call) ? std::optional{ vif_method(sub) } : std::nullopt;
+    const std::optional<uint32_t> method    = is_vif_call(call) ? std::optional{ vif_method(call, sub) } : std::nullopt;
     const ir::FunctionId          direct_id = is_virtual || method ? ir::FunctionId{} : function_id(sub);
 
     const auto formals = sub.getArguments();
@@ -2228,7 +2237,7 @@ void Lowerer::lower_task_call(const CallExpression&    call,
     // backend threads the calling thread's report generation through the call (a published
     // global, read at the task's entry), and a task that waits flushes it where it resumes
     // (flush_deferred_on_resume).
-    const std::optional<uint32_t> method     = is_vif_call(call) ? std::optional{ vif_method(sub) } : std::nullopt;
+    const std::optional<uint32_t> method = is_vif_call(call) ? std::optional{ vif_method(call, sub) } : std::nullopt;
     const ir::FunctionId          id         = is_virtual || method ? ir::FunctionId{} : function_id(sub);
     const auto           formals    = sub.getArguments();
     const auto           actuals    = call.arguments();
