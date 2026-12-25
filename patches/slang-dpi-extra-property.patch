@@ -1,0 +1,70 @@
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index 91608823d..5bbb966e7 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -170,6 +170,7 @@ error InOutDefaultSkew "inout direction for default skew not allowed"
+ error GlobalClockingEmpty "global clocking block cannot declare items"
+ error ClockingNameEmpty "expected clocking block name"
+ error ExpectedDPISpecString "expected DPI spec string"
++error UnexpectedDPIProperty "unexpected '{}' property in DPI declaration"
+ error ParseTreeTooDeep "language constructs are too deeply nested"
+ error MissingModportPortDirection "modport port declaration is missing direction specifier"
+ error CaseStatementEmpty "{} statement has no items"
+diff --git a/source/parsing/Parser_members.cpp b/source/parsing/Parser_members.cpp
+index 3edb85a9b..c4be3348a 100644
+--- a/source/parsing/Parser_members.cpp
++++ b/source/parsing/Parser_members.cpp
+@@ -2469,12 +2469,26 @@ DPIImportSyntax& Parser::parseDPIImport(AttrList attributes) {
+     if (peek(TokenKind::ContextKeyword) || peek(TokenKind::PureKeyword))
+         property = consume();
+ 
++    // IEEE 1800-2023 35.5.4 allows at most one import property; skip any extra so
++    // the following prototype is not reparsed as a member definition.
++    auto skipExtraProperties = [this]() {
++        while (peek(TokenKind::ContextKeyword) || peek(TokenKind::PureKeyword)) {
++            auto tok = peek();
++            addDiag(diag::UnexpectedDPIProperty, tok.range())
++                << LexerFacts::getTokenKindText(tok.kind);
++            skipToken(std::nullopt);
++        }
++    };
++    skipExtraProperties();
++
+     Token c_identifier, equals;
+     if (peek(TokenKind::Identifier)) {
+         c_identifier = consume();
+         equals = expect(TokenKind::Equals);
+     }
+ 
++    skipExtraProperties();
++
+     auto& method = parseFunctionPrototype(
+         SyntaxKind::Unknown, FunctionOptions::AllowImplicitReturn | FunctionOptions::IsPrototype);
+ 
+@@ -2490,12 +2504,26 @@ DPIExportSyntax& Parser::parseDPIExport(AttrList attributes) {
+     Token keyword = consume();
+     Token specString = parseDPISpecString();
+ 
++    // IEEE 1800-2023 35.5.4 and 35.7 allow no property on an export; skip any so
++    // the following `function` or `task` is not reparsed as a member definition.
++    auto skipProperties = [this]() {
++        while (peek(TokenKind::ContextKeyword) || peek(TokenKind::PureKeyword)) {
++            auto tok = peek();
++            addDiag(diag::UnexpectedDPIProperty, tok.range())
++                << LexerFacts::getTokenKindText(tok.kind);
++            skipToken(std::nullopt);
++        }
++    };
++    skipProperties();
++
+     Token c_identifier, equals;
+     if (peek(TokenKind::Identifier)) {
+         c_identifier = consume();
+         equals = expect(TokenKind::Equals);
+     }
+ 
++    skipProperties();
++
+     Token functionOrTask;
+     if (peek(TokenKind::TaskKeyword))
+         functionOrTask = consume();

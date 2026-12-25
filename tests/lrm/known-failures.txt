@@ -797,9 +797,7 @@ bug "compiler_directives/line_number_and_file" #789 `__FILE__` prints garbage af
 bug "compiler_directives/unconnected_drive_supply" #790 a rejected directive argument is also reported as a syntax error
 bug "dpi/call_named_unnamed" #794 binding an unnamed formal by name crashes the compiler
 bug "dpi/export_of_import" #383 legal code rejected
-bug "dpi/export_property" #795 a property on a DPI declaration causes errors on later lines
 bug "dpi/import_no_result_type" #504 illegal code accepted
-bug "dpi/import_two_properties" #795 a property on a DPI declaration causes errors on later lines
 bug "dpi/result_enum" #383 legal code rejected
 bug "dpi/signature_agree" #383 legal code rejected
 bug "dpi/signature_packed_bounds" #504 illegal code accepted

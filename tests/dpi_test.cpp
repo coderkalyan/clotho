@@ -455,6 +455,110 @@ TEST_CASE("DPI export: unsupported forms are rejected") {
     }
 }
 
+// LRM 35.5.4, 35.7: an export takes no property and an import takes at most one.
+// Extra properties are diagnosed and skipped on the declaration line instead of
+// cascading into a function-body parse error on following lines.
+TEST_CASE("DPI property errors stay on the declaration line (LRM 35.5.4, 35.7)") {
+    auto check_no_cascade = [](std::string_view src, std::string_view expected_prop) {
+        const std::string err = lower_fail(src);
+        INFO(err);
+        CHECK(err.find("unexpected '" + std::string(expected_prop) + "' property in DPI declaration") !=
+              std::string::npos);
+        CHECK(err.find("expected statement") == std::string::npos);
+        CHECK(err.find("expected 'endfunction'") == std::string::npos);
+        CHECK(err.find("expected 'endtask'") == std::string::npos);
+        CHECK(err.find("redefinition") == std::string::npos);
+    };
+
+    SUBCASE("export with context on function") {
+        check_no_cascade(R"(
+            module t;
+              function int f(int a); return a; endfunction
+              export "DPI-C" context function f;
+              initial $display("illegal");
+            endmodule)",
+                         "context");
+    }
+    SUBCASE("export with pure on function") {
+        check_no_cascade(R"(
+            module t;
+              function int f(int a); return a; endfunction
+              export "DPI-C" pure function f;
+              initial $display("illegal");
+            endmodule)",
+                         "pure");
+    }
+    SUBCASE("export with context on task") {
+        check_no_cascade(R"(
+            module t;
+              task tk(); endtask
+              export "DPI-C" context task tk;
+              initial $display("illegal");
+            endmodule)",
+                         "context");
+    }
+    SUBCASE("export with context before c_identifier") {
+        check_no_cascade(R"(
+            module t;
+              function int f(int a); return a; endfunction
+              export "DPI-C" context c_f = function f;
+              initial $display("illegal");
+            endmodule)",
+                         "context");
+    }
+    SUBCASE("export with context after c_identifier") {
+        check_no_cascade(R"(
+            module t;
+              function int f(int a); return a; endfunction
+              export "DPI-C" c_f = context function f;
+              initial $display("illegal");
+            endmodule)",
+                         "context");
+    }
+    SUBCASE("import with two properties") {
+        check_no_cascade(R"(
+            module t;
+              import "DPI-C" context pure function int g(input int a);
+              initial $display("illegal");
+            endmodule)",
+                         "pure");
+    }
+    SUBCASE("import with three properties") {
+        check_no_cascade(R"(
+            module t;
+              import "DPI-C" context pure context function int g(input int a);
+              initial $display("illegal");
+            endmodule)",
+                         "pure");
+    }
+    SUBCASE("import with two properties before c_identifier") {
+        check_no_cascade(R"(
+            module t;
+              import "DPI-C" context pure c_g = function int g(input int a);
+              initial $display("illegal");
+            endmodule)",
+                         "pure");
+    }
+    SUBCASE("import with property after c_identifier") {
+        check_no_cascade(R"(
+            module t;
+              import "DPI-C" c_g = context function int g(input int a);
+              initial $display("illegal");
+            endmodule)",
+                         "context");
+    }
+    SUBCASE("valid single-property import and property-less export still lower") {
+        const LowerResult r = lower_text(R"(
+            module t;
+              function int f(int a); return a; endfunction
+              export "DPI-C" function f;
+              import "DPI-C" context function int g(input int a);
+              initial $display("ok");
+            endmodule)");
+        CHECK_MESSAGE(r.ok, r.diagnostic_text());
+    }
+}
+
 // The export-TASK thunk's shape, which is where T1 actually lives. Four things
 // have to be true of it and none is observable from SV: the C prototype returns
 // i32 (LRM 35.8, not the SV task's void), the callee is the task COROUTINE driven
