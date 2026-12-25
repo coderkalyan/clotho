@@ -5890,6 +5890,8 @@ private:
     // since a `break` in this body cannot bind to a loop outside it, and no deferred
     // assertions of its own to flush: a body that waits is a flush point of the
     // PROCESS that called it, which the body cannot name (see lower_task_call).
+    // It also restores `cur_range_`, so a refusal the caller raises after the body is
+    // lowered points at the caller's construct, not at the body's last one.
     class FnScope {
     public:
         FnScope(Lowerer& l, FnCtx* ctx)
@@ -5898,7 +5900,8 @@ private:
           , root_(l.proc_root_block_, nullptr)
           , loop_(l.loop_, {})
           , defers_(l.proc_defers_, false)
-          , flushes_(l.proc_flushes_, false) {}
+          , flushes_(l.proc_flushes_, false)
+          , range_(l.cur_range_) {}
 
     private:
         Restore<FnCtx*>                 ctx_;
@@ -5907,6 +5910,7 @@ private:
         Restore<LoopState>              loop_;
         Restore<bool>                   defers_;
         Restore<bool>                   flushes_;
+        Restore<slang::SourceRange>     range_;
     };
 
     // The PreInit segment of the instance that declares a static, while the

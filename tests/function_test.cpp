@@ -5,6 +5,7 @@
 
 #include "Capture.h"
 #include "Lower.h"
+#include "Refusal.h"
 
 using namespace clotho;
 using test::reject;
@@ -605,4 +606,21 @@ TEST_CASE("sensitivity: a read in a declaration initializer") {
         endmodule
     )");
     CHECK(out == "woke\n4 4 3\n");
+}
+
+// LRM 13.5.2: a bit or part select is not among the actuals that may be passed by ref. The
+// refusal names the call, not the last statement of the callee's body.
+TEST_CASE("a select passed by ref is refused at the call") {
+    const LowerResult r = lower_text("module t;\n"
+                                     "  int b[4];\n"
+                                     "  function automatic void poke(ref int a[2]);\n"
+                                     "    a[0] = 7;\n"
+                                     "  endfunction\n"
+                                     "  initial begin\n"
+                                     "    poke(b[1:2]);\n"
+                                     "  end\n"
+                                     "endmodule\n");
+    const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Illegal, "ref argument actual");
+    CHECK(d.rendered.find(":7:5: error: ") != std::string::npos);
+    CHECK(d.rendered.find("\n    poke(b[1:2]);\n    ^") != std::string::npos);
 }
