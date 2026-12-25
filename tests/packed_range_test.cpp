@@ -516,30 +516,64 @@ TEST_CASE("array query functions (LRM 20.7): a constant function answers as at r
                               "00aa0000000000000003 00aaxxxxxxxxxxxxxxxx\n");
 }
 
-// LRM 20.7: a query in a constant expression needs an operand of a fixed-size type,
-// whether or not the answer depends on what it holds.
-TEST_CASE("array query functions (LRM 20.7): a constant query of a dynamically sized operand is an error") {
+// LRM 20.7 (docs/LRM_NOTES.md, note 981): a query on a variable is a constant only if the
+// outermost dimension of its first argument is fixed, whatever the number and function.
+TEST_CASE("array query functions (LRM 20.7): a constant query of a variable-sized operand is an error") {
     for (const std::string_view call : { "$size(aw, 2)",
                                          "$size(q, 5)",
                                          "$size(q, 2)",
                                          "$size(dd, 2)",
                                          "$size(ai, 2)",
-                                         "$dimensions(q)" }) {
+                                         "$dimensions(dd)",
+                                         "$size(s)" }) {
         CAPTURE(call);
-        const LowerResult r = lower_text(
-          std::format("module t; int aw[*]; int q[$]; int dd[][3]; int ai[int][3]; localparam X = {}; endmodule", call));
+        const LowerResult r = lower_text(std::format(
+          "module t; int aw[*]; int q[$]; int dd[][3]; int ai[int][3]; string s; localparam X = {}; endmodule",
+          call));
         CHECK_FALSE(r.ok);
         CHECK(r.diagnostic_text().find("not allowed in a constant expression") != std::string::npos);
     }
 }
 
-// Events are of fixed size, so their array has no second dimension to speak of: x. In a
-// constant function an answer the type gives evaluates no operand, as at run time.
-TEST_CASE("array query functions (LRM 20.7): what a constant query evaluates") {
+// The elements and inner dimensions of an operand with a fixed outermost dimension do not
+// matter, and a query on a constant is a constant.
+TEST_CASE("array query functions (LRM 20.7): which queries are constants") {
+    constexpr std::string_view src = R"(
+        interface bus_if; endinterface
+        module t;
+            class C; endclass
+            string names [3];
+            C cs [4];
+            string s2 [2][5];
+            event e [3];
+            chandle h [4];
+            virtual bus_if v [5];
+            int f2 [3][];
+            int dd [][3];
+            int ai [int][3];
+            localparam int P [] = '{1, 2};
+            typedef int T [3][];
+            localparam int N1 = $size(names), N2 = $size(cs), N3 = $size(s2, 2);
+            localparam int N4 = $size(e), NH = $size(h), NV = $size(v);
+            localparam int N7 = $size(f2), NP = $size(P), NT = $size(T);
+            localparam integer NX = $size(f2, 5);
+            // How many dimensions a string element adds is #816.
+            localparam integer NA = $dimensions(names);
+            initial begin
+                dd = new [3];
+                $display("%0d %0d %0d %0d %0d %0d", N1, N2, N3, N4, NH, NV);
+                $display("%0d %0d %0d %0d", N7, NP, NT, NX);
+                $display("%0d %0d %0d %0d", $size(dd, 2), $size(ai, 2), $dimensions(dd), $unpacked_dimensions(dd));
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "3 4 5 3 4 5\n3 2 3 x\n3 3 3 2\n");
+}
+
+// In a constant function an answer the type gives evaluates no operand, as at run time.
+TEST_CASE("array query functions (LRM 20.7): a constant function evaluates the operand as run time does") {
     constexpr std::string_view src = R"(
         module t;
-            event e [3];
-            localparam integer N = $size(e, 2);
             function automatic int f();
                 int q[$][$];
                 int i = 0;
@@ -547,10 +581,10 @@ TEST_CASE("array query functions (LRM 20.7): what a constant query evaluates") {
                 return i;
             endfunction
             localparam int C = f();
-            initial $display("%0d %0d %0d", N, C, f());
+            initial $display("%0d %0d", C, f());
         endmodule
     )";
-    CHECK(run_capture(src) == "x 0 0\n");
+    CHECK(run_capture(src) == "0 0\n");
 }
 
 // LRM 20.7: the return type is integer. A constant number types the call the same way in

@@ -4,7 +4,7 @@ what a type alone decides (IEEE 1800-2023 20.7), so that Clotho's lowering of a 
 dimension number follows both. A constant dimension that is out of range gives 'x instead
 of being rejected, only the selection of dimension 1 is restricted by an associative
 array's index type, $right of a signed index type has its sign bit clear, and a constant
-query of an operand with a dimension and a dynamically sized type needs its value. A query
+query of an operand whose outermost dimension is variable-sized needs its value. A query
 returns
 `integer`, not the index type, unless the index type is wider than 32 bits: then a 4-state
 type that holds its values (docs/LRM_NOTES.md, note 252). slang's own tests are changed
@@ -144,7 +144,7 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
  namespace slang::ast::builtins {
  
  using namespace syntax;
-@@ -191,28 +251,51 @@
+@@ -191,28 +251,29 @@
      }
  };
  
@@ -158,45 +158,25 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
 -            return nullptr;
 -        type = type->getArrayElementType();
 -    }
-+// Whether a type is dynamically sized, as $bits has it (docs of 6.24.3): a string, a
-+// resizable array, a class handle, or anything that contains one.
-+static bool isDynamicallySized(const Type& type) {
-+    auto& ct = type.getCanonicalType();
-+    if (ct.isString() || ct.isClass() || ct.isDynamicallySizedArray())
-+        return true;
- 
+-
 -    if (type->isArray() || type->isString() ||
 -        (type->isIntegral() && (!type->isScalar() || type == &argType))) {
 -        return type;
-+    if (ct.isUnpackedArray())
-+        return isDynamicallySized(*ct.getArrayElementType());
-+
-+    if (ct.isUnpackedStruct()) {
-+        for (auto field : ct.as<UnpackedStructType>().fields) {
-+            if (isDynamicallySized(field->getType()))
-+                return true;
-+        }
-     }
+-    }
 -    return nullptr;
-+    else if (ct.isUnpackedUnion()) {
-+        for (auto field : ct.as<UnpackedUnionType>().fields) {
-+            if (isDynamicallySized(field->getType()))
-+                return true;
-+        }
-+    }
-+    return false;
- }
- 
-+// IEEE 1800-2023 20.7: a query is legal in a constant expression only if the type of its
-+// operand is of fixed size. Outside a function, an operand that has a dimension and
-+// isn't is therefore evaluated, and the query fails if it has no constant value. In a
-+// constant function a call is ordinary code, which evaluates its operand only where the
-+// answer depends on it, as at run time. A data type has no value.
++// IEEE 1800-2023 20.7: a query is legal in a constant expression only if the type operator
++// applied to its operand "would be legal and return some fixed-size type". That is about
++// the outermost dimension: a string, a dynamic array, a queue or an associative array is
++// not of fixed size, while an array with a fixed outermost dimension is, whatever it holds.
++// Outside a function, an operand of the first kind is therefore evaluated, and the query
++// fails if it has no constant value. In a constant function a call is ordinary code, which
++// evaluates its operand only where the answer depends on it, as at run time. A data type
++// has no value.
 +static bool needsConstantOperand(const EvalContext& context, const Expression& operand) {
 +    return !context.inFunction() && operand.kind != ExpressionKind::DataType &&
-+           operand.type->getDimension(1) && isDynamicallySized(*operand.type);
-+}
-+
++           (operand.type->isString() || operand.type->isDynamicallySizedArray());
+ }
+ 
  class ArrayQueryFunction : public SystemSubroutine {
  public:
 -    using SystemSubroutine::SystemSubroutine;
@@ -211,7 +191,7 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
      bool isArgUnevaluated(size_t index) const final { return index == 0; }
  
      const Expression& bindArgument(size_t index, const ASTContext& context,
-@@ -230,175 +313,81 @@
+@@ -230,175 +291,81 @@
              return comp.getErrorType();
  
          // IEEE 1800-2023 20.7: an argument for which $dimensions returns 0 (a real, a
@@ -431,7 +411,7 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
              context.addDiag(diag::DynamicDimensionIndex, args[0]->sourceRange)
                  << iv << args[1]->sourceRange;
              return false;
-@@ -408,138 +397,69 @@
+@@ -408,138 +375,69 @@
      }
  };
  
@@ -618,7 +598,7 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
  
      bool isArgUnevaluated(size_t) const final { return true; }
  
-@@ -561,7 +481,7 @@
+@@ -561,7 +459,7 @@
              return badArg(context, *args[0]);
  
          // Spec says we have to disallow this case.
@@ -627,7 +607,7 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
              args[0]->kind == ExpressionKind::DataType) {
              context.addDiag(diag::QueryOnDynamicType, args[0]->sourceRange) << name;
              return comp.getErrorType();
-@@ -575,18 +495,11 @@
+@@ -575,18 +473,11 @@
          if (!noHierarchical(context, *args[0]))
              return nullptr;
  
@@ -649,7 +629,7 @@ diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs
  };
  
  void Builtins::registerQueryFuncs() {
-@@ -596,18 +509,16 @@
+@@ -596,18 +487,16 @@
      REGISTER(Bits);
      REGISTER(Typename);
      REGISTER(IsUnbounded);
@@ -760,33 +740,21 @@ diff --git a/tests/unittests/ast/EvalTests.cpp b/tests/unittests/ast/EvalTests.c
 diff --git a/tests/unittests/ast/SystemFuncTests.cpp b/tests/unittests/ast/SystemFuncTests.cpp
 --- a/tests/unittests/ast/SystemFuncTests.cpp
 +++ b/tests/unittests/ast/SystemFuncTests.cpp
-@@ -503,7 +503,7 @@
- module m;
-     logic [3:1][2:5] foo [3][][$];
- 
--    localparam int p1 = $left(foo, 4);  // fine
-+    localparam int p1 = $left(foo, 4);  // foo is of dynamic size
-     localparam int p2 = $right(foo[0]); // not constant
-     localparam int p3 = $left(foo, p2);
-     localparam int p4 = $right(foo, p2);
-@@ -572,22 +572,24 @@
+@@ -572,22 +572,21 @@
      CHECK(p24.getValue().str() == "logic[67:0]");
  
      auto& diags = compilation.getAllDiagnostics();
 -    // IEEE 1800-2023 20.7: p15 (a scalar) and p21 (a real) are legal calls.
 -    REQUIRE(diags.size() == 14);
-+    // IEEE 1800-2023 20.7: p15 (a scalar) and p21 (a real) are legal calls, and a query in a
-+    // constant expression needs an operand of a fixed-size type (p1).
-+    REQUIRE(diags.size() == 15);
++    // IEEE 1800-2023 20.7: p11 and p12 (dimensions out of range), p15 (a scalar) and
++    // p21 (a real) are legal calls.
++    REQUIRE(diags.size() == 12);
      CHECK(diags[0].code == diag::ConstEvalNonConstVariable);
--    CHECK(diags[1].code == diag::DynamicDimensionIndex);
-+    CHECK(diags[1].code == diag::ConstEvalNonConstVariable);
+     CHECK(diags[1].code == diag::DynamicDimensionIndex);
      CHECK(diags[2].code == diag::DynamicDimensionIndex);
 -    CHECK(diags[3].code == diag::DimensionIndexInvalid);
 -    CHECK(diags[4].code == diag::DimensionIndexInvalid);
-+    CHECK(diags[3].code == diag::DynamicDimensionIndex);
-+    CHECK(diags[4].code == diag::ConstEvalNonConstVariable);
-     CHECK(diags[5].code == diag::ConstEvalNonConstVariable);
+-    CHECK(diags[5].code == diag::ConstEvalNonConstVariable);
 -    CHECK(diags[6].code == diag::TooManyArguments);
 -    CHECK(diags[7].code == diag::BadSystemSubroutineArg);
 -    CHECK(diags[8].code == diag::QueryOnDynamicType);
@@ -794,15 +762,16 @@ diff --git a/tests/unittests/ast/SystemFuncTests.cpp b/tests/unittests/ast/Syste
 -    CHECK(diags[10].code == diag::TooManyArguments);
 -    CHECK(diags[11].code == diag::QueryOnDynamicType);
 -    CHECK(diags[12].code == diag::QueryOnAssociativeWildcard);
-+    CHECK(diags[6].code == diag::ConstEvalNonConstVariable);
-+    CHECK(diags[7].code == diag::TooManyArguments);
-+    CHECK(diags[8].code == diag::BadSystemSubroutineArg);
+-    CHECK(diags[13].code == diag::QueryOnAssociativeWildcard);
++    CHECK(diags[3].code == diag::ConstEvalNonConstVariable);
++    CHECK(diags[4].code == diag::TooManyArguments);
++    CHECK(diags[5].code == diag::BadSystemSubroutineArg);
++    CHECK(diags[6].code == diag::QueryOnDynamicType);
++    CHECK(diags[7].code == diag::DynamicDimensionIndex);
++    CHECK(diags[8].code == diag::TooManyArguments);
 +    CHECK(diags[9].code == diag::QueryOnDynamicType);
-+    CHECK(diags[10].code == diag::DynamicDimensionIndex);
-+    CHECK(diags[11].code == diag::TooManyArguments);
-+    CHECK(diags[12].code == diag::QueryOnDynamicType);
-     CHECK(diags[13].code == diag::QueryOnAssociativeWildcard);
-+    CHECK(diags[14].code == diag::QueryOnAssociativeWildcard);
++    CHECK(diags[10].code == diag::QueryOnAssociativeWildcard);
++    CHECK(diags[11].code == diag::QueryOnAssociativeWildcard);
  }
  
  TEST_CASE("$printtimescale, $timeunit, $timeprecision") {
