@@ -974,13 +974,13 @@ std::pair<llvm::Value*, uint32_t> Emitter::mem_inner_dims(Ref array_type) {
 
 // LRM 21.4, 21.3.4.4, 7.4.5, 7.10.1, 21.4.1.
 BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
-                                               Ref         type,
-                                               Ref         base_type,
-                                               uint32_t    slice,
-                                               Index       slice_base,
-                                               Index       slice_end,
-                                               const char* task,
-                                               Access      access) {
+                                                       Ref         type,
+                                                       Ref         base_type,
+                                                       uint32_t    slice,
+                                                       Index       slice_base,
+                                                       Index       slice_end,
+                                                       const char* task,
+                                                       Access      access) {
     // A task that only reads the array creates no entry and fires no change.
     const bool      writes = access != Access::Read;
     const HandleUse use    = writes ? HandleUse::Place : HandleUse::Read;
@@ -1235,7 +1235,7 @@ void BodyEmitter::lower_fread_word(Index i) {
 void BodyEmitter::lower_fread_mem(Index i) {
     const Index fdi  = ir_->payload(i).op_extra.op;
     const auto  info = ir_->extra_data<FreadMemInfo>(ir_->payload(i).op_extra.extra);
-    const MemTarget t = resolve_mem_target(
+    const MemTarget t    = resolve_mem_target(
       info.target, info.type, info.base_type, info.slice, info.slice_base, info.slice_end, "$fread", Access::Create);
 
     llvm::Value*   fd     = cast(must_of(fdi), 32, true);
@@ -1333,11 +1333,11 @@ void BodyEmitter::lower_readmem(Index i) {
     llvm::Value* start      = has_start ? i64_of(info.start) : b_.getInt64(0);
     llvm::Value* finish     = has_finish ? i64_of(info.finish) : b_.getInt64(0);
 
-    const uint32_t flags = (info.hex ? 1u : 0u) | (has_start ? 2u : 0u) | (has_finish ? 4u : 0u) |
-                           (t.four_state ? 8u : 0u) | (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
-                           (info.slice != kMemSliceNone ? 64u : 0u) | (write ? 512u : 0u) |
-                           (info.slice == kMemSliceUp || info.slice == kMemSliceDown ? 1024u : 0u);
-    const auto with_valid = [&](uint32_t bits) -> llvm::Value* {
+    const uint32_t flags      = (info.hex ? 1u : 0u) | (has_start ? 2u : 0u) | (has_finish ? 4u : 0u) |
+                                (t.four_state ? 8u : 0u) | (fname_is_str ? 16u : 0u) | (!t.four_state ? 32u : 0u) |
+                                (info.slice != kMemSliceNone ? 64u : 0u) | (write ? 512u : 0u) |
+                                (info.slice == kMemSliceUp || info.slice == kMemSliceDown ? 1024u : 0u);
+    const auto     with_valid = [&](uint32_t bits) -> llvm::Value* {
         llvm::Value* f = b_.getInt32(bits);
         if (t.valid != nullptr) {
             f = b_.CreateOr(f, b_.CreateSelect(t.valid, b_.getInt32(0), b_.getInt32(256)));
@@ -1346,7 +1346,7 @@ void BodyEmitter::lower_readmem(Index i) {
     };
 
     if (t.assoc) {
-        llvm::Value* aflags = with_valid(flags | (t.key_signed ? 128u : 0u));
+        llvm::Value* aflags  = with_valid(flags | (t.key_signed ? 128u : 0u));
         llvm::Value* changed = b_.CreateCall(RUNTIME_FN(rt_readmem_assoc),
                                              { path,
                                                path_len,

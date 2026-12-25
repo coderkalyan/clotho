@@ -1345,8 +1345,8 @@ public:
     // The index of `key` as an address; false when it is not a 64-bit signed number, which an
     // index wider than 64 bits, or an unsigned one of 64, can be.
     bool decode(const uint8_t* key, uint32_t len, int64_t& addr) const {
-        const unsigned top    = (key_width_ - 1) % 8;
-        const auto     byte   = [&](uint32_t k) {
+        const unsigned top  = (key_width_ - 1) % 8;
+        const auto     byte = [&](uint32_t k) {
             return static_cast<uint8_t>(k == 0 && key_signed_ ? key[0] ^ (1u << top) : key[k]);
         };
         const bool negative = key_signed_ && ((byte(0) >> top) & 1u) != 0;
@@ -1771,7 +1771,8 @@ void write_assoc_words(AssocWords& sink, RowOrder& order, const LoadArgs& a) {
         if (!sink.decode(key, len, addr)) {
             // A range names 64-bit addresses, so an index without one lies outside it.
             if (!a.has_start) {
-                mem_load_report(a.site, false,
+                mem_load_report(a.site,
+                                false,
                                 fmt::format("{}: an index of the array has no 64-bit address", a.task),
                                 fmt::format("its element is not written to '{}'", a.path));
             }
@@ -1955,9 +1956,15 @@ extern "C" uint32_t rt_readmem(const char*    path_buf,
             if (!given || (at >= slice_lo && at <= slice_hi)) {
                 return false;
             }
-            mem_load_report(site, true,
-                            fmt::format("{}: {} address {} is outside the {} range [{}:{}]", task, which, at,
-                                        slice ? "slice" : "memory", decl_left, decl_right),
+            mem_load_report(site,
+                            true,
+                            fmt::format("{}: {} address {} is outside the {} range [{}:{}]",
+                                        task,
+                                        which,
+                                        at,
+                                        slice ? "slice" : "memory",
+                                        decl_left,
+                                        decl_right),
                             write ? "nothing was written" : "nothing was loaded");
             return true;
         };
@@ -2090,16 +2097,26 @@ extern "C" uint32_t rt_readmem_assoc(const char*          path_buf,
     const bool path_forward = (flags & 16u) != 0;
     const bool narrow       = (flags & 32u) != 0;
     const bool key_signed   = (flags & 128u) != 0;
-    const bool write = (flags & 512u) != 0;
+    const bool write        = (flags & 512u) != 0;
     if ((flags & 256u) != 0) {
         return 0;
     }
     const std::string task = std::string(write ? "$writemem" : "$readmem") + (hex ? "h" : "b");
     const std::string path = path_forward ? std::string(path_buf, path_len) : unpack_ascii(path_buf, path_len);
 
-    RowOrder   order(inner, inner_dims);
-    AssocWords sink(handle, ops, alloc, key_width, key_signed, stride, width, z_off, four_state, narrow,
-                    order.leaves(), /*track=*/!write);
+    RowOrder       order(inner, inner_dims);
+    AssocWords     sink(handle,
+                        ops,
+                        alloc,
+                        key_width,
+                        key_signed,
+                        stride,
+                        width,
+                        z_off,
+                        four_state,
+                        narrow,
+                        order.leaves(),
+                        /*track=*/!write);
     const LoadArgs args{ hex, has_start, has_finish, start, finish, width, task, path, site };
     if (write) {
         write_assoc_words(sink, order, args);

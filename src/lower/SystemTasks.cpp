@@ -186,8 +186,7 @@ Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, hir::Builder& 
 // any integral expression and can spell `$`, the last index of `q`. It widens by its own
 // signedness, with room for the arithmetic of an indexed slice, so that an x or z bit and a
 // negative bound keep their meaning; `$` is a signed `int`.
-void Lowerer::lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b,
-                                       Access access) {
+void Lowerer::lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b, Access access) {
     t.target    = lower_lvalue(rs.value(), b, access);
     t.base_type = lower_type(*rs.value().type);
     t.slice     = ir::kMemSliceQueue;
