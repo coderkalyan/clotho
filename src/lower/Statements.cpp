@@ -2425,7 +2425,13 @@ void Lowerer::lower_case_string(const CaseStatement& c, hir::Builder& b) {
       (c.check == Check::Priority || c.check == Check::Unique) && c.defaultCase == nullptr;
     const bool needs_overlap = c.check == Check::Unique || c.check == Check::Unique0;
 
-    const ir::Index sel = lower_expr(c.expr, b);
+    // A Load of a string variable returns its storage pointer, so copy the
+    // selector into a fresh temp before any item expression can modify it
+    // (LRM 12.5).
+    const ir::SourceLoc sl       = loc(c.expr);
+    const TempCell      sel_cell = make_temp_cell(module_.pool.string_type, "case_sel");
+    b.assign(sel_cell.lv(b, sl), lower_expr(c.expr, b), sl);
+    const ir::Index sel = b.load(sel_cell.lv(b, sl), sl);
     if (!needs_overlap) {
         lower_case_string_item(c, 0, sel, no_match_report, b);
         return;
