@@ -3900,7 +3900,7 @@ Ruled by the LRM judges (Inferred).
 
 - `unique`, `min` and `max` without `with` are illegal on class handles and unpacked structures:
 the clause may be omitted only "if the relational operators (<, >, ==) are defined" for the element
-type. No passage speaks against it. Deviation: Clotho accepts class handles (#736).
+type. No passage speaks against it.
 - `unique` and `unique_index` compare bit for bit, x and z included; each NaN is its own entry and
 0.0 and -0.0 are one. The result has one entry "for each of the expression values found", and x is
 a value. Against it, 7.12.1 names `==`, not `===`.
@@ -3976,7 +3976,8 @@ Ruled by the LRM judges (Inferred).
 
 - `%s` of zero prints nothing, and the zero bytes that pad a byte array on the right are not
 printed: `byte b[0:4]` holding `hi` prints `hi`, since "leading zeros are never printed" and 5.9
-pads that side of an array. Against it, the `$value$plusargs` example shows padding.
+pads that side of an array. Against it, the `$value$plusargs` example shows padding. A zero
+  element between two characters prints as a zero byte does in a packed value (note 33).
 - `%c` prints the low byte of its argument, `B` for `16'h4142`: a conversion to fewer bits drops the
 upper ones. Against it, no sentence covers nonzero upper bits.
 - A string literal that supplies the value of a `%s` is plain text: `$display("%s", "100%d")` prints

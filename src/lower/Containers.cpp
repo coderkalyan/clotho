@@ -616,6 +616,15 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
                 "' needs a `with` clause whose value can be compared: the relational operators are not "
                 "defined for an unpacked struct or array (LRM 7.12.1, 7.12.3)");
     }
+    if ((name == "min" || name == "max" || name == "unique" || name == "unique_index") && !kty.isNumeric() &&
+        !kty.getCanonicalType().isString()) {
+        // LRM 7.12.1: min, max, unique and unique_index require relational operators
+        // (<, >, ==), which are not defined for class handles (8.4), chandles, events
+        // or virtual interfaces.
+        cur_range_ = iter_expr != nullptr ? iter_expr->sourceRange : call.sourceRange;
+        illegal("array method '" + std::string(name) +
+                "' needs a `with` clause whose value has relational operators defined (LRM 7.12.1)");
+    }
     const ir::Ref   i32   = make_int_type(32, false);
     const ir::Ref   bit1  = make_int_type(1, false);
     const ir::Index one1  = b.constant(module_.pool.put_int(bit1, 1), l);
@@ -1710,7 +1719,7 @@ ir::Index Lowerer::stream_to_string(std::span<const StreamChunk> chunks, hir::Bu
                 if (!c.elem_is_str) {
                     check_stream_byte_multiple(c.width);
                 }
-                emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
+                emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
                     const ir::Index v = b.load(elem, l);
                     if (c.elem_is_str) {
                         append_str(v);
@@ -1745,7 +1754,7 @@ ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
             const ir::Place acc_lv   = acc.lv(b, l);
             const ir::Index acc_init = b.constant(module_.pool.put_int(i32, 0), l);
             b.assign(acc_lv, acc_init, l);
-            emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
+            emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
                 const ir::Index len  = b.convert(b.unary(T::StrLen, b.load(elem, l), l), i32, true, l);
                 const ir::Place slot = acc.lv(b, l);
                 const ir::Index cur  = b.load(acc.lv(b, l), l);
