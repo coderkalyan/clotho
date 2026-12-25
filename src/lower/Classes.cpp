@@ -1065,18 +1065,9 @@ bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
     if (s == nullptr) {
         return false;
     }
-    // slang gives an expression the syntax of the parentheses around it, or of the property
-    // expression that an argument of a `let` parses as.
-    for (;;) {
-        if (const auto* paren = s->as_if<slang::syntax::ParenthesizedExpressionSyntax>()) {
-            s = paren->expression;
-        } else if (const auto* prop = s->as_if<slang::syntax::SimplePropertyExprSyntax>()) {
-            s = prop->expr;
-        } else if (const auto* seq = s->as_if<slang::syntax::SimpleSequenceExprSyntax>()) {
-            s = seq->expr;
-        } else {
-            break;
-        }
+    // slang gives an expression the syntax of the parentheses around it.
+    while (const auto* paren = s->as_if<slang::syntax::ParenthesizedExpressionSyntax>()) {
+        s = paren->expression;
     }
     if (s->kind == slang::syntax::SyntaxKind::InvocationExpression) {
         s = s->as<slang::syntax::InvocationExpressionSyntax>().left;
@@ -1095,23 +1086,6 @@ bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
         qualifier = qualifier->as<slang::syntax::ScopedNameSyntax>().right;
     }
     return qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::SuperHandle;
-}
-
-// Whether a method call runs the version of the object's class (LRM 8.20). A pure method has no
-// body (LRM 8.21), so a call that names one class's version of it has nothing to run. That is an
-// error only where the call is made: `$bits(C::f())` reads the type alone.
-bool Lowerer::dispatches_on_object(const slang::ast::CallExpression& call, const SubroutineSymbol& sub) {
-    if (!is_user_virtual(sub)) {
-        return false;
-    }
-    if (!names_class_version(call)) {
-        return true;
-    }
-    if (sub.flags.has(slang::ast::MethodFlags::Pure)) {
-        illegal("pure virtual method '" + std::string(sub.name) +
-                "' has no implementation, so 'super' or a class scope cannot call it (LRM 8.21)");
-    }
-    return false;
 }
 
 // Lower a class `new` expression (LRM 8.7): allocate + power-on the object body
