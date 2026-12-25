@@ -286,6 +286,23 @@ TEST_CASE("keyed pattern over an integer type fills bits from the MSB (LRM 7.4.1
                               "1000\n");
 }
 
+// LRM 10.9.1: an index key names the element with that index, whichever way the range runs, in a
+// constant as at run time.
+TEST_CASE("index keys of a constant array with a descending range name the elements") {
+    CHECK(run_capture(R"(
+        module m;
+            localparam int Q[1:0] = '{0:1, 1:2};
+            localparam int A[0:1] = '{0:1, 1:2};
+            localparam int N[1:0][0:1] = '{0:'{0:1, 1:2}, 1:'{0:3, 1:4}};
+            int q[1:0] = '{0:1, 1:2};
+            typedef union packed { logic [7:0] b; logic [1:0][3:0] n; } u_t;
+            u_t u = '{7:1, default:0};
+            if (Q[0] == 1) initial $display("%0d %0d %0d %0d", Q[0], Q[1], q[0], q[1]);
+            initial #1 $display("%0d %0d %0d %0d %0d %0d %h", A[0], A[1], N[0][0], N[0][1], N[1][0], N[1][1], u);
+        endmodule
+    )") == "1 2 1 2\n1 2 1 2 3 4 80\n");
+}
+
 // A constant function gives a pattern the sign of its type, as run time does (LRM 10.9).
 TEST_CASE("a pattern of a signed type is signed in a constant function") {
     CHECK(run_capture(R"(

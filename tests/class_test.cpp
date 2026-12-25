@@ -2311,6 +2311,48 @@ TEST_CASE("a call through a class scope runs the named class's method, not the o
     )") == "A A C C\ntA\ntC\nP\nI\n");
 }
 
+// LRM 8.15, 8.23: parentheses around such a call, or a cast, change nothing. The call in `f` itself
+// would never end if it ran the object's version.
+TEST_CASE("a call through super or a class scope in parentheses runs the named class's method") {
+    CHECK(run_capture(R"(
+        module t;
+            class A;
+                virtual function int f(); return 1; endfunction
+                virtual function A mk(); return null; endfunction
+            endclass
+            class B extends A;
+                virtual function int f(); return (super.f()) + 10; endfunction
+                virtual function A mk(); return this; endfunction
+                function void go();
+                    int i = 100;
+                    A h;
+                    i += (super.f());
+                    h = (A::mk());
+                    $display("%0d %0d %0d %0d", (A::f()), ((super.f())), int'(A::f()), -(A::f()));
+                    $display("%0d %0d %0d", i, h == null, (f()));
+                endfunction
+            endclass
+            B b = new;
+            initial b.go();
+        endmodule
+    )") == "1 1 1 -1\n101 1 11\n");
+}
+
+// LRM 20.6.2, 6.23: `$bits` and `type` read the type of a call and do not make it.
+TEST_CASE("a pure virtual method can be named where the call is not evaluated") {
+    CHECK(run_capture(R"(
+        virtual class C; pure virtual function byte f(); endclass
+        class D extends C;
+            virtual function byte f(); return 7; endfunction
+            function void go();
+                var type(C::f()) v = 8'h85;
+                $display("%0d %0d", $bits(C::f()), v);
+            endfunction
+        endclass
+        module t; D d = new; initial d.go(); endmodule
+    )") == "8 -123\n");
+}
+
 // LRM 8.21: a pure virtual method has no implementation, so a call that names it through `super`
 // or a class scope is an error at the call. A call through a handle or a bare name dispatches to
 // the implementation of the object, and an implementation in between is what `super` reaches.
@@ -2610,4 +2652,58 @@ TEST_CASE("class type parameter defaulting to anonymous struct or enum (LRM 8.25
         endmodule
     )");
     CHECK_FALSE(r.ok);
+}
+
+// LRM 8.25: value parameters are the same only if their types match too. A default type can depend
+// on that type, which the value does not show.
+TEST_CASE("classes with a default anonymous type differ by the types of their value parameters") {
+    CHECK(run_capture(R"(
+        class C #(parameter P = 1, type U = struct packed { logic [$bits(P)-1:0] a; });
+            static int n; U u;
+        endclass
+        module t;
+            C#(8'd5) x = new; C#(5) y = new;
+            initial begin
+                x.u = '1; y.u = '1;
+                C#(8'd5)::n = 1; C#(5)::n = 2;
+                $display("%0d %h %0d %h", $bits(x.u), x.u, $bits(y.u), y.u);
+                $display("%0d %0d", C#(8'd5)::n, C#(5)::n);
+            end
+        endmodule
+    )") == "8 ff 32 ffffffff\n1 2\n");
+}
+
+// LRM 8.25: `C#()` is one class, also where a default refers to an earlier default.
+TEST_CASE("the default specialization is one class whatever its defaults refer to") {
+    CHECK(run_capture(R"(
+        class A #(type U = struct packed { int a; }, type V = U); static int n; V v; endclass
+        class E #(type T = enum { P0, P1, P2 }, parameter T D = P2); static int n; T t = D; endclass
+        module t;
+            A a = new; A#() b;
+            E e = new; E#() f;
+            initial begin
+                b = a; b.v = 7; f = e;
+                A#()::n = 4; E#()::n = 5;
+                $display("%0d %0d %0d %0d", a.v, A#()::n, E#()::n, f.t);
+            end
+        endmodule
+    )") == "7 4 5 2\n");
+}
+
+// LRM 25.9: two handles of one interface type can be assigned to each other. Each use of the
+// interface evaluates its default type again.
+TEST_CASE("uses of an interface with a default anonymous type are one type") {
+    CHECK(run_capture(R"(
+        interface I #(type T = struct { int a; }); T v; endinterface
+        class DB #(type T = int); static int n; endclass
+        class Drv; virtual I vif; function void set(virtual I v); vif = v; endfunction endclass
+        module t;
+            virtual I v1, v2; Drv d = new;
+            initial begin
+                v2 = v1; d.set(v1);
+                DB#(virtual I)::n = 3;
+                $display("%0d %0d %0d", v2 == v1, d.vif == null, DB#(virtual I)::n);
+            end
+        endmodule
+    )") == "1 1 3\n");
 }

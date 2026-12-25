@@ -2135,6 +2135,8 @@ private:
 
     static bool names_class_version(const slang::ast::CallExpression& call);
 
+    bool dispatches_on_object(const slang::ast::CallExpression& call, const SubroutineSymbol& sub);
+
     static bool is_unpacked_array(const slang::ast::Expression& e);
 
     static bool is_unpacked_array_type(const slang::ast::Type& t);

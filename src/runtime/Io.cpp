@@ -2450,6 +2450,22 @@ void rt_dpi_unpack_logicvec(const uint32_t* in, uint32_t nchunks, uint32_t* must
     }
 }
 
+void* rt_dpi_oa_alloc(uint64_t bytes) {
+    void* const p = std::calloc(1, bytes != 0 ? bytes : 1);
+    if (p == nullptr) {
+        alloc_fatal(nullptr, rt_diag_now(), "out of memory for the C copy of a DPI open array");
+    }
+    return p;
+}
+
+void rt_dpi_oa_free(void* p) {
+    std::free(p);
+}
+
+uint32_t rt_dpi_oa_differs(const void* a, const void* b, uint64_t bytes) {
+    return std::memcmp(a, b, bytes) != 0 ? 1 : 0;
+}
+
 void rt_dpi_oa_reverse_copy(void*       dst,
                             uint32_t    dst_stride,
                             const void* src,

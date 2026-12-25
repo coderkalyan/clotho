@@ -1,0 +1,34 @@
+diff --git a/include/slang/ast/types/TypePrinter.h b/include/slang/ast/types/TypePrinter.h
+index 99e030c..44f6fab 100644
+--- a/include/slang/ast/types/TypePrinter.h
++++ b/include/slang/ast/types/TypePrinter.h
+@@ -128,6 +128,9 @@ private:
+     void printAKA(const Type& type);
+ 
+     std::unique_ptr<FormatBuffer> buffer;
++
++    // The generic classes whose parameters are being printed.
++    std::vector<const ClassType*> openClasses;
+ };
+ 
+ /// A diagnostic argument formatter specifically for formatting types.
+diff --git a/source/ast/types/TypePrinter.cpp b/source/ast/types/TypePrinter.cpp
+index b5a3d46..3850b61 100644
+--- a/source/ast/types/TypePrinter.cpp
++++ b/source/ast/types/TypePrinter.cpp
+@@ -388,8 +388,14 @@ void TypePrinter::visit(const ClassType& type, std::string_view) {
+     if (options.typenameStyle)
+         printScope(type.getParentScope());
+     buffer->append(type.name);
+-    if (type.genericClass)
++
++    // A default type can refer to the class itself, as in `class C #(type T = struct { C#() c; })`:
++    // inside its own parameters the name stands alone.
++    if (type.genericClass && std::ranges::find(openClasses, &type) == openClasses.end()) {
++        openClasses.push_back(&type);
+         appendParameters(type.genericParameters, false);
++        openClasses.pop_back();
++    }
+ }
+ 
+ void TypePrinter::visit(const CovergroupType& type, std::string_view) {

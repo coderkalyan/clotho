@@ -1,0 +1,44 @@
+diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
+index 8fbf1cf..6b4e52a 100644
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -1028,23 +1028,6 @@ Expression& Expression::create(Compilation& compilation, const ExpressionSyntax&
+     return *result;
+ }
+ 
+-// Whether a name reaches its member through `super`, or through a class scope: such a call
+-// names one class's version of the method (LRM 8.15, 8.23) and does not dispatch on the object.
+-static bool namesClassVersion(const NameSyntax& name) {
+-    if (name.kind != SyntaxKind::ScopedName)
+-        return false;
+-
+-    auto& scoped = name.as<ScopedNameSyntax>();
+-    if (scoped.separator.kind == TokenKind::DoubleColon)
+-        return true;
+-
+-    // `this.super.f` is `super.f` too.
+-    const NameSyntax* qualifier = scoped.left;
+-    if (qualifier->kind == SyntaxKind::ScopedName)
+-        qualifier = qualifier->as<ScopedNameSyntax>().right;
+-    return qualifier->kind == SyntaxKind::SuperHandle;
+-}
+-
+ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+                                  const InvocationExpressionSyntax* invocation,
+                                  const ArrayOrRandomizeMethodExpressionSyntax* withClause,
+@@ -1120,15 +1103,6 @@ Expression& Expression::bindName(Compilation& comp, const NameSyntax& syntax,
+                                           callRange, context);
+     }
+ 
+-    // A pure method has no body (LRM 8.21), so a call that names it through `super` or a class
+-    // scope has nothing to run.
+-    if (result.found && result.found->kind == SymbolKind::Subroutine &&
+-        result.found->as<SubroutineSymbol>().flags.has(MethodFlags::Pure) &&
+-        namesClassVersion(syntax)) {
+-        context.addDiag(diag::PureVirtualStaticCall, syntax.sourceRange()) << result.found->name;
+-        return badExpr(comp, nullptr);
+-    }
+-
+     return bindLookupResult(comp, result, invocation, withClause, context);
+ }
+ 
