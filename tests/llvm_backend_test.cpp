@@ -1933,7 +1933,7 @@ TEST_CASE("signed power lowers to valid IR") {
 // sharing disabled. Default config runs WITH sharing; the pinned expected
 // value above already covers that side.
 TEST_CASE("reused module instances: dedup off matches dedup on") {
-    const char* src = R"(
+    const char*       src = R"(
         module leaf(input wire clk, input wire [7:0] d, output reg [7:0] q, output reg [7:0] r);
             initial begin q = 8'h5a; r = 8'ha5; end
             always @(posedge clk) begin q <= d + q; r <= q ^ d; end
@@ -2084,19 +2084,23 @@ TEST_CASE("$fread start and count are words of the highest dimension") {
             logic [7:0] d  [2:0][0:3];
             integer fd, rc, i;
             initial begin
-                fd = $fopen(")") + path + R"(", "rb");
+                fd = $fopen(")") +
+                            path + R"(", "rb");
                 rc = $fread(m1, fd, 1, 1);
                 $display("rc=%0d", rc);
                 $fclose(fd);
-                fd = $fopen(")" + path + R"(", "rb");
+                fd = $fopen(")" +
+                            path + R"(", "rb");
                 rc = $fread(m2, fd, 2);
                 $display("rc=%0d", rc);
                 $fclose(fd);
-                fd = $fopen(")" + path + R"(", "rb");
+                fd = $fopen(")" +
+                            path + R"(", "rb");
                 rc = $fread(m3, fd, 0, 2);
                 $display("rc=%0d", rc);
                 $fclose(fd);
-                fd = $fopen(")" + path + R"(", "rb");
+                fd = $fopen(")" +
+                            path + R"(", "rb");
                 rc = $fread(d, fd, 1);
                 $display("rc=%0d", rc);
                 $fclose(fd);
@@ -2701,19 +2705,19 @@ TEST_CASE("$readmem and $fread into a struct member or a member of an array of s
             end
         endmodule
     )";
-    const std::string design = with_path(with_path(with_path(src, "@A6@", "clotho_readmem_st_test.hex"), "@Z@",
-                                                   "clotho_readmem_stz_test.bin"),
-                                         "@B5@", "clotho_fread_st_test.bin");
-    CHECK(run_capture(design) ==
-          "11 22 33 44 same=1 a=aaaa5555 b=1234\n"
-          "xx 11 22 xx same=1 a=aaaa5555 b=1234\n"
-          "xx 33 22 11 same=1 a=aaaa5555 b=1234\n"
-          "xx xx xx 11 same=1 a=aaaa5555 b=1234\n"
-          "xxxxxxxx/1/10 xxxxxxxx/2/11 11223344/3/12 \n"
-          "xxxxxxxx/1/10 xxxxxxxx/2/11 xxxxxxxx/3/12 \n"
-          "rc=4 11 22 33 44 same=0 a=aaaa5555 b=1234\n"
-          "0x01 1zzz\n"
-          "5 5\n");
+    const std::string design =
+      with_path(with_path(with_path(src, "@A6@", "clotho_readmem_st_test.hex"), "@Z@", "clotho_readmem_stz_test.bin"),
+                "@B5@",
+                "clotho_fread_st_test.bin");
+    CHECK(run_capture(design) == "11 22 33 44 same=1 a=aaaa5555 b=1234\n"
+                                 "xx 11 22 xx same=1 a=aaaa5555 b=1234\n"
+                                 "xx 33 22 11 same=1 a=aaaa5555 b=1234\n"
+                                 "xx xx xx 11 same=1 a=aaaa5555 b=1234\n"
+                                 "xxxxxxxx/1/10 xxxxxxxx/2/11 11223344/3/12 \n"
+                                 "xxxxxxxx/1/10 xxxxxxxx/2/11 xxxxxxxx/3/12 \n"
+                                 "rc=4 11 22 33 44 same=0 a=aaaa5555 b=1234\n"
+                                 "0x01 1zzz\n"
+                                 "5 5\n");
     std::remove("clotho_readmem_st_test.hex");
     std::remove("clotho_readmem_stz_test.bin");
     std::remove("clotho_fread_st_test.bin");
@@ -3284,7 +3288,8 @@ TEST_CASE("$fscanf parses integer fields") {
         module m;
             integer fd, n, a, b, c;
             initial begin
-                fd = $fopen(")") + path + R"(", "r");
+                fd = $fopen(")") +
+                            path + R"(", "r");
                 n = $fscanf(fd, "%d %d %h", a, b, c);
                 $display("%0d %0d %0d %0d", n, a, b, c);
                 $fclose(fd);

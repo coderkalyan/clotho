@@ -5129,7 +5129,6 @@ private:
         // Fixed: the value's bit width. Elems: one element's bit width, 0 when the
         // element is itself a string.
         uint32_t width       = 0;
-        bool     is_queue    = false;
         bool     elem_is_str = false;
     };
 
@@ -5157,7 +5156,7 @@ private:
         const ir::Ref   i32       = make_int_type(32, false);
         const TempCell  idx       = make_temp_cell(i32, "stream_i");
         const TempCell  bound     = make_temp_cell(i32, "stream_n");
-        const ir::Index size      = c.is_queue ? b.queue_size(*c.elems, c.ty, l) : b.dyn_array_size(*c.elems, c.ty, l);
+        const ir::Index size      = b.container_size(*c.elems, l);
         const ir::Place bound_lv  = bound.lv(b, l);
         const ir::Index bound_val = b.convert(size, i32, true, l);
         b.assign(bound_lv, bound_val, l);
@@ -6569,13 +6568,6 @@ private:
     bool place_in_container_payload(const Expression& e);
 
     bool container_actual_needs_temp(const Expression& actual, ir::Ref actual_ty, ir::Ref formal_ty);
-
-    void emit_container_place_copy(ir::Place     dst,
-                                   ir::Ref       dst_ty,
-                                   ir::Place     src,
-                                   ir::Ref       src_ty,
-                                   hir::Builder& b,
-                                   ir::SourceLoc l);
 
     void emit_place_copy(ir::Place dst, ir::Place src, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 

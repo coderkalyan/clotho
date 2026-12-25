@@ -204,13 +204,6 @@ void BodyEmitter::denormalize_assoc_key(llvm::Value*  kptr,
     lower_store(v, known_plane(info.wildcard ? word : key_leaf_value(word, info.key_ty), v.four_state));
 }
 
-void BodyEmitter::lower_assoc_num(Index i) {
-    const auto&  p   = ir_->payload(i).op_type;
-    llvm::Value* n =
-      b_.CreateCall(RUNTIME_FN(rt_assoc_num), { lv_handle_ptr(place(p.op, Access::Read), HandleUse::Read) });
-    set_value(i, two_val(cast(n, 32, false)));
-}
-
 // LRM 7.9.1.
 void BodyEmitter::lower_assoc_exists(Index i) {
     const auto&  p      = ir_->payload(i).op_extra;
@@ -249,25 +242,6 @@ void BodyEmitter::lower_assoc_delete_key(Index i) {
     call();
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
-}
-
-// LRM 7.9.2, 7.9.11. Keeps the pattern default.
-void BodyEmitter::lower_assoc_delete_all(Index i) {
-    const Guarded map = place(ir_->payload(i).op_type.op, Access::Existing);
-    engine_call(RUNTIME_FN(rt_assoc_delete_all),
-                { lv_handle_ptr(map, HandleUse::Mutate), design_.elem_ops_global(map.type) });
-}
-
-void BodyEmitter::lower_assoc_copy(Index i) {
-    const auto& p  = ir_->payload(i).op_extra;
-    const auto  aa = ir_->extra_data<AssocArg>(p.extra);
-    const Guarded dst = place(p.op, Access::Create);
-    engine_call(RUNTIME_FN(rt_assoc_assign),
-                { lv_handle_ptr(dst, HandleUse::Mutate),
-                  container_ptr(place(aa.arg, Access::Read), dst.type, HandleUse::Read),
-                  design_.elem_ops_global(dst.type),
-                  alloc_site_global(loc_text(i), "associative array") });
-    emit_gc_container_barrier(dst);
 }
 
 // LRM 7.9.3, 7.9.4.
