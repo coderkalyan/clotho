@@ -1463,6 +1463,21 @@ struct VifClockVar {
 };
 
 class Lowerer;
+class ConstraintBuilder;
+
+// The constraint expression being lowered into a scratch builder, for translation into a
+// model (Constraints.cpp): what lowering asks before it lowers an expression or a variable.
+struct ConstraintScope {
+    hir::Builder* scratch = nullptr;
+
+    // The value in `scratch` that stands for `e`, whose value the model is given.
+    virtual std::optional<ir::Index> input(const slang::ast::Expression& e, hir::Builder& b) = 0;
+    // The place in `scratch` that stands for `vs`, a variable of the model.
+    virtual std::optional<ir::Place> variable_place(const slang::ast::ValueSymbol& vs, hir::Builder& b) = 0;
+
+protected:
+    ~ConstraintScope() = default;
+};
 
 struct VifInstance {
     const slang::ast::InstanceBodySymbol* body  = nullptr;
@@ -1980,7 +1995,25 @@ private:
         uint32_t              mode_field = 0;
         uint32_t              mode_words = 0;
         std::vector<RandProp> props;
+        // The constraint blocks of the chain (constraint_blocks).
+        std::vector<const slang::ast::ConstraintBlockSymbol*> blocks;
     };
+    // A solve of a class's constraints as emitted: whether it succeeded, and for each of
+    // ClassRand::props that a constraint reads, its variable of the model.
+    struct ConstraintSolve {
+        ir::Index                            ok{};
+        std::vector<std::optional<uint32_t>> variables;
+    };
+    static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
+    ConstraintSolve emit_constraint_solve(const slang::ast::ClassType&                      clt,
+                                          const ClassRand&                                 rd,
+                                          ir::Place                                        body,
+                                          ir::Ref                                          class_ref,
+                                          ir::Index                                        session,
+                                          const std::function<ir::Index(const RandProp&)>& active,
+                                          hir::Builder&                                    b);
+    ConstraintScope* constraint_scope_ = nullptr;
+    friend class ConstraintBuilder;
     // The bit rand_mode keeps for one variable (get_mode, set_mode).
     struct ModeBit {
         ir::Place word;
@@ -2041,7 +2074,6 @@ private:
 
     ir::Ref rng_state_type();
 
-    static const slang::ast::Symbol* first_constraint_block(const slang::ast::ClassType& clt);
 
     ir::Ref lower_process_class(const slang::ast::ClassType& clt);
 
@@ -7489,6 +7521,7 @@ private:
     static constexpr uint64_t                                             kRandStepVisit      = 2;
     static constexpr uint64_t                                             kRandStepAssign     = 3;
     static constexpr uint64_t                                             kRandStepPost       = 4;
+    static constexpr uint64_t                                             kRandStepSolve      = 5;
     std::optional<ir::FunctionId>                                         rand_driver_;
     ankerl::unordered_dense::map<const slang::ast::ClassType*, ClassRand> class_rand_;
     // A rand property -> its rand ordinal. Design-wide like class_prop_index_ and

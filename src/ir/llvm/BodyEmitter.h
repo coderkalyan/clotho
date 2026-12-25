@@ -1398,6 +1398,8 @@ private:
 
     Guarded entry_place(const Guarded& map, std::optional<Index> key, Access access);
 
+    llvm::Constant* crv_model_global(const RandInfo& info);
+
     // A constant `rt_loc` of its own for every call: a report's repeat cap may be
     // keyed by its address.
     llvm::Constant* loc_global(const SourceText& at);

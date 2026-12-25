@@ -1302,6 +1302,16 @@ enum class RandOp : uint32_t {
     Link,       // (session, object, handle's lvalue, mode's lvalue, bit): a handle of the current object
     LinkStatic, // the same for a handle in a static variable
     SwapRng,    // (session, generator's lvalue): exchange with the called object's
+    // The constraint solve of one object (runtime/Constraints.cpp). The calls from
+    // CrvBegin to CrvSolve describe it; a variable that none of them names has no value
+    // (LRM 18.5.12). RandCtl.
+    CrvBegin,  // ()
+    CrvEnable, // (block, 1 if its constraints are in force)
+    CrvRandom, // (variable): the solver chooses it
+    CrvPut,    // (variable, value): it has this value in the call
+    // RandQuery.
+    CrvSolve,  // (session, generator's lvalue) -> 1 if solved. RandInfo::model has the model
+    CrvResult, // (session, variable) -> its value
 };
 
 // Extra payload for the two randomization session tags.
@@ -1310,8 +1320,12 @@ struct RandInfo {
     // Result type, for RandQuery only.
     Ref    type = Ref::Invalid;
     RandOp op   = RandOp::Begin;
+    // CrvSolve only: the bytes that describe the model (lower/Constraints.cpp).
+    ExtraIndex model     = {};
+    uint32_t   model_len = 0;
 
-    static constexpr auto fields = std::tuple{ &RandInfo::args, &RandInfo::type, &RandInfo::op };
+    static constexpr auto fields =
+      std::tuple{ &RandInfo::args, &RandInfo::type, &RandInfo::op, &RandInfo::model, &RandInfo::model_len };
 };
 
 // Extra payload for `randc_next`: the state of one `randc` property's cycle (LRM

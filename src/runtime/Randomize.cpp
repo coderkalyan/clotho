@@ -51,6 +51,7 @@ struct Session {
     ankerl::unordered_dense::set<const void*> statics; // static variables not to assign or follow
     uint64_t* rng        = nullptr; // the called object's generator
     uint32_t  current    = 0;       // the link of the object being visited
+    uint32_t  at         = 0;       // the last index rt_rand_at was asked for
     bool      named      = false;   // the call has arguments (LRM 18.11)
     bool      walk_again = false;
 };
@@ -127,6 +128,7 @@ extern "C" uint64_t rt_rand_begin(uint32_t named, uint64_t object, uint64_t* rng
     Session& s = g_sessions[g_depth++];
     s.links.assign(1, Link{ .object = object });
     start_walk(s);
+    s.at = 0;
     reset(s.hooked);
     reset(s.statics);
     s.rng   = rng;
@@ -185,7 +187,8 @@ extern "C" uint64_t rt_rand_rewalk(uint64_t token) {
 }
 
 extern "C" uint64_t rt_rand_at(uint64_t token, uint64_t index) {
-    const Session& s = session(token);
+    Session& s = session(token);
+    s.at       = static_cast<uint32_t>(index);
     return index < s.order.size() ? s.links[s.order[index]].object : 0;
 }
 
@@ -241,6 +244,10 @@ extern "C" void rt_rand_end(uint64_t token) {
 }
 
 namespace rt_internal {
+
+uint32_t rand_object_index(uint64_t token) {
+    return session(token).at;
+}
 
 void rand_reset() {
     g_depth = 0;

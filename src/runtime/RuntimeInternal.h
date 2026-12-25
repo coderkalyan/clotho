@@ -667,6 +667,11 @@ void event_gc_roots(void (*visit)(void* handle));
 
 // -- randomize() sessions (Randomize.cpp) --
 void rand_reset();
+// Which object of the call `token` its driver is at (rt_rand_at).
+uint32_t rand_object_index(uint64_t token);
+// Set by Constraints.cpp, so that nothing else refers to it and libcrv is linked only
+// into designs that have constraints: drops the solvers when a run starts.
+inline void (*g_crv_reset)() = nullptr;
 // The objects of the calls in progress.
 void rand_gc_roots(void (*visit)(void* handle));
 

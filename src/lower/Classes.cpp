@@ -271,13 +271,6 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     uint32_t                     object_rands = 0;
     uint32_t                     static_rands = 0;
     for (const slang::ast::ClassType* k : chain) {
-        if (const slang::ast::Symbol* block = first_constraint_block(*k)) {
-            // TODO: constraint blocks (LRM 18.5) -- step 2, the solver.
-            throw LowerError{ ErrorReason::Unsupported,
-                              "constraint block '" + std::string(block->name) + "' is not supported",
-                              to_source_span(
-                                slang::SourceRange{ block->location, block->location + block->name.size() }) };
-        }
         for (const auto& prop : k->membersOfType<slang::ast::ClassPropertySymbol>()) {
             // A static property (LRM 8.9) is ONE slot shared across all
             // instances, not part of the per-object body — it gets persistent
@@ -342,7 +335,8 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     // A class owns the generator when it has a rand property, or when something can call
     // randomize / srandom / get_randstate / set_randstate on it or on a base of it (a
     // base-typed handle may hold this class's object); see RngClasses.
-    bool owns_rng = !rand.props.empty();
+    rand.blocks   = constraint_blocks(clt);
+    bool owns_rng = !rand.props.empty() || !rand.blocks.empty();
     if (rng_classes_ != nullptr) {
         for (const slang::ast::ClassType* k : chain) {
             owns_rng = owns_rng || rng_classes_->marked.contains(k);

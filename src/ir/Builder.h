@@ -736,6 +736,8 @@ public:
     // A step of a randomize() session (RandOp); `type` is a query's result type.
     Index rand_query(RandOp op, std::span<const Operand> args, Ref type, SourceLoc loc);
     Index rand_ctl(RandOp op, std::span<const Operand> args, SourceLoc loc);
+    // RandOp::CrvSolve, with the description of the model.
+    Index crv_solve(std::span<const Operand> args, std::string_view model, Ref type, SourceLoc loc);
     // $test$plusargs(str): nonzero iff a command-line plusarg's prefix matches
     // `str`. No SSA operands.
     Index test_plusargs(std::string_view str, SourceLoc loc);
