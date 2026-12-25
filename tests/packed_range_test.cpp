@@ -421,6 +421,8 @@ TEST_CASE("array query functions (LRM 20.7): a run-time dimension number") {
             int ia [3][string];
             integer n;
             bit b;
+            real r;
+            int i = 1;
             bit signed [1:0] neg;
             logic [69:0] big;
             `define SHOW(x, n) $display("%0d %0d %0d %0d %0d %0d", $left(x, n), \
@@ -438,6 +440,8 @@ TEST_CASE("array query functions (LRM 20.7): a run-time dimension number") {
                 neg = -2; $display("%0d", $size(dd, neg));
                 big = {1'b1, 69'd1}; $display("%0d", $size(dd, big));
                 $display("%0d %0d %0d", $size(aw, 2), $dimensions(u.f), $unpacked_dimensions(u.f));
+                // The number is evaluated even where no dimension can answer.
+                $display("%0d %0d", $size(r, i++), i);
             end
         endmodule
     )";
@@ -452,7 +456,8 @@ TEST_CASE("array query functions (LRM 20.7): a run-time dimension number") {
                               "31 0 0 31 1 32\n"
                               "x x x x x x\n"
                               "x\nx\nx\n"
-                              "32 3 2\n");
+                              "32 3 2\n"
+                              "x 2\n");
 }
 
 // docs/LRM_NOTES.md note 252: a query on an associative dimension returns integer, but a

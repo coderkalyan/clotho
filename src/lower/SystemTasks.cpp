@@ -894,13 +894,15 @@ ir::Index Lowerer::lower_array_query(std::string_view      name,
                                      hir::Builder&         b,
                                      const ir::SourceLoc   l) {
     // The operand is inspected for its type, and evaluated only for the state of a
-    // variable-sized dimension. The dimension number is a value, so a call in it runs.
-    const Fold fold =
-      call.arguments().size() > 1 && has_user_call(*call.arguments()[1]) ? Fold::Runtime : Fold::Required;
-    const slang::ConstantValue cv        = fold_const(call, fold);
-    const ir::Ref              result_ty = lower_type(*call.type);
-    if (cv.isInteger()) {
-        return b.constant(svint_to_ref(cv.integer(), result_ty), l);
+    // variable-sized dimension. The dimension number is a value: unless it is a constant,
+    // it is evaluated, even where the answer does not depend on it (slang folds any
+    // number on an operand without dimensions, dropping its calls and increments).
+    const ir::Ref result_ty = lower_type(*call.type);
+    if (call.arguments().size() < 2 || fold_const(*call.arguments()[1], Fold::Runtime)) {
+        const slang::ConstantValue cv = fold_const(call, Fold::Required);
+        if (cv.isInteger()) {
+            return b.constant(svint_to_ref(cv.integer(), result_ty), l);
+        }
     }
 
     const Expression& arr = *call.arguments()[0];
