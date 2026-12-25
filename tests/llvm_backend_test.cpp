@@ -4233,6 +4233,42 @@ TEST_CASE("$fread accepts omitted start and count arguments") {
     std::remove(path);
 }
 
+// docs/LRM_NOTES.md note 55: an x or z bit in $fread's start names no element (loads nothing,
+// returns 0, leaves the file position unmoved); an x or z bit in count reads as 0.
+TEST_CASE("$fread with an x or z start or count loads nothing") {
+    const char* path = "clotho_fread_xz_test.bin";
+    write_file(path, std::string("ABCD", 4));
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, a, b, c, d, e, f, g;
+            logic [7:0] mem [0:1];
+            logic [7:0] aa [int];
+            logic [3:0] sx, sz, px, pz;
+            initial begin
+                mem = '{default: "."};
+                sx = 4'bxxxx;
+                sz = 4'bzzzz;
+                px = 4'b001x;
+                pz = 4'b001z;
+                fd = $fopen(")") + path + R"(", "rb");
+                a = $fread(mem, fd, sx);
+                b = $fread(mem, fd, sz);
+                c = $fread(mem, fd, px);
+                d = $fread(mem, fd, pz);
+                e = $fread(aa, fd, sx);
+                f = $fread(mem, fd, 0, px);
+                g = $fread(mem, fd, 0, pz);
+                $display("%0d %0d %0d %0d %0d %0d %0d %c%c %0d %c",
+                         a, b, c, d, e, f, g, mem[0], mem[1], aa.num(), $fgetc(fd));
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0 0 0 0 0 0 0 .. 0 A\n");
+    CHECK(run_capture_stderr(src).empty());
+    std::remove(path);
+}
+
 // -- Z elision --
 //
 // Signals the may-z analysis proves z-free store no z word (%logic.nz.W slots);

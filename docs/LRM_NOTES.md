@@ -811,8 +811,6 @@ address for an ascending and a descending range alike. The clause is silent on a
 bit in `start` or `count`. A `start` with one names no element, as one outside the memory:
 nothing is read and the result is 0. A `count` with one reads as 0.
 
-Deviation: Clotho reads an x or z bit of `start` as 0, as iverilog does (#799).
-
 Ruled by the LRM judges (Inferred), for `start`.
 
 `start` and `count` are unsigned when their expression is (11.8.3 widens by the operand's

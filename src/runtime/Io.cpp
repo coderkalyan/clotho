@@ -2143,7 +2143,7 @@ extern "C" int32_t rt_fread(int32_t        fd,
     // returns 0 and warns (docs/LRM_NOTES.md 55); `site` / `now` locate that warning.
     io_ensure_init();
     return read_op(fd, 0, [&](Stream& f) -> int32_t {
-        if (word_count <= 0) {
+        if (word_count <= 0 || (flags & 64u) != 0) {
             return 0;
         }
         const bool has_start = (flags & 1u) != 0;
@@ -2238,8 +2238,8 @@ extern "C" uint32_t rt_readmem_assoc(const char*          path_buf,
 // $fread into an associative array of integral index, as rt_readmem_assoc loads one: from the
 // element at `start` (default 0), at most `max_count` of them, each the bytes of its leaves
 // row-major. `flags` bit0=has_start, bit1=has_count, bit2=narrow, bit3=four_state, bit4=signed
-// index, bit5=names no array. Returns the number of bytes read; a `start` the index type does
-// not have reads nothing and warns, as for a memory.
+// index, bit5=names no array, bit6=start has x or z. Returns the number of bytes read; a
+// `start` the index type does not have reads nothing and warns, as for a memory.
 extern "C" int32_t rt_fread_assoc(int32_t              fd,
                                   rt_assoc*            handle,
                                   const rt_elem_ops*   ops,
@@ -2256,7 +2256,7 @@ extern "C" int32_t rt_fread_assoc(int32_t              fd,
                                   const rt_loc*        site) {
     io_ensure_init();
     return read_op(fd, 0, [&](Stream& f) -> int32_t {
-        if ((flags & 32u) != 0) {
+        if ((flags & (32u | 64u)) != 0) {
             return 0;
         }
         const bool has_start  = (flags & 1u) != 0;

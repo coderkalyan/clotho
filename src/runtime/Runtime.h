@@ -1963,8 +1963,8 @@ uint32_t rt_readmem_assoc(const char*          path_buf,
                           const rt_loc*        site);
 
 // rt_fread_assoc `flags`: bit0=has_start, bit1=has_count, bit2=narrow, bit3=four_state,
-// bit4=signed index, bit5=names no array. Returns the number of bytes read; a `start` the
-// index type does not have reads nothing and warns, as rt_fread does for a memory.
+// bit4=signed index, bit5=names no array, bit6=start has x or z. Returns the number of bytes
+// read; a `start` the index type does not have reads nothing and warns, as rt_fread does for a memory.
 int32_t rt_fread_assoc(int32_t              fd,
                        rt_assoc*            handle,
                        const rt_elem_ops*   ops,
