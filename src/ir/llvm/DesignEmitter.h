@@ -42,6 +42,17 @@ public:
 
     std::vector<RuntimeSymbol> runtime_symbols() const;
 
+    // Why the design was refused. After a refusal run() leaves nothing to take.
+    const std::optional<BackendError>& refused() const {
+        return refusal;
+    }
+
+    // The first shared body that differs from what an instance lowers for itself
+    // (SimulationConfig::verify_shared_code). A bug in Clotho.
+    const std::optional<BackendError>& shared_code_mismatch() const {
+        return mismatch_;
+    }
+
     stability::Layout take_stability() {
         return std::move(stability_);
     }
@@ -795,6 +806,7 @@ private:
     std::vector<std::unique_ptr<llvm::Module>> verify_modules_;
     std::vector<std::unique_ptr<ModuleEnv>>    verify_envs_;
     bool                                       verifying_       = false;
+    std::optional<BackendError>                mismatch_;
     uint64_t                                   verified_groups_ = 0;
     std::chrono::nanoseconds                   verify_time_{};
     uint64_t                                   verified_subroutines_ = 0;

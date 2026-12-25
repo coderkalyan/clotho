@@ -236,22 +236,22 @@ BuiltDesign build_modules_unoptimized(Module&                    m,
     }
 
     BuiltDesign built;
-    try {
+    {
         DesignEmitter be(m, storage_facts(m, config), ctx, *root, config, resolve);
         be.run();
-        built.modules  = be.take_unit_modules();
-        built.feedback     = be.take_feedback();
-        built.swap_entries = be.take_swap_entries();
-        built.runtime_symbols = be.runtime_symbols();
-        built.stability    = be.take_stability();
-    } catch (const BackendError& e) {
-        report_backend_error(e, resolve);
-        // The one bug reported this way is the shared-code mismatch, which check_shared_code
-        // reads as a result; a build must not go on past it.
-        if (e.reason == ErrorReason::Internal) {
+        if (const auto& refusal = be.refused()) {
+            report_backend_error(*refusal, resolve);
+            return {};
+        }
+        if (const auto& mismatch = be.shared_code_mismatch()) {
+            report_backend_error(*mismatch, resolve);
             std::abort();
         }
-        return {};
+        built.modules         = be.take_unit_modules();
+        built.feedback        = be.take_feedback();
+        built.swap_entries    = be.take_swap_entries();
+        built.runtime_symbols = be.runtime_symbols();
+        built.stability       = be.take_stability();
     }
     built.modules.insert(built.modules.begin(), std::move(root));
 
@@ -455,18 +455,17 @@ SharedCodeCheck check_shared_code(Module& m, const LocResolver& resolve) {
     if (auto refusal = check_reactive_code(m)) {
         return { SharedCodeCheck::Outcome::Refused, std::move(*refusal) };
     }
-    try {
-        DesignEmitter be(m, storage_facts(m, config), ctx, root, config, resolve);
-        be.run();
-    } catch (const BackendError& e) {
-        if (!e.message.starts_with("internal: the code shared by")) {
-            return { SharedCodeCheck::Outcome::Refused, e.message };
-        }
+    DesignEmitter be(m, storage_facts(m, config), ctx, root, config, resolve);
+    be.run();
+    if (const auto& refusal = be.refused()) {
+        return { SharedCodeCheck::Outcome::Refused, refusal->message };
+    }
+    if (const auto& mismatch = be.shared_code_mismatch()) {
         std::string where;
-        if (e.span.valid() && resolve) {
-            where = resolve(e.span).where + ": ";
+        if (mismatch->span.valid() && resolve) {
+            where = resolve(mismatch->span).where + ": ";
         }
-        return { SharedCodeCheck::Outcome::Mismatch, where + "error: " + e.message };
+        return { SharedCodeCheck::Outcome::Mismatch, where + "error: " + mismatch->message };
     }
     return {};
 }

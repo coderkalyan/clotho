@@ -110,6 +110,10 @@ void DesignEmitter::run() {
         fn_decls_[i] = declare_function(static_cast<FunctionId>(i));
     }
     plan_feedback();
+    // A refused store or profile leaves the design's tables short; the bodies need them whole.
+    if (refusal_) {
+        return;
+    }
     env_ = &root_env_;
     BodyEmitter(*this).make_vtable_entries();
     reserve_export_records();
@@ -557,6 +561,12 @@ void report_backend_error(const BackendError& e, const LocResolver& resolve) {
 
 SourceSpan DesignEmitter::current_span() const {
     return lowering_body_ != nullptr ? lowering_body_->current_span() : SourceSpan{};
+}
+
+void Emitter::refuse(std::string msg, ErrorReason reason) {
+    if (!refusal_) {
+        refusal_.emplace(reason, std::move(msg), current_span());
+    }
 }
 
 void Emitter::internal_error(std::string msg, SourceSpan span) const {

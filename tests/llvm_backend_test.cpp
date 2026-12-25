@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <llvm/ADT/STLExtras.h>
@@ -37,6 +38,7 @@
 #include "ir/Module.h"
 
 using namespace clotho;
+using test::check_backend_rejected;
 using test::run_capture;
 
 namespace {
@@ -4925,4 +4927,25 @@ a: 7 1 2
         }
     }
     CHECK((pattern == "a='{5,6,7}\nd='{1,2,3}\n" || pattern == "a='{-1:5,0:6,1:7}\nd='{1:1,0:2,-1:3}\n"));
+}
+
+// A design the backend refuses is emitted to the end before it is dropped, so whatever stands in
+// for the refused operation has to be usable by what follows it.
+TEST_CASE("a design the backend refuses is reported") {
+    constexpr std::pair<std::string_view, std::string_view> designs[] = {
+        { "typedef struct { int a[4]; string s; } S; S s[2]; int i, x[2]; "
+          "initial begin x = s[i].a[1:2]; s[i].a[1:2] = x; $display(x[0]); end",
+          "aggregate-element unpacked-array slice" },
+        { "int a[4][]; initial begin $readmemh(\"n\", a); $readmemh(\"n\", a); end", "$readmem target" },
+        { "int a[int][]; int n; initial begin n = $fread(a, 0); $display(n + 1); end", "$fread target" },
+        { "int a[2][2]; initial begin $dumpvars(0, m); $display(a[0][0]); end", "VCD dump of multidimensional" },
+        { "logic [99999:0] w; int i; initial begin w[i +: 4] <= #1 4'h3; $display(w[3:0]); end",
+          "runtime-offset select of a very wide vector" },
+        { "logic [99999:0] w; int i; initial begin w[0] <= #1 1'b1; w[i +: 4] <= 4'h3; $display(w[3:0]); end",
+          "also takes a timed nonblocking assignment" },
+    };
+    for (const auto& [body, needle] : designs) {
+        CAPTURE(body);
+        check_backend_rejected("module m; " + std::string(body) + " endmodule", needle);
+    }
 }

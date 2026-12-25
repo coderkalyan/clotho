@@ -643,8 +643,8 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
         if (info.loc == SourceLoc{ 0 }) {
             return;
         }
-        throw BackendError{ ErrorReason::Unsupported,
-                            std::string("VCD dump of ") + what + " signal '" + info.name + "' is not supported" };
+        refuse(std::string("VCD dump of ") + what + " signal '" + info.name + "' is not supported");
+        return;
     }
     const uint32_t  flags   = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (info.is_net ? RT_VCD_FLAG_NET : 0u) |
                               (s.is_real ? RT_VCD_FLAG_REAL : 0u) | hide;
@@ -661,8 +661,8 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
     // TODO: multidimensional arrays need per-dimension index naming.
     const Type& at = std::get<Type>(mod_.pool.get(info.type));
     if (form == types::VcdForm::Multidimensional) {
-        throw BackendError{ ErrorReason::Unsupported,
-                            "VCD dump of multidimensional array '" + info.name + "' is not supported" };
+        refuse("VCD dump of multidimensional array '" + info.name + "' is not supported");
+        return;
     }
     const auto  stride = static_cast<uint32_t>(layout_of(s.slot_ty).extent().bytes);
     rows.add({ .kind   = RT_VCD_ROW_ARRAY,

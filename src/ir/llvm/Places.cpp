@@ -135,7 +135,8 @@ Guarded BodyEmitter::fixed_elem_place(Guarded lv, Index at, const ElemSelect& es
 
 Guarded BodyEmitter::slice_place(Guarded lv, const ArrSlice& as) {
     if (lv.is_agg) {
-        throw BackendError{ ErrorReason::Unsupported, "aggregate-element unpacked-array slice not supported" };
+        refuse("aggregate-element unpacked-array slice not supported");
+        return lv;
     }
     lv.select_position(b_, PathStep::Kind::Slice, b_.getInt32(as.first_pos));
     return lv;

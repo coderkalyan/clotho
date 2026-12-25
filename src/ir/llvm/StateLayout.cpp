@@ -818,7 +818,7 @@ llvm::Value* BodyEmitter::ref_actual_ptr(const Guarded& g, Ref type) {
     if (!g.is_agg) {
         const bool whole = !g.masked() && is_zero_const(g.bit_off) && g.width == g.store_width;
         if (!whole) {
-            throw BackendError{ ErrorReason::Unsupported, "ref actual must be a whole variable, element or member" };
+            refuse("ref actual must be a whole variable, element or member");
         }
     }
     // A plane slot: the whole variable, `&array[idx]`, or a leaf of an aggregate.

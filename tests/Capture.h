@@ -43,6 +43,37 @@ std::string capture_stdout(Run&& run) {
     return out;
 }
 
+// Checks that `source` lowers and that the backend refuses it, writing `needle` to stderr.
+inline void check_backend_rejected(std::string_view source, std::string_view needle) {
+    const LowerResult r = lower_text(source);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    REQUIRE(r.module != nullptr);
+
+    std::FILE* tmp = std::tmpfile();
+    REQUIRE(tmp != nullptr);
+
+    std::fflush(stderr);
+    const int saved = dup(fileno(stderr));
+    dup2(fileno(tmp), fileno(stderr));
+
+    const int status = ir::run_jit(*r.module);
+
+    std::fflush(stderr);
+    dup2(saved, fileno(stderr));
+    close(saved);
+
+    std::rewind(tmp);
+    std::string err;
+    char        buf[256];
+    size_t      n;
+    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
+        err.append(buf, n);
+    }
+    std::fclose(tmp);
+    CHECK(status != 0);
+    CHECK_MESSAGE(err.find(needle) != std::string::npos, err);
+}
+
 // Runs `source`, which must compile, and returns its stdout.
 inline std::string run_capture(std::string_view                  source,
                                const ir::SimulationConfig&       config   = {},

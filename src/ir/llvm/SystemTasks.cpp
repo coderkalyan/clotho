@@ -227,9 +227,9 @@ llvm::Value* BodyEmitter::expect_handle_slot(llvm::Value* queue, llvm::Value* id
 void BodyEmitter::lower_expect_wait(Index i) {
     if (in_subroutine()) {
         // TODO: `expect` inside a task (LRM 16.17).
-        throw BackendError{ ErrorReason::Unsupported,
-                            "an `expect` inside a task or function is not supported: the process it "
-                            "blocks would resume in the Active region" };
+        refuse("an `expect` inside a task or function is not supported: the process it blocks would resume in "
+               "the Active region");
+        return;
     }
     const auto info = ir_->extra_data<ExpectInfo>(ir_->payload(i).extra);
     llvm::Value* q  = expect_queue_ptr(info.monitor);
@@ -967,21 +967,21 @@ std::pair<llvm::Value*, uint32_t> Emitter::mem_inner_dims(Ref array_type) {
 }
 
 // LRM 21.4, 21.3.4.4, 7.4.5, 7.10.1, 21.4.1.
-BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
-                                                       Ref         type,
-                                                       Ref         base_type,
-                                                       uint32_t    slice,
-                                                       Index       slice_base,
-                                                       Index       slice_end,
-                                                       const char* task,
-                                                       Access      access) {
+std::optional<BodyEmitter::MemTarget> BodyEmitter::resolve_mem_target(Index       target,
+                                                                      Ref         type,
+                                                                      Ref         base_type,
+                                                                      uint32_t    slice,
+                                                                      Index       slice_base,
+                                                                      Index       slice_end,
+                                                                      const char* task,
+                                                                      Access      access) {
     // A task that only reads the array creates no entry and fires no change.
     const bool      writes = access != Access::Read;
     const HandleUse use    = writes ? HandleUse::Place : HandleUse::Read;
     const Guarded   g      = place(target, access);
     if (g.is_string) {
-        throw BackendError{ ErrorReason::Unsupported,
-                            std::string(task) + " target is an array of strings, which is not supported" };
+        refuse(std::string(task) + " target is an array of strings, which is not supported");
+        return std::nullopt;
     }
     emit_bounds_reports(g, writes);
 
@@ -1002,8 +1002,8 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     uint32_t          width;
     if (flat) {
         if (!g.is_signal || !design_.slot_of(g.sig).is_array) {
-            throw BackendError{ ErrorReason::Unsupported,
-                                std::string(task) + " target is not a memory held in a module signal" };
+            refuse(std::string(task) + " target is not a memory held in a module signal");
+            return std::nullopt;
         }
         slot_ty    = g.slot_ty;
         four_state = g.four_state;
@@ -1013,17 +1013,17 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
         const Ref  leaf = types::leaf_type(mod_.pool, container ? named_ty.element : type);
         const Type lt   = std::get<Type>(mod_.pool.get(leaf));
         if (lt.kind == Type::Kind::DynArray || lt.kind == Type::Kind::Queue || lt.kind == Type::Kind::Assoc) {
-            throw BackendError{ ErrorReason::Unsupported,
-                                std::string(task) + " target is an array of dynamic arrays, queues or associative "
-                                                    "arrays, which is not supported" };
+            refuse(std::string(task) +
+                   " target is an array of dynamic arrays, queues or associative arrays, which is not supported");
+            return std::nullopt;
         }
         const bool plain = lt.kind == Type::Kind::Logic || lt.kind == Type::Kind::LogicNeverZ ||
                            lt.kind == Type::Kind::Bit || lt.kind == Type::Kind::PackedArray ||
                            lt.kind == Type::Kind::Real || lt.kind == Type::Kind::ShortReal ||
                            (lt.kind == Type::Kind::Struct && lt.is_packed);
         if (!plain) {
-            throw BackendError{ ErrorReason::Unsupported,
-                                std::string(task) + " target's elements are not integral or real values" };
+            refuse(std::string(task) + " target's elements are not integral or real values");
+            return std::nullopt;
         }
         const Layout lay = mod_.pool.layout(leaf);
         width            = lay.width == 0 ? 1 : lay.width;
@@ -1226,8 +1226,13 @@ void BodyEmitter::lower_fread_word(Index i) {
 void BodyEmitter::lower_fread_mem(Index i) {
     const Index fdi  = ir_->payload(i).op_extra.op;
     const auto  info = ir_->extra_data<FreadMemInfo>(ir_->payload(i).op_extra.extra);
-    const MemTarget t    = resolve_mem_target(
+    const std::optional<MemTarget> target = resolve_mem_target(
       info.target, info.type, info.base_type, info.slice, info.slice_base, info.slice_end, "$fread", Access::Create);
+    if (!target) {
+        set_value(i, two_val(b_.getInt32(0)));
+        return;
+    }
+    const MemTarget& t = *target;
 
     llvm::Value*   fd     = cast(must_of(fdi), 32, true);
     const auto     i64_of = [&](Index idx) { return cast(must_of(idx), 64, true); };
@@ -1293,14 +1298,18 @@ void BodyEmitter::lower_readmem(Index i) {
     const auto      info  = ir_->extra_data<ReadMemInfo>(ir_->payload(i).op_extra.extra);
     const Index     fname = ir_->payload(i).op_extra.op;
     const bool      write = ir_->tag(i) == Inst::Tag::WriteMem;
-    const MemTarget t     = resolve_mem_target(info.target,
-                                               info.type,
-                                               info.base_type,
-                                               info.slice,
-                                               info.slice_base,
-                                               info.slice_end,
-                                               write ? "$writemem" : "$readmem",
-                                               write ? Access::Read : Access::Create);
+    const std::optional<MemTarget> target = resolve_mem_target(info.target,
+                                                               info.type,
+                                                               info.base_type,
+                                                               info.slice,
+                                                               info.slice_base,
+                                                               info.slice_end,
+                                                               write ? "$writemem" : "$readmem",
+                                                               write ? Access::Read : Access::Create);
+    if (!target) {
+        return;
+    }
+    const MemTarget& t = *target;
 
     // LRM 21.4. Flags bit 4 skips packed-vector byte reversal for string-object filenames.
     const ValueType fty          = type_of(fname);

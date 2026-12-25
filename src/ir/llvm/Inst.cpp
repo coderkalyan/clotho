@@ -15,18 +15,7 @@ void BodyEmitter::lower_region(std::span<const Index> region) {
         const uint32_t outer_inst = std::exchange(gen_inst_, static_cast<uint32_t>(i));
         const uint32_t outer_seq  = std::exchange(gen_seq_, 0);
         const BodyEmitter* const outer_body = std::exchange(design_.lowering_body_, this);
-        try {
-            lower_inst(i);
-        } catch (BackendError& e) {
-            // Only fill an empty span so an inner instruction keeps its location.
-            if (!e.span.valid()) {
-                e.span = SourceSpan{ ir_->loc(i), ir_->end(i) };
-            }
-            gen_inst_ = outer_inst;
-            gen_seq_  = outer_seq;
-            design_.lowering_body_ = outer_body;
-            throw;
-        }
+        lower_inst(i);
         gen_inst_ = outer_inst;
         gen_seq_  = outer_seq;
         design_.lowering_body_ = outer_body;

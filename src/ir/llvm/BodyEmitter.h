@@ -1523,14 +1523,15 @@ private:
         bool       container = false;
     };
 
-    MemTarget resolve_mem_target(Index       target,
-                                 Ref         type,
-                                 Ref         base_type,
-                                 uint32_t    slice,
-                                 Index       slice_base,
-                                 Index       slice_end,
-                                 const char* task,
-                                 Access      access);
+    // Empty, with a refusal, for a target $readmem and $fread cannot load.
+    std::optional<MemTarget> resolve_mem_target(Index       target,
+                                                Ref         type,
+                                                Ref         base_type,
+                                                uint32_t    slice,
+                                                Index       slice_base,
+                                                Index       slice_end,
+                                                const char* task,
+                                                Access      access);
 
     void finish_mem_load(const MemTarget& t, llvm::Value* changed, const char* prefix);
 
