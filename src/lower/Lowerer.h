@@ -6333,7 +6333,7 @@ private:
         uint32_t                   type_goal      = 100;
         uint32_t                   goal           = 100;
         uint32_t                   at_least       = 1;
-        uint32_t                   auto_bin_max   = 64; // LRM Table 19-1's default
+        int32_t                    auto_bin_max   = 64; // LRM Table 19-1's default
         bool                       per_instance   = false;
         bool                       detect_overlap = false;
         // Read back by `h.option.get_inst_coverage`; it changes no number.
@@ -6376,6 +6376,9 @@ private:
 
     ir::Index lower_cover_option_write(const AssignmentExpression& a, const CoverOptRef& r, hir::Builder& b);
 
+    // A number outside 64 bits of either signedness.
+    using CoverWide = __int128;
+
     // The value space a coverpoint's bins live in: what `$` means, and how many
     // automatic bins 19.5.3 would create.
     struct CoverSpace {
@@ -6384,8 +6387,8 @@ private:
         bool     four      = false;
         uint64_t min       = 0;
         uint64_t max       = 0;
-        // 2^width, saturated at UINT64_MAX for a 64-bit coverpoint.
-        uint64_t cardinality = 0;
+        // 2^width.
+        CoverWide cardinality = 0;
     };
 
     // What kind of expression a folded value is: LRM 19.5 restricts the variables a
@@ -6401,7 +6404,30 @@ private:
 
     CoverSpace cover_space_of(const slang::ast::Type& t);
 
-    static uint64_t cover_trunc(int64_t v, const CoverSpace& s);
+    static uint64_t cover_cast(uint64_t v, const CoverSpace& s);
+
+    // One value of a bins range list as written.
+    struct CoverBound {
+        bool unknown   = false; // x or z bits, or a NaN
+        bool integer   = true;  // written as an integral value: not `$`, not a real
+        bool is_signed = true;
+        // The integers either side of the value; equal for an integral one.
+        CoverWide floor = 0;
+        CoverWide ceil  = 0;
+    };
+
+    CoverBound cover_bound(const Expression& e, const char* what, const CoverSpace& s);
+
+    void warn_bin_value(const Expression& e, const CoverBound& b, const CoverSpace& s);
+
+    static void cover_values_in_type(const CoverBound&            lo,
+                                     const CoverBound&            hi,
+                                     const CoverSpace&            s,
+                                     std::vector<ir::CoverRange>& out);
+
+    static void cover_merge_ranges(std::vector<ir::CoverRange>& rs, const CoverSpace& s);
+
+    static void cover_remove_excluded(ir::CoverPoint& cp, const CoverSpace& s);
 
     static bool cover_le(uint64_t a, uint64_t b, const CoverSpace& s);
 
