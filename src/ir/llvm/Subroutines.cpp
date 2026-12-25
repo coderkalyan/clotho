@@ -1273,8 +1273,8 @@ void BodyEmitter::lower_task(FunctionId id) {
     emit_pcb_acts_unlink();
     emit_fork_record_abandon();
     if (f.is_fork_child) {
-        // A fork child is a thread (LRM 9.7): publish FINISHED, re-parent children,
-        // wake `await`ers. A `disable`-ended one is KILLED.
+        // A fork child is a thread (LRM 9.7): publish FINISHED, wake `await`ers and a
+        // parent in `wait fork`. A `disable`-ended one is KILLED.
         emit_proc_disable_kill();
     }
     if (own_process) {
@@ -1754,7 +1754,7 @@ llvm::Value* BodyEmitter::build_rt_args(std::span<const Index> args, std::span<c
         const Plane   p    = value_of(args[k]);
         const ValueType t    = type_of(args[k]);
         llvm::Value*  elt  = b_.CreateConstInBoundsGEP1_32(sty, arr, k);
-        // FmtArg::is_time (signs bit 1) becomes rt_arg flags bit 3.
+        // FmtArg::unwatched (signs bit 1) becomes rt_arg flags bit 3.
         const uint32_t time_flag = (signs[k] & 2u) << 2;
         if (t.is_string) {
             // A string-object argument (%s): flag bit 1, val = the rt_string

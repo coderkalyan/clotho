@@ -1059,6 +1059,8 @@ private:
 
     void lower_queue_push(Index i, bool front);
 
+    void lower_format_p(Index i);
+
     void lower_queue_pop(Index i, bool front);
 
     void lower_queue_insert(Index i);
@@ -1333,6 +1335,8 @@ private:
     void lower_strobe_pend(Index i);
 
     void lower_reactive_pend(Index i);
+
+    void lower_monitor_on();
 
     llvm::Value* expect_queue_ptr(uint32_t monitor);
 
@@ -1641,7 +1645,8 @@ private:
 
     Plane dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w);
 
-    // The svVecVal scratch C wrote for a fixed array, to be unpacked into its slots.
+    // The C copy of a fixed array's elements, unpacked into its slots when C returns. `reverse`
+    // is a descending range; `scalar` is a named scalar, copied as its C type.
     struct OaMarshal {
         llvm::Value*      buf;
         llvm::StructType* slot; // element slot type
@@ -1650,6 +1655,8 @@ private:
         uint32_t          nch;
         bool              has_z;
         bool              is_logic;
+        bool              reverse;
+        bool              scalar;
     };
 
     // An `output` / `inout` open-array actual, finished when C returns.
@@ -1664,13 +1671,29 @@ private:
 
     OaWriteBack dpi_oa_written(const LValue& actual, llvm::Value* data, llvm::Value* bytes);
 
+    llvm::Value* dpi_oa_heap_buf(uint64_t bytes, std::vector<llvm::Value*>& heap);
+
     llvm::Value* dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool is_logic, llvm::Value* flat);
 
-    void emit_dpi_oa_pack_ir(llvm::Value* storage, llvm::Value* buf, llvm::StructType* slot,
-                             uint32_t n, uint32_t ew, uint32_t nch, bool has_z, bool is_logic);
+    void emit_dpi_oa_pack_ir(llvm::Value*      storage,
+                             llvm::Value*      buf,
+                             llvm::StructType* slot,
+                             uint32_t          n,
+                             uint32_t          ew,
+                             uint32_t          nch,
+                             bool              has_z,
+                             bool              is_logic,
+                             bool              reverse);
 
-    void emit_dpi_oa_unpack_ir(llvm::Value* buf, llvm::Value* storage, llvm::StructType* slot,
-                               uint32_t n, uint32_t ew, uint32_t nch, bool has_z, bool is_logic);
+    void emit_dpi_oa_unpack_ir(llvm::Value*      buf,
+                               llvm::Value*      storage,
+                               llvm::StructType* slot,
+                               uint32_t          n,
+                               uint32_t          ew,
+                               uint32_t          nch,
+                               bool              has_z,
+                               bool              is_logic,
+                               bool              reverse);
 
     llvm::Value* emit_svopen(llvm::Value* data, llvm::Value* left, llvm::Value* right,
                              llvm::Value* nelem, llvm::Value* elem_bytes, llvm::Value* ew,
@@ -1679,8 +1702,11 @@ private:
     llvm::Value* build_dpi_dynarray_desc(const LValue& lv, DpiCType elem_ct, ArgDir dir,
                                          std::vector<OaWriteBack>& backs);
 
-    llvm::Value* build_dpi_open_array_desc(Index a, DpiCType elem_ct, ArgDir dir,
-                                           std::vector<OaWriteBack>& backs);
+    llvm::Value* build_dpi_open_array_desc(Index                      a,
+                                           DpiCType                   elem_ct,
+                                           ArgDir                     dir,
+                                           std::vector<OaWriteBack>&  backs,
+                                           std::vector<llvm::Value*>& heap);
 
     // Save/restore (not set/clear) because import tasks can nest.
     struct DpiCallerSave {
@@ -1997,8 +2023,6 @@ private:
 
     llvm::Value* emit_abort_pending();
 
-    void emit_wait_abort_exit(llvm::BasicBlock* leave);
-
     llvm::Value* proc_arg();
 
     // The address of member `M` of the rt_proc at `pcb`.
@@ -2009,7 +2033,11 @@ private:
 
     llvm::Value* proc_pcb_slot(uint32_t proc_index);
 
-    llvm::Value* program_root_pcb(llvm::Value* inst);
+    // End what the `initial`s of program instance `inst` forked (LRM 24.3), and with
+    // `with_self` the `initial`s too (24.7).
+    void emit_program_kill(uint32_t inst, bool with_self);
+
+    llvm::GlobalVariable* program_initials_table();
 
     void emit_proc_state(uint32_t from, uint32_t to);
 
@@ -2039,7 +2067,9 @@ private:
 
     void emit_polls_with_suspend();
 
-    void lower_proc_kill(llvm::Value* target, bool with_self, bool branch_on_self = true);
+    void emit_proc_wake_marked(llvm::Value* chain);
+
+    void lower_proc_kill(llvm::Value* target, bool with_self);
 
     llvm::Value* proc_wait_node();
 
@@ -2050,6 +2080,11 @@ private:
     void emit_proc_suspend(llvm::Value* pcb);
 
     void emit_proc_resume(llvm::Value* pcb);
+
+    void emit_proc_wait_woken(llvm::Value*               detached,
+                              llvm::function_ref<void()> drop,
+                              llvm::BasicBlock*          park,
+                              llvm::BasicBlock*          done);
 
     void lower_wait_fork();
 

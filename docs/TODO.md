@@ -265,8 +265,6 @@ milestones its shapes fall in:
 - [~] **Force and procedural continuous assignment beyond a whole variable or net** (10.6.1,
   10.6.2; M2) — a force site is one unit found by a scan of procedural blocks, and only some
   store paths carry its gate.
-  - [ ] **`release` of part of a wider net force** (10.6.2) — `force n = v; release n[0];`
-    should free only bit 0; executing the release while that force is active is a fatal error.
   - [ ] **`force` of an input or inout port target** (10.6.2) — the port-copy driver does not
     honour the force.
   - [ ] **Intra-assignment timing on a write to a `force` target** (9.4.5, 10.6.2), also as a
@@ -274,8 +272,8 @@ milestones its shapes fall in:
     the deferred record carries no gate.
   - [ ] **`force` / `release` of a concatenation** (10.6.2) — a concatenation of variables, nets
     or constant net bit/part-selects as the target.
-  - [ ] **`force` / `release` of an unpacked array or aggregate net, or of one element of an
-    unpacked net array** (10.6.2) — refused.
+  - [ ] **`force` of a whole unpacked array, struct or union net, or of a member of an unpacked
+    union net** (10.6.2) — refused.
   - [ ] **`force` or procedural `assign` inside a task or function** (10.6.1, 10.6.2) — a net
     force there, and a variable `force` or `assign` that no procedural block also holds, is
     refused: the scan reads procedural blocks only.

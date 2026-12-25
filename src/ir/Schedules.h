@@ -24,7 +24,8 @@ namespace clotho::ir {
 bool schedules_event(const Module& m, const Ir& ir, Index i);
 
 // Whether a thread that may not schedule is stopped at instruction `i`: in a function it
-// calls, at any statement schedules_event names; in its own body, only at a `fork`.
+// calls, at any statement schedules_event names; in its own body, only at a `fork`. A `final`
+// block's body is a function's (LRM 9.2.3), so the caller passes `in_function` for it.
 bool forbidden_in(const Module& m, const Ir& ir, Index i, bool in_function);
 
 struct CallerDesc {

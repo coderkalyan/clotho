@@ -135,6 +135,69 @@ void dpi_oa_increment(const svOpenArrayHandle h) {
 // inout: change nothing.
 void dpi_oa_keep(const svOpenArrayHandle) {}
 
+// Bit 0: the first index is in range, bit 1: one below it is NULL, bit 2: one above the
+// last is NULL (H.12.4). The 1 bit stands for the NULL test returning false.
+int dpi_oa_null_outside(const svOpenArrayHandle h) {
+    const int lo = svLow(h, 1);
+    const int hi = svHigh(h, 1);
+    return (svGetArrElemPtr1(h, lo) != nullptr) | ((svGetArrElemPtr1(h, lo - 1) == nullptr) << 1) |
+           ((svGetArrElemPtr1(h, hi + 1) == nullptr) << 2);
+}
+
+// An index above the range leaves the value of svGetBitArrElem1VecVal alone.
+unsigned dpi_oa_get_outside(const svOpenArrayHandle h) {
+    svBitVecVal v = 0x5a;
+    svGetBitArrElem1VecVal(&v, h, svHigh(h, 1) + 1);
+    return v;
+}
+
+// Bit 0: svLow is 0, bit 1: svHigh is -1, bit 2: $increment is -1, bit 3: no element
+// pointer. These are the answers for an empty dynamic dimension (LRM 20.7).
+int dpi_oa_empty_queries(const svOpenArrayHandle h) {
+    return (svLow(h, 1) == 0) | ((svHigh(h, 1) == -1) << 1) | ((svIncrement(h, 1) == -1) << 2) |
+           ((svGetArrElemPtr1(h, 0) == nullptr) << 3);
+}
+
+// The first two elements of the array as the raw C pointer shows them: p[0] * 100 + p[2].
+int dpi_oa_raw_order(const svOpenArrayHandle h) {
+    const int* p = static_cast<const int*>(svGetArrayPtr(h));
+    return p[0] * 100 + p[2];
+}
+
+// The number of elements whose svGetArrElemPtr1 is not the raw pointer plus the C index
+// (H.7.3: element min(L,R) has C index 0).
+int dpi_oa_elem_vs_raw(const svOpenArrayHandle h) {
+    int* const p   = static_cast<int*>(svGetArrayPtr(h));
+    const int  low = svLow(h, 1);
+    int        bad = 0;
+    for (int i = low; i <= svHigh(h, 1); ++i) {
+        bad += static_cast<int*>(svGetArrElemPtr1(h, i)) != p + (i - low);
+    }
+    return bad;
+}
+
+// inout: add k + 1 to the element of C index k, through the raw pointer.
+void dpi_oa_raw_bump(const svOpenArrayHandle h) {
+    int* p = static_cast<int*>(svGetArrayPtr(h));
+    for (int k = 0; k < svSize(h, 1); ++k) {
+        p[k] += k + 1;
+    }
+}
+
+// The first chunk of element 0 in C order, through the raw pointer.
+unsigned dpi_oa_raw_first_bitvec(const svOpenArrayHandle h) {
+    return static_cast<const svBitVecVal*>(svGetArrayPtr(h))[0];
+}
+
+// The size of the array the formal is bound to.
+int dpi_oa_count(const svOpenArrayHandle h) {
+    return svSize(h, 1);
+}
+
+int dpi_sub(int x, int y) {
+    return x - y;
+}
+
 } // extern "C"
 
 namespace {
@@ -365,6 +428,127 @@ TEST_CASE("DPI import: empty dynamic-array actual reads as size 0") {
     CHECK(run_capture(src) == "0\n");
 }
 
+// svGetArrElemPtr1 is NULL for an index outside the array (H.12.4), for an ascending and a
+// descending range alike: the bit for each check is set when it holds.
+TEST_CASE("DPI import: an element pointer outside the array is NULL") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_null_outside(input int a[]);
+          int d[3];
+          int e[4:2];
+          initial begin
+            $display("%0d", dpi_oa_null_outside(d));
+            $display("%0d", dpi_oa_null_outside(e));
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "7\n7\n");
+}
+
+// svGetBitArrElem1VecVal for an index outside the array copies nothing: the C variable keeps
+// the value it had (H.12.5 is silent here; Clotho does not touch memory outside the array).
+TEST_CASE("DPI import: a packed element read outside the array leaves the value alone") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_get_outside(input bit [15:0] a[]);
+          bit [15:0] bv[0:2];
+          initial $display("%0h", dpi_oa_get_outside(bv));
+        endmodule)";
+    CHECK(run_capture(src) == "5a\n");
+}
+
+// The queries of an empty dynamic array (LRM 20.7): $low 0, $high -1, $increment -1, and no
+// element.
+TEST_CASE("DPI import: queries of an empty dynamic array") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_empty_queries(input int a[]);
+          int da[];
+          initial $display("%0d", dpi_oa_empty_queries(da));
+        endmodule)";
+    CHECK(run_capture(src) == "15\n");
+}
+
+// A descending unpacked range is laid out from its lowest index up (H.7.3): the raw pointer's
+// p[0] is f[2] and p[2] is f[4] for `int f[4:2]`, and every element pointer agrees with it.
+TEST_CASE("DPI import: a descending open array is laid out from its lowest index") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_raw_order(input int a[]);
+          import "DPI-C" function int dpi_oa_elem_vs_raw(input int a[]);
+          int f[4:2];
+          initial begin
+            f[2] = 20; f[3] = 30; f[4] = 40;
+            $display("%0d", dpi_oa_raw_order(f));   // 20 * 100 + 40
+            $display("%0d", dpi_oa_elem_vs_raw(f)); // 0 mismatches
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "2040\n0\n");
+}
+
+// An inout descending array: C adds k + 1 to the element of C index k through the raw pointer,
+// so the copy back must put each value in the element that C index names (H.7.3).
+TEST_CASE("DPI import: an inout descending array is copied back to the right elements") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function void dpi_oa_raw_bump(inout int a[]);
+          int f[4:2];
+          initial begin
+            f[2] = 20; f[3] = 30; f[4] = 40;
+            dpi_oa_raw_bump(f);
+            $display("%0d %0d %0d", f[2], f[3], f[4]);  // 21 32 43
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "21 32 43\n");
+}
+
+// A packed element of a descending array: the raw chunk of C index 0 is bv[2], the lowest index.
+TEST_CASE("DPI import: a descending packed open array is laid out from its lowest index") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_raw_first_bitvec(input bit [15:0] a[]);
+          bit [15:0] bv[4:2];
+          initial begin
+            bv[2] = 16'd1; bv[3] = 16'd2; bv[4] = 16'd3;
+            $display("%0d", dpi_oa_raw_first_bitvec(bv));  // 1
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "1\n");
+}
+
+// A 1M-element packed open array passed from a function, from a function nested in another, from a
+// task and from a continuous assignment: the marshal buffer is on the heap, not the native stack
+// (LRM 35.5.6.1).
+TEST_CASE("DPI import: a large packed open array is passed from a function, a task and an assignment") {
+    constexpr std::string_view src = R"(
+        module t;
+          import "DPI-C" function int dpi_oa_count(input logic [7:0] a[]);
+          logic [7:0] m[0:1048575];
+          int s, c, k;
+          function automatic int h(); return dpi_oa_count(m); endfunction
+          function automatic int g(); return h(); endfunction
+          task automatic t_load(); k += dpi_oa_count(m); endtask
+          function automatic void load(); s += g(); endfunction
+          assign c = g();
+          initial begin
+            m[1] = 1;
+            load();
+            t_load();
+            #1 $display("s=%0d c=%0d k=%0d", s, c, k);
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "s=1048576 c=1048576 k=1048576\n");
+}
+
+// Every formal is named, so arguments can be bound by name (LRM 35.6).
+TEST_CASE("DPI import: named arguments bind when every formal is named") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_sub(input int x, input int y);
+          initial $display("%0d", dpi_sub(.y(2), .x(9)));   // 9 - 2
+        endmodule)";
+    CHECK(run_capture(src) == "7\n");
+}
+
 // Out-of-scope constructs must fail loudly with a TODO, never silently miscompile
 // (PRINCIPLES.md). Each is a distinct guard in build_dpi_import.
 TEST_CASE("DPI import: unsupported forms are rejected") {
@@ -410,6 +594,22 @@ TEST_CASE("DPI import: unsupported forms are rejected") {
               initial void'(f(q));
             endmodule)";
         CHECK(lower_fail(src).find("open-array element type") != std::string::npos);
+    }
+    SUBCASE("a named argument to an unnamed formal (LRM 35.6)") {
+        constexpr std::string_view src = R"(
+            module m;
+              import "DPI-C" function void f(input int);
+              initial f(.a(1));
+            endmodule)";
+        CHECK(lower_fail(src).find("cannot be bound by name") != std::string::npos);
+    }
+    SUBCASE("a named argument with an unnamed formal beside it (LRM 35.6)") {
+        constexpr std::string_view src = R"(
+            module m;
+              import "DPI-C" function void f(input int, input int b);
+              initial f(1, .b(2));
+            endmodule)";
+        CHECK(lower_fail(src).find("cannot be bound by name") != std::string::npos);
     }
 }
 

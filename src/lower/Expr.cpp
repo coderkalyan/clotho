@@ -11,10 +11,21 @@ ir::Index Lowerer::lower_converted(const Expression&       operand,
                                    bool                    sign_extend,
                                    hir::Builder&           b,
                                    ir::SourceLoc           l) {
+    return convert_lowered(lower_expr(operand, b), operand, to, sign_extend, b, l);
+}
+
+// Convert `v`, the value of `operand` already lowered, to `to`. The caller lowers the
+// operand once and may test `v` before it converts (lower_cast).
+ir::Index Lowerer::convert_lowered(ir::Index               v,
+                                   const Expression&       operand,
+                                   const slang::ast::Type& to,
+                                   bool                    sign_extend,
+                                   hir::Builder&           b,
+                                   ir::SourceLoc           l) {
     const bool to_str   = to.isString();
     const bool from_str = is_string_expr(operand);
     if (to_str && from_str) {
-        return lower_expr(operand, b); // identity
+        return v; // identity
     }
     if (to_str) {
         // A literal folds at compile time (its \0 bytes dropped);
@@ -26,7 +37,7 @@ ir::Index Lowerer::lower_converted(const Expression&       operand,
         if (!operand.type->isIntegral()) {
             unsupported("unsupported conversion to string");
         }
-        return b.unary(hir::Inst::Tag::StrFromPacked, lower_expr(operand, b), l);
+        return b.unary(hir::Inst::Tag::StrFromPacked, v, l);
     }
     if (from_str) {
         // string -> packed integral: characters pack MSB-first,
@@ -34,7 +45,7 @@ ir::Index Lowerer::lower_converted(const Expression&       operand,
         if (!to.isIntegral()) {
             unsupported("unsupported conversion from string");
         }
-        return b.str_to_packed(lower_expr(operand, b), lower_type(to), l);
+        return b.str_to_packed(v, lower_type(to), l);
     }
     if (is_handle_expr(operand) && !to.getCanonicalType().isUnpackedArray()) {
         // TODO: bit-stream cast from a dynamic array / queue to a
@@ -45,7 +56,7 @@ ir::Index Lowerer::lower_converted(const Expression&       operand,
         // temporary return handle).
         unsupported("bit-stream cast from a dynamic array or queue to a packed type is not supported");
     }
-    return coerce(lower_expr(operand, b), *operand.type, lower_type(to), b, l, sign_extend);
+    return coerce(v, *operand.type, lower_type(to), b, l, sign_extend);
 }
 
 // Lower an expression as an rvalue, returning the SSA value index.
@@ -313,7 +324,9 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 // A parameterized class's value parameter accessed via an instance
                 // (`obj.param`, LRM 8.5): a compile-time constant of the
                 // specialization, independent of the object. slang cannot fold
-                // `obj.param` (obj is a runtime handle), so fold it here.
+                // `obj.param` (obj is a runtime handle), so fold it here. The handle is
+                // still evaluated for its side effects (LRM 11.3.5).
+                (void)lower_expr(ma.value(), b);
                 return b.constant(lower_param_constant(*param, *ma.type), l);
             }
             const ir::Index v = b.load(lower_member_lvalue(ma, b, l, Access::Read), l);
@@ -2202,11 +2215,18 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             // task's output actual has. Unwrap to the target.
             return lower_lvalue(expr.as<AssignmentExpression>().left(), b, access);
         case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue:
+        case ExpressionKind::HierarchicalValue: {
+            const ValueSymbol& sym = expr.as<ValueExpressionBase>().symbol;
+            if (sym.kind == SymbolKind::ClassProperty) {
+                if (const auto opt = try_lower_cover_option_lvalue(expr, b, access, l)) {
+                    return *opt;
+                }
+            }
             // A hierarchical lvalue (`top.u1.sig = …`, LRM 23.6) writes the
             // target instance's signal; the resolved symbol goes through the
             // ordinary signal path (selects below recurse to this base).
-            return value_lvalue(expr.as<ValueExpressionBase>().symbol, b, l);
+            return value_lvalue(sym, b, l);
+        }
         case ExpressionKind::ElementSelect: {
             const ElementSelectExpression& es   = expr.as<ElementSelectExpression>();
             const ir::Place                base = lower_lvalue(es.value(), b, access);
@@ -2223,8 +2243,15 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             const ir::Place              base = lower_lvalue(rs.value(), b, access);
             return lower_range_select(rs, base, b, l);
         }
-        case ExpressionKind::MemberAccess:
-            return lower_member_lvalue(expr.as<MemberAccessExpression>(), b, l, access);
+        case ExpressionKind::MemberAccess: {
+            const MemberAccessExpression& ma = expr.as<MemberAccessExpression>();
+            if (ma.member.kind == SymbolKind::ClassProperty) {
+                if (const auto opt = try_lower_cover_option_lvalue(expr, b, access, l)) {
+                    return *opt;
+                }
+            }
+            return lower_member_lvalue(ma, b, l, access);
+        }
         case ExpressionKind::Call:
             // A dynamic-array / queue-returning call is an lvalue: its result
             // handle (allocated by the backend) is read by an assignment /

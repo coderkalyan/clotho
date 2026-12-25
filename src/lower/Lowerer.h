@@ -108,6 +108,9 @@ struct LowerError {
     ErrorReason    reason;
     std::string    message;
     ir::SourceSpan span;
+    // Declaration whose failure is cached and may be rethrown; recover prints
+    // each declaration's error once while still marking the design poisoned.
+    const Symbol* decl = nullptr;
 
     [[nodiscard]] Diagnostic diagnostic(Severity severity = Severity::Error) const {
         return Diagnostic{ .severity = severity,
@@ -1789,7 +1792,9 @@ private:
             // %m and, worse, make a later `disable` believe it is inside a block
             // it is not (lower_disable searches this stack).
             named_blocks_.clear();
-            diags_.push_back(e.diagnostic());
+            if (e.decl == nullptr || reported_decls_.insert(e.decl).second) {
+                diags_.push_back(e.diagnostic());
+            }
             poisoned_ = true;
         }
     }
@@ -2014,7 +2019,7 @@ private:
 
     ir::FunctionId virtual_sig_id(const slang::ast::SubroutineSymbol& sub);
 
-    static bool is_super_call(const slang::ast::CallExpression& call);
+    static bool names_class_version(const slang::ast::CallExpression& call);
 
     static bool is_unpacked_array(const slang::ast::Expression& e);
 
@@ -2357,6 +2362,9 @@ private:
     void collapse_port_net(const PortConnection& pc, const NetSymbol& internal, const NetSymbol& external, ir::Signal target);
 
     void finalize_sim_nets();
+    // An `interconnect` port has no net type of its own (LRM 6.6.8): a dump
+    // gives that of the net it is merged with, final once finalize_sim_nets ran.
+    void describe_interconnect_ports();
 
     // A net's own net delay (LRM 28.16): its single delay-value expression and the
     // multipliers of the time unit of the module that declares the net (LRM 3.14.1),
@@ -2394,15 +2402,22 @@ private:
     ir::Signal register_signal(ir::SignalInfo info);
     ir::Signal register_hidden_signal(ir::SignalInfo info);
     ir::Signal register_hidden_signal_in(ir::InstanceScope& node, ir::SignalInfo info);
-    ir::Signal companion_signal(ir::Signal of, std::string_view suffix, ir::Ref type);
+    ir::Signal companion_signal(ir::Signal of, std::string_view suffix, ir::Ref type, bool is_net = false);
 
     ir::Signal signal_of(const ValueSymbol& sym);
 
     ir::Signal declare_local(const ValueSymbol& vs);
 
+    // What the declaration of `sym` tells a dump beyond its IR type.
+    static ir::types::VcdDecl vcd_decl_of(const ValueSymbol& sym);
+    // Sets what every signal of a declared variable or net takes from `sym`,
+    // declared in `decl`: SignalInfo::is_event, ::vcd and ::dump_scope.
+    void describe_declaration(ir::SignalInfo& info, const ValueSymbol& sym, const Scope* decl);
     // The scopes below its instance that a variable declared in `decl` is dumped
     // in (SignalInfo::dump_scope), outermost first.
-    std::vector<ir::DumpScope> dump_scope_of(const Scope* decl, const slang::ast::Type& type);
+    std::vector<ir::DumpScope> dump_scope_of(const Scope*            decl,
+                                             const slang::ast::Type& type,
+                                             ir::types::VcdVarType   declared);
     uint32_t                   unnamed_block_ordinal(const slang::ast::StatementBlockSymbol& block);
 
     static bool is_const_table_symbol(const ValueSymbol& s);
@@ -2428,23 +2443,36 @@ private:
 
     static uint8_t net_pull_strength(NetType::NetKind kind);
 
-    // A driven region of a net: an unpacked-array element band crossed with a
-    // packed bit range within one element. A packed (non-array) net uses the
-    // single element band [0, 0]; a whole-element or whole-net driver uses the
-    // full bit range [0, UINT32_MAX].
-    struct NetRegion {
-        uint64_t elem_lo, elem_hi; // linearized unpacked-element ordinals
-        uint32_t bit_lo, bit_hi;   // packed bit range within one element
-        bool     operator==(const NetRegion&) const = default;
-        // Two regions share a bit iff their element bands and their bit ranges intersect.
-        bool overlaps(const NetRegion& o) const {
-            return elem_lo <= o.elem_hi && o.elem_lo <= elem_hi && bit_lo <= o.bit_hi && o.bit_lo <= bit_hi;
+    // The bits of a net (or variable) that a chain of selects and members refers
+    // to (LRM 11.5). Its bits are numbered as one vector: unpacked array elements
+    // from the right bound of the range, unpacked struct members in declaration
+    // order, and the bits of a packed value from the LSB.
+    struct NetBits {
+        enum class Kind : uint8_t {
+            Fixed,   // exactly the bits [lo, lo + width)
+            None,    // no bit: out of range, or an index with x or z (LRM 11.5.1)
+            RunTime, // somewhere in [lo, lo + width): an index is not constant, or all of it is assumed
+        };
+        Kind     kind  = Kind::RunTime;
+        uint64_t lo    = 0;
+        uint64_t width = UINT64_MAX;
+        // Low bits of the selected value that lie below the first bit that exists.
+        uint32_t skip = 0;
+        // With Fixed: the chain goes through a member of an unpacked union.
+        bool through_union = false;
+
+        [[nodiscard]] bool overlaps(const NetBits& o) const {
+            return kind != Kind::None && o.kind != Kind::None && lo < o.lo + std::min(o.width, UINT64_MAX - o.lo) &&
+                   o.lo < lo + std::min(width, UINT64_MAX - lo);
         }
     };
 
-    static constexpr NetRegion kWholeNet{ 0, UINT64_MAX, 0, UINT32_MAX };
+    // Somewhere in all of the net (NetBits' defaults).
+    static NetBits whole_net() {
+        return NetBits{};
+    }
 
-    void record_net_driver_region(const ValueSymbol& raw, const NetRegion& reg);
+    void record_net_driver_region(const ValueSymbol& raw, const NetBits& reg);
 
     void record_net_driver_whole(const ValueSymbol& sym);
 
@@ -2460,9 +2488,18 @@ private:
 
     void record_net_driver(const Expression& lhs);
 
-    NetRegion net_region_of(const Expression& lhs, const ValueSymbol& root);
+    // The bits of `root` that `lhs`, a chain of selects and members rooted at it,
+    // refers to. `mode` is how an index is folded.
+    NetBits net_bits(const Expression& lhs, const ValueSymbol& root, Fold mode = Fold::Required);
 
-    std::optional<std::pair<uint32_t, uint32_t>> packed_bit_range(const Expression& step);
+    // The place of bits [lo, lo + width) of `whole`, a value of `type`, numbered as
+    // NetBits does. They lie within one packed leaf.
+    ir::Place bits_place(ir::Place               whole,
+                         const slang::ast::Type& type,
+                         uint64_t                lo,
+                         uint64_t                width,
+                         hir::Builder&           b,
+                         ir::SourceLoc           l);
 
     // -- Multi-driver net resolution (LRM 6.6.1, wire/tri, no strengths) --
     //
@@ -2666,25 +2703,32 @@ private:
     PcaTargets  own_pca_;
     PcaTargets* pca_ = &own_pca_;
 
-    // One `force` of a net (LRM 10.6.2), whole or a constant bit/part-select. A net
-    // has no procedural writers to gate; instead each force site contributes a
-    // range [lo, hi] whose bits the net's resolver overlays with `val` while
-    // `active` != 0 (emit_wire_resolvers). `val` is exactly range-wide. Per-site
-    // (not a single net force_val) so disjoint partial forces coexist and each
-    // releases independently.
-    struct NetForceSite {
-        ir::Signal active{ 0 }; // 2-state i32, 0 = inactive
-        ir::Signal val{ 0 };    // (hi - lo + 1)-wide forced value
-        uint32_t   lo = 0, hi = 0;
+    // Force and release of a net (LRM 10.6.2). A net has no procedural writers to
+    // gate; instead its resolver lays the forced bits over the value of its drivers
+    // (emit_wire_resolvers, the one place that does). The forced state is kept for
+    // each packed leaf of the net that a `force` statement reaches: the whole of a
+    // packed net, or one element or member of an unpacked one.
+    struct NetForceLeaf {
+        uint64_t   lo    = 0; // first bit of the net, numbered as NetBits does
+        uint32_t   width = 0;
+        ir::Signal val{ 0 };    // `width`-wide: the value of the forced bits
+        ir::Signal forced{ 0 }; // 2-state, at least 32 wide: bit i set while bit `lo + i` is forced
+        ir::Signal owner{ 0 };  // 2-state i32 [width-1:0]: which statement forced each bit last
+        ir::Signal bit{ 0 };    // 2-state i32: the counter of a loop over the bits
+        ir::Signal found{ 0 };  // 2-state i32: whether a statement still owns a bit
+        ir::Ref    owner_type{};
     };
-    // Net handle -> its force sites (in registration order; the resolver blends
-    // them in that order, exact for disjoint ranges).
-    ankerl::unordered_dense::map<uint32_t, std::vector<NetForceSite>> net_force_sites_;
+    // One `force` statement of a net. Its id in `owner` is 1 + its index.
+    struct NetForceSite {
+        NetBits    bits;     // what its select refers to
+        uint32_t   leaf = 0; // index into ForcedNet::leaves
+        ir::Signal rhs{ 0 }; // `bits.width`-wide: its right-hand side as it was last evaluated
+    };
     // A net with both a net delay (LRM 28.16) and a force site. The delay is the
     // drivers' and the force is the net's (LRM 10.6.2), so the delayed fold cannot
     // be stored into the net itself: it would land over an active force, and the
     // inertial store would take the forced value for the net's own. The resolver
-    // keeps the delayed fold in `delayed` and lays the active sites over it for the
+    // keeps the delayed fold in `delayed` and lays the forced bits over it for the
     // net. `fold` is the latest undelayed fold: a release copies it into the freed bits
     // of `delayed`, so they take the drivers' value at once (release_net, LRM note 49).
     // Allocated with the net's first force site (register_net_force_site).
@@ -2692,9 +2736,17 @@ private:
         ir::Signal delayed{ 0 };
         ir::Signal fold{ 0 };
     };
-    ankerl::unordered_dense::map<uint32_t, NetDelayShadow> net_delay_shadow_;
+    // A net with a `force` statement.
+    struct ForcedNet {
+        const slang::ast::Type*       type = nullptr; // of the net
+        std::vector<NetForceSite>     sites;
+        std::vector<NetForceLeaf>     leaves;
+        std::optional<NetDelayShadow> delay; // with a net delay
+    };
+    // Keyed by net handle.
+    ankerl::unordered_dense::map<uint32_t, ForcedNet> forced_nets_;
     // Net handle -> the zero-formal function that re-folds the net's drivers and
-    // overlays its force sites. The resolver process calls it, and so does a
+    // lays its forced bits over them. The resolver process calls it, and so does a
     // `release` of the net, so the net takes its driven value at once (LRM
     // 10.6.2) instead of when the resolver process next runs. A plain function,
     // not a task, because a release may sit in a function. Reserved on first
@@ -2702,9 +2754,67 @@ private:
     ankerl::unordered_dense::map<uint32_t, ir::FunctionId> net_resolver_fn_;
 
     ir::FunctionId net_resolver_fn(uint32_t net);
-    // A `force` statement -> (net handle, index into net_force_sites_) so the Emit
-    // lowering reuses the site the Classify scan (scan_force_targets) created.
-    ankerl::unordered_dense::map<const void*, std::pair<uint32_t, uint32_t>> stmt_force_site_;
+    // A `force` statement -> (net handle, index into ForcedNet::sites) so the Emit
+    // lowering reuses the site the Classify scan (scan_force_targets) created, or
+    // nullopt when the statement's select has no bit of the net.
+    ankerl::unordered_dense::map<const void*, std::optional<std::pair<uint32_t, uint32_t>>> stmt_force_site_;
+
+    // The index in `forced.leaves` of the leaf of the net that holds bit `bit`,
+    // made at the first force that reaches it.
+    uint32_t force_leaf(ForcedNet& forced, ir::Signal net, uint64_t bit);
+
+    // Bits [from, from + width) of `value`, a `value_width`-wide 4-state value.
+    ir::Index value_bits(ir::Index     value,
+                         uint32_t      value_width,
+                         uint32_t      from,
+                         uint32_t      width,
+                         hir::Builder& b,
+                         ir::SourceLoc l);
+
+    // The part of `value`, assigned to a select of a net that is `select_width` wide,
+    // that lands on the bits `bits` of the net (LRM 11.5.1).
+    ir::Index landing_bits(ir::Index      value,
+                           uint32_t       select_width,
+                           const NetBits& bits,
+                           hir::Builder&  b,
+                           ir::SourceLoc  l);
+
+    // A `leaf.forced` constant: bits [first, first + count) set and the others
+    // clear with `inside`, the reverse without it.
+    ir::Index forced_mask(const NetForceLeaf& leaf,
+                          uint32_t            first,
+                          uint32_t            count,
+                          bool                inside,
+                          hir::Builder&       b,
+                          ir::SourceLoc       l);
+
+    // `body(i)` for each i of [first, first + count), a loop at run time.
+    template<typename Body>
+    void for_each_bit(const NetForceLeaf& leaf,
+                      uint32_t            first,
+                      uint32_t            count,
+                      Body                body,
+                      hir::Builder&       b,
+                      ir::SourceLoc       l);
+
+    // For each bit i of [first, first + count) of `leaf` that is forced, bit i of
+    // `dst()` takes bit i of `src()`; both give a place of the leaf's width.
+    template<typename Dst, typename Src>
+    void copy_forced_bits(const NetForceLeaf& leaf,
+                          uint32_t            first,
+                          uint32_t            count,
+                          Dst                 dst,
+                          Src                 src,
+                          hir::Builder&       b,
+                          ir::SourceLoc       l);
+
+    // The process that keeps the right-hand side of the net force `id` in the value
+    // of the bits it still owns.
+    void add_net_force_reeval(const AssignmentExpression& a,
+                              const NetForceLeaf&         leaf,
+                              const NetForceSite&         site,
+                              uint32_t                    id,
+                              ir::SourceLoc               l);
 
     const ValueSymbol* force_target(const Expression& lhs, bool* is_net);
 
@@ -2752,7 +2862,7 @@ private:
     // `pred_fn(rb)` holds, sensitive to the RHS reads plus `extra` wait events. A store that
     // applies an override to a variable (`apply` ForceApply or AssignApply) is marked with the
     // state lvalue `state_lv` names, which `pred_fn` sets (site_is) when it reads the layer's
-    // state; a store into a net site's value signal is no apply and takes no mark.
+    // state.
     template<typename PredFn>
     void add_pca_reeval(const AssignmentExpression&     a,
                         ir::Signal                      v,
@@ -2833,7 +2943,8 @@ private:
 
     std::optional<ir::Signal> gate_select_base(const Expression& value);
 
-    std::optional<uint32_t> gate_select_bit(const Expression& value, const Expression& index, Fold mode);
+    // The bit of its signal that bit 0 of `term`, a select of a whole signal, is.
+    std::optional<uint32_t> gate_select_bit(const Expression& term, const Expression& base, Fold mode);
 
     // `mode` is how a bit-select index is folded: Required for an output terminal
     // (a net_lvalue takes a constant_select, LRM A.8.5), Runtime for an input,
@@ -3936,6 +4047,11 @@ private:
 
     void check_output_skew(const ClockingBlockSymbol& cb, const ClockVarSymbol& cv);
 
+    // Whether a clocking skew's delay (LRM 14.3) is an explicit `#0`. Refuses, as illegal,
+    // a delay that is neither a time literal nor a constant that evaluates to a
+    // non-negative integer.
+    bool skew_delay_is_zero(const Expression& delay);
+
     void collect_clocking_block(const ClockingBlockSymbol& cb);
 
     void lower_clocking_block(const ClockingBlockSymbol& cb);
@@ -4669,16 +4785,14 @@ private:
 
     std::vector<EnumMember> enum_members(const slang::ast::EnumType& et);
 
-    // An enum's name table for `enum_name`: each member's value as its three
-    // planes (enum_name_table) plus its source name. The value buffers must outlive the builder call,
-    // so they travel with the rows; `valbufs` is reserved up front so the spans in
-    // `rows` never dangle behind a reallocation.
-    struct EnumNameTable {
-        std::vector<std::vector<uint8_t>>     valbufs;
-        std::vector<hir::Builder::EnumNameRow> rows;
+    // An enum's enumerators for a PrintKind::Enum node: each value as its three planes
+    // (enum_name_table) plus its source name.
+    struct EnumNameRow {
+        std::vector<uint8_t> value;
+        std::string_view     name;
     };
 
-    EnumNameTable enum_name_table(const slang::ast::EnumType& et);
+    std::vector<EnumNameRow> enum_name_table(const slang::ast::EnumType& et);
 
     ir::Index lower_enum_method(std::string_view            name,
                                 const slang::ast::EnumType& et,
@@ -4694,6 +4808,21 @@ private:
                               const CallExpression& call,
                               hir::Builder&         b,
                               const ir::SourceLoc   l);
+
+    // Adds to `acc` the bits of `lv`, of type `ty`, that `mask` counts (LRM 20.9, 6.24.3): a
+    // container is walked element by element, a string byte by byte, and a struct field by field, so
+    // the operand is never packed into one value. `ty` must pass counts_by_leaves.
+    void add_bit_count(ir::Place           lv,
+                       ir::Ref             ty,
+                       uint32_t            mask,
+                       const TempCell&     acc,
+                       hir::Builder&       b,
+                       const ir::SourceLoc l);
+    void add_string_bit_count(ir::Index           str,
+                              uint32_t            mask,
+                              const TempCell&     acc,
+                              hir::Builder&       b,
+                              const ir::SourceLoc l);
 
     ir::Index bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l);
 
@@ -4723,16 +4852,33 @@ private:
 
     ir::Index lower_string_method(std::string_view name, const CallExpression& call, hir::Builder& b);
 
+    // A packed value whose tagged union tag names no member, or whose enum part is no member
+    // of the enum, is not a value of the type ($cast, docs/LRM_NOTES.md note 76).
+    bool      packed_needs_check(const slang::ast::Type& ct, bool enums);
+    ir::Index packed_valid(ir::Index               v,
+                           const slang::ast::Type& ct,
+                           bool                    four,
+                           bool                    enums,
+                           hir::Builder&           b,
+                           ir::SourceLoc           l);
+    ir::Index enum_member_test(ir::Index                   v,
+                               ir::Ref                     ty,
+                               const slang::ast::EnumType& et,
+                               hir::Builder&               b,
+                               ir::SourceLoc               l);
+    ir::Index enum_source_valid(ir::Index               sv,
+                                const slang::ast::Type& st,
+                                const slang::ast::Type& dt,
+                                hir::Builder&           b,
+                                ir::SourceLoc           l);
+    ir::Index string_fits(ir::Index s, uint32_t width, hir::Builder& b, ir::SourceLoc l);
+
     // How the hierarchical name of the scope being lowered (LRM 21.2.1.3) is spelled.
     // Code that belongs to one instance starts the name with that instance's path and
     // reads it at run time (Inst::Tag::InstPath), so the code is the same in every
     // instance of its specialization; `text` is then what follows the path. Anywhere
     // else the whole name is static text: package and `$unit` code, which sits under
     // no instance, and a subroutine reached through a virtual interface, which serves
-    // A packed value holding a packed tagged union whose tag names no member is not a value
-    // of the type ($cast, docs/LRM_NOTES.md note 76).
-    bool      packed_has_tagged_union(const slang::ast::Type& ct);
-    ir::Index packed_tags_valid(ir::Index v, const slang::ast::Type& ct, hir::Builder& b, ir::SourceLoc l);
     // every instance.
     struct ScopeName {
         bool        in_instance = false;
@@ -4768,53 +4914,19 @@ private:
                                std::vector<PendingSpec>& pending,
                                hir::Builder&             b);
 
-    void expand_p_arg(const Expression& arg, std::string& frag, std::vector<ir::FmtArg>& args, hir::Builder& b);
-
     static const Scope& union_scope(const slang::ast::Type& ct);
-
-    ir::Index packed_slice(ir::Index v, uint32_t lsb, ir::Ref fty, hir::Builder& b, ir::SourceLoc l);
-
-    bool expand_p_packed(ir::Index                v,
-                         const slang::ast::Type&  sty,
-                         std::string&             frag,
-                         std::vector<ir::FmtArg>& args,
-                         hir::Builder&            b,
-                         ir::SourceLoc            l);
 
     static std::optional<std::string_view> handle_p_name(const slang::ast::Type& ct);
 
-    ir::Index handle_p_render(ir::Index v, std::string_view name, hir::Builder& b, ir::SourceLoc l);
+    void append_print_desc(std::string& desc, const slang::ast::Type& sty);
 
-    void expand_p_scalar(ir::Index                v,
-                         const slang::ast::Type&  sty,
-                         std::string&             frag,
-                         std::vector<ir::FmtArg>& args,
-                         hir::Builder&            b,
-                         ir::SourceLoc            l);
-
-    void expand_p_lvalue(ir::Place                lv,
-                         ir::Ref                  ty,
-                         const slang::ast::Type*  sty,
-                         std::string&             frag,
-                         std::vector<ir::FmtArg>& args,
-                         hir::Builder&            b,
-                         ir::SourceLoc            l);
-
-    ir::Index build_container_p_string(ir::Place               lv,
-                                       ir::Ref                 ty,
-                                       const ir::Type&         t,
-                                       const slang::ast::Type* sty,
-                                       hir::Builder&           b,
-                                       ir::SourceLoc           l);
-
-    ir::Index build_assoc_p_string(ir::Place               lv,
-                                   ir::Ref                 ty,
-                                   const ir::Type&         t,
-                                   const slang::ast::Type* sty,
-                                   hir::Builder&           b,
-                                   ir::SourceLoc           l);
-
-    static std::pair<size_t, size_t> find_p_spec(std::string_view fmt);
+    // A %p argument, evaluated: the operand of its format_p.
+    struct PrintArg {
+        ir::Operand value;
+        ir::Ref     type;
+        std::string desc;
+    };
+    PrintArg lower_print_arg(const Expression& arg, hir::Builder& b);
 
     void build_format(std::span<const Expression* const> format_args,
                       std::string&                       fmt,
@@ -5441,6 +5553,12 @@ private:
                               bool                    sign_extend,
                               hir::Builder&           b,
                               ir::SourceLoc           l);
+    ir::Index convert_lowered(ir::Index               v,
+                              const Expression&       operand,
+                              const slang::ast::Type& to,
+                              bool                    sign_extend,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l);
 
     // The value of `expr`. An integral expression is in the domain of its slang
     // type (LRM 6.3.1), whichever domain its lowering found it in: a system
@@ -5937,6 +6055,8 @@ private:
     // since a `break` in this body cannot bind to a loop outside it, and no deferred
     // assertions of its own to flush: a body that waits is a flush point of the
     // PROCESS that called it, which the body cannot name (see lower_task_call).
+    // It also restores `cur_range_`, so a refusal the caller raises after the body is
+    // lowered points at the caller's construct, not at the body's last one.
     class FnScope {
     public:
         FnScope(Lowerer& l, FnCtx* ctx)
@@ -5945,7 +6065,8 @@ private:
           , root_(l.proc_root_block_, nullptr)
           , loop_(l.loop_, {})
           , defers_(l.proc_defers_, false)
-          , flushes_(l.proc_flushes_, false) {}
+          , flushes_(l.proc_flushes_, false)
+          , range_(l.cur_range_) {}
 
     private:
         Restore<FnCtx*>                 ctx_;
@@ -5954,6 +6075,7 @@ private:
         Restore<LoopState>              loop_;
         Restore<bool>                   defers_;
         Restore<bool>                   flushes_;
+        Restore<slang::SourceRange>     range_;
     };
 
     // The PreInit segment of the instance that declares a static, while the
@@ -6299,8 +6421,6 @@ private:
                                  ir::SourceLoc                      l,
                                  std::span<const Expression* const> passed = {});
 
-    void check_default_base_ctor(const slang::ast::ClassType& clt);
-
     void emit_class_property_inits(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b);
 
     // What `this` means where lowering stands (LRM 8.11): the object of the
@@ -6496,7 +6616,27 @@ private:
         std::string_view                  field;
     };
 
+    std::optional<CoverOptRef> cover_option_struct(const Expression& e);
+
     std::optional<CoverOptRef> cover_option_ref(const Expression& e);
+
+    ir::Index lower_cover_option_field(const CoverOptRef&      r,
+                                       uint32_t                idx,
+                                       ir::Index               h,
+                                       std::string_view        field,
+                                       const slang::ast::Type& field_type,
+                                       hir::Builder&           b,
+                                       ir::SourceLoc           l);
+
+    std::optional<ir::Place> try_lower_cover_option_lvalue(const Expression& e,
+                                                           hir::Builder&     b,
+                                                           Access            access,
+                                                           ir::SourceLoc     l);
+
+    ir::Place materialize_cover_option(const CoverOptRef&      r,
+                                       const slang::ast::Type& sty,
+                                       hir::Builder&           b,
+                                       ir::SourceLoc           l);
 
     ir::Index lower_cover_option_read(const MemberAccessExpression& ma, const CoverOptRef& r, hir::Builder& b);
 
@@ -6579,6 +6719,8 @@ private:
 
     uint32_t cover_type_of(const slang::ast::CovergroupType& cgt);
 
+    uint32_t build_cover_type(const slang::ast::CovergroupType& cgt);
+
     ir::CoverPoint cover_point_model(const slang::ast::CoverpointSymbol& cp, const CoverOpts& gopts,
                                      CoverOpts& resolved);
 
@@ -6586,7 +6728,7 @@ private:
                                const CoverSpace&                                      space,
                                const ir::CoverPoint&                                  model);
 
-    static const slang::ast::Type* cover_enum_type(const Expression& e);
+    static const slang::ast::Type& cover_point_effective_type(const slang::ast::CoverpointSymbol& cp);
 
     std::string cover_group_name(const slang::ast::CovergroupType& cgt);
 
@@ -6699,8 +6841,12 @@ private:
     // and final once Collect ends (finalize_sim_nets). A signal absent here is
     // reached through no inout port: its net type is the declared one.
     ankerl::unordered_dense::map<uint32_t, SimNet> sim_nets_;
+    // The entries of Attribution::port_aliases of `interconnect` ports, whose
+    // var_type is the simulated net's (describe_interconnect_ports).
+    std::vector<size_t> interconnect_ports_;
     // report_once's keys.
-    ankerl::unordered_dense::set<std::string> reported_once_;
+    ankerl::unordered_dense::set<std::string>   reported_once_;
+    ankerl::unordered_dense::set<const Symbol*> reported_decls_;
     // "<InstanceScope::id>|<port>" -> contributions that instance has made
     // through the port (contribute).
     ankerl::unordered_dense::map<std::string, uint32_t> contribution_ordinals_;
@@ -6738,10 +6884,9 @@ private:
     // the PortSymbol and not on the variable, so declaration_initializer finds it
     // here. Filled by collect_signals for every instance body.
     ankerl::unordered_dense::map<const Symbol*, const PortSymbol*> port_initializers_;
-    // Continuous-driver coverage per net signal: the closed regions already
-    // driven, checked for overlap by record_net_driver_region (NetRegion defined
-    // in the net-driver-tracking section).
-    ankerl::unordered_dense::map<uint32_t, std::vector<NetRegion>> net_driven_;
+    // Continuous-driver coverage per net signal: the bits already driven, checked
+    // for overlap by record_net_driver_region.
+    ankerl::unordered_dense::map<uint32_t, std::vector<NetBits>> net_driven_;
     // Which lowering pass is running; the driver-producing members lower in both
     // Classify (record driver regions) and Emit (store / route), and branch on
     // this. Meaningful only inside lower_members and the driver functions.
@@ -6974,7 +7119,8 @@ private:
     // Keyed on the CovergroupType symbol, so one declaration lowered once per
     // enclosing instance gets one entry per instance -- which is what makes the
     // model's coverpoint expressions belong to the right instance's signals.
-    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, CoverDecl> cover_decls_;
+    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, CoverDecl>  cover_decls_;
+    ankerl::unordered_dense::map<const slang::ast::CovergroupType*, LowerError> cover_failed_;
     // Bodies reserved by compute_vtable but not yet lowered, and the flag that says
     // to reserve rather than build. Set only while a vtable is being filled, which
     // is the one place a body build hangs off lowering a TYPE; every other

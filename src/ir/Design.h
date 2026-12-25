@@ -122,6 +122,9 @@ struct BoundPort {
     // A port the definition declares, which the instance's scope lists (the VCD
     // dump names it, bound to what its parent binds), as opposed to a contribution.
     bool declared = false;
+    // What a declared port's own declaration tells the dump (SignalInfo::vcd),
+    // which the signal the parent binds does not.
+    types::VcdDecl vcd;
 
     bool operator==(const BoundPort&) const = default;
 };

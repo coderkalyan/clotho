@@ -1,0 +1,27 @@
+diff --git a/source/ast/types/TypePrinter.cpp b/source/ast/types/TypePrinter.cpp
+index 1997227b3..19780dbdc 100644
+--- a/source/ast/types/TypePrinter.cpp
++++ b/source/ast/types/TypePrinter.cpp
+@@ -381,6 +381,9 @@ void TypePrinter::visit(const PropertyType& type, std::string_view) {
+ void TypePrinter::visit(const ClassType& type, std::string_view) {
+     if (options.classesAsLinks)
+         buffer->format("{} ", uintptr_t(&type));
++    // LRM 20.6.1 f: a user-defined type name is prefixed with its defining scope.
++    if (options.typenameStyle)
++        printScope(type.getParentScope());
+     buffer->append(type.name);
+     if (type.genericClass)
+         appendParameters(type.genericParameters, false);
+@@ -391,8 +394,11 @@ void TypePrinter::visit(const CovergroupType& type, std::string_view) {
+         buffer->format("{} ", uintptr_t(&type));
+     if (type.name.empty())
+         buffer->append("<unnamed covergroup>");
+-    else
++    else {
++        if (options.typenameStyle)
++            printScope(type.getParentScope());
+         buffer->append(type.name);
++    }
+ }
+ 
+ void TypePrinter::visit(const VirtualInterfaceType& type, std::string_view) {
