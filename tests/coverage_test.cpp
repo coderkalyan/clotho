@@ -131,6 +131,84 @@ TEST_CASE("an open bin array names each bin after its value (LRM 19.5.1)") {
     CHECK(bin_count(report, "hi[5]") == 0);
 }
 
+// LRM 19.5.1: an open bin array assigns one bin to each distinct value, even when
+// a value is repeated. The fixed-count [N] form still distributes duplicates.
+TEST_CASE("an open bin array deduplicates repeated values (LRM 19.5.1)") {
+    const std::string out = run_capture(R"(
+        module m;
+          bit [3:0] a = 2;
+          bit [3:0] r = 5;
+          bit signed [3:0] s = -1;
+          int n, tot;
+          covergroup cg_open;
+            option.detect_overlap = 1;
+            cp: coverpoint a { bins b[] = {[1:2], [2:3]}; }
+          endgroup
+          covergroup cg_rep;
+            cp: coverpoint r { bins b[] = {5, [1:4], [3:6], 5, 8}; }
+          endgroup
+          covergroup cg_signed;
+            cp: coverpoint s { bins b[] = {[-2:0], [-1:1]}; }
+          endgroup
+          covergroup cg_fixed;
+            cp: coverpoint a { bins b[2] = {[1:2], [2:3]}; }
+          endgroup
+          covergroup cg_two;
+            cp: coverpoint a { bins b[] = {1, 2}; bins c[] = {2, 3}; }
+          endgroup
+          cg_open   c1 = new;
+          cg_rep    c2 = new;
+          cg_signed c3 = new;
+          cg_fixed  c4 = new;
+          cg_two    c5 = new;
+          initial begin
+            c1.sample(); c2.sample(); c3.sample(); c4.sample(); c5.sample();
+            void'(c1.cp.get_inst_coverage(n, tot));
+            $display("open %0d/%0d %.1f", n, tot, c1.cp.get_inst_coverage());
+            void'(c2.cp.get_inst_coverage(n, tot));
+            $display("rep %0d/%0d", n, tot);
+            void'(c3.cp.get_inst_coverage(n, tot));
+            $display("signed %0d/%0d", n, tot);
+            void'(c4.cp.get_inst_coverage(n, tot));
+            $display("fixed %0d/%0d", n, tot);
+            void'(c5.cp.get_inst_coverage(n, tot));
+            $display("two %0d/%0d", n, tot);
+          end
+        endmodule
+    )");
+    CHECK(out == "open 1/3 33.3\nrep 1/7\nsigned 1/4\nfixed 2/2\ntwo 2/4\n");
+
+    const LowerResult res = lower_text(R"(
+        module m;
+          bit [3:0] a;
+          covergroup cg;
+            option.detect_overlap = 1;
+            cp: coverpoint a { bins b[] = {[1:2], [2:3]}; }
+          endgroup
+          cg c = new;
+        endmodule
+    )");
+    REQUIRE_MESSAGE(res.ok, res.diagnostic_text());
+    CHECK(res.diagnostic_text().find("overlap") == std::string::npos);
+
+    const std::string report = report_of(R"(
+        module m;
+          bit [3:0] a = 2;
+          covergroup cg;
+            option.per_instance = 1;
+            cp: coverpoint a { bins b[] = {[1:2], [2:3]}; }
+          endgroup
+          cg c = new;
+          initial begin
+            c.sample();
+          end
+        endmodule
+    )");
+    CHECK(bin_count(report, "b[1]") == 0);
+    CHECK(bin_count(report, "b[2]") == 1);
+    CHECK(bin_count(report, "b[3]") == 0);
+}
+
 // -- Bin kinds ---------------------------------------------------------------
 
 // LRM 19.5.5: an ignored bin is excluded from coverage, so it changes the
@@ -614,7 +692,7 @@ TEST_CASE("the report names a covergroup by an instance path of any shape") {
         endmodule
     )");
     CHECK(report.find("instance top.an_instance_name_well_past_thirty_bytes_long.cg ") != std::string::npos);
-    CHECK(report.find("instance top.c%d.cg ") != std::string::npos);
+    CHECK(report.find("instance top.\\c%d .cg ") != std::string::npos);
 }
 
 // A declaration initializer builds the covergroup from the module's own

@@ -1,0 +1,119 @@
+diff --git a/source/ast/SFormat.cpp b/source/ast/SFormat.cpp
+index 48f8bd1..16956c5 100644
+--- a/source/ast/SFormat.cpp
++++ b/source/ast/SFormat.cpp
+@@ -353,6 +353,47 @@ void formatStrength(std::string& result, const SVInt& value) {
+     }
+ }
+ 
++// LRM 21.2.1.6, 5.9 (Table 5-1): escape characters that cannot appear literally
++// inside a quoted string literal.
++static void appendQuoted(FormatBuffer& buffer, std::string_view s) {
++    buffer.append("\"");
++    for (unsigned char c : s) {
++        switch (c) {
++            case '"':
++                buffer.append("\\\"");
++                break;
++            case '\\':
++                buffer.append("\\\\");
++                break;
++            case '\n':
++                buffer.append("\\n");
++                break;
++            case '\t':
++                buffer.append("\\t");
++                break;
++            case '\v':
++                buffer.append("\\v");
++                break;
++            case '\f':
++                buffer.append("\\f");
++                break;
++            case '\a':
++                buffer.append("\\a");
++                break;
++            default:
++                if (c < 0x20 || c == 0x7f) {
++                    buffer.format("\\{:03o}", c);
++                }
++                else {
++                    char ch = char(c);
++                    buffer.append(std::string_view(&ch, 1));
++                }
++                break;
++        }
++    }
++    buffer.append("\"");
++}
++
+ struct TypeVisitor {
+     bool abbreviated;
+     bool isStringLiteral;
+@@ -430,10 +471,18 @@ struct TypeVisitor {
+     }
+ 
+     void visit(const PackedUnionType& type, const ConstantValue& arg) {
+-        // LRM says the value is printed with the type of the first member.
+-        auto fields = type.membersOfType<FieldSymbol>();
+-        if (!fields.empty())
+-            fields.front().getType().visit(*this, arg);
++        // LRM 21.2.1.6: an untagged packed union is a singular value, not a
++        // packed struct, so it prints as an unformatted decimal number.
++        if (type.isTagged) {
++            auto fields = type.membersOfType<FieldSymbol>();
++            if (!fields.empty())
++                fields.front().getType().visit(*this, arg);
++            return;
++        }
++        if (arg.isInteger())
++            buffer.append(arg.integer().toString(LiteralBase::Decimal, /* includeBase */ false));
++        else if (arg)
++            buffer.append(arg.toString());
+     }
+ 
+     void visit(const UnpackedUnionType& type, const ConstantValue& arg) {
+@@ -470,6 +519,11 @@ struct TypeVisitor {
+ 
+     void visit(const AssociativeArrayType& type, const ConstantValue& arg) {
+         if (arg) {
++            // LRM 10.10, 21.2.1.6: an empty array prints as `{}`.
++            if (arg.map()->empty()) {
++                buffer.append("{}");
++                return;
++            }
+             buffer.append("'{");
+             for (auto& [key, val] : *arg.map()) {
+                 if (type.indexType)
+@@ -498,10 +552,16 @@ struct TypeVisitor {
+ 
+     template<typename T>
+     void visit(const T&, const ConstantValue& arg) {
+-        if (isStringLiteral)
+-            buffer.append(arg.convertToStr().toString());
+-        else
++        if (isStringLiteral) {
++            if (auto str = arg.convertToStr())
++                appendQuoted(buffer, str.str());
++        }
++        else if (arg.isString()) {
++            appendQuoted(buffer, arg.str());
++        }
++        else {
+             buffer.append(arg.toString());
++        }
+     }
+ 
+     template<typename T>
+@@ -509,6 +569,11 @@ struct TypeVisitor {
+         auto elemType = type.getArrayElementType();
+         SLANG_ASSERT(elemType);
+ 
++        // LRM 10.10, 21.2.1.6: an empty array prints as `{}`.
++        if (arr.empty()) {
++            buffer.append("{}");
++            return;
++        }
+         buffer.append("'{");
+         for (size_t i = 0; i < arr.size(); i++) {
+             if (i != 0) {
