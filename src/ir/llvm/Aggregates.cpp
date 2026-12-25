@@ -619,14 +619,17 @@ Ref BodyEmitter::copied_type(const AggCopyInfo& info, const LValueInfo& lv) cons
     return needs_agg_storage(info.type) || !is_agg_abi(info.type) ? lv.type : info.type;
 }
 
+bool BodyEmitter::write_wakes(const LValueInfo& lv) const {
+    // The array that holds an entry told its waiters when the entry was found.
+    return !silent_stores_ && !lv.in_entry &&
+           (lv.ref_wake_fn != nullptr || lv.chg != nullptr || (lv.is_signal && design_.signal_has_waiters(lv.sig)));
+}
+
 void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at) {
     const CtxOverride  ov(*this, dlv.vif_ctx, design_.lvalue_ctx_anchor(dlv));
     llvm::Value* const dst = slot_ptr(dlv);
     llvm::Value* const src = agg_read_ptr(slv, dlv.type);
-    // The array that holds an entry told its waiters when the entry was found.
-    const bool waited =
-      !silent_stores_ && !dlv.in_entry &&
-      (dlv.ref_wake_fn != nullptr || dlv.chg != nullptr || (dlv.is_signal && design_.signal_has_waiters(dlv.sig)));
+    const bool   waited  = write_wakes(dlv);
     llvm::Value* changed = nullptr;
     if (waited) {
         changed = entry_alloca(b_.getInt1Ty(), "aggcopy.changed");

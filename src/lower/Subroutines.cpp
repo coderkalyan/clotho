@@ -2362,11 +2362,12 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
         const Restore<std::optional<CtorThis>> dflt(default_arg_this_,
                                                     is_default ? recv : default_arg_this_);
         const auto dir = formals[i]->direction;
-        // A DPI open-array formal (LRM 35.5.6.2): pass the actual array's lvalue
-        // leaf. The backend builds the svOpenArray descriptor from the actual's
-        // array type at the call site. lower_type would fail on DPIOpenArrayType,
+        const slang::ast::Type* formal_ty = &formals[i]->getType();
+        // A DPI open-array formal takes the unpacked dimensions of its actual (LRM
+        // 35.6.1.1). Where the actual has storage of its own, its place is passed and the
+        // backend describes that storage to C. lower_type would fail on DPIOpenArrayType,
         // so intercept before it.
-        if (formals[i]->getType().getCanonicalType().as_if<slang::ast::DPIOpenArrayType>()) {
+        if (formal_ty->getCanonicalType().as_if<slang::ast::DPIOpenArrayType>()) {
             const Expression* actual = actuals[i];
             if (actual->kind == ExpressionKind::Assignment) {
                 actual = &actual->as<AssignmentExpression>().left();
@@ -2380,8 +2381,22 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                         "\"A dynamic array or queue shall not be passed as an actual argument if the DPI formal "
                         "argument has unsized dimensions and an output direction mode.\")");
             }
-            args.push_back(lower_lvalue(src, b, Access::Read));
-            continue;
+            if (is_indexed_array_slice(src) &&
+                (is_dynarr_slice(src) || !try_const_int(src.as<RangeSelectExpression>().left()))) {
+                // TODO: #583. C is given the actual's range (LRM 35.6.1.1). The type of
+                // `a[i +: n]` does not have it where `i` is a variable or `a` is dynamic.
+                cur_range_ = src.sourceRange;
+                unsupported("an indexed slice of a dynamic array, or one with a run-time base, is not "
+                            "supported as a DPI open-array actual (#583)");
+            }
+            if (is_handle_expr(src) || (is_struct_lvalue_shape(src) && !place_in_container_payload(src))) {
+                args.push_back(lower_lvalue(src, b, dir == slang::ast::ArgumentDirection::In ? Access::Read
+                                                                                              : Access::Write));
+                continue;
+            }
+            // Anything else (a slice, a part of a container's payload, a value) is passed as
+            // to a formal of the actual's own type, through a temporary.
+            formal_ty = src.type;
         }
         // A `ref` actual is decided by DIRECTION, not by type: every storage
         // class aliases through the same fat ref, so this must precede the
@@ -2391,7 +2406,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             args.push_back(lower_ref_actual(*actuals[i], b));
             continue;
         }
-        const ir::Ref pty = lower_type(formals[i]->getType());
+        const ir::Ref pty = lower_type(*formal_ty);
         if (is_agg_abi_ref(pty)) {
             // An unpacked aggregate actual passes by pointer (LRM 13.5.1 copies at
             // the boundary; the callee copies the pointee into its frame Local).
@@ -2426,7 +2441,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
                 const ir::Place temp = make_canonical_agg_temp(pty, b, l);
                 args.push_back(temp);
-                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
+                outs.push_back(CopyOutArg{ temp, &src, formal_ty, default_arg_this_ });
                 continue;
             }
             // A slice is a legal whole-array actual (LRM 7.4.5): same element
@@ -2468,7 +2483,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
             }
             if (dir != slang::ast::ArgumentDirection::In) {
-                outs.push_back(CopyOutArg{ temp, &src, &formals[i]->getType(), default_arg_this_ });
+                outs.push_back(CopyOutArg{ temp, &src, formal_ty, default_arg_this_ });
             }
             args.push_back(temp);
             continue;
