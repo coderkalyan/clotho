@@ -1108,3 +1108,131 @@ TEST_CASE("a coverpoint with only a default bin gets no automatic bins (LRM 19.5
     )")
             .find("cross coverage") != std::string::npos);
 }
+
+// LRM 19.5, 19.5.3, 19.5.7 a: an explicit coverpoint data type (or signing/dimensions)
+// overrides an enum expression's type, and explicit casts keep their own type instead
+// of inheriting the enum's bins.
+TEST_CASE("a coverpoint declared integral or cast over an enum uses that type's bins (LRM 19.5)") {
+    CHECK(run_capture(R"(
+        module t;
+          typedef enum bit [1:0] {A = 0, B = 1, C = 2} e1_t;
+          typedef enum bit [1:0] {X = 0, Y = 1, Z = 2, W = 3} e2_t;
+          typedef enum bit signed [1:0] {N = -2, P = 1} se_t;
+          typedef enum logic [1:0] {L0 = 0, L1 = 1, L2 = 2} le_t;
+          e1_t e = B;
+          e1_t e3 = e1_t'(3);
+          se_t se = se_t'(-1);
+          le_t le = le_t'(2'b1x);
+          int n, tot;
+          covergroup cg;
+            cp_plain: coverpoint e;
+            cp_paren: coverpoint (e);
+            cp_cast: coverpoint 2'(e3);
+            cp_intcast: coverpoint int'(e);
+            cp_arith: coverpoint (e + 0);
+            signed cp_sign_only: coverpoint e;
+            [1:0] cp_dims_only: coverpoint e;
+            bit [1:0] cp_decl: coverpoint e;
+            bit signed [1:0] cp_dsigned: coverpoint e;
+            bit [2:0] cp_wider: coverpoint e;
+            bit cp_narrow: coverpoint e;
+            e2_t cp_enum2: coverpoint e2_t'(e);
+            bit [1:0] cp_ign: coverpoint e { ignore_bins ig = {0}; }
+            bit [1:0] cp_ill: coverpoint e { illegal_bins bad = {3}; }
+            bit [1:0] cp_max2: coverpoint e { option.auto_bin_max = 2; }
+            bit signed [1:0] cp_se: coverpoint se;
+            logic [1:0] cp_le4: coverpoint le;
+            bit [1:0] cp_le2: coverpoint le;
+          endgroup
+          cg c = new;
+          initial begin
+            c.sample();
+            void'(c.cp_plain.get_inst_coverage(n, tot));     $display("plain %0d/%0d", n, tot);
+            void'(c.cp_paren.get_inst_coverage(n, tot));     $display("paren %0d/%0d", n, tot);
+            void'(c.cp_cast.get_inst_coverage(n, tot));      $display("cast %0d/%0d", n, tot);
+            void'(c.cp_intcast.get_inst_coverage(n, tot));   $display("intcast %0d/%0d", n, tot);
+            void'(c.cp_arith.get_inst_coverage(n, tot));     $display("arith %0d/%0d", n, tot);
+            void'(c.cp_sign_only.get_inst_coverage(n, tot)); $display("sign_only %0d/%0d", n, tot);
+            void'(c.cp_dims_only.get_inst_coverage(n, tot)); $display("dims_only %0d/%0d", n, tot);
+            void'(c.cp_decl.get_inst_coverage(n, tot));      $display("decl %0d/%0d", n, tot);
+            void'(c.cp_dsigned.get_inst_coverage(n, tot));   $display("dsigned %0d/%0d", n, tot);
+            void'(c.cp_wider.get_inst_coverage(n, tot));     $display("wider %0d/%0d", n, tot);
+            void'(c.cp_narrow.get_inst_coverage(n, tot));    $display("narrow %0d/%0d", n, tot);
+            void'(c.cp_enum2.get_inst_coverage(n, tot));     $display("enum2 %0d/%0d", n, tot);
+            void'(c.cp_ign.get_inst_coverage(n, tot));       $display("ign %0d/%0d", n, tot);
+            void'(c.cp_ill.get_inst_coverage(n, tot));       $display("ill %0d/%0d", n, tot);
+            void'(c.cp_max2.get_inst_coverage(n, tot));      $display("max2 %0d/%0d", n, tot);
+            void'(c.cp_se.get_inst_coverage(n, tot));        $display("se %0d/%0d", n, tot);
+            void'(c.cp_le4.get_inst_coverage(n, tot));       $display("le4 %0d/%0d", n, tot);
+            void'(c.cp_le2.get_inst_coverage(n, tot));       $display("le2 %0d/%0d", n, tot);
+          end
+        endmodule
+    )") == "plain 1/3\nparen 1/3\ncast 1/4\nintcast 1/64\narith 1/64\nsign_only 1/4\ndims_only 1/4\n"
+           "decl 1/4\ndsigned 1/4\nwider 1/8\nnarrow 1/2\nenum2 1/4\nign 1/3\nill 1/3\nmax2 1/2\n"
+           "se 1/4\nle4 0/4\nle2 1/4\n");
+
+    // Negative auto_bin_max fails when the declared type is integral over an enum.
+    CHECK(reject(R"(
+        module t;
+          typedef enum bit [1:0] {A, B, C} e_t;
+          e_t e;
+          covergroup cg;
+            option.auto_bin_max = -1;
+            bit [1:0] cp: coverpoint e;
+          endgroup
+          cg c = new;
+        endmodule
+    )")
+            .find("auto_bin_max") != std::string::npos);
+
+    // An untyped enum coverpoint ignores auto_bin_max (LRM 19.5.3).
+    const LowerResult enum_neg = lower_text(R"(
+        module t;
+          typedef enum bit [1:0] {A, B, C} e_t;
+          e_t e;
+          covergroup cg;
+            option.auto_bin_max = -1;
+            cp: coverpoint e;
+          endgroup
+          cg c = new;
+        endmodule
+    )");
+    REQUIRE_MESSAGE(enum_neg.ok, enum_neg.diagnostic_text());
+
+    // Cross, transition and with over a declared-integral enum coverpoint stay refused.
+    CHECK(reject(R"(
+        module t;
+          typedef enum bit [1:0] {A, B, C} e_t;
+          e_t e;
+          bit b;
+          covergroup cg;
+            bit [1:0] cp: coverpoint e;
+            cr: cross cp, b;
+          endgroup
+          cg c = new;
+        endmodule
+    )")
+            .find("cross coverage") != std::string::npos);
+    CHECK(reject(R"(
+        module t;
+          typedef enum bit [1:0] {A, B, C} e_t;
+          e_t e;
+          covergroup cg;
+            bit [1:0] cp: coverpoint e { bins tr = (0 => 1); }
+          endgroup
+          cg c = new;
+        endmodule
+    )")
+            .find("transition coverage bin") != std::string::npos);
+    CHECK(reject(R"(
+        module t;
+          typedef enum bit [1:0] {A, B, C} e_t;
+          e_t e;
+          covergroup cg;
+            bit [1:0] cp: coverpoint e { bins w = {[0:3]} with (item > 0); }
+          endgroup
+          cg c = new;
+        endmodule
+    )")
+            .find("'with' filter") != std::string::npos);
+}

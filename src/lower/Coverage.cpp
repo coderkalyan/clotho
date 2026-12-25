@@ -50,6 +50,24 @@ struct CoverVariableScan : ASTVisitor<CoverVariableScan, VisitFlags::AllGood> {
     }
 };
 
+// Peel implicit conversions only, so an explicit cast keeps its own type (LRM 19.5.7).
+const Expression& peel_implicit(const Expression& e, bool integral_or_real_only) {
+    const Expression* cur = &e;
+    while (const auto* conv = cur->as_if<slang::ast::ConversionExpression>()) {
+        if (!conv->isImplicit()) {
+            break;
+        }
+        if (integral_or_real_only) {
+            const slang::ast::Type& from = conv->operand().type->getCanonicalType();
+            if (!from.isIntegral() && !from.isFloating()) {
+                break;
+            }
+        }
+        cur = &conv->operand();
+    }
+    return *cur;
+}
+
 } // namespace
 
 // Fold one covergroup expression to an integer, in the covergroup's own scope.
@@ -155,14 +173,7 @@ Lowerer::CoverBound Lowerer::cover_bound(const Expression& e, const char* what, 
     constexpr CoverWide kFar = CoverWide{ 1 } << 66;
     // slang binds a range-list value as one assigned to the coverpoint's type, and 19.5.7
     // judges the value as written.
-    const Expression* written = &e;
-    while (const auto* conv = written->as_if<slang::ast::ConversionExpression>()) {
-        const slang::ast::Type& from = conv->operand().type->getCanonicalType();
-        if (!conv->isImplicit() || (!from.isIntegral() && !from.isFloating())) {
-            break;
-        }
-        written = &conv->operand();
-    }
+    const Expression*          written = &peel_implicit(e, true);
     const slang::ConstantValue cv = fold_const(*written, Fold::Required);
     if (cv.isInteger()) {
         const slang::SVInt& b   = cv.integer();
@@ -839,22 +850,7 @@ ir::CoverPoint Lowerer::cover_point_model(const slang::ast::CoverpointSymbol& cp
         cover_report_overlaps(bin_src, space, out);
     }
     if (!any_real_bin) {
-        // LRM 19.5: with no explicit data type, "the inferred data type for the
-        // coverpoint shall be the self-determined type of the coverpoint
-        // expression" -- and for an enum that decides the AUTOMATIC BIN COUNT
-        // (19.5.3: N is the cardinality of the enumeration, not 2^M, and each
-        // bin is named after its constant).
-        //
-        // Neither slang-side type says so on its own: the CoverpointSymbol's
-        // DeclaredType carries the integral BASE type, and the coverage
-        // expression is bound as an rvalue against it, so a conversion node sits
-        // on top of the enum-typed reference. So the enumeration comes off the
-        // expression with those conversions peeled -- a three-enumerand
-        // `bit [1:0]` enum is 3 named bins, never 4 named auto[k].
-        const slang::ast::Type& declared = cp.getType();
-        const slang::ast::Type* et       = cover_enum_type(cp.getCoverageExpr());
-        cover_auto_bins(
-          declared.getCanonicalType().isEnum() ? declared : (et != nullptr ? *et : declared), space, opts, out);
+        cover_auto_bins(cover_point_effective_type(cp), space, opts, out);
     }
     if (out.bins.size() > kCoverMaxBins) {
         unsupported("a coverpoint of more than " + std::to_string(kCoverMaxBins) + " bins is not supported");
@@ -951,18 +947,28 @@ void Lowerer::cover_report_overlaps(const std::vector<const slang::ast::Coverage
     }
 }
 
-// The enumeration a coverage expression names, with the implicit conversions
-// slang inserts when binding it against the coverpoint's integral base type
-// peeled off. Null when the expression is not an enum reference.
-const slang::ast::Type* Lowerer::cover_enum_type(const Expression& e) {
-    const Expression* cur = &e;
-    while (cur->kind == ExpressionKind::Conversion) {
-        cur = &cur->as<slang::ast::ConversionExpression>().operand();
+// The type a coverpoint's automatic bins come from (LRM 19.5, 19.5.3, 19.5.7 a).
+// When a coverpoint declares a data type (or signing/dimensions on an implicit
+// type), cp.getType() decides. When none is declared, slang's bindImplicitParam
+// strips enum identity from cp.getType() and wraps the self-determined expression
+// in an implicit conversion, so peel only implicit conversions to recover an
+// enum expression's type; explicit casts such as 2'(e) keep their own type.
+const slang::ast::Type& Lowerer::cover_point_effective_type(const slang::ast::CoverpointSymbol& cp) {
+    const slang::ast::Type& declared = cp.getType();
+    if (const slang::syntax::DataTypeSyntax* ts = cp.declaredType.getTypeSyntax(); ts != nullptr) {
+        if (ts->kind != slang::syntax::SyntaxKind::ImplicitType) {
+            return declared;
+        }
+        const auto& it = ts->as<slang::syntax::ImplicitTypeSyntax>();
+        if (it.signing || !it.dimensions.empty()) {
+            return declared;
+        }
     }
-    if (cur->type != nullptr && cur->type->getCanonicalType().isEnum()) {
-        return cur->type;
+    const Expression& self = peel_implicit(cp.getCoverageExpr(), false);
+    if (self.type != nullptr && self.type->getCanonicalType().isEnum()) {
+        return *self.type;
     }
-    return nullptr;
+    return declared;
 }
 
 // The covergroup type's reported name. A class-embedded covergroup type is
@@ -1608,4 +1614,22 @@ ir::Index Lowerer::lower_cover_option_write(const AssignmentExpression& a, const
     b.cover_ctl(text ? ir::CoverOp::OptSetStr : ir::CoverOp::OptSet, { { h, which(id), v } }, idx, r.point, l);
     return v;
 }
+// Peel implicit conversions only, so an explicit cast keeps its own type (LRM 19.5.7).
+const Expression& peel_implicit(const Expression& e, bool integral_or_real_only) {
+    const Expression* cur = &e;
+    while (const auto* conv = cur->as_if<slang::ast::ConversionExpression>()) {
+        if (!conv->isImplicit()) {
+            break;
+        }
+        if (integral_or_real_only) {
+            const slang::ast::Type& from = conv->operand().type->getCanonicalType();
+            if (!from.isIntegral() && !from.isFloating()) {
+                break;
+            }
+        }
+        cur = &conv->operand();
+    }
+    return *cur;
+}
+
 } // namespace clotho::lower
