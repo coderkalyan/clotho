@@ -1131,36 +1131,38 @@ Lowerer::InsideBounds Lowerer::inside_range_bounds(const ValueRangeExpression& v
         return { lo, hi };
     }
 
-    const Expression& bx   = vr.right();
-    const ir::Index   base = b.convert(lower_expr(a, b), ty, is_signed, loc(a));
-    const ir::Index   bv   = lower_expr(bx, b);
+    const Expression& bx       = vr.right();
+    const ir::Ref     a_ty     = lower_type(*a.type);
+    const bool        a_signed = a.type->isSigned();
+    const ir::Index   base     = lower_expr(a, b);
+    const ir::Index   bv       = lower_expr(bx, b);
     ir::Index         tol;
     if (vr.rangeKind == ValueRangeKind::AbsoluteTolerance) {
-        tol = bx.type->isFloating() ? b.float_cvt(T::FtoITrunc, bv, ty, loc(bx))
-                                    : b.convert(bv, ty, bx.type->isSigned(), loc(bx));
+        tol = bx.type->isFloating() ? b.float_cvt(T::FtoITrunc, bv, a_ty, loc(bx))
+                                    : b.convert(bv, a_ty, bx.type->isSigned(), loc(bx));
     } else {
         const ir::Ref real_ty = module_.pool.real_type;
         ir::Index     scaled;
         if (bx.type->isFloating()) {
-            const ir::Index ar = b.float_cvt(is_signed ? T::SItoF : T::UItoF, base, real_ty, l);
+            const ir::Index ar = b.float_cvt(a_signed ? T::SItoF : T::UItoF, base, real_ty, l);
             scaled             = b.binary(T::FMul, ar, coerce(bv, *bx.type, real_ty, b, loc(bx)), l);
         } else {
             const uint32_t  w      = std::max(a.type->getBitWidth(), bx.type->getBitWidth());
             const ir::Ref   common = make_int_type(w, a.type->isFourState() || bx.type->isFourState());
-            const ir::Index prod   = b.binary(T::Mul, b.convert(base, common, is_signed, l),
+            const ir::Index prod   = b.binary(T::Mul, b.convert(base, common, a_signed, l),
                                               b.convert(bv, common, bx.type->isSigned(), loc(bx)), l);
-            scaled = b.float_cvt(is_signed && bx.type->isSigned() ? T::SItoF : T::UItoF, prod, real_ty, l);
+            scaled = b.float_cvt(a_signed && bx.type->isSigned() ? T::SItoF : T::UItoF, prod, real_ty, l);
         }
         const ir::Index hundred = b.constant(module_.pool.put_real(real_ty, 100.0), l);
-        tol                     = b.float_cvt(T::FtoITrunc, b.binary(T::FDiv, scaled, hundred, l), ty, l);
+        tol                     = b.float_cvt(T::FtoITrunc, b.binary(T::FDiv, scaled, hundred, l), a_ty, l);
     }
     const ir::Index lo0  = b.binary(T::Sub, base, tol, l);
     const ir::Index hi0  = b.binary(T::Add, base, tol, l);
-    const ir::Index swap = b.binary(is_signed ? T::SLt : T::ULt, hi0, lo0, l);
+    const ir::Index swap = b.binary(a_signed ? T::SLt : T::ULt, hi0, lo0, l);
     const ir::Index lo   = b.select(swap, hi0, lo0, l);
     const ir::Index hi   = b.select(swap, lo0, hi0, l);
 
-    return { lo, hi };
+    return { b.convert(lo, ty, is_signed, l), b.convert(hi, ty, is_signed, l) };
 }
 
 // One `inside` range over a REAL selector: `sel >= lo && sel <= hi`, inclusive
@@ -1193,16 +1195,33 @@ ir::Index Lowerer::inside_real_range_pred(const ValueRangeExpression& vr, ir::In
         return above ? *above : *below;
     }
 
-    const Expression& bx   = vr.right();
-    const ir::Index   base = coerce(lower_expr(a, b), *a.type, rty, b, loc(a));
-    const ir::Index   bv   = coerce(lower_expr(bx, b), *bx.type, rty, b, loc(bx));
-    ir::Index         tol  = bv;
-    if (vr.rangeKind == ValueRangeKind::RelativeTolerance) {
-        const ir::Index hundred = b.constant(module_.pool.put_real(rty, 100.0), l);
-        tol                     = b.binary(T::FDiv, b.binary(T::FMul, base, bv, l), hundred, l);
+    const Expression& bx = vr.right();
+    if (a.type->isIntegral()) {
+        // IEEE 1800-2023 11.4.13: the range keeps the type of A, so compute
+        // and truncate the bounds in A's type before comparing with sel.
+        const ir::Ref      a_ty     = lower_type(*a.type);
+        const bool         a_signed = a.type->isSigned();
+        const InsideBounds bounds   = inside_range_bounds(vr, a_ty, a_signed, b);
+        const ir::Index    lo       = coerce(bounds.lo, *a.type, rty, b, loc(a));
+        const ir::Index    hi       = coerce(bounds.hi, *a.type, rty, b, loc(bx));
+        return b.binary(T::Land, b.binary(T::FGe, sel, lo, l), b.binary(T::FLe, sel, hi, l), l);
     }
-    const ir::Index lo0 = b.binary(T::FSub, base, tol, l);
-    const ir::Index hi0 = b.binary(T::FAdd, base, tol, l);
+    const ir::Ref   a_ty = lower_type(*a.type);
+    const ir::Index base = lower_expr(a, b);
+    const ir::Index bval = lower_expr(bx, b);
+    ir::Index       tol;
+    if (vr.rangeKind == ValueRangeKind::RelativeTolerance) {
+        const ir::Ref   calc_ty = module_.pool.real_type;
+        const ir::Index hundred = b.constant(module_.pool.put_real(calc_ty, 100.0), l);
+        const ir::Index ar      = coerce(base, *a.type, calc_ty, b, loc(a));
+        const ir::Index br      = coerce(bval, *bx.type, calc_ty, b, loc(bx));
+        const ir::Index q       = b.binary(T::FDiv, b.binary(T::FMul, ar, br, l), hundred, l);
+        tol                     = b.float_cvt(T::FResize, q, a_ty, l);
+    } else {
+        tol = coerce(bval, *bx.type, a_ty, b, loc(bx));
+    }
+    const ir::Index lo0 = coerce(b.binary(T::FSub, base, tol, l), *a.type, rty, b, l);
+    const ir::Index hi0 = coerce(b.binary(T::FAdd, base, tol, l), *a.type, rty, b, l);
     const ir::Index fwd = b.binary(T::Land, b.binary(T::FGe, sel, lo0, l), b.binary(T::FLe, sel, hi0, l), l);
     const ir::Index rev = b.binary(T::Land, b.binary(T::FGe, sel, hi0, l), b.binary(T::FLe, sel, lo0, l), l);
 

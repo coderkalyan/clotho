@@ -65,7 +65,6 @@ bug "set_membership_and_streaming/stream_unpack_excess" #383 legal code rejected
 bug "assignment_operators/illegal_enum_increment" #504 illegal code accepted
 bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
 bug "assignment_operators/target_assoc" #225 member initializers ignored in array elements
-bug "set_membership_and_streaming/inside_tolerance_real_value" #471 the type of a tolerance range is ignored
 bug "always_procedures/comb_blocking_task" #383 legal code rejected
 bug "always_procedures/always_shared_variable" #450 the block also runs for another block's signal
 bug "always_procedures/ff_nonblocking_event" #504 illegal code accepted

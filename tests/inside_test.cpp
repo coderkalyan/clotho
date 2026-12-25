@@ -77,3 +77,50 @@ TEST_CASE("inside: a container of strings as a set member") {
     )");
     CHECK(out == "1 1\n0\n1 0\n0 1\n1\n0\n1 0\n0\n1\n1\n1 0\n");
 }
+
+// LRM 11.4.13: a tolerance range keeps the type of A, both at elaboration and
+// at run time, including when the selector is real or wider than A.
+TEST_CASE("inside: tolerance range keeps the type of A") {
+    const std::string out = run_capture(R"(
+        module m;
+          real r;
+          logic [7:0] a8 = 8'd100, b8 = 8'd200;
+          logic [15:0] w;
+          int i;
+          localparam bit C_ABS = 8.5 inside {[7 +/- 1.75]};
+          localparam bit C_ABS_IN = 8.0 inside {[7 +/- 1.75]};
+          localparam bit C_REL = 8.5 inside {[7 +%- 25]};
+          localparam bit C_REAL_A = 8.5 inside {[7.0 +%- 25]};
+          localparam bit C_NARROW_A = 16'd400 inside {[8'd100 +/- 8'd200]};
+          localparam bit C_NARROW_IN = 16'd100 inside {[8'd100 +/- 8'd200]};
+          localparam bit C_INT_SEL = 8 inside {[6.5 +/- 1.25]};
+          bit case_hit;
+          initial begin
+            r = 8.5;
+            $display("abs %b %b rel %b %b realA %b %b",
+              r inside {[7 +/- 1.75]}, C_ABS,
+              r inside {[7 +%- 25]}, C_REL,
+              r inside {[7.0 +%- 25]}, C_REAL_A);
+            r = 8.0;
+            $display("abs_in %b %b", r inside {[7 +/- 1.75]}, C_ABS_IN);
+            r = 8.5;
+            case (r) inside
+              [7 +/- 1.75]: case_hit = 1;
+              default:      case_hit = 0;
+            endcase
+            w = 16'd400;
+            $display("case %b narrow %b %b", case_hit, w inside {[a8 +/- b8]}, C_NARROW_A);
+            w = 16'd100;
+            $display("narrow_in %b %b", w inside {[a8 +/- b8]}, C_NARROW_IN);
+            i = 8;
+            $display("int_sel %b %b", i inside {[6.5 +/- 1.25]}, C_INT_SEL);
+          end
+        endmodule
+    )");
+    CHECK(out ==
+          "abs 0 0 rel 0 0 realA 1 1\n"
+          "abs_in 1 1\n"
+          "case 0 narrow 0 0\n"
+          "narrow_in 1 1\n"
+          "int_sel 0 0\n");
+}

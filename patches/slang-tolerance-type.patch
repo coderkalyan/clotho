@@ -1,0 +1,58 @@
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index a72a89e..79fabca 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -2576,6 +2576,13 @@ Expression& ValueRangeExpression::fromSyntax(Compilation& comp,
+ 
+ bool ValueRangeExpression::propagateType(const ASTContext& context, const Type& newType,
+                                          SourceRange opRange, ConversionKind) {
++    if (rangeKind != ValueRangeKind::Simple) {
++        // IEEE 1800-2023 11.4.13: "The resulting type of the range is always
++        // the same type as A." Keep A at its own type rather than propagating
++        // the comparison type into it.
++        selfDetermined(context, left_);
++        return true;
++    }
+     // A `$` bound over strings or reals is no value to convert (IEEE 1800-2023
+     // 11.4.13: it stands for the lowest or highest value of the left operand's type,
+     // and a string has neither); converting it to `string` or `real` trips
+@@ -2585,8 +2592,7 @@ bool ValueRangeExpression::propagateType(const ASTContext& context, const Type&
+             contextDetermined(context, bound, this, newType, opRange);
+     };
+     propagate(left_);
+-    if (rangeKind == ValueRangeKind::Simple)
+-        propagate(right_);
++    propagate(right_);
+     return true;
+ }
+ 
+@@ -2655,16 +2661,27 @@ ConstantValue ValueRangeExpression::checkInside(EvalContext& context,
+         }
+     }
+ 
++    // A tolerance range keeps A's own type, so it can differ from val's type.
++    auto cmpBound = [](BinaryOperator op, const ConstantValue& lhs, const ConstantValue& rhs) {
++        if ((lhs.isReal() || lhs.isShortReal()) && rhs.isInteger())
++            return OpInfo::eval(op, lhs.convertToReal(), rhs.convertToReal());
++        if (lhs.isInteger() && (rhs.isReal() || rhs.isShortReal()))
++            return OpInfo::eval(op, lhs.convertToReal(), rhs.convertToReal());
++        if ((lhs.isReal() && rhs.isShortReal()) || (lhs.isShortReal() && rhs.isReal()))
++            return OpInfo::eval(op, lhs.convertToReal(), rhs.convertToReal());
++        return OpInfo::eval(op, lhs, rhs);
++    };
++
+     // If a side is unbounded, that comparison is just always true.
+     if (cvl.isUnbounded())
+         cvl = SVInt(1);
+     else
+-        cvl = OpInfo::eval(BinaryOperator::GreaterThanEqual, val, cvl);
++        cvl = cmpBound(BinaryOperator::GreaterThanEqual, val, cvl);
+ 
+     if (cvr.isUnbounded())
+         cvr = SVInt(1);
+     else
+-        cvr = OpInfo::eval(BinaryOperator::LessThanEqual, val, cvr);
++        cvr = cmpBound(BinaryOperator::LessThanEqual, val, cvr);
+ 
+     return OpInfo::eval(BinaryOperator::LogicalAnd, cvl, cvr);
+ }
