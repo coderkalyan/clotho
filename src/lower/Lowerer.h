@@ -2048,7 +2048,7 @@ private:
 
     void store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
 
-    ir::Index lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
+    ir::Index lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when, bool value_used);
 
     void emit_agg_store(ir::Place         lhs,
                         ir::Ref           type,
@@ -4788,7 +4788,9 @@ private:
 
     void check_subroutine_nba_target(const Expression& lhs, bool through_handle = false);
 
-    ir::Operand lower_assign(const AssignmentExpression& a, hir::Builder& b);
+    // `value_used` says that the caller reads the value of an unpacked struct or array
+    // assignment.
+    ir::Operand lower_assign(const AssignmentExpression& a, hir::Builder& b, bool value_used = false);
 
     void emit_dyn_array_new_expr(ir::Place                             dst,
                                  const slang::ast::NewArrayExpression& na,

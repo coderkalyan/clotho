@@ -16,6 +16,8 @@ module top;
     $display("dropped structure: %0d %0d", b.a, b.b);
     ib = (im[i] = ic);
     $display("dropped array: %0d %0d", ib[0], ib[1]);
+    b = (arr[i] = i == 9 ? v1 : v0);
+    $display("dropped conditional: %0d %0d", b.a, b.b);
     b = (arr[0] = v1);
     $display("written: %0d %0d %0d %0d", b.a, b.b, arr[0].a, arr[0].b);
     show((w = v1));

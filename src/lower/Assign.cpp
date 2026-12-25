@@ -255,7 +255,7 @@ ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b, WriteWhe
         case ExpressionKind::Assignment:
             // LRM 11.3.6: the value assigned, which the target does not hold where the write
             // is dropped.
-            return ir::as_value(lower_assign(e.as<AssignmentExpression>(), b));
+            return ir::as_value(lower_assign(e.as<AssignmentExpression>(), b, /*value_used=*/true));
         case ExpressionKind::MinTypMax:
             return lower_value(e.as<slang::ast::MinTypMaxExpression>().selected(), b, when);
         default:
@@ -1804,7 +1804,7 @@ void Lowerer::check_subroutine_nba_target(const Expression& lhs, bool through_ha
 // before LHS-type truncation) so an assignment used as an rvalue (LRM 11.3.1,
 // `y = (x = 5)`) can recover its value; the caller truncates to the LHS type.
 // Statement callers discard the return.
-ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b) {
+ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b, bool value_used) {
     if (a.isCompound() && a.timingControl != nullptr) {
         illegal("a delay or event control in an operator assignment is not legal (LRM Syntax 10-2)");
     }
@@ -1917,7 +1917,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             unsupported("intra-assignment timing on a whole unpacked struct or array target "
                         "is not supported");
         }
-        return lower_whole_assign(a, b, when);
+        return lower_whole_assign(a, b, when, value_used);
     }
     if (a.isCompound()) {
         return lower_compound_assign(a, b);
@@ -2028,7 +2028,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         return lower_assoc_assign(a, b);
     }
     if (is_unpacked_array(a.left())) {
-        return lower_whole_assign(a, b, when);
+        return lower_whole_assign(a, b, when, value_used);
     }
 
     // `s[i] = c` (LRM 6.16.2). The element has type byte, so the selected base tells it apart.
@@ -2092,9 +2092,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
 
 // Assign an unpacked struct or fixed-size unpacked array, or a slice of one (LRM 7.6, 10.9).
 // The right side is evaluated before the target's indexes and before anything is written.
-// Returns the value assigned; where the arms of a conditional write the target themselves,
-// what the target reads.
-ir::Index Lowerer::lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when) {
+// Returns the value assigned, which is meaningful only where `value_used`.
+ir::Index Lowerer::lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when, bool value_used) {
     const ir::SourceLoc l    = loc(a);
     const ir::Ref       type = lower_type(*a.left().type);
     // A slice whose positions are run-time indices has no place to write through; it is
@@ -2110,9 +2109,9 @@ ir::Index Lowerer::lower_whole_assign(const AssignmentExpression& a, hir::Builde
         unsupported("intra-assignment timing on an indexed array-slice target is "
                     "not supported");
     }
-    if (!positional && as_agg_conditional(a.right(), type) != nullptr) {
+    if (!positional && !value_used && as_agg_conditional(a.right(), type) != nullptr) {
         // The arms write the target themselves (emit_agg_conditional), so it is addressed
-        // first.
+        // first. A value that is read is built apart, since the target may not take it.
         const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
         emit_agg_store(dst, type, a.right(), b, l, when);
         return b.load(dst, l);
