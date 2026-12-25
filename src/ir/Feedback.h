@@ -30,6 +30,18 @@
 
 #include "Ir.h"
 
+namespace clotho::ir {
+
+// Whether control never falls past `tag`: it returns from the body or ends the run. Of the
+// opcodes that can leave a body, a `disable` goes to the end of a block that may be inside it,
+// a remote one can fall through, and `$exit` in design code does nothing.
+constexpr bool ends_body(Inst::Tag tag) {
+    return tag_info(tag).leaves_body && tag != Inst::Tag::Disable && tag != Inst::Tag::DisableRemote &&
+           tag != Inst::Tag::ProgramExit;
+}
+
+} // namespace clotho::ir
+
 namespace clotho::ir::feedback {
 
 // A branch instruction the feedback reports, and the meaning of its edges.

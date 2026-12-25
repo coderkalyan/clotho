@@ -77,9 +77,25 @@ record.
 
 A function may fork too, but only `join_none` (LRM 13.4.4); the children belong
 to the calling process and start when it next blocks. LRM 13.4.4 also limits who
-may call such a function at all (not a static initializer, a continuous
-assignment, a `final` block, `$strobe`/`$monitor` or a DPI export). Clotho checks
-that once over the whole design's call graph after lowering.
+may call a function that forks, or schedules an event by `<=`, `->>` or a
+clocking drive (not a static initializer, a continuous assignment, a `final`
+block or `$strobe`/`$monitor`); a DPI export may not fork.
+
+One pass over the design's call graph after lowering (`check_schedules`,
+`ir/Schedules.cpp`) judges the calls such a thread makes. A call is certain to
+schedule when it runs however its body runs, and so does a scheduling statement
+in every function it can enter. "However its body runs" is read off the top-level
+statements, in order, up to the first that can leave the body or end the run; an
+`if`, a `case`, a loop or a `?:` operand is never part of it. A certain call is a
+compile-time error. Any other that may reach a scheduling statement is accepted
+and checked as it runs: around each call, the forbidden body names its thread in
+the wheel (`rt_caller_swap`), and each statement it may reach tests the name
+before it schedules anything (`rt_schedule_check`). Functions do not suspend, so
+one name for the running thread is enough; an event net, which runs inside
+another thread's write, takes the name off while it does. Only the bodies the
+call graph links this way carry either instruction. Lowering states on each
+process what thread it is (`Process::caller_kind`), and `ir/Schedules.h` says
+which statements and which threads the two errors are about.
 
 ## Bounding the scheduler's buffers
 

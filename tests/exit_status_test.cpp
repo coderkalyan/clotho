@@ -16,6 +16,7 @@
 
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Subprocess.h"
 #include "ir/Jit.h"
 
 using namespace clotho;
@@ -235,8 +236,6 @@ TEST_CASE("sigint: an interrupt before the run does not stop the next one") {
 #include <sstream>
 #include <thread>
 #include <vector>
-
-#include "Subprocess.h"
 
 extern char** environ;
 
@@ -594,3 +593,15 @@ TEST_CASE("exit status: a zero-delay oscillation between thunks ends the run wit
 }
 
 #endif // !defined(_WIN32)
+
+// Windows' std::system returns the child's status, where -1 also means that nothing
+// was started, so a test child must not pass on run_jit's negative setup failure.
+TEST_CASE("exit status: a design that cannot be set up ends its test child with status 1") {
+    const clotho::test::DesignRun run =
+      clotho::test::run_design_captured("module m;\n"
+                                        "  import \"DPI-C\" function void exit_status_test_missing();\n"
+                                        "  initial exit_status_test_missing();\n"
+                                        "endmodule\n");
+    CHECK(run.err.find("exit_status_test_missing") != std::string::npos);
+    CHECK(clotho::test::design_exit_code(run) == 1);
+}

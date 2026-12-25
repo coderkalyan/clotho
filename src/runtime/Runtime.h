@@ -427,8 +427,9 @@ uint32_t rt_pow(uint64_t* out, const uint64_t* base, const uint64_t* exp, uint32
 // constructed with `new`, a virtual interface is bound to an elaborated instance,
 // so the same report would misdirect for the other.
 typedef enum rt_null_kind {
-    RT_NULL_CLASS = 0,
-    RT_NULL_IFACE = 1,
+    RT_NULL_CLASS      = 0,
+    RT_NULL_IFACE      = 1,
+    RT_NULL_COVERGROUP = 2,
 } rt_null_kind;
 
 // Nothing about a null handle is dynamic except the simulation time, so the whole
@@ -447,6 +448,24 @@ typedef struct rt_null_site {
 // faults with nothing attributing it to the design. So this prints a located
 // diagnostic and ends the simulation with a nonzero status. Never returns.
 [[noreturn]] void rt_null_handle(const rt_null_site* site, uint64_t now);
+
+// A thread that may not reach a statement that schedules an event (LRM 13.4.4): what the
+// design names around each call such a thread makes.
+typedef struct rt_caller {
+    // What the thread is, as "a continuous assignment".
+    const char* name;
+    // Only a `fork` is an error for it.
+    uint32_t forks_only;
+} rt_caller;
+
+// Name the running thread `caller`, null for one that may schedule, and return what it was
+// named. rt_wheel_init names it null.
+const rt_caller* rt_caller_swap(struct rt_wheel* wheel, const rt_caller* caller);
+
+// Ahead of a statement at `site` that schedules an event, a `fork` when `is_fork` is 1: ends
+// the run with a located fatal if the running thread may not reach it, before anything is
+// scheduled.
+void rt_schedule_check(struct rt_wheel* wheel, const rt_loc* site, uint32_t is_fork);
 
 // A 2-state divide or modulo by zero, found by `--sanitize=divzero`. LRM 11.4.3 makes
 // the result x, which a 2-state result makes 0 (LRM 6.3.1): the operation still gives 0

@@ -919,47 +919,47 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         if (expr == nullptr) {
             continue; // unconnected inout/ref: the child net stands alone
         }
+        const bool input = p.direction == slang::ast::ArgumentDirection::In;
+        // A coerced input is at fault where it is declared, any other port where it is
+        // connected.
+        const Restore<slang::SourceRange> at(
+          cur_range_, coerced && input ? slang::SourceRange{ p.location, p.location } : expr->sourceRange);
+        // slang may wrap the connection in an AssignmentExpression; the shared
+        // net is the underlying value reference.
+        const Expression& conn =
+          expr->kind == ExpressionKind::Assignment ? expr->as<AssignmentExpression>().left() : *expr;
+        const PortShare share = port_share(p, conn);
+        std::string     why;
         if (coerced) {
-            const bool input       = p.direction == slang::ast::ArgumentDirection::In;
-            cur_range_             = input ? slang::SourceRange{ p.location, p.location } : expr->sourceRange;
-            const std::string port = std::string(input ? "input" : "output") + " port '" +
-                                     std::string(p.name.empty() ? p.internalSymbol->name : p.name) + "'";
-            if (!allow_port_coercion_) {
-                disabled(port +
-                         (input ? " is driven from inside the module"
-                                : " is read inside the module while its net has other drivers") +
-                         "; Clotho does not coerce ports to inout by default (LRM 23.3.3.1); pass "
-                         "--allow-port-coercion to coerce it");
-            }
-            const Expression& c =
-              expr->kind == ExpressionKind::Assignment ? expr->as<AssignmentExpression>().left() : *expr;
+            why = std::string(input ? "input" : "output") + " port '" +
+                  std::string(p.name.empty() ? p.internalSymbol->name : p.name) + "'" +
+                  (input ? " is driven from inside the module"
+                         : " is read inside the module while its net has other drivers");
             // TODO: coercing a port connected to a select, a concatenation or an
             // expression, or of another width than its net (LRM 23.3.3.1): the
             // two nets become one net, which needs sub-signal aliasing.
-            if ((c.kind != ExpressionKind::NamedValue && c.kind != ExpressionKind::HierarchicalValue) ||
-                p.getInternalExpr() != nullptr || !c.type->isIntegral() ||
-                c.type->getBitWidth() != p.getType().getBitWidth()) {
-                unsupported(
-                  port + " needs coercion to inout (LRM 23.3.3.1), which is only supported for a port connected to a "
-                         "whole net of the same width");
+            if (share != PortShare::Ok || !conn.type->isIntegral()) {
+                unsupported(why + ", so it needs coercion to inout (LRM 23.3.3.1), which is only supported for a port "
+                                  "connected to a whole net of the same width");
             }
-            if (canonical_value_symbol(c.as<ValueExpressionBase>().symbol).kind != SymbolKind::Net) {
-                unsupported(port +
-                            " needs coercion to inout (LRM 23.3.3.1), but a variable cannot be connected to an inout "
-                            "port (LRM 23.3.3.2)");
+            if (canonical_value_symbol(conn.as<ValueExpressionBase>().symbol).kind != SymbolKind::Net) {
+                unsupported(why + ", so it needs coercion to inout (LRM 23.3.3.1), but a variable cannot be connected "
+                                  "to an inout port (LRM 23.3.3.2)");
             }
             coerced_ports_.insert(&p);
+            if (!allow_port_coercion_ && !port_needs_flag_) {
+                port_needs_flag_.emplace(ErrorReason::DisabledByDefault,
+                                         why + "; Clotho does not coerce ports to inout by default (LRM 23.3.3.1); "
+                                               "pass --allow-port-coercion to coerce it",
+                                         to_source_span(cur_range_));
+            }
         }
-        if (p.getInternalExpr() != nullptr) {
+        if (share == PortShare::SelectPort) {
             // TODO: an inout/ref port that is a select of its net (`module
             // m(io[1:0])`, LRM 23.2.2.1) connects those bits only; aliasing the
             // whole net would put the connection's storage under all of it.
             unsupported("inout/ref port with a select port expression is not supported");
         }
-        // slang may wrap the connection in an AssignmentExpression; the shared
-        // net is the underlying value reference.
-        const Expression& conn =
-          expr->kind == ExpressionKind::Assignment ? expr->as<AssignmentExpression>().left() : *expr;
         // The port and its connection share one storage (below), so they must be
         // as wide as each other. Connected in the bits they share, the rest of
         // the wider side unconnected, a port and a net of another width have no
@@ -967,13 +967,12 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         // child's writes landed on the variables declared next to it.
         // TODO: an inout/ref port and a net of different widths (LRM 23.3.3);
         // needs sub-signal aliasing.
-        const slang::ast::Type& port_type = p.getType();
-        if (port_type.isIntegral() && conn.type->isIntegral() && port_type.getBitWidth() != conn.type->getBitWidth()) {
+        if (share == PortShare::OtherWidth) {
             unsupported("inout/ref port connected to a net of another width (" +
-                        std::to_string(port_type.getBitWidth()) + " and " + std::to_string(conn.type->getBitWidth()) +
+                        std::to_string(p.getType().getBitWidth()) + " and " + std::to_string(conn.type->getBitWidth()) +
                         " bits) is not supported");
         }
-        if (conn.kind != ExpressionKind::NamedValue && conn.kind != ExpressionKind::HierarchicalValue) {
+        if (share == PortShare::NotWholeSignal) {
             // TODO: inout/ref port with a bit/part-select or concat connection
             // (per-bit collapse or resolved-net partial-driver slots).
             unsupported("inout/ref port with a non-whole-signal connection is not supported");
@@ -988,7 +987,10 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         // nets: the nets they connect become one net.
         if (const auto prior = inout_alias_.find(p.internalSymbol); prior != inout_alias_.end()) {
             if (prior->second != target) {
-                unsupported("two inout/ref ports bound to one net, connected to different nets, are not supported");
+                unsupported(coerced ? why + " and shares its net with another port that is connected to a different "
+                                            "net, which is not supported"
+                                    : "two inout/ref ports bound to one net, connected to different nets, are not "
+                                      "supported");
             }
             continue;
         }
@@ -1008,6 +1010,21 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
             alias_syms_.try_emplace(p.internalSymbol, AliasSymbol{ scope, std::string(p.internalSymbol->name) });
         }
     }
+}
+
+// Why port `p` and its connection `conn` cannot be one storage, by their shapes alone.
+Lowerer::PortShare Lowerer::port_share(const PortSymbol& p, const Expression& conn) {
+    if (p.getInternalExpr() != nullptr) {
+        return PortShare::SelectPort;
+    }
+    const slang::ast::Type& t = p.getType();
+    if (t.isIntegral() && conn.type->isIntegral() && t.getBitWidth() != conn.type->getBitWidth()) {
+        return PortShare::OtherWidth;
+    }
+    if (conn.kind != ExpressionKind::NamedValue && conn.kind != ExpressionKind::HierarchicalValue) {
+        return PortShare::NotWholeSignal;
+    }
+    return PortShare::Ok;
 }
 
 // An input or output port is a continuous assignment between two nets or
@@ -2042,8 +2059,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
         // reference then fails loudly instead of silently reading whichever
         // frame / object happened to be mid-lowering.
         const Restore<FnCtx*>                  no_frame(fn_ctx_, nullptr);
-        const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
-        const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
+        const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
         if (is_aggregate(prop.getType()) || is_unpacked_container(prop.getType())) {
             // The shared slot is ordinary aggregate signal storage (register_signal
             // with the lowered type, exactly like a module-level variable), so an
@@ -2074,8 +2090,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
         }
         const ir::SourceLoc                    pl = to_source_loc(prop.location);
         const Restore<FnCtx*>                  no_frame(fn_ctx_, nullptr);
-        const Restore<std::optional<CtorThis>> no_ctor_this(ctor_this_, std::nullopt);
-        const Restore<std::optional<CtorThis>> no_dflt_this(default_arg_this_, std::nullopt);
+        const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
         emit_field_defaults(preinit_->signal(sig, pl), prop.getType(), *preinit_, pl);
         home_init.commit();
     }

@@ -305,20 +305,21 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
             module_.disable_flush_proc[id->second] = static_cast<uint32_t>(module_.processes().size());
         }
     }
-    add_process(ir::Process{ .activation  = activation,
-                             .wait_events = std::move(wait_events),
-                             .self_start  = self_start,
-                             // LRM 9.2.2.2: the time-zero run of always_comb /
-                             // always_latch follows every initial / always start.
-                             .starts_after_procedures = self_start,
-                             // LRM 13.4.4: an `initial` / `always` procedure is a thread
-                             // whose calls may spawn background processes. A `final`
-                             // block is not one of the two, and its children could never
-                             // run anyway (the drain has ended by then).
-                             .spawn_root = activation != ir::Activation::Final,
-                             .span       = span_of(sym),
-                             .ir         = std::move(body_ir),
-                             .scope      = cur_scope_id() });
+    add_process(
+      ir::Process{ .activation  = activation,
+                   .wait_events = std::move(wait_events),
+                   .self_start  = self_start,
+                   // LRM 9.2.2.2: the time-zero run of always_comb /
+                   // always_latch follows every initial / always start.
+                   .starts_after_procedures = self_start,
+                   // LRM 13.4.4: an `initial` / `always` procedure is a thread
+                   // whose calls may schedule events. A `final` block is not
+                   // one of the two, and what it scheduled could never run
+                   // anyway (the drain has ended by then).
+                   .caller_kind = activation == ir::Activation::Final ? ir::CallerKind::Final : ir::CallerKind::Allowed,
+                   .span        = span_of(sym),
+                   .ir          = std::move(body_ir),
+                   .scope       = cur_scope_id() });
 }
 
 void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
@@ -401,12 +402,8 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
                 // A bare `i++;` / `--i;` statement: bump and discard the value.
                 lower_unary(e.as<UnaryExpression>(), b);
             } else if (e.kind == ExpressionKind::NewClass) {
-                // A bare `super.new(...)` statement (LRM 8.15). Base construction
-                // is emitted at the constructor's entry (build_function) from
-                // getBaseConstructorCall(), which is order-equivalent (slang
-                // requires super.new to be the first statement) and keeps the
-                // extends-arg / ctor-formal scope right. The body statement is a
-                // no-op marker.
+                // A bare `super.new(...)` statement (LRM 8.15). The constructor's
+                // entry has made the call (build_function).
                 if (!e.as<slang::ast::NewClassExpression>().isSuperClass) {
                     illegal("a constructor call is a statement only as super.new(...); no statement_item derives a "
                             "bare `new` (LRM 12.3, Syntax 12-1)");
@@ -802,8 +799,8 @@ void Lowerer::lower_fork(const BlockStatement& blk, hir::Builder& b) {
         // anything a task may). The other two kinds cannot reach here through the
         // front end; `is_task` is the real discriminator, so the fail stays.
         //
-        // Which CALLERS may reach a spawning function is a whole-call-graph
-        // question and is checked once, after lowering, by check_spawn_roots.
+        // Which CALLERS may reach a function that schedules an event is a whole-call-graph
+        // question and is checked once, after lowering (ir/Schedules.h).
         if (!fn_ctx_->is_task && kind != ir::ForkKind::JoinNone) {
             internal_error("internal: " + std::string(kind_name) +
                            " inside a function, which slang rejects as "
@@ -1269,7 +1266,10 @@ void Lowerer::finalize_preinit(uint32_t scope) {
     if (!preinit_) {
         return;
     }
-    add_process(ir::Process{ .activation = ir::Activation::PreInit, .ir = preinit_->finish(), .scope = scope });
+    add_process(ir::Process{ .activation  = ir::Activation::PreInit,
+                             .caller_kind = ir::CallerKind::StaticInit,
+                             .ir          = preinit_->finish(),
+                             .scope       = scope });
     preinit_.reset();
 }
 

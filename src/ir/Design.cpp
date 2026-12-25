@@ -556,7 +556,8 @@ private:
                                   cd.type_id,
                                   cd.decl_id,
                                   map_functions(mapper, cd.iface_slots),
-                                  cd.iface_ids);
+                                  cd.iface_ids,
+                                  cd.is_abstract);
             }
 
             for (const DpiExport& e : u.dpi_exports) {
@@ -617,7 +618,7 @@ private:
                 .self_start              = p.self_start,
                 .starts_after_procedures = p.starts_after_procedures,
                 .reactive_home           = p.reactive_home,
-                .spawn_root              = p.spawn_root,
+                .caller_kind             = p.caller_kind,
                 .event_net               = p.event_net,
                 .span                    = p.span,
                 .ir                      = p.ir.rebased(mapper),
@@ -866,6 +867,7 @@ Function signature_of(const Function& f) {
         .is_dpi              = f.is_dpi,
         .is_pure             = f.is_pure,
         .is_dpi_task         = f.is_dpi_task,
+        .caller_kind         = f.caller_kind,
         .extern_name         = f.extern_name,
         .dpi_arg_ctypes      = f.dpi_arg_ctypes,
         .dpi_ret_ctype       = f.dpi_ret_ctype,

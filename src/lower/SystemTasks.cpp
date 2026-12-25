@@ -1126,9 +1126,7 @@ static bool holds_class_handle(const slang::ast::Type& t) {
 //
 // The place to read is the operand's own storage when it names one, and otherwise
 // a temporary the expression is built into by the ordinary whole-value store (a
-// concatenation, a conditional, a slice). A function that returns a dynamically
-// sized type is an error in the LRM ("It shall be an error to enclose a function
-// that returns a dynamically sized data type"), as it would have to be evaluated.
+// concatenation, a conditional, a slice).
 //
 // An operand that is, or holds, a class handle is refused before its type's size is
 // taken: the bits are those of the objects the handles refer to (11.4.14.1), which no type
@@ -1154,6 +1152,10 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, hir::Builder& b, ir::Source
     if (is_struct_lvalue_shape(bare)) {
         return bitstream_width(lower_lvalue(bare, b, Access::Read), t, b, l);
     }
+    // slang rejects a dynamically sized call that is itself the operand
+    // (patches/slang-bits-dynamic-call.patch), so a call found here is under a cast. One
+    // that is not a constant is refused. A `string'` cast does not get here
+    // (lower_bit_query) and runs its call, against 20.6.2 (#640).
     if (bare.kind == ExpressionKind::Call) {
         if (bare.type->isFixedSize()) {
             unsupported("$bits of a call converted to a dynamically sized type is not supported");
@@ -1430,6 +1432,17 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool 
         }
         return b.select(valid, int1, int0, l);
     }
+    // A cast between types that are not cast compatible (LRM 6.22.4), or for
+    // aggregates not assignment compatible, is invalid and fails (6.24.2).
+    const bool compatible =
+      dt.isSingular() && st.isSingular() ? dt.isCastCompatible(st) : dt.isAssignmentCompatible(st);
+    if (!compatible) {
+        lower_expr(src_expr, b); // evaluated for its side effects
+        if (task_form) {
+            emit_cast_fatal(call, b, l);
+        }
+        return int0;
+    }
     const ir::Index conv = lower_converted(src_expr, *dest_expr.type, src_expr.type->isSigned(), b, l);
     const ir::Ref   bit1 = make_int_type(1, false);
     // The task form reports a failure; the function form answers 0.
@@ -1657,7 +1670,8 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
     // The seed is an inout of 32 bits, read before the call and assigned after it (LRM 13.5).
     const auto seed_in = [&](const Expression& seed) -> ir::Index {
         if (!seed.type->isIntegral()) {
-            illegal("the seed of " + std::string(name) + " is not integral: \"The seed argument shall be an integral "
+            illegal("the seed of " + std::string(name) +
+                    " is not integral: \"The seed argument shall be an integral "
                     "variable\" (LRM 20.14.1)");
         }
         const ir::Index value = lower_expr(seed, b);
