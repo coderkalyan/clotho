@@ -95,15 +95,26 @@ bool contains(const std::string& hay, std::string_view needle) {
     return hay.find(needle) != std::string::npos;
 }
 
-// The header's scopes and variables, one per line, without the identifier codes
-// the writer picks: `$var reg 1 ! clk $end` reads `reg 1 clk`.
+// What follows `$var` on a header line, without the identifier code the writer
+// picks: `reg 8 ! q [7:0] $end` reads `reg 8 q [7:0]`.
+std::string var_text(std::istringstream& words) {
+    std::string type, size, code, word;
+    words >> type >> size >> code;
+    std::string out = type + " " + size;
+    while (words >> word && word != "$end") {
+        out += " " + word;
+    }
+    return out;
+}
+
+// The header's scopes and variables (var_text), one per line.
 std::string declarations(const std::string& vcd) {
     std::istringstream in(vcd.substr(0, vcd.find("$enddefinitions")));
     std::string        line;
     std::string        out;
     while (std::getline(in, line)) {
         std::istringstream words(line);
-        std::string        tag, a, b, c, d;
+        std::string        tag, a, b;
         words >> tag;
         if (tag == "$scope") {
             words >> a >> b;
@@ -111,8 +122,7 @@ std::string declarations(const std::string& vcd) {
         } else if (tag == "$upscope") {
             out += "upscope\n";
         } else if (tag == "$var") {
-            words >> a >> b >> c >> d;
-            out += a + " " + b + " " + d + "\n";
+            out += var_text(words) + "\n";
         }
     }
     return out;
@@ -136,7 +146,7 @@ std::map<std::string, std::set<std::string>> scope_vars(const std::string& vcd) 
     };
     while (std::getline(in, line)) {
         std::istringstream words(line);
-        std::string        tag, a, b, c, d;
+        std::string        tag, a, b;
         words >> tag;
         if (tag == "$scope") {
             words >> a >> b;
@@ -144,8 +154,7 @@ std::map<std::string, std::set<std::string>> scope_vars(const std::string& vcd) 
         } else if (tag == "$upscope") {
             path.pop_back();
         } else if (tag == "$var") {
-            words >> a >> b >> c >> d;
-            out[here()].insert(a + " " + b + " " + d);
+            out[here()].insert(var_text(words));
         }
     }
     return out;
@@ -201,15 +210,15 @@ TEST_CASE("vcd: storage the compiler adds is not dumped") {
     CHECK(declarations(run_vcd(src)) == "scope tb\n"
                                         "reg 1 clk\n"
                                         "reg 1 rst\n"
-                                        "reg 8 count\n"
-                                        "reg 4 a\n"
+                                        "reg 8 count [7:0]\n"
+                                        "reg 4 a [3:0]\n"
                                         "wire 1 w\n"
                                         "wire 1 dw\n"
-                                        "reg 32 y\n"
+                                        "reg 32 y [31:0]\n"
                                         "scope dut\n"
                                         "wire 1 clk\n"
                                         "wire 1 rst\n"
-                                        "reg 8 count\n"
+                                        "reg 8 count [7:0]\n"
                                         "upscope\n"
                                         "upscope\n");
 }
@@ -243,9 +252,9 @@ TEST_CASE("vcd: unnamed blocks with one variable name dump in distinct begin sco
     )";
     const std::string vcd = run_vcd(src);
     using Vars            = std::map<std::string, std::set<std::string>>;
-    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 32 x" } },
-                                   { "module tb/begin unnamedblk1", { "reg 32 o" } },
-                                   { "module tb/begin unnamedblk2", { "reg 32 o" } } });
+    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "integer 32 x" } },
+                                   { "module tb/begin unnamedblk1", { "integer 32 o" } },
+                                   { "module tb/begin unnamedblk2", { "integer 32 o" } } });
     CHECK(contains(body_of(vcd), "b1 "));
     CHECK(contains(body_of(vcd), "b10 "));
 }
@@ -277,9 +286,9 @@ TEST_CASE("vcd: a subroutine's static variables dump in its function or task sco
     )";
     const std::string vcd = run_vcd(src);
     using Vars            = std::map<std::string, std::set<std::string>>;
-    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 32 x" } },
-                                   { "module tb/function acc", { "reg 32 a", "reg 32 acc", "reg 32 n" } },
-                                   { "module tb/task t", { "reg 32 ts" } } });
+    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "integer 32 x" } },
+                                   { "module tb/function acc", { "integer 32 a", "integer 32 acc", "integer 32 n" } },
+                                   { "module tb/task t", { "integer 32 ts" } } });
     CHECK(contains(body_of(vcd), "b111 "));
 }
 
@@ -343,9 +352,9 @@ TEST_CASE("vcd: a static subroutine's formals dump in its scope, an automatic on
     )";
     const std::string vcd = run_vcd(src);
     using Vars            = std::map<std::string, std::set<std::string>>;
-    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 32 x", "reg 32 y", "reg 32 z" } },
-                                   { "module tb/function fs", { "reg 32 a", "reg 32 ls" } },
-                                   { "module tb/task ts", { "reg 32 io", "reg 32 o", "reg 32 t" } } });
+    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "integer 32 x", "integer 32 y", "integer 32 z" } },
+                                   { "module tb/function fs", { "integer 32 a", "integer 32 ls" } },
+                                   { "module tb/task ts", { "integer 32 io", "integer 32 o", "integer 32 t" } } });
     const std::string body   = body_of(vcd);
     const auto        at_two = body.find("#2\n");
     REQUIRE(at_two != std::string::npos);
@@ -379,9 +388,9 @@ TEST_CASE("vcd: each instance of a module dumps its own static formals") {
     )";
     const std::string vcd = run_vcd(src);
     using Vars            = std::map<std::string, std::set<std::string>>;
-    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "reg 32 x" } },
-                                   { "module tb/module u1/function f", { "reg 32 a" } },
-                                   { "module tb/module u2/function f", { "reg 32 a" } } });
+    CHECK(scope_vars(vcd) == Vars{ { "module tb", { "integer 32 x" } },
+                                   { "module tb/module u1/function f", { "integer 32 a" } },
+                                   { "module tb/module u2/function f", { "integer 32 a" } } });
     CHECK(contains(body_of(vcd), "b101 "));  // u1.f's a
     CHECK(contains(body_of(vcd), "b1001 ")); // u2.f's a
 }
@@ -406,7 +415,7 @@ TEST_CASE("vcd: a class's static method has no dumped formals") {
         endmodule
     )";
     using Vars = std::map<std::string, std::set<std::string>>;
-    CHECK(scope_vars(run_vcd(src)) == Vars{ { "module tb", { "reg 32 x" } } });
+    CHECK(scope_vars(run_vcd(src)) == Vars{ { "module tb", { "integer 32 x" } } });
 }
 
 TEST_CASE("vcd: unpacked-array memory dumps one $var per element") {
@@ -426,10 +435,10 @@ TEST_CASE("vcd: unpacked-array memory dumps one $var per element") {
     const std::string vcd  = run_vcd(src);
     const std::string body = body_of(vcd);
     // Each element is its own $var named mem[<addr>] over the declared [0:3] range.
-    CHECK(contains(vcd, "mem[0] $end"));
-    CHECK(contains(vcd, "mem[1] $end"));
-    CHECK(contains(vcd, "mem[2] $end"));
-    CHECK(contains(vcd, "mem[3] $end"));
+    CHECK(contains(vcd, "mem[0] [7:0] $end"));
+    CHECK(contains(vcd, "mem[1] [7:0] $end"));
+    CHECK(contains(vcd, "mem[2] [7:0] $end"));
+    CHECK(contains(vcd, "mem[3] [7:0] $end"));
     // Only mem[2] changes at #5, to 0xAB; the other elements are not re-emitted.
     CHECK(contains(body, "#5\nb10101011 "));
 }
@@ -509,9 +518,9 @@ TEST_CASE("vcd: descending array range names elements by declared address") {
         endmodule
     )";
     const std::string vcd = run_vcd(src);
-    CHECK(contains(vcd, "m[3] $end"));
-    CHECK(contains(vcd, "m[2] $end"));
-    CHECK(contains(vcd, "m[1] $end"));
+    CHECK(contains(vcd, "m[3] [3:0] $end"));
+    CHECK(contains(vcd, "m[2] [3:0] $end"));
+    CHECK(contains(vcd, "m[1] [3:0] $end"));
 }
 
 TEST_CASE("vcd: signals wider than 64 bits dump as full multi-word vectors") {
@@ -788,9 +797,9 @@ TEST_CASE("vcd: a $dumpvars in the body of twin instances dumps both instances' 
     const std::string vcd = run_vcd(src);
     // Each `k` is a bound port: its storage is top's, registered before either
     // child's scope, so the two k codes come first.
-    CHECK(contains(vcd, "$scope module u0 $end\n$var reg 32 ! k $end\n$var event 1 # e $end\n"
+    CHECK(contains(vcd, "$scope module u0 $end\n$var integer 32 ! k $end\n$var event 1 # e $end\n"
                         "$var event 1 $ f $end\n$upscope $end\n$scope module u1 $end\n"
-                        "$var reg 32 \" k $end\n$var event 1 % e $end\n$var event 1 & f $end\n"));
+                        "$var integer 32 \" k $end\n$var event 1 % e $end\n$var event 1 & f $end\n"));
     CHECK(changes_of(vcd) == "#1\nb1 !\nb100 \"\n#2\n1#\n#3\n1#\n#5\n1%\n#6\n1%\n");
 }
 
@@ -973,6 +982,152 @@ TEST_CASE("vcd: a write through a ref argument after a delay is dumped at its ti
     }
 }
 
+TEST_CASE("vcd: var_type and size follow the declaration, not the width or the matching type") {
+    // 21.7.2.1, 21.7.5 and Table 21-11. `bit signed [31:0]` matches `int`, but is
+    // not declared as one; an enum is dumped as its base type, and a packed
+    // array of enums is a packed array; uwire is written as wire (21.7.2.3).
+    const std::string src = R"(
+        typedef int number_t;
+        typedef time stamp_t;
+        typedef enum {A, B} state_t;
+        typedef enum logic [1:0] {E, F} level_t;
+        module tb;
+          bit signed [31:0] bs;
+          int unsigned iu;
+          number_t tn;
+          stamp_t ts;
+          enum byte {C} eb;
+          enum int {D} ei;
+          state_t [1:0] sa;
+          wire integer wi;
+          uwire [3:0] uw;
+          tri [7:0] tr;
+          wire level_t we;
+          realtime rt;
+          shortreal sr;
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+          end
+        endmodule
+    )";
+    CHECK(scope_vars(run_vcd(src)) == std::map<std::string, std::set<std::string>>{
+            { "module tb",
+              { "reg 32 bs [31:0]", "integer 32 iu", "integer 32 tn", "time 64 ts", "reg 8 eb [7:0]", "integer 32 ei",
+                "reg 64 sa [63:0]", "wire 32 wi [31:0]", "wire 4 uw [3:0]", "tri 8 tr [7:0]", "wire 2 we [1:0]",
+                "realtime 64 rt", "real 64 sr" } } });
+}
+
+TEST_CASE("vcd: a vector's reference has its index range, and [0:0] is written as a vector") {
+    // 21.7.2.3 a), 6.9, 21.7.5: the declared range of a vector, `[width-1:0]`
+    // for the other packed shapes, and vector values also at one bit (21.7.2.2).
+    const std::string src = R"(
+        typedef logic [0:7] up_t;
+        module tb;
+          up_t up = 8'h80;
+          logic [3:-2] mixed;
+          logic [-1:-4] negative;
+          logic [3:3] high = 0;
+          logic [3:2][0:3] two;
+          struct packed { logic only; } one;
+          logic plain = 0;
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            #1 high = 1; plain = 1;
+            #1 $dumpoff;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    CHECK(declarations(vcd) == "scope tb\n"
+                               "reg 8 up [0:7]\n"
+                               "reg 6 mixed [3:-2]\n"
+                               "reg 4 negative [-1:-4]\n"
+                               "reg 1 high [3:3]\n"
+                               "reg 8 two [7:0]\n"
+                               "reg 1 one [0:0]\n"
+                               "reg 1 plain\n"
+                               "upscope\n");
+    // Codes `!` to `'` in declaration order.
+    CHECK(contains(vcd, "b10000000 !\n"));
+    CHECK(contains(vcd, "#1\nb1 $\n1'\n"));
+    CHECK(contains(vcd, "bx $\n"));
+    CHECK(contains(vcd, "bx &\n"));
+    CHECK(contains(vcd, "x'\n"));
+}
+
+TEST_CASE("vcd: a port is described by its own declaration, not by the signal it is connected to") {
+    // A port may share the storage of what it is connected to (23.3.3.7), and
+    // the two names then one identifier code (21.7.2.3 b); each keeps its type
+    // and range. One bit that any of them declares with a range is written as a
+    // vector.
+    const std::string src = R"(
+        module p(input wire [0:3] a, output tri [7:4] q, input var logic [0:0] flag, input var int k,
+                 ref logic [-2:-5] r);
+        endmodule
+        module tb;
+          logic [3:0] v = 2;
+          wire [3:0] n;
+          wire [7:4] w;
+          logic s = 0;
+          logic signed [31:0] word = 0;
+          p u1(.a(n), .q(w), .flag(s), .k(word), .r(v));
+          p u2(.a(n), .q(), .flag(s & 1'b1), .k(word + 1), .r(v));
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            #1 s = 1;
+          end
+        endmodule
+    )";
+    const std::string                           vcd = run_vcd(src);
+    const std::set<std::string>                 ports{ "wire 4 a [0:3]", "tri 4 q [7:4]", "reg 1 flag [0:0]",
+                                       "integer 32 k", "reg 4 r [-2:-5]" };
+    const std::map<std::string, std::set<std::string>> want{
+        { "module tb",
+          { "reg 4 v [3:0]", "wire 4 n [3:0]", "wire 4 w [7:4]", "reg 1 s", "reg 32 word [31:0]" } },
+        { "module tb/module u1", ports },
+        { "module tb/module u2", ports },
+    };
+    CHECK(scope_vars(vcd) == want);
+    const std::string body = changes_of(vcd).substr(changes_of(vcd).find("#1\n"));
+    CHECK(body.find("\n1") == std::string::npos);
+    CHECK(std::ranges::count(body, 'b') == 2); // u1.flag and s share one; u2.flag has its own
+}
+
+TEST_CASE("vcd: a variable whose type has no VCD type is left out") {
+    // 21.7.5: only "some" SystemVerilog types can be dumped. A $var of one of
+    // these would hold an address or a meaningless number.
+    const std::string src = R"(
+        interface intf;
+          logic req;
+        endinterface
+        module tb;
+          typedef union { int i; shortint s; } either_t;
+          chandle handle, handles[2];
+          either_t u, us[2][2];
+          covergroup cg; endgroup
+          cg cover_handle = new;
+          intf bus();
+          virtual intf vif, vifs[2];
+          event events[2];
+          event e;
+          logic a;
+          function chandle f(); static chandle last; return last; endfunction
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            vif = bus;
+            void'(f());
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    CHECK(scope_vars(vcd) == std::map<std::string, std::set<std::string>>{
+            { "module tb", { "event 1 e", "reg 1 a" } }, { "module tb/module bus", { "reg 1 req" } } });
+}
+
 TEST_CASE("vcd: a package's dump holds only the variables it declares") {
     // An array method's iterator and a function's implicit return variable are
     // nobody's declaration: neither is dumped, nor named by the warning for the
@@ -996,9 +1151,9 @@ TEST_CASE("vcd: a package's dump holds only the variables it declares") {
         endmodule
     )";
     using Vars            = std::map<std::string, std::set<std::string>>;
-    CHECK(scope_vars(run_vcd(src)) == Vars{ { "module tb", { "reg 32 m" } },
-                                            { "module p", { "reg 32 a[0]", "reg 32 a[1]", "reg 32 s", "reg 32 t" } },
-                                            { "module p/function f", { "reg 32 x" } } });
+    CHECK(scope_vars(run_vcd(src)) == Vars{ { "module tb", { "integer 32 m" } },
+                                            { "module p", { "integer 32 a[0]", "integer 32 a[1]", "integer 32 s", "integer 32 t" } },
+                                            { "module p/function f", { "integer 32 x" } } });
     const LowerResult r = lower_text(src);
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
     CHECK(contains(r.diagnostic_text(), "1 in all, the first 'p.f.kept'"));
@@ -1013,7 +1168,8 @@ TEST_CASE("vcd: a crash flush in a forked child leaves the parent's dump alone")
     uint8_t           value  = 0;
     const rt_vcd_row  rows[] = {
         { .kind = RT_VCD_ROW_SCOPE, .name_len = 1, .name = "t", .flags = RT_VCD_SCOPE_MODULE },
-        { .kind = RT_VCD_ROW_VAR, .name_len = 1, .name = "v", .width = 8, .mm = &value },
+        { .kind = RT_VCD_ROW_VAR, .name_len = 1, .name = "v", .width = 8, .mm = &value, .var_type = "reg",
+          .range = "" },
         { .kind = RT_VCD_ROW_UPSCOPE },
     };
     rt_vcd_open(path.c_str(), static_cast<uint32_t>(path.size()), 1);

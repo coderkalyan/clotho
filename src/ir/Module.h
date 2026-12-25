@@ -22,6 +22,7 @@
 
 #include "InternPool.h"
 #include "Ir.h"
+#include "TypeModel.h"
 
 namespace clotho::ir {
 
@@ -100,6 +101,8 @@ struct SignalInfo {
     // of the instance's own scope, and for a package's or `$unit`'s that the dump
     // neither writes nor warns of.
     std::vector<DumpScope> dump_scope;
+    // What the declaration tells a dump beyond `type`.
+    types::VcdDecl vcd;
 
     // Whether this is a variable the source declares for a lifetime a dump can
     // show: not an automatic one (LRM 21.7.5), and not one the compiler made,

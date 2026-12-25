@@ -4234,8 +4234,7 @@ maintainer.
 interfaces are omitted, since only "some SystemVerilog types can be dumped". A net of a
 user-defined nettype follows its data type. Against it, `%p` can print an unpacked union.
 - `realtime` is written as `realtime`, and `wire logic [3:0]` as `wire`. Against it, `realtime` is
-a synonym of `real`, and the type table maps `logic` to `reg`. Deviation: var types are wrong
-(#766).
+a synonym of `real`, and the type table maps `logic` to `reg`.
 - An event appears only if it was triggered. Against it, `$dumpvars` lists "all variables dumped".
 - A name is written without a backslash when it is legal without one, and escaped otherwise.
 
