@@ -6544,10 +6544,11 @@ private:
     bool passes_own_storage(std::span<const FormalArgumentSymbol* const> formals,
                             std::span<const Expression* const>           actuals,
                             size_t                                       i,
-                            const Expression&                            actual,
                             ir::Ref                                      formal_ty);
 
     static const Expression& argument_source(const Expression& actual);
+
+    static bool selects_entry(const Expression& e);
 
     static bool is_dpi_import(const FormalArgumentSymbol& formal);
 

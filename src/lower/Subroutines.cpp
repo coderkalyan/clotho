@@ -2370,11 +2370,13 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
         // caller does (LRM 35.6.1).
         const bool caller_copies = is_dpi_import(*formals[i]);
         if (formal_ty->getCanonicalType().as_if<slang::ast::DPIOpenArrayType>()) {
-            const Expression* actual = actuals[i];
-            if (actual->kind == ExpressionKind::Assignment) {
-                actual = &actual->as<AssignmentExpression>().left();
+            const Expression& src = argument_source(*actuals[i]);
+            if (src.kind == ExpressionKind::Conversion) {
+                // TODO: #976. The formal takes the type of the cast, whose value no path here
+                // builds for every pair of array types.
+                cur_range_ = src.sourceRange;
+                unsupported("a cast as a DPI open-array actual is not supported (#976)");
             }
-            const Expression& src = unwrap_conversion(*actual);
             // An inout takes its size from the actual on the way in, so only `output`
             // is an output direction mode here.
             if (dir == slang::ast::ArgumentDirection::Out && (is_dyn_array(src) || is_queue(src))) {
@@ -2390,10 +2392,6 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 cur_range_ = src.sourceRange;
                 unsupported("an indexed slice of a dynamic array, or one with a run-time base, is not "
                             "supported as a DPI open-array actual (#583)");
-            }
-            // What is left under a cast may be no array of the formal's elements.
-            if (!src.type->isUnpackedArray() || !src.type->getArrayElementType()->isIntegral()) {
-                unsupported("this cast as a DPI open-array actual is not supported (#976)");
             }
             formal_ty = src.type;
         }
@@ -2421,12 +2419,9 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             //     ordinary store path (emit_call_copyouts), or the callee's raw
             //     memcpy through the actual's pointer would leave the signal's
             //     wait queue unserviced -- `always @(s.a)` would not wake.
-            const bool        flat   = !contains_struct_ref(pty);
-            const Expression* actual = actuals[i];
-            if (actual->kind == ExpressionKind::Assignment) {
-                actual = &actual->as<AssignmentExpression>().left();
-            }
-            const Expression& src = unwrap_conversion(*actual);
+            const bool        flat = !contains_struct_ref(pty);
+            // TODO: #976, an SV subroutine's argument ignores a cast that is written.
+            const Expression& src  = unwrap_conversion(argument_source(*actuals[i]));
             if (is_handle_expr(src)) {
                 // A dynamic array or queue actual for a fixed-size formal: only an
                 // output has no size to check, the formal being what the actual is
@@ -2463,7 +2458,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 args.push_back(agg_input_actual(src, pty, b, l));
                 continue;
             }
-            if (passes_own_storage(formals, actuals, i, src, pty)) {
+            if (passes_own_storage(formals, actuals, i, pty)) {
                 args.push_back(lower_lvalue(
                   src, b, dir == slang::ast::ArgumentDirection::In ? Access::Read : Access::Write));
                 continue;
@@ -2499,7 +2494,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             }
             // An input actual of another kind arrives under the conversion slang
             // puts on it; an output or inout actual is the bare lvalue.
-            const Expression& src = unwrap_conversion(*actual);
+            const Expression& src = unwrap_conversion(argument_source(*actuals[i]));
             if (src.type->getCanonicalType().kind == SymbolKind::FixedSizeUnpackedArrayType) {
                 // A fixed-size array for a dynamic array or queue formal: the copy
                 // in is the assignment `formal = actual` (LRM 7.5.1, 7.10.2), which
@@ -2516,7 +2511,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 continue;
             }
             if (dir == slang::ast::ArgumentDirection::In) {
-                if (is_handle_expr(src) && !passes_own_storage(formals, actuals, i, src, pty)) {
+                if (is_handle_expr(src) && !passes_own_storage(formals, actuals, i, pty)) {
                     const ir::Place temp = make_arg_temp(pty, b, l);
                     b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
                     args.push_back(temp);
@@ -2526,7 +2521,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 args.push_back(lower_lvalue(caller_copies ? src : *actual, b, Access::Read));
                 continue;
             }
-            if (!passes_own_storage(formals, actuals, i, src, pty)) {
+            if (!passes_own_storage(formals, actuals, i, pty)) {
                 const ir::Ref src_ty = lower_type(*src.type);
                 // Hand the callee a temp of its formal's type and assign the temp to
                 // the actual after the call (LRM 13.5: copy-out is an assignment).
@@ -2535,9 +2530,11 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                     b.container_copy(temp, lower_lvalue(src, b, Access::Read), l);
                 }
                 args.push_back(temp);
-                // LRM 35.6.2: C's array is assigned on return, and waiters see a change.
+                // LRM 35.6.2: C's array is assigned on return, and waiters see a change. An
+                // assignment that could also create an associative entry is always made.
                 // TODO: #448, an assignment of an equal array wakes them.
-                outs.push_back(CopyOutArg{ temp, &src, formal_ty, default_arg_this_, caller_copies });
+                outs.push_back(
+                  CopyOutArg{ temp, &src, formal_ty, default_arg_this_, caller_copies && !selects_entry(src) });
                 continue;
             }
             args.push_back(lower_lvalue(src, b, Access::Write));
@@ -2615,10 +2612,37 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
 }
 
 // The expression that names an argument's storage: slang wraps an output / inout actual in
-// an assignment, and any actual in conversions.
+// an assignment, and converts an actual implicitly. A cast that is written is a value of its
+// own type (LRM 6.24), so it stays.
 const Expression& Lowerer::argument_source(const Expression& actual) {
-    return unwrap_conversion(actual.kind == ExpressionKind::Assignment ? actual.as<AssignmentExpression>().left()
-                                                                       : actual);
+    const Expression* e =
+      actual.kind == ExpressionKind::Assignment ? &actual.as<AssignmentExpression>().left() : &actual;
+    while (e->kind == ExpressionKind::Conversion) {
+        const auto& conversion = e->as<ConversionExpression>();
+        if (conversion.conversionKind == ConversionKind::Explicit ||
+            conversion.conversionKind == ConversionKind::BitstreamCast) {
+            break;
+        }
+        e = &conversion.operand();
+    }
+    return *e;
+}
+
+// Whether the place `e` names lies in an element of an associative array, which an assignment
+// creates where it is missing (LRM 7.8.7).
+bool Lowerer::selects_entry(const Expression& e) {
+    switch (e.kind) {
+        case ExpressionKind::ElementSelect: {
+            const Expression& value = e.as<ElementSelectExpression>().value();
+            return is_assoc(value) || selects_entry(value);
+        }
+        case ExpressionKind::RangeSelect:
+            return selects_entry(e.as<RangeSelectExpression>().value());
+        case ExpressionKind::MemberAccess:
+            return selects_entry(e.as<MemberAccessExpression>().value());
+        default:
+            return false;
+    }
 }
 
 bool Lowerer::is_dpi_import(const FormalArgumentSymbol& formal) {
@@ -2647,10 +2671,11 @@ bool Lowerer::import_may_take_storage(std::span<const FormalArgumentSymbol* cons
     }
     const bool writes = formals[i]->direction != slang::ast::ArgumentDirection::In;
     for (size_t j = 0; j < formals.size(); ++j) {
-        const bool other_open =
-          formals[j]->getType().getCanonicalType().as_if<slang::ast::DPIOpenArrayType>() != nullptr;
+        const slang::ast::Type& other = formals[j]->getType().getCanonicalType();
+        const bool other_by_address   = other.isUnpackedArray() || other.isUnpackedStruct() ||
+                                      other.isUnpackedUnion() || other.as_if<slang::ast::DPIOpenArrayType>();
         const bool other_writes = formals[j]->direction != slang::ast::ArgumentDirection::In;
-        if (j != i && ((writes && (other_writes || other_open)) || (other_open && other_writes)) &&
+        if (j != i && ((writes && (other_writes || other_by_address)) || (other_by_address && other_writes)) &&
             may_share_storage(src, argument_source(*actuals[j]))) {
             return false;
         }
@@ -2728,7 +2753,6 @@ bool Lowerer::place_in_container_payload(const Expression& e) {
 bool Lowerer::passes_own_storage(std::span<const FormalArgumentSymbol* const> formals,
                                  std::span<const Expression* const>           actuals,
                                  size_t                                       i,
-                                 const Expression&                            actual,
                                  ir::Ref                                      formal_ty) {
     if (is_dpi_import(*formals[i])) {
         return import_may_take_storage(formals, actuals, i);
@@ -2737,6 +2761,7 @@ bool Lowerer::passes_own_storage(std::span<const FormalArgumentSymbol* const> fo
     if (!is_handle_ref(formal_ty)) {
         return in && contains_struct_ref(formal_ty);
     }
+    const Expression&    actual      = unwrap_conversion(argument_source(*actuals[i]));
     const ir::Ref        actual_ty   = lower_type(*actual.type);
     const auto&          at          = std::get<ir::Type>(module_.pool.get(actual_ty));
     const ir::Type::Kind formal_kind = std::get<ir::Type>(module_.pool.get(formal_ty)).kind;
