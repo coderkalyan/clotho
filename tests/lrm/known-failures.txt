@@ -65,8 +65,6 @@ bug "set_membership_and_streaming/stream_unpack_class" #383 legal code rejected
 bug "set_membership_and_streaming/stream_unpack_excess" #383 legal code rejected
 bug "assignment_operators/illegal_enum_increment" #504 illegal code accepted
 bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
-bug "assignment_operators/illegal_new_array" #486 illegal code accepted
-bug "assignment_operators/illegal_new_object" #486 illegal code accepted
 bug "assignment_operators/target_assoc" #225 member initializers ignored in array elements
 bug "set_membership_and_streaming/inside_tolerance_real_value" #471 the type of a tolerance range is ignored
 bug "always_procedures/comb_blocking_task" #383 legal code rejected
@@ -113,7 +111,6 @@ bug "named_events/nb_trigger_order_two" #512 the condition is read after both ev
 bug "named_events/order_same_step" #456 an event is missed
 bug "named_events/order_same_step_fail" #456 an event is missed
 bug "named_events/triggered_end_of_step" #462 only the first trigger wakes
-bug "intra_assignment_timing/illegal_class_new" #486 illegal code accepted
 bug "intra_assignment_timing/nba_automatic_count" #383 legal code rejected
 bug "intra_assignment_timing/nba_program_region" #484 the update comes in the NBA region
 bug "intra_assignment_timing/repeat_or_events_block" #492 two events at one time count once
@@ -126,8 +123,6 @@ bug "continuous_assignments/illegal_variable_strength" #504 illegal code accepte
 bug "continuous_assignments/nettype_whole" #383 legal code rejected, and TODO: User-defined nettypes
 bug "continuous_assignments/strength_vector_supply" #501 the strength is not ignored
 bug "nonblocking_assignments/blocking_pattern_swap" #489 the new values are read
-bug "nonblocking_assignments/nba_class_new" #486 illegal code accepted
-bug "nonblocking_assignments/nba_dynamic_array_new" #486 illegal code accepted
 bug "nonblocking_assignments/nba_every_update_performed" #344 only the last update of a time step is seen
 bug "procedural_continuous_assignments/assign_struct_member" #494 legal code rejected
 bug "procedural_continuous_assignments/force_array_element" #494 legal target rejected
@@ -279,7 +274,6 @@ bug "random_variables_and_randomize/args_unconstrained" #383 legal code rejected
 bug "random_variables_and_randomize/hooks_inactive_object" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/hooks_rand_mode" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/hooks_shared_object" #568 hooks run in the wrong order or recurse
-bug "random_variables_and_randomize/illegal_rand_mode_query_array" #566 a query of a whole array is accepted
 bug "random_variables_and_randomize/object_handle_inactive" #564 `rand_mode` acts on the object, not the handle, and TODO: Constraint blocks, and TODO: Inline constraints
 bug "random_variables_and_randomize/rand_mode_handle_element" #564 `rand_mode` acts on the object, not the handle, and TODO: rand_mode() on a subelement, and TODO: Constraint blocks
 bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
@@ -560,8 +554,6 @@ bug "type_compatibility_and_casting/bitstream_wide" #744 a bit-stream cast betwe
 bug "type_compatibility_and_casting/type_dynamic_element" #504 illegal code accepted
 bug "type_compatibility_and_casting/dyncast_string" #760 `$cast` between a string and an integral type stops with an internal error
 bug "tasks_and_arguments/ref_nonexistent_fixed" #225 member initializers ignored in array elements
-bug "dynamic_arrays/illegal_new_continuous" #486 illegal code accepted
-bug "dynamic_arrays/illegal_new_nonblocking" #486 illegal code accepted
 bug "dynamic_arrays/new_size_real" #383 legal code rejected
 bug "dynamic_arrays/new_size_unsigned" #731 `new[]` drops the carry of its size expression
 bug "dynamic_arrays/read_invalid_struct_init" #225 member initializers ignored in array elements
@@ -637,7 +629,6 @@ bug "queues/write_invalid_wide" #730 warnings the LRM requires for invalid conta
 bug "queues/write_invalid_unknown" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "array_locator_methods/continuous_assignment" #383 legal code rejected
 bug "array_locator_methods/constant_function" #735 a constant function's index locators return positions, not indices
-bug "array_locator_methods/handle_unique_without_with" #736 `unique`, `min` and `max` without `with` are accepted on class handles
 bug "array_locator_methods/index_name_without_with" #383 legal code rejected
 bug "array_locator_methods/index_renamed_only" #383 legal code rejected
 bug "array_locator_methods/index_old_name" #504 illegal code accepted
@@ -876,7 +867,6 @@ refused "intra_assignment_timing/block_nonintegral" TODO: Blocking intra-assignm
 refused "intra_assignment_timing/block_pattern_late" TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
 refused "intra_assignment_timing/block_slice_late" TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
 refused "intra_assignment_timing/block_stream_late" #503 stream in a legal position
-refused "intra_assignment_timing/illegal_array_new" #486 illegal code accepted
 refused "intra_assignment_timing/legal_with_clocking" TODO: Cycle-delayed drive `cb.sig <= ##n expr`
 refused "intra_assignment_timing/nba_dynamic_aggregates" TODO: String or whole-container target of a timed form
 refused "intra_assignment_timing/nba_handle_early" TODO: Class property target
