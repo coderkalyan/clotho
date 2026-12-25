@@ -646,3 +646,31 @@ TEST_CASE("a real task formal survives a timing suspend") {
     )");
     CHECK(out == "3.5\n");
 }
+
+// LRM 20.4.3: %t of a real rounds once, from its exact value.
+TEST_CASE("%t of a real just below a tie rounds down") {
+    CHECK(run_capture(R"(
+        `timescale 1ns/1ns
+        module t;
+            initial begin
+                $timeformat(-9, 0, " ns", 0);
+                $display("%t|%t|%t|%t", 0.4999999, -0.4999999, 0.5, 1.5);
+                $timeformat(-9, 3, " ns", 0);
+                $display("%t|%t|%t", 1.2504999, 1.2506, -1.2505001);
+                $timeformat(-15, 0, " fs", 0);
+                $display("%t", 0.0000016);
+            end
+        endmodule
+    )") == "0 ns|0 ns|1 ns|2 ns\n1.250 ns|1.251 ns|-1.251 ns\n2 fs\n");
+}
+
+// LRM 20.4.3: a call with a bad argument changes nothing, but its arguments are evaluated.
+TEST_CASE("$timeformat with a bad precision still evaluates its other arguments") {
+    CHECK(run_capture(R"(
+        module t;
+            int n = 0;
+            function int bump(); n++; return 0; endfunction
+            initial begin $timeformat(-9, -1, " bad", bump()); $display("%0d", n); end
+        endmodule
+    )") == "1\n");
+}

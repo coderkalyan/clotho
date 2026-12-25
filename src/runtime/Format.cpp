@@ -71,7 +71,7 @@ void render_fs(std::string& out, unsigned __int128 fs, bool negative) {
     }
 
     const size_t split = all.size() - prec;
-    if (negative) {
+    if (negative && all.find_first_not_of('0') != std::string::npos) {
         out += '-';
     }
     out.append(all, 0, split);
@@ -89,9 +89,10 @@ void render_time(std::string& out, uint64_t ticks, bool negative) {
 
 // A real %t operand: `ticks` is its value in design ticks, fraction included, since
 // the frontend scales a real without rounding it. The magnitude splits into whole
-// ticks and a fraction, and the fraction rounds to whole femtoseconds, ties away
-// from zero; render_fs then rounds that count to the digits shown (LRM 20.4.3;
-// docs/LRM_NOTES.md, note 40). A magnitude of 2**63 ticks or more is INT64_MAX ticks,
+// ticks and a fraction, whose femtoseconds are cut off, not rounded: render_fs rounds
+// by the first digit past those shown, and only then is the time rounded once (LRM
+// 20.4.3; docs/LRM_NOTES.md, note 40). If the digits reach the femtosecond, the
+// fraction of one decides. A magnitude of 2**63 ticks or more is INT64_MAX ticks,
 // as an integral operand's is. A count that rounds to zero prints unsigned.
 void render_time_real(std::string& out, double ticks) {
     if (std::isnan(ticks)) {
@@ -106,8 +107,19 @@ void render_time_real(std::string& out, double ticks) {
         fraction = magnitude - static_cast<double>(whole);
     }
     const auto tick_fs = timeformat.tick_fs;
-    const auto part    = static_cast<uint64_t>(std::llround(fraction * static_cast<double>(tick_fs)));
-    const auto fs      = static_cast<unsigned __int128>(whole) * tick_fs + part;
+    // fraction = mantissa / 2**shift exactly, so the product with tick_fs (< 2**50) is exact too.
+    int               exponent = 0;
+    const auto        mantissa = static_cast<uint64_t>(std::ldexp(std::frexp(fraction, &exponent), 53));
+    const int         shift    = 53 - exponent;
+    const auto        product  = static_cast<unsigned __int128>(mantissa) * tick_fs;
+    unsigned __int128 fs       = static_cast<unsigned __int128>(whole) * tick_fs;
+    if (shift < 128) {
+        fs += product >> shift;
+        const int64_t dropped = static_cast<int64_t>(timeformat.units) + 15 - std::max<int64_t>(timeformat.precision, 0);
+        if (dropped <= 0) {
+            fs += (product >> (shift - 1)) & 1;
+        }
+    }
     render_fs(out, fs, negative && fs != 0);
 }
 

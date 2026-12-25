@@ -128,9 +128,9 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
             b.finish(banner, 1, l, stop);
             return;
         }
-        // Compared at 64 bits, so no value truncates onto 0 or 2. A 4-state level
+        // Compared at 64 bits or wider, so no value truncates onto 0 or 2. A 4-state level
         // keeps its x bits, and a branch on an x result takes the else path.
-        const ir::Ref   wide  = make_int_type(64, arg.type->isFourState());
+        const ir::Ref wide = make_int_type(std::max<uint32_t>(64, arg.type->getBitWidth()), arg.type->isFourState());
         const ir::Index level = coerce(lower_expr(arg, b), *arg.type, wide, b, l);
         const auto      is = [&](uint64_t k) { return b.binary(hir::Inst::Tag::Eq, level, iconst(wide, k, b, l), l); };
         b.open_region();
@@ -195,6 +195,10 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
             const auto last = call_text.find_last_not_of(" \t\r\n");
             if (last != std::string::npos) {
                 call_text.erase(last + 1);
+            }
+            // `$end` would end the section in the middle of the text (LRM 21.7.2.3).
+            if (call_text.find("$end") != std::string::npos) {
+                call_text.clear();
             }
         }
         const ir::SourceLoc l    = loc(call);

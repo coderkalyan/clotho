@@ -579,11 +579,11 @@ TEST_CASE("rt_string_atoi family reads x and z digits in bases 2, 8 and 16 as un
     CHECK(may == 12);
     CHECK(z == 0);
 
-    // A leading x is a digit too: the high nibble is unknown.
+    // A leading x also fills the bits to its left, as in a literal (LRM 5.7.1).
     Str lead{ "x1" };
     rt_string_atoi_base(&lead.s, 16, &must, &may, &z);
     CHECK(must == 0x01);
-    CHECK(may == 0xf1);
+    CHECK(may == 0xfffffff1);
     CHECK(z == 0);
 }
 

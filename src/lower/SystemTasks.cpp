@@ -333,6 +333,15 @@ void Lowerer::lower_timeformat(const CallExpression& call, hir::Builder& b) {
 
     const ir::Index units     = lower_expr(*args[0], b);
     const ir::Index precision = lower_expr(*args[1], b);
+    // The suffix is a string literal, or a string object (slang converts an integral one) whose
+    // bytes the runtime copies.
+    const Expression* literal = args[2];
+    while (literal->kind == ExpressionKind::Conversion) {
+        literal = &literal->as<ConversionExpression>().operand();
+    }
+    const bool      is_literal = literal->kind == ExpressionKind::StringLiteral;
+    const ir::Index suffix     = is_literal ? ir::kNoIndex : lower_expr(*args[2], b);
+    const ir::Index min_width  = lower_expr(*args[3], b);
     // LRM 20.4.3: the units number "shall be integers in the range from 2 to -15", and
     // the precision number is an error below 0 (docs/LRM_NOTES.md, note 246). A call
     // with either out of range reports an error at run time and changes nothing.
@@ -356,33 +365,13 @@ void Lowerer::lower_timeformat(const CallExpression& call, hir::Builder& b) {
                 l);
     const ir::ExtraSlice on_bad = b.close_region();
     b.open_region();
-    lower_timeformat_set(*args[2], *args[3], units, precision, b, l);
+    if (is_literal) {
+        b.timeformat(units, precision, literal->as<StringLiteral>().getValue(), min_width, l);
+    } else {
+        b.timeformat(units, precision, suffix, min_width, l);
+    }
     const ir::ExtraSlice on_ok = b.close_region();
     b.cond(bad, on_bad, on_ok, l);
-}
-
-// The format set of a $timeformat call with in-range units and precision: its suffix
-// and minimum field width are lowered here, after the range check.
-void Lowerer::lower_timeformat_set(const Expression& suffix_arg,
-                                   const Expression& min_width_arg,
-                                   ir::Index         units,
-                                   ir::Index         precision,
-                                   hir::Builder&     b,
-                                   ir::SourceLoc     l) {
-    const Expression* suffix = &suffix_arg;
-    while (suffix->kind == ExpressionKind::Conversion) {
-        suffix = &suffix->as<ConversionExpression>().operand();
-    }
-    if (suffix->kind == ExpressionKind::StringLiteral) {
-        const ir::Index min_width = lower_expr(min_width_arg, b);
-        b.timeformat(units, precision, suffix->as<StringLiteral>().getValue(), min_width, l);
-        return;
-    }
-    // The suffix is a string object (slang converts an integral one), whose bytes
-    // the runtime copies.
-    const ir::Index suffix_value = lower_expr(suffix_arg, b);
-    const ir::Index min_width    = lower_expr(min_width_arg, b);
-    b.timeformat(units, precision, suffix_value, min_width, l);
 }
 
 // The time scale of one global precision, 10^exponent seconds, in slang's form: 1, 10
@@ -3590,11 +3579,19 @@ ir::Index Lowerer::lower_sformatf(const CallExpression& call, hir::Builder& b) {
     std::string            fmt;
     std::vector<ir::FmtArg> values;
     if (lit->kind == ExpressionKind::StringLiteral) {
-        build_format(args, fmt, values, b);
+        // Only the first argument is the format (LRM 21.3.3).
+        build_format(args.subspan(1),
+                     fmt,
+                     values,
+                     b,
+                     'd',
+                     lit->as<StringLiteral>().getValue(),
+                     /*monitor=*/false,
+                     /*literal_values=*/true);
         return b.sformatf(fmt, values, loc(call));
     }
     if (const std::optional<std::string> text = const_format_text(*args[0])) {
-        build_format(args.subspan(1), fmt, values, b, 'd', *text);
+        build_format(args.subspan(1), fmt, values, b, 'd', *text, /*monitor=*/false, /*literal_values=*/true);
         return b.sformatf(fmt, values, loc(call));
     }
     const ir::Index fv =
