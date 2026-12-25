@@ -339,7 +339,7 @@ namespace rt_internal {
 // (`d.ddde+XX`), whichever has fewer characters, a tie going to fixed, and a
 // fixed integer printed exactly as %.0f would. Written out because
 // floating-point std::to_chars lives in the C++ library's compiled part, which
-// an executable's runtime does not link (docs/design/executables.md); fmt's `{}`
+// an executable's runtime does not link; fmt's `{}`
 // supplies the same shortest digits. Checked byte-identical to std::to_chars on
 // 26M doubles: random bit patterns, decimals, powers of two and widened floats.
 // Returns the length; `out` holds at least 32 bytes.

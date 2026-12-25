@@ -3,7 +3,7 @@
 # carries the LLVM it was built with; clang, which builds the runtime's bitcode and
 # locates compiler-rt; lld, which `clotho build` runs in-process; compiler-rt's
 # builtins and crt objects and libc++'s headers, which the executable runtime is
-# compiled against and `clotho build` embeds (docs/design/executables.md).
+# compiled against and `clotho build` embeds.
 #
 # Nothing of the host is linked in: every optional dependency LLVM would pick up
 # when the host has it is off, so two hosts build the same thing.

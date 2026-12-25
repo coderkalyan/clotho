@@ -106,7 +106,7 @@ struct TimeFormat {
 // NOTE: Globals with a non-trivial destructor are declared `extern` here and
 // defined in one .cpp. As `inline` variables, clang guards their initialization
 // with __cxa_guard_acquire, which an executable's runtime does not link (no C++
-// library; docs/design/executables.md).
+// library).
 extern TimeFormat timeformat;
 
 void render_time(std::string& out, uint64_t ticks, bool negative);

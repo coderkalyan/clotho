@@ -5,8 +5,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The `main` of an executable `clotho build` writes: read the command line, arm
-// the run through rt_run and exit with the status it reports (docs/design/
-// executables.md). Everything else about the run was fixed when the design was
+// the run through rt_run and exit with the status it reports.
+// Everything else about the run was fixed when the design was
 // compiled, and reaches here as clotho_design. Linked into executables only;
 // clotho has its own main.
 

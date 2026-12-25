@@ -8,8 +8,7 @@
 
 // Included ahead of every source of clotho_runtime_exe (-include, in
 // CMakeLists.txt): the settings that keep the executable's runtime from needing
-// any part of a C++ library that its headers do not define
-// (docs/design/executables.md).
+// any part of a C++ library that its headers do not define.
 
 // libc++ checks nothing a release libstdc++ build does not, so clotho's JIT
 // runtime and the executable's run the same code.
