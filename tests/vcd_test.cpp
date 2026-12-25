@@ -1761,3 +1761,62 @@ TEST_CASE("vcd: a write-only static function dumps its return variable") {
     CHECK(contains(after, "b10 "));  // f = 1 + 1
     CHECK(contains(after, "b100 ")); // h = 2 + 2
 }
+
+TEST_CASE("vcd: unpacked-array formals of static subroutines dump their elements") {
+    // LRM 13.4.2, 21.7.1.2: a fixed-size unpacked-array formal of a static
+    // subroutine is a static variable, like a static local of the same type.
+    const std::string src = R"(
+        package p;
+          function static int pf(input logic [3:0] pa[2]);
+            pf = pa[0] + pa[1];
+          endfunction
+        endpackage
+        module tb;
+          logic [3:0] m[2] = '{1, 2};
+          logic [3:0] md[3:2] = '{5, 6};
+          real rm[2] = '{1.5, 2.5};
+          logic [3:0] out_m[2];
+          int y;
+          function int f(input logic [3:0] a[2], input logic [3:0] d[3:2], input real r[2], input int k);
+            static logic [3:0] loc[2];
+            loc = a;
+            f = int'(a[0]) + int'(loc[1]) + int'(d[3]) + int'(r[0]) + k;
+          endfunction
+          function automatic int fa(input logic [3:0] aa[2]);
+            return int'(aa[0]);
+          endfunction
+          task ts(output logic [3:0] o[2]);
+            o[0] = 4'd7;
+            o[1] = 4'd8;
+            #2;
+          endtask
+          initial begin
+            $dumpfile("OUT.vcd");
+            $dumpvars;
+            #1 y = f(m, md, rm, 3) + p::pf(m) + fa(m);
+            ts(out_m);
+            #1 $finish;
+          end
+        endmodule
+    )";
+    const std::string vcd = run_vcd(src);
+    using Vars            = std::map<std::string, std::set<std::string>>;
+    const auto vars       = scope_vars(vcd);
+    CHECK(vars.at("module tb/function f") == std::set<std::string>{ "integer 32 f",
+                                                                    "integer 32 k",
+                                                                    "real 64 r[0]",
+                                                                    "real 64 r[1]",
+                                                                    "reg 4 a[0] [3:0]",
+                                                                    "reg 4 a[1] [3:0]",
+                                                                    "reg 4 d[2] [3:0]",
+                                                                    "reg 4 d[3] [3:0]",
+                                                                    "reg 4 loc[0] [3:0]",
+                                                                    "reg 4 loc[1] [3:0]" });
+    CHECK(vars.at("module tb/task ts") == std::set<std::string>{ "reg 4 o[0] [3:0]", "reg 4 o[1] [3:0]" });
+    CHECK(vars.at("module p/function pf") == std::set<std::string>{ "reg 4 pa[0] [3:0]", "reg 4 pa[1] [3:0]" });
+    const std::string after = changes_of(vcd).substr(changes_of(vcd).find("#1\n"));
+    CHECK(contains(after, "r1.5 "));
+    CHECK(contains(after, "r2.5 "));
+    CHECK(contains(after, "b111 "));  // o[0] = 7
+    CHECK(contains(after, "b1000 ")); // o[1] = 8
+}
