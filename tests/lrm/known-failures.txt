@@ -496,7 +496,6 @@ bug "assignment_patterns/dynamic_index_keys" #383 legal code rejected
 bug "assignment_patterns/illegal_empty_pattern" #504 illegal code accepted
 bug "assignment_patterns/illegal_lhs_typed_width" #504 illegal code accepted
 bug "assignment_patterns/lhs_array" #776 a pattern target that is also the source reads elements already written
-bug "assignment_patterns/packed_vector_keyed" #748 index keys on an `int` or `integer` pattern fill the bits in reverse
 bug "assignment_patterns/queue_replication_zero" #383 legal code rejected, and #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_replication" #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_self_reference" #749 assigning a replication pattern to a queue ignores the count
@@ -514,7 +513,6 @@ bug "type_compatibility_and_casting/bitstream_wide" #744 a bit-stream cast betwe
 bug "type_compatibility_and_casting/type_dynamic_element" #504 illegal code accepted
 bug "tasks_and_arguments/ref_nonexistent_fixed" #225 member initializers ignored in array elements
 bug "dynamic_arrays/new_size_real" #383 legal code rejected
-bug "dynamic_arrays/new_size_unsigned" #731 `new[]` drops the carry of its size expression
 bug "dynamic_arrays/read_invalid_struct_init" #225 member initializers ignored in array elements
 bug "array_assignment_and_arguments/assign_cast_size" #726 $cast to a fixed-size array reports success and stores wrong values
 bug "array_assignment_and_arguments/assign_overlap_queue" #720 an assignment to a queue slice is silently dropped
@@ -591,7 +589,6 @@ bug "array_locator_methods/index_renamed_only" #383 legal code rejected
 bug "array_locator_methods/index_old_name" #504 illegal code accepted
 bug "array_ordering_and_reduction/and_real_with" #383 legal code rejected
 bug "array_ordering_and_reduction/reduce_empty" #737 `product` and `and` of an empty array give 0
-bug "array_ordering_and_reduction/reduce_one_element" #740 a reduction of a one-element array does not return the element
 bug "array_ordering_and_reduction/sort_key_index" #718 `item.index` on a string element stops with an internal error
 bug "array_ordering_and_reduction/sort_slice" #720 an assignment to a queue slice is silently dropped
 bug "array_ordering_and_reduction/sum_in_always_comb" #383 legal code rejected

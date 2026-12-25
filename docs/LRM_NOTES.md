@@ -129,15 +129,20 @@ site has its own id, and only the site whose id is current drives the variable.
 
 Code: `src/lower/Lowerer.h` (`PcaSiteIds`). Tests: `tests/lrm/procedural_continuous_assignments/release_after_two_forces`. Design: `docs/design/force-release.md` (Model).
 
-## 11. Keyed assignment pattern over a descending packed array (10.9)
+## 11. Keyed assignment pattern over a descending packed array (10.9, 7.4.1)
 
 In `logic [3:0][7:0]` key 0 names the least significant byte, so `'{0:x, 3:y}`
-puts `y` at the most significant end. slang orders a keyed pattern's elements by
+puts `y` at the most significant end. An integer type with a predefined width is
+selected from as a packed array with a `[n-1:0]` dimension (7.4.1), so `'{31:1}`
+of an `integer` sets bit 31 (#748). slang orders a keyed pattern's elements by
 ascending index and puts the lowest at the most significant end, which is wrong
-for a descending array, so Clotho reverses the element order there. Positional
-and replicated patterns stay in source order.
+for a descending array, so Clotho reverses the element order there, and slang's
+constant evaluation reverses it the same way. Positional and replicated patterns
+stay in source order.
 
-Code: `src/lower/Assign.cpp` (`lower_packed_pattern`). Tests: `tests/lrm/assignment_patterns/packed_array_elements`.
+Code: `src/lower/Assign.cpp` (`lower_packed_pattern`), `patches/slang-const-eval-keyed-pattern.patch`.
+Tests: `tests/lrm/assignment_patterns/packed_array_elements`, `tests/assign_pattern_test.cpp`
+("keyed pattern over an integer type fills bits from the MSB (LRM 7.4.1)").
 
 ## 12. Assignment-pattern lvalue member widths (10.9)
 

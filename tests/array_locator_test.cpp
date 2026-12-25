@@ -74,6 +74,42 @@ TEST_CASE("array reduction of an empty array is zero") {
                               "00 00 00\n");
 }
 
+// A reduction of one element is that element: LRM 7.12.3 returns the operator applied to all the
+// elements, and one element has no operator to apply. The element is 4-state, so a fold that starts
+// from a seed would turn its z into x. Covers a fixed array, a dynamic array and a queue, with and
+// without a with clause, and a constant reduction, which slang folds at elaboration. Two elements
+// check the fold that continues from the first.
+TEST_CASE("array reduction of a one-element array is the element") {
+    constexpr std::string_view src = R"(
+        module m;
+            localparam logic [3:0] C[1] = '{4'b1z0x};
+            localparam logic [3:0] CS = C.sum();
+            localparam logic [3:0] CO = C.or();
+            logic [3:0] a[1] = '{4'b1z0x};
+            logic [3:0] d[];
+            logic [3:0] q[$];
+            logic [3:0] two[2] = '{4'b1010, 4'b0110};
+            initial begin
+                d = '{4'b1z0x};
+                q = '{4'b1z0x};
+                $display("%b %b %b %b %b", a.sum(), a.product(), a.and(), a.or(), a.xor());
+                $display("%b %b %b %b %b", d.sum(), d.product(), d.and(), d.or(), d.xor());
+                $display("%b %b %b %b %b", q.sum(), q.product(), q.and(), q.or(), q.xor());
+                $display("%b %b", a.or with (item | 4'b0000), q.xor with (item));
+                $display("%b %b", CS, CO);
+                $display("%b %b %b %b %b", two.sum(), two.product(), two.and(), two.or(), two.xor());
+                $finish;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1z0x 1z0x 1z0x 1z0x 1z0x\n"
+                              "1z0x 1z0x 1z0x 1z0x 1z0x\n"
+                              "1z0x 1z0x 1z0x 1z0x 1z0x\n"
+                              "1x0x 1z0x\n"
+                              "1z0x 1z0x\n"
+                              "0000 1100 0010 1110 1100\n");
+}
+
 // min/max over 4-state elements: an unknown-bearing compare is not a definite 1,
 // so an unknown element never wins. LRM 7.12.1 does not define the placement of
 // unknowns, so this pins Clotho's rule (docs/LRM_NOTES.md, note 7).
