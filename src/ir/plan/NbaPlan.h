@@ -1,0 +1,76 @@
+// Where the value of a nonblocking assignment waits for the NBA region.
+
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "ir/Analysis.h"
+#include "ir/Ir.h"
+#include "ir/Module.h"
+#include "ir/ZLeaves.h"
+
+namespace clotho::ir {
+
+enum class NbaRoute : uint8_t {
+    None, // no undelayed nonblocking assignment
+    // A record holds the value and the address it goes to, so it serves every target.
+    Record,
+    // An optimization of records: a second copy of the storage, which later updates overwrite.
+    // Staging is a store to an address known at compile time, and so is the commit.
+    Shadow,
+};
+
+// The nonblocking assignments to one leaf (ZLeaves) of a signal, taken together. The first three
+// are about those without a delay or an event control.
+struct NbaLeaf {
+    NbaRoute route = NbaRoute::None;
+    // One of them writes only some bits, and which ones is known only at run time.
+    bool partial       = false;
+    bool run_time_bits = false;
+    // Another has intra-assignment timing (LRM 9.4.5), so its updates wait in a record of their own.
+    bool timed         = false;
+    bool timed_partial = false;
+};
+
+// Updates are performed in the order their assignments were executed (LRM 10.4.2), and the
+// shadows and each queue of records are emptied one after another. So all updates of a leaf wait
+// in one place: the route is the leaf's, never one assignment's.
+class NbaPlan {
+public:
+    NbaPlan(const Module& m, const DesignFacts& facts);
+
+    std::span<const NbaLeaf> of(Signal sig) const {
+        const ZLeaves::Range r = leaves_.signal(sig);
+        return std::span(plan_).subspan(r.first, r.count);
+    }
+    // The leaf the target `lv` of an assignment in `body` is or lies in, by its position in `of`.
+    uint32_t leaf_of(const Ir& body, Index lv) const;
+    // How many positions a member of type `type` takes in `of`.
+    uint32_t leaf_count(Ref type) const {
+        return leaves_.count(type);
+    }
+    // Whether a record of the signal carries a mask of the bits to write.
+    bool masks_records(Signal sig) const;
+    // The same of a record with intra-assignment timing. A plain assignment can add one as well.
+    bool masks_timed_records(Signal sig) const;
+
+private:
+    void scan(const Module& m, const DesignFacts& facts, const Ir& body);
+    void join_instances(const Module& m, const DesignFacts& facts);
+
+    ZLeaves              leaves_;
+    std::vector<NbaLeaf> plan_; // by leaf
+};
+
+// The selects between a variable and a part of it.
+struct SelectShape {
+    bool element       = false; // of an array
+    bool partial       = false; // bits of a packed value
+    bool run_time_bits = false; // at a position known only at run time; any single bit counts
+};
+SelectShape select_shape(const Ir& body, Index lv);
+
+} // namespace clotho::ir

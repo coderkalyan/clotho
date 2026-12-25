@@ -5,6 +5,7 @@
 # is gone.
 #
 # One entry per line: <category> "<doctest test case name>" <reason, to end of line>
+# An LRM design (tests/lrm) is named lrm/<feature>/<name> instead of its test case.
 # This is the format of .github/scripts/sv-tests-known.txt, but for the quotes a test case
 # name needs because it has spaces. A test case with several designs is listed once.
 #
@@ -15,4 +16,6 @@
 #          fixes the output. One line says what differs; the bug is not fixed yet.
 #
 # The wording of LRM clauses cited here is not yet checked against the LRM text.
+
+bug "lrm/selects_and_concatenation/select_very_wide_invalid" o3=true: takes minutes to compile and times out (#553)
 

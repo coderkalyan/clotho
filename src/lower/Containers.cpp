@@ -19,7 +19,7 @@ namespace clotho::lower {
 void Lowerer::emit_dyn_array_new_expr(ir::Place                             dst,
                                       const slang::ast::NewArrayExpression& na,
                                       ir::Ref                               aty,
-                                      ir::Builder&                          b,
+                                      hir::Builder&                         b,
                                       ir::SourceLoc                         l) {
     const ir::Index   size = as_signed_number(lower_expr(na.sizeExpr(), b), *na.sizeExpr().type, b, l);
     const Expression* init = na.initExpr();
@@ -50,7 +50,7 @@ void Lowerer::emit_fixed_array_into_dynarr(ir::Place         dst,
                                            const Expression& src,
                                            ir::Ref           dst_ty,
                                            uint32_t          n,
-                                           ir::Builder&      b,
+                                           hir::Builder&     b,
                                            ir::SourceLoc     l) {
     emit_fixed_place_into_dynarr(dst, lower_array_operand(src, b), lower_type(*src.type), dst_ty, n, b, l);
 }
@@ -61,7 +61,7 @@ void Lowerer::emit_fixed_place_into_dynarr(ir::Place     dst,
                                            ir::Ref       src_ty,
                                            ir::Ref       dst_ty,
                                            uint32_t      n,
-                                           ir::Builder&  b,
+                                           hir::Builder& b,
                                            ir::SourceLoc l) {
     const ir::Type st  = std::get<ir::Type>(module_.pool.get(src_ty));
     const ir::Type dt  = std::get<ir::Type>(module_.pool.get(dst_ty));
@@ -69,7 +69,7 @@ void Lowerer::emit_fixed_place_into_dynarr(ir::Place     dst,
     for (uint32_t k = 0; k < n; ++k) {
         const ir::Place dst_el = b.elem_select(dst, b.constant(module_.pool.put_int(i32, k), l), dst_ty, l);
         const ir::Place src_el = b.elem_select(src_lv, elem_coord_const(st, k, b, l), src_ty, l);
-        emit_agg_copy(dst_el, src_el, dt.element, ir::Inst::Tag::Store, b, l);
+        emit_agg_copy(dst_el, src_el, dt.element, b, l);
     }
 }
 
@@ -81,16 +81,14 @@ void Lowerer::emit_fixed_place_into_container(ir::Place     dst,
                                               ir::Ref       dst_ty,
                                               ir::Place     src_lv,
                                               ir::Ref       src_ty,
-                                              ir::Builder&  b,
+                                              hir::Builder& b,
                                               ir::SourceLoc l) {
     const ir::Type st  = std::get<ir::Type>(module_.pool.get(src_ty));
     const auto     n   = static_cast<uint32_t>((st.left <= st.right ? st.right - st.left : st.left - st.right) + 1);
     const ir::Ref  i32 = make_int_type(32, false);
     if (std::get<ir::Type>(module_.pool.get(dst_ty)).kind == ir::Type::Kind::Queue) {
-        ir::Type dat;
-        dat.kind             = ir::Type::Kind::DynArray;
-        dat.element          = std::get<ir::Type>(module_.pool.get(dst_ty)).element;
-        const ir::Ref   daty = module_.pool.put(ir::Item{ dat });
+        const ir::Type  qt   = std::get<ir::Type>(module_.pool.get(dst_ty));
+        const ir::Ref   daty = dyn_array_type(qt.element, qt.elem_signed);
         const ir::Place tmp  = make_arg_temp(daty, b, l);
         b.dyn_array_new(tmp, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, daty, l);
         emit_fixed_place_into_dynarr(tmp, src_lv, src_ty, daty, n, b, l);
@@ -106,7 +104,7 @@ void Lowerer::emit_fixed_place_into_container(ir::Place     dst,
 void Lowerer::emit_fixed_array_into_container(ir::Place         dst,
                                               ir::Ref           dst_ty,
                                               const Expression& src,
-                                              ir::Builder&      b,
+                                              hir::Builder&     b,
                                               ir::SourceLoc     l) {
     emit_fixed_place_into_container(dst, dst_ty, lower_array_operand(src, b), lower_type(*src.type), b, l);
 }
@@ -123,14 +121,12 @@ void Lowerer::emit_fixed_array_into_container(ir::Place         dst,
 void Lowerer::emit_fixed_array_into_queue(ir::Place         dst,
                                           const Expression& src,
                                           ir::Ref           queue_ty,
-                                          ir::Builder&      b,
+                                          hir::Builder&     b,
                                           ir::SourceLoc     l) {
     const auto&   fty = src.type->getCanonicalType().as<slang::ast::FixedSizeUnpackedArrayType>();
-    const auto    n   = static_cast<uint32_t>(fty.range.width());
-    ir::Type      dat;
-    dat.kind             = ir::Type::Kind::DynArray;
-    dat.element          = std::get<ir::Type>(module_.pool.get(queue_ty)).element;
-    const ir::Ref   daty = module_.pool.put(ir::Item{ dat });
+    const auto      n    = static_cast<uint32_t>(fty.range.width());
+    const ir::Type  qt   = std::get<ir::Type>(module_.pool.get(queue_ty));
+    const ir::Ref   daty = dyn_array_type(qt.element, qt.elem_signed);
     const ir::Place tmp  = make_arg_temp(daty, b, l);
     const ir::Ref   i32  = make_int_type(32, false);
     b.dyn_array_new(tmp, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, daty, l);
@@ -142,7 +138,7 @@ void Lowerer::emit_fixed_array_into_queue(ir::Place         dst,
 // (allocate + optional element copy) or `arr = other` (deep copy). Element
 // writes (`arr[i] = x`) are ordinary Stores over an ElemSelect and do not
 // reach here.
-ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, ir::Builder& b) {
+ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);
@@ -175,7 +171,7 @@ ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, ir::Bui
             // "materialize into a temp, then move" shape for a queue.
             const ir::Place tmp = make_arg_temp(aty, b, l);
             if (as_assignment_pattern(a.right()) != nullptr) {
-                emit_agg_store(tmp, aty, a.right(), ir::Inst::Tag::Store, b, l);
+                emit_agg_store(tmp, aty, a.right(), b, l);
             } else {
                 emit_dyn_array_new_expr(tmp, a.right().as<slang::ast::NewArrayExpression>(), aty, b, l);
             }
@@ -203,7 +199,7 @@ ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, ir::Bui
 // form. It is deliberately not folded in here: it treats `new[N]` as
 // construction rather than assignment and refuses the pattern / conditional
 // sources these accept, so the two are not interchangeable.)
-void Lowerer::emit_container_store(ir::Place dst, ir::Ref ty, const Expression& rhs, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_container_store(ir::Place dst, ir::Ref ty, const Expression& rhs, hir::Builder& b, ir::SourceLoc l) {
     switch (std::get<ir::Type>(module_.pool.get(ty)).kind) {
         case ir::Type::Kind::DynArray:
             emit_dyn_array_store(dst, ty, rhs, b, l);
@@ -222,13 +218,13 @@ void Lowerer::emit_container_store(ir::Place dst, ir::Ref ty, const Expression& 
 void Lowerer::emit_dyn_array_store(ir::Place         dst,
                                    ir::Ref           aty,
                                    const Expression& rhs_expr,
-                                   ir::Builder&      b,
+                                   hir::Builder&     b,
                                    ir::SourceLoc     l) {
     // `d = '{e0, e1, ...}` (LRM 10.9): the source is an assignment-pattern
     // literal, not another handle — materialize it element-wise rather than
     // deep-copying a handle (emit_handle_literal_init allocates + stores).
     if (as_assignment_pattern(rhs_expr) != nullptr) {
-        emit_agg_store(dst, aty, rhs_expr, ir::Inst::Tag::Store, b, l);
+        emit_agg_store(dst, aty, rhs_expr, b, l);
         return;
     }
     if (rhs_expr.kind == ExpressionKind::NewArray) {
@@ -279,7 +275,7 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
 void Lowerer::emit_dyn_pattern_fill(ir::Place                                          dst,
                                     ir::Ref                                            aty,
                                     const slang::ast::AssignmentPatternExpressionBase& pat,
-                                    ir::Builder&                                       b,
+                                    hir::Builder&                                      b,
                                     ir::SourceLoc                                      l) {
     const ir::Type t     = std::get<ir::Type>(module_.pool.get(aty));
     const auto     elems = pat.elements();
@@ -291,7 +287,7 @@ void Lowerer::emit_dyn_pattern_fill(ir::Place                                   
         : 1;
     for (uint32_t k = 0; k < n * reps; ++k) {
         const ir::Index idx = b.constant(module_.pool.put_int(make_int_type(32, false), k), l);
-        emit_agg_store(b.elem_select(dst, idx, aty, l), t.element, *elems[k % n], ir::Inst::Tag::Store, b, l);
+        emit_agg_store(b.elem_select(dst, idx, aty, l), t.element, *elems[k % n], b, l);
     }
 }
 
@@ -299,7 +295,7 @@ void Lowerer::emit_dyn_pattern_fill(ir::Place                                   
 // The receiver arrives as arguments()[0], like a string method.
 ir::Operand Lowerer::lower_dyn_array_method(std::string_view      name,
                                             const CallExpression& call,
-                                            ir::Builder&          b,
+                                            hir::Builder&         b,
                                             ir::SourceLoc         l) {
     const ir::Place arr = lower_lvalue(*call.arguments()[0], b, method_access(name));
     const ir::Ref   aty = lower_type(*call.arguments()[0]->type);
@@ -313,11 +309,7 @@ ir::Operand Lowerer::lower_dyn_array_method(std::string_view      name,
         return b.dyn_array_reverse(arr, aty, l);
     }
     if (name == "sort" || name == "rsort") {
-        guard_ordering_sort(name, call);
-        if (sort_uses_iter_path(call)) {
-            return lower_array_sort_iter(name, call, arr, aty, /*queue=*/false, DeclIndexMap{}, b, l);
-        }
-        return b.dyn_array_sort(arr, name == "rsort", aty, l);
+        return lower_array_sort(name, call, arr, arr, b, l);
     }
     if (name == "shuffle") {
         return b.dyn_array_shuffle(arr, aty, l);
@@ -356,7 +348,7 @@ bool Lowerer::is_ordering_method(std::string_view name) {
 // their own next case. A user subroutine is never a container method, whatever
 // its first argument.
 std::optional<ir::Operand> Lowerer::lower_container_method(const CallExpression& call,
-                                                           ir::Builder&          b,
+                                                           hir::Builder&         b,
                                                            ir::SourceLoc         l) {
     const std::string_view name = call.getSubroutineName();
     if (!call.isSystemCall() || name.empty() || name[0] == '$' || call.arguments().empty()) {
@@ -398,20 +390,16 @@ std::optional<ir::Operand> Lowerer::lower_container_method(const CallExpression&
 // than growing a second copy of any of them: the elements are mirrored into a
 // temporary dynamic array in declared-address order, reordered THERE, and
 // copied back. That keeps a fixed receiver on the one implementation of each
-// ordering method -- the runtime comparators including the 4-state total
-// order, Fisher-Yates over the same process RNG stream, and the IR
-// permutation sort with its `with` clause and stability.
+// ordering method, including Fisher-Yates over the same process RNG stream.
+// Only the `with` clause of a sort is evaluated on the array itself.
 ir::Operand Lowerer::lower_fixed_array_method(std::string_view      name,
                                               const CallExpression& call,
-                                              ir::Builder&          b,
+                                              hir::Builder&         b,
                                               ir::SourceLoc         l) {
     const Expression& recv = *call.arguments()[0];
     const ir::Place   arr  = lower_lvalue(recv, b, method_access(name));
     if (is_locator_method(name) || is_reduction_method(name)) {
         return lower_array_iter_method(name, call, arr, b, l);
-    }
-    if (name == "sort" || name == "rsort") {
-        guard_ordering_sort(name, call);
     }
     return lower_fixed_array_order(name, call, arr, b, l);
 }
@@ -421,21 +409,19 @@ ir::Operand Lowerer::lower_fixed_array_method(std::string_view      name,
 ir::Operand Lowerer::lower_fixed_array_order(std::string_view      name,
                                              const CallExpression& call,
                                              ir::Place             arr,
-                                             ir::Builder&          b,
+                                             hir::Builder&         b,
                                              ir::SourceLoc         l) {
     const Expression&  recv = *call.arguments()[0];
     const DeclIndexMap map  = decl_index_map(recv);
     const ir::Ref      aty  = lower_type(*recv.type);
-    const ir::Ref      er   = std::get<ir::Type>(module_.pool.get(aty)).element;
+    const ir::Type     at   = std::get<ir::Type>(module_.pool.get(aty));
     // The mirror is a real dynamic array, so its element has to be one a
     // dynamic array admits. A fixed array's element type is one, bar any shape
     // guard_container_element still refuses, which this call then names.
-    guard_container_element(recv.type->getArrayElementType()->getCanonicalType(), er, "fixed-size array ordering");
+    guard_container_element(
+      recv.type->getArrayElementType()->getCanonicalType(), at.element, "fixed-size array ordering");
 
-    ir::Type mt;
-    mt.kind           = ir::Type::Kind::DynArray;
-    mt.element        = er;
-    const ir::Ref mty = module_.pool.put(ir::Item{ mt });
+    const ir::Ref mty = dyn_array_type(at.element, at.elem_signed);
     const ir::Ref i32 = make_int_type(32, false);
 
     const ir::Place mirror = make_arg_temp(mty, b, l);
@@ -446,10 +432,8 @@ ir::Operand Lowerer::lower_fixed_array_order(std::string_view      name,
         b.dyn_array_reverse(mirror, mty, l);
     } else if (name == "shuffle") {
         b.dyn_array_shuffle(mirror, mty, l);
-    } else if (sort_uses_iter_path(call)) {
-        lower_array_sort_iter(name, call, mirror, mty, /*queue=*/false, map, b, l);
     } else {
-        b.dyn_array_sort(mirror, name == "rsort", mty, l);
+        lower_array_sort(name, call, arr, mirror, b, l);
     }
 
     emit_fixed_mirror_copy(arr, aty, mirror, mty, map, /*to_mirror=*/false, b, l);
@@ -469,15 +453,15 @@ void Lowerer::emit_fixed_mirror_copy(ir::Place           arr,
                                      ir::Ref             mty,
                                      const DeclIndexMap& map,
                                      bool                to_mirror,
-                                     ir::Builder&        b,
+                                     hir::Builder&       b,
                                      ir::SourceLoc       l) {
-    using T                  = ir::Inst::Tag;
+    using T                  = hir::Inst::Tag;
     const ir::Ref   er       = std::get<ir::Type>(module_.pool.get(aty)).element;
     const ir::Ref   i32      = make_int_type(32, false);
     const TempCell  pos      = make_temp_cell(i32, "fxord_pos");
     const ir::Place pos_lv   = pos.lv(b, l);
     const ir::Index pos_init = iconst(i32, 0, b, l);
-    b.store(pos_lv, pos_init, l);
+    b.assign(pos_lv, pos_init, l);
 
     b.open_region();
     const ir::Index      at    = b.load(pos.lv(b, l), l);
@@ -491,7 +475,7 @@ void Lowerer::emit_fixed_mirror_copy(ir::Place           arr,
     const ir::Place in_m = b.elem_select(mirror, p, mty, l);
     const ir::Place dst  = to_mirror ? in_m : in_a;
     const ir::Place src  = to_mirror ? in_a : in_m;
-    emit_agg_copy(dst, src, er, T::Store, b, l);
+    emit_agg_copy(dst, src, er, b, l);
     const ir::ExtraSlice body = b.close_region();
 
     b.open_region();
@@ -499,7 +483,7 @@ void Lowerer::emit_fixed_mirror_copy(ir::Place           arr,
     const ir::Index cur  = b.load(pos.lv(b, l), l);
     const ir::Index one  = iconst(i32, 1, b, l);
     const ir::Index next = b.binary(T::Add, cur, one, l);
-    b.store(slot, next, l);
+    b.assign(slot, next, l);
     const ir::ExtraSlice step = b.close_region();
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
 }
@@ -513,12 +497,12 @@ void Lowerer::emit_fixed_mirror_copy(ir::Place           arr,
 // Stage those through a canonical temp, exactly as
 // lower_container_element_value does for a pushed actual; a struct-bearing
 // element is already canonical and needs no copy.
-ir::Place Lowerer::canonical_elem_ptr(ir::Place elem, ir::Ref er, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::canonical_elem_ptr(ir::Place elem, ir::Ref er, hir::Builder& b, ir::SourceLoc l) {
     if (contains_struct_ref(er)) {
         return elem;
     }
     const ir::Place temp = make_canonical_agg_temp(er, b, l);
-    emit_agg_copy(temp, elem, er, ir::Inst::Tag::Store, b, l);
+    emit_agg_copy(temp, elem, er, b, l);
     return temp;
 }
 
@@ -526,7 +510,7 @@ ir::Place Lowerer::canonical_elem_ptr(ir::Place elem, ir::Ref er, ir::Builder& b
 // index. slang resolves the user's chosen index-method name to this builtin
 // and hands over the iterator variable as the receiver, so the binding is
 // found by symbol identity rather than by name.
-std::optional<ir::Index> Lowerer::lower_iterator_index(const CallExpression& call, ir::Builder& b, ir::SourceLoc l) {
+std::optional<ir::Index> Lowerer::lower_iterator_index(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
     const auto& args = call.arguments();
     if (args[0]->kind != ExpressionKind::NamedValue) {
         return std::nullopt;
@@ -552,6 +536,105 @@ std::optional<ir::Index> Lowerer::lower_iterator_index(const CallExpression& cal
     unsupported("the iterator index method is only supported inside its own `with` clause");
 }
 
+// The type of a dynamic array of `element`. `elem_signed` is part of it: the runtime sorts and
+// prints by it.
+ir::Ref Lowerer::dyn_array_type(ir::Ref element, bool elem_signed) {
+    ir::Type t;
+    t.kind        = ir::Type::Kind::DynArray;
+    t.element     = element;
+    t.elem_signed = elem_signed;
+    return module_.pool.put(ir::Item{ t });
+}
+
+// Read the number of elements of `arr`, the receiver of `call`, and declare the iterator.
+//
+// An array of fixed size differs from the others in two ways: its number of elements is a
+// constant, and the indices it reports are those of its declared range. The walk counts
+// positions from 0 for every array.
+Lowerer::ElementWalk Lowerer::open_element_walk(const CallExpression& call,
+                                                ir::Place             arr,
+                                                hir::Builder&         b,
+                                                ir::SourceLoc         l) {
+    const Expression& recv           = *call.arguments()[0];
+    const auto&       sci            = std::get<CallExpression::SystemCallInfo>(call.subroutine);
+    const auto [iter_expr, iter_var] = sci.getIteratorInfo();
+    const ir::Ref     aty            = lower_type(*recv.type);
+    const ir::Ref     i32            = make_int_type(32, false);
+    const ElementWalk w{ .arr       = arr,
+                         .type      = aty,
+                         .elem      = std::get<ir::Type>(module_.pool.get(aty)).element,
+                         .map       = decl_index_map(recv),
+                         .iter_var  = iter_var,
+                         .iter_expr = iter_expr,
+                         .idx       = make_temp_cell(i32, "arrm_idx"),
+                         .bound     = make_temp_cell(i32, "arrm_bound") };
+    const ir::Index   size =
+      w.map.fixed ? iconst(i32, w.map.fixed_count, b, l)
+                  : b.convert(is_queue(recv) ? b.queue_size(arr, aty, l) : b.dyn_array_size(arr, aty, l), i32, true, l);
+    b.assign(w.bound.lv(b, l), size, l);
+    if (iter_var != nullptr) {
+        declare_storage(iter_var->as<slang::ast::VariableSymbol>(), /*force_frame*/ true);
+    }
+    return w;
+}
+
+// The index that a method reports for position `k` (LRM 7.12.1, 7.12.4).
+ir::Index Lowerer::walk_decl_index(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l) {
+    return decl_index_at(w.map, k, make_int_type(32, false), b, l);
+}
+
+// The place of the element at position `k`. An elem_select takes the declared index.
+ir::Place Lowerer::walk_element(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l) {
+    return b.elem_select(w.arr, walk_decl_index(w, k, b, l), w.type, l);
+}
+
+void Lowerer::bind_walk_element(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l) {
+    if (w.iter_var == nullptr) {
+        return;
+    }
+    const ir::Place dst = value_lvalue(*w.iter_var, b, l);
+    emit_agg_copy(dst, walk_element(w, k, b, l), w.elem, b, l);
+}
+
+// The value of the clause for the element at `k`, which the iterator is bound to, or without
+// a clause the element. A string key can be a place in the iterator, so it has to be stored
+// before the iterator is bound to another element.
+ir::Index Lowerer::walk_key(const ElementWalk& w, ir::Index k, hir::Builder& b, ir::SourceLoc l) {
+    return w.iter_expr != nullptr ? lower_expr(*w.iter_expr, b) : b.load(walk_element(w, k, b, l), l);
+}
+
+// Emit `body` for each position of the walk, in order, with the iterator and `item.index`
+// bound to it.
+void Lowerer::emit_element_walk(const ElementWalk&                    w,
+                                const std::function<void(ir::Index)>& body,
+                                hir::Builder&                         b,
+                                ir::SourceLoc                         l) {
+    using T               = hir::Inst::Tag;
+    const ir::Ref   i32   = make_int_type(32, false);
+    const ir::Place start = w.idx.lv(b, l);
+    b.assign(start, iconst(i32, 0, b, l), l);
+    iter_stack_.push_back(IterBinding{ .var = w.iter_var, .index = w.idx, .map = w.map });
+
+    b.open_region();
+    const ir::Index      cur  = b.load(w.idx.lv(b, l), l);
+    const ir::Index      pred = b.binary(T::SLt, cur, b.load(w.bound.lv(b, l), l), l);
+    const ir::ExtraSlice cond = b.close_region();
+
+    b.open_region();
+    const ir::Index k = b.load(w.idx.lv(b, l), l);
+    bind_walk_element(w, k, b, l);
+    body(k);
+    const ir::ExtraSlice each = b.close_region();
+
+    b.open_region();
+    const ir::Place slot = w.idx.lv(b, l);
+    const ir::Index at   = b.load(w.idx.lv(b, l), l);
+    b.assign(slot, b.binary(T::Add, at, iconst(i32, 1, b, l), l), l);
+    const ir::ExtraSlice step = b.close_region();
+    b.loop(cond, pred, each, step, /*bottom_test*/ false, l);
+    iter_stack_.pop_back();
+}
+
 // A locator (LRM 7.12.1) or reduction (7.12.3) method on a dynamic array or
 // queue, together with the `with` iterator clause both families share.
 //
@@ -570,20 +653,13 @@ std::optional<ir::Index> Lowerer::lower_iterator_index(const CallExpression& cal
 ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
                                              const CallExpression& call,
                                              ir::Place             arr,
-                                             ir::Builder&          b,
+                                             hir::Builder&         b,
                                              ir::SourceLoc         l) {
-    using T                          = ir::Inst::Tag;
+    using T                          = hir::Inst::Tag;
     const Expression& recv           = *call.arguments()[0];
     const auto&       sci            = std::get<CallExpression::SystemCallInfo>(call.subroutine);
-    const auto [iter_expr, iter_var] = sci.getIteratorInfo();
+    const Expression* const iter_expr      = sci.getIteratorInfo().first;
 
-    const bool      queue = is_queue(recv);
-    const ir::Ref   aty   = lower_type(*recv.type);
-    // A fixed-size receiver differs in exactly two ways: its element count is
-    // a compile-time constant rather than a handle query, and the indices it
-    // REPORTS are its declared range. The walk itself stays 0-based.
-    const DeclIndexMap map      = decl_index_map(recv);
-    const ir::Ref      elem_ref = std::get<ir::Type>(module_.pool.get(aty)).element;
     // The key is the clause's value, or the element itself when the clause is omitted
     // (7.12.1: "as if a with(item) clause were specified"), and an unpacked struct or
     // array has no ordering, no bit-exact dedup compare and no fold.
@@ -600,50 +676,15 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
     const ir::Index one1  = b.constant(module_.pool.put_int(bit1, 1), l);
     const ir::Index zero1 = b.constant(module_.pool.put_int(bit1, 0), l);
 
-    // 0 .. size-1, with the count snapshotted like a foreach bound.
-    const TempCell  idx   = make_temp_cell(i32, "arrm_idx");
-    const TempCell  bound = make_temp_cell(i32, "arrm_bound");
-    const ir::Index size =
-      map.fixed ? iconst(i32, map.fixed_count, b, l)
-                : b.convert(queue ? b.queue_size(arr, aty, l) : b.dyn_array_size(arr, aty, l), i32, true, l);
-    b.store(bound.lv(b, l), size, l);
-    const ir::Place idx_lv   = idx.lv(b, l);
-    const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.store(idx_lv, idx_init, l);
-
-    if (iter_var != nullptr) {
-        declare_storage(iter_var->as<slang::ast::VariableSymbol>(), /*force_frame*/ true);
-    }
-
-    // A find* predicate reduces the key to one bit.
-    // The element at k is a place; it is copied to the iterator and pushed as `read`
-    // gives it.
-    //
-    // `decl_of` is the index this call REPORTS for position k: the receiver's
-    // declared one (7.12.1's "indices of all such items", 7.12.4's index
-    // method). It is also what addresses the element, because a fixed array's
-    // elem_select takes a declared-range coordinate (ir::ElemSelect).
-    const auto decl_of = [&](ir::Index k) { return decl_index_at(map, k, i32, b, l); };
-    const auto elem_lv = [&](ir::Index k) { return b.elem_select(arr, decl_of(k), aty, l); };
-    const auto elem_at = [&](ir::Index k) { return b.load(elem_lv(k), l); };
+    const ElementWalk w = open_element_walk(call, arr, b, l);
     // The element at k in the form queue_push wants. An aggregate one must be a
     // CANONICAL image, which a fixed-size receiver's flat storage may not be
     // (canonical_elem_ptr); a queue's or dynamic array's element already is one.
     const auto push_val = [&](ir::Index k) -> ir::Operand {
-        if (map.fixed && is_agg_abi_ref(elem_ref)) {
-            return canonical_elem_ptr(elem_lv(k), elem_ref, b, l);
+        if (w.map.fixed && is_agg_abi_ref(w.elem)) {
+            return canonical_elem_ptr(walk_element(w, k, b, l), w.elem, b, l);
         }
-        return read(elem_lv(k), elem_ref, b, l);
-    };
-    const auto bind = [&](ir::Index k) {
-        if (iter_var == nullptr) {
-            return;
-        }
-        const ir::Place dst = value_lvalue(*iter_var, b, l);
-        emit_agg_copy(dst, elem_lv(k), elem_ref, T::Store, b, l);
-    };
-    const auto key_of = [&](ir::Index k) {
-        return iter_expr != nullptr ? lower_expr(*iter_expr, b) : elem_at(k);
+        return read(walk_element(w, k, b, l), w.elem, b, l);
     };
 
     const bool              key_real = kty.isFloating();
@@ -664,7 +705,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         const ir::Index seed     = b.constant(module_.pool.put_int(rty, name == "product" ? 1 : 0), l);
         const ir::Place acc_lv   = acc.lv(b, l);
         const ir::Index acc_init = name == "and" ? b.unary(T::Bnot, seed, l) : seed;
-        b.store(acc_lv, acc_init, l);
+        b.assign(acc_lv, acc_init, l);
     } else {
         res = make_arg_temp(rty, b, l);
         b.queue_delete(*res, std::nullopt, rty, l);
@@ -675,7 +716,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         // `best` is only read once `have` is set, so it needs no initializer.
         best = make_temp_cell(lower_type(kty), "arrm_best");
         have = make_temp_cell(bit1, "arrm_have");
-        b.store(have.lv(b, l), zero1, l);
+        b.assign(have.lv(b, l), zero1, l);
     }
     if (uniq) {
         key_cell = make_temp_cell(lower_type(kty), "arrm_key");
@@ -683,128 +724,109 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         scan     = make_temp_cell(i32, "arrm_scan");
     }
 
-    iter_stack_.push_back(IterBinding{ .var = iter_var, .index = idx, .map = map });
-
-    b.open_region();
-    const ir::Index      cur   = b.load(idx.lv(b, l), l);
-    const ir::Index      lpred = b.binary(T::SLt, cur, b.load(bound.lv(b, l), l), l);
-    const ir::ExtraSlice cond  = b.close_region();
-
-    b.open_region();
-    const ir::Index k = b.load(idx.lv(b, l), l);
-    bind(k);
-    if (is_red) {
-        const T         op      = name == "sum"       ? T::Add
-                                  : name == "product" ? T::Mul
-                                  : name == "and"     ? T::Band
-                                  : name == "or"      ? T::Bor
-                                                      : T::Bxor;
-        const ir::Index v       = key_of(k);
-        const ir::Place acc_lv  = acc.lv(b, l);
-        const ir::Index acc_now = b.load(acc.lv(b, l), l);
-        const ir::Index widened = b.convert(v, rty, call.type->isSigned(), l);
-        const ir::Index folded  = b.binary(op, acc_now, widened, l);
-        b.store(acc_lv, folded, l);
-    } else if (minmax) {
-        const ir::Index key    = key_of(k);
-        const bool      key_signed = kty.isSigned();
-        const T         ord        = name == "min" ? (key_real ? T::FLt : (key_signed ? T::SLt : T::ULt))
-                                                   : (key_real ? T::FGt : (key_signed ? T::SGt : T::UGt));
-        const ir::Index better     = b.binary(ord, key, b.load(best.lv(b, l), l), l);
-        const ir::Index first      = b.unary(T::Lnot, b.load(have.lv(b, l), l), l);
-        // A tie keeps the earlier element: 7.12.1 returns just one of them, and
-        // an x-bearing 4-state compare is not a definite 1, so it loses too.
-        b.open_region();
-        b.store(have.lv(b, l), one1, l);
-        b.store(best.lv(b, l), key, l);
-        b.queue_delete(*res, std::nullopt, rty, l);
-        b.queue_push(*res, push_val(k), /*front=*/false, rty, l);
-        const ir::ExtraSlice take_r = b.close_region();
-        b.open_region();
-        const ir::ExtraSlice skip_r = b.close_region();
-        b.cond(b.binary(T::Lor, first, better, l), take_r, skip_r, l);
-    } else if (uniq) {
-        // An element is unique when no earlier element yields the same key, so
-        // the first of each duplicate group survives (7.12.1 leaves the
-        // returned order unrelated to the array's). The scan re-evaluates the
-        // clause instead of caching keys in a second heap queue: 7.12 already
-        // makes a clause with side effects unpredictable.
-        const ir::Place key_lv  = key_cell.lv(b, l);
-        const ir::Index key_val = key_of(k);
-        b.store(key_lv, key_val, l);
-        b.store(dup.lv(b, l), zero1, l);
-        const ir::Place scan_lv   = scan.lv(b, l);
-        const ir::Index scan_init = b.constant(module_.pool.put_int(i32, 0), l);
-        b.store(scan_lv, scan_init, l);
-
-        b.open_region();
-        const ir::Index      at    = b.load(scan.lv(b, l), l);
-        const ir::Index      spred = b.binary(T::SLt, at, b.load(idx.lv(b, l), l), l);
-        const ir::ExtraSlice scond = b.close_region();
-
-        b.open_region();
-        const ir::Index j        = b.load(scan.lv(b, l), l);
-        iter_stack_.back().index = scan;
-        bind(j);
-        const ir::Index other    = key_of(j);
-        iter_stack_.back().index = idx;
-        // Integral keys dedup bit-exactly (===), which is also how slang's own
-        // constant evaluation of unique() dedups; a real or string key has no
-        // x/z to distinguish.
-        const T         eq   = key_real ? T::FEq : (key_str ? T::Eq : T::CaseEq);
-        const ir::Index same = b.binary(eq, other, b.load(key_cell.lv(b, l), l), l);
-        b.open_region();
-        b.store(dup.lv(b, l), one1, l);
-        const ir::ExtraSlice mark_r = b.close_region();
-        b.open_region();
-        const ir::ExtraSlice nomark_r = b.close_region();
-        b.cond(same, mark_r, nomark_r, l);
-        const ir::ExtraSlice sbody = b.close_region();
-
-        b.open_region();
-        const ir::Index scan_at   = b.load(scan.lv(b, l), l);
-        const ir::Index scan_one  = b.constant(module_.pool.put_int(i32, 1), l);
-        const ir::Index next_scan = b.binary(T::Add, scan_at, scan_one, l);
-        b.store(scan.lv(b, l), next_scan, l);
-        const ir::ExtraSlice sstep = b.close_region();
-        b.loop(scond, spred, sbody, sstep, /*bottom_test*/ false, l);
-
-        b.open_region();
-        b.queue_push(*res, indexed ? decl_of(k) : push_val(k), /*front=*/false, rty, l);
-        const ir::ExtraSlice keep_r = b.close_region();
-        b.open_region();
-        const ir::ExtraSlice drop_r = b.close_region();
-        b.cond(b.unary(T::Lnot, b.load(dup.lv(b, l), l), l), keep_r, drop_r, l);
-    } else {
-        // find / find_index / find_first* / find_last*: the clause is a
-        // predicate. find_last keeps only the newest match by clearing first;
-        // find_first stops the walk.
-        const ir::Index p = lower_predicate(*iter_expr, b);
-        b.open_region();
-        if (name.starts_with("find_last")) {
+    const auto visit = [&](ir::Index k) {
+        if (is_red) {
+            const T         op      = name == "sum"       ? T::Add
+                                      : name == "product" ? T::Mul
+                                      : name == "and"     ? T::Band
+                                      : name == "or"      ? T::Bor
+                                                          : T::Bxor;
+            const ir::Index v       = walk_key(w, k, b, l);
+            const ir::Place acc_lv  = acc.lv(b, l);
+            const ir::Index acc_now = b.load(acc.lv(b, l), l);
+            const ir::Index widened = b.convert(v, rty, call.type->isSigned(), l);
+            const ir::Index folded  = b.binary(op, acc_now, widened, l);
+            b.assign(acc_lv, folded, l);
+        } else if (minmax) {
+            const ir::Index key        = walk_key(w, k, b, l);
+            const bool      key_signed = kty.isSigned();
+            const T         ord        = name == "min" ? (key_real ? T::FLt : (key_signed ? T::SLt : T::ULt))
+                                                       : (key_real ? T::FGt : (key_signed ? T::SGt : T::UGt));
+            const ir::Index better     = b.binary(ord, key, b.load(best.lv(b, l), l), l);
+            const ir::Index first      = b.unary(T::Lnot, b.load(have.lv(b, l), l), l);
+            // A tie keeps the earlier element: 7.12.1 returns just one of them, and
+            // an x-bearing 4-state compare is not a definite 1, so it loses too.
+            b.open_region();
+            b.assign(have.lv(b, l), one1, l);
+            b.assign(best.lv(b, l), key, l);
             b.queue_delete(*res, std::nullopt, rty, l);
-        }
-        b.queue_push(*res, indexed ? decl_of(k) : push_val(k), /*front=*/false, rty, l);
-        if (name.starts_with("find_first")) {
-            b.break_(l);
-        }
-        const ir::ExtraSlice hit_r = b.close_region();
-        b.open_region();
-        const ir::ExtraSlice miss_r = b.close_region();
-        b.cond(p, hit_r, miss_r, l);
-    }
-    const ir::ExtraSlice body = b.close_region();
+            b.queue_push(*res, push_val(k), /*front=*/false, rty, l);
+            const ir::ExtraSlice take_r = b.close_region();
+            b.open_region();
+            const ir::ExtraSlice skip_r = b.close_region();
+            b.cond(b.binary(T::Lor, first, better, l), take_r, skip_r, l);
+        } else if (uniq) {
+            // An element is unique when no earlier element yields the same key, so
+            // the first of each duplicate group survives (7.12.1 leaves the
+            // returned order unrelated to the array's). The scan re-evaluates the
+            // clause instead of caching keys in a second heap queue: 7.12 already
+            // makes a clause with side effects unpredictable.
+            const ir::Place key_lv  = key_cell.lv(b, l);
+            const ir::Index key_val = walk_key(w, k, b, l);
+            b.assign(key_lv, key_val, l);
+            b.assign(dup.lv(b, l), zero1, l);
+            const ir::Place scan_lv   = scan.lv(b, l);
+            const ir::Index scan_init = b.constant(module_.pool.put_int(i32, 0), l);
+            b.assign(scan_lv, scan_init, l);
 
-    b.open_region();
-    const ir::Place slot = idx.lv(b, l);
-    const ir::Index sc   = b.load(idx.lv(b, l), l);
-    const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
-    const ir::Index next = b.binary(T::Add, sc, one, l);
-    b.store(slot, next, l);
-    const ir::ExtraSlice step = b.close_region();
+            b.open_region();
+            const ir::Index      at    = b.load(scan.lv(b, l), l);
+            const ir::Index      spred = b.binary(T::SLt, at, b.load(w.idx.lv(b, l), l), l);
+            const ir::ExtraSlice scond = b.close_region();
 
-    b.loop(cond, lpred, body, step, /*bottom_test*/ false, l);
-    iter_stack_.pop_back();
+            b.open_region();
+            const ir::Index j        = b.load(scan.lv(b, l), l);
+            iter_stack_.back().index = scan;
+            bind_walk_element(w, j, b, l);
+            const ir::Index other    = walk_key(w, j, b, l);
+            iter_stack_.back().index = w.idx;
+            // Integral keys dedup bit-exactly (===), which is also how slang's own
+            // constant evaluation of unique() dedups; a real or string key has no
+            // x/z to distinguish.
+            const T         eq   = key_real ? T::FEq : (key_str ? T::Eq : T::CaseEq);
+            const ir::Index same = b.binary(eq, other, b.load(key_cell.lv(b, l), l), l);
+            b.open_region();
+            b.assign(dup.lv(b, l), one1, l);
+            const ir::ExtraSlice mark_r = b.close_region();
+            b.open_region();
+            const ir::ExtraSlice nomark_r = b.close_region();
+            b.cond(same, mark_r, nomark_r, l);
+            const ir::ExtraSlice sbody = b.close_region();
+
+            b.open_region();
+            const ir::Index scan_at   = b.load(scan.lv(b, l), l);
+            const ir::Index scan_one  = b.constant(module_.pool.put_int(i32, 1), l);
+            const ir::Index next_scan = b.binary(T::Add, scan_at, scan_one, l);
+            b.assign(scan.lv(b, l), next_scan, l);
+            const ir::ExtraSlice sstep = b.close_region();
+            b.loop(scond, spred, sbody, sstep, /*bottom_test*/ false, l);
+
+            b.open_region();
+            b.queue_push(*res, indexed ? walk_decl_index(w, k, b, l) : push_val(k), /*front=*/false, rty, l);
+            const ir::ExtraSlice keep_r = b.close_region();
+            b.open_region();
+            const ir::ExtraSlice drop_r = b.close_region();
+            b.cond(b.unary(T::Lnot, b.load(dup.lv(b, l), l), l), keep_r, drop_r, l);
+        } else {
+            // find / find_index / find_first* / find_last*: the clause is a
+            // predicate. find_last keeps only the newest match by clearing first;
+            // find_first stops the walk.
+            const ir::Index p = lower_predicate(*iter_expr, b);
+            b.open_region();
+            if (name.starts_with("find_last")) {
+                b.queue_delete(*res, std::nullopt, rty, l);
+            }
+            b.queue_push(*res, indexed ? walk_decl_index(w, k, b, l) : push_val(k), /*front=*/false, rty, l);
+            if (name.starts_with("find_first")) {
+                b.break_(l);
+            }
+            const ir::ExtraSlice hit_r = b.close_region();
+            b.open_region();
+            const ir::ExtraSlice miss_r = b.close_region();
+            b.cond(p, hit_r, miss_r, l);
+        }
+    };
+    emit_element_walk(w, visit, b, l);
 
     if (!is_red) {
         return *res;
@@ -812,7 +834,7 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
     // An empty array reduces to 0, not to the fold's identity -- LRM 7.12.3 does
     // not say, and Verilator answers 0 for all five, including `product` and
     // `and` (docs/LRM_NOTES.md, note 8).
-    const ir::Index n     = b.load(bound.lv(b, l), l);
+    const ir::Index n     = b.load(w.bound.lv(b, l), l);
     const ir::Index empty = b.binary(T::Eq, n, b.constant(module_.pool.put_int(i32, 0), l), l);
     const ir::Index zero  = b.constant(module_.pool.put_int(rty, 0), l);
     const ir::Index total = b.load(acc.lv(b, l), l);
@@ -823,12 +845,15 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
 // over the handle lvalue `base`. Handles the queue `$` selector (q[$] is the
 // last element, index size-1; size-1 == -1 selects the OOB default on an
 // empty queue).
-ir::Place Lowerer::var_elem_select(const ElementSelectExpression& es, ir::Place base, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::var_elem_select(const ElementSelectExpression& es,
+                                   ir::Place                      base,
+                                   hir::Builder&                  b,
+                                   ir::SourceLoc                  l) {
     const ir::Ref arr_ty = lower_type(*es.value().type);
     if (is_queue(es.value()) && es.selector().type->isUnbounded()) {
         const ir::Ref   i32  = make_int_type(32, false);
         const ir::Index size = b.queue_size(base, arr_ty, l);
-        const ir::Index idx  = b.binary(ir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
+        const ir::Index idx  = b.binary(hir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
         return b.elem_select(base, idx, arr_ty, l);
     }
     const ir::Place sel = b.elem_select(base, lower_index(es.selector(), b), arr_ty, l);
@@ -847,7 +872,7 @@ ir::Place Lowerer::var_elem_select(const ElementSelectExpression& es, ir::Place 
 // aggregate key (a `'{...}` pattern) is staged into a canonical temp of the
 // key type first; a non-lvalue queue key (a literal, a slice, a concatenation)
 // reuses the same materializing handle temp any other queue-typed rvalue gets.
-ir::Operand Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, ir::Builder& b, ir::SourceLoc l) {
+ir::Operand Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, hir::Builder& b, ir::SourceLoc l) {
     const ir::Type at = std::get<ir::Type>(module_.pool.get(assoc_ty));
     if (at.right != 0) {
         // LRM 7.8.1: a wildcard index is any integral value, its numeric value
@@ -912,7 +937,7 @@ ir::Operand Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, ir
         }
         const ir::SourceLoc kl      = loc(key);
         ir::Index           value   = lower_expr(*index, b);
-        const ir::Index     unknown = b.unary(ir::Inst::Tag::IsUnknown, value, kl);
+        const ir::Index     unknown = b.unary(hir::Inst::Tag::IsUnknown, value, kl);
         for (auto it = casts.rbegin(); it != casts.rend(); ++it) {
             const ConversionExpression& c = **it;
             const bool propagated         = c.conversionKind == ConversionKind::Propagated;
@@ -933,7 +958,7 @@ ir::Operand Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, ir
         return lower_lvalue(src, b, Access::Read);
     }
     const ir::Place temp = make_canonical_agg_temp(kr, b, l);
-    emit_agg_store(temp, kr, src, ir::Inst::Tag::Store, b, l);
+    emit_agg_store(temp, kr, src, b, l);
     return temp;
 }
 
@@ -943,7 +968,7 @@ ir::Operand Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, ir
 // no value for is copied here, and nothing can change it before the last look-up.
 ir::Place Lowerer::var_assoc_select(const ElementSelectExpression& es,
                                     ir::Place                      base,
-                                    ir::Builder&                   b,
+                                    hir::Builder&                  b,
                                     ir::SourceLoc                  l) {
     const ir::Ref aty = lower_type(*es.value().type);
     const ir::Operand key = capture_assoc_key(lower_assoc_key(es.selector(), aty, b, l), aty, b, l);
@@ -952,7 +977,7 @@ ir::Place Lowerer::var_assoc_select(const ElementSelectExpression& es,
 
 // `key` itself where it is a value; a copy of it where it is storage a variable owns: a
 // string, whose value is a pointer to the variable's, or an aggregate or container.
-ir::Operand Lowerer::capture_assoc_key(ir::Operand key, ir::Ref assoc_ty, ir::Builder& b, ir::SourceLoc l) {
+ir::Operand Lowerer::capture_assoc_key(ir::Operand key, ir::Ref assoc_ty, hir::Builder& b, ir::SourceLoc l) {
     const ir::Type at = std::get<ir::Type>(module_.pool.get(assoc_ty));
     if (at.right != 0) {
         return key; // a wildcard index is integral
@@ -960,18 +985,18 @@ ir::Operand Lowerer::capture_assoc_key(ir::Operand key, ir::Ref assoc_ty, ir::Bu
     const auto kr = static_cast<ir::Ref>(at.fields_id);
     if (is_string_ref(kr)) {
         const ir::Index* text = std::get_if<ir::Index>(&key);
-        if (text == nullptr || b.tag(*text) != ir::Inst::Tag::Load) {
+        if (text == nullptr || b.tag(*text) != hir::Inst::Tag::Load) {
             return key; // a string the expression built, or an array of strings
         }
         const ir::Place copy = make_arg_temp(kr, b, l);
-        b.store(copy, *text, l);
+        b.assign(copy, *text, l);
         return b.load(copy, l);
     }
     if (!is_agg_abi_ref(kr) && !is_handle_ref(kr)) {
         return key;
     }
     const ir::Place copy = is_agg_abi_ref(kr) ? make_canonical_agg_temp(kr, b, l) : make_arg_temp(kr, b, l);
-    emit_agg_copy(copy, std::get<ir::Place>(key), kr, ir::Inst::Tag::Store, b, l);
+    emit_agg_copy(copy, std::get<ir::Place>(key), kr, b, l);
     return copy;
 }
 
@@ -982,7 +1007,7 @@ ir::Operand Lowerer::capture_assoc_key(ir::Operand key, ir::Ref assoc_ty, ir::Bu
 // into a fresh temp queue handle (cleared first, so a re-triggered process
 // reuses the same slot) and that temp's place is returned. The temp never
 // aliases a source, so a self-referential `q = {q, e}` is safe.
-ir::Place Lowerer::materialize_queue_rvalue(const Expression& expr, ir::Builder& b) {
+ir::Place Lowerer::materialize_queue_rvalue(const Expression& expr, hir::Builder& b) {
     const Expression&   e = unwrap_conversion(expr);
     const ir::SourceLoc l = loc(e);
     if (e.kind == ExpressionKind::NamedValue || e.kind == ExpressionKind::HierarchicalValue ||
@@ -1012,7 +1037,7 @@ ir::Place Lowerer::materialize_queue_rvalue(const Expression& expr, ir::Builder&
 // queue (spliced in via a full-range append) or a single element (pushed to
 // the back). A queue-typed piece is itself materialized first (nested slice /
 // concat).
-void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qty, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qty, hir::Builder& b, ir::SourceLoc l) {
     if (e.kind == ExpressionKind::RangeSelect) {
         const auto& rs = e.as<RangeSelectExpression>();
         if (!is_queue(rs.value())) {
@@ -1106,7 +1131,7 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
 // (q[a:b]) is materialized element-wise into a temp and then deep-copied in.
 // Element writes (`q[i] = x`) are ordinary Stores over an ElemSelect and do
 // not reach here.
-ir::Place Lowerer::lower_queue_assign(const AssignmentExpression& a, ir::Builder& b) {
+ir::Place Lowerer::lower_queue_assign(const AssignmentExpression& a, hir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       qty = lower_type(*a.left().type);
@@ -1150,7 +1175,7 @@ bool Lowerer::is_plain_handle_place(const Expression& e) {
 void Lowerer::emit_queue_store(ir::Place         dst,
                                ir::Ref           qty,
                                const Expression& rhs_expr,
-                               ir::Builder&      b,
+                               hir::Builder&     b,
                                ir::SourceLoc     l) {
     // q = d: whole dynamic-array-into-queue copy (LRM 7.10). The source is an
     // rt_dynarr handle, not an rt_queue, so it takes its own runtime path
@@ -1181,7 +1206,7 @@ void Lowerer::emit_queue_store(ir::Place         dst,
 // source map (the pattern default included — it is part of the value), and
 // `a = '{...}` rebuilds it from a literal (7.9.11). Element writes (`a[k] = x`)
 // are ordinary Stores over an AssocSelect and do not reach here.
-ir::Place Lowerer::lower_assoc_assign(const AssignmentExpression& a, ir::Builder& b) {
+ir::Place Lowerer::lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);
@@ -1220,10 +1245,10 @@ bool Lowerer::is_assoc_source_place(const Expression& e) {
 void Lowerer::emit_assoc_store(ir::Place         dst,
                                ir::Ref           aty,
                                const Expression& rhs_expr,
-                               ir::Builder&      b,
+                               hir::Builder&     b,
                                ir::SourceLoc     l) {
     if (as_assignment_pattern(rhs_expr) != nullptr) {
-        emit_assoc_literal_init(dst, aty, unwrap_conversion(rhs_expr), ir::Inst::Tag::Store, b, l);
+        emit_assoc_literal_init(dst, aty, unwrap_conversion(rhs_expr), b, l);
         return;
     }
     if (!is_assoc_source_place(rhs_expr)) {
@@ -1243,7 +1268,7 @@ void Lowerer::emit_assoc_store(ir::Place         dst,
 // associative-array key takes (lower_assoc_key).
 ir::Operand Lowerer::lower_container_element_value(const Expression& val,
                                                    ir::Ref           container_ty,
-                                                   ir::Builder&      b,
+                                                   hir::Builder&     b,
                                                    ir::SourceLoc     l) {
     const ir::Ref er = std::get<ir::Type>(module_.pool.get(container_ty)).element;
     if (value_cat(er) == ValueCat::handle) {
@@ -1290,9 +1315,9 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
     }
     const ir::Place temp = make_canonical_agg_temp(er, b, l);
     if (is_struct_lvalue_shape(src)) {
-        emit_agg_copy(temp, lower_lvalue(src, b, Access::Read), er, ir::Inst::Tag::Store, b, l);
+        emit_agg_copy(temp, lower_lvalue(src, b, Access::Read), er, b, l);
     } else {
-        emit_agg_store(temp, er, src, ir::Inst::Tag::Store, b, l);
+        emit_agg_store(temp, er, src, b, l);
     }
     return temp;
 }
@@ -1309,7 +1334,7 @@ Access Lowerer::method_access(std::string_view name) {
 // receiver arrives as arguments()[0], like a string / dynamic-array method.
 ir::Operand Lowerer::lower_queue_method(std::string_view      name,
                                         const CallExpression& call,
-                                        ir::Builder&          b,
+                                        hir::Builder&         b,
                                         ir::SourceLoc         l) {
     const auto&     args = call.arguments();
     const ir::Place q    = lower_lvalue(*args[0], b, method_access(name));
@@ -1339,11 +1364,7 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
         return b.queue_reverse(q, qty, l);
     }
     if (name == "sort" || name == "rsort") {
-        guard_ordering_sort(name, call);
-        if (sort_uses_iter_path(call)) {
-            return lower_array_sort_iter(name, call, q, qty, /*queue=*/true, DeclIndexMap{}, b, l);
-        }
-        return b.queue_sort(q, name == "rsort", qty, l);
+        return lower_array_sort(name, call, q, q, b, l);
     }
     if (name == "shuffle") {
         return b.queue_shuffle(q, qty, l);
@@ -1360,7 +1381,7 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
 // value expressions (normalized in the backend).
 ir::Index Lowerer::lower_assoc_method(std::string_view      name,
                                       const CallExpression& call,
-                                      ir::Builder&          b,
+                                      hir::Builder&         b,
                                       ir::SourceLoc         l) {
     const auto&     args = call.arguments();
     const ir::Place a    = lower_lvalue(*args[0], b, method_access(name));
@@ -1382,7 +1403,7 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
         return b.assoc_delete(a, std::nullopt, aty, l);
     }
     if (name == "first" || name == "last" || name == "next" || name == "prev") {
-        using Step            = ir::Builder::AssocStep;
+        using Step            = hir::Builder::AssocStep;
         const Step      step  = name == "first"  ? Step::First
                                 : name == "last" ? Step::Last
                                 : name == "next" ? Step::Next
@@ -1400,32 +1421,24 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
 // the argument is read and assigned around the call like any variable, once its selects
 // have been evaluated once. The argument is a `ref` (LRM 7.9.4-7.9.7), so an entry it
 // names is allocated before the call, found key or not (LRM 7.8.7).
-ir::Index Lowerer::lower_assoc_traverse(ir::Place              a,
-                                        const Expression&      arg,
-                                        ir::Builder::AssocStep step,
-                                        ir::Ref                aty,
-                                        ir::Builder&           b,
-                                        ir::SourceLoc          l) {
-    using T           = ir::Inst::Tag;
-    using Step        = ir::Builder::AssocStep;
+ir::Index Lowerer::lower_assoc_traverse(ir::Place               a,
+                                        const Expression&       arg,
+                                        hir::Builder::AssocStep step,
+                                        ir::Ref                 aty,
+                                        hir::Builder&           b,
+                                        ir::SourceLoc           l) {
+    using T           = hir::Inst::Tag;
+    using Step        = hir::Builder::AssocStep;
     const ir::Type at = std::get<ir::Type>(module_.pool.get(aty));
     assert(at.right == 0 && "slang rejects a traversal of a wildcard index");
-    const auto       kr        = static_cast<ir::Ref>(at.fields_id);
-    const ForceInfo* force     = pca_info_of_lvalue(arg);
-    const ir::Place  dst       = lower_lvalue(arg, b, Access::Write);
-    const TempCell   key       = make_temp_cell(kr, "assoc_key");
-    const bool       allocates = names_assoc_entry(arg);
-    const auto       assign    = [&] {
-        const ir::Place from = key.lv(b, l);
-        if (is_agg_abi_ref(kr) || is_handle_ref(kr)) {
-            emit_agg_copy(dst, from, kr, T::Store, b, l);
-        } else {
-            store_or_gate(force, T::Store, dst, b.load(from, l), b, l);
-        }
-    };
+    const auto         kr        = static_cast<ir::Ref>(at.fields_id);
+    const AssignTarget target    = bind_place(arg, b);
+    const TempCell     key       = make_temp_cell(kr, "assoc_key");
+    const bool         allocates = names_assoc_entry(arg);
+    const auto         assign    = [&] { write_target_from(target, key.lv(b, l), *arg.type, b, l); };
 
     if (allocates || step == Step::Next || step == Step::Prev) {
-        emit_agg_copy(key.lv(b, l), dst, kr, T::Store, b, l);
+        emit_agg_copy(key.lv(b, l), std::get<ir::Place>(target.storage), kr, b, l);
     }
     if (allocates) {
         assign();
@@ -1455,7 +1468,7 @@ bool Lowerer::is_agg_bitstream_operand(const Expression& e) const {
 // left-to-right concatenation of its leaf values (declaration / declared-range
 // order, first element/field at the MSB, per LRM 11.4.14.2 / 7.2.1). The
 // element / field bit widths sum to $bits of the aggregate.
-ir::Index Lowerer::serialize_agg_lvalue(ir::Place lv, ir::Ref ty, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::serialize_agg_lvalue(ir::Place lv, ir::Ref ty, hir::Builder& b, ir::SourceLoc l) {
     const ir::Type         t = std::get<ir::Type>(module_.pool.get(ty));
     std::vector<ir::Index> parts;
     if (t.kind == ir::Type::Kind::UnpackedArray) {
@@ -1485,7 +1498,7 @@ ir::Index Lowerer::serialize_agg_lvalue(ir::Place lv, ir::Ref ty, ir::Builder& b
 
 ir::Index Lowerer::lower_streaming_concat(const StreamingConcatenationExpression& sc,
                                           ir::Ref                                 target_ty,
-                                          ir::Builder&                            b,
+                                          hir::Builder&                           b,
                                           ir::SourceLoc                           l) {
     if (!sc.isFixedSize()) {
         // The operand width(s) are runtime values (a queue / dynamic array /
@@ -1570,7 +1583,7 @@ uint32_t Lowerer::stream_granule_width(const ir::Type& ct) {
 // Flatten `sc` into destination-order chunks.
 void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
                                     std::vector<StreamChunk>&               out,
-                                    ir::Builder&                            b,
+                                    hir::Builder&                           b,
                                     ir::SourceLoc                           l,
                                     bool                                    dyn_slice_ok) {
     for (const auto& stream : sc.streams()) {
@@ -1666,7 +1679,7 @@ void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
 void Lowerer::collect_agg_stream_chunks(ir::Place                 lv,
                                         ir::Ref                   ty,
                                         std::vector<StreamChunk>& out,
-                                        ir::Builder&              b,
+                                        hir::Builder&             b,
                                         ir::SourceLoc             l) {
     const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
     if (t.kind == ir::Type::Kind::UnpackedArray) {
@@ -1732,20 +1745,20 @@ void Lowerer::check_stream_byte_multiple(uint32_t w) {
 // significant first. A whole string operand appends in one concat -- which is
 // what makes `s = {>>{string_q}}` the join it looks like, at one runtime call
 // per element instead of per byte.
-ir::Index Lowerer::stream_to_string(std::span<const StreamChunk> chunks, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::stream_to_string(std::span<const StreamChunk> chunks, hir::Builder& b, ir::SourceLoc l) {
     const TempCell  out    = make_temp_cell(module_.pool.string_type, "stream_str");
     const ir::Place out_lv = out.lv(b, l);
     const ir::Index empty  = b.constant(string_value_ref(""), l);
-    b.store(out_lv, empty, l);
+    b.assign(out_lv, empty, l);
     const auto append_str = [&](ir::Index sv) {
         const std::array<ir::Index, 2> parts{ b.load(out.lv(b, l), l), sv };
         const ir::Place                dst    = out.lv(b, l);
         const ir::Index                joined = b.concat(parts, l);
-        b.store(dst, joined, l);
+        b.assign(dst, joined, l);
     };
     const auto append_packed = [&](ir::Index v, uint32_t w) {
         check_stream_byte_multiple(w);
-        b.str_write(ir::Inst::Tag::StrAppendPacked, out.lv(b, l), v, l);
+        b.str_write(hir::Inst::Tag::StrAppendPacked, out.lv(b, l), v, l);
     };
     for (const StreamChunk& c : chunks) {
         switch (c.kind) {
@@ -1779,9 +1792,9 @@ ir::Index Lowerer::stream_to_string(std::span<const StreamChunk> chunks, ir::Bui
 // dynamic array needs it (it is allocated to size, not pushed onto).
 ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
                                         uint32_t                     g,
-                                        ir::Builder&                 b,
+                                        hir::Builder&                b,
                                         ir::SourceLoc                l) {
-    using T           = ir::Inst::Tag;
+    using T           = hir::Inst::Tag;
     const ir::Ref i32 = make_int_type(32, false);
     ir::Index     total{};
     for (const StreamChunk& c : chunks) {
@@ -1795,13 +1808,13 @@ ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
             const TempCell  acc      = make_temp_cell(i32, "stream_cnt");
             const ir::Place acc_lv   = acc.lv(b, l);
             const ir::Index acc_init = b.constant(module_.pool.put_int(i32, 0), l);
-            b.store(acc_lv, acc_init, l);
+            b.assign(acc_lv, acc_init, l);
             emit_stream_elem_loop(c, b, l, [&](ir::Place elem) {
                 const ir::Index len  = b.convert(b.unary(T::StrLen, b.load(elem, l), l), i32, true, l);
                 const ir::Place slot = acc.lv(b, l);
                 const ir::Index cur  = b.load(acc.lv(b, l), l);
                 const ir::Index next = b.binary(T::Add, cur, len, l);
-                b.store(slot, next, l);
+                b.assign(slot, next, l);
             });
             add = b.load(acc.lv(b, l), l);
         } else {
@@ -1820,7 +1833,7 @@ ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
 void Lowerer::stream_fill_queue(ir::Place                    dst,
                                 std::span<const StreamChunk> chunks,
                                 ir::Ref                      qty,
-                                ir::Builder&                 b,
+                                hir::Builder&                b,
                                 ir::SourceLoc                l) {
     const ir::Type qt = std::get<ir::Type>(module_.pool.get(qty));
     const uint32_t g  = stream_granule_width(qt);
@@ -1834,9 +1847,9 @@ void Lowerer::stream_fill_queue(ir::Place                    dst,
 void Lowerer::stream_fill_dynarr(ir::Place                    dst,
                                  std::span<const StreamChunk> chunks,
                                  ir::Ref                      aty,
-                                 ir::Builder&                 b,
+                                 hir::Builder&                b,
                                  ir::SourceLoc                l) {
-    using T           = ir::Inst::Tag;
+    using T            = hir::Inst::Tag;
     const ir::Type at = std::get<ir::Type>(module_.pool.get(aty));
     const uint32_t g  = stream_granule_width(at);
     const ir::Ref  i32 = make_int_type(32, false);
@@ -1844,14 +1857,14 @@ void Lowerer::stream_fill_dynarr(ir::Place                    dst,
     const TempCell  idx      = make_temp_cell(i32, "stream_o");
     const ir::Place idx_lv   = idx.lv(b, l);
     const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.store(idx_lv, idx_init, l);
+    b.assign(idx_lv, idx_init, l);
     walk_stream_granules(chunks, g, at.element, b, l, [&](ir::Index v) {
         const ir::Index k = b.load(idx.lv(b, l), l);
-        b.store(b.elem_select(dst, k, aty, l), v, l);
+        b.assign(b.elem_select(dst, k, aty, l), v, l);
         const ir::Place slot = idx.lv(b, l);
         const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index next = b.binary(T::Add, k, one, l);
-        b.store(slot, next, l);
+        b.assign(slot, next, l);
     });
 }
 
@@ -1868,12 +1881,12 @@ ir::Index Lowerer::stream_reorder_pos(ir::Index     p,
                                       ir::Index     nfull,
                                       ir::Index     leftover,
                                       uint32_t      slice,
-                                      ir::Builder&  b,
+                                      hir::Builder& b,
                                       ir::SourceLoc l) {
     if (slice == 0) {
         return p;
     }
-    using T             = ir::Inst::Tag;
+    using T             = hir::Inst::Tag;
     const ir::Ref   i32 = make_int_type(32, false);
     const ir::Index s   = b.constant(module_.pool.put_int(i32, slice), l);
     const ir::Index one = b.constant(module_.pool.put_int(i32, 1), l);
@@ -1902,9 +1915,9 @@ ir::Index Lowerer::stream_reorder_pos(ir::Index     p,
 void Lowerer::check_stream_fits_fixed(ir::Index                               w,
                                       uint32_t                                tw,
                                       const StreamingConcatenationExpression& sc,
-                                      ir::Builder&                            b,
+                                      hir::Builder&                           b,
                                       ir::SourceLoc                           l) {
-    using T             = ir::Inst::Tag;
+    using T             = hir::Inst::Tag;
     const ir::Ref   i32 = make_int_type(32, false);
     const ir::Index bad = b.binary(T::SGt, w, b.constant(module_.pool.put_int(i32, tw), l), l);
     b.open_region();
@@ -1934,9 +1947,9 @@ void Lowerer::check_stream_fits_fixed(ir::Index                               w,
 ir::Index Lowerer::stream_to_fixed(std::span<const StreamChunk>            chunks,
                                    const StreamingConcatenationExpression& sc,
                                    ir::Ref                                 target_ty,
-                                   ir::Builder&                            b,
+                                   hir::Builder&                           b,
                                    ir::SourceLoc                           l) {
-    using T              = ir::Inst::Tag;
+    using T              = hir::Inst::Tag;
     const ir::Ref  i32   = make_int_type(32, false);
     const uint32_t slice = static_cast<uint32_t>(sc.getSliceSize());
     const uint32_t tw    = module_.pool.layout(target_ty).width;
@@ -1952,54 +1965,40 @@ ir::Index Lowerer::stream_to_fixed(std::span<const StreamChunk>            chunk
         leftover          = b.binary(T::SMod, w, s, l);
     }
 
-    // Accumulate in an explicitly UNSIGNED width-`tw` type: `target_ty`
-    // itself may be signed (e.g. `int`), and resizing a lone 1 bit
-    // straight into a signed destination sign-extends it to all-ones
-    // instead of zero-extending it (LRM 11.8.3 extension is by the
-    // source's own signedness, and every intermediate value here is
-    // conceptually unsigned bits, not a signed number). Match the
-    // fixed-size lower_streaming_concat above, which builds its padded
-    // `raw` the same way and converts to `target_ty` only in its own
-    // final `resize`.
+    // Accumulate in an unsigned width-`tw` type, as the fixed-size
+    // lower_streaming_concat does: the bits are not a signed number until the
+    // final conversion to `target_ty`.
     const ir::Ref   acc_ty   = make_int_type(tw, four);
     const TempCell  acc      = make_temp_cell(acc_ty, "stream_acc");
     const ir::Place acc_lv   = acc.lv(b, l);
     const ir::Index acc_init = b.constant(module_.pool.put_int(acc_ty, 0), l);
-    b.store(acc_lv, acc_init, l);
+    b.assign(acc_lv, acc_init, l);
     const TempCell  pos      = make_temp_cell(i32, "stream_p");
     const ir::Place pos_lv   = pos.lv(b, l);
     const ir::Index pos_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.store(pos_lv, pos_init, l);
+    b.assign(pos_lv, pos_init, l);
 
     const ir::Ref bit_ty = make_int_type(1, four);
     walk_stream_granules(chunks, /*g=*/1, bit_ty, b, l, [&](ir::Index bit_v) {
         const ir::Index p       = b.load(pos.lv(b, l), l);
         const ir::Index new_pos = stream_reorder_pos(p, w, nfull, leftover, slice, b, l);
-        const ir::Index shift =
-          b.convert(b.binary(T::Sub, b.constant(module_.pool.put_int(i32, tw - 1), l), new_pos, l),
-                    make_int_type(32, false),
-                    false,
-                    l);
-        const ir::Index widened = b.convert(bit_v, acc_ty, false, l);
-        const ir::Place acc_dst = acc.lv(b, l);
-        const ir::Index acc_cur = b.load(acc.lv(b, l), l);
-        const ir::Index placed  = b.binary(T::Sll, widened, shift, l);
-        const ir::Index merged  = b.binary(T::Bor, acc_cur, placed, l);
-        b.store(acc_dst, merged, l);
+        const ir::Index at      = b.binary(T::Sub, b.constant(module_.pool.put_int(i32, tw - 1), l), new_pos, l);
+        // Written as a bit, which keeps a z (LRM 11.4.14 only moves bits).
+        b.assign(b.bit_select(acc.lv(b, l), at, l), bit_v, l);
         const ir::Place pos_dst  = pos.lv(b, l);
         const ir::Index one      = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index pos_next = b.binary(T::Add, p, one, l);
-        b.store(pos_dst, pos_next, l);
+        b.assign(pos_dst, pos_next, l);
     });
     return b.convert(b.load(acc.lv(b, l), l), target_ty, false, l);
 }
 
-ir::Index Lowerer::take_stream_bits(StreamUnpack& u, uint32_t w, ir::Ref ty, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::take_stream_bits(StreamUnpack& u, uint32_t w, ir::Ref ty, hir::Builder& b, ir::SourceLoc l) {
     const uint32_t lsb = u.pos - w;
     ir::Index      v   = u.src;
     if (lsb != 0) {
         const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), lsb), l);
-        v                  = b.binary(ir::Inst::Tag::Srl, u.src, sh, l);
+        v                  = b.binary(hir::Inst::Tag::Srl, u.src, sh, l);
     }
     u.pos = lsb;
     return b.convert(v, ty, false, l);
@@ -2028,28 +2027,36 @@ std::optional<uint32_t> Lowerer::first_dynamic_dest_granule(const StreamingConca
     return std::nullopt;
 }
 
-// Scatter the trimmed source over one destination operand.
-void Lowerer::unpack_stream_dest(const Expression&    dest,
-                                 StreamUnpack&        u,
-                                 ir::Inst::Tag        tag,
-                                 ir::Builder&         b,
-                                 ir::SourceLoc        l,
-                                 const IntraNbTiming* nbt) {
-    if (dest.kind == ExpressionKind::Streaming) {
-        const auto& inner = dest.as<StreamingConcatenationExpression>();
-        if (inner.getSliceSize() > 0) {
-            // TODO: a nested `{<<S{...}}` destination reverses only its own
-            // slice of the stream, which needs a second trim + reversal.
-            unsupported("nested slice size in a streaming assignment target is not supported");
+// Binds the operands of a streaming target, in stream order, all before any is written
+// (bind_target). A nested stream adds its own.
+void Lowerer::bind_stream_targets(const StreamingConcatenationExpression& sc,
+                                  std::vector<AssignTarget>&              targets,
+                                  hir::Builder&                           b) {
+    for (const auto& stream : sc.streams()) {
+        const Expression& d = unwrap_lvalue_elem(*stream.operand);
+        if (d.kind == ExpressionKind::Streaming) {
+            const auto& inner = d.as<StreamingConcatenationExpression>();
+            if (inner.getSliceSize() > 0) {
+                // TODO: a nested `{<<S{...}}` destination reverses only its own
+                // slice of the stream, which needs a second trim + reversal.
+                unsupported("nested slice size in a streaming assignment target is not supported");
+            }
+            bind_stream_targets(inner, targets, b);
+        } else {
+            targets.push_back(is_unpacked_array(d) ? bind_place(d, b) : bind_target(d, b));
         }
-        for (const auto& stream : inner.streams()) {
-            unpack_stream_dest(*stream.operand, u, tag, b, l, nbt);
-        }
-        return;
     }
-    const Expression& d = unwrap_lvalue_elem(dest);
+}
+
+// Scatter the trimmed source over one destination operand.
+void Lowerer::unpack_stream_dest(const AssignTarget& target,
+                                 StreamUnpack&       u,
+                                 hir::Builder&       b,
+                                 ir::SourceLoc       l,
+                                 WriteWhen           when) {
+    const Expression& d = *target.expr;
     if (is_string_expr(d) || is_queue(d) || is_dyn_array(d)) {
-        if (nbt != nullptr) {
+        if (when.timing != nullptr) {
             // TODO: a string / queue / dynamic-array operand of an intra-timed
             // streaming target. The greedy destination is rebuilt in place from
             // the trimmed stream (it resizes a container, writes it, then fills
@@ -2061,29 +2068,26 @@ void Lowerer::unpack_stream_dest(const Expression&    dest,
         }
         const uint32_t bits = u.dyn_taken ? 0 : u.dyn_bits;
         u.dyn_taken         = true;
-        unpack_stream_dynamic_dest(d, bits, u, b, l);
+        unpack_stream_dynamic_dest(target, bits, u, b, l);
         return;
     }
     if (is_agg_bitstream_operand(d)) {
-        unpack_stream_agg(lower_lvalue(d, b, Access::Write), lower_type(*d.type), u, tag, b, l, nbt);
+        unpack_stream_agg(std::get<ir::Place>(target.storage), lower_type(*d.type), u, b, l, when);
         return;
     }
     const ir::Ref   ty  = lower_type(*d.type);
     const ir::Index val = take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l);
-    // Same per-operand force gating as an lvalue concatenation: a forced
-    // destination keeps its value while its siblings still take their slice.
-    store_or_gate(pca_info_of_lvalue(d), tag, lower_lvalue(d, b, Access::Write), val, b, l, nbt);
+    write_target(target, val, b, l, when);
 }
 
 // A fixed unpacked array / struct destination: the exact inverse of
 // serialize_agg_lvalue, walking leaves in declared order.
-void Lowerer::unpack_stream_agg(ir::Place            lv,
-                                ir::Ref              ty,
-                                StreamUnpack&        u,
-                                ir::Inst::Tag        tag,
-                                ir::Builder&         b,
-                                ir::SourceLoc        l,
-                                const IntraNbTiming* nbt) {
+void Lowerer::unpack_stream_agg(ir::Place     lv,
+                                ir::Ref       ty,
+                                StreamUnpack& u,
+                                hir::Builder& b,
+                                ir::SourceLoc l,
+                                WriteWhen     when) {
     const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
     if (t.kind == ir::Type::Kind::UnpackedArray) {
         const uint32_t n = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
@@ -2092,14 +2096,14 @@ void Lowerer::unpack_stream_agg(ir::Place            lv,
               t.left <= t.right ? static_cast<int32_t>(t.left + k) : static_cast<int32_t>(t.left - k);
             const ir::Index idx = b.constant(
               module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
-            unpack_stream_agg(b.elem_select(lv, idx, ty, l), t.element, u, tag, b, l, nbt);
+            unpack_stream_agg(b.elem_select(lv, idx, ty, l), t.element, u, b, l, when);
         }
         return;
     }
     if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
         const auto fields = module_.pool.struct_fields(t.fields_id);
         for (uint32_t i = 0; i < fields.size(); ++i) {
-            unpack_stream_agg(b.member_select(lv, i, ty, l), fields[i].type, u, tag, b, l, nbt);
+            unpack_stream_agg(b.member_select(lv, i, ty, l), fields[i].type, u, b, l, when);
         }
         return;
     }
@@ -2108,31 +2112,31 @@ void Lowerer::unpack_stream_agg(ir::Place            lv,
         // the mirror of serialize_agg_lvalue's own guard.
         unsupported("unpacking a stream into a non-integral aggregate leaf is not supported");
     }
-    store_leaf(tag, nbt, lv, take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l), b, l);
+    assign_place(lv, take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l), b, l, when);
 }
 
 // The greedy destination: it takes every bit the fixed-size destinations left
 // over (LRM 11.4.14.3), and a second one takes none.
-void Lowerer::unpack_stream_dynamic_dest(const Expression& dest,
-                                         uint32_t          bits,
-                                         StreamUnpack&     u,
-                                         ir::Builder&      b,
-                                         ir::SourceLoc     l) {
-    if (is_string_expr(dest)) {
-        const ir::Place lv = lower_lvalue(dest, b, Access::Write);
-        b.store(lv, b.constant(string_value_ref(""), l), l);
+void Lowerer::unpack_stream_dynamic_dest(const AssignTarget& target,
+                                         uint32_t            bits,
+                                         StreamUnpack&       u,
+                                         hir::Builder&       b,
+                                         ir::SourceLoc       l) {
+    const ir::Place dst = std::get<ir::Place>(target.storage);
+    if (is_string_expr(*target.expr)) {
+        b.assign(dst, b.constant(string_value_ref(""), l), l);
         if (bits == 0) {
             return;
         }
         check_stream_byte_multiple(bits);
         // One call: the whole run of bytes is contiguous in the source.
-        b.str_write(ir::Inst::Tag::StrAppendPacked, lv, take_stream_bits(u, bits, make_int_type(bits, false), b, l), l);
+        b.str_write(
+          hir::Inst::Tag::StrAppendPacked, dst, take_stream_bits(u, bits, make_int_type(bits, false), b, l), l);
         return;
     }
-    const ir::Ref   cty = lower_type(*dest.type);
+    const ir::Ref   cty = lower_type(*target.expr->type);
     const ir::Type  ct  = std::get<ir::Type>(module_.pool.get(cty));
     const uint32_t  g   = stream_granule_width(ct);
-    const ir::Place dst = lower_lvalue(dest, b, Access::Write);
     const uint32_t  n   = bits / g;
     if (ct.kind == ir::Type::Kind::Queue) {
         b.container_reset(dst, cty, l);
@@ -2147,7 +2151,7 @@ void Lowerer::unpack_stream_dynamic_dest(const Expression& dest,
         const ir::Index idx   = b.constant(module_.pool.put_int(i32, k), l);
         const ir::Place slot  = b.elem_select(dst, idx, cty, l);
         const ir::Index chunk = take_stream_bits(u, g, ct.element, b, l);
-        b.store(slot, chunk, l);
+        b.assign(slot, chunk, l);
     }
 }
 
@@ -2155,10 +2159,9 @@ void Lowerer::unpack_stream_dynamic_dest(const Expression& dest,
 void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
                                   const Expression&                       rhs_expr,
                                   ir::Index                               rhs,
-                                  ir::Inst::Tag                           tag,
-                                  ir::Builder&                            b,
+                                  hir::Builder&                           b,
                                   ir::SourceLoc                           l,
-                                  const IntraNbTiming*                    nbt) {
+                                  WriteWhen                               when) {
     for (const auto& stream : sc.streams()) {
         if (stream.withExpr) {
             unsupported("streaming concatenation `with` clause is not supported");
@@ -2191,7 +2194,7 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
     StreamUnpack u{ .src = rhs, .pos = used, .dyn_bits = dyn };
     if (src_w > used) {
         const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), src_w - used), l);
-        u.src = b.binary(ir::Inst::Tag::Srl, rhs, sh, l);
+        u.src              = b.binary(hir::Inst::Tag::Srl, rhs, sh, l);
     }
     u.src = b.convert(u.src, make_int_type(used, rhs_expr.type->isFourState()), false, l);
     if (const uint64_t s = sc.getSliceSize(); s > 0) {
@@ -2204,8 +2207,10 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
         }
         u.src = b.stream_reverse(u.src, static_cast<uint32_t>(s), l);
     }
-    for (const auto& stream : sc.streams()) {
-        unpack_stream_dest(*stream.operand, u, tag, b, l, nbt);
+    std::vector<AssignTarget> targets;
+    bind_stream_targets(sc, targets, b);
+    for (const AssignTarget& target : targets) {
+        unpack_stream_dest(target, u, b, l, when);
     }
 }
 

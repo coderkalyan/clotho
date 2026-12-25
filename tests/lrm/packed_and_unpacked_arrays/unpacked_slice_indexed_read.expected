@@ -1,0 +1,6 @@
+d+ 4 3 2
+u+ 2 3 4
+d- 5 4 3
+u- 3 4 5
+signed 2-bit base 1 2 3
+unsigned 2-bit base 3 4 5

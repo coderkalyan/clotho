@@ -1,0 +1,11 @@
+blocking: 2
+other instance: 0
+runs for a bit-select: 1
+runs for a bit-select, other instance: 0
+nonblocking: 3
+array element: 2
+associative array element: 2
+structure member: 2
+queue size: 2
+in a function: 2
+write before the wait: 3

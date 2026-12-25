@@ -1,0 +1,16 @@
+8 bits >> 55000000
+8 bits <<1 aa000000
+8 bits <<3 a9000000
+8 bits <<16 55000000
+5 bits >> 50000000
+5 bits <<1 50000000
+5 bits <<3 48000000
+5 bits <<16 50000000
+0 bits >> 00000000
+0 bits <<1 00000000
+0 bits <<3 00000000
+0 bits <<16 00000000
+bits then queue 5abcd000
+byte then bits cd500000
+packed structs 1122334400000000
+struct with dynamic member ab50000000000000

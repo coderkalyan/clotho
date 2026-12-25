@@ -1,0 +1,5 @@
+a.go: a=100 b=0
+static: a=100 b=100
+task: a=100 b=100
+h=a: a.go=100 b.go=0
+h=b: a.go=0 b.go=100

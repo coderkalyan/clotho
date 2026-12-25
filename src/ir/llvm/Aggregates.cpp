@@ -4,11 +4,15 @@
 
 namespace clotho::ir::backend {
 
-llvm::StructType* DesignEmitter::agg_leaf_slot_ty(Ref type) {
+LeafShape DesignEmitter::leaf_shape(Ref type) {
     const Layout   lay  = mod_.pool.layout(type);
     const uint32_t w    = lay.width == 0 ? 1 : lay.width;
     const bool     four = lay.domain == Domain::Four;
-    return slot_type(w, four, lay.may_z);
+    return { slot_type(w, four, lay.may_z), w, four, lay.may_z };
+}
+
+llvm::StructType* DesignEmitter::agg_leaf_slot_ty(Ref type) {
+    return leaf_shape(type).slot_ty;
 }
 
 // An unpacked struct has one StructType per list of field types, not per struct type or per use.
@@ -118,39 +122,35 @@ void DesignEmitter::fill_agg_leaf(LValueInfo& lv) {
     lv.bit_off          = b_.getInt64(0);
 }
 
-// Stops at an unpacked-array dimension: a leaf under an array has a runtime index
-// and takes the deferred nonblocking path, not the block-commit shadow.
-void DesignEmitter::collect_static_leaves(Ref type, std::vector<uint32_t>& path, std::vector<AggLeaf>& out) {
+// Collects the leaves of `type` that wait in the shadow. `next` is the position in `plan` of its
+// first leaf, and becomes that of the one after its last.
+void DesignEmitter::collect_shadow(Ref                      type,
+                                   std::span<const NbaLeaf> plan,
+                                   uint32_t&                next,
+                                   std::vector<uint32_t>&   path,
+                                   std::vector<ShadowLeaf>& out) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
-    if (t.kind == Type::Kind::UnpackedArray) {
-        return;
-    }
-    // A handle leaf (dynamic array / queue) can never be nonblocking-staged
-    // (guarded in the frontend), so it gets no shadow entry.
-    if (t.kind == Type::Kind::DynArray || t.kind == Type::Kind::Queue) {
-        return;
-    }
     if (t.kind == Type::Kind::Struct && !t.is_packed) {
         for_each_member(type, [&](const Field& member, uint32_t element) {
             path.push_back(element);
-            collect_static_leaves(member.type, path, out);
+            collect_shadow(member.type, plan, next, path, out);
             path.pop_back();
         });
         return;
     }
-    AggLeaf leaf;
-    leaf.path = path;
-    if (t.kind == Type::Kind::String) {
-        leaf.is_string = true;
-        leaf.slot_ty   = str_slot_ty();
-    } else {
-        const Layout lay = mod_.pool.layout(type);
-        leaf.width       = lay.width == 0 ? 1 : lay.width;
-        leaf.four_state  = lay.domain == Domain::Four;
-        leaf.has_z       = lay.may_z;
-        leaf.slot_ty     = slot_type(leaf.width, leaf.four_state, leaf.has_z);
+    const uint32_t leaf = next;
+    next += nba_.leaf_count(type);
+    // The elements of an array or a container never wait in the shadow.
+    if (types::storage_class(mod_.pool, type) != types::StorageClass::Plane || plan[leaf].route != NbaRoute::Shadow) {
+        return;
     }
-    out.push_back(leaf);
+    ShadowLeaf shadow{ leaf_shape(type) };
+    shadow.leaf          = leaf;
+    shadow.type          = type;
+    shadow.path          = path;
+    shadow.partial       = plan[leaf].partial;
+    shadow.run_time_bits = plan[leaf].run_time_bits;
+    out.push_back(std::move(shadow));
 }
 
 bool Emitter::is_leaf_type(Ref type) const {

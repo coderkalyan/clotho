@@ -3,12 +3,16 @@
 
 #include <cstddef>
 #include <span>
+#include <string_view>
 
 #include <llvm/IR/Module.h>
 
 #include "ir/Codegen.h"
 
 namespace clotho::ir {
+
+// The name of the LLVM type of an element descriptor (rt_elem_ops).
+inline constexpr std::string_view kElemOpsTypeName = "clotho.elemops";
 
 // Empty when CLOTHO_RT_BITCODE is off or clang could not build the image.
 std::span<const unsigned char> runtime_bitcode_image();

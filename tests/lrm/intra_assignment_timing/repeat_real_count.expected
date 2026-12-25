@@ -1,0 +1,8 @@
+edges=0 nonblocking -1.4:1 1.6:0 2.4:0 2.5:0
+edges=0 blocking -0.6:1 2.4:0 2.5:0
+edges=1 nonblocking -1.4:1 1.6:0 2.4:0 2.5:0
+edges=1 blocking -0.6:1 2.4:0 2.5:0
+edges=2 nonblocking -1.4:1 1.6:1 2.4:1 2.5:0
+edges=2 blocking -0.6:1 2.4:1 2.5:0
+edges=3 nonblocking -1.4:1 1.6:1 2.4:1 2.5:1
+edges=3 blocking -0.6:1 2.4:1 2.5:1

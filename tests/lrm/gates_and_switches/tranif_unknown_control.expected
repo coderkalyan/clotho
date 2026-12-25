@@ -1,0 +1,4 @@
+c=0 a=1 undriven=z same=1 opposite=0
+c=x a=1 undriven=x same=1 opposite=x
+c=1 a=1 undriven=1 same=1 opposite=1
+c=z a=1 undriven=x same=1 opposite=x

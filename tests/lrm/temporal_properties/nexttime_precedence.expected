@@ -1,0 +1,2 @@
+b at the starting tick: pass=1 fail=0
+b at the next tick: pass=0 fail=1

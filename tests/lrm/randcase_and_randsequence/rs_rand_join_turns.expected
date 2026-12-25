@@ -1,0 +1,4 @@
+if: true seen 1, stale 0
+case: match seen 1, stale 0
+alternatives chosen after a step: 0
+empty if: takes a turn

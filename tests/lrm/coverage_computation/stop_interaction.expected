@@ -1,0 +1,4 @@
+coverpoint stopped: cross 0.00
+coverpoint started: cross 50.00
+covergroup restarted: stopped a 0.00 b 100.00
+covergroup stopped: started a 0.00

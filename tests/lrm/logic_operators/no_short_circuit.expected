@@ -1,0 +1,8 @@
+0 & f(5): 0000 calls 1
+constant 0 & f(5): 0000 calls 1
+constant f | f(5): 1111 calls 1
+0 & (0 | f(5)): 0000 calls 1
+constant 0 << f(1): 0000 calls 1
+f(5) << x: xxxx calls 1
+xxxx < f(5): 000x calls 1
+xxxx == f(5): 000x calls 1

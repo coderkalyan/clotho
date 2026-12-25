@@ -1,0 +1,3 @@
+first fails, second passes: pass 00001 fail 00010
+both pass: pass 00002 fail 00000
+fail one after the other: pass 00000 fail 01100

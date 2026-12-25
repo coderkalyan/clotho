@@ -73,12 +73,6 @@ modulo guard against a zero divisor, which LRM 11.4.3 makes x and which becomes
 0 in 2-state, and against the one overflowing signed case (`INT_MIN / -1`).
 Edges on a 2-state signal are plain bit tests: posedge is `~old & new`.
 
-**Concatenation.** `{a, b, c}` shifts each operand to its position and ORs them
-together. Doing that with one accumulator as wide as the result costs a
-full-width operation per operand, so compile time grows with the square of the
-width. Clotho packs neighbouring operands into word-sized pieces first and joins
-the pieces in a balanced tree.
-
 ## What an unknown does
 
 **Conditions.** `if`, loop conditions and the condition of `?:` all reduce
@@ -106,7 +100,8 @@ What happens next depends on the construct, as the LRM specifies:
   common value when the arms are equal, and otherwise the type's default, `0.0`
   or `""`. LRM 11.4.11 defines the bitwise merge only for integral results; this
   follows its rule for other types and matches slang's constant evaluator, so a
-  folded expression and a run-time one agree.
+  folded expression and a run-time one agree. Class, `chandle`, event and
+  virtual interface handles follow it too, with `null` as the default.
 - **`case`** compares with case equality, so an x selector matches only an item
   that is x in the same bits, and otherwise falls to `default`. `casez`,
   `casex` and `case ... inside` treat their wildcard bits as the LRM specifies.
@@ -191,9 +186,9 @@ The fact starts at *seeds*, the constructs that can introduce z:
 - an undriven net (LRM 6.6), and net resolution, where every driver may be
   high-impedance;
 - a constant with z bits;
-- inputs Clotho cannot see into: `$readmem`, `$fscanf`/`$sscanf` with `%h`,
-  `%b` or `%o`, DPI imports, and the arguments native code passes to an exported
-  subroutine.
+- inputs Clotho cannot see into: `$readmem`, the numbers `$fscanf`, `$sscanf` and
+  `$value$plusargs` read, DPI imports, and the arguments native code passes to an
+  exported subroutine.
 
 The seed list is the soundness argument. A construct that can produce z but is
 missing from it gives a silently wrong value, not a crash, so every new such

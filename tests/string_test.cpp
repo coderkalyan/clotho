@@ -1,126 +1,20 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "Refusal.h"
 #include "Subprocess.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
-
-namespace {
-
-// JIT-run a module and capture stdout (mirrors function_test.cpp). String
-// literals are used as packed-vector rvalues and read back with $display, so the
-// captured hex is the observable value. Expectations cross-checked vs iverilog.
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-
-    return out;
-}
-
-} // namespace
-
-// A string literal is a packed array of 8-bit ASCII bytes (LRM 5.9). Assigned to
-// an exactly-sized vector it packs left-to-right, MSB first.
-TEST_CASE("string literal packs ASCII into an equal-width vector") {
-    constexpr std::string_view src = R"(
-        module m;
-            reg [15:0] b;
-            initial begin b = "AB"; $display("%h", b); end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "4142\n");
-}
-
-// A literal narrower than its target is right-justified and zero-padded.
-TEST_CASE("string literal is zero-padded to a wider vector") {
-    constexpr std::string_view src = R"(
-        module m;
-            reg [31:0] a;
-            initial begin a = "AB"; $display("%h", a); end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "00004142\n");
-}
-
-// A literal wider than its target keeps the low bytes (the last characters).
-TEST_CASE("string literal is truncated to a narrower vector") {
-    constexpr std::string_view src = R"(
-        module m;
-            reg [7:0] s;
-            initial begin s = "AB"; $display("%h", s); end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "42\n"); // low byte 'B'
-}
-
-// An empty string is all zero (used in picorv32 as a disassembler default).
-TEST_CASE("empty string literal is zero") {
-    constexpr std::string_view src = R"(
-        module m;
-            reg [63:0] e;
-            initial begin e = ""; $display("%h", e); end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "0000000000000000\n");
-}
-
-// A full 64-bit (8-character) literal fills the word exactly.
-TEST_CASE("8-character string fills a 64-bit vector") {
-    constexpr std::string_view src = R"(
-        module m;
-            reg [63:0] c;
-            initial begin c = "abcdefgh"; $display("%h", c); end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "6162636465666768\n");
-}
-
-// A literal wider than 64 bits is lowered correctly (not truncated to a word).
-// Read back through <=64-bit part-selects, since wide $display is separately
-// limited to 64 bits today.
-TEST_CASE("string literal wider than 64 bits is not truncated") {
-    constexpr std::string_view src = R"(
-        module m;
-            reg [95:0] w;
-            initial begin
-                w = "hello world!";
-                $display("%h %h", w[95:64], w[63:0]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "68656c6c 6f20776f726c6421\n"); // "hell" / "o world!"
-}
+using test::check_rejected;
+using test::run_capture;
 
 // -- Dynamic string objects (LRM 6.16) --
 //
@@ -128,37 +22,6 @@ TEST_CASE("string literal wider than 64 bits is not truncated") {
 // iverilog lacks compare/icompare/toupper/tolower/putc and misreports
 // arr[i].len() (returns a wrong length) and prints a spurious space for an
 // unassigned string array element, so those cases follow the LRM directly.
-
-TEST_CASE("a string defaults to empty and tracks assignment length") {
-    constexpr std::string_view src = R"(
-        module m;
-            string s;
-            string t = "init";
-            initial begin
-                $display("%0d [%s]", s.len(), s);
-                s = "hello";
-                $display("%0d [%s]", s.len(), s);
-                s = "";
-                $display("%0d [%s]", s.len(), s);
-                $display("%0d [%s]", t.len(), t);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "0 []\n5 [hello]\n0 []\n4 [init]\n");
-}
-
-TEST_CASE("string literals drop NUL bytes on conversion (LRM 6.16)") {
-    constexpr std::string_view src = R"(
-        module m;
-            string s;
-            initial begin
-                s = "hello\0world";
-                $display("%0d [%s]", s.len(), s);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "10 [helloworld]\n");
-}
 
 TEST_CASE("string concatenation and replication, including self-append") {
     constexpr std::string_view src = R"(
@@ -360,127 +223,40 @@ TEST_CASE("string append forwards for locals and stays on the temp path for arra
     CHECK(run_capture(src) == "xyz xyzxyz ab-ab\n");
 }
 
-TEST_CASE("string comparison operators and compare/icompare order in strcmp fashion") {
-    constexpr std::string_view src = R"(
-        module m;
-            string s, t;
-            initial begin
-                s = "abc"; t = "abd";
-                $display("%0d %0d %0d %0d %0d %0d", s==t, s!=t, s<t, s<=t, s>t, s>=t);
-                t = "abc";
-                $display("%0d %0d %0d", s==t, s<=t, s>=t);
-                t = "ab"; // prefix orders before its extension
-                $display("%0d", s > t);
-                $display("%0d %0d", s.compare("abd") < 0, s.icompare("ABC"));
-                $display("%0d", s == "abc"); // literal converts to string
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "0 1 1 1 0 0\n1 1 1\n1\n1 0\n1\n");
+// LRM 6.16.10, with the extension of docs/LRM_NOTES.md note 89: white space, a sign and a missing
+// side of the point. A character that does not fit ends the number.
+TEST_CASE("atoreal reads the real number a string begins with") {
+    CHECK(run_capture(R"(
+module m;
+  string s[17] = '{"3.14", "  -3.14", "+3.14", "-1.5", ".5", "-.5", "5.", "4.E3", "1e", "12abc",
+                   "abc", "", "-", "+-5", "0x10", "inf", "-nan"};
+  string t;
+  initial begin
+    foreach (s[k]) $display("%g", s[k].atoreal());
+    t.realtoa(-1.5); $display("%g", t.atoreal());
+  end
+endmodule
+)") == "3.14\n-3.14\n3.14\n-1.5\n0.5\n-0.5\n5\n4000\n1\n12\n0\n0\n0\n0\n0\n0\n0\n-1.5\n");
 }
 
-TEST_CASE("string indexing reads bytes and writes in place with LRM out-of-range rules") {
-    constexpr std::string_view src = R"(
-        module m;
-            string s;
-            initial begin
-                s = "abc";
-                $display("%0d %0d %0d", s[0], s[2], s[5]); // OOB read -> 0
-                s[1] = "Z";
-                $display("[%s]", s);
-                s[10] = "q";    // OOB write ignored
-                s[0] = "\0";    // zero byte ignored (LRM 6.16.2)
-                $display("[%s]", s);
-                s.putc(2, "k");
-                $display("[%s] %0d", s, s.getc(2));
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "97 99 0\n[aZc]\n[aZc]\n[aZk] 107\n");
+// LRM 5.7.2: an underscore may follow a digit and is ignored.
+TEST_CASE("atoreal ignores underscores after a digit") {
+    CHECK(run_capture(R"(
+module m;
+  string s[7] = '{"1_000.5", "1_.5", "1e3_0", "236.123_763_e-12", "_1.5", "1._5", "1e_3"};
+  initial foreach (s[k]) $display("%g", s[k].atoreal());
+endmodule
+)") == "1000.5\n1.5\n1e+30\n2.36124e-10\n0\n1\n1\n");
 }
 
-// s[i] and getc() return `byte`, a signed 8-bit type (LRM 6.16.3 and Table 6-8),
-// so a 0xff character is -1 under %d, and widening into a 32-bit context sign-
-// extends. NOTE: iverilog contradicts the LRM here (prints 255); the LRM is the
-// oracle for this case, not iverilog.
-TEST_CASE("string index and getc are signed bytes") {
-    constexpr std::string_view src = R"(
-        module m;
-            string s;
-            byte b;
-            bit [31:0] u;
-            initial begin
-                s = "a";
-                s.putc(0, 8'hff);
-                $display("%0d %0d", s[0], s.getc(0));
-                b = s[0];
-                $display("%0d", b);
-                u = s[0];
-                $display("%h", u);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "-1 -1\n-1\nffffffff\n");
-}
-
-TEST_CASE("toupper, tolower, and substr follow LRM 6.16 semantics") {
-    constexpr std::string_view src = R"(
-        module m;
-            string s;
-            initial begin
-                s = "MiXeD 42!";
-                $display("[%s] [%s]", s.toupper(), s.tolower());
-                $display("[%s]", s); // receiver unchanged
-                $display("[%s]", s.substr(1, 3));
-                $display("%0d", s.substr(3, 2).len());  // j < i -> ""
-                $display("%0d", s.substr(0, 20).len()); // j >= len -> ""
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "[MIXED 42!] [mixed 42!]\n[MiXeD 42!]\n[iXe]\n0\n0\n");
-}
-
-// atoi/atohex/atooct/atobin (LRM 6.16.9): leading digits (and '_') of the
-// given base, stopping at the first other character; 0 if none matched. No
-// leading whitespace or sign handling, and overflow truncates silently.
-// Expectations cross-checked vs iverilog.
-TEST_CASE("atoi family scans leading digits per LRM 6.16.9") {
-    constexpr std::string_view src = R"(
-        module m;
-            string s;
-            integer r;
-            initial begin
-                s = "123"; r = s.atoi(); $display("%0d", r);
-                s = "-123"; r = s.atoi(); $display("%0d", r);   // no sign handling -> 0
-                s = "1_2_3"; r = s.atoi(); $display("%0d", r);  // '_' skipped
-                s = "12abc"; r = s.atoi(); $display("%0d", r);  // stops at 'a'
-                s = ""; r = s.atoi(); $display("%0d", r);
-                s = "4294967296123"; r = s.atoi(); $display("%0d", r); // truncates
-                s = "FF"; r = s.atohex(); $display("%0d", r);
-                s = "17"; r = s.atooct(); $display("%0d", r);
-                s = "101"; r = s.atobin(); $display("%0d", r);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "123\n0\n123\n12\n0\n123\n255\n15\n5\n");
-}
-
-// atoreal (LRM 6.16.10): unlike the atoi family, leading whitespace and an
-// optional '+' are accepted (iverilog-verified); 0.0 if no digits matched.
-TEST_CASE("atoreal parses a real-literal prefix per LRM 6.16.10") {
-    constexpr std::string_view src = R"(
-        module m;
-            string s;
-            real r;
-            initial begin
-                s = "3.14"; r = s.atoreal(); $display("%f", r);
-                s = "  -3.14"; r = s.atoreal(); $display("%f", r);
-                s = "+3.14"; r = s.atoreal(); $display("%f", r);
-                s = "abc"; r = s.atoreal(); $display("%f", r);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "3.140000\n-3.140000\n3.140000\n0.000000\n");
+// LRM 6.16.9: digits and underscores only, whatever else a number may hold elsewhere.
+TEST_CASE("atoi family stops at a character that is no digit") {
+    CHECK(run_capture(R"(
+module m;
+  string a = "1x", b = "1?", c = "+5", d = "_12";
+  initial $display("%0d %0d %0d %0d", a.atohex(), b.atobin(), c.atoi(), d.atoi());
+endmodule
+)") == "1 1 0 12\n");
 }
 
 // itoa/hextoa/octtoa/bintoa (LRM 6.16.11-6.16.14): sign + magnitude in the
@@ -1088,24 +864,6 @@ TEST_CASE("string NBA in a loop reuses the record's capacity (leak smoke)") {
     CHECK(run_capture(src) == "[s] 1\n");
 }
 
-TEST_CASE("unpacked arrays of string init empty and assign per element") {
-    constexpr std::string_view src = R"(
-        module m;
-            string arr [0:3];
-            initial begin
-                arr[0] = "zero";
-                arr[1] = "one";
-                arr[3] = {arr[0], "-", arr[1]};
-                $display("[%s] [%s] [%s] [%s]", arr[0], arr[1], arr[2], arr[3]);
-                $display("%0d %0d", arr[3].len(), arr[2].len());
-                arr[3][4] = "+";
-                $display("[%s]", arr[3]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "[zero] [one] [] [zero-one]\n8 0\n[zero+one]\n");
-}
-
 // LRM 5.9: "A string literal can be assigned to an unpacked array of bytes.
 // If the size differs, it is left justified." Left-justified: character 0
 // lands at the array's declared left bound; a shorter string zero-pads the
@@ -1140,23 +898,6 @@ TEST_CASE("string literal assigns element-wise into an unpacked byte array via p
         endmodule
     )";
     CHECK(run_capture(src) == "104 105 0 0 0\n");
-}
-
-TEST_CASE("string reassignment in a loop reuses capacity (leak smoke)") {
-    constexpr std::string_view src = R"(
-        module m;
-            string s;
-            integer i;
-            initial begin
-                for (i = 0; i < 1000; i = i + 1) begin
-                    s = {"iteration-", "with-a-heap-sized-payload-string"};
-                    s = {s, s};
-                end
-                $display("%0d", s.len());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "84\n");
 }
 
 // -- Aggregates whose leaves own heap, passed BY VALUE (LRM 13.5.1, 7.4) --
@@ -1251,29 +992,6 @@ TEST_CASE("aggregate return with string leaves, including a nested array") {
                               "[rec] [arr0][0123456789012345678901234567890123456789] 7\n");
 }
 
-// A whole-array assignment and a slice of a string array are element-wise deep
-// copies: mutating the source afterwards must not touch the destination.
-TEST_CASE("whole-array and slice assignment of a string array deep-copy") {
-    constexpr std::string_view src = R"(
-        module m;
-            string a[4], b[4];
-            initial begin
-                a[0] = "zero";
-                a[1] = "0123456789012345678901234567890123456789";
-                a[2] = "two";
-                a[3] = "three";
-                b = a;
-                a[0] = "clobbered";
-                a[1] = "also-clobbered";
-                $display("[%s][%s][%s][%s]", b[0], b[1], b[2], b[3]);
-                b[0:1] = a[2:3];
-                $display("[%s][%s]", b[0], b[1]);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "[zero][0123456789012345678901234567890123456789][two][three]\n[two][three]\n");
-}
-
 // A string-element array as a subroutine LOCAL: the frame's aggregate mirror
 // constructs each leaf at activation and releases it at every exit, so recursion
 // and repeated calls neither leak nor alias.
@@ -1291,33 +1009,6 @@ TEST_CASE("string-element array as a subroutine local, recursively") {
         endmodule
     )";
     CHECK(run_capture(src) == "45\n");
-}
-
-// Nothing constructs a string by calling the runtime: generated code zeroes a
-// frame slot at each activation, and module state is zero to begin with. So an
-// automatic local must read empty on every entry, including after an earlier
-// activation left a heap-form handle in the same stack bytes, and a string
-// array or struct member of a module must read empty with no startup fill.
-TEST_CASE("a string nothing has written is empty in a frame and in module state") {
-    constexpr std::string_view src = R"(
-        module m;
-            typedef struct { string f; int n; } S;
-            function automatic string once(int k);
-                string unwritten;
-                string r;
-                r = {unwritten, "|"};
-                unwritten = "0123456789012345678901234567890123456789";
-                return {r, $sformatf("%0d.%0d", k, unwritten.len())};
-            endfunction
-            string arr[3];
-            S      st;
-            initial begin
-                for (int i = 0; i < 3; i++) $display("[%s]", once(i));
-                $display("[%s][%s] %0d %0d", arr[2], st.f, arr[0].len(), st.f.len());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "[|0.40]\n[|1.40]\n[|2.40]\n[][] 0 0\n");
 }
 
 // The by-value copy of a container leaf is a deep copy too, so a queue member of a
@@ -1343,21 +1034,6 @@ TEST_CASE("aggregate with a queue member passes by value") {
         endmodule
     )";
     CHECK(run_capture(src) == "3 2 [caller]\n");
-}
-
-TEST_CASE("string comparisons drive control flow") {
-    constexpr std::string_view src = R"(
-        module m;
-            string s;
-            initial begin
-                s = "go";
-                if (s == "go") $display("yes"); else $display("no");
-                while (s.len() < 6) s = {s, "go"};
-                $display("[%s]", s);
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "yes\n[gogogo]\n");
 }
 
 // -- String truthiness in conditions (docs/LRM_NOTES.md, note 17) --
@@ -1582,34 +1258,6 @@ TEST_CASE("constant string conditions fold with the same truthiness") {
 
 // -- Unsupported string constructs fail loudly (never silently accepted) --
 
-namespace {
-
-// Assert that `source` is rejected with a diagnostic containing `needle`.
-void check_rejected(std::string_view source, std::string_view needle) {
-    const LowerResult r = lower_text(source);
-    CHECK_FALSE(r.ok);
-    CHECK_MESSAGE(r.diagnostic_text().find(needle) != std::string::npos, r.diagnostic_text());
-}
-
-} // namespace
-
-// slang binds `!string` without diagnostic (Type::isBooleanConvertible
-// whitelists StringType) but LRM Table 11-1 makes it illegal; Clotho rejects it
-// (docs/LRM_NOTES.md, note 17).
-TEST_CASE("logical negation of a string is rejected") {
-    const LowerResult r = lower_text(R"(
-        module m;
-            string s;
-            reg r;
-            initial r = !s;
-        endmodule
-    )");
-    const Diagnostic& error =
-      clotho::test::check_error(r, ErrorReason::Illegal, "logical negation of a string is not legal (LRM Table 11-1)");
-    CHECK(error.code == "illegal-construct");
-    CHECK(error.rendered.find("[illegal-construct]") != std::string::npos);
-}
-
 // A negative runtime replication multiplier is an ILLEGAL value, not a defined
 // case: LRM 11.4.12.1 blesses only zero. Clamping to zero would invent
 // semantics the clause does not grant, and Verilator gives no answer to match
@@ -1827,171 +1475,6 @@ TEST_CASE("$sformat with a concatenated-literal format (the UVM shape)") {
            "undefined so the simulation must terminate]\n");
 }
 
-// The byte-to-text conversion of the folded bit[N] constant is LRM 6.16's: 8-bit
-// chunks most significant first, with a zero chunk dropped. "x" + "%0d" + "yz" is
-// 6 characters = 48 bits, and each piece on its own is 8 / 24 / 16, so the total
-// is a multiple of 8 only by accident of this example -- the interesting case is
-// a piece that is not, which the `%%` case below covers at 6 + 6 = 12 bytes with
-// a 5-byte middle. Both must come out with no stray NUL and no lost character.
-TEST_CASE("$sformat concatenated-literal format: odd lengths and %% escapes") {
-    CHECK(run_capture(R"(
-        module m;
-            string s;
-            initial begin
-                $sformat(s, {"x", "%0d", "yz"}, 5);
-                $display("[%s]", s);
-                $sformat(s, {"pct=%%", " v=%0d"}, 3);
-                $display("[%s]", s);
-                $sformat(s, {"a", "b", "c", "d", "e"});
-                $display("[%s]", s);
-            end
-        endmodule
-    )") == "[x5yz]\n[pct=% v=3]\n[abcde]\n");
-}
-
-// A `localparam string` format is the same situation as the concatenation: not a
-// literal, still constant, so it folds. Here the constant arrives already as a
-// string ConstantValue rather than an integral, which is the other half of
-// const_format_text.
-TEST_CASE("$sformat / $sformatf with a localparam string format") {
-    CHECK(run_capture(R"(
-        module m;
-            localparam string P = "p=%0d%%";
-            string s;
-            initial begin
-                $sformat(s, P, 4);
-                $display("[%s]", s);
-                $display("[%s]", $sformatf(P, 5));
-            end
-        endmodule
-    )") == "[p=4%]\n[p=5%]\n");
-}
-
-// A genuinely runtime format: the string variable is reassigned between the two
-// calls, so the same call site renders two different formats. This is what proves
-// the format is parsed at run time and not folded -- a folding implementation
-// cannot produce two answers from one site.
-TEST_CASE("$sformat with a runtime string format is genuinely dynamic") {
-    CHECK(run_capture(R"(
-        module m;
-            string s, f;
-            initial begin
-                f = "one %0d";
-                $sformat(s, f, 1);
-                $display("[%s]", s);
-                f = "two %0d %0d";
-                $sformat(s, f, 2, 3);
-                $display("[%s]", s);
-                $display("[%s]", $sformatf(f, 4, 5));
-            end
-        endmodule
-    )") == "[one 1]\n[two 2 3]\n[two 4 5]\n");
-}
-
-// The oracle-confirmed shapes, verbatim: iverilog 13 and Verilator 5.050 both
-// produce exactly these three lines.
-TEST_CASE("$sformat / $sformatf runtime format matches iverilog and Verilator") {
-    CHECK(run_capture(R"(
-        module m;
-            string s, f;
-            initial begin
-                $sformat(s, {"a=%0d ", "b=%0d"}, 1, 2);
-                $display("[%s]", s);
-                f = "c=%0d";
-                $sformat(s, f, 7);
-                $display("[%s]", s);
-                $display("[%s]", $sformatf(f, 9));
-            end
-        endmodule
-    )") == "[a=1 b=2]\n[c=7]\n[c=9]\n");
-}
-
-// Degenerate formats: nothing to render, and nothing that consumes an argument.
-// An empty rt_string still hands the renderer a valid NUL-terminated pointer.
-TEST_CASE("$sformat runtime format: empty, specifier-free, and %% only") {
-    CHECK(run_capture(R"(
-        module m;
-            string s, f;
-            initial begin
-                f = "";     $sformat(s, f); $display("[%s]", s);
-                f = "plain"; $sformat(s, f); $display("[%s]", s);
-                f = "a%%b";  $sformat(s, f); $display("[%s]", s);
-                $display("[%s]", $sformatf(f));
-            end
-        endmodule
-    )") == "[]\n[plain]\n[a%b]\n[a%b]\n");
-}
-
-// Every conversion family through a runtime format, so the marshalling is
-// exercised per argument type: an integral under the integer radices, a string
-// object under %s, a character code under %c, a real under the C family, and a
-// time under %t. With a constant format the frontend picks each argument's
-// conversion and fixes it up in the IR; here the runtime does it from the rt_arg
-// flags alone, so the two paths are asserted to produce the same bytes.
-TEST_CASE("$sformat runtime format covers every conversion family") {
-    CHECK(run_capture(R"(
-        module m;
-            string s, f, sv;
-            real   r;
-            initial begin
-                sv = "hi";
-                r  = 1.5;
-                $sformat(s, "%d|%0d|%h|%b|%o|%s|%c", 8'hab, 8'hab, 8'hab, 4'b1010, 8'o17, sv, 65);
-                $display("const [%s]", s);
-                f = "%d|%0d|%h|%b|%o|%s|%c";
-                $sformat(s, f, 8'hab, 8'hab, 8'hab, 4'b1010, 8'o17, sv, 65);
-                $display("dyn   [%s]", s);
-                $sformat(s, "%e|%f|%g", r, r, r);
-                $display("const [%s]", s);
-                f = "%e|%f|%g";
-                $sformat(s, f, r, r, r);
-                $display("dyn   [%s]", s);
-                $sformat(s, "%t", 7);
-                $display("const [%s]", s);
-                f = "%t";
-                $sformat(s, f, 7);
-                $display("dyn   [%s]", s);
-            end
-        endmodule
-    )") == "const [171|171|ab|1010|017|hi|A]\n"
-           "dyn   [171|171|ab|1010|017|hi|A]\n"
-           "const [1.500000e+00|1.500000|1.5]\n"
-           "dyn   [1.500000e+00|1.500000|1.5]\n"
-           "const [                   7]\n"
-           "dyn   [                   7]\n");
-}
-
-// %t needs the calling module's ticks-per-time-unit, which the frontend applies
-// itself for a constant format (scale_to_ticks) and cannot for a runtime one --
-// it does not know which argument will meet the %t. The multiplier rides
-// rt_fmt_dyn instead. `fine` drags the design's tick down to 1 ps while `m`
-// counts in ns, so the multiplier is 1000 rather than the identity, and the real
-// case pins the ORDER: scaling before rounding gives 2.500 ns, rounding first
-// would quantize to a whole ns and give 3.000.
-TEST_CASE("%t through a runtime format scales like the constant path") {
-    CHECK(run_capture(R"(
-        `timescale 1ps/1ps
-        module fine;
-            initial #1 ;
-        endmodule
-        `timescale 1ns/1ns
-        module m;
-            string s, f;
-            real   r;
-            fine u();
-            initial begin
-                $timeformat(-9, 3, " ns", 12);
-                r = 2.5;
-                $sformat(s, "%t", 7);   $display("[%s]", s);
-                $sformat(s, "%t", r);   $display("[%s]", s);
-                f = "%t";
-                $sformat(s, f, 7);      $display("[%s]", s);
-                $sformat(s, f, r);      $display("[%s]", s);
-            end
-        endmodule
-    )") == "[    7.000 ns]\n[    2.500 ns]\n[    7.000 ns]\n[    2.500 ns]\n");
-}
-
 // A conversion whose argument type does not match it is reconciled by the runtime
 // exactly as build_format reconciles it in the IR: an integral under %e/%f/%g
 // converts to real and a real under %d/%h/%b/%o rounds half away from zero into a
@@ -2051,82 +1534,6 @@ TEST_CASE("%p of a scalar, a real and a string through a runtime format") {
     )") == "[-3|1.5|\"qq\"]\n[\"qq\"]\nlit [29041]\n");
 }
 
-// A wide operand and an x/z one go through the runtime path unchanged: rt_arg
-// already carries full planes of any width, so nothing about the marshalling is
-// specific to the constant format.
-TEST_CASE("runtime format renders wide and x/z operands like the constant path") {
-    CHECK(run_capture(R"(
-        module m;
-            string     s, f;
-            reg [95:0] w;
-            reg [7:0]  u;
-            initial begin
-                w = 96'hdeadbeef_cafebabe_12345678;
-                u = 8'bxxxx_zzzz;
-                $sformat(s, "%h|%0d", w, w);
-                $display("const [%s]", s);
-                f = "%h|%0d";
-                $sformat(s, f, w, w);
-                $display("dyn   [%s]", s);
-                $sformat(s, "%0d|%h|%b", u, u, u);
-                $display("const [%s]", s);
-                f = "%0d|%h|%b";
-                $sformat(s, f, u, u, u);
-                $display("dyn   [%s]", s);
-            end
-        endmodule
-    )") == "const [deadbeefcafebabe12345678|68915718020162848918556923512]\n"
-           "dyn   [deadbeefcafebabe12345678|68915718020162848918556923512]\n"
-           "const [X|xz|xxxxzzzz]\n"
-           "dyn   [X|xz|xxxxzzzz]\n");
-}
-
-// A runtime format writing a PACKED destination, not a string object: the other
-// rt_sformat entry point, which stores planes rather than assigning a handle.
-TEST_CASE("$sformat with a runtime format into a packed destination") {
-    CHECK(run_capture(R"(
-        module m;
-            reg [31:0] d;
-            string     f;
-            initial begin
-                f = "ab%0d";
-                $sformat(d, f, 7);
-                $display("%h", d);
-            end
-        endmodule
-    )") == "00616237\n");
-}
-
-// A runtime format that is a PACKED VECTOR rather than a `string`: slang admits
-// any string-like format operand, and the frontend converts one by the same LRM
-// 6.16 rule const_format_text applies to a constant, so the same source shape
-// renders the same text whether or not it folds.
-TEST_CASE("$sformat with a runtime packed-vector format") {
-    CHECK(run_capture(R"(
-        module m;
-            reg [47:0] pf;
-            string     s;
-            initial begin
-                pf = "a=%0d";
-                $sformat(s, pf, 6);
-                $display("[%s]", s);
-            end
-        endmodule
-    )") == "[a=6]\n");
-}
-
-TEST_CASE("$sformatf formats into a string value") {
-    CHECK(run_capture(R"(
-        module m;
-            string s;
-            initial begin
-                s = $sformatf("v=%0d h=%h s=%s", 42, 8'hab, "hi");
-                $display("[%s] len=%0d", s, s.len());
-            end
-        endmodule
-    )") == "[v=42 h=ab s=hi] len=14\n");
-}
-
 // $psprintf (a nonstandard tool alias for $sformatf, LRM 21.3.3) dispatches
 // through the identical lowering -- slang models both via the same
 // SFormatFunction class, differing only by the nonstandard-extension warning.
@@ -2140,40 +1547,6 @@ TEST_CASE("$psprintf is an alias for $sformatf") {
             end
         endmodule
     )") == "[v=42 h=ab s=hi] len=14\n");
-}
-
-// A dynamic `string` value is accepted as a $fopen filename / mode and a $sscanf
-// source (LRM 21.3/21.4 allow a string-typed expression). The backend reads its
-// rt_string bytes in natural order (spill_ascii_arg forward=1), so the filename
-// is not byte-reversed like a packed vector. Round-trips through a real file.
-TEST_CASE("dynamic-string $fopen filename/mode and $sscanf source") {
-    // generic_string(): the path is spliced into a SystemVerilog string literal,
-    // where a Windows path's backslashes would read as escapes.
-    const std::string fpath =
-      (std::filesystem::temp_directory_path() / (clotho::test::detail::unique_stem() + ".txt"))
-        .generic_string();
-    const std::string out = run_capture(std::string(R"(
-        module m;
-            integer fd, rc;
-            string  fname, mode, line;
-            int     a, b;
-            initial begin
-                fname = ")") + fpath + R"(";
-                mode  = "w";
-                fd = $fopen(fname, mode);
-                $fwrite(fd, "12 34\n");
-                $fclose(fd);
-                fd = $fopen(fname, "r");          // dynamic name, literal mode
-                rc = $fscanf(fd, "%d %d", a, b);
-                $fclose(fd);
-                $display("file rc=%0d a=%0d b=%0d", rc, a, b);
-                line = "77 88";
-                rc = $sscanf(line, "%d %d", a, b); // dynamic-string source
-                $display("sscanf rc=%0d a=%0d b=%0d", rc, a, b);
-            end
-        endmodule
-    )");
-    CHECK(out == "file rc=2 a=12 b=34\nsscanf rc=2 a=77 b=88\n");
 }
 
 // `case` over a string selector. Not sanctioned by LRM 12.5 -- it words matching as
@@ -2429,6 +1802,196 @@ TEST_CASE("string methods and system tasks that write a string wake a wait on it
                               "reverse at 6\nqueue at 7\nend\n");
 }
 
+// LRM 10.6.2: a force overrides a procedural assignment until the release. The task still
+// runs and returns what it read.
+TEST_CASE("system task output arguments: a forced variable keeps its value") {
+    const std::string path =
+      (std::filesystem::temp_directory_path() / (clotho::test::detail::unique_stem() + ".dat")).generic_string();
+    const std::string src = R"(
+module t;
+  logic [15:0] v;
+  int rc, fd;
+  initial begin
+    fd = $fopen(")" + path + R"(", "w"); $fwrite(fd, "ABCD7 "); $fclose(fd);
+    fd = $fopen(")" + path + R"(", "r");
+    force v = 16'h0011;
+    $sformat(v, "AB");                  $display("%h", v);
+    $swrite(v, "AB");                   $display("%h", v);
+    rc = $ferror(fd, v);                $display("%h", v);
+    rc = $sscanf("99", "%h", v);        $display("%h %0d", v, rc);
+    rc = $sscanf("99", "%h", v[15:8]);  $display("%h %0d", v, rc);
+    rc = $fgets(v, fd);                 $display("%h %0d", v, rc);
+    rc = $fread(v, fd);                 $display("%h %0d", v, rc);
+    rc = $fscanf(fd, "%h", v);          $display("%h %0d", v, rc);
+    release v;
+    rc = $sscanf("99", "%h", v);        $display("%h %0d", v, rc);
+  end
+endmodule
+)";
+    CHECK(run_capture(src) == R"(0011
+0011
+0011
+0011 1
+0011 1
+0011 2
+0011 2
+0011 1
+0099 1
+)");
+    std::remove(path.c_str());
+}
+
+// LRM 21.3.3: "Character ordering of the unpacked array is from left bound to right bound",
+// by the rules of 5.9: "If the size differs, it is left justified."
+TEST_CASE("system task output arguments: an unpacked array of byte") {
+    const std::string path =
+      (std::filesystem::temp_directory_path() / (clotho::test::detail::unique_stem() + ".dat")).generic_string();
+    const std::string src = R"(
+module t;
+  byte up [0:3], down [3:0], two [0:1];
+  int rc, fd;
+  initial begin
+    $sformat(up, "abcd");  $display("%p", up);
+    $sformat(down, "abcd"); $display("%0d %0d", down[3], down[0]);
+    $swrite(up, "ab");     $display("%p", up);
+    $sformat(two, "abc");  $display("%p", two);
+    fd = $fopen(")" + path + R"(", "w"); $fwrite(fd, "abcde\n"); $fclose(fd);
+    fd = $fopen(")" + path + R"(", "r");
+    rc = $fgets(up, fd);   $display("%0d %p", rc, up);
+    rc = $fgets(up, fd);   $display("%0d %p", rc, up);
+    rc = $fgets(up, fd);   $display("%0d %p", rc, up);
+  end
+endmodule
+)";
+    CHECK(run_capture(src) == R"('{97, 98, 99, 100}
+97 100
+'{97, 98, 0, 0}
+'{97, 98}
+4 '{97, 98, 99, 100}
+2 '{101, 10, 0, 0}
+0 '{101, 10, 0, 0}
+)");
+    std::remove(path.c_str());
+}
+
+// LRM 11.4.12, 6.16.2.
+TEST_CASE("a character of a string in a concatenation target") {
+    CHECK(run_capture(R"(
+module t;
+  string s = "abc";
+  logic [7:0] v;
+  initial begin
+    {s[0], v} = "XY";      $display("%s %s", s, v);
+    {v, {s[1], s[2]}} = "123"; $display("%s %s", s, v);
+    {s[0], v} += 16'h0101; $display("%s %s", s, v);
+    {>>{s[2], v}} = "QR"; $display("%s %s", s, v);
+  end
+endmodule
+)") == "Xbc Y\nX23 1\nY23 2\nY2Q R\n");
+    const LowerResult r = lower_text("module t; string s; logic [7:0] v; initial {s[0], v} <= 16'h4142; endmodule\n");
+    CHECK_FALSE(r.ok);
+    CHECK(r.diagnostic_text().find("nonblocking assignment to a string is not supported") != std::string::npos);
+}
+
+// LRM 7.4.5: a slice is an unpacked array, whose elements out of range take no write.
+TEST_CASE("system task output arguments: a slice of an array of byte") {
+    CHECK(run_capture(R"(
+module t;
+  byte d[], f[0:4];
+  int i = 1;
+  function automatic void in_frame();
+    byte e[] = new[3];
+    $swrite(e[0:1], "pq"); $display("%p", e);
+  endfunction
+  initial begin
+    d = new[4];
+    $sformat(d[1:2], "xyz");   $display("%p", d);
+    $sformat(d[i+:2], "a");    $display("%p", d);
+    $sformat(d[3+:2], "mn");   $display("%p", d);
+    $sformat(f[1:2], "xy");    $display("%p", f);
+    $sformat(f[i+2+:2], "ab"); $display("%p", f);
+    in_frame();
+  end
+endmodule
+)") == "'{0, 120, 121, 0}\n'{0, 97, 0, 0}\n'{0, 97, 0, 109}\n'{0, 120, 121, 0, 0}\n'{0, 120, 121, 97, 98}\n"
+       "'{112, 113, 0}\n");
+}
+
+TEST_CASE("system task output arguments: an assignment pattern of an array of byte") {
+    CHECK(run_capture(R"(
+module t;
+  typedef byte U[3];
+  byte a, b, c;
+  initial begin
+    $sformat(U'{a, b, c}, "xy"); $display("%0d %0d %0d", a, b, c);
+    $swrite(U'{c, b, a}, "xyz"); $display("%0d %0d %0d", a, b, c);
+  end
+endmodule
+)") == "120 121 0\n122 121 120\n");
+}
+
+TEST_CASE("system task output arguments: a queue or dynamic array of byte is rejected") {
+    for (const char* target : { "byte t[$];", "byte t[];" }) {
+        CAPTURE(target);
+        const LowerResult r =
+          lower_text(std::string("module m; ") + target + " initial $sformat(t, \"ab\"); endmodule\n");
+        CHECK_FALSE(r.ok);
+        CHECK(r.diagnostic_text().find("into a dynamic array or queue of byte is not supported") != std::string::npos);
+    }
+}
+
+// A NUL read from a file is a character of the array (LRM 5.9), unlike of a string (6.16).
+TEST_CASE("system task output arguments: $fgets keeps a NUL in an array of byte") {
+    const std::string path =
+      (std::filesystem::temp_directory_path() / (clotho::test::detail::unique_stem() + ".dat")).generic_string();
+    const std::string src = R"(
+module t;
+  byte up [0:3];
+  int rc, fd;
+  initial begin
+    fd = $fopen(")" + path + R"(", "w"); $fwrite(fd, "%c%c%c", 8'd97, 8'd0, 8'd98); $fclose(fd);
+    fd = $fopen(")" + path + R"(", "r");
+    rc = $fgets(up, fd); $display("%0d %p", rc, up);
+  end
+endmodule
+)";
+    CHECK(run_capture(src) == "3 '{97, 0, 98, 0}\n");
+    std::remove(path.c_str());
+}
+
+// LRM 10.6.2, 9.4.3.
+TEST_CASE("system task output arguments: a forced string, a forced concatenation operand, a waiter") {
+    CHECK(run_capture(R"(
+module t;
+  string s;
+  logic [7:0] a, b;
+  byte up [0:3];
+  int rc;
+  initial begin
+    force a = 8'haa;
+    rc = $sscanf("ff12", "%h", {a, b}); $display("%h %h %0d", a, b, rc);
+    #1 $sformat(up, "abcd");
+  end
+  initial begin
+    wait (up[1] == "b"); $display("woke %0t", $time);
+  end
+endmodule
+)") == "aa 12 1\nwoke 1\n");
+}
+
+TEST_CASE("system task output arguments: a concatenation (LRM 11.4.12)") {
+    CHECK(run_capture(R"(
+module t;
+  logic [7:0] a, b;
+  int rc;
+  initial begin
+    rc = $sscanf("ff12", "%h", {a, b}); $display("%h %h", a, b);
+    $sformat({a, b}, "xy");             $display("%h %h", a, b);
+  end
+endmodule
+)") == "ff 12\n78 79\n");
+}
+
 // A select, member or odd-width output argument is stored as an assignment to it would be.
 // $sformat carries the target shapes; every other task has one row per path of its own.
 TEST_CASE("system task output arguments: a select, a member or an odd-width variable") {
@@ -2489,4 +2052,58 @@ a558
 1 1010000100000101
 )");
     std::remove(path.c_str());
+}
+
+// Only string literals, and concatenations, replications and `?:` of nothing else, convert to a
+// string without a cast (6.16, Table 6-9). An operator treats a literal as a number (11.10).
+TEST_CASE("a number does not convert to a string without a cast") {
+    struct Row {
+        std::string_view stmt;
+        std::string_view needle;
+    };
+    constexpr std::string_view assign = "no implicit conversion";
+    constexpr std::string_view binary = "invalid operands to binary expression";
+    constexpr std::string_view common = "is not comparable to common type";
+    for (const Row row : { Row{ R"(s = "a" ^ "b";)", assign },
+                           Row{ R"(s = -"a";)", assign },
+                           Row{ R"(s = c ? ("a" ^ "b") : "c";)", assign },
+                           Row{ R"(s = c ? "a" : 8'h41;)", assign },
+                           Row{ R"(s = {8'h41, "c"};)", assign },
+                           Row{ R"(s = {"a" ^ "b", "c"};)", assign },
+                           Row{ R"(if (s == ("a" ^ "b")) ;)", binary },
+                           Row{ R"(if (s == ~"a") ;)", binary },
+                           Row{ R"(if (s == ("a" == "a")) ;)", binary },
+                           Row{ R"(if (s == (c ? ("a" == "b") : "c")) ;)", binary },
+                           Row{ R"(if (s == (c ? "ab" : 16'd5)) ;)", binary },
+                           Row{ R"(case (s) "a" | "b": ; default: ; endcase)", common },
+                           Row{ R"(if (s inside {["a" : !"b"]}) ;)", common },
+                           Row{ R"(if (s inside {["a" : 8'h7a]}) ;)", common },
+                           Row{ R"(if (s inside {["a" +/- "c"]}) ;)", common },
+                           Row{ R"(case (s) inside ["a" +%- "b"]: ; default: ; endcase)", common },
+                           Row{ R"(if (s inside {[s +/- "c"]}) ;)", "invalid bounds in value range" },
+                           Row{ R"($display({s, "0" + n});)", "cannot mix strings and integers" } }) {
+        const LowerResult r =
+          lower_text(std::format("module m; string s; bit c; int n; initial begin {} end endmodule", row.stmt));
+        INFO(row.stmt);
+        clotho::test::check_error(r, ErrorReason::Illegal, row.needle);
+    }
+}
+
+TEST_CASE("string literals stay strings through replication, ?: and a cast") {
+    constexpr std::string_view src = R"(
+        module m;
+            string s = "aa";
+            byte b = "b";
+            bit c = 1;
+            initial begin
+                $display(s == {2{"a"}});
+                s = "ab";
+                $display(s == (c ? "ab" : "cd"));
+                s = "\003";
+                $display(s == string'("a" ^ "b"));
+                $display(b inside {["a" +/- "\001"]});
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1\n1\n1\n1\n");
 }

@@ -1,8 +1,10 @@
 # LRM suites
 
-Tests written from the LRM alone, before the feature they test is implemented, by
-someone who has not seen the implementation. Each directory is the suite of one
-feature. A test is a design and one other file:
+Tests written from the LRM alone, by someone who has not seen the implementation. They hold
+the rules of the language; the C++ tests in `tests/` hold what is particular to Clotho: its
+warnings and reports, its choices where the LRM leaves one, and special paths a rule takes
+through the compiler. Each directory here is the suite of one feature. A test is a design
+and one other file:
 
 | File | Holds |
 |---|---|
@@ -30,8 +32,26 @@ Clotho reports run-time problems there, such as failed assertions and `unique`
 violations, in words the LRM leaves to the tool. To test that an assertion fails, print
 something in its `else` branch.
 
+If a rule of the design lets or makes a tool report
+something at run time without ending the simulation, such as a warning for an invalid
+index or a violation report, add a third file, `<name>.warns`:
+
+```
+clause: 7.10.5
+report: required
+```
+
+With `report: required` something must appear on stderr, in whatever words; with
+`report: allowed` it may. Stdout and the exit status are judged as before. Keep such a
+rule in a design of its own.
+
 The files are not changed to fit the code. One that is wrong is corrected from the
 LRM, and the commit cites the clause.
+
+A design that Clotho fails is listed in `known-failures.txt`: as `refused` when Clotho does
+not implement what it uses, and as `bug` otherwise. A listed design that passes fails the
+suite, so the fix deletes the entry, and so does a `refused` one that is not refused, or a
+`bug` one that is.
 
 ## Running
 

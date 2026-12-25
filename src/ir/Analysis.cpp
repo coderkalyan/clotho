@@ -639,8 +639,8 @@ struct Structural {
 //   2. Interned constants with z bits (a literal like 4'bz01x, or a parameter
 //      folded from one).
 //   3. $readmem targets with a 4-state element type (the file may hold z digits).
-//   4. $fscanf / $sscanf 4-state output targets (%h/%b/%o accept z and ? per LRM
-//      Table 21-7).
+//   4. $fscanf / $sscanf / $value$plusargs 4-state output targets (%d/%h/%b/%o
+//      accept z and ? per LRM Table 21-7).
 //   5. Wire / wand / wor / strength resolution results (all drivers high-Z).
 //   6. DPI imports with a 4-state return or output (opaque C body).
 //   7. A materialized constant table whose image holds a z bit
@@ -1287,12 +1287,9 @@ struct ValueSweep {
                 case Inst::Tag::QueueDeleteIdx:
                 case Inst::Tag::QueueDeleteAll:
                 case Inst::Tag::DynArrayReverse:
-                case Inst::Tag::DynArraySort:
-                case Inst::Tag::DynArrayRsort:
                 case Inst::Tag::DynArrayShuffle:
                 case Inst::Tag::QueueReverse:
-                case Inst::Tag::QueueSort:
-                case Inst::Tag::QueueRsort:
+                case Inst::Tag::ContainerSort:
                 case Inst::Tag::QueueShuffle:
                     // size() is a definite int; the rest are void statements that
                     // permute or write the handle's buffer, not a plane slot.
@@ -1589,7 +1586,7 @@ struct ValueSweep {
                 }
                 case Inst::Tag::Fscanf:
                 case Inst::Tag::Sscanf: {
-                    // Seed 4: %h / %b / %o accept x, z and ? digits (LRM Table
+                    // Seed 4: %d / %h / %b / %o accept x, z and ? digits (LRM Table
                     // 21-7), which land in a 4-state target's planes. A 2-state
                     // target has no such plane; the runtime drops parsed x/z to 0.
                     const ScanfInfo info = ir.extra_data<ScanfInfo>(p.extra);
@@ -1602,11 +1599,11 @@ struct ValueSweep {
                     break;
                 }
                 case Inst::Tag::ValuePlusArgs: {
-                    // Writes its target from clean ASCII digits, or 'bx on an
-                    // illegal character (LRM 21.6 says "'bx", never z), so it seeds
-                    // x but not z. The status result itself is definite.
+                    // Seed 4: the digits are those of $sscanf, and text has no z. The
+                    // status result itself is definite.
+                    const bool number = ir.extra_data<ValuePlusArgsInfo>(p.op_extra.extra).conv != 's';
                     if (storage_four_state(ir, fn, p.op_extra.op)) {
-                        store_into(ir, fn, p.op_extra.op, false, true);
+                        store_into(ir, fn, p.op_extra.op, number, true);
                     }
                     val_x[raw] = 0;
                     break;
@@ -1995,7 +1992,7 @@ std::vector<bool> vif_reachable(const Module& m) {
         const InstanceScope* s = work.back();
         work.pop_back();
         all.push_back(s);
-        if (std::ranges::contains(m.vif_scopes, s->id)) {
+        if (std::ranges::contains(m.vif_scopes, s->id, &VifScope::scope)) {
             defs.push_back(s->def_name);
         }
         for (const InstanceScope& c : s->children) {
@@ -2033,7 +2030,8 @@ std::vector<std::vector<Signal>> vif_member_sets(const Module& m) {
         const InstanceScope* s = work.back();
         work.pop_back();
         all.push_back(s);
-        if (std::ranges::contains(m.vif_scopes, s->id) && !std::ranges::contains(defs, std::string_view{ s->def_name })) {
+        if (std::ranges::contains(m.vif_scopes, s->id, &VifScope::scope) &&
+            !std::ranges::contains(defs, std::string_view{ s->def_name })) {
             defs.push_back(s->def_name);
         }
         for (const InstanceScope& c : s->children) {
@@ -2225,39 +2223,6 @@ void join_twin_bodies(const Module& m, DesignFacts& facts) {
             join(facts.function_values, fn_irs, set);
         }
         lo = hi;
-    }
-}
-
-// Joins the marks of every instance of each definition into all of them: a virtual interface
-// handle picks its instance at run time, and instances of a definition share one state layout.
-template<class Mark, class Join>
-void spread_by_definition(const Module& m, std::vector<Mark>& marks, Join join) {
-    ankerl::unordered_dense::map<std::string, std::vector<Mark>> want;
-    const auto note = [&](auto&& self, const InstanceScope& sc) -> void {
-        auto& w = want[sc.def_name];
-        w.resize(std::max(w.size(), sc.signals.size()), Mark{});
-        for (uint32_t k = 0; k < sc.signals.size(); ++k) {
-            w[k] = join(w[k], marks[static_cast<uint32_t>(sc.signals[k])]);
-        }
-        for (const InstanceScope& c : sc.children) {
-            self(self, c);
-        }
-    };
-    const auto apply = [&](auto&& self, const InstanceScope& sc) -> void {
-        const auto& w = want[sc.def_name];
-        for (uint32_t k = 0; k < sc.signals.size() && k < w.size(); ++k) {
-            const auto si = static_cast<uint32_t>(sc.signals[k]);
-            marks[si]     = join(marks[si], w[k]);
-        }
-        for (const InstanceScope& c : sc.children) {
-            self(self, c);
-        }
-    };
-    for (const InstanceScope& top : m.tops()) {
-        note(note, top);
-    }
-    for (const InstanceScope& top : m.tops()) {
-        apply(apply, top);
     }
 }
 

@@ -1,0 +1,10 @@
+variable 3
+hierarchical 4
+calls nonconstant 4
+constant context 3
+schedules 5
+forks 6
+output argument 9 8
+default argument 3
+random number 0
+forked process 7

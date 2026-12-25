@@ -1,0 +1,7 @@
+packed: count 2
+1: 10
+2: 5
+unpacked: count 3, unpacked 2
+1: 7
+2: 3
+3: 5

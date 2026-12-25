@@ -144,7 +144,7 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
             // trusted, because the cost of being wrong is silence.
             internal_error("internal: an `expect` as a module item");
         }
-        ir::Builder b(module_);
+        hir::Builder b(module_);
         // `ap: assert property (...)` is the statement wrapped in a block named
         // for its label, which unwrap_blocks stepped through, so lower_stmt never
         // opened it. Open it here: the label is part of the scope the assertion's
@@ -250,7 +250,7 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
     }
     const bool looping = activation == ir::Activation::Always && !infer && wait_events.empty();
 
-    ir::Builder b(module_);
+    hir::Builder b(module_);
     if (handle_loop) {
         lower_inferred_loop(*body, comb, b, to_source_loc(sym.location));
     } else if (looping) {
@@ -318,7 +318,7 @@ void Lowerer::lower_procedural_block(const ProceduralBlockSymbol& sym) {
                              .scope      = cur_scope_id() });
 }
 
-void Lowerer::lower_stmt(const Statement& stmt, ir::Builder& b) {
+void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
     cur_range_ = stmt.sourceRange;
     // A task parks in the middle of its body, and a dump samples at the end of the
     // instant, when the formals hold what the statements before the park wrote. A
@@ -372,7 +372,7 @@ void Lowerer::lower_stmt(const Statement& stmt, ir::Builder& b) {
             const TimedStatement& timed = stmt.as<TimedStatement>();
             if (timed.timing.kind == TimingControlKind::Delay) {
                 const Expression& amount = timed.timing.as<DelayControl>().expr;
-                b.unary(ir::Inst::Tag::Delay, scaled_delay(amount, b), loc(stmt));
+                b.unary(hir::Inst::Tag::Delay, scaled_delay(amount, b), loc(stmt));
             } else if (timed.timing.kind == TimingControlKind::ImplicitEvent) {
                 // `@*` waits on what the statement under it reads, so it needs the
                 // statement as well as the control.
@@ -527,7 +527,7 @@ void Lowerer::lower_stmt(const Statement& stmt, ir::Builder& b) {
 // activation is inside the target region and force-wakes it, so the abort runs
 // in that activation's own frame at its own poll point. See
 // docs/design/processes.md.
-void Lowerer::lower_disable(const slang::ast::DisableStatement& s, ir::Builder& b) {
+void Lowerer::lower_disable(const slang::ast::DisableStatement& s, hir::Builder& b) {
     const Symbol& target = *s.target.as<slang::ast::ArbitrarySymbolExpression>().symbol;
 
     const auto it = disable_targets_.find(&target);
@@ -575,11 +575,11 @@ void Lowerer::lower_disable(const slang::ast::DisableStatement& s, ir::Builder& 
     }
     if (disable_fork_via_call_.contains(&target)) {
         // TODO: a block whose body calls a subroutine that forks. LRM 9.6.2 ends "all
-        // activities enabled within the named block", but those children are built
-        // in the callee, outside the block, so no activation list names them and the
-        // disable would leave them running.
+        // activities enabled within the named block", those children included
+        // (docs/LRM_NOTES.md, note 93), but they are built in the callee, so no
+        // activation list names them and the disable would leave them running.
         unsupported("disable of a block whose body calls a subroutine that forks is not supported "
-                    "yet (the forked processes are not in the block)");
+                    "yet (the forked processes are not tracked as part of the block)");
     }
     bool     found     = false;
     bool     inherited = false;
@@ -660,7 +660,7 @@ void Lowerer::lower_disable(const slang::ast::DisableStatement& s, ir::Builder& 
     b.disable(label, loc(s));
 }
 
-void Lowerer::lower_fork(const BlockStatement& blk, ir::Builder& b) {
+void Lowerer::lower_fork(const BlockStatement& blk, hir::Builder& b) {
     const ir::ForkKind kind = blk.blockKind == StatementBlockKind::JoinAny  ? ir::ForkKind::JoinAny
                             : blk.blockKind == StatementBlockKind::JoinNone ? ir::ForkKind::JoinNone
                                                                            : ir::ForkKind::Join;
@@ -780,10 +780,12 @@ void Lowerer::lower_fork(const BlockStatement& blk, ir::Builder& b) {
         // A process body's other variables are module signals, which a child
         // reaches as the body does.
         d.locals = &no_locals;
-        for (const ValueSymbol* sym : proc_fork_refs_) {
-            if (proc_fork_boxes_.contains(sym)) {
-                boxed_syms.insert(sym);
-            }
+    }
+    // A process body's captured automatics are in boxes of the process, which a
+    // fork in one of its randsequence productions takes as the body's own do.
+    for (const ValueSymbol* sym : proc_fork_refs_) {
+        if (proc_fork_boxes_.contains(sym)) {
+            boxed_syms.insert(sym);
         }
     }
     d.boxed = &boxed_syms;
@@ -813,10 +815,11 @@ void Lowerer::lower_fork(const BlockStatement& blk, ir::Builder& b) {
         const char* enclosing = fn_ctx_->is_task ? "task" : "function";
         // Every capture rides a GC box: made at body entry for a formal or the
         // return variable, at its declaration for an automatic the body declares,
-        // in the driver for a `rand join` operand's formal. A frame symbol with none
-        // is one nothing boxes.
+        // in the driver for a `rand join` operand's formal, or, seen from a
+        // randsequence production, at the declaration in the process body. A
+        // symbol with none is one nothing boxes.
         for (const ValueSymbol* sym : captures) {
-            if (!fn_ctx_->boxed.contains(sym)) {
+            if (!fn_ctx_->boxed.contains(sym) && !proc_fork_boxes_.contains(sym)) {
                 internal_error("internal: " + std::string(kind_name) + " child that reads the enclosing " + enclosing +
                                "'s '" + std::string(sym->name) + "' has no capture box");
             }
@@ -875,19 +878,19 @@ void Lowerer::lower_fork(const BlockStatement& blk, ir::Builder& b) {
 // const-eval takes it as len != 0 (docs/LRM_NOTES.md, note 17).
 // RedOr of the non-negative 2-state length is exactly len != 0, definite
 // 0/1, so it also satisfies the backend's definite-1 loop rule.
-ir::Index Lowerer::lower_predicate(const Expression& cond, ir::Builder& b) {
+ir::Index Lowerer::lower_predicate(const Expression& cond, hir::Builder& b) {
     const ir::SourceLoc l = loc(cond);
     if (is_string_expr(cond)) {
-        const ir::Index len = b.unary(ir::Inst::Tag::StrLen, lower_expr(cond, b), l);
-        return b.unary(ir::Inst::Tag::RedOr, len, l);
+        const ir::Index len = b.unary(hir::Inst::Tag::StrLen, lower_expr(cond, b), l);
+        return b.unary(hir::Inst::Tag::RedOr, len, l);
     }
     const ir::Index pred = lower_expr(cond, b);
     if (cond.type->isFloating()) {
         // A real condition is true iff nonzero — a definite 1-bit result
         // (reals carry no x/z).
-        return b.binary(ir::Inst::Tag::FNe, pred, real_zero(cond, b, l), l);
+        return b.binary(hir::Inst::Tag::FNe, pred, real_zero(cond, b, l), l);
     }
-    return b.unary(ir::Inst::Tag::RedOr, pred, l);
+    return b.unary(hir::Inst::Tag::RedOr, pred, l);
 }
 
 // A loop condition (12.7) has the same truth value as an `if` condition
@@ -895,7 +898,7 @@ ir::Index Lowerer::lower_predicate(const Expression& cond, ir::Builder& b) {
 // lower_predicate so a multi-bit or real condition is normalized here, not
 // left to the backend (which would emit a width-mismatched compare on the
 // native-width must plane, or route a real plane through must_of).
-ir::Index Lowerer::lower_loop_cond(const Expression& cond, ir::Builder& b) {
+ir::Index Lowerer::lower_loop_cond(const Expression& cond, hir::Builder& b) {
     return lower_predicate(cond, b);
 }
 
@@ -916,7 +919,7 @@ bool Lowerer::chain_has_final_else(const ConditionalStatement& c) const {
     return false;
 }
 
-void Lowerer::lower_conditional(const ConditionalStatement& c, ir::Builder& b) {
+void Lowerer::lower_conditional(const ConditionalStatement& c, hir::Builder& b) {
     // unique / unique0 / priority on `if` add the LRM 12.4.2 violation checks;
     // execution (ordered first-match) is identical to a plain if.
     //   - priority / unique: no-match report when no condition is true and the
@@ -940,7 +943,7 @@ void Lowerer::lower_conditional(const ConditionalStatement& c, ir::Builder& b) {
 // continuing past the first true condition to detect overlap), and the temps
 // are reused for the overlap check and the first-match dispatch. Mirrors the
 // case path (lower_case_unique) over if arms instead of case items.
-void Lowerer::lower_unique_if(const ConditionalStatement& c, ir::Builder& b) {
+void Lowerer::lower_unique_if(const ConditionalStatement& c, hir::Builder& b) {
     using Check = slang::ast::UniquePriorityCheck;
 
     // Walk the ifFalse spine, collecting each same-series arm. The spine ends
@@ -996,7 +999,7 @@ void Lowerer::dispatch_if_arms(const std::vector<IfArm>&     arms,
                                bool                          no_match_report,
                                const std::string&            banner,
                                ir::SourceLoc                 rloc,
-                               ir::Builder&                  b) {
+                               hir::Builder&                 b) {
     if (k == arms.size()) {
         if (final_else != nullptr) {
             lower_stmt(*final_else, b);
@@ -1026,7 +1029,7 @@ void Lowerer::lower_if_chain(const ConditionalStatement& c,
                              bool                        report_no_match,
                              const std::string&          banner,
                              ir::SourceLoc               rloc,
-                             ir::Builder&                b) {
+                             hir::Builder&               b) {
     // `if (expr matches pattern)` (LRM 12.6.2), including `&&&` filters, which
     // slang models as additional conditions AND-ed together. The pattern's
     // bound variables are emitted into this region so the then-body sees them.
@@ -1057,7 +1060,7 @@ void Lowerer::lower_if_chain(const ConditionalStatement& c,
 // local's persistent Signal, a per-call frame Local, or a module Signal in a
 // process) and, if it has an initializer, store it. `force_frame` marks a loop
 // control variable, which is per-call regardless of the function's lifetime.
-void Lowerer::lower_var_decl(const VariableSymbol& vs, ir::Builder& b, bool force_frame) {
+void Lowerer::lower_var_decl(const VariableSymbol& vs, hir::Builder& b, bool force_frame) {
     box_if_captured(vs, force_frame, b);
     declare_storage(vs, force_frame);
     if (is_static_local(vs, force_frame) &&
@@ -1090,11 +1093,11 @@ void Lowerer::lower_var_decl(const VariableSymbol& vs, ir::Builder& b, bool forc
     if (const Expression* init = vs.getInitializer()) {
         const ir::SourceLoc l = loc(*init);
         if (is_aggregate(vs.getType()) || is_unpacked_container(vs.getType())) {
-            emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, ir::Inst::Tag::Store, b, l);
+            emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, b, l);
         } else {
             const ir::Place dst = value_lvalue(vs, b, l);
             const ir::Index rhs = lower_expr(*init, b);
-            b.store(dst, rhs, l);
+            b.assign(dst, rhs, l);
         }
         return;
     }
@@ -1118,7 +1121,7 @@ void Lowerer::lower_var_decl(const VariableSymbol& vs, ir::Builder& b, bool forc
 //
 // Only an automatic declaration with no initializer needs it (LRM 6.21): static
 // storage already powers on at the default, once, in the backend's init_state.
-void Lowerer::emit_default_init(ir::Place lv, ir::Ref ty, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_default_init(ir::Place lv, ir::Ref ty, hir::Builder& b, ir::SourceLoc l) {
     const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
     switch (t.kind) {
         case ir::Type::Kind::Queue:
@@ -1136,10 +1139,10 @@ void Lowerer::emit_default_init(ir::Place lv, ir::Ref ty, ir::Builder& b, ir::So
             // same task do not share one -- which is the whole reason an
             // automatic event cannot take a baked constant handle the way a
             // static one does.
-            b.store(lv, b.event_new(l), l);
+            b.assign(lv, b.event_new(l), l);
             return;
         case ir::Type::Kind::String:
-            b.store(lv, b.constant(string_value_ref(""), l), l);
+            b.assign(lv, b.constant(string_value_ref(""), l), l);
             return;
         case ir::Type::Kind::UnpackedArray: {
             // Unrolled per element, in declared-address order, like every other
@@ -1170,14 +1173,14 @@ void Lowerer::emit_default_init(ir::Place lv, ir::Ref ty, ir::Builder& b, ir::So
     // A singular leaf: a packed value (a packed struct / union included), a real,
     // or a handle word (a class handle / chandle powers on null == 0).
     if (module_.pool.is_float(ty)) {
-        b.store(lv, b.constant(module_.pool.put_real(ty, 0.0), l), l);
+        b.assign(lv, b.constant(module_.pool.put_real(ty, 0.0), l), l);
         return;
     }
     const ir::Layout lay = module_.pool.layout(ty);
     const uint32_t   w   = lay.width == 0 ? 1 : lay.width;
     const ir::Ref    dv  = lay.domain == ir::Domain::Four ? svint_to_ref(slang::SVInt::createFillX(w, false), ty)
                                                           : module_.pool.put_int(ty, 0);
-    b.store(lv, b.constant(dv, l), l);
+    b.assign(lv, b.constant(dv, l), l);
 }
 
 // The initializer a variable's declaration carries (LRM 6.8). The variable a
@@ -1243,7 +1246,7 @@ void Lowerer::lower_var_initializer(const VariableSymbol& vs) {
             if (!preinit_) {
                 preinit_.emplace(module_);
             }
-            ir::Builder&        b = *preinit_;
+            hir::Builder&       b = *preinit_;
             const ir::SourceLoc l = to_source_loc(vs.location);
             emit_field_defaults(value_lvalue(vs, b, l), vs.getType(), b, l);
         }
@@ -1252,14 +1255,14 @@ void Lowerer::lower_var_initializer(const VariableSymbol& vs) {
     if (!preinit_) {
         preinit_.emplace(module_);
     }
-    ir::Builder&        b = *preinit_;
+    hir::Builder&       b = *preinit_;
     const ir::SourceLoc l = loc(*init);
     if (is_aggregate(vs.getType()) || is_unpacked_container(vs.getType())) {
-        emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, ir::Inst::Tag::Store, b, l);
+        emit_struct_store(value_lvalue(vs, b, l), lower_type(vs.getType()), *init, b, l);
     } else {
         const ir::Place dst = value_lvalue(vs, b, l);
         const ir::Index rhs = lower_expr(*init, b);
-        b.store(dst, rhs, l);
+        b.assign(dst, rhs, l);
     }
 }
 
@@ -1309,7 +1312,7 @@ Lowerer::HomePreInit::~HomePreInit() {
 // condition, body, and step become the loop's three regions. An omitted
 // condition is a constant true (12.7.1); an X/Z condition exits (handled in
 // the backend via the definite-1 rule).
-void Lowerer::lower_for(const ForLoopStatement& f, ir::Builder& b) {
+void Lowerer::lower_for(const ForLoopStatement& f, hir::Builder& b) {
     // A `break` anywhere below binds to this loop (LRM 12.8), not to an
     // enclosing randsequence (18.17.6). Same note at every other loop.
     const Restore<uint32_t> depth(loop_depth_, loop_depth_ + 1);
@@ -1341,7 +1344,7 @@ void Lowerer::lower_for(const ForLoopStatement& f, ir::Builder& b) {
 }
 
 // while-loop: a for-loop with no init and no step.
-void Lowerer::lower_while(const WhileLoopStatement& w, ir::Builder& b) {
+void Lowerer::lower_while(const WhileLoopStatement& w, hir::Builder& b) {
     const Restore<uint32_t> depth(loop_depth_, loop_depth_ + 1);
     b.open_region();
     const ir::Index      pred = lower_loop_cond(w.cond, b);
@@ -1361,7 +1364,7 @@ void Lowerer::lower_while(const WhileLoopStatement& w, ir::Builder& b) {
 // predicate test. The bottom_test flag makes the backend branch entry ->
 // body; `continue` still lands on the step block, which re-evaluates the
 // condition (empty step -> header).
-void Lowerer::lower_do_while(const DoWhileLoopStatement& d, ir::Builder& b) {
+void Lowerer::lower_do_while(const DoWhileLoopStatement& d, hir::Builder& b) {
     const Restore<uint32_t> depth(loop_depth_, loop_depth_ + 1);
     b.open_region();
     const ir::Index      pred = lower_loop_cond(d.cond, b);
@@ -1383,7 +1386,7 @@ void Lowerer::lower_do_while(const DoWhileLoopStatement& d, ir::Builder& b) {
 // node. The body's own timing control (`#`/`@`) suspends each iteration;
 // without one this is the legal zero-delay infinite loop noted in
 // lower_procedural_block.
-void Lowerer::lower_forever(const Statement& body, ir::Builder& b) {
+void Lowerer::lower_forever(const Statement& body, hir::Builder& b) {
     const Restore<uint32_t> depth(loop_depth_, loop_depth_ + 1);
     b.open_region();
     const ir::Index      pred = true_const(b, loc(body));
@@ -1412,7 +1415,7 @@ void Lowerer::lower_forever(const Statement& body, ir::Builder& b) {
 // ends in an FtoI): signed keeps 12.7.2's negative-is-zero rule (`repeat
 // (-0.6)` rounds to -1 and runs the body zero times), and 64 bits is where
 // FtoI saturates, so a huge real cannot wrap into a small positive count.
-void Lowerer::lower_repeat(const RepeatLoopStatement& r, ir::Builder& b) {
+void Lowerer::lower_repeat(const RepeatLoopStatement& r, hir::Builder& b) {
     const Restore<uint32_t> depth(loop_depth_, loop_depth_ + 1);
     const ir::SourceLoc l = loc(r);
     const ir::Ref           ty = r.count.type->isFloating() ? make_int_type(64, false) : lower_type(*r.count.type);
@@ -1425,16 +1428,16 @@ void Lowerer::lower_repeat(const RepeatLoopStatement& r, ir::Builder& b) {
     const TempCell  counter   = make_temp_cell(ty, "repeat_count");
     const ir::Place bound_lv  = bound.lv(b, l);
     const ir::Index bound_val = coerce(lower_expr(r.count, b), *r.count.type, ty, b, l);
-    b.store(bound_lv, bound_val, l);
+    b.assign(bound_lv, bound_val, l);
     const ir::Place counter_lv = counter.lv(b, l);
     const ir::Index zero       = b.constant(module_.pool.put_int(ty, 0), l);
-    b.store(counter_lv, zero, l);
+    b.assign(counter_lv, zero, l);
 
     b.open_region();
     const ir::Index      cur  = b.load(counter.lv(b, l), l);
     const ir::Index      lim  = b.load(bound.lv(b, l), l);
     const ir::Index      pred = b.binary(
-      r.count.type->isFloating() || r.count.type->isSigned() ? ir::Inst::Tag::SLt : ir::Inst::Tag::ULt, cur, lim, l);
+      r.count.type->isFloating() || r.count.type->isSigned() ? hir::Inst::Tag::SLt : hir::Inst::Tag::ULt, cur, lim, l);
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
@@ -1444,8 +1447,8 @@ void Lowerer::lower_repeat(const RepeatLoopStatement& r, ir::Builder& b) {
     b.open_region();
     const ir::Index step_cur = b.load(counter.lv(b, l), l);
     const ir::Index one      = b.constant(module_.pool.put_int(ty, 1), l);
-    const ir::Index next     = b.binary(ir::Inst::Tag::Add, step_cur, one, l);
-    b.store(counter.lv(b, l), next, l);
+    const ir::Index next     = b.binary(hir::Inst::Tag::Add, step_cur, one, l);
+    b.assign(counter.lv(b, l), next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -1462,7 +1465,7 @@ void Lowerer::lower_repeat(const RepeatLoopStatement& r, ir::Builder& b) {
 // separate walk of Clotho's own (unpacked-only) array Type is needed --
 // whatever indexing the body performs on the result is ordinary,
 // pre-existing ElemSelect/BitSelect lowering, untouched by this loop nest.
-void Lowerer::lower_foreach(const ForeachLoopStatement& f, ir::Builder& b) {
+void Lowerer::lower_foreach(const ForeachLoopStatement& f, hir::Builder& b) {
     // NOTE: With every loop variable omitted, 12.7.3's skipped-dimension rule
     // would run the body once, even over an empty array. The LRM never states the
     // case; iverilog and Verilator both run it zero times, and so does Clotho
@@ -1512,7 +1515,7 @@ ir::Ref Lowerer::foreach_dim_ref(const ForeachLoopStatement& f, size_t dim) {
 // three separate instruction regions and each needs its own leaf — the same reason
 // TempCell::lv re-emits. Read-only: measuring a container never creates an entry
 // (LRM 7.8.6), and the body's own accesses carry their own direction.
-ir::Place Lowerer::foreach_base_lv(const ForeachLoopStatement& f, size_t dim, ir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::foreach_base_lv(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l) {
     ir::Place base = lower_lvalue(f.arrayRef, b, Access::Read);
     for (size_t k = 0; k < dim; ++k) {
         const ir::Ref   cref = foreach_dim_ref(f, k);
@@ -1535,7 +1538,7 @@ ir::Place Lowerer::foreach_base_lv(const ForeachLoopStatement& f, size_t dim, ir
     return base;
 }
 
-void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, ir::Builder& b) {
+void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::Builder& b) {
     if (dim == f.loopDims.size()) {
         lower_stmt(f.body, b);
         return;
@@ -1564,7 +1567,7 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, ir::B
         // queues bound the inner index to a key.
         const ir::Ref cref = foreach_dim_ref(f, dim);
         if (ir::types::is_string(module_.pool, cref)) {
-            const ir::Index len = b.unary(ir::Inst::Tag::StrLen, b.load(foreach_base_lv(f, dim, b, l), l), l);
+            const ir::Index len = b.unary(hir::Inst::Tag::StrLen, b.load(foreach_base_lv(f, dim, b, l), l), l);
             lower_foreach_runtime_dim(f, dim, ty, iter_lv, len, b, l);
             return;
         }
@@ -1593,15 +1596,15 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, ir::B
     // nothing to snapshot.
     const slang::ConstantRange r         = *d.range;
     const bool                 ascending = r.left <= r.right;
-    b.store(iter_lv, b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(static_cast<uint32_t>(r.left))), l), l);
+    b.assign(iter_lv, b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(static_cast<uint32_t>(r.left))), l), l);
 
     b.open_region();
     const ir::Index cur = b.load(iter_lv, l);
     const ir::Index lim =
       b.constant(module_.pool.put_int(ty, static_cast<uint64_t>(static_cast<uint32_t>(r.right))), l);
     const bool           loop_signed = d.loopVar->getType().isSigned();
-    const ir::Index      pred        = b.binary(ascending ? (loop_signed ? ir::Inst::Tag::SLe : ir::Inst::Tag::ULe)
-                                                          : (loop_signed ? ir::Inst::Tag::SGe : ir::Inst::Tag::UGe),
+    const ir::Index      pred        = b.binary(ascending ? (loop_signed ? hir::Inst::Tag::SLe : hir::Inst::Tag::ULe)
+                                                          : (loop_signed ? hir::Inst::Tag::SGe : hir::Inst::Tag::UGe),
                                                 cur,
                                                 lim,
                                                 l);
@@ -1614,8 +1617,8 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, ir::B
     b.open_region();
     const ir::Index step_cur = b.load(iter_lv, l);
     const ir::Index one      = b.constant(module_.pool.put_int(ty, 1), l);
-    const ir::Index next     = b.binary(ascending ? ir::Inst::Tag::Add : ir::Inst::Tag::Sub, step_cur, one, l);
-    b.store(iter_lv, next, l);
+    const ir::Index next     = b.binary(ascending ? hir::Inst::Tag::Add : hir::Inst::Tag::Sub, step_cur, one, l);
+    b.assign(iter_lv, next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -1632,20 +1635,20 @@ void Lowerer::lower_foreach_runtime_dim(const ForeachLoopStatement& f,
                                         ir::Ref                     ty,
                                         ir::Place                   iter_lv,
                                         ir::Index                   len,
-                                        ir::Builder&                b,
+                                        hir::Builder&               b,
                                         ir::SourceLoc               l) {
     const ForeachLoopStatement::LoopDim& d         = f.loopDims[dim];
     const TempCell  bound     = make_temp_cell(ty, "foreach_bound");
     const ir::Place                      bound_lv  = bound.lv(b, l);
     const ir::Index                      bound_val = b.convert(len, ty, d.loopVar->getType().isSigned(), l);
-    b.store(bound_lv, bound_val, l);
-    b.store(iter_lv, b.constant(module_.pool.put_int(ty, 0), l), l);
+    b.assign(bound_lv, bound_val, l);
+    b.assign(iter_lv, b.constant(module_.pool.put_int(ty, 0), l), l);
 
     b.open_region();
     const ir::Index      cur         = b.load(iter_lv, l);
     const ir::Index      lim         = b.load(bound.lv(b, l), l);
     const bool           loop_signed = d.loopVar->getType().isSigned();
-    const ir::Index      pred        = b.binary(loop_signed ? ir::Inst::Tag::SLt : ir::Inst::Tag::ULt, cur, lim, l);
+    const ir::Index      pred        = b.binary(loop_signed ? hir::Inst::Tag::SLt : hir::Inst::Tag::ULt, cur, lim, l);
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
@@ -1655,7 +1658,7 @@ void Lowerer::lower_foreach_runtime_dim(const ForeachLoopStatement& f,
     b.open_region();
     const ir::Index step_cur = b.load(iter_lv, l);
     const ir::Index one      = b.constant(module_.pool.put_int(ty, 1), l);
-    b.store(iter_lv, b.binary(ir::Inst::Tag::Add, step_cur, one, l), l);
+    b.assign(iter_lv, b.binary(hir::Inst::Tag::Add, step_cur, one, l), l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -1670,25 +1673,25 @@ void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
                                       size_t                      dim,
                                       ir::Ref                     ty,
                                       ir::Place                   iter_lv,
-                                      ir::Builder&                b,
+                                      hir::Builder&               b,
                                       ir::SourceLoc               l) {
     const ir::Ref  bit1        = make_int_type(1, false);
     const ir::Ref  aty         = foreach_dim_ref(f, dim);
     const TempCell ok          = make_temp_cell(bit1, "foreach_ok");
     const TempCell key         = make_temp_cell(ty, "foreach_key");
-    using Step                 = ir::Builder::AssocStep;
+    using Step                 = hir::Builder::AssocStep;
     const ir::Place first_lv   = ok.lv(b, l);
     const ir::Place first_base = foreach_base_lv(f, dim, b, l);
     const ir::Index first_hit  = b.assoc_traverse(first_base, key.lv(b, l), Step::First, aty, l);
     const ir::Index first_ok   = b.convert(first_hit, bit1, false, l);
-    b.store(first_lv, first_ok, l);
+    b.assign(first_lv, first_ok, l);
 
     b.open_region();
     const ir::Index      pred = b.load(ok.lv(b, l), l);
     const ir::ExtraSlice cond = b.close_region();
 
     b.open_region();
-    emit_agg_copy(iter_lv, key.lv(b, l), ty, ir::Inst::Tag::Store, b, l);
+    emit_agg_copy(iter_lv, key.lv(b, l), ty, b, l);
     lower_foreach_dim(f, dim + 1, b);
     const ir::ExtraSlice body = b.close_region();
 
@@ -1697,7 +1700,7 @@ void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
     const ir::Place next_base = foreach_base_lv(f, dim, b, l);
     const ir::Index next_hit  = b.assoc_traverse(next_base, key.lv(b, l), Step::Next, aty, l);
     const ir::Index next_ok   = b.convert(next_hit, bit1, false, l);
-    b.store(next_lv, next_ok, l);
+    b.assign(next_lv, next_ok, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -1705,7 +1708,7 @@ void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
 
 // A for_initialization assignment or a for_step (12.7.1, A.6.8): an assignment
 // (simple or compound), a pre/post increment/decrement, or a subroutine call.
-void Lowerer::lower_for_step(const Expression& e, ir::Builder& b) {
+void Lowerer::lower_for_step(const Expression& e, hir::Builder& b) {
     if (e.kind == ExpressionKind::Assignment) {
         lower_assign(e.as<AssignmentExpression>(), b);
         return;
@@ -2003,16 +2006,18 @@ ir::Index Lowerer::lower_inside_label_pred(const Expression& label,
                                            ir::Index         sel,
                                            ir::Ref           ty,
                                            bool              is_signed,
-                                           ir::Builder&      b) {
+                                           hir::Builder&     b) {
     if (label.kind == ExpressionKind::ValueRange) {
         const auto&        vr     = label.as<ValueRangeExpression>();
         const InsideBounds bounds = inside_range_bounds(vr, ty, is_signed, b);
-        const ir::Index    ge = b.binary(is_signed ? ir::Inst::Tag::SGe : ir::Inst::Tag::UGe, sel, bounds.lo, loc(label));
-        const ir::Index    le = b.binary(is_signed ? ir::Inst::Tag::SLe : ir::Inst::Tag::ULe, sel, bounds.hi, loc(label));
-        return b.binary(ir::Inst::Tag::Land, ge, le, loc(label));
+        const ir::Index    ge =
+          b.binary(is_signed ? hir::Inst::Tag::SGe : hir::Inst::Tag::UGe, sel, bounds.lo, loc(label));
+        const ir::Index le =
+          b.binary(is_signed ? hir::Inst::Tag::SLe : hir::Inst::Tag::ULe, sel, bounds.hi, loc(label));
+        return b.binary(hir::Inst::Tag::Land, ge, le, loc(label));
     }
     const ir::Index val = b.convert(lower_expr(label, b), ty, is_signed, loc(label));
-    return b.binary(ir::Inst::Tag::WildEq, sel, val, loc(label));
+    return b.binary(hir::Inst::Tag::WildEq, sel, val, loc(label));
 }
 
 // OR of a case-inside item's range_list member predicates (12.5.4: a
@@ -2023,12 +2028,12 @@ ir::Index Lowerer::lower_inside_item_pred(const CaseStatement::ItemGroup& item,
                                           ir::Index                       sel,
                                           ir::Ref                         ty,
                                           bool                            is_signed,
-                                          ir::Builder&                    b) {
+                                          hir::Builder&                   b) {
     ir::Index pred = lower_inside_label_pred(*item.expressions[0], sel, ty, is_signed, b);
     for (size_t j = 1; j < item.expressions.size(); j++) {
         const Expression* e   = item.expressions[j];
         const ir::Index   one = lower_inside_label_pred(*e, sel, ty, is_signed, b);
-        pred                  = b.binary(ir::Inst::Tag::Lor, pred, one, loc(*e));
+        pred                  = b.binary(hir::Inst::Tag::Lor, pred, one, loc(*e));
     }
     return pred;
 }
@@ -2051,7 +2056,7 @@ void Lowerer::lower_case_inside_item(const CaseStatement&                  c,
                                      const std::vector<std::vector<char>>& keep,
                                      const slang::ast::ASTContext&         astCtx,
                                      bool                                  report_viol,
-                                     ir::Builder&                          b) {
+                                     hir::Builder&                         b) {
     if (k == c.items.size()) {
         if (c.defaultCase != nullptr) {
             lower_stmt(*c.defaultCase, b);
@@ -2066,7 +2071,7 @@ void Lowerer::lower_case_inside_item(const CaseStatement&                  c,
             lower_case_inside_item(c, k + run->len, sel, ty, is_signed, width, key_width, keep, astCtx, report_viol, b);
             return;
         }
-        const std::vector<ir::Builder::SwitchArmBuild> arms = lower_switch_arm_bodies(run->arms, b);
+        const std::vector<hir::Builder::SwitchArmBuild> arms = lower_switch_arm_bodies(run->arms, b);
         b.open_region();
         lower_case_inside_item(c, k + run->len, sel, ty, is_signed, width, key_width, keep, astCtx, report_viol, b);
         const ir::ExtraSlice default_region = b.close_region();
@@ -2100,7 +2105,7 @@ void Lowerer::lower_case_inside_unique(const CaseStatement&          c,
                                        uint32_t                      key_width,
                                        const slang::ast::ASTContext& astCtx,
                                        bool                          no_match_report,
-                                       ir::Builder&                  b) {
+                                       hir::Builder&                 b) {
     std::vector<ir::Index> preds;
     preds.reserve(c.items.size());
     for (const CaseStatement::ItemGroup& item : c.items) {
@@ -2115,7 +2120,7 @@ void Lowerer::lower_case_inside_unique(const CaseStatement&          c,
 // via find_switch_run (shared with plain/casex/casez case); a range_list
 // member or the one-hot idiom's ElementSelect labels never form a run, so
 // those keep the existing predicate chain unchanged.
-void Lowerer::lower_case_inside(const CaseStatement& c, ir::Builder& b) {
+void Lowerer::lower_case_inside(const CaseStatement& c, hir::Builder& b) {
     using Check = slang::ast::UniquePriorityCheck;
     const bool no_match_report =
       (c.check == Check::Priority || c.check == Check::Unique) && c.defaultCase == nullptr;
@@ -2177,7 +2182,7 @@ bool Lowerer::has_real_case_operand(const CaseStatement& c) {
 //
 // An integral operand on either side converts to real first (`coerce`, i.e.
 // ItoF), the ordinary mixed-operand rule of 11.8.1.
-ir::Index Lowerer::real_case_label_pred(const Expression& label, ir::Index sel, ir::Ref rty, ir::Builder& b) {
+ir::Index Lowerer::real_case_label_pred(const Expression& label, ir::Index sel, ir::Ref rty, hir::Builder& b) {
     if (label.kind == ExpressionKind::ValueRange) {
         // `case ... inside` range member (12.5.4 / 11.4.13): membership is the
         // pair of relational comparisons, which Table 11-1 DOES define for
@@ -2185,19 +2190,19 @@ ir::Index Lowerer::real_case_label_pred(const Expression& label, ir::Index sel, 
         return inside_real_range_pred(label.as<ValueRangeExpression>(), sel, rty, b);
     }
     const ir::Index val = coerce(lower_expr(label, b), *label.type, rty, b, loc(label));
-    return b.binary(ir::Inst::Tag::FEq, sel, val, loc(label));
+    return b.binary(hir::Inst::Tag::FEq, sel, val, loc(label));
 }
 
 // OR of one case_item's label predicates, as the integral paths build it.
 ir::Index Lowerer::real_case_item_pred(const CaseStatement::ItemGroup& item,
                                        ir::Index                       sel,
                                        ir::Ref                         rty,
-                                       ir::Builder&                    b) {
+                                       hir::Builder&                   b) {
     ir::Index pred = real_case_label_pred(*item.expressions[0], sel, rty, b);
     for (size_t j = 1; j < item.expressions.size(); j++) {
         const Expression* e   = item.expressions[j];
         const ir::Index   one = real_case_label_pred(*e, sel, rty, b);
-        pred                  = b.binary(ir::Inst::Tag::Lor, pred, one, loc(*e));
+        pred                  = b.binary(hir::Inst::Tag::Lor, pred, one, loc(*e));
     }
     return pred;
 }
@@ -2231,7 +2236,7 @@ ir::Index Lowerer::real_case_item_pred(const CaseStatement::ItemGroup& item,
 // UVM is why this exists: `uvm_string_to_verbosity` and `uvm_string_to_action`
 // (uvm_globals.svh) dispatch `+UVM_VERBOSITY=` and `+uvm_set_action` this way,
 // and there are nine such statements in the parts of uvm-core a testbench reaches.
-ir::Index Lowerer::string_case_label_pred(const Expression& label, ir::Index sel, ir::Builder& b) {
+ir::Index Lowerer::string_case_label_pred(const Expression& label, ir::Index sel, hir::Builder& b) {
     if (label.kind == ExpressionKind::ValueRange) {
         // `case (s) inside ["a":"z"]` (12.5.4 over 11.4.13): membership in a range
         // is the pair of relational comparisons, which 6.16.9 defines for strings
@@ -2246,15 +2251,15 @@ ir::Index Lowerer::string_case_label_pred(const Expression& label, ir::Index sel
         std::optional<ir::Index> above;
         std::optional<ir::Index> below;
         if (!is_unbounded_bound(vr.left())) {
-            above = b.binary(ir::Inst::Tag::UGe, sel, lower_expr(vr.left(), b), loc(label));
+            above = b.binary(hir::Inst::Tag::UGe, sel, lower_expr(vr.left(), b), loc(label));
         }
         if (!is_unbounded_bound(vr.right())) {
-            below = b.binary(ir::Inst::Tag::ULe, sel, lower_expr(vr.right(), b), loc(label));
+            below = b.binary(hir::Inst::Tag::ULe, sel, lower_expr(vr.right(), b), loc(label));
         }
         if (!above && !below) {
             internal_error("internal: an inside range with no bound");
         }
-        return above && below ? b.binary(ir::Inst::Tag::Land, *above, *below, loc(label)) : (above ? *above : *below);
+        return above && below ? b.binary(hir::Inst::Tag::Land, *above, *below, loc(label)) : (above ? *above : *below);
     }
     if (!is_string_expr(label)) {
         // Unreachable from source: slang rejects a mixed string case itself
@@ -2265,16 +2270,16 @@ ir::Index Lowerer::string_case_label_pred(const Expression& label, ir::Index sel
         // start admitting it.
         internal_error("internal: a non-string label in a case statement over strings, which slang rejects");
     }
-    return b.binary(ir::Inst::Tag::Eq, sel, lower_expr(label, b), loc(label));
+    return b.binary(hir::Inst::Tag::Eq, sel, lower_expr(label, b), loc(label));
 }
 
 // OR of one case_item's label predicates, as every other case path builds it.
-ir::Index Lowerer::string_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, ir::Builder& b) {
+ir::Index Lowerer::string_case_item_pred(const CaseStatement::ItemGroup& item, ir::Index sel, hir::Builder& b) {
     ir::Index pred = string_case_label_pred(*item.expressions[0], sel, b);
     for (size_t j = 1; j < item.expressions.size(); j++) {
         const Expression* e   = item.expressions[j];
         const ir::Index   one = string_case_label_pred(*e, sel, b);
-        pred                  = b.binary(ir::Inst::Tag::Lor, pred, one, loc(*e));
+        pred                  = b.binary(hir::Inst::Tag::Lor, pred, one, loc(*e));
     }
     return pred;
 }
@@ -2287,7 +2292,7 @@ void Lowerer::lower_case_string_item(const CaseStatement& c,
                                      size_t               k,
                                      ir::Index            sel,
                                      bool                 report_viol,
-                                     ir::Builder&         b) {
+                                     hir::Builder&        b) {
     if (k == c.items.size()) {
         if (c.defaultCase != nullptr) {
             lower_stmt(*c.defaultCase, b);
@@ -2316,7 +2321,7 @@ void Lowerer::lower_case_string_item(const CaseStatement& c,
 // `(* full_case *)` / `(* parallel_case *)` are skipped for the reason the real
 // path skips them: both enumerate the selector's integral value space, and a
 // string does not have one. unique / unique0 / priority keep their 12.5.3 checks.
-void Lowerer::lower_case_string(const CaseStatement& c, ir::Builder& b) {
+void Lowerer::lower_case_string(const CaseStatement& c, hir::Builder& b) {
     using Check = slang::ast::UniquePriorityCheck;
     if (c.condition == CaseStatementCondition::WildcardJustZ ||
         c.condition == CaseStatementCondition::WildcardXOrZ) {
@@ -2370,7 +2375,7 @@ void Lowerer::lower_case_real_item(const CaseStatement& c,
                                    ir::Index            sel,
                                    ir::Ref              rty,
                                    bool                 report_viol,
-                                   ir::Builder&         b) {
+                                   hir::Builder&        b) {
     if (k == c.items.size()) {
         if (c.defaultCase != nullptr) {
             lower_stmt(*c.defaultCase, b);
@@ -2402,7 +2407,7 @@ void Lowerer::lower_case_real_item(const CaseStatement& c,
 // enumerates the selector's integral value space, which a real does not have.
 // unique / unique0 / priority keep their LRM 12.5.3 violation checks, built
 // from the same per-item predicates the integral eager path uses.
-void Lowerer::lower_case_real(const CaseStatement& c, ir::Builder& b) {
+void Lowerer::lower_case_real(const CaseStatement& c, hir::Builder& b) {
     using Check = slang::ast::UniquePriorityCheck;
     const bool no_match_report =
       (c.check == Check::Priority || c.check == Check::Unique) && c.defaultCase == nullptr;
@@ -2631,9 +2636,9 @@ std::optional<Lowerer::SwitchRun> Lowerer::find_switch_run(const CaseStatement& 
 // Lower a switch run's surviving arms to region-backed SwitchArmBuilds,
 // shared by every chain flavor (Normal/casex/casez, case-inside,
 // unique/unique0 dispatch) that consumes a find_switch_run result.
-std::vector<ir::Builder::SwitchArmBuild> Lowerer::lower_switch_arm_bodies(const std::vector<SwitchArmPlan>& plan,
-                                                                          ir::Builder&                      b) {
-    std::vector<ir::Builder::SwitchArmBuild> arms;
+std::vector<hir::Builder::SwitchArmBuild> Lowerer::lower_switch_arm_bodies(const std::vector<SwitchArmPlan>& plan,
+                                                                           hir::Builder&                     b) {
+    std::vector<hir::Builder::SwitchArmBuild> arms;
     arms.reserve(plan.size());
     for (const SwitchArmPlan& ap : plan) {
         b.open_region();
@@ -2731,7 +2736,7 @@ std::optional<Lowerer::OneHotPlan> Lowerer::build_onehot_plan(const CaseStatemen
     return OneHotPlan{ base_expr, std::move(arms), !ascending, base_width };
 }
 
-void Lowerer::emit_onehot(const CaseStatement& c, const OneHotPlan& plan, ir::Builder& b) {
+void Lowerer::emit_onehot(const CaseStatement& c, const OneHotPlan& plan, hir::Builder& b) {
     const ir::Index base_val = lower_expr(*plan.base, b);
     ir::Index       selector = base_val;
     // Mask to the selected bits so a set base bit with no arm can't shadow a
@@ -2743,12 +2748,12 @@ void Lowerer::emit_onehot(const CaseStatement& c, const OneHotPlan& plan, ir::Bu
             mask |= one.shl(static_cast<uint32_t>(arm.first));
         }
         const ir::Index mcst = b.constant(svint_to_ref(mask, lower_type(*plan.base->type)), loc(*plan.base));
-        selector             = b.binary(ir::Inst::Tag::Band, base_val, mcst, loc(*plan.base));
+        selector             = b.binary(hir::Inst::Tag::Band, base_val, mcst, loc(*plan.base));
     }
-    const ir::Index key = b.unary(plan.descending ? ir::Inst::Tag::Clz : ir::Inst::Tag::Ctz, selector, loc(c.expr));
+    const ir::Index key = b.unary(plan.descending ? hir::Inst::Tag::Clz : hir::Inst::Tag::Ctz, selector, loc(c.expr));
 
     std::vector<std::vector<uint64_t>>       keystore;
-    std::vector<ir::Builder::SwitchArmBuild> arms;
+    std::vector<hir::Builder::SwitchArmBuild> arms;
     keystore.reserve(plan.arms.size());
     arms.reserve(plan.arms.size());
     for (const std::pair<uint64_t, const Statement*>& arm : plan.arms) {
@@ -2770,7 +2775,7 @@ void Lowerer::emit_onehot(const CaseStatement& c, const OneHotPlan& plan, ir::Bu
     b.switch_(key, arms, default_region, /*sel_width=*/0, /*sel_four=*/0, case_pragma_bits(c), loc(c.expr));
 }
 
-void Lowerer::lower_case(const CaseStatement& c, ir::Builder& b) {
+void Lowerer::lower_case(const CaseStatement& c, hir::Builder& b) {
     if (unwrap_conversion(c.expr).kind == ExpressionKind::TypeReference) {
         // type() case selector (LRM 6.23): a type reference is a compile-time
         // marker with no runtime value, so this resolves entirely at lowering
@@ -2818,16 +2823,16 @@ void Lowerer::lower_case(const CaseStatement& c, ir::Builder& b) {
         return;
     }
     check_case_pragmas(c);
-    ir::Inst::Tag cmp;
+    hir::Inst::Tag cmp;
     switch (c.condition) {
         case CaseStatementCondition::Normal:
-            cmp = ir::Inst::Tag::CaseEq;
+            cmp = hir::Inst::Tag::CaseEq;
             break;
         case CaseStatementCondition::WildcardJustZ:
-            cmp = ir::Inst::Tag::CasezEq;
+            cmp = hir::Inst::Tag::CasezEq;
             break;
         case CaseStatementCondition::WildcardXOrZ:
-            cmp = ir::Inst::Tag::CasexEq;
+            cmp = hir::Inst::Tag::CasexEq;
             break;
         default:
             internal_error("internal: unhandled case condition"); // Inside is handled above.
@@ -2888,14 +2893,14 @@ void Lowerer::lower_case(const CaseStatement& c, ir::Builder& b) {
 // temps and match the plain-case semantics exactly.
 void Lowerer::lower_case_unique(const CaseStatement&          c,
                                 ir::Index                     sel,
-                                ir::Inst::Tag                 cmp,
+                                hir::Inst::Tag                cmp,
                                 ir::Ref                       ty,
                                 bool                          is_signed,
                                 uint32_t                      width,
                                 uint32_t                      key_width,
                                 const slang::ast::ASTContext& astCtx,
                                 bool                          no_match_report,
-                                ir::Builder&                  b) {
+                                hir::Builder&                 b) {
     const size_t           n = c.items.size();
     std::vector<ir::Index> preds;
     preds.reserve(n);
@@ -2908,7 +2913,7 @@ void Lowerer::lower_case_unique(const CaseStatement&          c,
         for (const Expression* e : item.expressions) {
             const ir::Index val = b.convert(lower_expr(*e, b), ty, is_signed, loc(*e));
             const ir::Index one = b.binary(cmp, sel, val, loc(*e));
-            pred                = have ? b.binary(ir::Inst::Tag::Lor, pred, one, loc(*e)) : one;
+            pred                = have ? b.binary(hir::Inst::Tag::Lor, pred, one, loc(*e)) : one;
             have                = true;
         }
         preds.push_back(pred);
@@ -2926,14 +2931,14 @@ void Lowerer::lower_case_unique(const CaseStatement&          c,
 void Lowerer::emit_overlap_check(const std::vector<ir::Index>& preds,
                                  const std::string&            banner,
                                  ir::SourceLoc                 rloc,
-                                 ir::Builder&                  b) {
+                                 hir::Builder&                 b) {
     const ir::Ref sumty = make_int_type(32, false);
     ir::Index     sum   = b.convert(preds[0], sumty, false, rloc);
     for (size_t k = 1; k < preds.size(); k++) {
-        sum = b.binary(ir::Inst::Tag::Add, sum, b.convert(preds[k], sumty, false, rloc), rloc);
+        sum = b.binary(hir::Inst::Tag::Add, sum, b.convert(preds[k], sumty, false, rloc), rloc);
     }
     const ir::Index one_c   = b.constant(module_.pool.put_int(sumty, 1), rloc);
-    const ir::Index overlap = b.binary(ir::Inst::Tag::UGt, sum, one_c, rloc);
+    const ir::Index overlap = b.binary(hir::Inst::Tag::UGt, sum, one_c, rloc);
 
     b.open_region();
     b.case_violation(banner, 1, rloc);
@@ -2969,7 +2974,7 @@ void Lowerer::dispatch_preds(const CaseStatement&          c,
                              const slang::ast::ASTContext& astCtx,
                              const std::vector<ir::Index>& preds,
                              bool                          no_match_report,
-                             ir::Builder&                  b,
+                             hir::Builder&                 b,
                              bool                          allow_switch) {
     if (k == c.items.size()) {
         if (c.defaultCase != nullptr) {
@@ -2986,7 +2991,7 @@ void Lowerer::dispatch_preds(const CaseStatement&          c,
             dispatch_preds(c, k + run->len, sel, width, key_width, astCtx, preds, no_match_report, b, allow_switch);
             return;
         }
-        const std::vector<ir::Builder::SwitchArmBuild> arms = lower_switch_arm_bodies(run->arms, b);
+        const std::vector<hir::Builder::SwitchArmBuild> arms = lower_switch_arm_bodies(run->arms, b);
         b.open_region();
         dispatch_preds(c, k + run->len, sel, width, key_width, astCtx, preds, no_match_report, b, allow_switch);
         const ir::ExtraSlice default_region = b.close_region();
@@ -3027,7 +3032,7 @@ void Lowerer::dispatch_preds(const CaseStatement&          c,
 void Lowerer::lower_case_item(const CaseStatement&                  c,
                               size_t                                k,
                               ir::Index                             sel,
-                              ir::Inst::Tag                         cmp,
+                              hir::Inst::Tag                        cmp,
                               ir::Ref                               ty,
                               bool                                  is_signed,
                               uint32_t                              width,
@@ -3035,7 +3040,7 @@ void Lowerer::lower_case_item(const CaseStatement&                  c,
                               const std::vector<std::vector<char>>& keep,
                               const slang::ast::ASTContext&         astCtx,
                               bool                                  report_viol,
-                              ir::Builder&                          b) {
+                              hir::Builder&                         b) {
     if (k == c.items.size()) {
         if (c.defaultCase != nullptr) {
             lower_stmt(*c.defaultCase, b);
@@ -3050,7 +3055,7 @@ void Lowerer::lower_case_item(const CaseStatement&                  c,
             lower_case_item(c, k + run->len, sel, cmp, ty, is_signed, width, key_width, keep, astCtx, report_viol, b);
             return;
         }
-        const std::vector<ir::Builder::SwitchArmBuild> arms = lower_switch_arm_bodies(run->arms, b);
+        const std::vector<hir::Builder::SwitchArmBuild> arms = lower_switch_arm_bodies(run->arms, b);
         b.open_region();
         lower_case_item(c, k + run->len, sel, cmp, ty, is_signed, width, key_width, keep, astCtx, report_viol, b);
         const ir::ExtraSlice default_region = b.close_region();
@@ -3073,7 +3078,7 @@ void Lowerer::lower_case_item(const CaseStatement&                  c,
         const Expression* e   = item.expressions[j];
         const ir::Index   val = b.convert(lower_expr(*e, b), ty, is_signed, loc(*e));
         const ir::Index   one = b.binary(cmp, sel, val, loc(*e));
-        pred                  = have ? b.binary(ir::Inst::Tag::Lor, pred, one, loc(*e)) : one;
+        pred                  = have ? b.binary(hir::Inst::Tag::Lor, pred, one, loc(*e)) : one;
         have                  = true;
     }
     if (!have) {
@@ -3100,13 +3105,13 @@ void Lowerer::lower_case_item(const CaseStatement&                  c,
 // and return, which the caller observes after its call and repeats, all the
 // way out of the block. The backend's Break arm assumes an enclosing loop and
 // indexes loop_targets_.back() unconditionally, so this must never reach it.
-void Lowerer::lower_break(const Statement& stmt, ir::Builder& b) {
+void Lowerer::lower_break(const Statement& stmt, hir::Builder& b) {
     const ir::SourceLoc l = loc(stmt);
     if (loop_depth_ == 0 && fn_ctx_ != nullptr && fn_ctx_->in_randseq) {
         const ir::Ref   bit1 = make_int_type(1, false);
         const ir::Place dst  = b.local(fn_ctx_->randseq_abort, bit1, l);
         const ir::Index yes  = b.constant(module_.pool.put_int(bit1, 1), l);
-        b.store(dst, yes, l);
+        b.assign(dst, yes, l);
         sync_capture_boxes(b, l, false);
         b.ret_void(l);
         return;
@@ -3114,7 +3119,7 @@ void Lowerer::lower_break(const Statement& stmt, ir::Builder& b) {
     b.break_(l);
 }
 
-void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
+void Lowerer::lower_return(const ReturnStatement& r, hir::Builder& b) {
     if (fn_ctx_ == nullptr) {
         illegal("a return statement is used outside a subroutine (LRM 12.8: \"The return statement can only be "
                 "used in a subroutine.\")");
@@ -3141,12 +3146,11 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
                 // without an AssignmentExpression.
                 emit_container_store(slot, fn_ctx_->randseq_result_ty, *r.expr, b, l);
             } else if (is_agg_abi_ref(fn_ctx_->randseq_result_ty)) {
-                emit_agg_store(
-                  slot, fn_ctx_->randseq_result_ty, unwrap_conversion(*r.expr), ir::Inst::Tag::Store, b, l);
+                emit_agg_store(slot, fn_ctx_->randseq_result_ty, unwrap_conversion(*r.expr), b, l);
             } else if (is_string_ref(fn_ctx_->randseq_result_ty)) {
-                b.store(slot, lower_expr(*r.expr, b), l);
+                b.assign(slot, lower_expr(*r.expr, b), l);
             } else {
-                b.store(slot, coerce(lower_expr(*r.expr, b), *r.expr->type, fn_ctx_->randseq_result_ty, b, l), l);
+                b.assign(slot, coerce(lower_expr(*r.expr, b), *r.expr->type, fn_ctx_->randseq_result_ty, b, l), l);
             }
         }
         if (fn_ctx_->randseq_has_stop) {
@@ -3156,7 +3160,7 @@ void Lowerer::lower_return(const ReturnStatement& r, ir::Builder& b) {
             const ir::Ref   bit1 = make_int_type(1, false);
             const ir::Place dst  = b.local(fn_ctx_->randseq_stop, bit1, l);
             const ir::Index yes  = b.constant(module_.pool.put_int(bit1, 1), l);
-            b.store(dst, yes, l);
+            b.assign(dst, yes, l);
         }
         sync_capture_boxes(b, l, false);
         b.ret_void(l);

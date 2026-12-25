@@ -1,0 +1,3 @@
+[5:3] find_index: size 1 index 4
+[n +: 3] find_index: size 1 index 4
+[5:3] index 5: size 1 value 12

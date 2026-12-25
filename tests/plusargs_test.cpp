@@ -4,6 +4,7 @@
 #include <string_view>
 #include <vector>
 
+#include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
 #include "ir/Jit.h"
@@ -11,6 +12,7 @@
 #include <cstdio>
 
 using namespace clotho;
+using test::reject;
 
 namespace {
 
@@ -22,34 +24,7 @@ std::string run_capture(std::string_view source, std::vector<std::string_view> p
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
     REQUIRE(r.module != nullptr);
 
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module, nullptr, {}, plusargs);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
-
-// Confirm lowering fails loudly for an unsupported construct.
-std::string lower_error(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_FALSE(r.ok);
-    return r.diagnostic_text();
+    return test::capture_stdout([&] { ir::run_jit(*r.module, nullptr, {}, plusargs); });
 }
 
 // JIT the design and return everything the BACKEND wrote to stderr, resolved
@@ -125,7 +100,7 @@ TEST_CASE("$test$plusargs: no plusargs given") {
 // A runtime (non-literal) query string is a documented gap: loud frontend
 // failure, not silent misbehavior.
 TEST_CASE("$test$plusargs: non-literal argument is rejected") {
-    const std::string diag = lower_error(R"(
+    const std::string diag = reject(R"(
         module m;
             string s;
             initial begin
@@ -434,6 +409,32 @@ TEST_CASE("$value$plusargs: illegal character writes 'bx") {
     CHECK(run_capture(src, { "X=12xz" }) == "x\n");
 }
 
+// LRM 21.6 with the character sets of Table 21-7 (docs/LRM_NOTES.md, note 88).
+TEST_CASE("$value$plusargs: underscores and unknown digits") {
+    const auto value = [](const char* conv, const char* text) {
+        return run_capture(std::string("module m; logic [15:0] v = 16'hA5A5; int rc; initial begin "
+                                       "rc = $value$plusargs(\"V=%") +
+                             conv + "\", v); if (rc != 0) $display(\"%b\", v); end endmodule",
+                           { std::string("V=") + text });
+    };
+    CHECK(value("d", "1_000") == "0000001111101000\n");
+    CHECK(value("d", "_12") == "0000000000001100\n");
+    CHECK(value("d", "+5") == "0000000000000101\n");
+    CHECK(value("h", "1_0") == "0000000000010000\n");
+    CHECK(value("x", "ff") == "0000000011111111\n");
+    CHECK(value("o", "17x") == "0000000001111xxx\n");
+    CHECK(value("d", "_") == "0000000000000000\n");
+    CHECK(value("h", "1x") == "000000000001xxxx\n");
+    CHECK(value("h", "x") == "000000000000xxxx\n");
+    CHECK(value("b", "1z?") == "00000000000001zz\n");
+    CHECK(value("d", "z") == "zzzzzzzzzzzzzzzz\n");
+    CHECK(value("d", "zz") == "xxxxxxxxxxxxxxxx\n");
+    CHECK(value("d", "z_") == "xxxxxxxxxxxxxxxx\n");
+    CHECK(value("d", "5x") == "xxxxxxxxxxxxxxxx\n");
+    CHECK(value("d", " 12") == "xxxxxxxxxxxxxxxx\n");
+    CHECK(value("d", "12 ") == "xxxxxxxxxxxxxxxx\n");
+}
+
 // A negative decimal value.
 TEST_CASE("$value$plusargs: negative decimal") {
     const char* src = R"(
@@ -502,7 +503,7 @@ TEST_CASE("$value$plusargs wakes waiting processes") {
 
 // A runtime (non-literal) user_string is a documented gap.
 TEST_CASE("$value$plusargs: non-literal user_string is rejected") {
-    const std::string diag = lower_error(R"(
+    const std::string diag = reject(R"(
         module m;
             string pstring;
             integer i1;
@@ -518,7 +519,7 @@ TEST_CASE("$value$plusargs: non-literal user_string is rejected") {
 // %e/%f/%g need real support (the same gap as $fscanf/$sscanf's own
 // %f/%e/%g) — loud frontend failure.
 TEST_CASE("$value$plusargs: real conversion is rejected") {
-    const std::string diag = lower_error(R"(
+    const std::string diag = reject(R"(
         module m;
             real f;
             initial void'($value$plusargs("FREQ=%f", f));
@@ -539,45 +540,54 @@ TEST_CASE("$value$plusargs: an integral conversion into a real is rejected") {
                                             "  initial begin\n"
                                             "    void'($value$plusargs(\"V=") +
                                  conv + "\", f));\n  end\nendmodule\n";
-        CHECK_MESSAGE(lower_error(src).find("into a real variable is not supported") !=
-                        std::string::npos,
-                      conv);
+        CHECK_MESSAGE(reject(src).find("into a real variable is not supported") != std::string::npos, conv);
     }
-    CHECK(lower_error("module m;\n"
-                      "  shortreal g;\n"
-                      "  initial void'($value$plusargs(\"V=%d\", g));\n"
-                      "endmodule\n")
-            .find("into a real variable is not supported")
-          != std::string::npos);
+    CHECK(reject("module m;\n"
+                 "  shortreal g;\n"
+                 "  initial void'($value$plusargs(\"V=%d\", g));\n"
+                 "endmodule\n")
+            .find("into a real variable is not supported") != std::string::npos);
 }
 
-// -- The shape of a backend-stage refusal ---------------------------------
-//
-// Two destination shapes in this path are still refused, and both refusals are
-// made in the BACKEND, because only it knows what storage a destination has.
-// That used to render as a bare `llvm backend error: <prose>` with no location
-// and no code: nothing to jump to and nothing to filter on. These pin the
-// repaired shape -- `file:line:col: error: <message> [<code>]`, then the source
-// line with a caret under it, the form Diagnostic.cpp's render gives a frontend
-// guard -- and pin it EXACTLY, since the location and the code are the whole
-// point.
-//
-// The plumbing is general: the span is attached by lower_region for whichever
-// instruction tripped the guard, so every refusal made while lowering an
-// instruction is located, not just these two.
+TEST_CASE("$value$plusargs: %s into a part-select is rejected") {
+    CHECK(reject("module m; logic [31:0] v; initial void'($value$plusargs(\"X=%s\", v[7:0])); endmodule\n")
+            .find("into a bit-select or part-select target is not supported") != std::string::npos);
+}
+
+// A refusal made while lowering an instruction to LLVM is located like one of the frontend's:
+// `file:line:col: error: <message> [<code>]`, then the source line with a caret under it. The
+// location and the code are the point, so the whole text is compared.
 TEST_CASE("a backend refusal carries a source location and a diagnostic code") {
-    SUBCASE("a part-select target") {
-        const std::string err = backend_error("module m;\n"
-                                              "    logic [31:0] v;\n"
-                                              "    initial begin\n"
-                                              "        void'($value$plusargs(\"X=%s\", v[7:0]));\n"
-                                              "    end\n"
-                                              "endmodule\n");
-        CHECK(err == "source:4:15: error: $value$plusargs %s into a bit-select or part-select target is not "
-                     "supported (the LRM does not say which end of the text is kept) "
-                     "[unsupported-construct]\n"
-                     "        void'($value$plusargs(\"X=%s\", v[7:0]));\n"
-                     "              ^\n");
+    const std::string err = backend_error("module m;\n"
+                                          "    import \"DPI-C\" function void f(input logic [31:0] a[]);\n"
+                                          "    logic [31:0] d[];\n"
+                                          "    initial f(d);\n"
+                                          "endmodule\n");
+    CHECK(err == "source:4:13: error: DPI open-array over a dynamic array supports only byte/shortint/int/longint "
+                 "(zero-copy) elements so far [unsupported-construct]\n"
+                 "    initial f(d);\n"
+                 "            ^\n");
+}
+
+// LRM 10.6.2, 21.6: the value is stored as a procedural assignment would store it.
+TEST_CASE("$value$plusargs: a forced variable keeps its value") {
+    CHECK(run_capture("module t; int v, rc; initial begin force v = 7; rc = $value$plusargs(\"V=%d\", v); "
+                      "$display(\"%0d %0d\", v, rc != 0); end endmodule",
+                      { "V=5" }) == "7 1\n");
+}
+
+// LRM 21.6, 5.9: the text is left-justified.
+TEST_CASE("$value$plusargs: %s into an unpacked array of byte") {
+    CHECK(run_capture("module t; byte a [0:3] = '{1, 2, 3, 4}; initial begin void'($value$plusargs(\"X=%s\", a)); "
+                      "$display(\"%p\", a); end endmodule",
+                      { "X=ab" }) == "'{97, 98, 0, 0}\n");
+}
+
+TEST_CASE("$value$plusargs: a number into an unpacked array is rejected") {
+    for (const char* target : { "byte t[0:3];", "byte t[$];" }) {
+        CAPTURE(target);
+        CHECK(reject(std::string("module m; ") + target + " initial void'($value$plusargs(\"X=%d\", t)); endmodule\n")
+                .find("$value$plusargs %d into an unpacked array is not supported") != std::string::npos);
     }
 }
 

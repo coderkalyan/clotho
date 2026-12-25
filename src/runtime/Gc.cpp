@@ -58,6 +58,7 @@
 #include "Os.h"
 #include "Runtime.h"
 #include "RuntimeInternal.h"
+#include "Sequence.h"
 
 #include <algorithm>
 #include <bit>
@@ -129,10 +130,11 @@ constexpr uint64_t kLargeObjectBytes = RT_GC_LARGE_OBJECT_BYTES;
 // because a release build compiles the assertions that read them away.
 [[maybe_unused]] constexpr uint64_t kFrameScanMax   = 1ull << 20;
 [[maybe_unused]] constexpr uint32_t kRootHandlesMax = 1u << 28;
-// A conservatively scanned region is a coroutine frame or a staging pool. Neither
-// is remotely this large, so a bigger `bytes` means the registry node or the range
-// registration is corrupt and the word-wise loop below would run off the end.
-[[maybe_unused]] constexpr uint64_t kScanBytesMax = 1ull << 32;
+// A conservatively scanned region is a coroutine frame, a staging pool or a container
+// buffer being built (rt_gc_build_begin). None is remotely this large, so a bigger
+// `bytes` means the registry node or the range registration is corrupt and the
+// word-wise loop below would run off the end.
+[[maybe_unused]] constexpr uint64_t kScanBytesMax = 1ull << 40;
 // Runaway bounds for the container walk, design limits neither. A corrupt
 // element descriptor whose `inner` chain closed on itself would reinterpret element
 // bytes as containers forever, and a container handle read out of bytes that are no
@@ -403,9 +405,6 @@ struct GcState {
     // Where it starts, and non-zero only while an emergency collection is marking: the
     // address of a frame below every register the collector has spilled.
     uintptr_t stack_lo = 0;
-    // Set for the length of rt_gc_alloc_held: the caller holds handles no collection
-    // would find, so the allocation must not run one.
-    int32_t held = 0;
     // Every word of the stack that is not a pointer into the object heap, sorted: the
     // candidates for a pointer into a malloc'd buffer the running code is still using.
     std::vector<uintptr_t> inflight;
@@ -482,6 +481,8 @@ struct GcState {
     bool                    state_all        = true;
     size_t                  logged_cards_max = kLoggedCardsMax;
     std::vector<Range>      ranges;
+    // The element buffer being built (rt_gc_build_begin), empty outside a build.
+    Range building{ nullptr, 0 };
 
     // The block the mutator's free run is in, and where that run began. The accounting
     // the inlined fast path cannot do: it bumps `cursor` and writes metadata bytes,
@@ -637,12 +638,7 @@ rt_gc_mutator g_mutator{ .cursor      = nullptr,
                   g.cfg.heap_bytes_max, size);
     char note[224];
     if (g.stack_base == nullptr) {
-        std::snprintf(note, sizeof(note),
-                      "reached before the simulation started, where nothing can be reclaimed");
-    } else if (g.held != 0) {
-        std::snprintf(note, sizeof(note),
-                      "reached while a container element was being constructed, where the "
-                      "collector cannot run");
+        std::snprintf(note, sizeof(note), "reached before the simulation started, where nothing can be reclaimed");
     } else {
         std::snprintf(note, sizeof(note),
                       "%" PRIu64 " bytes of objects are live after an emergency collection, and "
@@ -1273,7 +1269,7 @@ uint64_t pressure_since_gc() {
 // no collection, the region boundary that normally answers the request flag never having
 // come.
 bool emergency_due() {
-    if (g.stack_base == nullptr || g.held != 0) {
+    if (g.stack_base == nullptr) {
         return false;
     }
     if (g.cfg.stress != 0) {
@@ -1324,7 +1320,7 @@ bool emergency_due() {
 // longer reach. Whether that made room is the caller's to find out by trying again, so
 // that the one definition of "room" is the allocator's own.
 void collect_for_room() {
-    if (g.stack_base != nullptr && g.held == 0) {
+    if (g.stack_base != nullptr) {
         emergency_collect(RT_GC_KIND_FULL);
     }
 }
@@ -1714,7 +1710,15 @@ void visit_elem_image(uint8_t* image, const rt_elem_ops* ops) {
     }
 }
 
-// One dynamic array: `len` element images at data + i * stride (Runtime.h:985-991).
+// Every element, wherever the ring puts it. A walk that ignored the wraparound would
+// silently miss exactly the elements a push_front wrapped past the end of the buffer, and
+// a reachable handle the collector misses is a use-after-free, not a lost element.
+void visit_elements(rt_internal::Sequence s, const rt_elem_ops* eops) {
+    for (uint64_t i = 0; i < s.len; ++i) {
+        visit_elem_image(s.at(i), eops);
+    }
+}
+
 void walk_dynarr(const rt_dynarr* h, const rt_elem_ops* cops) {
     assert(h != nullptr && "a dynamic-array walk needs its handle");
     assert(cops != nullptr && "a dynamic-array walk needs a container descriptor");
@@ -1725,17 +1729,9 @@ void walk_dynarr(const rt_dynarr* h, const rt_elem_ops* cops) {
     // whose own stride is the 24-byte rt_dynarr handle slot.
     const rt_elem_ops* eops = cops->inner;
     assert_elem_ops(eops);
-    uint8_t* data = static_cast<uint8_t*>(h->data);
-    for (uint64_t i = 0; i < h->len; ++i) {
-        visit_elem_image(data + i * eops->stride, eops);
-    }
+    visit_elements(rt_internal::sequence_of(h, eops->stride), eops);
 }
 
-// One queue, in RING order: element i sits at base + rt_queue_slot(h, i) * stride,
-// i.e. (head + i) mod cap (Runtime.h:1048-1056). A walk that ignored the
-// wraparound would silently miss exactly the elements a push_front wrapped past
-// the end of the buffer, and a reachable handle the collector misses is a
-// use-after-free, not a lost element.
 void walk_queue(const rt_queue* h, const rt_elem_ops* cops) {
     assert(h != nullptr && "a queue walk needs its handle");
     assert(cops != nullptr && "a queue walk needs a container descriptor");
@@ -1744,16 +1740,9 @@ void walk_queue(const rt_queue* h, const rt_elem_ops* cops) {
     assert((h->cap == 0 || h->base != nullptr) && "a non-empty ring owns its buffer");
     assert((h->cap == 0 || h->head < h->cap) && "the head is a ring slot index");
     assert(h->cap <= kContainerElemsMax && "an implausible queue capacity");
-    if (h->len == 0 || h->cap == 0) {
-        return;  // empty; also keeps a zero capacity out of the ring arithmetic
-    }
     const rt_elem_ops* eops = cops->inner;
     assert_elem_ops(eops);
-    uint8_t* base = static_cast<uint8_t*>(h->base);
-    for (uint64_t i = 0; i < h->len; ++i) {
-        const uint64_t slot = rt_queue_slot(h, i);
-        visit_elem_image(base + slot * eops->stride, eops);
-    }
+    visit_elements(rt_internal::sequence_of(h, eops->stride), eops);
 }
 
 // One normalized key span being walked. Every read is checked against the end of the
@@ -1948,10 +1937,12 @@ struct AssocWalk {
 // (docs/design/garbage-collection.md). A bare `int m[C]` is the one-word case of
 // the same walk and not a path of its own (ir/llvm/AssocArrays.cpp, assoc_key_shape).
 void assoc_visit_image(void* elem, const uint8_t* key, uint32_t klen, void* ctx) {
-    assert(elem != nullptr && "a visited element image has an address");
+    assert((elem != nullptr || key != nullptr) && "a default that is there has an element");
     assert(ctx != nullptr && "the associative walk carries its descriptor");
     const rt_elem_ops* cops = static_cast<const AssocWalk*>(ctx)->cops;
-    visit_elem_image(static_cast<uint8_t*>(elem), cops->inner);
+    if (elem != nullptr) { // null: an entry whose element is being built
+        visit_elem_image(static_cast<uint8_t*>(elem), cops->inner);
+    }
     if (cops->nkeyshape == 0 || key == nullptr) {
         return;
     }
@@ -2458,6 +2449,7 @@ void push_range_roots() {
         assert(r.bytes > 0 && "a registered range is non-empty");
         scan_conservative(r.base, r.bytes);
     }
+    scan_conservative(g.building.base, g.building.bytes);
 }
 
 // The records staged and not yet committed. Only the first `count` records are live: the
@@ -2541,10 +2533,11 @@ void keep_weak_referents() {
 // it old too, or cleared the word. No young collection frees an old object.
 //
 // A wait that reads get() parks on the event whose handle is at `weak_notify`. That
-// event is a field of the weak reference, so it was marked with it. It is put on the
-// chain `->>` pends events on, and the scheduler fires that chain as soon as the
-// collection returns to it, before any process runs (ir/llvm/GcEmit.cpp,
-// emit_gc_safepoint): the collector has no wheel to stamp a trigger time from.
+// event is a field of the weak reference, so it was marked with it. It is put in front
+// of the chain `->>` pends events on, and the scheduler fires what the collection put
+// there, and nothing else on the chain, as soon as the collection returns to it, before
+// any process runs (ir/llvm/GcEmit.cpp, emit_gc_safepoint): the collector has no wheel
+// to stamp a trigger time from.
 void clear_weak_referents() {
     assert(!g.weak_kept && "a collection that keeps referents clears none");
     for (void* weak : g.weak_reached) {
@@ -3139,6 +3132,7 @@ void release_heap() {
     g.logged_containers.clear();
     g.state_all = true;
     g.ranges.clear();
+    g.building = Range{ nullptr, 0 };
     g.nba_queues.clear();
     g.containers.clear();
     g.container_work.clear();
@@ -3996,14 +3990,6 @@ extern "C" void* rt_gc_alloc(rt_gc_mutator* mut, uint64_t size, const rt_gc_map*
     return alloc_object(mut, size, map, site);
 }
 
-extern "C" void* rt_gc_alloc_held(uint64_t size, const rt_gc_map* map) {
-    assert(g.held == 0 && "a held allocation does not nest");
-    g.held             = 1;
-    void* const handle = alloc_object(&g_mutator, size, map, nullptr);
-    g.held             = 0;
-    return handle;
-}
-
 extern "C" void* rt_gc_alloc_slow(rt_gc_mutator* mut, uint64_t size, const rt_gc_map* map,
                                   const rt_alloc_site* site) {
     // rt_gc_alloc's body behind two extra assertions, deliberately: one function means
@@ -4156,6 +4142,17 @@ extern "C" void rt_gc_range_add(const void* base, uint64_t bytes) {
                         [p](const Range& r) { return r.base == p; }) == g.ranges.end() &&
            "this range is already registered");
     g.ranges.push_back(Range{ p, bytes });
+}
+
+extern "C" void rt_gc_build_begin(const void* base, uint64_t bytes) {
+    assert(base != nullptr && bytes > 0 && "a buffer being built has elements");
+    assert(g.building.base == nullptr && "builds do not nest");
+    g.building = Range{ static_cast<const uint8_t*>(base), bytes };
+}
+
+extern "C" void rt_gc_build_end([[maybe_unused]] const void* base) {
+    assert(g.building.base == base && "the build that ends is the one that began");
+    g.building = Range{ nullptr, 0 };
 }
 
 extern "C" void rt_gc_range_remove(const void* base) {

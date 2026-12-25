@@ -226,8 +226,7 @@ void BodyEmitter::lower_inst(Index i) {
             if (anchor == InstanceTree::none) {
                 throw BackendError{ ErrorReason::Internal, "internal: virtual interface names an unanchored scope" };
             }
-            Anchor& a = design_.anchors_[anchor];
-            set_value(i, two_val(b_.CreatePtrToInt(design_.ensure_ctx(a), b_.getInt64Ty())));
+            set_value(i, two_val(b_.CreatePtrToInt(design_.ensure_ctx(anchor), b_.getInt64Ty())));
             return;
         }
         case Inst::Tag::IfaceSignal: {
@@ -406,43 +405,35 @@ void BodyEmitter::lower_inst(Index i) {
             // Every nonblocking route below stages the value in a shadow or a record
             // the NBA region replays by copy, so this is the one place to check it.
             emit_encoding_check(rhs, type_of(rhs_i).four_state, i);
-            // Emit at staging because commit is a runtime memcpy without owner identity.
+            // Emit at staging because the commit knows a leaf's address and not its owner.
             // Staged handles stay rooted across any collection before commit.
             emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
+            assert(lv.is_signal && "a nonblocking assignment targets a signal");
+            const uint32_t leaf   = design_.nba_.leaf_of(*ir_, lv_i);
+            const bool     shadow = design_.nba_.of(lv.sig)[leaf].route == NbaRoute::Shadow;
+            // The commit tests the force state: a block's in the writer's instance, the record's of a
+            // packed member a handle writes in the instance that holds it. No other commit does.
+            if (gated && (lv.is_agg || (!design_.slot_of(lv.sig).vif_rec &&
+                                        (!shadow || design_.is_intra_target(lv.sig) ||
+                                         ir_->tag(ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra).force_site) !=
+                                           Inst::Tag::Signal)))) {
+                throw BackendError{ ErrorReason::Internal,
+                                    "internal: a gated nonblocking assignment whose commit does not test the "
+                                    "force state" };
+            }
             lv.when_valid(b_, [&](const LValue& v) {
-                if (gated) {
-                    if (v.is_signal && !v.is_agg && design_.slot_of(v.sig).vif_rec) {
-                        emit_array_nba(v, rhs);
-                        return;
-                    }
-                    const auto info = ir_->extra_data<StoreNbGatedInfo>(p.op_extra.extra);
-                    if (!v.is_signal || v.is_agg || design_.slot_of(v.sig).is_array || design_.is_intra_target(v.sig) ||
-                        ir_->tag(info.force_site) != Inst::Tag::Signal) {
-                        throw BackendError{ ErrorReason::Internal,
-                                            "internal: a gated nonblocking assignment does not commit through "
-                                            "its block" };
-                    }
+                if (shadow) {
                     // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
                     // segment: never inside a conditional when_valid arm.
                     assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
-                    nba_hold_ = nba_hold_of(*ir_, i);
-                    lower_store_nb(v, rhs);
-                    nba_hold_ = NbaHold{};
-                    return;
-                }
-                const bool agg_partial = v.is_agg && v.agg_leaf && !selects_whole(v);
-                // Aggregate leaves are classified before vif members so they take the right record queue.
-                if (v.is_signal && !v.is_agg && (design_.slot_of(v.sig).is_array || design_.slot_of(v.sig).vif_rec)) {
-                    emit_array_nba(v, rhs);
-                } else if (v.is_agg && (!v.only_fields() || agg_partial || design_.slot_of(v.sig).vif_rec)) {
+                    lower_store_nb(v, rhs, leaf, gated ? nba_hold_of(*ir_, i) : NbaHold{});
+                } else if (v.is_agg) {
                     emit_agg_nba(v, rhs);
                 } else {
-                    // As above: block_register must not run in a conditional arm.
-                    assert(lv.valid() == nullptr && "block NBA staged inside a conditional valid arm");
-                    lower_store_nb(v, rhs);
+                    emit_array_nba(v, rhs);
                 }
                 // Timed-NBA signals use the member's record list; the record carries the instance.
-                if (v.is_signal && design_.is_intra_target(v.sig)) {
+                if (!gated && design_.is_intra_target(v.sig)) {
                     ov.reset();
                     emit_intra_nba_ordered(v, rhs);
                 }
@@ -578,26 +569,17 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::DynArrayReverse:
             lower_dyn_array_reverse(i);
             return;
-        case Inst::Tag::DynArraySort:
-            lower_dyn_array_sort(i, /*reversed=*/false);
-            return;
-        case Inst::Tag::DynArrayRsort:
-            lower_dyn_array_sort(i, /*reversed=*/true);
-            return;
         case Inst::Tag::DynArrayShuffle:
             lower_dyn_array_shuffle(i);
             return;
         case Inst::Tag::QueueReverse:
             lower_queue_reverse(i);
             return;
-        case Inst::Tag::QueueSort:
-            lower_queue_sort(i, /*reversed=*/false);
-            return;
-        case Inst::Tag::QueueRsort:
-            lower_queue_sort(i, /*reversed=*/true);
-            return;
         case Inst::Tag::QueueShuffle:
             lower_queue_shuffle(i);
+            return;
+        case Inst::Tag::ContainerSort:
+            lower_container_sort(i);
             return;
 
         case Inst::Tag::AssocNum:
@@ -1043,9 +1025,22 @@ void BodyEmitter::lower_inst(Index i) {
             llvm::Value* vg = make_gv(blob_c->getType(), blob_c, "clotho.enum.vals");
             llvm::Value* ng = make_gv(ptr_arr, llvm::ConstantArray::get(ptr_arr, names), "clotho.enum.names");
             llvm::Value* lg = make_gv(len_arr, llvm::ConstantArray::get(len_arr, lens), "clotho.enum.lens");
-            const uint32_t spill  = plane_bytes(type_of(p.op_extra.op).width);
-            llvm::Value*   valbuf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), spill), "enum.val");
-            b_.CreateAlignedStore(must_of(p.op_extra.op), valbuf, llvm::Align(1));
+            // The value in the layout of a member row: its 1 bits, its x or z
+            // bits and its z bits, each a whole number of bytes.
+            const Plane    v      = value_of(p.op_extra.op);
+            const bool     four   = type_of(p.op_extra.op).four_state;
+            const uint32_t width  = type_of(p.op_extra.op).width;
+            const uint32_t pbytes = vbytes / 3;
+            llvm::Value*   valbuf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), vbytes), "enum.val");
+            llvm::Value*   must   = must_of(v, four);
+            llvm::Value*   planes[3]{ must,
+                                      four ? b_.CreateXor(must, may_of(v, four)) : zero(width),
+                                      four && v.z != nullptr ? v.z : zero(width) };
+            for (uint32_t k = 0; k < 3; ++k) {
+                b_.CreateAlignedStore(cast(planes[k], 8 * pbytes, false),
+                                      b_.CreateConstInBoundsGEP1_32(b_.getInt8Ty(), valbuf, k * pbytes),
+                                      llvm::Align(1));
+            }
             b_.CreateCall(RUNTIME_FN(rt_enum_name),
                           { str_of(i),
                             valbuf,
@@ -1054,26 +1049,19 @@ void BodyEmitter::lower_inst(Index i) {
                             vg,
                             ng,
                             lg,
-                            b_.getInt32(type_of(p.op_extra.op).width),
+                            b_.getInt32(width),
                             b_.getInt32(info.fmt_fallback),
                             b_.getInt32(info.is_signed),
                             alloc_site_global(loc_text(i), "string") });
             return;
         }
         case Inst::Tag::ContainerFmtP: {
-            const Guarded      box = place(p.op_type.op, Access::Read);
-            const ContainerFmt cf  = design_.container_fmt(box.type);
+            const Guarded box = place(p.op_type.op, Access::Read);
             b_.CreateCall(RUNTIME_FN(rt_container_format_p),
                           { str_of(i),
                             lv_handle_ptr(box, HandleUse::Read),
-                            b_.getInt32(cf.is_queue),
-                            b_.getInt32(cf.kind),
-                            b_.getInt32(cf.width),
-                            b_.getInt32(cf.is_signed),
-                            b_.getInt32(cf.four),
-                            b_.getInt32(cf.has_z),
-                            b_.getInt32(cf.z_off),
-                            b_.getInt64(cf.stride),
+                            b_.getInt32(is_queue_type(box.type) ? 1 : 0),
+                            design_.elem_scalar_global(box.type),
                             alloc_site_global(loc_text(i), "string") });
             return;
         }
@@ -1218,8 +1206,7 @@ void BodyEmitter::lower_inst(Index i) {
             } else if (p.label == kDisableOwnTarget) {
                 emit_defer_gen_bump_at(defer_gen_ptr(), kGenDisableBump);
             } else {
-                emit_defer_gen_bump_at(defer_gen_ptr_for(design_.sched_state_.group_of[mod_.disable_flush_proc[p.label]]),
-                                       kGenDisableBump);
+                emit_defer_gen_bump_at(defer_gen_ptr_of(mod_.disable_flush_proc[p.label]), kGenDisableBump);
             }
             return;
         case Inst::Tag::DisableAbort:
@@ -1565,10 +1552,10 @@ void BodyEmitter::lower_inst(Index i) {
         }
 
         case Inst::Tag::Arg: {
-            const uint32_t k    = p.arg.position;
-            const uint32_t base = param_llvm_index_[k];
-            if (is_string_type(cur_fn_->param_types[k])) {
-                set_str(i, fn_->getArg(base));
+            const uint32_t k      = p.arg.position;
+            const Formal&  formal = sig_->formals[k];
+            if (formal.how == Passing::String) {
+                set_str(i, fn_->getArg(formal.first));
                 return;
             }
             const ValueType t = value_type_of(mod_.pool, p.arg.type);
@@ -1675,8 +1662,7 @@ llvm::Value* BodyEmitter::inst_path_handle(uint32_t scope) {
         throw BackendError{ ErrorReason::Internal, "internal: inst_path in a body that belongs to no instance" };
     }
     if (own_ctx_ != nullptr && anchor == own_anchor_) {
-        Anchor& a = design_.anchors_[anchor];
-        return ctx_field(a, RecordPart::Name);
+        return ctx_field(anchor, RecordPart::Name);
     }
     if (own_anchor_ != SignalSlot::no_anchor) {
         design_.taint("reads the name of an instance it has no record of");
@@ -1842,8 +1828,10 @@ Plane BodyEmitter::lower_load(const LValue& lv) {
         llvm::Value* v = b_.CreateLoad(int_ty(w), lv_mm_ptr(lv));
         // LRM 11.5.1.
         if (lv.masked()) {
-            llvm::Value* shifted = align_shl(v, b_.CreateNeg(lv.bit_off), w);
-            llvm::Value* valid   = align_shl(window_mask(lv, w), b_.CreateNeg(lv.bit_off), w);
+            // A select wider than its vector reads past it on either side.
+            const uint32_t W       = std::max(w, lv.width);
+            llvm::Value*   shifted = align_shl(cast(v, W, false), b_.CreateNeg(lv.bit_off), W);
+            llvm::Value*   valid   = align_shl(cast(window_mask(lv, w), W, false), b_.CreateNeg(lv.bit_off), W);
             return two_val(cast(b_.CreateAnd(shifted, valid), lv.width, false));
         }
         llvm::Value* off = cast(lv.bit_off, w, false);
@@ -1855,12 +1843,15 @@ Plane BodyEmitter::lower_load(const LValue& lv) {
     const Plane full = { mm, z };
     // LRM 11.5.1.
     if (lv.masked()) {
-        llvm::Value* down  = b_.CreateNeg(lv.bit_off);
-        llvm::Value* must  = align_shl(must_of(full, true), down, w);
-        llvm::Value* may   = align_shl(may_of(full, true), down, w);
-        llvm::Value* zp    = align_shl(z, down, w);
-        llvm::Value* valid = align_shl(window_mask(lv, w), down, w);
-        llvm::Value* oob   = b_.CreateNot(valid);
+        // As above: the bits of a wider select that lie past the vector are out of range.
+        const uint32_t W       = std::max(w, lv.width);
+        llvm::Value*   down    = b_.CreateNeg(lv.bit_off);
+        const auto     aligned = [&](llvm::Value* v) { return align_shl(cast(v, W, false), down, W); };
+        llvm::Value*   must    = aligned(must_of(full, true));
+        llvm::Value*   may     = aligned(may_of(full, true));
+        llvm::Value*   zp      = aligned(z);
+        llvm::Value*   valid   = aligned(window_mask(lv, w));
+        llvm::Value*   oob     = b_.CreateNot(valid);
         return packed(cast(b_.CreateAnd(must, valid), lv.width, false),
                       cast(b_.CreateOr(may, oob), lv.width, false),
                       cast(b_.CreateAnd(zp, valid), lv.width, false));

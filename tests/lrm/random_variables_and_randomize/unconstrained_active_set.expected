@@ -1,0 +1,5 @@
+base handle: ok=20 b=1 d=1 plain=0 c.v=1
+b off: ok=20 b=0 d=1 plain=0 c.v=1
+object off: ok=20 b=0 d=0 plain=0 c.v=0
+object on: ok=20 b=1 d=1 plain=0 c.v=1
+randomize(null): ok=20 b=0 d=0 plain=0 c.v=0

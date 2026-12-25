@@ -1,0 +1,4 @@
+always a=1
+always_comb c=0
+P=3
+bound as top.l1.x1

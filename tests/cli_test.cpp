@@ -1246,6 +1246,44 @@ endmodule
     }
 }
 
+// A run-time report underlines the index it names, also after a write that takes more than one
+// instruction, as that of a forced variable does.
+TEST_CASE("cli: --sanitize=bounds underlines an index that follows a write of a forced variable") {
+    const Scratch  s;
+    const fs::path design = s.write("under.sv", R"(module top;
+  int x, i = 9;
+  int a[4];
+  initial begin
+    force x = 1;
+    x = 2;
+    a[i + 0] = 3;
+    $finish;
+  end
+endmodule
+)");
+    const Result   r      = s.run(std::format("run --sanitize=bounds \"{}\"", design.string()));
+    CHECK(r.code == 0);
+    CHECK_MESSAGE(contains(r.err, "a[i + 0] = 3;\n  |     - ^^^^^\n"), r.err);
+}
+
+// LRM 21.3.3, 5.9: text shorter than the array is left-justified, so nothing is out of bounds.
+TEST_CASE("cli: --sanitize=bounds says nothing of text shorter than its array of byte") {
+    const Scratch  s;
+    const fs::path design = s.write("text.sv", R"(module top;
+  byte up [-1:2];
+  byte down [2:-1];
+  initial begin
+    $sformat(up, "ab");    $display("%p", up);
+    $sformat(down, "abcde"); $display("%0d %0d", down[2], down[-1]);
+  end
+endmodule
+)");
+    const Result   r      = s.run(std::format("run --sanitize=bounds \"{}\"", design.string()));
+    CHECK(r.code == 0);
+    CHECK(r.out == "'{97, 98, 0, 0}\n97 100\n");
+    CHECK_FALSE(contains(r.err, "out of bounds"));
+}
+
 // docs/LRM_NOTES.md note 77: an argument after the format string that no specification
 // consumes is shown in the default format, as 21.2.1.1 has $display do, so the two
 // strings below are equal. Oracle: that equality, not Clotho's spelling of either.

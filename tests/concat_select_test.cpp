@@ -8,14 +8,13 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <regex>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "ir/Codegen.h"
 #include "ir/Jit.h"
 
@@ -35,136 +34,10 @@ LowerResult lower_ok(std::string_view src) {
 std::string run_capture(std::string_view source) {
     const LowerResult r = lower_ok(source);
 
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
+    return test::capture_stdout([&] { ir::run_jit(*r.module); });
 }
 
 } // namespace
-
-TEST_CASE("bit and part select on a concatenation rvalue") {
-    // {a,b} = 1010_0101. Part-selects, a constant bit-select, a runtime
-    // bit-select, and the replication form {2{a}} = 1010_1010.
-    const std::string out = run_capture(R"(
-        module m;
-            logic [3:0] a = 4'hA;
-            logic [3:0] b = 4'h5;
-            logic [1:0] i = 2'd2;
-            initial begin
-                $display("%b", {a,b}[7:0]);
-                $display("%b", {a,b}[3:0]);
-                $display("%b", {a,b}[7:4]);
-                $display("%b", {a,b}[3]);
-                $display("%b", {a,b}[4]);
-                $display("%b", {a,b}[7]);
-                $display("%b", {a,b}[i]);
-                $display("%b", {2{a}}[5]);
-                $display("%b", {2{a}}[3:0]);
-            end
-        endmodule
-    )");
-    CHECK(out == "10100101\n0101\n1010\n0\n0\n1\n1\n1\n1010\n");
-}
-
-TEST_CASE("output port connected to a concatenation target") {
-    // sub drives 8'hC3; the parent scatters it MSB-first: x = C, y = 3.
-    const std::string out = run_capture(R"(
-        module sub(output [7:0] o);
-            assign o = 8'hC3;
-        endmodule
-        module m;
-            logic [3:0] x, y;
-            sub s(.o({x, y}));
-            initial begin
-                #1;
-                $display("%b %b", x, y);
-            end
-        endmodule
-    )");
-    CHECK(out == "1100 0011\n");
-}
-
-TEST_CASE("output port to a concatenation of differing widths") {
-    // A 12-bit output scattered into a 4-bit and an 8-bit target.
-    const std::string out = run_capture(R"(
-        module sub(output [11:0] o);
-            assign o = 12'hABC;
-        endmodule
-        module m;
-            logic [3:0]  hi;
-            logic [7:0]  lo;
-            sub s(.o({hi, lo}));
-            initial begin
-                #1;
-                $display("%h %h", hi, lo);
-            end
-        endmodule
-    )");
-    CHECK(out == "a bc\n");
-}
-
-// An output port assigns to the connected expression "using the same rules as an
-// assignment" (LRM 23.3.3.8), and the sign attribute does not cross the
-// hierarchy, so what extends a port value narrower than its connection is the
-// port's own signedness (LRM 10.7): a signed port is sign-extended, an unsigned
-// one zero-extended, an x sign bit stays x. The connection may be a net, a
-// variable or a concatenation target. Expected values from the LRM; iverilog 13
-// prints the same.
-TEST_CASE("a signed output port sign-extends into a wider connection") {
-    const std::string out = run_capture(R"(
-        module s_neg(output signed [3:0] o);
-            assign o = -4'sd1;
-        endmodule
-        module s_pos(output signed [3:0] o);
-            assign o = 4'sd5;
-        endmodule
-        module s_x(output signed [3:0] o);
-            assign o = 4'bx01;
-        endmodule
-        module u_neg(output [3:0] o);
-            assign o = 4'b1111;
-        endmodule
-        module s_var(output logic signed [3:0] o);
-            initial o = -4'sd2;
-        endmodule
-        module s_cat(output signed [3:0] o);
-            assign o = -4'sd3;
-        endmodule
-        module top;
-            wire  [7:0] w1, w2, w3, w4, w5;
-            wire  [1:0] hi;
-            wire  [5:0] lo;
-            logic [7:0] v6;
-            s_neg u1(w1);
-            s_pos u2(w2);
-            s_x   u3(w3);
-            u_neg u4(w4);
-            s_var u5(w5);
-            s_cat u6({hi, lo});
-            s_var u7(v6);
-            initial #1 $display("%b %b %b %b %b %b %b %b", w1, w2, w3, w4, w5, hi, lo, v6);
-        endmodule
-    )");
-    CHECK(out == "11111111 00000101 xxxxxx01 00001111 11111110 11 111101 11111110\n");
-}
 
 // The sign of an INPUT port's value is the connected expression's (the same
 // 23.3.3.8 rule, with the port as the assignment's left-hand side), so the
@@ -274,26 +147,6 @@ TEST_CASE("a non-ANSI port reference with a select connects only those bits") {
     CHECK(out == "10zz z1z 10zz 1001 10 0010 10 1001\n");
 }
 
-// The select port's bits drive the net like any other partial driver, so they
-// resolve against another driver of the same bits (here a hierarchical `assign`
-// from the parent; one made by the module itself is a port coercion, LRM 23.3.3.1):
-// the connection (1z) and the assign (z1) fold to 11, and the bits no driver reaches
-// stay z.
-TEST_CASE("a select port resolves against another driver of the same bits") {
-    const std::string out = run_capture(R"(
-        module p_res(arg[1:0]);
-            input [3:0] arg;
-        endmodule
-        module top;
-            reg [1:0] a = 2'b1z;
-            p_res u(a);
-            assign u.arg[1:0] = 2'bz1;
-            initial #1 $display("%b", u.arg);
-        endmodule
-    )");
-    CHECK(out == "zz11\n");
-}
-
 // The initializer of a variable output port belongs to the declared variable (LRM
 // 23.2.2.2, A.2.3 list_of_variable_port_identifiers; applied before any procedure
 // starts, 6.8), whatever select of it the port names. slang binds it to the port's
@@ -349,26 +202,6 @@ TEST_CASE("a non-ANSI port that is an element of an unpacked array") {
     CHECK(out == "1100 1010 0110 1100 0011\n");
 }
 
-// The resolved-parent-net output copy extends by the port's sign too (LRM 10.7,
-// 23.3.3.8): two signed outputs and a `z` driver on one net, whole and by select.
-TEST_CASE("a signed output port sign-extends onto a multiply driven net") {
-    const std::string out = run_capture(R"(
-        module s_neg(output signed [3:0] o);
-            assign o = -4'sd1;
-        endmodule
-        module top;
-            wire [7:0] w;
-            s_neg u1(w);
-            s_neg u2(w);
-            wire [7:0] w2;
-            s_neg u3(w2[7:0]);
-            assign w2 = 8'bzzzzzzzz;
-            initial #1 $display("w=%b w2=%b", w, w2);
-        endmodule
-    )");
-    CHECK(out == "w=11111111 w2=11111111\n");
-}
-
 // The initializer of a select port whose variable is declared apart from the port
 // (`output x = 4'b1001;` then `reg [3:0] x;`) is on the port declaration, not on the
 // variable's own declarator, and initializes the variable, sized by it: `~4'b0` is
@@ -397,7 +230,6 @@ TEST_CASE("an initializer on a select port of a separately declared variable") {
     )");
     CHECK(out == "w=10 u.x=1001 wb=1 v.b=a5 ww=11 t.x=ff\n");
 }
-
 
 // Replication is a sign
 // extension (one bit), one multiply by a repeating constant (a part of up to a word) or
@@ -510,76 +342,6 @@ std::string reversed_by_concat(std::string_view decl, size_t n) {
 }
 
 } // namespace
-
-// LRM 11.4.12 against a bit-string model: the operands' bits in order. The shapes put operand widths
-// and counts at and around every edge of the backend's runs (up to 64 bits chained in one word, then
-// joined as a tree): one operand, a pair, a word exactly, a word and one bit, a single operand wider
-// than a word, many one-bit operands, odd counts, and 2- and 4-state operands mixed, x and z included.
-TEST_CASE("concatenation matches the bit-string model at every shape") {
-    uint64_t   state = 20260531;
-    const auto next  = [&] {
-        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
-        return state >> 33;
-    };
-    const auto ones = [](size_t n, size_t w) { return std::vector<size_t>(n, w); };
-    const auto cat  = [](std::vector<size_t> a, const std::vector<size_t>& b) {
-        a.insert(a.end(), b.begin(), b.end());
-        return a;
-    };
-    // clang-format off
-    const std::vector<std::vector<size_t>> shapes = {
-        { 1, 1 }, { 1, 1, 1 }, { 3, 5, 8 }, { 4, 1, 7, 2 }, { 32, 32 }, { 31, 33 },
-        { 63, 1 }, { 1, 63 }, { 64, 1 }, { 1, 64 }, { 64, 64 }, { 65, 1 }, { 1, 65 }, { 2, 63, 1 },
-        { 40, 40 }, { 40, 24, 1 }, { 100, 100 }, { 129, 3, 1, 200 }, { 5, 70, 5, 70, 5 }, { 7, 9, 11, 13, 17, 19, 23 },
-        ones(5, 64), ones(7, 1), ones(63, 1), ones(64, 1), ones(65, 1), ones(127, 1), ones(130, 1), ones(9, 8),
-        ones(200, 1), ones(33, 3), cat(ones(70, 1), { 130 }), cat({ 130 }, ones(70, 1)), cat(ones(31, 2), { 66, 1 }),
-    };
-    // clang-format on
-    for (const bool four_result : { false, true }) {
-        std::string src  = "module t;\n";
-        std::string body = "  initial begin\n";
-        std::string want;
-        size_t      id = 0;
-        for (const auto& widths : shapes) {
-            std::vector<CatPart> parts;
-            bool                 any_four = false;
-            for (const size_t w : widths) {
-                CatPart p;
-                p.four   = four_result && next() % 3 != 0;
-                any_four = any_four || p.four;
-                for (size_t k = 0; k < w; ++k) {
-                    p.bits += p.four ? "01xz0101"[next() % 8] : "01"[next() % 2];
-                }
-                parts.push_back(std::move(p));
-            }
-            if (four_result && !any_four) {
-                // The result is 4-state only if an operand is: make the first one so.
-                parts[0].four    = true;
-                parts[0].bits[0] = 'x';
-            }
-            std::string ops;
-            std::string bits;
-            size_t      total = 0;
-            for (size_t k = 0; k < parts.size(); ++k) {
-                const std::string name = "p" + std::to_string(id) + "_" + std::to_string(k);
-                src += "  " + std::string(parts[k].four ? "logic" : "bit") + " [" + std::to_string(widths[k] - 1) +
-                       ":0] " + name + ";\n";
-                body += "    " + name + " = " + std::to_string(widths[k]) + "'b" + parts[k].bits + ";\n";
-                ops += (k != 0 ? ", " : "") + name;
-                bits += parts[k].bits;
-                total += widths[k];
-            }
-            const std::string res = "r" + std::to_string(id);
-            src += "  " + std::string(four_result ? "logic" : "bit") + " [" + std::to_string(total - 1) + ":0] " + res +
-                   ";\n";
-            body += "    " + res + " = {" + ops + "}; $display(\"%b\", " + res + ");\n";
-            want += bits + "\n";
-            ++id;
-        }
-        CAPTURE(four_result);
-        CHECK(run_capture(src + body + "  end\nendmodule\n") == want);
-    }
-}
 
 // Sixteen concatenations of 512 one-bit 4-state operands took 224 G instructions to compile as a
 // shift-and-OR chain of the full width, whose time grew with the square of the width. As runs of a

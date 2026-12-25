@@ -1,0 +1,4 @@
+a=1 select     1, other z
+a=1 member bit zz1zz0zz
+a=0 select     0, other z
+a=0 member bit zz0zz1zz

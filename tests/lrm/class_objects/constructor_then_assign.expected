@@ -1,0 +1,3 @@
+first: seen -1, prev is null 1
+second: seen 1, prev 1
+third: seen 2, chain 3 2 1

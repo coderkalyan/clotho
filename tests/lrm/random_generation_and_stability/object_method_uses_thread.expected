@@ -1,0 +1,3 @@
+$urandom follows the thread: 1
+std::randomize follows the thread: 1
+object unchanged: 1

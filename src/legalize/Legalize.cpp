@@ -354,9 +354,12 @@ private:
         return result_.signals.back();
     }
 
-    void reject(Finding f, ir::Inst::Tag tag, ir::SourceSpan span) {
-        result_.synthesizable = false;
-        notes_.push_back({ f, proc_, ir::Signal{}, span, tag });
+    void reject(Finding f, const ir::Ir& ir, ir::Index at) {
+        const ir::SourceSpan span{ ir.loc(at), ir::SourceLoc{ 0 } };
+        if (!result_.rejection) {
+            result_.rejection = Rejection{ f, span };
+        }
+        notes_.push_back({ f, proc_, ir::Signal{}, span, ir.tag(at) });
     }
 
     using SigSet = ankerl::unordered_dense::set<uint32_t>;
@@ -506,7 +509,7 @@ private:
                         guard = push(guard, { pred, AtomKind::CondTrue, {}, 0, 0 });
                         continue;
                     }
-                    reject(Finding::UnmodelledJump, tag, {});
+                    reject(Finding::UnmodelledJump, ir, i);
 
                     return;
                 }
@@ -519,7 +522,7 @@ private:
             // writer emitted a bit-select of a 1-bit `logic q`.
             if (tag == ir::Inst::Tag::Signal &&
                 unsynthesizable_type(module_.pool, module_.signal(ir.payload(i).signal).type) != nullptr) {
-                reject(Finding::UnsynthesizableOp, tag, {});
+                reject(Finding::UnsynthesizableOp, ir, i);
                 continue;
             }
             switch (tag) {
@@ -614,7 +617,7 @@ private:
                 case ir::Inst::Tag::TaskCall: {
                     const auto info = ir.extra_data<ir::TaskCallInfo>(ir.payload(i).extra);
                     if (!fns_.ok(info.func)) {
-                        reject(Finding::Call, ir::Inst::Tag::TaskCall, {});
+                        reject(Finding::Call, ir, i);
                     }
                     break;
                 }
@@ -625,7 +628,7 @@ private:
                 case ir::Inst::Tag::Call: {
                     const auto info = ir.extra_data<ir::CallInfo>(ir.payload(i).extra);
                     if (!fns_.ok(info.func)) {
-                        reject(Finding::Call, ir::Inst::Tag::Call, {});
+                        reject(Finding::Call, ir, i);
                     }
                     break;
                 }
@@ -653,7 +656,7 @@ private:
                             default:
                                 break;
                         }
-                        reject(f, tag, {});
+                        reject(f, ir, i);
                     }
                     break;
                 }
@@ -876,7 +879,7 @@ Result run(const ir::Module& module, const ir::DesignFacts* /*facts*/, Options o
         residues.reserve(triggers.size());
         ankerl::unordered_dense::map<uint32_t, ProcessResult> sync_by_clock;
 
-        if (pr.synthesizable) {
+        if (!pr.rejection) {
             std::vector<Note> ignored;
             for (const ir::WaitEvent& t : triggers) {
                 const uint64_t asserted = t.edge == ir::Edge::Negative ? 0u : 1u;
@@ -894,7 +897,7 @@ Result run(const ir::Module& module, const ir::DesignFacts* /*facts*/, Options o
         }
 
         for (SignalStores& e : pr.signals) {
-            if (!pr.synthesizable) {
+            if (pr.rejection) {
                 e.kind = StorageKind::Unclassified;
                 continue;
             }

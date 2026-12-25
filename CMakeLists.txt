@@ -384,6 +384,13 @@ FetchContent_Declare(
   # functions, case labels). This is upstream slang commit 0f89ca18 verbatim
   # (IntegerLiteral::propagateType); drop it on the first bump past that commit.
   #
+  # slang-floating-assignment-type: LRM 11.8.1 says an expression's type depends only on its
+  # operands, and 11.4.11 that an integral arm beside a shortreal one is cast to shortreal.
+  # slang pushed a real target's type, of an assignment or a cast, down into a shortreal
+  # expression, so `r = i + sr` converted `i` straight to real. An explicit floating cast
+  # inside another cast was also retyped to the outer type, which skipped its rounding:
+  # `int'(shortreal'(h))` is now two conversions. Not upstream.
+  #
   # slang-clog2-unknown: LRM 20.8.1 does not say what `$clog2` of an argument with an
   # x or z bit is. Clotho gives all x, at run time and in constants, as Icarus Verilog
   # does (docs/LRM_NOTES.md, note 53). slang's Clog2Function::eval flattened the
@@ -391,6 +398,29 @@ FetchContent_Declare(
   # two-bit vector. A built-in system function cannot be replaced from outside:
   # Compilation::addSystemSubroutine keeps the subroutine already registered under
   # a name. Not upstream.
+  #
+  # slang-literal-operator-result: a number is not a string without a cast (LRM 6.16,
+  # Table 6-9). slang took an operator applied to a string literal, a tolerance range, and a
+  # `?:`, concatenation or range with a literal in only one part, for a string literal, so
+  # `s = -"a"` was accepted and some of these forms crashed. Not upstream.
+  #
+  # slang-foreach-extra-variables: LRM 12.7.3, "The number of loop variables shall not be
+  # greater than the number of dimensions". slang stopped only at a scalar, so a variable past
+  # the last dimension of an array of reals, structs, handles or 1-bit enums was accepted. Not
+  # upstream.
+  #
+  # slang-implicit-event-no-statement: `@*` waits for what the statement it controls reads
+  # (LRM 9.4.2.2). slang also accepted it inside an assignment or a `->>`, where there is no
+  # such statement. Not upstream.
+  #
+  # slang-randseq-body-context: the code of a randsequence production is part of the body around
+  # it, under the restrictions of a function, `final`, `always_comb`, `always_latch` and
+  # `always_ff` (LRM 13.4, 9.2.3, 9.2.2). slang bound it as if no body held it. Not upstream.
+  #
+  # slang-modifiable-method-objects: a method that changes its object, and $random with a seed,
+  # need one that may be changed (LRM 6.20, 10.4, 11.4.11, 20.14.1). slang did not ask, so a
+  # constant was silently modified and a net or a `?:` accepted. A call's result is changeable
+  # (13.4.1). Not upstream.
   #
   # slang-type-param-override: `-G T=<type>` on a top-level type parameter was dropped
   # silently: slang's cli overrides skipped `isTypeParam` and parsed every value as an
@@ -580,6 +610,7 @@ add_library(clotho_runtime STATIC
   src/runtime/Random.cpp
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
+  src/runtime/Sort.cpp
   src/runtime/Strings.cpp
   src/runtime/Values.cpp
   src/runtime/Vcd.cpp
@@ -657,7 +688,9 @@ add_library(clotho_ir_core STATIC
   src/ir/SelfWaits.cpp
   src/ir/Partition.cpp
   src/ir/plan/InstanceTree.cpp
+  src/ir/plan/NbaPlan.cpp
   src/ir/plan/RecordLayout.cpp
+  src/ir/plan/Signature.cpp
   src/ir/plan/StateLayout.cpp
   src/ir/plan/StorageLayout.cpp
   src/ir/Builder.cpp
@@ -677,6 +710,14 @@ add_library(clotho_ir_core STATIC
 target_include_directories(clotho_ir_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(clotho_ir_core PUBLIC unordered_dense::unordered_dense)
 target_link_libraries(clotho_ir_core PRIVATE clotho_warnings)
+
+# HIR: what lowering builds. Its Builder converts each body to the IR of clotho_ir_core,
+# so nothing after lowering links this.
+add_library(clotho_hir STATIC
+  src/hir/Builder.cpp
+)
+target_link_libraries(clotho_hir PUBLIC clotho_ir_core)
+target_link_libraries(clotho_hir PRIVATE clotho_warnings)
 
 # Simulation code generator: process IR -> LLVM IR -> ORC JIT. The only part of
 # the IR layer that needs LLVM, so the only part that links it — and the only
@@ -701,7 +742,6 @@ add_library(clotho_ir STATIC
   src/ir/llvm/Containers.cpp
   src/ir/llvm/Dedup.cpp
   src/ir/llvm/Dpi.cpp
-  src/ir/llvm/ElemKernels.cpp
   src/ir/llvm/Events.cpp
   src/ir/llvm/Families.cpp
   src/ir/llvm/Feedback.cpp
@@ -773,6 +813,7 @@ add_library(clotho STATIC
   src/SourceMap.cpp
   src/lower/Assertions.cpp
   src/lower/Assign.cpp
+  src/lower/AssignTarget.cpp
   src/lower/BuiltinClasses.cpp
   src/lower/Classes.cpp
   src/lower/Containers.cpp
@@ -816,7 +857,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   target_compile_options(clotho_ir PRIVATE "SHELL:-Xclang -fno-pch-timestamp")
   target_compile_options(clotho PRIVATE "SHELL:-Xclang -fno-pch-timestamp")
 endif()
-target_link_libraries(clotho PUBLIC clotho_ir_core slang::slang)
+target_link_libraries(clotho PUBLIC clotho_hir slang::slang)
 target_link_libraries(clotho PRIVATE clotho_warnings)
 
 # Concurrent assertions: the front-end builds an SVA IR through libsva's C API,
@@ -994,6 +1035,7 @@ add_library(clotho_runtime_exe STATIC
   src/runtime/Random.cpp
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
+  src/runtime/Sort.cpp
   src/runtime/Strings.cpp
   src/runtime/Values.cpp
   src/runtime/Vcd.cpp
@@ -1114,6 +1156,9 @@ if(clotho_rt_bitcode_built)
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" -o "${clotho_rt_bitcode}"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/BitcodeImage.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Queue.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/AssocKey.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Runtime.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Scalar.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Sequence.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Element.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/Gc.h"
     VERBATIM)
   set(clotho_rt_bitcode_image "alignas(16) const unsigned char kImage[] = {\n#embed \"${clotho_rt_bitcode}\"\n};\n")
@@ -1287,7 +1332,6 @@ set(CLOTHO_TEST_SOURCES
   tests/runtime_test.cpp
   tests/runtime_types_test.cpp
   tests/coff_arm64_test.cpp
-  tests/compound_test.cpp
   tests/final_test.cpp
   tests/comb_fusion_test.cpp
   tests/self_waits_test.cpp
@@ -1313,6 +1357,7 @@ set(CLOTHO_TEST_SOURCES
   tests/exit_status_test.cpp
   tests/stop_time_test.cpp
   tests/event_test.cpp
+  tests/nonblocking_test.cpp
   tests/data_model_test.cpp
   tests/dynamic_array_test.cpp
   tests/memory_bounds_test.cpp
@@ -1469,13 +1514,14 @@ foreach(root IN LISTS clotho_corpus_roots)
   endforeach()
 endforeach()
 
-# One entry per design of an LRM suite, lrm/<feature>/<name> (tests/lrm/README.md).
+# One entry per design of an LRM suite, lrm/<feature>/<name> (tests/lrm/README.md). The
+# time limit leaves room for the config matrix, which runs a design about ten times.
 file(GLOB clotho_lrm_designs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/lrm/*/*.sv")
 foreach(design IN LISTS clotho_lrm_designs)
   file(RELATIVE_PATH name "${CMAKE_CURRENT_SOURCE_DIR}/tests/lrm" "${design}")
   string(REGEX REPLACE "\\.sv$" "" name "${name}")
   add_test(NAME lrm/${name} COMMAND clotho_test --duration=true "-tc=lrm: *")
-  set_tests_properties(lrm/${name} PROPERTIES ENVIRONMENT "CLOTHO_LRM_DESIGN=${design}" TIMEOUT 60)
+  set_tests_properties(lrm/${name} PROPERTIES ENVIRONMENT "CLOTHO_LRM_DESIGN=${design}" TIMEOUT 300)
 endforeach()
 
 # Executables written by `clotho build`, linked by its in-process lld, and run:

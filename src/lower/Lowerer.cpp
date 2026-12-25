@@ -71,13 +71,13 @@ ir::SourceLoc Lowerer::loc(const Statement& s) const {
 // usual point. An index is the one operand a diagnostic wants to UNDERLINE
 // rather than point at -- `--sanitize=bounds` highlights the whole index the
 // user wrote -- and the extent is sparse in the IR, so only these get one.
-ir::Index Lowerer::lower_index(const Expression& e, ir::Builder& b) {
+ir::Index Lowerer::lower_index(const Expression& e, hir::Builder& b) {
     const ir::Index i = as_signed_number(lower_expr(e, b), *e.type, b, loc(e));
     b.set_end(i, to_source_loc(e.sourceRange.end()));
     return i;
 }
 
-ir::Index Lowerer::as_signed_number(ir::Index v, const slang::ast::Type& t, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::as_signed_number(ir::Index v, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l) {
     if (t.isSigned()) {
         return v;
     }
@@ -125,7 +125,7 @@ std::string Lowerer::banner_at(slang::SourceLocation sl) const {
 // same in every instance of the specialization; the runtime joins the three pieces
 // when it issues the line, and nothing is built where the report does not fire.
 // Elsewhere the banner is all text.
-void Lowerer::emit_report(ir::Builder&                b,
+void Lowerer::emit_report(hir::Builder&               b,
                           uint32_t                    level,
                           const std::string&          where,
                           std::string_view            fmt,
@@ -200,7 +200,7 @@ bool Lowerer::is_aggregate(const slang::ast::Type& t) {
 // associative array: the remaining unpacked container shapes (scalar-element,
 // so not is_aggregate) whose declaration initializer must route through the
 // same element-wise / handle-aware emit_agg_store path as a struct-bearing
-// aggregate, rather than the plain scalar Store fallback (which mis-lowers a
+// aggregate, rather than the plain scalar `assign` fallback (which mis-lowers a
 // `'{...}` or bare `{...}` literal, or a copy from another handle variable,
 // into a raw bit-blast over the container's handle/flat storage).
 bool Lowerer::is_unpacked_container(const slang::ast::Type& t) {
@@ -447,19 +447,19 @@ ir::Ref Lowerer::make_int_type(uint32_t width, bool is_four) {
 ir::Index Lowerer::coerce(ir::Index               v,
                           const slang::ast::Type& from,
                           ir::Ref                 to,
-                          ir::Builder&            b,
+                          hir::Builder&           b,
                           ir::SourceLoc           l,
                           std::optional<bool>     sign_extend) {
     const bool from_f = from.isFloating();
     const bool to_f   = module_.pool.is_float(to);
     if (to_f && from_f) {
-        return b.float_cvt(ir::Inst::Tag::FResize, v, to, l);
+        return b.float_cvt(hir::Inst::Tag::FResize, v, to, l);
     }
     if (to_f) {
-        return b.float_cvt(from.isSigned() ? ir::Inst::Tag::SItoF : ir::Inst::Tag::UItoF, v, to, l);
+        return b.float_cvt(from.isSigned() ? hir::Inst::Tag::SItoF : hir::Inst::Tag::UItoF, v, to, l);
     }
     if (from_f) {
-        return b.float_cvt(ir::Inst::Tag::FtoI, v, to, l);
+        return b.float_cvt(hir::Inst::Tag::FtoI, v, to, l);
     }
 
     return b.convert(v, to, sign_extend.value_or(from.isSigned()), l);
@@ -475,7 +475,7 @@ ir::Index Lowerer::coerce(ir::Index               v,
 // is a struct field whose own declared domain is narrower than its
 // struct's physical storage (LRM 6.11.2 forces the whole struct 4-state
 // if any member is). The width is the field's own, so only the domain changes.
-ir::Index Lowerer::narrow_to_declared(ir::Index v, const slang::ast::Type& declared, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::narrow_to_declared(ir::Index v, const slang::ast::Type& declared, hir::Builder& b, ir::SourceLoc l) {
     if (declared.isString() || declared.isFloating()) {
         return v;
     }
@@ -703,47 +703,47 @@ ir::Ref Lowerer::mask_const(std::span<const uint64_t> row, uint32_t states) {
     return module_.pool.put_value(ty, bytes);
 }
 
-ir::Index Lowerer::zero_mask(uint32_t width, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::zero_mask(uint32_t width, hir::Builder& b, ir::SourceLoc l) {
     return b.constant(mask_const({}, width), l);
 }
 
-ir::Index Lowerer::slot_mask(uint32_t bit, uint32_t width, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::slot_mask(uint32_t bit, uint32_t width, hir::Builder& b, ir::SourceLoc l) {
     std::vector<uint64_t> row((width + 63) / 64, 0);
     row[bit / 64] = uint64_t{ 1 } << (bit % 64);
 
     return b.constant(mask_const(row, width), l);
 }
 
-ir::Index Lowerer::load_signal(ir::Signal sig, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::load_signal(ir::Signal sig, hir::Builder& b, ir::SourceLoc l) {
     return b.load(b.signal(sig, l), l);
 }
 
 // Complement of a definite 2-state bit. Not Lnot: these bits are already
 // collapsed to 0/1, so there is no unknown left for Lnot to propagate.
-ir::Index Lowerer::bit_not(ir::Index v, ir::Builder& b, ir::SourceLoc l) {
-    return b.binary(ir::Inst::Tag::Bxor, v, true_const(b, l), l);
+ir::Index Lowerer::bit_not(ir::Index v, hir::Builder& b, ir::SourceLoc l) {
+    return b.binary(hir::Inst::Tag::Bxor, v, true_const(b, l), l);
 }
 
 // `mask != 0`, as a definite bit.
-ir::Index Lowerer::mask_any(ir::Index mask, ir::Builder& b, ir::SourceLoc l) {
-    return b.unary(ir::Inst::Tag::RedOr, mask, l);
+ir::Index Lowerer::mask_any(ir::Index mask, hir::Builder& b, ir::SourceLoc l) {
+    return b.unary(hir::Inst::Tag::RedOr, mask, l);
 }
 
 // Bit `bit` of a `width`-bit two-state mask, as a definite 1-bit value. Tested
 // rather than selected: Inst::Tag::BitSelect addresses storage and needs an
 // lvalue base, and every mask here is a computed value.
-ir::Index Lowerer::mask_bit(ir::Index mask, uint32_t bit, uint32_t width, ir::Builder& b, ir::SourceLoc l) {
-    return mask_any(b.binary(ir::Inst::Tag::Band, mask, slot_mask(bit, width, b, l), l), b, l);
+ir::Index Lowerer::mask_bit(ir::Index mask, uint32_t bit, uint32_t width, hir::Builder& b, ir::SourceLoc l) {
+    return mask_any(b.binary(hir::Inst::Tag::Band, mask, slot_mask(bit, width, b, l), l), b, l);
 }
 
 // How many bits a `width`-bit two-state mask has set, as a `counter_bits`-wide
 // number. Unrolled: `width` is a compile-time constant, the IR has no population
 // count, and the step has no loop to put a run-time reduction in.
-ir::Index Lowerer::mask_popcount(ir::Index mask, uint32_t width, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::mask_popcount(ir::Index mask, uint32_t width, hir::Builder& b, ir::SourceLoc l) {
     ir::Index total = zero_mask(counter_bits, b, l);
     for (uint32_t i = 0; i < width; ++i) {
         total = b.binary(
-          ir::Inst::Tag::Add, total, b.convert(mask_bit(mask, i, width, b, l), mask_type(counter_bits), false, l), l);
+          hir::Inst::Tag::Add, total, b.convert(mask_bit(mask, i, width, b, l), mask_type(counter_bits), false, l), l);
     }
 
     return total;
@@ -751,7 +751,7 @@ ir::Index Lowerer::mask_popcount(ir::Index mask, uint32_t width, ir::Builder& b,
 
 // A `width`-bit unsigned constant. Only ever used for small shift amounts, so
 // the low word is the whole value.
-ir::Index Lowerer::int_const(uint64_t v, uint32_t width, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::int_const(uint64_t v, uint32_t width, hir::Builder& b, ir::SourceLoc l) {
     const std::array<uint64_t, 1> row{ v };
 
     return b.constant(mask_const(row, width), l);
@@ -759,16 +759,16 @@ ir::Index Lowerer::int_const(uint64_t v, uint32_t width, ir::Builder& b, ir::Sou
 
 // One step of the one-hot attempt-id ring: rotate left by one, so the bit
 // walking off the top comes back in at the bottom.
-ir::Index Lowerer::rotl1(ir::Index v, uint32_t width, ir::Builder& b, ir::SourceLoc l) {
-    const ir::Index up   = b.binary(ir::Inst::Tag::Sll, v, int_const(1, width, b, l), l);
-    const ir::Index over = b.binary(ir::Inst::Tag::Srl, v, int_const(width - 1, width, b, l), l);
+ir::Index Lowerer::rotl1(ir::Index v, uint32_t width, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Index up   = b.binary(hir::Inst::Tag::Sll, v, int_const(1, width, b, l), l);
+    const ir::Index over = b.binary(hir::Inst::Tag::Srl, v, int_const(width - 1, width, b, l), l);
 
-    return b.binary(ir::Inst::Tag::Bor, up, over, l);
+    return b.binary(hir::Inst::Tag::Bor, up, over, l);
 }
 
 // A definite 1-bit `1`, used as the predicate for an omitted for-condition
 // or a `forever` loop.
-ir::Index Lowerer::true_const(ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::true_const(hir::Builder& b, ir::SourceLoc l) {
     return b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
 }
 
@@ -817,7 +817,7 @@ uint32_t Lowerer::next_temp_id() {
 }
 
 // An integer constant of the given interned type.
-ir::Index Lowerer::iconst(ir::Ref ty, uint64_t v, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::iconst(ir::Ref ty, uint64_t v, hir::Builder& b, ir::SourceLoc l) {
     return b.constant(module_.pool.put_int(ty, v), l);
 }
 

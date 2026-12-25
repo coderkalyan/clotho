@@ -1,0 +1,8 @@
+try_get, int unsigned: 1
+argument: 9
+try_get, integer: 1
+try_get, shortint: 1
+try_peek, integer: 1
+argument: 9
+num: 1
+try_get, int: 1, 5

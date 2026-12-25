@@ -11,13 +11,21 @@ class DesignEmitter : private EmitShared, private Emitter {
 public:
     // `facts` are what analyze() found of `mod`, whose types say which storage has a z word
     // (mark_never_z).
-    DesignEmitter(const Module& mod, DesignFacts facts, llvm::LLVMContext& ctx, llvm::Module& llmod,
-                  const SimulationConfig& config, const LocResolver& resolve)
-      : EmitShared{ .mod = mod, .ctx = ctx, .root_env = { .llmod = llmod, .is_root = true }, .config = config,
-                    .resolve = resolve }
+    DesignEmitter(const Module&           mod,
+                  DesignFacts             facts,
+                  llvm::LLVMContext&      ctx,
+                  llvm::Module&           llmod,
+                  const SimulationConfig& config,
+                  const LocResolver&      resolve)
+      : EmitShared{ .mod      = mod,
+                    .ctx      = ctx,
+                    .root_env = { .llmod = llmod, .is_root = true },
+                    .config   = config,
+                    .resolve  = resolve }
       , Emitter(static_cast<EmitShared&>(*this))
       , facts_(std::move(facts))
-      , tree_(mod) {}
+      , tree_(mod)
+      , nba_(mod, facts_) {}
 
     void run();
 
@@ -53,7 +61,10 @@ private:
 
     void assign_id_fields();
 
-    ModuleEnv& unit_env(const Anchor& a);
+    ModuleEnv& unit_env(uint32_t anchor);
+
+    // The name of the state struct, without its suffix.
+    std::string unit_name(uint32_t anchor) const;
 
     // Every site that decides where an instance's group, subroutine or entry goes asks here,
     // so callers and callees agree on the module.
@@ -65,8 +76,7 @@ private:
 
     llvm::StructType* slot_type(uint32_t width, bool four_state, bool has_z);
     DynElem elem_desc(Ref elem_type);
-    DynElem dynarr_elem(Ref array_type);
-    ContainerFmt container_fmt(Ref container_type);
+    DynElem           dynarr_elem(Ref array_type);
 
     // -- Garbage collection --
 
@@ -78,13 +88,14 @@ private:
 
     void collect_elem_leaves(Ref type, uint64_t base, std::vector<llvm::Constant*>& out);
 
-    llvm::ConstantStruct* elem_ops_init(Ref elem_type);
-    llvm::Constant*       elem_ops_for(Ref elem_type);
-    llvm::Constant*       elem_ops_global(Ref container_type);
-
-    llvm::Constant* queue_elem_ops(Ref elem_type);
+    llvm::GlobalVariable* elem_constant(llvm::Constant* value, const char* name);
+    llvm::Constant* elem_ops_for(Ref elem_type);
+    llvm::Constant* elem_ops_global(Ref container_type);
+    llvm::Constant*       elem_scalar_global(Ref container_type);
 
     llvm::Constant* chg_shared_slot(uint32_t k);
+
+    LeafShape leaf_shape(Ref type);
 
     llvm::StructType* agg_leaf_slot_ty(Ref type);
 
@@ -127,7 +138,11 @@ private:
                                std::vector<GcContainer>& out);
     void fill_agg_leaf(LValueInfo& lv);
 
-    void collect_static_leaves(Ref type, std::vector<uint32_t>& path, std::vector<AggLeaf>& out);
+    void collect_shadow(Ref                      type,
+                        std::span<const NbaLeaf> plan,
+                        uint32_t&                next,
+                        std::vector<uint32_t>&   path,
+                        std::vector<ShadowLeaf>& out);
 
     Guarded agg_member(Guarded lv, uint32_t field_index);
 
@@ -137,10 +152,36 @@ private:
     const StateRegion& region_of(uint32_t anchor) const;
     llvm::StructType*  region_ty(const StateRegion& region, const std::string& name);
 
-    void build_state_types();
+    llvm::StructType* state_ty(uint32_t anchor) const {
+        return state_tys_.of(*layout_, anchor);
+    }
+    llvm::GlobalVariable* state_gv(uint32_t anchor) const {
+        return anchor == SignalSlot::no_anchor ? state_global_ : state_gvs_[anchor];
+    }
+
+    const RecordLayout& record_layout(uint32_t anchor) const {
+        return records_->layouts()[records_->of(anchor)];
+    }
+    llvm::StructType* record_ty(uint32_t anchor) const {
+        return record_tys_.records[records_->of(anchor)];
+    }
+
+    StateTypes state_types(const StateLayout& layout);
+
+    // Gives each signal its place.
+    void place_signals(const StateLayout& layout, const StateTypes& types);
+
     void build_shadow_types();
 
-    void classify_intra_target(const Ir& ir, Index lv_idx, const NbaTarget& t);
+    // The parts of an instance record that this design needs.
+    RecordPlan::Uses record_uses() const;
+
+    RecordTypes record_types(const StateLayout& layout,
+                             const StateTypes&  states,
+                             const PortPlan&    ports,
+                             const RecordPlan&  records);
+
+    void classify_intra_target(const NbaTarget& t);
 
     void classify_ordered_plain(const Ir& ir);
 
@@ -163,11 +204,12 @@ private:
 
     std::vector<PortFacts> port_facts() const;
 
-    llvm::GlobalVariable* anchor_shadow_base(Anchor& a);
+    llvm::GlobalVariable* anchor_shadow_base(uint32_t anchor);
 
     void emit_state_global();
 
-    llvm::GlobalVariable* ensure_ctx(Anchor& a);
+    // The record of an instance, made on first use.
+    llvm::GlobalVariable* ensure_ctx(uint32_t anchor);
 
     uint32_t process_anchor(const Process& p) const;
 
@@ -183,7 +225,12 @@ private:
 
     llvm::Function* declare_function(FunctionId id);
 
-    llvm::Function* declare_task(FunctionId id);
+    const Signature& signature(FunctionId id) const {
+        assert(!mod_.function(id).is_dpi && "an import follows C's convention");
+        return signatures_[static_cast<uint32_t>(id)];
+    }
+
+    llvm::FunctionType* function_ty(const Signature& sig);
 
     uint32_t subroutine_anchor(const Function& f) const;
 
@@ -192,12 +239,6 @@ private:
     llvm::Function* vtable_entry(FunctionId fid);
 
     void reserve_export_records();
-
-    uint32_t formal_param_count(const Function& f, size_t k) const;
-
-    std::vector<uint32_t> param_indices(const Function& f) const;
-
-    uint32_t task_record_param(const Function& f) const;
 
     // -- Tasks --
 
@@ -257,8 +298,6 @@ private:
     WaitCounts wait_counts() const;
 
     void build_wait_queues();
-
-    void build_records();
 
     void compute_subscription_order();
 
@@ -405,7 +444,7 @@ private:
 
     llvm::Constant* root_state_initializer();
 
-    llvm::Constant* scope_state_initializer(const Anchor& a);
+    llvm::Constant* scope_state_initializer(uint32_t anchor);
 
     llvm::Constant* const_agg(Ref type, llvm::Type* storage, std::span<const uint8_t>& cursor);
     llvm::Constant* const_data_init(const SignalSlot& s, Ref const_data);
@@ -445,7 +484,18 @@ private:
 
     uint32_t str_buf_idx(Signal sig) const;
 
-    uint32_t agg_max_leaf_bytes(Ref type);
+    // Whether a queue has records for a leaf, and whether one of them is for some bits only.
+    struct LeafUse {
+        bool held;
+        bool partial;
+    };
+    void collect_leaf_shapes(Ref                                         type,
+                             std::span<const NbaLeaf>                    plan,
+                             uint32_t&                                   next,
+                             llvm::function_ref<LeafUse(const NbaLeaf&)> use,
+                             std::vector<RecordShape>&                   out);
+
+    void plan_leaf_shapes(Signal sig);
 
     llvm::StructType* agg_rec_ty(const SignalSlot& s);
 
@@ -513,16 +563,17 @@ private:
     SchedState sched_state_;
     // Built in run(), from the analysis results.
     std::optional<DesignQueries> queries_;
-    // Definition-unit envs and their modules, keyed by definition state-struct
-    // identity (one unit per elaborated definition content).
+    // The modules of the units, by unit; an instance of no unit goes by its StateLayout region.
     std::vector<std::unique_ptr<ModuleEnv>>                       unit_envs_;
     std::vector<std::unique_ptr<llvm::Module>>                    unit_modules_;
-    std::map<std::pair<uint32_t, llvm::StructType*>, ModuleEnv*> unit_env_of_;
+    std::map<std::pair<uint32_t, uint32_t>, ModuleEnv*>           unit_env_of_;
     std::vector<std::array<uint32_t, kIdFamilies>> id_val_;
     // Known once the wait queues are.
     std::optional<PortPlan>        ports_;
     std::optional<RecordPlan>      records_;
-    std::vector<llvm::StructType*> port_tys_; // by PortLayout::index
+    RecordTypes                        record_tys_;
+    std::vector<llvm::GlobalVariable*> record_gvs_;   // by instance; null until ensure_ctx
+    std::vector<UsedImports>           used_imports_; // by instance
     // The body being lowered, else null. The functions emitted for it (its commit functions,
     // a helper made on first use) count as it.
     LoweredBody* recording_ = nullptr;
@@ -559,9 +610,8 @@ private:
     // The root thunk of each vtable entry that belongs to an instance, by FunctionId
     // (vtable_entry).
     ankerl::unordered_dense::map<uint32_t, llvm::Function*> vtable_thunks_;
-    // The root `%clotho.state` struct: unscoped signals only (instance scopes
-    // own their own state globals, see Anchor::state_gv).
-    llvm::StructType*       state_ty_ = nullptr;
+    StateTypes                                              state_tys_;
+    std::vector<llvm::GlobalVariable*>                      state_gvs_; // by instance
     // The NBA shadow struct (valid iff non-null) and its standalone global.
     llvm::StructType*       shadow_ty_     = nullptr;
     llvm::GlobalVariable*   shadow_global_ = nullptr;
@@ -572,8 +622,7 @@ private:
     // Slot-type memo, one `{ iW }` / `{ i(2W)[, iW] }` per (width, domain, has_z).
     std::vector<std::tuple<uint32_t, bool, bool, llvm::StructType*>> slot_types_;
     std::vector<SignalSlot> slots_;
-    // One per instance, numbered as in tree_; symbols created by emit_state_global.
-    std::vector<Anchor> anchors_;
+    std::vector<Shadow>                                              shadows_; // by instance
     // Twin sets (process indices) recorded by report_dedup_stat under
     // `--stat=dedup-sets`, compared post-lowering by report_dedup_shapes.
     std::vector<std::vector<uint32_t>> shape_sets_;
@@ -590,6 +639,7 @@ private:
     // Whole-design analysis results, computed once at the top of run() and read by every stage.
     DesignFacts        facts_;
     const InstanceTree tree_;
+    const NbaPlan      nba_;
     // Known once the schedule groups are.
     std::optional<StateLayout> layout_;
     // The per-instruction claims of each body the x/z audit checks, keyed by the
@@ -635,12 +685,16 @@ private:
     std::vector<std::string>                            dpi_scope_names_;
     ankerl::unordered_dense::map<std::string, uint32_t> dpi_scope_index_;
     std::vector<int32_t>  vcd_index_;
+    // By instance: the dump index of its first signal, or -1.
+    std::vector<int32_t> first_vcd_;
     // 1 = named by a scope alias; 2 = registered hidden (dumped under the alias name only).
     std::vector<uint8_t> vcd_hidden_;
     // Every function the three caches above hold, in whichever module: the helpers the
     // shared-code check compares by their code (CodeText::Helpers).
     ankerl::unordered_dense::set<const llvm::Function*> module_helpers_;
 
+    // By FunctionId; an import (LRM 35.5) follows C's convention, and its entry is empty.
+    std::vector<Signature>       signatures_;
     std::vector<llvm::Function*> fn_decls_;
     // The record TYPES are module-lived. `join` uses the short { count, parent };
     // join_any / join_none use { count, parent, wake_at, refs }.
@@ -659,7 +713,6 @@ private:
     bool design_uses_event_triggers_ = false;
     bool design_uses_intra_event_objs_ = false;
 
-    uint32_t                n_nba_  = 0; // distinct NBA-target signals
     std::vector<Signal>     array_nba_sigs_;
     std::vector<Signal>     agg_nba_sigs_;
     std::vector<Signal>     handle_nba_sigs_;

@@ -1,0 +1,7 @@
+real at 1
+shortreal at 3
+string at 5
+enum at 7
+handle at 9
+structure member at 11
+array element at 13

@@ -1,0 +1,9 @@
+high at tick 2, nexttime [3]: pass=0 fail=1
+high at tick 2, s_nexttime [2]: pass=1 fail=0
+high at tick 2, nexttime [70]: pass=0 fail=1
+high at tick 3, nexttime [3]: pass=1 fail=0
+high at tick 3, s_nexttime [2]: pass=0 fail=1
+high at tick 3, nexttime [70]: pass=0 fail=1
+high at tick 70, nexttime [3]: pass=0 fail=1
+high at tick 70, s_nexttime [2]: pass=0 fail=1
+high at tick 70, nexttime [70]: pass=1 fail=0

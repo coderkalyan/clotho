@@ -1,0 +1,3 @@
+program inout w=1001x
+program output y=1001x
+design w=1001x

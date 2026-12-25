@@ -1,0 +1,4 @@
+$signed(15 + 2) = 01
+$unsigned(15 + 2) = 01
+signed'(15 + 2) = 01
+unsigned'(15 + 2) = 01

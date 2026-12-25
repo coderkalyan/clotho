@@ -1,0 +1,4 @@
+0 after fork: x=0
+0 after true wait: x=0
+0 after blocking wait: x=1
+0 after #0: x=2

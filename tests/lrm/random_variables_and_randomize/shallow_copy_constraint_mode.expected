@@ -1,0 +1,3 @@
+copy kx=1 ky=0
+original kx=1 ky=1
+copy kx=1 ky=0

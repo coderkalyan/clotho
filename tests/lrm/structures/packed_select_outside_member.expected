@@ -1,0 +1,5 @@
+write above 0000
+write below 0000
+write across 0c00
+read above x
+read below x

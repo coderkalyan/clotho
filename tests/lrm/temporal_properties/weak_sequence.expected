@@ -1,0 +1,6 @@
+two matches, weak: pass=1 fail=0
+two matches, strong: pass=1 fail=0
+only the longer match, weak: pass=1 fail=0
+only the longer match, strong: pass=1 fail=0
+b too late, weak: pass=0 fail=1
+b too late, strong: pass=0 fail=1

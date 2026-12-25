@@ -1,0 +1,5 @@
+same: 1 0 1 0
+other: 0 1 0 1
+event, null: 0 1 0 1
+null, null: 1 0 1 0
+both null: 1 0 1 0

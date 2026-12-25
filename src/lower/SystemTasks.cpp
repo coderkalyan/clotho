@@ -12,7 +12,7 @@ namespace clotho::lower {
 // plusargs / file contents / $random are not constant-evaluable; Full allows
 // a runtime-computed command. Default-off is a deliberate, security-motivated
 // deviation from LRM compliance (docs/LRM_NOTES.md, note 29).
-ir::Index Lowerer::lower_system_call(const CallExpression& call, ir::Builder& b) {
+ir::Index Lowerer::lower_system_call(const CallExpression& call, hir::Builder& b) {
     const ir::SourceLoc l    = loc(call);
     const auto          args = call.arguments();
     if (args.size() > 1) {
@@ -44,7 +44,7 @@ ir::Index Lowerer::lower_system_call(const CallExpression& call, ir::Builder& b)
 // exactly the design's top-module instances (so the request equals the whole
 // design). A level > 0 limits hierarchy depth and any other scope / variable
 // argument selects a subset; both are refused rather than dumping the wrong set.
-void Lowerer::lower_dumpvars(const CallExpression& call, ir::Builder& b) {
+void Lowerer::lower_dumpvars(const CallExpression& call, hir::Builder& b) {
     const auto args = call.arguments();
     if (!args.empty()) {
         const std::optional<int32_t> level = try_const_int(*args[0]);
@@ -95,7 +95,7 @@ void Lowerer::lower_dumpvars(const CallExpression& call, ir::Builder& b) {
 // the runtime takes. The operand widens by its own signedness (LRM 11.8.3, as
 // coerce does): an unsigned `reg [7:0]` holding 200 is address 200, not -56. It
 // keeps its domain, so the backend can still see an x or z bit.
-ir::Index Lowerer::lower_address_arg(const Expression& expr, ir::Builder& b) {
+ir::Index Lowerer::lower_address_arg(const Expression& expr, hir::Builder& b) {
     const ir::Ref i64 = make_int_type(64, expr.type->isFourState());
     return coerce(lower_expr(expr, b), *expr.type, i64, b, loc(expr));
 }
@@ -151,7 +151,7 @@ bool Lowerer::is_mem_target_shape(const Expression& e) {
 // A slice of a queue differs in that its bounds are runtime values and clip to the
 // queue (LRM 7.10.1), so it is the queue plus the first and last index it selects, and
 // the backend finds the elements that are left (kMemSliceQueue).
-Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, ir::Builder& b) {
+Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, hir::Builder& b) {
     MemTarget t;
     t.type = lower_type(*e.type);
     if (e.kind == ExpressionKind::RangeSelect) {
@@ -186,7 +186,7 @@ Lowerer::MemTarget Lowerer::lower_mem_target(const Expression& e, ir::Builder& b
 // any integral expression and can spell `$`, the last index of `q`. It widens by its own
 // signedness, with room for the arithmetic of an indexed slice, so that an x or z bit and a
 // negative bound keep their meaning; `$` is a signed `int`.
-void Lowerer::lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, ir::Builder& b) {
+void Lowerer::lower_queue_slice_target(const RangeSelectExpression& rs, MemTarget& t, hir::Builder& b) {
     t.target    = lower_lvalue(rs.value(), b, Access::Write);
     t.base_type = lower_type(*rs.value().type);
     t.slice     = ir::kMemSliceQueue;
@@ -200,7 +200,7 @@ void Lowerer::lower_queue_slice_target(const RangeSelectExpression& rs, MemTarge
 // signed `int`), so a negative or unsigned-narrow bound keeps its value; an x or z bit stays in
 // it, for the backend to make the slice empty. The far end of an indexed slice is computed in a
 // type that holds the sum of two operands.
-std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExpression& rs, ir::Builder& b) {
+std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExpression& rs, hir::Builder& b) {
     const ir::SourceLoc l = loc(rs);
     struct Operand {
         ir::Index     value;
@@ -227,11 +227,11 @@ std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExp
     const ir::Ref   wide  = make_int_type(width + 2, four);
     const ir::Index base  = widen(first, width, four);
     const ir::Index count = widen(last, width, four);
-    const ir::Index nm1   = b.binary(ir::Inst::Tag::Sub, count, b.constant(module_.pool.put_int(wide, 1), l), l);
+    const ir::Index nm1   = b.binary(hir::Inst::Tag::Sub, count, b.constant(module_.pool.put_int(wide, 1), l), l);
     if (rs.getSelectionKind() == RangeSelectionKind::IndexedUp) {
-        return { base, b.binary(ir::Inst::Tag::Add, base, nm1, l) };
+        return { base, b.binary(hir::Inst::Tag::Add, base, nm1, l) };
     }
-    return { b.binary(ir::Inst::Tag::Sub, base, nm1, l), base };
+    return { b.binary(hir::Inst::Tag::Sub, base, nm1, l), base };
 }
 
 // $readmemh / $readmemb (LRM §21.4): load a file into an unpacked-array memory.
@@ -245,7 +245,7 @@ std::pair<ir::Index, ir::Index> Lowerer::lower_queue_bounds(const RangeSelectExp
 // array. The filename is a string literal, string-typed expression, or integral value
 // holding packed ASCII (LRM §21.4), and the optional address bounds are general
 // runtime values.
-void Lowerer::lower_readmem(const CallExpression& call, bool hex, ir::Builder& b) {
+void Lowerer::lower_readmem(const CallExpression& call, bool hex, hir::Builder& b) {
     const auto args = call.arguments();
     if (args.size() < 2 || args.size() > 4) {
         internal_error("internal: $readmem requires 2 to 4 arguments");
@@ -288,7 +288,7 @@ void Lowerer::lower_readmem(const CallExpression& call, bool hex, ir::Builder& b
 // arguments the format returns to the defaults of Table 20-3: the smallest time
 // precision of the design (the unit the runtime seeds at startup), precision 0, a
 // null suffix and a field width of 20.
-void Lowerer::lower_timeformat(const CallExpression& call, ir::Builder& b) {
+void Lowerer::lower_timeformat(const CallExpression& call, hir::Builder& b) {
     const auto          args = call.arguments();
     const ir::SourceLoc l    = loc(call);
     if (args.empty()) {
@@ -326,7 +326,7 @@ void Lowerer::lower_timeformat(const CallExpression& call, ir::Builder& b) {
 // for a scope (LRM §21.3.1.2). With no argument the scope is the calling
 // module, whose path is read at run time like %m's; the timescale is a
 // compile-time constant, and so is the path of a scope the argument names.
-void Lowerer::lower_printtimescale(const CallExpression& call, ir::Builder& b) {
+void Lowerer::lower_printtimescale(const CallExpression& call, hir::Builder& b) {
     ScopeName                       path = instance_scope();
     std::optional<slang::TimeScale> ts   = effective_time_scale(*scope_, tick_fs_ != 0);
     if (!path.in_instance && path.text.empty()) {
@@ -413,10 +413,10 @@ void Lowerer::lower_printtimescale(const CallExpression& call, ir::Builder& b) {
 // the ceiling of its own sign, -INT64_MAX and INT64_MAX.
 ir::Index Lowerer::saturating_ticks(ir::Index     scaled,
                                     uint64_t      tick_mul,
-                                    ir::Builder&  b,
+                                    hir::Builder& b,
                                     ir::SourceLoc l,
                                     bool          is_signed) {
-    using T                    = ir::Inst::Tag;
+    using T                    = hir::Inst::Tag;
     const ir::Ref      ty      = make_int_type(64, false);
     constexpr uint64_t ceiling = INT64_MAX;
     const uint64_t     mul     = std::max<uint64_t>(tick_mul, 1);
@@ -445,7 +445,7 @@ ir::Index Lowerer::saturating_ticks(ir::Index     scaled,
 // the unit is always an exact multiple of the tick (LRM §3.14), so no rounding is
 // needed. The result is always a 64-bit unsigned tick count for an integral amount,
 // and 0 for one with an unknown bit (LRM 9.4.1, below).
-ir::Index Lowerer::scaled_delay(const Expression& amount, ir::Builder& b) {
+ir::Index Lowerer::scaled_delay(const Expression& amount, hir::Builder& b) {
     const ir::SourceLoc l   = loc(amount);
     const ir::Ref       u64 = make_int_type(64, false);
 
@@ -470,7 +470,7 @@ ir::Index Lowerer::scaled_delay(const Expression& amount, ir::Builder& b) {
         if (unit_over_prec > 1) {
             const ir::Index m =
               b.constant(module_.pool.put_real(module_.pool.real_type, static_cast<double>(unit_over_prec)), l);
-            scaled = b.binary(ir::Inst::Tag::FMul, rv, m, l);
+            scaled = b.binary(hir::Inst::Tag::FMul, rv, m, l);
         }
         return saturating_ticks(scaled, prec_over_tick_, b, l);
     }
@@ -498,7 +498,7 @@ ir::Index Lowerer::scaled_delay(const Expression& amount, ir::Builder& b) {
     ir::Index       ticks = coerce(amt, *amount.type, u64, b, l);
     if (amount.type->isFourState()) {
         ticks =
-          b.select(b.unary(ir::Inst::Tag::IsUnknown, amt, l), b.constant(module_.pool.put_int(u64, 0), l), ticks, l);
+          b.select(b.unary(hir::Inst::Tag::IsUnknown, amt, l), b.constant(module_.pool.put_int(u64, 0), l), ticks, l);
     }
     if (time_mul_ <= 1) {
         return ticks;
@@ -509,9 +509,9 @@ ir::Index Lowerer::scaled_delay(const Expression& amount, ir::Builder& b) {
     // module is 2**61 * 1000 ticks, whose low 64 bits are 0, and a negative amount
     // is 2**64 - 1 units. Neither may fire early. A constant amount folds away.
     const ir::Index limit = b.constant(module_.pool.put_int(u64, UINT64_MAX / time_mul_), l);
-    const ir::Index huge  = b.binary(ir::Inst::Tag::UGt, ticks, limit, l);
-    return b.select(huge, b.constant(module_.pool.put_int(u64, UINT64_MAX), l),
-                    b.binary(ir::Inst::Tag::Mul, ticks, mul, l), l);
+    const ir::Index huge  = b.binary(hir::Inst::Tag::UGt, ticks, limit, l);
+    return b.select(
+      huge, b.constant(module_.pool.put_int(u64, UINT64_MAX), l), b.binary(hir::Inst::Tag::Mul, ticks, mul, l), l);
 }
 
 // Lower a string-valued system-task argument (a $fopen filename / mode, a
@@ -521,9 +521,12 @@ ir::Index Lowerer::scaled_delay(const Expression& amount, ir::Builder& b) {
 // value is packed. A genuine dynamic-string value is lowered to its rt_string
 // handle — the backend (spill_ascii_arg / $readmem / $dumpfile) reads its
 // bytes in natural order via rt_string_data/len, so both forms are accepted.
-ir::Index Lowerer::lower_string_arg(const Expression& expr, ir::Builder& b) {
+// A cast the design writes stays: its value is a string, which has no x, z or
+// NUL (LRM 6.16).
+ir::Index Lowerer::lower_string_arg(const Expression& expr, hir::Builder& b) {
     const Expression* e = &expr;
-    while (e->kind == ExpressionKind::Conversion && e->type->getCanonicalType().isString()) {
+    while (e->kind == ExpressionKind::Conversion && e->type->getCanonicalType().isString() &&
+           e->as<ConversionExpression>().isImplicit()) {
         e = &e->as<ConversionExpression>().operand();
     }
     return lower_expr(*e, b);
@@ -582,7 +585,7 @@ std::vector<char> Lowerer::scan_conversion_chars(std::string_view fmt) {
 // Lower $fscanf / $sscanf (LRM §21.3.4): the source is the first argument (an
 // FD for $fscanf, a string for $sscanf), the format is the second (a string
 // literal), and the rest are output lvalues, one per conversion.
-ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, hir::Builder& b, ir::SourceLoc l) {
     const auto args = call.arguments();
     if (args.size() < 2) {
         internal_error("internal: $fscanf / $sscanf requires a source and a format string");
@@ -603,46 +606,86 @@ ir::Index Lowerer::lower_scanf(const CallExpression& call, bool is_sscanf, ir::B
                     std::to_string(out_args.size()) + " output argument(s)");
     }
     // The source lowers as a value (FD) or a packed string ($sscanf).
-    const ir::Index        source = is_sscanf ? lower_string_arg(*args[0], b) : lower_expr(*args[0], b);
-    std::vector<ir::Place> outs;
-    outs.reserve(out_args.size());
+    const ir::Index         source = is_sscanf ? lower_string_arg(*args[0], b) : lower_expr(*args[0], b);
+    std::vector<AssignTarget> targets;
+    std::vector<ir::Place>    temps;
+    targets.reserve(out_args.size());
+    temps.reserve(out_args.size());
     for (size_t k = 0; k < out_args.size(); ++k) {
-        const Expression* a = out_args[k];
-        // The scan engine writes every conversion as must/may plane words
-        // (rt_scan_arg), and a real slot holds an IEEE-754 double -- the parsed
-        // bits would land in its mantissa and the design would read a silently
-        // wrong number ($sscanf("12", "%d", r) left r at 0.000000 and still
-        // returned 1). The clause's own real conversions (%f/%e/%g) are already
-        // refused by scan_conversion_chars, so this closes the integral spelling
-        // of the same gap. Same guard, same reason, as $value$plusargs's.
-        if (a->type->isFloating()) {
+        const Expression&       actual = unwrap_lvalue_elem(*out_args[k]);
+        const slang::ast::Type& type   = actual.type->getCanonicalType();
+        // TODO: a real destination (LRM 21.3.4.3); the scan engine has no real conversion.
+        if (type.isFloating()) {
             unsupported("$fscanf / $sscanf into a real variable is not supported");
         }
-        // A `string` object destination: %s assigns the token verbatim (LRM
-        // 21.3.4.3: "The string format specifier %s (or %S) may be used to
-        // read into a variable of integral, unpacked array of byte, or string
-        // data types"), and any other conversion stores its value as an
-        // integral-to-string assignment (LRM 6.16), sized like an unsized literal
-        // (docs/LRM_NOTES.md): the scan engine does both.
-        // An unpacked aggregate destination. The integer specifiers "shall not
-        // be used with any unpacked aggregate data type" (LRM 21.3.4.3). For %s,
-        // the flat plane store the engine does would land the token
-        // right-justified -- reversed across the elements of the clause's own
-        // sanctioned "unpacked array of byte" form ($sscanf("hello", "%s", b)
-        // put 'o' in b[0]) -- so either pairing was a silent wrong answer.
-        // TODO: %s into an unpacked array of byte needs an element-ordered
-        // store (a descriptor variant like the string one).
-        const slang::ast::Type& ct = a->type->getCanonicalType();
-        if (ct.isUnpackedArray() || ct.isUnpackedStruct() || ct.isUnpackedUnion()) {
+        // The integer specifiers "shall not be used with any unpacked aggregate data type"
+        // (LRM 21.3.4.3).
+        // TODO: %s into an unpacked array of byte.
+        if (type.isUnpackedArray() || type.isUnpackedStruct() || type.isUnpackedUnion()) {
             if (convs[k] != 's') {
                 illegal(std::string("$fscanf / $sscanf conversion %") + convs[k] +
                         " shall not read into an unpacked aggregate destination (LRM 21.3.4.3)");
             }
             unsupported("$fscanf / $sscanf into an unpacked aggregate destination is not supported");
         }
-        outs.push_back(lower_lvalue(*a, b, Access::Write));
+        // What is left has no number or text to hold: a handle, an event, a chandle or a virtual interface.
+        if (!type.isIntegral() && !type.isString()) {
+            illegal("$fscanf / $sscanf shall not read into a variable of type '" + actual.type->toString() +
+                    "' (LRM 21.3.4.3)");
+        }
+        // TODO: %s into a select: the LRM does not say how the token is justified or cut.
+        if (convs[k] == 's' && is_packed_select(actual)) {
+            unsupported(
+              "$fscanf / $sscanf %s into a bit-select or part-select target is not supported (the LRM does not "
+              "define how the token is justified or cut)");
+        }
+        targets.push_back(bind_target(actual, b));
+        temps.push_back(make_arg_temp(value_temp_type(actual), b, loc(actual)));
     }
-    return b.scanf(source, is_sscanf, fmt, outs, std::string_view(convs.data(), convs.size()), l);
+    const ir::Index matched = b.scanf(source, is_sscanf, fmt, temps, l);
+    // The conversions that ran are those of the first `matched` arguments (LRM 21.3.4.3).
+    for (size_t k = 0; k < targets.size(); ++k) {
+        write_task_result_if_above(matched, static_cast<uint32_t>(k), targets[k], temps[k], b, l);
+    }
+    return matched;
+}
+
+// Whether `e` names fewer bits than the packed value it selects from has.
+bool Lowerer::is_packed_select(const Expression& e) {
+    const Expression* base = nullptr;
+    switch (e.kind) {
+        case ExpressionKind::ElementSelect:
+            base = &e.as<ElementSelectExpression>().value();
+            break;
+        case ExpressionKind::RangeSelect:
+            base = &e.as<RangeSelectExpression>().value();
+            break;
+        case ExpressionKind::MemberAccess:
+            base = &e.as<MemberAccessExpression>().value();
+            break;
+        default:
+            return false;
+    }
+    return base->type->isIntegral() && (base->type->getBitWidth() != e.type->getBitWidth() || is_packed_select(*base));
+}
+
+// The type of the temporary for a number: the actual's own.
+ir::Ref Lowerer::value_temp_type(const Expression& actual) {
+    return actual.type->isString() ? module_.pool.string_type
+                                   : make_int_type(actual.type->getBitWidth(), actual.type->isFourState());
+}
+
+// The type of the temporary for text: a vector of whole bytes for an integral actual, whose
+// low bits the actual takes (LRM 5.9), else a string.
+ir::Ref Lowerer::text_temp_type(const Expression& actual) {
+    if (!actual.type->isIntegral()) {
+        if (!actual.type->isString() && !is_unpacked_array(actual)) {
+            // TODO: a dynamic array or queue of byte.
+            unsupported("a system task that writes text into a dynamic array or queue of byte is not supported");
+        }
+        return module_.pool.string_type;
+    }
+    return make_int_type((actual.type->getBitWidth() + 7) / 8 * 8, /*is_four=*/false);
 }
 
 // Collect an enum type's members in declaration order (LRM 6.19: the order
@@ -657,27 +700,32 @@ std::vector<Lowerer::EnumMember> Lowerer::enum_members(const slang::ast::EnumTyp
 }
 
 Lowerer::EnumNameTable Lowerer::enum_name_table(const slang::ast::EnumType& et) {
-    // Each member value becomes its must-plane bytes ((width+7)/8), so a base
-    // wider than 64 bits round-trips; the runtime byte-compares.
+    // Each member value becomes three planes of (width+7)/8 bytes each, little
+    // endian: its 1 bits, its x or z bits and its z bits. The runtime
+    // byte-compares, so a value matches a member only when every x and z bit
+    // does (LRM 6.19.5.6), at any width.
     const std::vector<EnumMember> members = enum_members(et);
     const uint32_t                width   = et.bitWidth;
-    const uint32_t                vbytes  = (width + 7) / 8;
-    const uint32_t                words   = (width + 63) / 64;
+    const uint32_t                pbytes  = (width + 7) / 8;
     EnumNameTable                 tbl;
     tbl.valbufs.reserve(members.size());
     tbl.rows.reserve(members.size());
+    const ir::Ref        four = make_int_type(width, true);
+    const uint32_t       pb   = ir::plane_bytes(width);
+    std::vector<uint8_t> image;
     for (const EnumMember& m : members) {
-        const slang::SVInt&   v      = m.value;
-        const uint64_t*       raw    = v.getRawPtr();
-        const bool            unk    = v.hasUnknown();
-        const uint32_t        vwords = (static_cast<uint32_t>(v.getBitWidth()) + 63) / 64;
-        std::vector<uint64_t> vplane(std::max(words, vwords), 0);
-        for (uint32_t i = 0; i < vwords; ++i) {
-            // VPI aval (must plane): value bits, with unknown bits cleared.
-            vplane[i] = unk ? (raw[i] ^ raw[vwords + i]) : raw[i];
+        // The constant's image holds two planes of `pb` bytes, `a` and `b`: x is
+        // a 1 under b and z is a 0 under b.
+        image.clear();
+        append_svint_bytes(m.value, four, image);
+        std::vector<uint8_t> vb(size_t{ 3 } * pbytes, 0);
+        for (uint32_t i = 0; i < pbytes; ++i) {
+            const uint8_t a    = image[i];
+            const uint8_t x    = image[pb + i];
+            vb[i]              = a & ~x;
+            vb[pbytes + i]     = x;
+            vb[2 * pbytes + i] = x & ~a;
         }
-        std::vector<uint8_t> vb(vbytes, 0);
-        std::memcpy(vb.data(), vplane.data(), vbytes);
         tbl.valbufs.push_back(std::move(vb));
         tbl.rows.push_back({ std::span<const uint8_t>(tbl.valbufs.back()), m.name });
     }
@@ -688,7 +736,7 @@ Lowerer::EnumNameTable Lowerer::enum_name_table(const slang::ast::EnumType& et) 
 ir::Index Lowerer::lower_enum_method(std::string_view            name,
                                      const slang::ast::EnumType& et,
                                      const CallExpression&       call,
-                                     ir::Builder&                b,
+                                     hir::Builder&               b,
                                      ir::SourceLoc               l) {
     const std::vector<EnumMember> members = enum_members(et);
     const ir::Ref                 base_ty = lower_type(et);
@@ -755,7 +803,7 @@ ir::Index Lowerer::lower_enum_method(std::string_view            name,
             for (size_t i = members.size(); i-- > 0;) {
                 const ir::Index memberc = member_value(i);
                 const ir::Index targetc = member_value(static_cast<size_t>(wrap(static_cast<int64_t>(i) + delta)));
-                const ir::Index eq      = b.binary(ir::Inst::Tag::CaseEq, recv, memberc, l);
+                const ir::Index eq      = b.binary(hir::Inst::Tag::CaseEq, recv, memberc, l);
                 res                     = b.select(eq, targetc, res, l);
             }
             return res;
@@ -770,20 +818,21 @@ ir::Index Lowerer::lower_enum_method(std::string_view            name,
         const ir::Index count    = position(num);
         ir::Index       pos      = count;
         for (size_t i = 0; i < members.size(); ++i) {
-            const ir::Index eq = b.binary(ir::Inst::Tag::CaseEq, recv, member_value(i), l);
+            const ir::Index eq = b.binary(hir::Inst::Tag::CaseEq, recv, member_value(i), l);
             pos                = b.select(eq, position(static_cast<int64_t>(i)), pos, l);
         }
         const ir::Index n    = b.convert(lower_expr(*call.arguments()[1], b), u64, /*sign_extend=*/false, l);
-        const ir::Index by   = b.binary(ir::Inst::Tag::UMod, n, count, l);
+        const ir::Index by   = b.binary(hir::Inst::Tag::UMod, n, count, l);
         // The Nth previous is the (num - N mod num)th next.
-        const ir::Index move = next ? by : b.binary(ir::Inst::Tag::Sub, count, by, l);
-        const ir::Index to   = b.binary(ir::Inst::Tag::UMod, b.binary(ir::Inst::Tag::Add, pos, move, l), count, l);
+        const ir::Index move = next ? by : b.binary(hir::Inst::Tag::Sub, count, by, l);
+        const ir::Index to   = b.binary(hir::Inst::Tag::UMod, b.binary(hir::Inst::Tag::Add, pos, move, l), count, l);
         ir::Index       res  = default_value();
         for (size_t j = members.size(); j-- > 0;) {
-            res = b.select(b.binary(ir::Inst::Tag::Eq, to, position(static_cast<int64_t>(j)), l), member_value(j), res, l);
+            res =
+              b.select(b.binary(hir::Inst::Tag::Eq, to, position(static_cast<int64_t>(j)), l), member_value(j), res, l);
         }
         // `pos == num` is the receiver matching no member, whose answer is the default.
-        return b.select(b.binary(ir::Inst::Tag::Ne, pos, count, l), res, default_value(), l);
+        return b.select(b.binary(hir::Inst::Tag::Ne, pos, count, l), res, default_value(), l);
     }
 
     // LRM 6.19.2-6.19.5 defines six enum methods -- first, last, next, prev,
@@ -841,7 +890,7 @@ std::optional<uint32_t> Lowerer::count_control_class(const Expression& ctrl) {
 // constant. A constant operand folds in slang and never reaches here.
 ir::Index Lowerer::lower_bit_query(std::string_view      name,
                                    const CallExpression& call,
-                                   ir::Builder&          b,
+                                   hir::Builder&         b,
                                    const ir::SourceLoc   l) {
     const auto    args = call.arguments();
     const ir::Ref i32  = make_int_type(32, false);
@@ -855,9 +904,10 @@ ir::Index Lowerer::lower_bit_query(std::string_view      name,
         if (!is_string_expr(*args[0])) {
             return b.convert(bits_of_expr(*args[0], b, l), lower_type(*call.type), call.type->isSigned(), l);
         }
-        const ir::Index len   = b.unary(ir::Inst::Tag::StrLen, lower_expr(*args[0], b), l);
+        const ir::Index len   = b.unary(hir::Inst::Tag::StrLen, lower_expr(*args[0], b), l);
         const ir::Index eight = b.constant(module_.pool.put_int(i32, 8), l);
-        return b.convert(b.binary(ir::Inst::Tag::Mul, len, eight, l), lower_type(*call.type), call.type->isSigned(), l);
+        return b.convert(
+          b.binary(hir::Inst::Tag::Mul, len, eight, l), lower_type(*call.type), call.type->isSigned(), l);
     }
 
     // The 20.9 counting family. The first argument is the counted value;
@@ -867,13 +917,13 @@ ir::Index Lowerer::lower_bit_query(std::string_view      name,
 
     // $onehot / $onehot0 / $isunknown carry their qualifier in the tag.
     if (name == "$onehot") {
-        return b.convert(b.unary(ir::Inst::Tag::OneHot, val, l), lower_type(*call.type), call.type->isSigned(), l);
+        return b.convert(b.unary(hir::Inst::Tag::OneHot, val, l), lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "$onehot0") {
-        return b.convert(b.unary(ir::Inst::Tag::OneHot0, val, l), lower_type(*call.type), call.type->isSigned(), l);
+        return b.convert(b.unary(hir::Inst::Tag::OneHot0, val, l), lower_type(*call.type), call.type->isSigned(), l);
     }
     if (name == "$isunknown") {
-        return b.convert(b.unary(ir::Inst::Tag::IsUnknown, val, l), lower_type(*call.type), call.type->isSigned(), l);
+        return b.convert(b.unary(hir::Inst::Tag::IsUnknown, val, l), lower_type(*call.type), call.type->isSigned(), l);
     }
 
     uint32_t               mask = ir::CountOne; // $countones counts definite-1 bits
@@ -920,11 +970,11 @@ ir::Index Lowerer::lower_bit_query(std::string_view      name,
         const ir::Index        want  = b.constant(svint_to_ref(named, logic1), l);
         std::optional<ir::Index> selected;
         for (const ir::Index ctrl : dynamic) {
-            const ir::Index is = b.binary(ir::Inst::Tag::CaseEq, ctrl, want, l);
-            selected           = selected ? b.binary(ir::Inst::Tag::Lor, *selected, is, l) : is;
+            const ir::Index is = b.binary(hir::Inst::Tag::CaseEq, ctrl, want, l);
+            selected           = selected ? b.binary(hir::Inst::Tag::Lor, *selected, is, l) : is;
         }
         const ir::Index term = b.select(*selected, b.count_bits(val, c.cls, l), zero, l);
-        total                = total ? b.binary(ir::Inst::Tag::Add, *total, term, l) : term;
+        total                = total ? b.binary(hir::Inst::Tag::Add, *total, term, l) : term;
     }
     return b.convert(*total, lower_type(*call.type), call.type->isSigned(), l);
 }
@@ -974,7 +1024,7 @@ static bool holds_class_handle(const slang::ast::Type& t) {
 //
 // The data-type form `$bits(B)` is no operand: it folds in slang to the size of the class's
 // properties and stays (LRM_NOTES 59).
-ir::Index Lowerer::bits_of_expr(const Expression& e, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l) {
     const slang::ast::Type& t = *e.type;
     if (holds_class_handle(t)) {
         // TODO: measuring the objects handles refer to (11.4.14.1: the members of the
@@ -1002,7 +1052,7 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, ir::Builder& b, ir::SourceL
     if (ct.isUnpackedArray() && !ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
         emit_container_store(tmp, ty, e, b, l);
     } else {
-        emit_struct_store(tmp, ty, e, ir::Inst::Tag::Store, b, l);
+        emit_struct_store(tmp, ty, e, b, l);
     }
 
     return bitstream_width(tmp, t, b, l);
@@ -1021,9 +1071,9 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, ir::Builder& b, ir::SourceL
 //   fixed-size array          the same over its elements, when they are dynamic
 //
 // A class handle is not measured: bits_of_expr refuses it before it gets here.
-ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, ir::Builder& b, ir::SourceLoc l) {
-    using T    = ir::Inst::Tag;
-    using Step = ir::Builder::AssocStep;
+ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l) {
+    using T             = hir::Inst::Tag;
+    using Step          = hir::Builder::AssocStep;
     const ir::Ref u64  = make_int_type(64, false);
     const ir::Ref i32  = make_int_type(32, false);
     const ir::Ref bit1 = make_int_type(1, false);
@@ -1036,11 +1086,11 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, ir::
     const auto add_into = [&](const TempCell& acc, ir::Index w) {
         const ir::Place slot = acc.lv(b, l);
         const ir::Index cur  = b.load(acc.lv(b, l), l);
-        b.store(slot, b.binary(T::Add, cur, w, l), l);
+        b.assign(slot, b.binary(T::Add, cur, w, l), l);
     };
     const auto zeroed = [&](const TempCell& acc) {
         const ir::Place slot = acc.lv(b, l);
-        b.store(slot, count(0), l);
+        b.assign(slot, count(0), l);
     };
 
     const slang::ast::Type& ct = t.getCanonicalType();
@@ -1083,7 +1133,7 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, ir::
         zeroed(acc);
         const ir::Place ok_lv    = ok.lv(b, l);
         const ir::Index ok_first = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::First, aty, l), bit1, false, l);
-        b.store(ok_lv, ok_first, l);
+        b.assign(ok_lv, ok_first, l);
 
         b.open_region();
         const ir::Index      pred = b.load(ok.lv(b, l), l);
@@ -1096,7 +1146,7 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, ir::
         b.open_region();
         const ir::Place ok_step = ok.lv(b, l);
         const ir::Index ok_next = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::Next, aty, l), bit1, false, l);
-        b.store(ok_step, ok_next, l);
+        b.assign(ok_step, ok_next, l);
         const ir::ExtraSlice step = b.close_region();
 
         b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
@@ -1122,9 +1172,9 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, ir::
     const TempCell bound = make_temp_cell(i32, "bits_n");
     zeroed(acc);
     const ir::Place bound_lv = bound.lv(b, l);
-    b.store(bound_lv, b.convert(count32, i32, true, l), l);
+    b.assign(bound_lv, b.convert(count32, i32, true, l), l);
     const ir::Place idx_lv = idx.lv(b, l);
-    b.store(idx_lv, b.constant(module_.pool.put_int(i32, 0), l), l);
+    b.assign(idx_lv, b.constant(module_.pool.put_int(i32, 0), l), l);
 
     b.open_region();
     const ir::Index      cur  = b.load(idx.lv(b, l), l);
@@ -1147,7 +1197,7 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, ir::
     const ir::Place idx_slot = idx.lv(b, l);
     const ir::Index sc       = b.load(idx.lv(b, l), l);
     const ir::Index one      = b.constant(module_.pool.put_int(i32, 1), l);
-    b.store(idx_slot, b.binary(T::Add, sc, one, l), l);
+    b.assign(idx_slot, b.binary(T::Add, sc, one, l), l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
@@ -1157,7 +1207,7 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, ir::
 // A failed $cast called as a task is a run-time error (LRM 6.24.2), reported
 // and terminated through the same severity + finish pair `$fatal` uses. The
 // function form never reports: it answers 0.
-void Lowerer::emit_cast_fatal(const CallExpression& call, ir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_cast_fatal(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
     const std::string banner = banner_at(call.sourceRange.start());
     emit_report(b,
                 static_cast<uint32_t>(ir::Severity::Fatal),
@@ -1169,8 +1219,8 @@ void Lowerer::emit_cast_fatal(const CallExpression& call, ir::Builder& b, ir::So
 }
 
 // The same report, taken only when the run-time test said the cast failed.
-void Lowerer::emit_cast_fatal_unless(ir::Index valid, const CallExpression& call, ir::Builder& b, ir::SourceLoc l) {
-    const ir::Index failed = b.unary(ir::Inst::Tag::Lnot, valid, l);
+void Lowerer::emit_cast_fatal_unless(ir::Index valid, const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Index failed = b.unary(hir::Inst::Tag::Lnot, valid, l);
     b.open_region();
     emit_cast_fatal(call, b, l);
     const ir::ExtraSlice then_region = b.close_region();
@@ -1188,12 +1238,12 @@ void Lowerer::emit_cast_fatal_unless(ir::Index valid, const CallExpression& call
 // An enum destination succeeds only for a legal member value. A class
 // destination is the dynamic down-cast, whose three success cases LRM 8.16
 // spells out; two of them are decided here, at compile time.
-ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool task_form) {
+ir::Index Lowerer::lower_cast(const CallExpression& call, hir::Builder& b, bool task_form) {
     const ir::SourceLoc l = loc(call);
     if (call.arguments().size() != 2) {
         internal_error("internal: $cast expects exactly two arguments");
     }
-    const Expression&       dest_expr = *call.arguments()[0];
+    const Expression&       dest_expr = unwrap_lvalue_elem(*call.arguments()[0]);
     const Expression&       src_expr  = *call.arguments()[1];
     const slang::ast::Type& dt        = dest_expr.type->getCanonicalType();
     const slang::ast::Type& st        = src_expr.type->getCanonicalType();
@@ -1207,12 +1257,13 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
     const ir::Index int1    = b.constant(svint_to_ref(slang::SVInt(32, 1, true), int_ty), l);
     const ir::Index int0    = b.constant(svint_to_ref(slang::SVInt(32, 0, true), int_ty), l);
     const ir::Ref   dest_ty = lower_type(*dest_expr.type);
-    const ir::Place dst     = lower_lvalue(dest_expr, b, Access::Write);
+    // bind_place refuses a slice, whose indices bind_target would leave to its write.
+    const AssignTarget dst = is_unpacked_array(dest_expr) ? bind_place(dest_expr, b) : bind_target(dest_expr, b);
     // An invalid cast leaves the destination unchanged (LRM 6.24.2, 8.16): it is not
     // assigned, so an absent entry of an associative array is not allocated.
     const auto store_if = [&](ir::Index valid, ir::Index value) {
         b.open_region();
-        b.store(dst, value, l);
+        write_target(dst, value, b, l);
         const ir::ExtraSlice then_r = b.close_region();
         b.open_region();
         const ir::ExtraSlice else_r = b.close_region();
@@ -1234,7 +1285,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
         // answers both -- slang types the null literal as `null`, which is
         // assignment compatible with every class handle.
         if (dt.isAssignmentCompatible(st)) {
-            b.store(dst, coerce(src, st, dest_ty, b, l), l);
+            write_target(dst, coerce(src, st, dest_ty, b, l), b, l);
             return int1;
         }
         // Which run-time test applies depends on the DESTINATION: an interface
@@ -1268,7 +1319,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
         }
         return b.select(valid, int1, int0, l);
     }
-    const ir::Index conv = coerce(lower_expr(src_expr, b), *src_expr.type, dest_ty, b, l);
+    const ir::Index conv = lower_converted(src_expr, *dest_expr.type, src_expr.type->isSigned(), b, l);
     const ir::Ref   bit1 = make_int_type(1, false);
     // The task form reports a failure; the function form answers 0.
     const auto assign_if_valid = [&](ir::Index valid) {
@@ -1285,7 +1336,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
         const ir::Index one   = b.constant(module_.pool.put_int(bit1, 1), l);
         for (const EnumMember& m : enum_members(*et)) {
             const ir::Index mc = b.constant(svint_to_ref(m.value, dest_ty), l);
-            const ir::Index eq = b.binary(ir::Inst::Tag::CaseEq, conv, mc, l);
+            const ir::Index eq = b.binary(hir::Inst::Tag::CaseEq, conv, mc, l);
             valid              = b.select(eq, one, valid, l);
         }
         return assign_if_valid(valid);
@@ -1297,7 +1348,7 @@ ir::Index Lowerer::lower_cast(const CallExpression& call, ir::Builder& b, bool t
         return assign_if_valid(packed_tags_valid(conv, dt, b, l));
     }
     // Numeric destination: a value cast always succeeds (LRM 6.24.2).
-    b.store(dst, conv, l);
+    write_target(dst, conv, b, l);
     return int1;
 }
 
@@ -1326,8 +1377,8 @@ bool Lowerer::packed_has_tagged_union(const slang::ast::Type& ct) {
 // that names a member, and so does each union nested in the member that tag selects. A
 // member the tag does not select holds no value, so what its bits say is not checked. An x
 // or z tag bit names no member.
-ir::Index Lowerer::packed_tags_valid(ir::Index v, const slang::ast::Type& ct, ir::Builder& b, ir::SourceLoc l) {
-    using T                    = ir::Inst::Tag;
+ir::Index Lowerer::packed_tags_valid(ir::Index v, const slang::ast::Type& ct, hir::Builder& b, ir::SourceLoc l) {
+    using T                     = hir::Inst::Tag;
     const slang::ast::Type& t  = ct.getCanonicalType();
     const ir::Index         yes = true_const(b, l);
     if (!packed_has_tagged_union(t)) {
@@ -1393,7 +1444,7 @@ ir::Index Lowerer::packed_tags_valid(ir::Index v, const slang::ast::Type& ct, ir
 
 // Lower a system function call used as an rvalue (e.g. `$time`). User function
 // calls are not yet supported.
-ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
+ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) {
     if (!call.isSystemCall()) {
         internal_error("internal: user function calls are not supported");
     }
@@ -1492,16 +1543,25 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         return unwrap_conversion(inner);
     };
 
+    // The seed is an inout of 32 bits, read before the call and assigned after it (LRM 13.5).
+    const auto seed_in = [&](const Expression& seed) -> ir::Index {
+        if (!seed.type->isIntegral()) {
+            illegal("the seed of " + std::string(name) + " is not integral: \"The seed argument shall be an integral "
+                    "variable\" (LRM 20.14.1)");
+        }
+        const ir::Index value = lower_expr(seed, b);
+        return coerce(value, *seed.type, make_int_type(32, b.type_of(value).four_state), b, l);
+    };
+
     // A $dist_* / seeded-$random result is a packed {seed:32, draw:32} i64.
-    // Store the updated seed back to the inout `seed` lvalue and yield the
-    // signed draw. Shared by $random(seed) and every $dist_* (LRM §20.15).
-    const auto seed_writeback = [&](const Expression& seed_arg, ir::Index packed) -> ir::Index {
-        const ir::Ref   i32s    = make_int_type(32, false);
-        const ir::Index sh32    = b.constant(module_.pool.put_int(make_int_type(64, false), 32u), l);
-        const ir::Place seed_lv = lower_lvalue(seed_lvalue_expr(seed_arg), b, Access::Write);
-        const ir::Index seed    = b.convert(b.binary(ir::Inst::Tag::Srl, packed, sh32, l), i32s, true, l);
-        b.store(seed_lv, in_lvalue_domain(seed_lv, seed, b, l), l);
-        return b.convert(packed, i32s, true, l);
+    // Store the updated seed back to `seed_lv` and yield the signed draw. Shared
+    // by $random(seed) and every $dist_* (LRM §20.15).
+    const auto seed_writeback = [&](const Expression& seed_lv, ir::Index packed) -> ir::Index {
+        const AssignTarget target = bind_target(seed_lv, b);
+        const ir::Index    seed   = b.binary(hir::Inst::Tag::Srl, packed, int_const(32, 32, b, l), l);
+        const ir::Index    seed32 = b.convert(seed, make_int_type(32, false), true, l);
+        write_target(target, b.convert(seed32, lower_type(*seed_lv.type), true, l), b, l);
+        return b.convert(packed, make_int_type(32, false), true, l);
     };
 
     // $random (LRM §20.15.1): a 32-bit signed PRNG draw. The plain form
@@ -1513,12 +1573,12 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         if (call.arguments().empty()) {
             return b.random(l);
         }
-        const Expression&              seed_arg = *call.arguments()[0];
+        const Expression&              seed     = seed_lvalue_expr(*call.arguments()[0]);
         const ir::Ref                  i32s     = make_int_type(32, false);
         const ir::Index                lo       = b.constant(module_.pool.put_int(i32s, 0x80000000ull), l);
         const ir::Index                hi       = b.constant(module_.pool.put_int(i32s, 0x7fffffffull), l);
-        const std::array<ir::Index, 3> args{ lower_expr(seed_lvalue_expr(seed_arg), b), lo, hi };
-        return seed_writeback(seed_arg, b.dist_call(ir::DistOp::Uniform, args, l));
+        const std::array<ir::Index, 3> args{ seed_in(seed), lo, hi };
+        return seed_writeback(seed, b.dist_call(ir::DistOp::Uniform, args, l));
     }
 
     // $dist_* (LRM §20.15.2): the IEEE reference distributions, each with an
@@ -1549,11 +1609,12 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         args.reserve(argv.size());
         // The seed (arg 0) is read as a bare integer lvalue; the distribution
         // parameters keep any value conversion slang inserted.
-        args.push_back(lower_expr(seed_lvalue_expr(*argv[0]), b));
+        const Expression& seed = seed_lvalue_expr(*argv[0]);
+        args.push_back(seed_in(seed));
         for (size_t k = 1; k < argv.size(); ++k) {
             args.push_back(lower_expr(*argv[k], b));
         }
-        return seed_writeback(*argv[0], b.dist_call(d.op, args, l));
+        return seed_writeback(seed, b.dist_call(d.op, args, l));
     }
 
     // $urandom / $urandom_range (LRM §18.13). The RNG is per THREAD, not per
@@ -1606,7 +1667,7 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         // A non-constant argument lowers to a runtime count-leading-zeros
         // (Clog2). The argument is self-determined and treated as unsigned
         // (LRM §20.8.1); its own width bounds the result.
-        return b.unary(ir::Inst::Tag::Clog2, lower_expr(*call.arguments()[0], b), l);
+        return b.unary(hir::Inst::Tag::Clog2, lower_expr(*call.arguments()[0], b), l);
     }
 
     // Utility query / bit-counting system functions (LRM 20.6, 20.9). Each
@@ -1740,7 +1801,7 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             const ir::Place arr_lv = lower_lvalue(arr, b, Access::Read);
             const ir::Index size = is_da ? b.dyn_array_size(arr_lv, arr_ty, l) : b.queue_size(arr_lv, arr_ty, l);
             const ir::Index one   = b.constant(svint_to_ref(slang::SVInt(32, 1, true), result_ty), l);
-            return b.binary(ir::Inst::Tag::Sub, b.convert(size, result_ty, call.type->isSigned(), l), one, l);
+            return b.binary(hir::Inst::Tag::Sub, b.convert(size, result_ty, call.type->isSigned(), l), one, l);
         }
         if (is_assoc(arr)) {
             // A non-integral key would already have failed the semantic check
@@ -1773,7 +1834,7 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             const ir::Place  a_lv = lower_lvalue(arr, b, Access::Read);
             const TempCell   key  = make_temp_cell(result_ty, "arrq_key");
             const ir::Ref    bit1 = make_int_type(1, false);
-            using Step           = ir::Builder::AssocStep;
+            using Step            = hir::Builder::AssocStep;
             const ir::Index found = b.convert(
               b.assoc_traverse(a_lv, key.lv(b, l), name == "$low" ? Step::First : Step::Last, aty, l), bit1, false, l);
             const ir::Layout lay = module_.pool.layout(result_ty);
@@ -1851,25 +1912,25 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     // call order.
     if (name == "$fgetc" || name == "$feof" || name == "$ftell" || name == "$rewind" || name == "$ungetc" ||
         name == "$fseek") {
-        ir::Inst::Tag tag;
+        hir::Inst::Tag tag;
         size_t        want;
         if (name == "$fgetc") {
-            tag  = ir::Inst::Tag::Fgetc;
+            tag  = hir::Inst::Tag::Fgetc;
             want = 1;
         } else if (name == "$feof") {
-            tag  = ir::Inst::Tag::Feof;
+            tag  = hir::Inst::Tag::Feof;
             want = 1;
         } else if (name == "$ftell") {
-            tag  = ir::Inst::Tag::Ftell;
+            tag  = hir::Inst::Tag::Ftell;
             want = 1;
         } else if (name == "$rewind") {
-            tag  = ir::Inst::Tag::Rewind;
+            tag  = hir::Inst::Tag::Rewind;
             want = 1;
         } else if (name == "$ungetc") {
-            tag  = ir::Inst::Tag::Ungetc;
+            tag  = hir::Inst::Tag::Ungetc;
             want = 2;
         } else {
-            tag  = ir::Inst::Tag::Fseek;
+            tag  = hir::Inst::Tag::Fseek;
             want = 3;
         }
         const auto args = call.arguments();
@@ -1899,9 +1960,8 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         }
         // NOTE: the LRM does not say what a read that gets nothing does to the target
         // (21.3.4.2); it leaves it alone.
-        const ir::Place dst = lower_lvalue(*args[0], b, Access::Write);
-        const ir::Index fd  = lower_expr(*args[1], b);
-        return b.fgets(dst, fd, l);
+        const Expression& actual = unwrap_lvalue_elem(*args[0]);
+        return lower_fgets(actual, *args[1], b, l);
     }
 
     // $ferror(fd, str) (LRM §21.3.6): write the descriptor's error message into
@@ -1912,8 +1972,13 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             internal_error("internal: $ferror expects two arguments (fd, str)");
         }
         const ir::Index fd  = lower_expr(*args[0], b);
-        const ir::Place dst = lower_lvalue(*args[1], b, Access::Write);
-        return b.ferror(dst, fd, l);
+        const Expression&  actual = unwrap_lvalue_elem(*args[1]);
+        const ir::Ref      type   = text_temp_type(actual);
+        const AssignTarget target = bind_target(actual, b);
+        const ir::Place    text   = make_arg_temp(type, b, loc(actual));
+        const ir::Index    code   = b.ferror(text, fd, l);
+        write_task_result(target, b.load(text, l), b, l);
+        return code;
     }
 
     // $fscanf(fd, fmt, args) / $sscanf(str, fmt, args) (LRM §21.3.4).
@@ -2000,9 +2065,23 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         if (args[1]->type->isFloating()) {
             unsupported(std::string("$value$plusargs %") + us[i] + " into a real variable is not supported");
         }
-        const std::string_view prefix = us.substr(0, pct);
-        const ir::Place        dst    = lower_lvalue(*args[1], b, Access::Write);
-        return b.value_plusargs(dst, prefix, conv, l);
+        const Expression& actual = unwrap_lvalue_elem(*args[1]);
+        // TODO: %s into a select: the LRM does not say which end of the text is kept.
+        if (conv == 's' && is_packed_select(actual)) {
+            unsupported(
+              "$value$plusargs %s into a bit-select or part-select target is not supported (the LRM does not say "
+              "which end of the text is kept)");
+        }
+        // TODO: a number into an array of byte: the LRM does not say how its bytes are laid out.
+        if (conv != 's' && actual.type->isUnpackedArray()) {
+            unsupported(std::string("$value$plusargs %") + us[i] + " into an unpacked array is not supported");
+        }
+        const ir::Ref    type  = actual.type->isIntegral() ? value_temp_type(actual) : text_temp_type(actual);
+        const AssignTarget target = bind_target(actual, b);
+        const ir::Place    value  = make_arg_temp(type, b, loc(actual));
+        const ir::Index    found  = b.value_plusargs(value, us.substr(0, pct), conv, l);
+        write_task_result_if_above(found, 0, target, value, b, l);
+        return found;
     }
 
     // $sformatf(fmt, args) (LRM §21.3.3): format into a new string value.
@@ -2068,9 +2147,20 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
             unsupported("$fread into a scalar variable takes exactly two arguments");
         }
         // NOTE: as for $fgets, a read that gets nothing leaves the target alone (21.3.4.4).
-        const ir::Place dst = lower_lvalue(target, b, Access::Write);
-        const ir::Index fd  = lower_expr(*args[1], b);
-        return b.fread_word(dst, fd, l);
+        // TODO: a select whose width is not a whole number of bytes: the LRM does not say
+        // which byte loses its bits (21.3.4.4).
+        if (is_packed_select(target) && target.type->getBitWidth() % 8 != 0) {
+            unsupported(
+              "$fread into a bit-select or part-select whose width is not a whole number of bytes is not supported "
+              "(the LRM does not say which byte loses its bits)");
+        }
+        const AssignTarget bound = bind_target(target, b);
+        const ir::Place    word =
+          make_arg_temp(make_int_type(target.type->getBitWidth(), /*is_four=*/false), b, loc(target));
+        const ir::Index fd    = lower_expr(*args[1], b);
+        const ir::Index bytes = b.fread_word(word, fd, l);
+        write_task_result_if_above(bytes, 0, bound, word, b, l);
+        return bytes;
     }
 
     // Real conversion functions (LRM §20.5). Constant contexts never reach
@@ -2087,16 +2177,16 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
         if (name == "$rtoi") {
             // Truncates toward zero — unlike assignment conversion, which
             // rounds (LRM 20.5 vs 6.12.1).
-            return b.float_cvt(ir::Inst::Tag::FtoITrunc, v, lower_type(*call.type), l);
+            return b.float_cvt(hir::Inst::Tag::FtoITrunc, v, lower_type(*call.type), l);
         }
         if (name == "$itor") {
-            return b.float_cvt(call.arguments()[0]->type->isSigned() ? ir::Inst::Tag::SItoF : ir::Inst::Tag::UItoF,
+            return b.float_cvt(call.arguments()[0]->type->isSigned() ? hir::Inst::Tag::SItoF : hir::Inst::Tag::UItoF,
                                v,
                                lower_type(*call.type),
                                l);
         }
         // The four bit-pattern reinterpretations.
-        return b.float_cvt(ir::Inst::Tag::FBitcast, v, lower_type(*call.type), l);
+        return b.float_cvt(hir::Inst::Tag::FBitcast, v, lower_type(*call.type), l);
     }
 
     // Real math functions (LRM §20.8.2, Table 20-4): each matches the
@@ -2140,13 +2230,13 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
     // unit survives ($time's round-to-unit does not apply).
     if (name == "$realtime") {
         // The tick count is an unsigned 64-bit value.
-        const ir::Index ticks = b.float_cvt(ir::Inst::Tag::UItoF, b.sim_time(1, l), module_.pool.real_type, l);
+        const ir::Index ticks = b.float_cvt(hir::Inst::Tag::UItoF, b.sim_time(1, l), module_.pool.real_type, l);
         if (time_mul_ <= 1) {
             return ticks;
         }
         const ir::Index mul =
           b.constant(module_.pool.put_real(module_.pool.real_type, static_cast<double>(time_mul_)), l);
-        return b.binary(ir::Inst::Tag::FDiv, ticks, mul, l);
+        return b.binary(hir::Inst::Tag::FDiv, ticks, mul, l);
     }
     // $get_coverage (LRM 19.9): the overall coverage of every covergroup type,
     // as a real in 0..100. 100.0 for a design with no covergroup instance --
@@ -2162,11 +2252,11 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, ir::Builder& b) {
 // system subroutines with the receiver as arguments()[0]. Read-only methods
 // take the receiver as an rvalue; putc mutates it in place through its
 // lvalue.
-ir::Index Lowerer::lower_string_method(std::string_view name, const CallExpression& call, ir::Builder& b) {
+ir::Index Lowerer::lower_string_method(std::string_view name, const CallExpression& call, hir::Builder& b) {
     const ir::SourceLoc l    = loc(call);
     const auto          args = call.arguments();
     const auto          recv = [&] { return lower_expr(*args[0], b); };
-    using T                  = ir::Inst::Tag;
+    using T                  = hir::Inst::Tag;
 
     if (name == "len") {
         return b.unary(T::StrLen, recv(), l);
@@ -2498,7 +2588,7 @@ char Lowerer::check_specifier(const clotho::FormatSpec& spec) {
 void Lowerer::append_format_literal(std::string&              fmt,
                                     std::string_view          text,
                                     std::vector<PendingSpec>& pending,
-                                    ir::Builder&              b) {
+                                    hir::Builder&             b) {
     for (size_t i = 0; i < text.size();) {
         if (text[i] != '%') {
             fmt += text[i++];
@@ -2537,7 +2627,7 @@ void Lowerer::append_format_literal(std::string&              fmt,
 // lowered one because taggedness, member names, and enum membership live only in
 // the AST — `ir::Type` keeps a tagged union indistinguishable from a plain packed
 // union by design (docs/design/data-model.md).
-void Lowerer::expand_p_arg(const Expression& arg, std::string& frag, std::vector<ir::FmtArg>& args, ir::Builder& b) {
+void Lowerer::expand_p_arg(const Expression& arg, std::string& frag, std::vector<ir::FmtArg>& args, hir::Builder& b) {
     if (const Expression& src = unwrap_conversion(arg); src.kind == ExpressionKind::StringLiteral) {
         // "A string data type or string literal shall print its value as a string
         // enclosed in quotes." A bare literal is an integral packed value (LRM
@@ -2589,11 +2679,11 @@ const Scope& Lowerer::union_scope(const slang::ast::Type& ct) {
 // Bits [lsb, lsb+width(fty)) of the packed rvalue `v`, as a value of type
 // `fty`. Used to walk a packed struct / union member without needing an lvalue,
 // so a `%p` operand may be any expression and not just an addressable variable.
-ir::Index Lowerer::packed_slice(ir::Index v, uint32_t lsb, ir::Ref fty, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::packed_slice(ir::Index v, uint32_t lsb, ir::Ref fty, hir::Builder& b, ir::SourceLoc l) {
     ir::Index x = v;
     if (lsb != 0) {
         const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), lsb), l);
-        x                  = b.binary(ir::Inst::Tag::Srl, v, sh, l);
+        x                  = b.binary(hir::Inst::Tag::Srl, v, sh, l);
     }
     return b.convert(x, fty, false, l);
 }
@@ -2605,7 +2695,7 @@ bool Lowerer::expand_p_packed(ir::Index                v,
                               const slang::ast::Type&  sty,
                               std::string&             frag,
                               std::vector<ir::FmtArg>& args,
-                              ir::Builder&             b,
+                              hir::Builder&            b,
                               ir::SourceLoc            l) {
     const slang::ast::Type& ct = sty.getCanonicalType();
     if (ct.isTaggedUnion()) {
@@ -2616,7 +2706,7 @@ bool Lowerer::expand_p_packed(ir::Index                v,
         // literal: the clause requires the whole output to be "a legal
         // interpretation of the assignment pattern syntax", which a bare
         // `tag:value` pair is not.
-        std::vector<ir::Builder::TaggedFmtRow> rows;
+        std::vector<hir::Builder::TaggedFmtRow> rows;
         for (const auto& f : union_scope(ct).membersOfType<FieldSymbol>()) {
             const slang::ast::Type& mt = f.getType();
             rows.push_back({ f.name, mt.isVoid() ? 0u : static_cast<uint32_t>(mt.getBitWidth()), mt.isSigned() });
@@ -2721,10 +2811,10 @@ std::optional<std::string_view> Lowerer::handle_p_name(const slang::ast::Type& c
 // and there is no branch to build. Zero is `null` for all five reference types --
 // a class handle, an event and a chandle by Table 7-1's default, a virtual
 // interface because the handle is the address of an instance's context record.
-ir::Index Lowerer::handle_p_render(ir::Index v, std::string_view name, ir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::handle_p_render(ir::Index v, std::string_view name, hir::Builder& b, ir::SourceLoc l) {
     const ir::Ref   u64       = make_int_type(64, false);
     const ir::Index null      = b.constant(module_.pool.put_int(u64, 0), l);
-    const ir::Index is_null   = b.binary(ir::Inst::Tag::Eq, v, null, l);
+    const ir::Index is_null   = b.binary(hir::Inst::Tag::Eq, v, null, l);
     const ir::Index null_text = b.constant(string_value_ref("null"), l);
     const ir::Index name_text = b.constant(string_value_ref(name), l);
     return b.select(is_null, null_text, name_text, l);
@@ -2739,7 +2829,7 @@ void Lowerer::expand_p_scalar(ir::Index                v,
                               const slang::ast::Type&  sty,
                               std::string&             frag,
                               std::vector<ir::FmtArg>& args,
-                              ir::Builder&             b,
+                              hir::Builder&            b,
                               ir::SourceLoc            l) {
     if (expand_p_packed(v, sty, frag, args, b, l)) {
         return;
@@ -2824,7 +2914,7 @@ void Lowerer::expand_p_lvalue(ir::Place                lv,
                               const slang::ast::Type*  sty,
                               std::string&             frag,
                               std::vector<ir::FmtArg>& args,
-                              ir::Builder&             b,
+                              hir::Builder&            b,
                               ir::SourceLoc            l) {
     const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
     if (t.kind == ir::Type::Kind::UnpackedArray) {
@@ -2952,9 +3042,9 @@ ir::Index Lowerer::build_container_p_string(ir::Place               lv,
                                             ir::Ref                 ty,
                                             const ir::Type&         t,
                                             const slang::ast::Type* sty,
-                                            ir::Builder&            b,
+                                            hir::Builder&           b,
                                             ir::SourceLoc           l) {
-    using T                           = ir::Inst::Tag;
+    using T                           = hir::Inst::Tag;
     const slang::ast::Type* est       = sty != nullptr ? sty->getCanonicalType().getArrayElementType() : nullptr;
     const ir::Ref           i32       = make_int_type(32, false);
     const TempCell          out       = make_temp_cell(module_.pool.string_type, "pstr");
@@ -2966,18 +3056,18 @@ ir::Index Lowerer::build_container_p_string(ir::Place               lv,
         const std::array<ir::Index, 2> parts{ b.load(out.lv(b, l), l), piece };
         const ir::Place                dst    = out.lv(b, l);
         const ir::Index                joined = b.concat(parts, l);
-        b.store(dst, joined, l);
+        b.assign(dst, joined, l);
     };
 
     const ir::Place out_lv = out.lv(b, l);
     const ir::Index open   = str_const("'{");
-    b.store(out_lv, open, l);
+    b.assign(out_lv, open, l);
     const ir::Place bound_lv = bound.lv(b, l);
     const ir::Index count    = b.convert(is_q ? b.queue_size(lv, ty, l) : b.dyn_array_size(lv, ty, l), i32, true, l);
-    b.store(bound_lv, count, l);
+    b.assign(bound_lv, count, l);
     const ir::Place idx_lv   = idx.lv(b, l);
     const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.store(idx_lv, idx_init, l);
+    b.assign(idx_lv, idx_init, l);
 
     b.open_region();
     const ir::Index      cur  = b.load(idx.lv(b, l), l);
@@ -3004,7 +3094,7 @@ ir::Index Lowerer::build_container_p_string(ir::Place               lv,
     const ir::Index sc   = b.load(idx.lv(b, l), l);
     const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
     const ir::Index next = b.binary(T::Add, sc, one, l);
-    b.store(slot, next, l);
+    b.assign(slot, next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -3029,9 +3119,9 @@ ir::Index Lowerer::build_assoc_p_string(ir::Place               lv,
                                         ir::Ref                 ty,
                                         const ir::Type&         t,
                                         const slang::ast::Type* sty,
-                                        ir::Builder&            b,
+                                        hir::Builder&           b,
                                         ir::SourceLoc           l) {
-    using Step = ir::Builder::AssocStep;
+    using Step = hir::Builder::AssocStep;
     const slang::ast::AssociativeArrayType* ast =
       sty != nullptr ? &sty->getCanonicalType().as<slang::ast::AssociativeArrayType>() : nullptr;
     const slang::ast::Type* est = ast != nullptr ? &ast->elementType : nullptr;
@@ -3049,19 +3139,19 @@ ir::Index Lowerer::build_assoc_p_string(ir::Place               lv,
         const std::array<ir::Index, 2> parts{ b.load(out.lv(b, l), l), piece };
         const ir::Place                dst    = out.lv(b, l);
         const ir::Index                joined = b.concat(parts, l);
-        b.store(dst, joined, l);
+        b.assign(dst, joined, l);
     };
     const ir::Place out_lv = out.lv(b, l);
     const ir::Index open   = str_const("'{");
-    b.store(out_lv, open, l);
+    b.assign(out_lv, open, l);
     // `more` is "an entry has already been emitted", i.e. the separator flag. A
     // key walk has no index to compare against zero the way the queue loop does.
     const ir::Place more_lv   = more.lv(b, l);
     const ir::Index more_zero = b.constant(module_.pool.put_int(bit1, 0), l);
-    b.store(more_lv, more_zero, l);
+    b.assign(more_lv, more_zero, l);
     const ir::Place ok_lv    = ok.lv(b, l);
     const ir::Index ok_first = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::First, ty, l), bit1, false, l);
-    b.store(ok_lv, ok_first, l);
+    b.assign(ok_lv, ok_first, l);
 
     b.open_region();
     const ir::Index      pred = b.load(ok.lv(b, l), l);
@@ -3076,7 +3166,7 @@ ir::Index Lowerer::build_assoc_p_string(ir::Place               lv,
     b.cond(b.load(more.lv(b, l), l), sep_r, nosep_r, l);
     const ir::Place more_set_lv = more.lv(b, l);
     const ir::Index more_one    = b.constant(module_.pool.put_int(bit1, 1), l);
-    b.store(more_set_lv, more_one, l);
+    b.assign(more_set_lv, more_one, l);
     std::string            efrag;
     std::vector<ir::FmtArg> eargs;
     // The key prints by the same leaf rules as any other %p element, so an enum
@@ -3107,7 +3197,7 @@ ir::Index Lowerer::build_assoc_p_string(ir::Place               lv,
     b.open_region();
     const ir::Place ok_step_lv = ok.lv(b, l);
     const ir::Index ok_next    = b.convert(b.assoc_traverse(lv, key.lv(b, l), Step::Next, ty, l), bit1, false, l);
-    b.store(ok_step_lv, ok_next, l);
+    b.assign(ok_step_lv, ok_next, l);
     const ir::ExtraSlice step = b.close_region();
 
     b.loop(cond, pred, body, step, /*bottom_test*/ false, l);
@@ -3150,7 +3240,7 @@ std::pair<size_t, size_t> Lowerer::find_p_spec(std::string_view fmt) {
 void Lowerer::build_format(std::span<const Expression* const> format_args,
                            std::string&                       fmt,
                            std::vector<ir::FmtArg>&           args,
-                           ir::Builder&                       b,
+                           hir::Builder&                      b,
                            char                               default_conv,
                            std::string_view                   lead_text,
                            bool                               monitor) {
@@ -3267,7 +3357,7 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
                         // negatives printing as two's complement (matches
                         // iverilog: -3.7 under %h is fffffffffffffffc, 65.6
                         // under %c is B).
-                        v        = b.float_cvt(ir::Inst::Tag::FtoI, v, make_int_type(64, false), al);
+                        v        = b.float_cvt(hir::Inst::Tag::FtoI, v, make_int_type(64, false), al);
                         v_signed = true;
                         break;
                     case 't':
@@ -3279,7 +3369,7 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
                         // for a real is its IEEE 754 bit pattern (64 bits, 32
                         // for a shortreal) with no unknown bits.
                         const uint32_t bits = arg->type->getBitWidth();
-                        v                   = b.float_cvt(ir::Inst::Tag::FBitcast, v, make_int_type(bits, false), al);
+                        v                   = b.float_cvt(hir::Inst::Tag::FBitcast, v, make_int_type(bits, false), al);
                         v_signed            = false;
                         break;
                     }
@@ -3290,7 +3380,7 @@ void Lowerer::build_format(std::span<const Expression* const> format_args,
                 // An integral argument under %e/%f/%g converts to real
                 // (LRM 6.12.1) so the runtime formats one representation.
                 v = b.float_cvt(
-                  arg->type->isSigned() ? ir::Inst::Tag::SItoF : ir::Inst::Tag::UItoF, v, module_.pool.real_type, al);
+                  arg->type->isSigned() ? hir::Inst::Tag::SItoF : hir::Inst::Tag::UItoF, v, module_.pool.real_type, al);
             }
             if (conv == 't') {
                 // The scaled tick count is a 64-bit value with the operand's own sign
@@ -3332,7 +3422,7 @@ void Lowerer::emit_severity(ir::Severity                       level,
                             const std::string&                 banner,
                             std::span<const Expression* const> msg_args,
                             const CallExpression&              call,
-                            ir::Builder&                       b) {
+                            hir::Builder&                      b) {
     std::string            fmt;
     std::vector<ir::FmtArg> args;
     build_format(msg_args, fmt, args, b);
@@ -3343,7 +3433,7 @@ void Lowerer::emit_severity(ir::Severity                       level,
 // 20.10). Each renders an optional $display-style message tail. $fatal's first
 // argument is the $finish verbosity level (a constant 0/1/2), the rest the
 // message; it reports, then terminates via $finish(level).
-void Lowerer::lower_severity_task(const CallExpression& call, std::string_view name, ir::Builder& b) {
+void Lowerer::lower_severity_task(const CallExpression& call, std::string_view name, hir::Builder& b) {
     const std::string banner = banner_at(call.sourceRange.start());
     const auto        args   = call.arguments();
     if (name == "$fatal") {
@@ -3366,7 +3456,7 @@ void Lowerer::lower_severity_task(const CallExpression& call, std::string_view n
     emit_severity(sev, banner, args, call, b);
 }
 
-void Lowerer::lower_display(const CallExpression& call, bool newline, ir::Builder& b, char default_conv) {
+void Lowerer::lower_display(const CallExpression& call, bool newline, hir::Builder& b, char default_conv) {
     std::string            fmt;
     std::vector<ir::FmtArg> args;
     build_format(call.arguments(), fmt, args, b, default_conv);
@@ -3380,7 +3470,7 @@ void Lowerer::lower_display(const CallExpression& call, bool newline, ir::Builde
 // end of the current simulation time, when all the simulation events have
 // occurred for that simulation time, just before simulation time is
 // advanced"). The call site just pends that task.
-void Lowerer::lower_strobe(const CallExpression& call, ir::Builder& b, char default_conv, bool fd_arg) {
+void Lowerer::lower_strobe(const CallExpression& call, hir::Builder& b, char default_conv, bool fd_arg) {
     const ir::FunctionId fid =
       build_deferred_body(call.arguments(), default_conv, loc(call), fd_arg, /*monitor=*/false);
     b.strobe_pend(fid, loc(call));
@@ -3392,7 +3482,7 @@ void Lowerer::lower_strobe(const CallExpression& call, ir::Builder& b, char defa
 // argument value changed, a bare $time / $stime / $realtime argument excepted
 // (runtime change-detection, rt_monitor_emit). A new
 // $monitor replaces the previous; $monitoron/$monitoroff enable/disable.
-void Lowerer::lower_monitor(const CallExpression& call, ir::Builder& b, char default_conv, bool fd_arg) {
+void Lowerer::lower_monitor(const CallExpression& call, hir::Builder& b, char default_conv, bool fd_arg) {
     const ir::FunctionId fid =
       build_deferred_body(call.arguments(), default_conv, loc(call), fd_arg, /*monitor=*/true);
     b.monitor_set(fid, loc(call));
@@ -3400,7 +3490,7 @@ void Lowerer::lower_monitor(const CallExpression& call, ir::Builder& b, char def
 
 // Lower $fdisplay / $fwrite (LRM §21.3.3): the first argument is the
 // destination descriptor (an MCD or FD); the rest form the message.
-void Lowerer::lower_fdisplay(const CallExpression& call, bool newline, ir::Builder& b, char default_conv) {
+void Lowerer::lower_fdisplay(const CallExpression& call, bool newline, hir::Builder& b, char default_conv) {
     const auto args_in = call.arguments();
     if (args_in.empty()) {
         internal_error("internal: $fdisplay / $fwrite requires a file-descriptor argument");
@@ -3493,7 +3583,7 @@ ir::Index Lowerer::lower_dynamic_format(const Expression&                  fmt_e
                                         std::span<const Expression* const> value_args,
                                         size_t                             first_pos,
                                         std::vector<ir::FmtArg>&           args,
-                                        ir::Builder&                       b,
+                                        hir::Builder&                      b,
                                         std::string_view                   who) {
     if (!is_string_expr(fmt_expr) && !fmt_expr.type->isIntegral()) {
         // slang admits any canBeStringLike format operand, which leaves one
@@ -3509,10 +3599,9 @@ ir::Index Lowerer::lower_dynamic_format(const Expression&                  fmt_e
     // LRM 6.16 rule, exactly the conversion const_format_text applies to a
     // constant one, so the same source shape renders the same text whether or
     // not it folds.
-    const ir::Index fv =
-      is_string_expr(fmt_expr)
-        ? lower_expr(fmt_expr, b)
-        : b.unary(ir::Inst::Tag::StrFromPacked, lower_expr(fmt_expr, b), loc(fmt_expr));
+    const ir::Index fv = is_string_expr(fmt_expr)
+                           ? lower_expr(fmt_expr, b)
+                           : b.unary(hir::Inst::Tag::StrFromPacked, lower_expr(fmt_expr, b), loc(fmt_expr));
 
     for (size_t k = 0; k < value_args.size(); ++k) {
         const Expression& arg = *value_args[k];
@@ -3533,7 +3622,7 @@ ir::Index Lowerer::lower_dynamic_format(const Expression&                  fmt_e
         if (!ct.isIntegral() && !ct.isFloating() && !ct.isString()) {
             // TODO: an aggregate or container argument against a runtime format
             // string. Clotho already has runtime container descriptors for %p
-            // of a queue / dynamic array (ir::Inst::Tag::ContainerFmtP ->
+            // of a queue / dynamic array (hir::Inst::Tag::ContainerFmtP ->
             // rt_container_fmt_p), so a future version could pass a type
             // descriptor alongside each rt_arg and let the renderer walk the
             // value when it turns out to meet a %p. Refused rather than
@@ -3559,17 +3648,34 @@ ir::Index Lowerer::lower_dynamic_format(const Expression&                  fmt_e
 // the literal-format rule the rest of the format tasks obey. Three cases, in
 // decreasing order of what is known: a literal, a constant expression (folded
 // by const_format_text onto the same path), and a genuinely runtime string.
-void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Builder& b, char default_conv) {
+void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, hir::Builder& b, char default_conv) {
     const auto args = call.arguments();
     if (args.empty()) {
         internal_error("internal: $sformat / $swrite requires a destination string argument");
     }
-    std::string            fmt;
+    const ir::SourceLoc l      = loc(call);
+    const Expression&   actual = unwrap_lvalue_elem(*args[0]);
+    const ir::Ref       type   = text_temp_type(actual);
+    // A string variable takes a string value, which holds no NUL (LRM 6.16). The text for
+    // an integral target or an array of byte is written to a temporary as rendered.
+    const AssignTarget       target = bind_target(actual, b);
+    std::optional<ir::Place> text_temp;
+    if (!actual.type->isString()) {
+        text_temp = make_arg_temp(type, b, loc(actual));
+    }
+    std::string             fmt;
     std::vector<ir::FmtArg> values;
+    const auto              format = [&] {
+        if (text_temp) {
+            b.sformat(*text_temp, fmt, values, l);
+            write_task_result(target, b.load(*text_temp, l), b, l);
+        } else {
+            write_task_result(target, b.sformatf(fmt, values, l), b, l);
+        }
+    };
     if (!is_sformat) {
-        const ir::Place dst = lower_lvalue(*args[0], b, Access::Write);
         build_format(args.subspan(1), fmt, values, b, default_conv);
-        b.sformat(dst, fmt, values, loc(call));
+        format();
         return;
     }
     if (args.size() < 2) {
@@ -3579,25 +3685,49 @@ void Lowerer::lower_sformat(const CallExpression& call, bool is_sformat, ir::Bui
     while (lit->kind == ExpressionKind::Conversion) {
         lit = &lit->as<ConversionExpression>().operand();
     }
-    const ir::Place dst = lower_lvalue(*args[0], b, Access::Write);
     if (lit->kind == ExpressionKind::StringLiteral) {
         build_format(args.subspan(1), fmt, values, b, default_conv);
-        b.sformat(dst, fmt, values, loc(call));
+        format();
         return;
     }
     if (const std::optional<std::string> text = const_format_text(*args[1])) {
         build_format(args.subspan(2), fmt, values, b, default_conv, *text);
-        b.sformat(dst, fmt, values, loc(call));
+        format();
         return;
     }
-    const ir::Index fv =
-      lower_dynamic_format(*args[1], args.subspan(2), 3, values, b, "$sformat");
-    b.sformat_dyn(dst, fv, values, time_mul_, loc(call));
+    const ir::Index fv = lower_dynamic_format(*args[1], args.subspan(2), 3, values, b, "$sformat");
+    if (text_temp) {
+        b.sformat_dyn(*text_temp, fv, values, time_mul_, l);
+        write_task_result(target, b.load(*text_temp, l), b, l);
+    } else {
+        write_task_result(target, b.sformatf_dyn(fv, values, time_mul_, l), b, l);
+    }
+}
+
+// $fgets(str, fd) (LRM 21.3.4.2).
+ir::Index Lowerer::lower_fgets(const Expression& actual, const Expression& fd_arg, hir::Builder& b, ir::SourceLoc l) {
+    // TODO: a width that is not a whole number of bytes: the LRM does not say where the characters go.
+    if (actual.type->isIntegral() && actual.type->getBitWidth() % 8 != 0) {
+        unsupported(
+          "$fgets into a target whose width is not a whole number of bytes is not supported (the LRM does not say "
+          "where the characters go)");
+    }
+    const ir::Ref      type   = text_temp_type(actual);
+    const AssignTarget target = bind_target(actual, b);
+    const ir::Place    text   = make_arg_temp(type, b, loc(actual));
+    // An array of byte bounds the read by its size, as a vector does.
+    const uint32_t  limit = is_unpacked_array(actual)
+                              ? ir::types::array_dim(std::get<ir::Type>(module_.pool.get(lower_type(*actual.type))))
+                              : 0;
+    const ir::Index fd    = lower_expr(fd_arg, b);
+    const ir::Index read  = b.fgets(text, fd, limit, l);
+    write_task_result_if_above(read, 0, target, text, b, l);
+    return read;
 }
 
 // Lower $sformatf (LRM §21.3.3): render like $sformat but yield a new string
 // value. Its format is the first argument and takes the same three cases.
-ir::Index Lowerer::lower_sformatf(const CallExpression& call, ir::Builder& b) {
+ir::Index Lowerer::lower_sformatf(const CallExpression& call, hir::Builder& b) {
     const auto args = call.arguments();
     if (args.empty()) {
         internal_error("internal: $sformatf requires a format-string argument");

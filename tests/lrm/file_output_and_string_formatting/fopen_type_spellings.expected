@@ -1,0 +1,15 @@
+r reads a
+rb reads a
+w [X]
+wb [X]
+w+ [X]
+w+b [X]
+wb+ [X]
+a [abcX]
+ab [abcX]
+a+ [abcX]
+a+b [abcX]
+ab+ [abcX]
+r+ [Xbc]
+r+b [Xbc]
+rb+ [Xbc]

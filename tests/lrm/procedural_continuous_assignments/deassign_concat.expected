@@ -1,0 +1,5 @@
+p deassigned, x changed: 1 4
+both written: 9 4
+q reassigned, x changed: 5 a
+both deassigned and written: 1 2
+sources changed: 1 2

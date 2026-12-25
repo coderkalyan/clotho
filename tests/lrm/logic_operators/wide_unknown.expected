@@ -1,0 +1,5 @@
+low x, high 1: == 0 != 1 ==? 0 > x | 1 & 0 ! 0
+merged bits 90, 50, 3: x0x
+high x, low 1: == 0 != 1 ==? 0 > x | 1 & 0 ! 0
+high x: == x != x ==? x > x | x & x ! x
+~0 == '1: 1

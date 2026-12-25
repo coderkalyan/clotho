@@ -1,0 +1,6 @@
+variable 3: 1 2 3
+unbounded 4: 1 2 3 4
+struct member 2: 1 2
+class property 3: 1 2 3
+passed on 3: 1 2 3
+assigned 3: 5 6 7

@@ -1,0 +1,7 @@
+read all x 0
+read dropped x, int 0
+read dropped x, byte 0
+read literal 0
+exists 0 0 0 0
+after writes 10 19 20
+after deletes 2 1

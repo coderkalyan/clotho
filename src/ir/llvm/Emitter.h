@@ -21,6 +21,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <ankerl/unordered_dense.h>
@@ -87,10 +88,10 @@ struct ModuleEnv {
     bool is_root = false;
     // Identity mappings are not stored (sym returns the definition directly).
     ankerl::unordered_dense::map<llvm::GlobalValue*, llvm::GlobalValue*> decls;
-    ankerl::unordered_dense::map<uint32_t, llvm::Constant*> elem_ops;
-    ankerl::unordered_dense::map<uint32_t, llvm::ConstantStruct*> elem_ops_inits;
-    ankerl::unordered_dense::map<uint32_t, llvm::Constant*> elem_ops_kernels;
-    std::map<std::vector<uint64_t>, llvm::Constant*> elem_ops_layouts;
+    ankerl::unordered_dense::map<uint32_t, llvm::Constant*>              elem_ops;
+    // The global that holds each constant of an element descriptor. Types of one layout have
+    // equal constants, so they get one descriptor and one copy of the code made from it.
+    ankerl::unordered_dense::map<llvm::Constant*, llvm::GlobalVariable*> elem_constants;
     // By key type, the signedness of a bare integral one, and the slot of a flat array's elements.
     std::map<std::tuple<Ref, bool, llvm::StructType*>, llvm::Constant*> key_tables;
     ankerl::unordered_dense::map<llvm::Constant*, llvm::Constant*>      key_tables_by_rows;
@@ -203,7 +204,7 @@ protected:
         ModuleEnv* saved_;
     };
 
-    std::string unit_symbol(const Anchor& a) const;
+    std::string unit_symbol(const Instance& inst) const;
 
     // -- LLVM type helpers --
 
@@ -256,17 +257,6 @@ protected:
 
     uint64_t dynarr_stride(const DynElem& e);
 
-    struct ContainerFmt {
-        int32_t  is_queue  = 0;
-        int32_t  kind      = 0;
-        uint32_t width     = 0;
-        uint32_t is_signed = 0;
-        uint32_t four      = 0;
-        uint32_t has_z     = 0;
-        uint32_t z_off     = 0;
-        uint64_t stride    = 0;
-    };
-
     // -- Garbage collection --
 
     int32_t gc_mutator_bytes();
@@ -285,14 +275,6 @@ protected:
     bool assoc_key_is_class_handle(Ref assoc_type);
 
     std::vector<uint32_t> elem_handle_offsets(Ref elem_type, const DynElem& e);
-
-    // `kind` values (LRM 7.12.2): 0 unsigned integral, 1 signed, 2 real, 3 unsigned 4-state,
-    // 4 signed 4-state. 4-state kinds are separate so a 2-state element avoids a plane test.
-    struct SortDesc {
-        uint32_t kind;
-        uint32_t width;
-    };
-    SortDesc dynarr_sort_desc(Ref array_type) const;
 
     bool is_queue_type(Ref type) const;
 
@@ -356,16 +338,6 @@ protected:
     };
     NbaTarget nba_target(const Ir& ir, Index lv) const;
 
-    static bool lvalue_has_dynamic_select(const Ir& ir, Index lv);
-
-    static bool lvalue_has_subselect(const Ir& ir, Index lv);
-
-    static bool lvalue_has_elem_select(const Ir& ir, Index lv);
-
-    bool lvalue_is_string_place(const Ir& ir, Index lv) const;
-
-    Ref lvalue_place_type(const Ir& ir, Index lv) const;
-
     std::vector<llvm::Value*> path_indices(const LValue& lv);
     LValue slot_lvalue(const LValueInfo& sel, llvm::Value* slot);
 
@@ -393,8 +365,6 @@ protected:
     static bool is_dpi_vec(DpiCType ct);
 
     llvm::Function* declare_dpi_import(FunctionId id);
-
-    uint32_t home_param_index(bool is_task) const;
 
     // -- The scheduler trace --
 
@@ -501,6 +471,7 @@ protected:
 
     llvm::StructType* elem_ops_ty();
     llvm::StructType* elem_leaf_ty();
+    llvm::StructType* scalar_ty();
     llvm::StructType* key_field_ty();
     llvm::StructType* key_table_ty();
 
@@ -535,16 +506,18 @@ protected:
 
     void carry_gc_place(LValueInfo& to, const LValueInfo& from);
     // The first members of a deferred store's record after its rt_intra_rec header: the value
-    // and its z plane, or an aggregate's destination and size.
+    // and its z plane, or an aggregate's destination and the shape of its leaf.
     static constexpr unsigned kIntraValue    = 1;
     static constexpr unsigned kIntraZ        = 2;
     static constexpr unsigned kIntraAggDest  = 1;
-    static constexpr unsigned kIntraAggBytes = 2;
+    static constexpr unsigned kIntraAggShape = 2;
 
     uint32_t intra_rec_mask(const SignalSlot& s) const;
     uint32_t intra_rec_mm_ptr(const SignalSlot& s) const;
     uint32_t intra_rec_z_ptr(const SignalSlot& s) const;
     uint32_t intra_rec_ctx(const SignalSlot& s) const;
+    llvm::ArrayType* leaf_bytes_ty(std::span<const RecordShape> shapes);
+
     llvm::StructType* arr_rec_ty(const SignalSlot& s);
     uint32_t arr_rec_z_ptr(const SignalSlot&) const;
     uint32_t arr_rec_z_val(const SignalSlot&) const;
@@ -591,11 +564,7 @@ protected:
 
     uint32_t agg_key_bytes(Ref type);
 
-    llvm::APInt site_const_mask(const LValueInfo& lv, const SignalSlot& s) const;
-
-    int agg_static_leaf_index(const SignalSlot& s, const std::vector<PathStep>& path) const;
-
-    llvm::APInt leaf_set_mask(const SignalSlot& s, uint32_t leaf) const;
+    llvm::APInt site_const_mask(const LValueInfo& lv, uint32_t width) const;
 
     llvm::StructType* str_rec_ty();
 
@@ -720,12 +689,21 @@ protected:
     // subroutine's own instance, which its code reads from the record.
     static constexpr uint32_t kOwnProgramInst = ~2u;
 
-    // LRM 10.6.2. Keyed on cur_seg_epoch_. `dynamic` means a runtime dirty mask field.
-    struct BlockSig {
-        Signal      sig;
+    // A ShadowLeaf a block writes, and the bits; none with ShadowLeaf::run_time_bits, whose mask
+    // is in the shadow.
+    struct BlockLeaf {
+        uint32_t    leaf = 0;
         llvm::APInt mask;
-        bool        dynamic = false;
-        NbaHold     hold;
+
+        bool operator==(const BlockLeaf& o) const {
+            return leaf == o.leaf && mask.getBitWidth() == o.mask.getBitWidth() && mask == o.mask;
+        }
+    };
+    // LRM 10.6.2. Keyed on cur_seg_epoch_.
+    struct BlockSig {
+        Signal                          sig;
+        llvm::SmallVector<BlockLeaf, 1> leaves; // ascending; one for a packed variable
+        NbaHold                         hold;
     };
     struct BlockCommit {
         std::vector<BlockSig> sigs;                           // targets, in first-store order

@@ -1,0 +1,10 @@
+push_back 4: 2 4 8 6
+push_front 5: 1 2 4 8 6
+pop_front 4: 2 4 8 6
+pop_back 3: 2 4 8
+insert at pos 4: 2 3 4 8
+insert after pos 5: 2 3 4 5 8
+drop two 3: 4 5 8
+drop ends 1: 5
+delete 0:
+three times itself 6: 2 3 1 2 3 1

@@ -1,16 +1,17 @@
-// One row per IR opcode, in the numeric order of Inst::Tag:
+// One row per opcode both IRs have, in the numeric order of their Tag:
 //
 //   OPCODE(Name, "printed name", PayloadKind, effects, result[, Record])
 //
 // `effects` is an fx:: preset of TagInfo (Ir.h), stated on every row so that no opcode is
 // classified by omission. `result` is the ty:: rule (Ir.h) that types the value the opcode
 // produces. `Record` is the struct the payload's extra index points at, on
-// exactly the rows whose PayloadKind has one. Ir.h alone includes this file.
+// exactly the rows whose PayloadKind has one.
+//
+// ir/MirOpcodes.def and hir/HirOpcodes.def hold the rows only one IR has; an opcode changes
+// sides by moving its row.
 
 // -- Leaves --
 OPCODE(Constant,              "constant",                 Ref,         fx::synth,   ty::declared)
-// Read-only: a formal is copied into a Local at entry so the body can mutate it.
-OPCODE(Arg,                   "arg",                      Arg,         fx::synth,   ty::declared)
 OPCODE(Signal,                "signal",                   Signal,      fx::synth,   ty::custom)
 // An lvalue leaf like Signal, but per-call stack storage (automatic lifetime): formals, the return
 // variable, body-local declarations.
@@ -45,8 +46,6 @@ OPCODE(ClassIsA,              "class_is_a",               OpType,      fx::none,
 
 // -- State access --
 OPCODE(Load,                  "load",                     Unary,       fx::hw,      ty::first)
-OPCODE(Store,                 "store",                    Binary,      fx::hw,      ty::none)
-OPCODE(StoreNb,               "store_nb",                 Binary,      fx::hw,      ty::none)
 // `lhs <= #d rhs` (LRM 9.4.5): samples rhs now, does not block the process. This and the other
 // deferred stores block thunk elision: their record slot is anchored on the coroutine.
 OPCODE(StoreNbDelay,          "store_nb_delay",           OpExtra,     fx::blocks,  ty::none,      StoreNbDelayInfo)
@@ -95,13 +94,12 @@ OPCODE(QueueAppendRange,      "queue_append_range",       OpExtra,     fx::none,
 // blocks thunk elision. That covers a body that draws itself; a process that reaches a draw
 // through a call is excluded by the backend (compute_fusion_groups).
 OPCODE(DynArrayReverse,       "dyn_array_reverse",        OpType,      fx::none,    ty::none)
-OPCODE(DynArraySort,          "dyn_array_sort",           OpType,      fx::none,    ty::none)
-OPCODE(DynArrayRsort,         "dyn_array_rsort",          OpType,      fx::none,    ty::none)
 OPCODE(DynArrayShuffle,       "dyn_array_shuffle",        OpType,      fx::blocks,  ty::none)
 OPCODE(QueueReverse,          "queue_reverse",            OpType,      fx::none,    ty::none)
-OPCODE(QueueSort,             "queue_sort",               OpType,      fx::none,    ty::none)
-OPCODE(QueueRsort,            "queue_rsort",              OpType,      fx::none,    ty::none)
 OPCODE(QueueShuffle,          "queue_shuffle",            OpType,      fx::blocks,  ty::none)
+// sort and rsort of a queue or dynamic array. The keys are evaluated before it, so it runs no
+// part of the `with` clause.
+OPCODE(ContainerSort,         "container_sort",           OpExtra,     fx::none,    ty::none,      SortInfo)
 
 // -- Associative arrays (LRM 7.8, 7.9) --
 // op is the handle lvalue.
@@ -362,7 +360,7 @@ OPCODE(StrAtoi,               "str_atoi",                 Unary,       fx::none,
 OPCODE(StrAtohex,             "str_atohex",               Unary,       fx::none,    ty::integer)
 OPCODE(StrAtooct,             "str_atooct",               Unary,       fx::none,    ty::integer)
 OPCODE(StrAtobin,             "str_atobin",               Unary,       fx::none,    ty::integer)
-// LRM 6.16.10: unlike atoi, consumes leading whitespace and '+'; 0.0 if nothing matched.
+// LRM 6.16.10, and docs/LRM_NOTES.md note 89 for what it accepts beyond it; 0.0 if nothing matched.
 OPCODE(StrAtoreal,            "str_atoreal",              Unary,       fx::none,    ty::real)
 // From here through StrRealtoa l is the destination string lvalue and r the value (LRM
 // 6.16.11-6.16.15). x/z bits of an integer read as 0.
@@ -402,10 +400,10 @@ OPCODE(Feof,                  "feof",                     Unary,       fx::none,
 OPCODE(Ftell,                 "ftell",                    Unary,       fx::none,    ty::i32)
 OPCODE(Fseek,                 "fseek",                    OpExtra,     fx::none,    ty::i32,       FseekInfo)
 OPCODE(Rewind,                "rewind",                   Unary,       fx::none,    ty::i32)
-// l is the destination lvalue, r the descriptor; so for Ferror and FreadWord.
-OPCODE(Fgets,                 "fgets",                    Binary,      fx::none,    ty::i32)
+OPCODE(Fgets,                 "fgets",                    OpExtra,     fx::none,    ty::i32,       FgetsInfo)
 OPCODE(Sformat,               "sformat",                  Sformat,     fx::none,    ty::none,      SformatInfo)
 OPCODE(Sformatf,              "sformatf",                 Sformatf,    fx::none,    ty::str,       SformatfInfo)
+// l is the destination lvalue, r the descriptor; so for FreadWord.
 OPCODE(Ferror,                "ferror",                   Binary,      fx::none,    ty::i32)
 OPCODE(Fscanf,                "fscanf",                   Scanf,       fx::none,    ty::i32,       ScanfInfo)
 OPCODE(Sscanf,                "sscanf",                   Scanf,       fx::none,    ty::i32,       ScanfInfo)
@@ -515,8 +513,5 @@ OPCODE(ProgramExit,           "program_exit",             None,        fx::none,
 // Testbench code by construction, so both block thunk elision.
 OPCODE(CoverQuery,            "cover_query",              Extra,       fx::blocks,  ty::custom,    CoverInfo)
 OPCODE(CoverCtl,              "cover_ctl",                Extra,       fx::blocks,  ty::none,      CoverInfo)
-// A nonblocking store that a `force` or procedural `assign` can override: the NBA region drops it
-// while either is set, because LRM 10.6.2 decides at the update. Simulation only.
-OPCODE(StoreNbGated,          "store_nb_gated",           OpExtra,     fx::none,    ty::none,      StoreNbGatedInfo)
 // The object's identity number, 0 for null: what a handle formats as, the same in every run.
 OPCODE(HandleIdentity,        "handle_identity",          Unary,       fx::none,    ty::word)

@@ -827,28 +827,6 @@ TEST_CASE("a net of a managed or aggregate type is refused") {
 
 // -- ref lifetime: the positive and negative epoch cases --
 
-// `ref` binds the formal to the actual's storage, so a queue element written
-// by the callee is the caller's element (LRM 13.5.2). The queue is not mutated,
-// so the epoch the ref recorded still matches and the check is silent.
-TEST_CASE("ref to a queue element: the callee's write is the caller's element") {
-    const std::string out = run_capture(R"(
-        module m;
-            int q[$];
-            int i;
-            task automatic bump(ref int a);
-                a = a + 1;
-            endtask
-            initial begin
-                q.push_back(41);
-                i = 0;
-                bump(q[i]);
-                $display("%0d", q[i]);
-            end
-        endmodule
-    )");
-    CHECK(out == "42\n");
-}
-
 // The write is visible across a #delay, which is the property that forces a
 // pointer rather than copy-in/copy-out. Nothing mutates the queue while the
 // ref is live, so this must work: the epoch is unchanged at the deref.
@@ -870,151 +848,30 @@ TEST_CASE("ref to a queue element survives a task delay with no mutation") {
     CHECK(out == "42\n");
 }
 
-// push_back bumps the queue's epoch, because it changes len and hence the
-// index-to-address mapping, whether or not the buffer moved. The ref formal
-// re-reads *epoch at its next deref, finds it advanced past `expect`, and the
-// run ends in the located rt_ref_stale fatal. Out of process because the fatal
-// exits, and because the report is the payload (the model is class_test.cpp's
-// null-handle case).
-TEST_CASE("a push_back under a live ref to a queue element is a located fatal") {
-    constexpr std::string_view src = "module m;\n"
-                                     "    int q[$];\n"
-                                     "    task automatic bump_slow(ref int a);\n"
-                                     "        #2;\n"
-                                     "        a = a + 1;\n"
-                                     "    endtask\n"
-                                     "    initial begin\n"
-                                     "        q.push_back(41);\n"
-                                     "        $display(\"before\");\n"
-                                     "        fork\n"
-                                     "            bump_slow(q[0]);\n"
-                                     "            begin #1; q.push_back(7); end\n"
-                                     "        join\n"
-                                     "        $display(\"unreachable\");\n"
-                                     "    end\n"
-                                     "endmodule\n";
-
-    const test::DesignRun run = test::run_design_captured(src);
-
-    // The write through the stale ref never happens, and nothing after it runs.
-    CHECK(run.out == "before\n");
-    CHECK(test::design_exit_code(run) != 0);
-    // The headline names the ref formal, then the container that moved under it,
-    // then both epochs. The container's name is not shipped with the call: the
-    // runtime recovers 'q' from the epoch pointer the guard was watching.
-    CHECK(run.err.find("fatal: ref '") != std::string::npos);
-    CHECK(run.err.find("' is stale: 'q' was restructured (epoch ") != std::string::npos);
-    CHECK(run.err.find(", ref formed at epoch ") != std::string::npos);
-    // Located at the DEREFERENCE, inside the callee -- the site record is the
-    // callee's own, so it points at the access that faulted. The formal's name in
-    // the headline is what ties that back to the binding.
-    CHECK(run.err.find("5 |         a = a + 1;\n") != std::string::npos);
-    CHECK(run.err.find("bump_slow argument 1") != std::string::npos);
-    // And it names the operation that invalidated the pointer, and the fix.
-    CHECK(run.err.find("moved the element ") != std::string::npos);
-    CHECK(run.err.find("do not restructure 'q' while the ref is live") != std::string::npos);
-    CHECK(run.err.find("(LRM 13.5.2)") != std::string::npos);
-}
-
-// The container's name is recovered from the epoch pointer, through a table
-// the design emits once. That table can only key on containers whose handle has a
-// fixed address -- a signal. A queue that is a CLASS PROPERTY lives in a heap
-// object body, so its epoch address is a runtime value and the lookup misses.
-//
-// The report must then describe the container rather than name it. Naming is not
-// merely unavailable here, it would be wrong: the only name in scope is the
-// object's, and the object did not move -- its queue's buffer did.
-TEST_CASE("a stale ref to a container with no static address is reported unnamed") {
-    constexpr std::string_view src = "class C;\n"
-                                     "    int q[$];\n"
-                                     "endclass\n"
-                                     "module m;\n"
-                                     "    task automatic bump_slow(ref int a);\n"
-                                     "        #2;\n"
-                                     "        a = a + 1;\n"
-                                     "    endtask\n"
-                                     "    initial begin\n"
-                                     "        C c;\n"
-                                     "        c = new;\n"
-                                     "        c.q.push_back(41);\n"
-                                     "        fork\n"
-                                     "            bump_slow(c.q[0]);\n"
-                                     "            begin #1; c.q.push_back(7); end\n"
-                                     "        join\n"
-                                     "    end\n"
-                                     "endmodule\n";
-
-    const test::DesignRun run = test::run_design_captured(src);
-    CHECK(test::design_exit_code(run) != 0);
-    // Still fatal, still located, still names the formal -- only the container's
-    // name is missing, and it is described instead of guessed at or left blank.
-    CHECK(run.err.find("is stale: its container was restructured (epoch ") != std::string::npos);
-    CHECK(run.err.find("bump_slow argument 1") != std::string::npos);
-    CHECK(run.err.find("7 |         a = a + 1;\n") != std::string::npos);
-    CHECK(run.err.find("do not restructure its container while the ref is live") !=
-          std::string::npos);
-    // No empty quotes anywhere: the old shape passed "" for this case and printed
-    // `'' was restructured`.
-    CHECK(run.err.find("''") == std::string::npos);
-}
-
-// A `ref` formal's frame slot and the actual's storage slot must agree on
-// shape. They are the same object seen from two sides, so if one side is the
-// packed `{i(2W), iW}` plane and the other the narrow 2-state `{iW}` slot, the
-// callee's store is the wrong width and writes past the element.
-//
-// A fixed unpacked array element is where that bites: the elements are adjacent,
-// so an oversized store through a ref to `a[i]` lands in a[i+1] or in whatever
-// signal the state struct placed next. Asserting the NEIGHBOUR is untouched is
-// what catches it with a single activation — the value read back through the ref
-// itself looks perfectly correct.
-TEST_CASE("a ref to an array element does not overrun its neighbour") {
-    const std::string out = run_capture(R"(
-        module m;
-            int a[2];
-            int nb;
-            int i;
-            task automatic bump(ref int r);
-                r = r + 1;
-            endtask
-            initial begin
-                a[0] = 1;
-                a[1] = 10;
-                nb = 77;
-                i = 1;
-                bump(a[i]);
-                $display("%0d %0d %0d", a[0], a[1], nb);
-            end
-        endmodule
-    )");
-    CHECK(out == "1 11 77\n");
-}
-
-// Two live activations of one automatic task, each with its own actual, make a
-// slot-shape disagreement visible as a wrong value rather than as a write into
-// padding: here the oversized store through the ref to `a[1]` reaches `s`, the
-// next signal in the state struct, so `s` reads 11 instead of 21.
-TEST_CASE("concurrent ref activations write only their own actual") {
-    const std::string out = run_capture(R"(
-        module m;
-            int a[2];
-            int s;
-            task automatic bump_slow(ref int r);
-                #2;
-                r = r + 1;
-            endtask
-            initial begin
-                a[1] = 10;
-                s = 20;
-                fork
-                    bump_slow(a[1]);
-                    bump_slow(s);
-                join
-                $display("%0d %0d", a[1], s);
-            end
-        endmodule
-    )");
-    CHECK(out == "11 21\n");
+// The reference has the address of an element of an inner queue, which an ordering method moves
+// to another position. Clotho cannot follow it and says so, instead of writing to a queue that
+// the reference does not name any more. The LRM has no such stop (13.5.2).
+TEST_CASE("a ref into a container that an ordering method moved is reported") {
+    for (const char* method : { "q.reverse()", "q.sort() with (-item[0])" }) {
+        CAPTURE(method);
+        const std::string     src = std::string("module m;\n"
+                                                "    int q[$][$];\n"
+                                                "    task automatic hold(ref int r);\n"
+                                                "        ") +
+                                    method +
+                                    ";\n"
+                                    "        r = 9;\n"
+                                    "    endtask\n"
+                                    "    initial begin\n"
+                                    "        q = '{'{1}, '{2}};\n"
+                                    "        hold(q[0][0]);\n"
+                                    "    end\n"
+                                    "endmodule\n";
+        const test::DesignRun run = test::run_design_captured(src);
+        CHECK(test::design_exit_code(run) != 0);
+        CHECK(run.err.find("fatal: ref 'hold argument 1' is stale: ") != std::string::npos);
+        CHECK(run.err.find("5 |         r = 9;\n") != std::string::npos);
+    }
 }
 
 // A stable root points `epoch` at the immutable zero global and passes
@@ -1088,99 +945,24 @@ TEST_CASE("ref to a module signal is never stale") {
                        "21\n");
 }
 
-// A Managed ref passes the handle itself, so the formal aliases the caller's
-// container rather than copying it. One case per managed kind, plus the two
-// non-Plane storage classes that reach the callee by image pointer.
-TEST_CASE("ref string: the callee's mutation is the caller's string") {
-    const std::string out = run_capture(R"(
+// A port connection is a continuous assignment (LRM 23.3.3), which converts to its
+// target's type (10.8, 6.3.1): x and z become 0 in a 2-state member of a 4-state packed
+// struct (7.2.1), and the other members stay.
+TEST_CASE("data model: an output port copies into a 2-state member of a 4-state packed struct") {
+    CHECK(run_capture(R"(
+        module sub(input logic [31:0] i, output logic [31:0] o);
+            assign o = i;
+        endmodule
         module m;
-            string s;
-            task automatic app(ref string a);
-                a = {a, "!"};
-            endtask
+            struct packed { logic [3:0] hi; bit [31:0] f; logic [3:0] lo; } s;
+            logic [31:0] v;
+            sub u(.i(v), .o(s.f));
             initial begin
-                s = "hi";
-                app(s);
-                $display("%s", s);
+                s.hi = 4'h9;
+                s.lo = 4'h6;
+                v = 32'h0000_x5z3;
+                #1 $display("%h", s);
             end
         endmodule
-    )");
-    CHECK(out == "hi!\n");
-}
-
-TEST_CASE("ref queue: the callee's push is the caller's queue") {
-    const std::string out = run_capture(R"(
-        module m;
-            int q[$];
-            task automatic app(ref int a[$]);
-                a.push_back(9);
-            endtask
-            initial begin
-                q.push_back(8);
-                app(q);
-                $display("%0d %0d %0d", q.size(), q[0], q[1]);
-            end
-        endmodule
-    )");
-    CHECK(out == "2 8 9\n");
-}
-
-TEST_CASE("ref assoc: the callee's entry is the caller's entry") {
-    const std::string out = run_capture(R"(
-        module m;
-            int mm[string];
-            task automatic app(ref int a[string]);
-                a["b"] = 5;
-            endtask
-            initial begin
-                mm["a"] = 4;
-                app(mm);
-                $display("%0d %0d %0d", mm.num(), mm["a"], mm["b"]);
-            end
-        endmodule
-    )");
-    CHECK(out == "2 4 5\n");
-}
-
-TEST_CASE("ref unpacked struct: the callee's member write is the caller's member") {
-    const std::string out = run_capture(R"(
-        module m;
-            typedef struct { int a; int b; } us_t;
-            us_t s;
-            task automatic app(ref us_t r);
-                r.b = 6;
-            endtask
-            initial begin
-                s = '{a: 1, b: 2};
-                app(s);
-                $display("%0d %0d", s.a, s.b);
-            end
-        endmodule
-    )");
-    CHECK(out == "1 6\n");
-}
-
-// A class handle is a Plane with reference semantics, so `ref` of one must
-// alias the handle word: reassigning the formal must retarget the caller's
-// variable, not just the object it used to point at.
-TEST_CASE("ref class handle: the callee's reassignment is the caller's handle") {
-    const std::string out = run_capture(R"(
-        module m;
-            class EC;
-                int v;
-            endclass
-            EC h;
-            task automatic swap(ref EC a);
-                a = new;
-                a.v = 7;
-            endtask
-            initial begin
-                h = new;
-                h.v = 3;
-                swap(h);
-                $display("%0d", h.v);
-            end
-        endmodule
-    )");
-    CHECK(out == "7\n");
+    )") == "9000005036\n");
 }

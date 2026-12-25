@@ -1,0 +1,4 @@
+ref int 15
+task: d 3 at 3
+ref handle, from a method 6
+on a function result 8, calls 1

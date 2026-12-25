@@ -217,7 +217,7 @@ void DesignEmitter::build_wait_queues() {
     sched_state_.sta_table_gv = new llvm::GlobalVariable(env_->llmod, table_ty, false, llvm::GlobalValue::InternalLinkage,
                                              llvm::ConstantAggregateZero::get(table_ty), "clotho.wait.static");
     sched_state_.sta_table_gv->setAlignment(llvm::Align(8));
-    anchor_signals_.assign(anchors_.size(), {});
+    anchor_signals_.assign(tree_.size(), {});
     std::vector<std::vector<Signal>>& by_anchor = anchor_signals_;
     {
         for (uint32_t i = 0; i < sigs.size(); ++i) {
@@ -232,11 +232,11 @@ void DesignEmitter::build_wait_queues() {
             }
             v[k] = static_cast<Signal>(i);
         }
-        ankerl::unordered_dense::map<llvm::StructType*, std::vector<uint32_t>> groups;
-        for (uint32_t a = 0; a < anchors_.size(); ++a) {
-            groups[anchors_[a].ty].push_back(a);
+        std::vector<std::vector<uint32_t>> groups(layout_->regions().size());
+        for (uint32_t a = 0; a < tree_.size(); ++a) {
+            groups[layout_->region_of(a)].push_back(a);
         }
-        for (const auto& [ty, members] : groups) {
+        for (const std::vector<uint32_t>& members : groups) {
             if (members.size() < 2) {
                 continue;
             }
@@ -1432,26 +1432,17 @@ void BodyEmitter::emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, c
     b_.SetInsertPoint(done);
 }
 
-void BodyEmitter::service_any_waiters(Signal sig) {
-    const auto i = static_cast<uint32_t>(sig);
-    const auto e = static_cast<uint32_t>(Edge::Any);
-    if (trace_on()) {
-        TraceSeen t;
-        t.level = true;
-        emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(design_.slot_of(sig)), t);
+void BodyEmitter::service_level_change(Signal sig, llvm::Value* changed) {
+    llvm::BasicBlock* cont = nullptr;
+    if (!llvm::isa<llvm::ConstantInt>(changed)) {
+        auto* fn   = b_.GetInsertBlock()->getParent();
+        auto* wake = llvm::BasicBlock::Create(ctx_, "level.wake", fn);
+        cont       = llvm::BasicBlock::Create(ctx_, "level.cont", fn);
+        b_.CreateCondBr(changed, wake, cont);
+        b_.SetInsertPoint(wake);
+    } else if (llvm::cast<llvm::ConstantInt>(changed)->isZero()) {
+        return;
     }
-    if (design_.sched_state_.event_net_triggers) {
-        b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
-    }
-    if (design_.sched_state_.sta_has[i][e]) {
-        service_static_queue(sig, e);
-    }
-    if (design_.sched_state_.wait_dyn_gv[i][e] != nullptr) {
-        service_dynamic_queue(sig, e);
-    }
-}
-
-void BodyEmitter::service_signal_container_mutation(Signal sig) {
     const auto i = static_cast<uint32_t>(sig);
     const auto e = static_cast<uint32_t>(Edge::Any);
     if (trace_on()) {
@@ -1472,6 +1463,10 @@ void BodyEmitter::service_signal_container_mutation(Signal sig) {
         emit_event_wake_list(vif_head_ptr(sig, e), { .kind = RT_TRACE_VIF, .sig = sig, .fact = e });
     }
     fire_event_trigger(sig, e);
+    if (cont != nullptr) {
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+    }
 }
 
 } // namespace clotho::ir::backend

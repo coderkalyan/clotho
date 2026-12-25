@@ -1,0 +1,20 @@
+time 11
+real 2.5 1.5
+string text2 text1
+enum E2 E1
+array 2:20 1:10
+struct 2:name2 1:name1
+packed struct 2:10 1:9
+wide xz:2:2 xz:1:1
+net z010 z001
+vector -2:10 -1:11
+time 31
+real 5.5 4.5
+string text5 text4
+enum E5 E4
+array 5:50 4:40
+struct 5:name5 4:name4
+packed struct 5:13 4:12
+wide xz:5:5 xz:4:4
+net z101 z100
+vector -5:11 -4:10

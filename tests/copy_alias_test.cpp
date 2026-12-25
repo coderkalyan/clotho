@@ -7,12 +7,13 @@
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "Subprocess.h"
 #include "ir/Jit.h"
 
 using namespace clotho;
+using test::run_capture;
 
 // A continuous assignment copying one whole signal into another of a unit becomes
 // a second name for one storage (docs/design/modular-compilation.md, "Copy
@@ -22,34 +23,6 @@ using namespace clotho;
 // match iverilog 13.
 
 namespace {
-
-std::string run_capture(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stdout);
-    const int saved = dup(fileno(stdout));
-    dup2(fileno(tmp), fileno(stdout));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    dup2(saved, fileno(stdout));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
-}
 
 // JIT-run a design whose source opens its dump with $dumpfile("OUT.vcd") and
 // return the dump.
@@ -230,5 +203,5 @@ TEST_CASE("copy alias: the VCD dump declares each alias on its target's identifi
     CHECK(vcd.find("$var reg 1 ! a $end\n$var wire 1 ! b $end\n$var wire 1 ! c $end\n") != std::string::npos);
     const auto defs = vcd.find("$enddefinitions");
     REQUIRE(defs != std::string::npos);
-    CHECK(vcd.substr(vcd.find('\n', defs) + 1) == "#0\n0!\n#1\n1!\n");
+    CHECK(vcd.substr(vcd.find('\n', defs) + 1) == "#0\n$dumpvars\n0!\n$end\n#1\n1!\n");
 }

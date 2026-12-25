@@ -546,8 +546,7 @@ llvm::Value* BodyEmitter::dpi_scope_value(FunctionId callee) {
     const Function& fn          = mod_.function(callee);
     if (owner != SignalSlot::no_anchor) {
         if (owner == own_anchor_ && own_ctx_ != nullptr) {
-            Anchor& a = design_.anchors_[owner];
-            return ctx_field(a, RecordPart::DpiScope, ordinal);
+            return ctx_field(owner, RecordPart::DpiScope, ordinal);
         }
         design_.taint("names the DPI scope of another instance");
     }
@@ -639,29 +638,35 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
     std::vector<llvm::Value*> str_temps; // input rt_string handles to deinit
 
     auto*                     ptr_ty = llvm::PointerType::getUnqual(ctx_);
-    std::vector<llvm::Value*> argv;
-    argv.push_back(nullptr); // the record of the instance: per target, filled at the call
-    // LRM 18.13.
-    argv.push_back(ex.is_task ? static_cast<llvm::Value*>(
-                                  b_.CreateLoad(ptr_ty, design_.dpi_caller_rng_gv(), "dpi.rng"))
-                              : static_cast<llvm::Value*>(design_.sym(design_.rng_global_)));
+    Caller                    caller{
+        .rng     = design_.sym(design_.rng_global_), // LRM 18.13
+        .process = llvm::ConstantPointerNull::get(ptr_ty),
+        .home    = b_.getInt8(0), // LRM 24.3.1
+    };
     if (ex.is_task) {
-        argv.push_back(design_.sym(design_.sched_state_.wheel_gv));
+        caller.rng   = b_.CreateLoad(ptr_ty, design_.dpi_caller_rng_gv(), "dpi.rng");
+        caller.wheel = design_.sym(design_.sched_state_.wheel_gv);
+        if (design_.design_uses_process_) {
+            caller.process = b_.CreateLoad(ptr_ty, design_.dpi_caller_proc_gv(), "dpi.proc");
+        }
+        if (design_.queries_->design_uses_home_arg()) {
+            caller.home = b_.CreateLoad(b_.getInt8Ty(), design_.dpi_caller_home_gv(), "dpi.home");
+        }
     }
-    argv.push_back(ex.is_task && design_.design_uses_process_
-                     ? static_cast<llvm::Value*>(b_.CreateLoad(ptr_ty, design_.dpi_caller_proc_gv(), "dpi.proc"))
-                     : static_cast<llvm::Value*>(llvm::ConstantPointerNull::get(ptr_ty)));
-    // LRM 24.3.1.
-    argv.push_back(ex.is_task && design_.queries_->design_uses_home_arg()
-                     ? static_cast<llvm::Value*>(b_.CreateLoad(b_.getInt8Ty(), design_.dpi_caller_home_gv(), "dpi.home"))
-                     : static_cast<llvm::Value*>(b_.getInt8(0)));
+    llvm::Value* resume = nullptr;
+    if (ex.is_task) {
+        resume = entry_alloca(ptr_ty, "dpi.task_record");
+    }
+    CallArgs call = begin_call(design_.signature(ex.func), caller, resume);
     for (size_t k = 0; k < ex.arg_ctypes.size(); ++k) {
         const DpiCType ct     = ex.arg_ctypes[k];
         const ArgDir   dir    = ex.arg_dirs[k];
         const uint32_t w      = width_of(f.param_types[k]);
         const bool     four   = abi_four_state(f.param_types[k]);
         llvm::Value*   cparam = thunk->getArg(k);
-        assert(has_z_word(f.param_types[k]) == four && "C can pass z to an exported subroutine (mark_never_z)");
+        const Formal&  formal = call.sig.formals[k];
+        assert((ct == DpiCType::String || (formal.z != Formal::none) == four) &&
+               "C can pass z to an exported subroutine (mark_never_z)");
 
         if (ct == DpiCType::String) { // input only (guarded)
             auto* h = entry_alloca(str_slot_ty(), "dpi.exp.str");
@@ -669,12 +674,12 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
             b_.CreateCall(RUNTIME_FN(rt_dpi_str_out),
                           { h, cparam,
                             alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
-            argv.push_back(h);
+            call.argv[formal.first] = h;
             str_temps.push_back(h);
         } else if (dir == ArgDir::In) {
             const Plane pl = is_dpi_vec(ct) ? dpi_vec_copyout(ct, cparam, w)
                                             : dpi_c_to_plane(ct, cparam);
-            push_scalar_arg(argv, pl, f.param_types[k]);
+            pass_value(call, formal, pl);
         } else {
             llvm::Value* mm_ptr = entry_alloca(int_ty(four ? 2 * w : w), "dpi.exp.mm");
             llvm::Value* z_ptr  = four ? entry_alloca(int_ty(w), "dpi.exp.z") : nullptr;
@@ -690,9 +695,9 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
                     b_.CreateStore(pl.z, z_ptr);
                 }
             }
-            argv.push_back(mm_ptr);
+            call.argv[formal.first] = mm_ptr;
             if (four) {
-                argv.push_back(z_ptr);
+                call.argv[formal.z] = z_ptr;
             }
             outs.push_back({ cparam, mm_ptr, z_ptr, ct, w, four });
         }
@@ -700,8 +705,7 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
 
     const auto dispatch = [&]() -> llvm::Value* {
         const auto call_into = [&](size_t k) -> llvm::Value* {
-            argv[0] = callee_record(targets[k]->func);
-            return b_.CreateCall(svfns[k]->getFunctionType(), svfns[k], argv);
+            return emit_call(call, svfns[k], callee_record(targets[k]->func));
         };
         if (targets.size() == 1) {
             return call_into(0);
@@ -758,19 +762,11 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
             b_.CreateRetVoid();
             return;
         }
-        const ValueType t  = value_type_of(mod_.pool, f.return_type);
-        Plane           rp = t.four_state ? Plane{ b_.CreateExtractValue(r, { 0 }), b_.CreateExtractValue(r, { 1 }) }
-                                          : two_val(r);
-        if (t.is_real) {
-            rp = real_plane(planes_to_real(rp, t.width));
-        }
-        b_.CreateRet(dpi_arg_to_c(ex.ret_ctype, rp, t.four_state));
+        b_.CreateRet(dpi_arg_to_c(ex.ret_ctype, call_result(call.sig, r), abi_four_state(f.return_type)));
         return;
     }
 
-    llvm::Value* record = entry_alloca(ptr_ty, "dpi.task_record");
-    b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), record);
-    argv.push_back(record);
+    b_.CreateStore(llvm::ConstantPointerNull::get(ptr_ty), resume);
     llvm::Value* hdl  = dispatch();
     emit_trace_spawn(b_, hdl, RT_TRACE_ORG_EXPORT, "export \"DPI-C\" " + ex.extern_name, nullptr);
     emit_trace_dispatch(b_, hdl, RT_TRACE_INLINE);

@@ -31,14 +31,20 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   such call and a class owns one when any class in its chain is marked;
   unmarked classes keep no RNG and draw nothing at `new`; LRM_NOTES 63).
 - The block is three **ordinary class fields** appended after the declared
-  properties: the xoshiro256++ state (`bit[63:0][4]`), a `rand_mode` bitmask,
+  properties: the xoshiro256++ state (`bit[63:0][4]`), a `rand_mode` word for the object's variables,
   and one 256-bit already-used bitmap per `randc` property. Carrying them as
   fields rather than a backend layout extension keeps the whole backend out of
   the feature: member selects reach them, `new src` copies them, and GC tracing is
   unchanged (no pointers).
-- Rand ordinals are the rand-flagged subsequence of the property index,
-  deepest-base-first, so a derived class extends the base's ordinals and one
-  flat `i64` mask covers the chain.
+- A `static rand` property is one variable for all instances (18.6.3), and so
+  are its `rand_mode` (18.8) and `randc` cycle (18.4.2): the value, a mode flag
+  and the bitmap are static storage beside each other, not fields. A static
+  property that cannot be randomized (a class handle, #568; a type or `randc`
+  width no rule handles; a 65th static one) is left an ordinary variable.
+- Ordinals number the object variables and the static ones separately, each in
+  declaration order deepest-base-first, so a derived class extends the base's
+  ordinals and an `i64` mask of each kind covers the chain. Only `get_mode` and
+  `set_mode` know how a mode bit is stored.
 - **The block's offset differs between a base and a derived class**, so it must
   never be addressed from a statically unknown type: every access happens
   inside a function synthesized for that exact class and selected by the
@@ -54,7 +60,7 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - Two reserved vtable slots, filled for every class (rand-less ones get trivial
   bodies: `$randomize` returns 1, `$randops` returns 0), exactly like the
   existing copy slot, so slot numbers are design-wide constants: `"$randomize"`
-  `(this, mask)` and `"$randops"` `(this, op, arg)`. One opcode-dispatched
+  `(this, mask, static_mask, named)` and `"$randops"` `(this, op, arg)`. One opcode-dispatched
   `$randops` serves `srandom`, `rand_mode` set/query and the randstate codec:
   these are rare operations, not worth four slots. Every class currently pays 16
   descriptor bytes plus two small functions; measured +1 KB `--emit llvm` on a
@@ -62,14 +68,15 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - `randomize` stays a genuine virtual (LRM requires it). The per-property form
   `obj.x.rand_mode(0)` resolves the ordinal statically; only the block's
   address is dynamic.
-- The generated body: `eff = mask & this.mode` (18.8) → `pre_randomize` (18.6.2)
-  → solve region → `post_randomize` → return 1. **`mask` is a filter, not the
-  active set**: the body intersects it with the object's own mode, so a caller
-  that does not know the callee's dynamic type (recursion into a `rand` handle,
-  plain `obj.randomize()`) passes all-ones and still honours modes only the
-  callee can address. `randomize(x, y)` passes the subset, `randomize(null)`
-  passes zero: one body serves all three forms.
-- Step 1's solve region is straight-line `if (eff>>k)&1: <field rule k>` in
+- The generated body: `pre_randomize` (18.6.2) → the active set, taken once →
+  solve region → `post_randomize` → return 1. **With `named` 0 the masks are
+  filters, not the active set**: the body reads each variable's own `rand_mode`
+  (18.8), so a caller that does not know the callee's dynamic type (recursion
+  into a `rand` handle, plain `obj.randomize()`) passes all-ones and still
+  honours modes only the callee can address. `randomize(x, y)` passes the subset
+  and `randomize(null)` zero, with `named` 1: the arguments are the whole active
+  set, whatever `rand_mode` says (18.11). One body serves all three forms.
+- Step 1's solve region is straight-line `if active[k]: <field rule k>` in
   ordinal order, never folded away (the argument form varies the mask per call
   site).
 - Hooks are not chained by the caller: `find_rand_hook` walks the class chain
@@ -86,11 +93,13 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - One primitive, `ObjRandom` (high 32 bits of one xoshiro256++ step on the
   object's RNG): integral W ≤ 32 one masked draw; W > 32 `ceil(W/32)` chunked
   draws; 4-state fields get a 2-state value (never x or z, 18.4); enum one draw
-  Lemire-mapped over the **distinct declared values** (uniform over labels, not
-  the base type's range); fixed unpacked array element-wise; non-`rand`,
-  `static` and `rand_mode(0)` untouched.
+  Lemire-mapped over the **named constants that hold no x or z** (18.3; uniform
+  over labels, not the base type's range; an enum with none is left alone); fixed
+  unpacked array element-wise; non-`rand` and `rand_mode(0)` untouched.
 - The size of a dynamic array is never randomized without a constraint.
-- **`randc`** (18.6: every value of `2^W` appears once per cycle, random order):
+- **`randc`** (18.4.2: every value of the range, `2^W` of them or an enum's named
+  constants, appears once per cycle in random order; an enum cycles over indices
+  into its constants):
   a 256-bit seen-bitmap per property, not a permutation array. A draw picks
   uniformly among the clear bits (popcount, Lemire-map, select the *i*-th clear
   bit, set it) and clears when exhausted: an exact permutation, no shuffle, no
@@ -163,8 +172,8 @@ ASan overflows or SIGSEGVs).
 - `$urandom` in a class method uses the thread's RNG (narrow reading of
   18.14.2).
 - Null `rand` handle skipped, `randomize()` returns 1.
-- Unconstrained rand enum uniform over distinct declared values; 4-state field
-  never x/z.
+- Unconstrained rand enum uniform over its named constants; 4-state field never
+  x/z.
 - A shallow copy continues the source's stream (8.12).
 - Hooks resolve to the most-derived user declaration; chaining is the
   override's job.

@@ -1,0 +1,5 @@
+first forced by a function: 1111 0110
+both forced: 1111 1111
+both released by the caller: 0001 0110
+variable forced by a task: 9
+variable released by the caller: 5
