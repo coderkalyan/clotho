@@ -307,6 +307,18 @@ inline bool has_ctor_leaf(const InternPool& pool, Ref ref) {
     return any_leaf(pool, ref, [&](Ref leaf) { return type_of(pool, leaf).kind == Type::Kind::Event; });
 }
 
+// What giving an object's property its uninitialized value does to a leaf of it (LRM 8.7):
+// an event is kept, as the object was built with it and code may hold it; a container is
+// emptied in place, as delete() does; anything else is written over.
+enum class LeafReset : uint8_t { Keep, Empty, Rewrite };
+
+inline LeafReset leaf_reset(const InternPool& pool, Ref leaf) {
+    if (type_of(pool, leaf).kind == Type::Kind::Event) {
+        return LeafReset::Keep;
+    }
+    return is_container(pool, leaf) ? LeafReset::Empty : LeafReset::Rewrite;
+}
+
 // Whether a type is `string`, or an unpacked array whose leaf element is. This
 // is the FLAT string-array storage question, not "does it contain a string" —
 // see contains_string for that.
