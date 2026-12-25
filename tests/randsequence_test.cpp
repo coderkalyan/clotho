@@ -169,8 +169,8 @@ TEST_CASE("randsequence productions may return containers (LRM 18.17.7)") {
 // 1", which does not describe nesting.
 TEST_CASE("a nested randsequence rand join operand is refused by name") {
     CHECK(reject("module m; initial begin randsequence(T)\n"
-                      " T : rand join P Q ; P : rand join R S ; Q : {} ; R : {} ; S : {} ;\n"
-                      "endsequence end endmodule")
+                 " T : rand join P Q ; P : rand join R S ; Q : {} ; R : {} ; S : {} ;\n"
+                 "endsequence end endmodule")
             .find("operand that is itself a rand join") != std::string::npos);
 }
 
