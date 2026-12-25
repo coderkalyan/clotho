@@ -142,10 +142,16 @@ private:
     // values, releasing what they own (LRM 8.7). Events keep the object they name.
     void emit_class_reset(Ref class_ref, llvm::Value* body_ptr, uint32_t first, uint32_t count);
 
-    // emit_class_reset of one value that holds an event or a container, leaf by leaf: an
-    // event is left alone, and a container is emptied in place, as delete() does, so that
-    // a ref to one of its elements stays valid (LRM 13.5.2).
-    void emit_leaf_reset(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path, llvm::Type* root_ty);
+    // emit_class_reset of one value, each leaf as types::leaf_reset says. A ref to an
+    // element of an emptied container stays valid (LRM 13.5.2).
+    void emit_value_reset(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path, llvm::Type* root_ty);
+
+    bool is_rewritten(Ref type) const;
+
+    void emit_rewrite(std::span<const std::pair<llvm::Value*, Ref>> values,
+                      llvm::Value*                                  base,
+                      std::vector<llvm::Value*>&                    path,
+                      llvm::Type*                                   root_ty);
 
     void emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type);
 

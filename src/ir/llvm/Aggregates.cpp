@@ -78,19 +78,14 @@ void BodyEmitter::emit_class_body_init(Ref class_ref, llvm::Value* body_ptr, boo
     llvm::StructType*         root_ty = design_.members_ty(class_ref);
     std::vector<llvm::Value*> path;
     design_.for_each_member(class_ref, [&](const Field& property, uint32_t element) {
-        if (events_only && !types::has_ctor_leaf(mod_.pool, property.type)) {
+        if (events_only && !types::any_leaf(mod_.pool, property.type, [&](Ref leaf) {
+                return types::leaf_reset(mod_.pool, leaf) == types::LeafReset::Keep;
+            })) {
             return;
         }
         path.push_back(b_.getInt32(element));
         emit_agg_init(property.type, body_ptr, path, root_ty, /*object_body=*/true);
         path.pop_back();
-    });
-}
-
-// Whether a value holds a part that emit_class_reset must not overwrite with zero.
-static bool has_kept_leaf(const InternPool& pool, Ref ref) {
-    return types::any_leaf(pool, ref, [&](Ref leaf) {
-        return types::is_container(pool, leaf) || std::get<Type>(pool.get(leaf)).kind == Type::Kind::Event;
     });
 }
 
@@ -111,83 +106,116 @@ void BodyEmitter::emit_class_reset(Ref class_ref, llvm::Value* body_ptr, uint32_
     const uint32_t    fid     = std::get<Type>(mod_.pool.get(class_ref)).fields_id;
     // Read by value: initializing a leaf can grow the pool under a held span.
     std::vector<std::pair<uint32_t, Ref>> members;
-    std::vector<std::pair<uint32_t, Ref>> by_leaf;
     for (uint32_t i = 0; i < count; ++i) {
-        const Ref type = mod_.pool.struct_fields(fid)[first + i].type;
-        // A change notifier is an event member too, so it is left alone here.
-        (has_kept_leaf(mod_.pool, type) ? by_leaf : members)
-          .emplace_back(design_.member_element(class_ref, first + i), type);
+        members.emplace_back(design_.member_element(class_ref, first + i),
+                             mod_.pool.struct_fields(fid)[first + i].type);
     }
     std::ranges::sort(members, {}, [](const auto& member) { return member.first; });
-    std::vector<llvm::Value*> path;
-    for (const auto& [element, type] : by_leaf) {
-        path.assign(1, b_.getInt32(element));
-        emit_leaf_reset(type, body_ptr, path, root_ty);
-    }
+    // The members written over as a whole go together, so that neighbours share a memset.
+    std::vector<llvm::Value*>                 path;
+    std::vector<std::pair<llvm::Value*, Ref>> rewritten;
     for (const auto& [element, type] : members) {
-        path.assign(1, b_.getInt32(element));
-        emit_agg_deinit(type, body_ptr, path, root_ty);
-    }
-    // One memset over each run of neighbouring elements.
-    const llvm::DataLayout&   dl     = env_->llmod.getDataLayout();
-    const llvm::StructLayout* layout = dl.getStructLayout(root_ty);
-    // A member the initialization overwrites whole is not zeroed first, which would write a
-    // large array twice.
-    std::vector<uint32_t> zeroed;
-    for (const auto& [element, type] : members) {
-        if (!init_writes_all(mod_.pool, type)) {
-            zeroed.push_back(element);
+        if (is_rewritten(type)) {
+            rewritten.emplace_back(b_.getInt32(element), type);
+        } else {
+            path.assign(1, b_.getInt32(element));
+            emit_value_reset(type, body_ptr, path, root_ty);
         }
     }
-    for (size_t i = 0, end = 0; i < zeroed.size(); i = end) {
-        for (end = i + 1; end < zeroed.size() && zeroed[end] == zeroed[end - 1] + 1; ++end) {
-        }
-        const uint32_t from = zeroed[i];
-        const uint32_t last = zeroed[end - 1];
-        const uint64_t size = layout->getElementOffset(last).getFixedValue() +
-                              dl.getTypeAllocSize(root_ty->getElementType(last)).getFixedValue() -
-                              layout->getElementOffset(from).getFixedValue();
-        b_.CreateMemSet(b_.CreateStructGEP(root_ty, body_ptr, from), b_.getInt8(0), size, llvm::MaybeAlign());
+    path.clear();
+    emit_rewrite(rewritten, body_ptr, path, root_ty);
+}
+
+// Whether a reset writes over a value whole, no leaf of it being kept or emptied. A change
+// notifier is an event member, so it is kept like any event.
+bool BodyEmitter::is_rewritten(Ref type) const {
+    return !types::any_leaf(
+      mod_.pool, type, [&](Ref leaf) { return types::leaf_reset(mod_.pool, leaf) != types::LeafReset::Rewrite; });
+}
+
+void BodyEmitter::emit_value_reset(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path, llvm::Type* root_ty) {
+    if (is_rewritten(type)) {
+        const std::pair<llvm::Value*, Ref> value{ path.back(), type };
+        path.pop_back();
+        emit_rewrite({ &value, 1 }, base, path, root_ty);
+        path.push_back(value.first);
+        return;
     }
-    for (const auto& [element, type] : members) {
-        path.assign(1, b_.getInt32(element));
-        emit_agg_init(type, body_ptr, path, root_ty, /*object_body=*/true);
+    const Type& t = std::get<Type>(mod_.pool.get(type));
+    if (t.kind == Type::Kind::UnpackedArray) {
+        emit_counted_loop(array_dim(t), "areset", [&](llvm::Value* idx) {
+            path.push_back(idx);
+            emit_value_reset(t.element, base, path, root_ty);
+            path.pop_back();
+        });
+    } else if (t.kind == Type::Kind::Struct && !t.is_packed) {
+        design_.for_each_member(type, [&](const Field& member, uint32_t element) {
+            path.push_back(b_.getInt32(element));
+            emit_value_reset(member.type, base, path, root_ty);
+            path.pop_back();
+        });
+    } else if (types::leaf_reset(mod_.pool, type) == types::LeafReset::Empty) {
+        emit_agg_deinit(type, base, path, root_ty);
     }
 }
 
-void BodyEmitter::emit_leaf_reset(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path, llvm::Type* root_ty) {
-    const Type& t = std::get<Type>(mod_.pool.get(type));
-    if (t.kind == Type::Kind::Event) {
-        return;
-    }
-    if (types::is_container(mod_.pool, type)) {
+// Releases what the values own, zeroes them and gives them their power-on values. Each is at
+// `path` followed by its step, in the order of their addresses.
+void BodyEmitter::emit_rewrite(std::span<const std::pair<llvm::Value*, Ref>> values,
+                               llvm::Value*                                  base,
+                               std::vector<llvm::Value*>&                    path,
+                               llvm::Type*                                   root_ty) {
+    for (const auto& [step, type] : values) {
+        path.push_back(step);
         emit_agg_deinit(type, base, path, root_ty);
-        return;
+        path.pop_back();
     }
-    if (has_kept_leaf(mod_.pool, type)) {
-        if (t.kind == Type::Kind::UnpackedArray) {
-            emit_counted_loop(array_dim(t), "areset", [&](llvm::Value* idx) {
-                path.push_back(idx);
-                emit_leaf_reset(t.element, base, path, root_ty);
-                path.pop_back();
-            });
-        } else {
-            design_.for_each_member(type, [&](const Field& member, uint32_t element) {
-                path.push_back(b_.getInt32(element));
-                emit_leaf_reset(member.type, base, path, root_ty);
-                path.pop_back();
-            });
+    const llvm::DataLayout& dl = env_->llmod.getDataLayout();
+    llvm::Value*            from{};
+    llvm::Value*            next{};
+    uint64_t                start = 0;
+    uint64_t                size  = 0;
+    const auto              zero  = [&] {
+        if (from != nullptr) {
+            b_.CreateMemSet(from, b_.getInt8(0), size, llvm::MaybeAlign());
+            from = nullptr;
         }
-        return;
+    };
+    for (const auto& [step, type] : values) {
+        // A value the initialization overwrites whole is not zeroed first, which would write
+        // a large array twice.
+        if (init_writes_all(mod_.pool, type)) {
+            zero();
+            continue;
+        }
+        std::vector<llvm::Value*> idx{ b_.getInt32(0) };
+        idx.insert(idx.end(), path.begin(), path.end());
+        idx.push_back(step);
+        llvm::Type*    stored = llvm::GetElementPtrInst::getIndexedType(root_ty, idx);
+        const uint64_t bytes  = dl.getTypeAllocSize(stored);
+        // Only values that are members of the body itself come more than one at a time.
+        const uint64_t at = values.size() == 1
+                              ? 0
+                              : dl.getStructLayout(llvm::cast<llvm::StructType>(root_ty))
+                                  ->getElementOffset(llvm::cast<llvm::ConstantInt>(step)->getZExtValue());
+        if (from != nullptr && step == next) {
+            size = at - start + bytes;
+        } else {
+            zero();
+            from  = b_.CreateInBoundsGEP(root_ty, base, idx);
+            start = at;
+            size  = bytes;
+        }
+        if (values.size() > 1) {
+            next = b_.getInt32(llvm::cast<llvm::ConstantInt>(step)->getZExtValue() + 1);
+        }
     }
-    emit_agg_deinit(type, base, path, root_ty);
-    std::vector<llvm::Value*> idx{ b_.getInt32(0) };
-    idx.insert(idx.end(), path.begin(), path.end());
-    b_.CreateMemSet(b_.CreateInBoundsGEP(root_ty, base, idx),
-                    b_.getInt8(0),
-                    env_->llmod.getDataLayout().getTypeAllocSize(llvm::GetElementPtrInst::getIndexedType(root_ty, idx)),
-                    llvm::MaybeAlign());
-    emit_agg_init(type, base, path, root_ty, /*object_body=*/true);
+    zero();
+    for (const auto& [step, type] : values) {
+        path.push_back(step);
+        emit_agg_init(type, base, path, root_ty, /*object_body=*/true);
+        path.pop_back();
+    }
 }
 
 // One memcpy when no leaf owns heap; otherwise a per-leaf deep copy to avoid

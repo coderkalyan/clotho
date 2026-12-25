@@ -6205,12 +6205,7 @@ private:
 
     void check_default_base_ctor(const slang::ast::ClassType& clt);
 
-    // `initialized`: class_new left the properties their uninitialized values and
-    // nothing has run since.
-    void emit_class_property_inits(const slang::ast::ClassType& clt,
-                                   ir::Index                    handle,
-                                   hir::Builder&                b,
-                                   bool                         initialized = false);
+    void emit_class_property_inits(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b);
 
     // What `this` means where lowering stands (LRM 8.11): the object of the
     // innermost default argument value or property initializer, else the method's

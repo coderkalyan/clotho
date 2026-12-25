@@ -1073,17 +1073,9 @@ ir::Index Lowerer::lower_new_class(const slang::ast::NewClassExpression& nc, hir
         internal_error("internal: cannot instantiate an abstract (virtual) class");
     }
     const ir::Ref class_ref = lower_type(*nc.type);
-    // A constructor starts the construction of its class by giving the class's
-    // properties their values (emit_class_property_inits), so class_new need not.
-    // Without a constructor or a base nothing can run in between, and a built-in
-    // class has fields that no property names.
-    const slang::ast::ClassType* root = &clt;
-    while (const slang::ast::ClassType* base = base_class_of(*root)) {
-        root = base;
-    }
-    const bool      builtin = is_sync_class(*root) || is_weak_reference_class(*root);
-    const bool      no_code = root == &clt && nc.constructorCall() == nullptr;
-    const ir::Index handle  = builtin || no_code ? b.class_new(class_ref, l) : b.class_new_bare(class_ref, l);
+    // Each class of the chain gives its own properties their values
+    // (emit_class_property_inits), and a built-in class's fields are zero at power-on.
+    const ir::Index handle = b.class_new_bare(class_ref, l);
     if (is_sync_class(clt)) {
         std::span<const Expression* const> bound;
         if (const Expression* cc = nc.constructorCall()) {
@@ -1093,10 +1085,6 @@ ir::Index Lowerer::lower_new_class(const slang::ast::NewClassExpression& nc, hir
         return handle;
     }
     emit_object_rng_seed(clt, handle, class_ref, b, l);
-    if (no_code && !builtin) {
-        emit_class_property_inits(clt, handle, b, /*initialized=*/true);
-        return handle;
-    }
     const SubroutineSymbol*            ctor = nullptr;
     std::span<const Expression* const> actuals;
     if (const Expression* cc = nc.constructorCall()) {
@@ -1377,10 +1365,7 @@ bool is_embedded(const slang::ast::CovergroupType& cgt) {
 // declaration order. An event keeps the object class_new gave it, which code may
 // already hold. `this_object_` carries the object, which makes a bare `f()` in an
 // initializer an ordinary call on `this`.
-void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt,
-                                        ir::Index                    handle,
-                                        hir::Builder&                b,
-                                        bool                         initialized) {
+void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b) {
     const ir::Ref class_ref = lower_type(clt);
     // Restored on the throwing path too, so a nested `new` in an initializer (whose
     // own inits run against ITS object) cannot leak the wrong handle back out.
@@ -1388,19 +1373,17 @@ void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt,
     const auto                               is_static = [](const slang::ast::ClassPropertySymbol& prop) {
         return prop.lifetime == slang::ast::VariableLifetime::Static;
     };
-    if (!initialized) {
-        std::optional<uint32_t> first;
-        uint32_t                last = 0;
-        for (const auto& prop : clt.membersOfType<slang::ast::ClassPropertySymbol>()) {
-            if (!is_static(prop)) {
-                last = class_prop_index_.at(&prop);
-                first.emplace(first.value_or(last));
-            }
+    std::optional<uint32_t> first;
+    uint32_t                last = 0;
+    for (const auto& prop : clt.membersOfType<slang::ast::ClassPropertySymbol>()) {
+        if (!is_static(prop)) {
+            last = class_prop_index_.at(&prop);
+            first.emplace(first.value_or(last));
         }
-        if (first) {
-            const ir::SourceLoc cl = to_source_loc(clt.location);
-            b.class_reset(b.handle_deref(handle, class_ref, cl), *first, last - *first + 1, cl);
-        }
+    }
+    if (first) {
+        const ir::SourceLoc cl = to_source_loc(clt.location);
+        b.class_reset(b.handle_deref(handle, class_ref, cl), *first, last - *first + 1, cl);
     }
     // A struct-typed property with no initializer of its own takes the field-level
     // defaults its struct type declares (LRM 7.2.2), as a variable of the type does

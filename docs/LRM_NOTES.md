@@ -2584,6 +2584,9 @@ Ruled by the LRM judges (Inferred).
 - The initializers of one class's properties run in declaration order: `int a = 1; int b = a + 1;`
   gives 2. 10.5 calls an initializer "a special case of procedural assignment". Against it, 8.7 says
   only that "each property defined in the class shall be initialized" and names no order.
+- An event property without an initializer keeps what a call from the base constructor assigned to
+  it: the event it had is not given back, since that handle may already be stored elsewhere. Against
+  it, 8.7 gives such a property its uninitialized value after the base constructor.
 - Static properties of one class are initialized in declaration order too; between two classes the
   standard gives no order, only that all "shall occur before any initial or always procedures are
   started" (6.8, 10.5). Against it, 10.5 states no order even within a class.
