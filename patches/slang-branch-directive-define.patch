@@ -1,0 +1,77 @@
+diff --git a/source/parsing/Preprocessor.cpp b/source/parsing/Preprocessor.cpp
+index 4c29b89..675bd32 100644
+--- a/source/parsing/Preprocessor.cpp
++++ b/source/parsing/Preprocessor.cpp
+@@ -958,6 +958,10 @@ Trivia Preprocessor::parseBranchDirective(Token directive,
+         // (elsif, else, endif) at the same nesting level. Inner ifdef/endif
+         // pairs are included in the disabled tokens
+         int nestedDepth = 0;
++        bool inDefine = false;
++        bool hasContinuation = false;
++        bool prevEscapedBackslash = false;
++        int numContinuations = 0;
+         while (true) {
+             auto token = nextRaw();
+ 
+@@ -965,8 +969,60 @@ Trivia Preprocessor::parseBranchDirective(Token directive,
+             if (token.kind == TokenKind::EndOfFile) {
+                 done = true;
+             }
+-            else if (token.kind == TokenKind::Directive) {
++            else if (inDefine) {
++                auto trivia = token.trivia();
++                if (prevEscapedBackslash && !trivia.empty() &&
++                    trivia[0].kind == TriviaKind::EndOfLine) {
++                    hasContinuation = true;
++                }
++                prevEscapedBackslash = false;
++
++                for (const Trivia& t : trivia) {
++                    switch (t.kind) {
++                        case TriviaKind::EndOfLine:
++                            if (hasContinuation)
++                                hasContinuation = false;
++                            else
++                                inDefine = false;
++                            break;
++                        case TriviaKind::LineComment:
++                            hasContinuation = (t.getRawText().back() == '\\');
++                            break;
++                        case TriviaKind::Whitespace:
++                            if (!lexerOptions.allowMacroTrailingSpace || numContinuations == 1)
++                                hasContinuation = false;
++                            break;
++                        default:
++                            hasContinuation = false;
++                            break;
++                    }
++                    if (!inDefine)
++                        break;
++                }
++
++                if (inDefine) {
++                    if (token.kind == TokenKind::LineContinuation) {
++                        hasContinuation = true;
++                        numContinuations++;
++                    }
++                    else if (token.kind == TokenKind::Identifier && !token.rawText().empty() &&
++                             token.rawText().back() == '\\') {
++                        prevEscapedBackslash = true;
++                    }
++                    scratchTokenBuffer.push_back(token);
++                    continue;
++                }
++            }
++
++            if (!done && token.kind == TokenKind::Directive) {
+                 switch (token.directiveKind()) {
++                    case SyntaxKind::DefineDirective:
++                        // Directives inside a macro definition are hidden (IEEE 1800-2023 22.6).
++                        inDefine = true;
++                        hasContinuation = false;
++                        prevEscapedBackslash = false;
++                        numContinuations = 0;
++                        break;
+                     case SyntaxKind::IfDefDirective:
+                     case SyntaxKind::IfNDefDirective:
+                         nestedDepth++;

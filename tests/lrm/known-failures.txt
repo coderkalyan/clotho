@@ -787,7 +787,6 @@ bug "compiler_directives/directive_over_lines" #504 illegal code accepted
 bug "compiler_directives/directive_names_not_defined" #788 `ifdef` treats `__LINE__` and `__FILE__` as defined
 bug "compiler_directives/formal_escaped" #504 illegal code accepted
 bug "compiler_directives/formal_keyword" #504 illegal code accepted
-bug "compiler_directives/hidden_else_in_define" #787 an `else inside a `define ends an ignored block
 bug "compiler_directives/keywords_in_macro_text" #383 legal code rejected
 bug "compiler_directives/keywords_missing_interface" #791 an identifier like `endinterface` is recovered as the keyword
 bug "compiler_directives/line_after_text" #504 illegal code accepted

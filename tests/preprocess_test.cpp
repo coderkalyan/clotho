@@ -176,3 +176,37 @@ endmodule
         CHECK(run_args({ b.string(), a.string(), "--top", "top", "--timescale=1ns/1ns" }) == "b 5\na 5\n");
     }
 }
+
+// -- directives hidden in `define inside ignored branches (LRM 22.6) ---
+
+TEST_CASE("conditional directives inside a `define do not end an ignored branch") {
+    ScratchDir dir;
+    const auto top = dir.write("top.sv", R"(
+module t;
+  initial begin
+`ifdef NONE
+`define M1 `else
+    $display("wrong 1");
+`define M2 `elsif NONE
+    $display("wrong 2");
+`define M3 1 \
+  `else
+    $display("wrong 3");
+`define M4 1 // trailing \
+  `endif
+    $display("wrong 4");
+`ifdef INNER
+`define M5 `endif
+    $display("wrong 5");
+`endif
+`define M6
+`else
+    $display("taken else");
+`endif
+    $display("done");
+  end
+endmodule
+)");
+    CHECK(run_args({ top.string() }) == "taken else\ndone\n");
+}
+
