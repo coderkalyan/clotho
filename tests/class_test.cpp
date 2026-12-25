@@ -343,6 +343,36 @@ TEST_CASE("a class may embed a covergroup (LRM 19.4)") {
     )") == "25.000000\n");
 }
 
+// A parameter read through the handle a function returns still makes the call, once for each
+// read (LRM 11.3.5): the value is a constant, but the call is not optional. The select form
+// runs the call too.
+TEST_CASE("a class parameter read through a function result still calls the function (LRM 11.3.5)") {
+    const std::string out = run_capture(R"(
+        module top;
+            class C;
+                localparam int P = 6;
+                localparam logic [3:0] B = 4'b0110;
+            endclass
+            int calls;
+            function automatic C pick();
+                C c = new;
+                calls++;
+                return c;
+            endfunction
+            int x, y;
+            initial begin
+                x = pick().P;
+                $display("%0d, calls %0d", x, calls);
+                y = pick().B[1];
+                $display("%0d, calls %0d", y, calls);
+                x = pick().P + pick().B[2];
+                $display("%0d, calls %0d", x, calls);
+            end
+        endmodule
+    )");
+    CHECK(out == "6, calls 1\n1, calls 2\n7, calls 4\n");
+}
+
 // LRM 8.4: "Accessing non-static members ... via a null object handle is
 // illegal. The result of an illegal access via a null object handle is
 // indeterminate, and implementations may issue an error." A class handle is raw

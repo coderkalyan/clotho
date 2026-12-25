@@ -250,7 +250,6 @@ bug "programs/exit_in_module_task" TODO: Abort of a call chain suspended in, or 
 bug "programs/illegal_anonymous_reads_program" #504 illegal code accepted
 bug "programs/port_design_change" #584 a shared net resolves in Reactive
 bug "programs/program_defparam" #383 legal code rejected
-bug "class_objects/parameter_of_result" #633 the call is skipped
 bug "class_objects/this_in_initializer" #504 illegal code accepted
 bug "class_inheritance/const_instance_in_subclass" #504 illegal code accepted
 bug "class_inheritance/const_instance_twice" #504 illegal code accepted
