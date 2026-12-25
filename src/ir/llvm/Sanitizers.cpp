@@ -230,8 +230,7 @@ llvm::Value* BodyEmitter::emit_schedule_guard(Index i) {
     const Inst::Tag t     = ir_->tag(i);
     const bool      fork  = t == Inst::Tag::Fork;
     llvm::Value*    outer = nullptr;
-    if (member_.caller != CallerKind::Allowed && (fork || t == Inst::Tag::Call || t == Inst::Tag::CallVirtual ||
-                                                  t == Inst::Tag::TaskCall || t == Inst::Tag::TaskCallVirtual)) {
+    if (member_.caller != CallerKind::Allowed && (fork || tag_info(t).calls)) {
         const CallerDesc& desc = describe(member_.caller);
         auto* const       name = b_.CreateGlobalString(desc.name, "clotho.caller.name", 0, &env_->llmod);
         auto* const       init =
