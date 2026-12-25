@@ -2613,14 +2613,16 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
 
 // The expression that names an argument's storage: slang wraps an output / inout actual in
 // an assignment, and converts an actual implicitly. A cast that is written is a value of its
-// own type (LRM 6.24), so it stays.
+// own type (LRM 6.24), so it stays unless that type matches the operand's (6.22.1) and the
+// cast changes nothing.
 const Expression& Lowerer::argument_source(const Expression& actual) {
     const Expression* e =
       actual.kind == ExpressionKind::Assignment ? &actual.as<AssignmentExpression>().left() : &actual;
     while (e->kind == ExpressionKind::Conversion) {
         const auto& conversion = e->as<ConversionExpression>();
-        if (conversion.conversionKind == ConversionKind::Explicit ||
-            conversion.conversionKind == ConversionKind::BitstreamCast) {
+        if ((conversion.conversionKind == ConversionKind::Explicit ||
+             conversion.conversionKind == ConversionKind::BitstreamCast) &&
+            !conversion.type->isMatching(*conversion.operand().type)) {
             break;
         }
         e = &conversion.operand();

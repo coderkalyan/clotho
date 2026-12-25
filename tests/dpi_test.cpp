@@ -1000,3 +1000,25 @@ TEST_CASE("DPI import: an open array written from a variable initializer") {
         endmodule)";
     CHECK(run_capture(src) == "1 9\n");
 }
+
+// LRM 6.24, 35.6.1.1: a cast to a matching type changes nothing. Any other cast gives the
+// formal its own type and range, which is refused (#976) rather than ignored.
+TEST_CASE("DPI import: a cast around an open-array actual") {
+    constexpr std::string_view matching = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_sum_int(input int a[]);
+          typedef int T[4];
+          int a[4] = '{1,2,3,4};
+          initial $display("%0d", dpi_oa_sum_int(T'(a)));
+        endmodule)";
+    CHECK(run_capture(matching) == "10\n");
+    constexpr std::string_view ranged = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_sum_int(input int a[]);
+          typedef int T[10:13];
+          int a[4];
+          initial $display("%0d", dpi_oa_sum_int(T'(a)));
+        endmodule)";
+    CHECK(lower_fail(ranged).find("#976") != std::string::npos);
+}
+
