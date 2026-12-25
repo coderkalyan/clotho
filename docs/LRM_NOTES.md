@@ -111,7 +111,7 @@ A second `force` on a variable supersedes the first, so a later change to the
 first force's right-hand side does not reach the variable. Each textual force
 site has its own id, and only the site whose id is current drives the variable.
 
-Code: `src/lower/Lowerer.h` (`ForceInfo`). Tests: `tests/lrm/procedural_continuous_assignments/release_after_two_forces`. Design: `docs/design/force-release.md` (Model).
+Code: `src/lower/Lowerer.h` (`PcaSiteIds`). Tests: `tests/lrm/procedural_continuous_assignments/release_after_two_forces`. Design: `docs/design/force-release.md` (Model).
 
 ## 11. Keyed assignment pattern over a descending packed array (10.9)
 

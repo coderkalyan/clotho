@@ -1,3 +1,8 @@
 // The opcodes only HIR has, which hir::Builder::finish() therefore has to express in MIR's.
 // They follow the rows of ir/Opcodes.def, which states the columns, in the numeric order of
 // hir::Inst::Tag.
+
+// `place = value` or `place <= value` (LRM 10.4), as the record's `when` says; `value` has the
+// type of the place. A variable that a `force` or a procedural `assign` owns keeps its value
+// (LRM 10.6).
+OPCODE(Assign,                "assign",                   OpExtra,     fx::hw,      ty::none,      AssignInfo)
