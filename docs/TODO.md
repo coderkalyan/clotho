@@ -289,8 +289,6 @@ milestones its shapes fall in:
     function returning a class handle.
   - [ ] **Virtual-interface wait in a `$unit` class body bound by a later top** — a multi-top
     design binds such a body at the first top, so the wait stays never-bound.
-  - [ ] **Wait on every instance of an interface, under several tops** — a callee read
-    through a handle the wait cannot name misses instances of later tops (#1088).
 - [~] **Virtual-interface context beyond one instance's signals** (25.9; M4) — the context
   record a handle names carries its own signals only.
   - [ ] **Member or clocking block of an interface instantiated inside the interface a handle
