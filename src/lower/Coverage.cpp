@@ -220,7 +220,7 @@ void Lowerer::warn_bin_value(const Expression& e, const CoverBound& b, const Cov
 // comparison with one unsigned operand. On a signed coverpoint an end the type holds
 // stands for its pattern, whose upper half are the negative values, one above the largest
 // pattern cuts the range there, and a negative one the type cannot hold leaves nothing
-// (docs/LRM_NOTES.md 195). `$` is the type's own extreme in the type's order, so a range
+// (docs/LRM_NOTES.md 196). `$` is the type's own extreme in the type's order, so a range
 // with it, like one between two signed ends or with a real end, is of values.
 void Lowerer::cover_values_in_type(const CoverBound&            lo,
                                    const CoverBound&            hi,

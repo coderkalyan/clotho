@@ -3254,7 +3254,17 @@ Inferred; the leading form `e[, j]` is settled by the text. Code:
 `patches/slang-foreach-extra-variables.patch`. Tests: `tests/loop_test.cpp` ("foreach with more
 loop variables than dimensions is illegal").
 
-## 195. A coverage bin range with one signed and one unsigned end (19.5.7, 11.8.1)
+## 195. A production's `ref` formal inside a fork around the `randsequence` (9.3.2, 18.17.7)
+
+It may be referred to. 9.3.2 bars a `ref` formal inside a `fork ... join_any` or `join_none`;
+here the fork encloses the whole scope of the formal, and the process that binds it is the one
+that uses it, as with a task called from a fork.
+
+Inferred. Code: `patches/slang-randseq-body-context.patch`. Tests:
+`tests/randsequence_test.cpp` ("a production uses its own ref formal inside a fork around the
+randsequence").
+
+## 196. A coverage bin range with one signed and one unsigned end (19.5.7, 11.8.1)
 
 19.5.7 casts each expression of a range to the coverpoint's type and takes the intersection of
 the range with the values that type expresses. It does not say in which type a range whose ends
