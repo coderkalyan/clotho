@@ -245,6 +245,16 @@ TEST_CASE("$fatal accepts the literal finish numbers 0, 1 and 2") {
     }
 }
 
+// LRM 20.2: the level is the whole value of the argument, here none of 0, 1 and 2, which counts
+// as 1.
+TEST_CASE("$finish with a level wider than 64 bits reads all of it") {
+    const Captured c = run_capture("module t;\n"
+                                   "  logic [127:0] lv = 128'h1_0000_0000_0000_0000;\n"
+                                   "  initial #5 $finish(lv);\n"
+                                   "endmodule\n");
+    CHECK(contains(c.err, "$finish called at 5 s"));
+}
+
 TEST_CASE("$fatal reports then terminates like $finish") {
     const Captured c = run_capture("module m; initial begin\n"
                                    "  $fatal(0, \"boom %0d\", 7);\n"

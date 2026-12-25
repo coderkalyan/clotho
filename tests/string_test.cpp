@@ -2368,3 +2368,51 @@ TEST_CASE("constant $sformatf drops NUL characters") {
     )";
     CHECK(run_capture(src) == "2 2 0 0 2 2 aAb 3\n");
 }
+
+// LRM 6.16.9, 5.7.1: a leading x or z digit also fills the bits to its left, at run time as in a
+// constant.
+TEST_CASE("atohex and its kin extend a leading x or z digit") {
+    CHECK(run_capture(R"(
+        module t;
+            localparam string SX = "x", SZ = "z1", SL = "0x1", SF = "xx111111";
+            localparam integer X = SX.atohex(), Z = SZ.atobin(), L = SL.atohex(), F = SF.atohex(), O = SZ.atooct();
+            string s; integer a, b, c, d, e;
+            initial begin
+                s = "x"; a = s.atohex(); s = "z1"; b = s.atobin(); e = s.atooct();
+                s = "0x1"; c = s.atohex(); s = "xx111111"; d = s.atohex();
+                $display("%h %b %h %h %o", a, b, c, d, e);
+                $display("%0d", {a, b, c, d, e} === {X, Z, L, F, O});
+            end
+        endmodule
+    )") == "xxxxxxxx zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz1 000000x1 xx111111 zzzzzzzzzz1\n1\n");
+}
+
+// LRM 21.3.3: only the first argument of $sformatf is a format.
+TEST_CASE("a string literal after the format of $sformatf is a value") {
+    CHECK(run_capture(R"(
+        module t;
+            localparam string F = "%s|%0d";
+            initial begin
+                $display("[%s]", $sformatf("%s-%s", "a%d", "100%"));
+                $display("[%s]", $sformatf(F, "50%", 7));
+            end
+        endmodule
+    )") == "[a%d-100%]\n[50%|7]\n");
+}
+
+// LRM 9.4.2, 6.16.2: the wait is on the value of the bit. The process that watches it has no frame,
+// though the fork child around the wait has one.
+TEST_CASE("a fork child waits for a bit of a string character") {
+    CHECK(run_capture(R"(
+        module t;
+            string s = "AB";
+            initial begin
+                fork
+                    begin @(s[0][0]); $display("woke %0t", $time); end
+                    begin #1 s[0][3] = 1; #1 s[0][0] = 0; end
+                join
+                $display("%s", s);
+            end
+        endmodule
+    )") == "woke 2\nHB\n");
+}
