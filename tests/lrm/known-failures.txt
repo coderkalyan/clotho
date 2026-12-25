@@ -704,7 +704,6 @@ bug "compiler_directives/keywords_in_macro_text" #383 legal code rejected
 bug "compiler_directives/line_after_text" #504 illegal code accepted
 bug "compiler_directives/line_with_comment" #504 illegal code accepted
 bug "compiler_directives/line_number_zero" #504 illegal code accepted
-bug "dpi/call_named_unnamed" #794 binding an unnamed formal by name crashes the compiler
 bug "dpi/export_of_import" #383 legal code rejected
 bug "dpi/import_no_result_type" #504 illegal code accepted
 bug "dpi/result_enum" #383 legal code rejected
