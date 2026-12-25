@@ -147,8 +147,6 @@ private:
     void build_rng_fns(bool process_randstate);
     void build_may_finish();
 
-    static bool is_shuffle(const Ir& ir, Index i);
-
     static bool ir_draws_rng(const Ir& ir);
 
     const Module&   mod_;

@@ -164,11 +164,6 @@ std::vector<bool> DesignQueries::find_reactive_fns(const Module& mod, const Call
     return calls.reach(std::move(work), EdgeKind::Calls);
 }
 
-bool DesignQueries::is_shuffle(const Ir& ir, Index i) {
-    const Inst::Tag tag = ir.tag(i);
-    return tag == Inst::Tag::DynArrayShuffle || tag == Inst::Tag::QueueShuffle;
-}
-
 // Whether `ir` draws from its thread's RNG: the $urandom family and array shuffles.
 bool DesignQueries::ir_draws_rng(const Ir& ir) {
     for (size_t k = 0; k < ir.inst_count(); ++k) {
@@ -177,11 +172,9 @@ bool DesignQueries::ir_draws_rng(const Ir& ir) {
             case Inst::Tag::Urandom:
             case Inst::Tag::UrandomSeeded:
             case Inst::Tag::UrandomRange:
+            case Inst::Tag::ContainerShuffle:
                 return true;
             default:
-                if (is_shuffle(ir, idx)) {
-                    return true;
-                }
                 break;
         }
     }

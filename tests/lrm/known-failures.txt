@@ -8,18 +8,11 @@
 #
 # It is tracked by an issue, "#<number>", or by an entry of docs/TODO.md, "TODO: <entry>".
 
-bug "selection_statements/case_inside_stop_after_match" #412 the rest of an item list is evaluated after a match
-bug "selection_statements/case_stop_after_match" #412 the rest of an item list is evaluated after a match
-bug "selection_statements/case_stop_after_match_types" #412 the rest of an item list is evaluated after a match
-bug "loops/break_foreach_multidimensional" #409 `break` leaves only the inner loop
 bug "loops/for_type_reference_without_var" #418 illegal code accepted
-bug "loops/foreach_int_max_bound" #410 the loop never ends
 bug "loops/foreach_selected_array" #418 illegal code accepted
-bug "loops/repeat_in_constant_functions" #446 a real count crashes the compiler, and #383 a negative one is refused
 bug "disable/concurrent_outermost" #414 a pending assertion instance is not cleared
 bug "disable/concurrent_specific" #414 a pending assertion instance is not cleared
 bug "disable/task_disables_calling_block" #415 the task runs on
-bug "disable/upward_name" #416 the name is not found
 bug "functions/background_static_formal" #175 the formals or result of a static subroutine are not static
 bug "functions/constant_default_not_constant" #417 illegal code accepted
 bug "functions/constant_hierarchical_call" #417 illegal code accepted
@@ -44,7 +37,6 @@ bug "tasks_and_arguments/ref_queue_element_kept" #118 the run stops when the con
 bug "tasks_and_arguments/static_output_retained" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/static_task_in_automatic_module" #175 the formals or result of a static subroutine are not static
 bug "tasks_and_arguments/static_task_shares_arguments" #175 the formals or result of a static subroutine are not static
-bug "final_procedures/finish_in_final" #413 the other final procedures still run
 
 bug "arithmetic_operators/element_and_member_keep_sign" #480 treated as signed
 bug "arithmetic_operators/x_operand_makes_whole_result_x" #481 the known bits are kept
