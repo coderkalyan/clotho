@@ -2665,9 +2665,10 @@ extern "C" void rt_trace_end(void* a_) {
         return;
     }
     // Every exit of a targeted block, a `return`, a `break`, an abort, takes the node off the list
-    // first: one left on it would be walked after its frame is gone (R23.1).
+    // first, and the end of a body takes it off its thread's activation list: one left on a list
+    // would be walked after its frame is gone (R23.1).
     if (!act->blocks.empty() && !g.finished) {
-        fail("R23.1", "an activation ended inside a block or task some disable names: its node would stay linked, and the next walk of the list would follow a dangling pointer", a,
+        fail("R23.1", "an activation ended inside a block or task some disable names, or on its thread's activation list: its node would stay linked, and the next walk of the list would follow a dangling pointer", a,
              "still on the list at " + address_text(act->blocks.front()));
         return;
     }

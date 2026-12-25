@@ -2171,8 +2171,8 @@ typedef struct rt_proc {
     // 1 while the thread is live, plus 1 while a `process` object names this block.
     // A pooled block returns to the freelist when it reaches 0.
     uint32_t refs;
-    // Reserved: the activation-node stack whose head is the frame this thread is
-    // parked in, which is what `kill` claims. Null until that phase lands.
+    // The activation-node stack whose head is the frame this thread is parked in,
+    // which is what `kill` claims. A frame is on it from its start to its end.
     void* acts;
     // `await` waiter list head: frame-resident nodes in the awaiting threads.
     void* waiters;

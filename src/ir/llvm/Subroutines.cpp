@@ -433,6 +433,8 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     b_.CreateBr(coro().final_bb);
     b_.SetInsertPoint(coro().final_bb);
     deinit_body_strings();
+    // Off the thread's activation list: the frame is freed, and the control block outlives it.
+    emit_pcb_acts_unlink();
     emit_fork_record_abandon();
     // LRM 9.7.
     emit_proc_complete();
