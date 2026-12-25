@@ -1473,7 +1473,7 @@ either. 12.5 ends "the linear search" there, and 12.5.3 makes continuing a rule 
 `unique0` alone. Against it, "evaluated and then compared" can mean that everything is evaluated
 first; and for `inside`, 11.3.5 does not list the operator among those that skip an operand.
 
-Decided by the project owner. Clotho does not follow it yet (#412). Tests:
+Decided by the project owner. Code: `Lowerer::match_any` (`src/lower/Statements.cpp`). Tests:
 `tests/lrm/selection_statements/case_stop_after_match`, `case_inside_stop_after_match`,
 `case_stop_after_match_types`.
 

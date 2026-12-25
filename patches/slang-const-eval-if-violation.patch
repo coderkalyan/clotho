@@ -1,0 +1,112 @@
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -1117,8 +1117,8 @@
+ error ConstEvalTaggedUnion "cannot access '{}' because it is not the currently active member of the tagged union"
+ error ConstEvalRandValue "random value statements are not allowed in constant functions"
+ error ConstEvalParamCycle "cyclic dependency found when determining value of '{}'"
+-error ConstEvalNoIfItemsMatched "no items in {} if statement matched value {} in constant function"
+-error ConstEvalIfItemsNotUnique "more than one match found in unique if statement for value {} in constant function"
++error ConstEvalNoIfItemsMatched "no items in {} if statement matched in constant function"
++error ConstEvalIfItemsNotUnique "more than one match found in unique if statement in constant function"
+ error ConstEvalCheckers "checkers are not allowed in constant functions"
+ warning elem-not-found ConstEvalAssociativeElementNotFound "element {} does not exist in associative array"
+ warning static-skipped ConstEvalStaticSkipped "static variable initialization is skipped in constant function calls"
+--- a/source/ast/statements/ConditionalStatements.cpp
++++ b/source/ast/statements/ConditionalStatements.cpp
+@@ -159,22 +159,25 @@
+     return *result;
+ }
+ 
+-struct EvalConditionalVisitor {
+-    EvalContext& context;
++ER ConditionalStatement::evalImpl(EvalContext& context) const {
++    // The statements this if-else-if series selects. A plain or priority series
++    // ends at its first true condition (LRM 12.4), while unique and unique0 go on
++    // testing the rest (12.4.2). The final else is selected only when no condition
++    // was true. An if nested in a branch is a statement of its own.
++    bool unique = check == UniquePriorityCheck::Unique || check == UniquePriorityCheck::Unique0;
+     SmallVector<const Statement*> items;
+-    bool bad = false;
+-
+-    EvalConditionalVisitor(EvalContext& context) : context(context), items() {}
+-
+-    void visit(const ConditionalStatement& stmt) {
++    const ConditionalStatement* stmt = this;
++    while (true) {
+         bool matched = true;
+-        for (auto& cond : stmt.conditions) {
++        for (auto& cond : stmt->conditions) {
+             auto result = cond.expr->eval(context);
+-            bad |= result.bad();
++            if (result.bad())
++                return ER::Fail;
+ 
+             if (cond.pattern) {
+                 result = cond.pattern->eval(context, result, CaseStatementCondition::Normal);
+-                bad |= result.bad();
++                if (result.bad())
++                    return ER::Fail;
+             }
+ 
+             if (!result.isTrue()) {
+@@ -183,25 +186,26 @@
+             }
+         }
+ 
+-        if (matched)
+-            stmt.ifTrue.visit(*this);
++        if (matched) {
++            items.push_back(&stmt->ifTrue);
++            if (!unique)
++                break;
++        }
+ 
+-        if (stmt.ifFalse) {
+-            if (ConditionalStatement::isKind(stmt.ifFalse->kind) || !matched)
+-                stmt.ifFalse->visit(*this);
++        auto next = stmt->ifFalse;
++        if (!next)
++            break;
++
++        if (next->kind != StatementKind::Conditional ||
++            next->as<ConditionalStatement>().check != UniquePriorityCheck::None) {
++            if (items.empty())
++                items.push_back(next);
++            break;
+         }
++        stmt = &next->as<ConditionalStatement>();
+     }
+ 
+-    void visit(const Statement& stmt) { items.push_back(&stmt); }
+-};
+-
+-ER ConditionalStatement::evalImpl(EvalContext& context) const {
+-    EvalConditionalVisitor visitor(context);
+-    this->visit(visitor);
+-    if (visitor.bad)
+-        return ER::Fail;
+-
+-    if (visitor.items.empty()) {
++    if (items.empty()) {
+         if (check == UniquePriorityCheck::Priority || check == UniquePriorityCheck::Unique) {
+             auto& diag = context.addDiag(diag::ConstEvalNoIfItemsMatched,
+                                          conditions.back().expr->sourceRange);
+@@ -210,14 +214,13 @@
+         return ER::Success;
+     }
+ 
+-    bool unique = check == UniquePriorityCheck::Unique || check == UniquePriorityCheck::Unique0;
+-    if (unique && visitor.items.size() > 1) {
++    if (unique && items.size() > 1) {
+         auto& diag = context.addDiag(diag::ConstEvalIfItemsNotUnique,
+-                                     visitor.items[1]->sourceRange);
+-        diag.addNote(diag::NotePreviousMatch, visitor.items[0]->sourceRange);
++                                     items[1]->sourceRange);
++        diag.addNote(diag::NotePreviousMatch, items[0]->sourceRange);
+     }
+ 
+-    return visitor.items[0]->eval(context);
++    return items[0]->eval(context);
+ }
+ 
+ void ConditionalStatement::serializeTo(ASTSerializer& serializer) const {
