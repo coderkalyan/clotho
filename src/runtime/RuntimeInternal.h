@@ -186,22 +186,86 @@ void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg*
 
 // One channel or FD: its stream, null when not open, and the errno its most recent
 // operation left, 0 for none (LRM 21.3.7).
+//
+// Every read, write and repositioning of `file` goes through this, because C
+// libraries differ in what they do on their own. C leaves a read after a write
+// undefined, and the reverse, without a call between them (C23 7.23.5.3); they
+// disagree on the position of a stream opened for append; and on pushed back
+// characters, which are therefore kept here rather than given to ungetc.
 struct Stream {
     std::FILE* file  = nullptr;
     int        error = 0;
     // Whether an operation failed since the last read, which may have left the stream's
     // error indicator set.
-    bool stale = false;
+    bool stale    = false;
+    bool readable = true;
+    bool append   = false; // all output goes to the end of the file (LRM 21.3.5)
+    enum class Access : uint8_t { Positioned, Read, Wrote } last = Access::Positioned;
+    std::string pushed; // by $ungetc, the last one to be read first
 
     void record(int code) {
         error = code;
         stale = stale || code != 0;
     }
+
+    // The next character, or EOF.
+    int get() {
+        if (!pushed.empty()) {
+            const auto c = static_cast<unsigned char>(pushed.back());
+            pushed.pop_back();
+            return c;
+        }
+        if (last == Access::Wrote) {
+            std::fflush(file);
+        }
+        last = Access::Read;
+        return std::fgetc(file);
+    }
+
+    void unget(int c) {
+        pushed.push_back(static_cast<char>(c));
+        std::clearerr(file); // no longer at the end of the file
+    }
+
+    // The offset of the next character: one less for each pushed back, and not below 0.
+    // Negative, with errno set, where the file has no position.
+    long tell() const {
+        const long pos = std::ftell(file);
+        return pos < 0 ? pos : std::max(pos - static_cast<long>(pushed.size()), 0L);
+    }
+
+    // As fseek, from the position tell() gives. A success drops the pushed back characters.
+    bool seek(long offset, int whence) {
+        if (whence == SEEK_CUR && !pushed.empty()) {
+            const long pos = tell();
+            if (pos < 0) {
+                return false;
+            }
+            offset += pos;
+            whence = SEEK_SET;
+        }
+        if (std::fseek(file, offset, whence) != 0) {
+            return false;
+        }
+        pushed.clear();
+        last = Access::Positioned;
+        return true;
+    }
+
+    // Writes at tell(), or at the end of a file opened for append; -> 0, or the errno.
+    int write(std::string_view out) {
+        if (append ? last != Access::Wrote : last == Access::Read || !pushed.empty()) {
+            // Fails on a pipe, which has no position to set.
+            seek(0, append ? SEEK_END : SEEK_CUR);
+        }
+        last = Access::Wrote;
+        return std::fwrite(out.data(), 1, out.size(), file) != out.size() ? errno : 0;
+    }
 };
 
 // MCD channels indexed by bit position; [0] is the preopened standard output. A
 // one-argument $fopen claims the lowest free channel in [1, 30].
-inline std::array<Stream, 31> mcd_channels{};
+extern std::array<Stream, 31> mcd_channels;
 
 // FD streams indexed by (descriptor & ~kFdBit); [0]/[1]/[2] are stdin/stdout/
 // stderr. A closed slot is reused before the vector grows.

@@ -4141,7 +4141,7 @@ too.
 failed `$fopen`. Against it, "the most recent file I/O operation" is unqualified. Deviation:
 some failures are not recorded (#298).
 - `$ftell` is one less after `$ungetc`, and stays 0 at the start: it gives where the next operation
-reads. Against it, "The file itself is unchanged". Deviation: it gives -1 at the start (#800).
+reads. Against it, "The file itself is unchanged".
 - `$fseek` with an operation other than 0, 1 or 2 returns -1 and does not move. Against it, no
 sentence calls it an error.
 
