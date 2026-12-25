@@ -2341,7 +2341,12 @@ struct ForeignCallScan : ScopeConditionVisitor<ForeignCallScan> {
     }
 
     void handle(const CallExpression& call) {
-        if (!call.isSystemCall()) {
+        // A call through a virtual interface runs each instance's own body
+        // (Module::vif_methods), never the placeholder subroutine whose parent
+        // slang set to whichever top first declared the virtual type (LRM 25.9).
+        const bool vif_call =
+          call.thisClass() != nullptr && call.thisClass()->type->getCanonicalType().isVirtualInterface();
+        if (!call.isSystemCall() && !vif_call) {
             const SubroutineSymbol& sub = called_subroutine(call);
             if (const InstanceSymbol* callee = owning_top(sub);
                 callee != nullptr && callee != top && is_instance_subroutine(sub)) {
@@ -2766,6 +2771,10 @@ struct CalleeScan : ASTVisitor<CalleeScan, VisitFlags::AllGood> {
     void handle(const CallExpression& call) {
         if (call.isSystemCall()) {
             opaque = opaque || call.getSubroutineName() == "randomize";
+        } else if (call.thisClass() != nullptr && call.thisClass()->type->getCanonicalType().isVirtualInterface()) {
+            // A call through a virtual interface resolves to an instance's body at
+            // run time rather than the placeholder's, so it may reenter `sub` (LRM 13.4.2).
+            opaque = true;
         } else {
             const SubroutineSymbol& callee = called_subroutine(call);
             constexpr auto hidden = MethodFlags::Virtual | MethodFlags::Pure | MethodFlags::DPIImport |
