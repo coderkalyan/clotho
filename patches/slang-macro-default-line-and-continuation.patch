@@ -1,0 +1,96 @@
+diff --git a/source/parsing/Preprocessor.cpp b/source/parsing/Preprocessor.cpp
+index 126ab25..2f933ea 100644
+--- a/source/parsing/Preprocessor.cpp
++++ b/source/parsing/Preprocessor.cpp
+@@ -852,15 +852,16 @@ Trivia Preprocessor::handleDefineDirective(Token directive) {
+         Token t = peek();
+         if (t.kind == TokenKind::EndOfFile)
+             break;
++        // Check for end of line before a line continuation so a backslash starting
++        // the next line after a finished macro is not absorbed into it (IEEE 1800-2023 22.5.1).
++        if (bodyState.endsBefore(t))
++            break;
+         if (t.kind == TokenKind::LineContinuation) {
+             bodyState.recordContinuation();
+             scratchTokenBuffer.push_back(consume());
+             continue;
+         }
+ 
+-        if (bodyState.endsBefore(t))
+-            break;
+-
+         consume();
+ 
+         if (t.kind == TokenKind::Identifier) {
+diff --git a/source/parsing/Preprocessor_macros.cpp b/source/parsing/Preprocessor_macros.cpp
+index 6f6e6b9..3e0843d 100644
+--- a/source/parsing/Preprocessor_macros.cpp
++++ b/source/parsing/Preprocessor_macros.cpp
+@@ -477,22 +477,28 @@ bool Preprocessor::expandMacro(MacroDef macro, MacroExpansion& expansion,
+         using std::span<const Token>::span;
+         using std::span<const Token>::operator=;
+         bool isExpanded = false;
++        bool isDefault = false;
+     };
+     SmallMap<std::string_view, ArgTokens, 8> argumentMap;
+ 
+     for (size_t i = 0; i < formalList.size(); i++) {
+         auto formal = formalList[i];
+         const TokenList* tokenList = nullptr;
++        bool isDefault = false;
+         if (actualList.size() > i) {
+             // if our actual argument is empty and we have a default, take that
+             tokenList = &actualList[i]->tokens;
+-            if (tokenList->empty() && formal->defaultValue)
++            if (tokenList->empty() && formal->defaultValue) {
+                 tokenList = &formal->defaultValue->tokens;
++                isDefault = true;
++            }
+         }
+         else {
+             // if we've run out of actual args make sure we have a default for this one
+-            if (formal->defaultValue)
++            if (formal->defaultValue) {
+                 tokenList = &formal->defaultValue->tokens;
++                isDefault = true;
++            }
+             else {
+                 addDiag(diag::NotEnoughMacroArgs, actualArgs->closeParen.location());
+                 return false;
+@@ -500,8 +506,11 @@ bool Preprocessor::expandMacro(MacroDef macro, MacroExpansion& expansion,
+         }
+ 
+         auto name = formal->name.valueText();
+-        if (!name.empty())
+-            argumentMap.emplace(name, ArgTokens(*tokenList));
++        if (!name.empty()) {
++            ArgTokens args(*tokenList);
++            args.isDefault = isDefault;
++            argumentMap.emplace(name, args);
++        }
+     }
+ 
+     Token endOfArgs = actualArgs->getLastToken();
+@@ -555,6 +564,22 @@ bool Preprocessor::expandMacro(MacroDef macro, MacroExpansion& expansion,
+         // a usage of a macro in a replacement list is valid or an illegal recursion.
+         if (!it->second.isExpanded) {
+             std::span<const Token> argTokens = it->second;
++            if (it->second.isDefault && !argTokens.empty()) {
++                // Default argument text belongs to the macro definition, so wrap it in
++                // the usage's expansion range before expanding intrinsics such as
++                // `__LINE__` (IEEE 1800-2023 22.13, 22.5.1).
++                SmallVector<Token, 8> wrapped;
++                wrapped.reserve(argTokens.size());
++                SourceLocation firstDefLoc = argTokens[0].location();
++                SourceLocation defLoc = sourceManager.createExpansionLoc(firstDefLoc,
++                                                                         expansionRange, macroName);
++                for (auto t : argTokens) {
++                    SourceLocation tloc = expansion.adjustLoc(t, defLoc, firstDefLoc,
++                                                              expansionRange);
++                    wrapped.push_back(t.withLocation(alloc, tloc));
++                }
++                argTokens = wrapped.copy(alloc);
++            }
+             SmallSet<const DefineDirectiveSyntax*, 8> alreadyExpanded;
+ 
+             while (true) {
