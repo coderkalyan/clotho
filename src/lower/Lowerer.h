@@ -1970,6 +1970,10 @@ private:
 
     static bool is_unpacked_array_type(const slang::ast::Type& t);
 
+    // The elements of an array of byte from its left bound, zeros included, as a string value
+    // for %s.
+    ir::Index byte_array_string(const Expression& e, hir::Builder& b);
+
     static bool is_unpacked_struct(const slang::ast::Type& t);
 
     static bool is_agg_abi_type(const slang::ast::Type& t);

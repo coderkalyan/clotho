@@ -317,9 +317,19 @@ void render_arg(std::string& out, const rt_arg& a, const clotho::FormatSpec& spe
         case 's':
         case 'S':
             if ((a.flags & 2u) != 0) {
-                // A string object: `val` is the rt_string handle pointer itself.
-                const auto* s = reinterpret_cast<const rt_string*>(a.val);
-                field.append(str_data(s), str_len(s));
+                // A string object: `val` is the rt_string handle pointer itself. It holds
+                // no zero byte (LRM 6.16) unless it is the text of an unpacked array of
+                // byte, whose leading zeros are never printed and whose trailing zeros
+                // fill the rest of the array (LRM 21.2.1.7, 5.9). A zero in between prints
+                // as it does in a packed value.
+                const auto*      s = reinterpret_cast<const rt_string*>(a.val);
+                std::string_view text{ str_data(s), str_len(s) };
+                if (const size_t first = text.find_first_not_of('\0'); first != std::string_view::npos) {
+                    text                = text.substr(first, text.find_last_not_of('\0') + 1 - first);
+                    const auto appended = static_cast<std::ptrdiff_t>(field.size());
+                    field += text;
+                    std::replace(field.begin() + appended, field.end(), '\0', ' ');
+                }
                 break;
             }
             // A packed value: ASCII chars most-significant first. Leading 0x00
