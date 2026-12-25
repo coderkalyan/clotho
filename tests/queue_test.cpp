@@ -264,7 +264,7 @@ TEST_CASE("queue indexing across a wrapped ring") {
                 i = 4;  $display("oob %0d", q[i]);
                 i = -1; $display("neg %0d", q[i]);
                 li = 64'h8000_0000_0000_0003; $display("huge %0d", q[li]);
-                i = 4;  q[i] = 99;
+                i = 5;  q[i] = 99;
                 li = -1; q[li] = 98;
                 $display("size %0d %p", q.size(), q);
                 // The head wraps below zero once the ring has room to wrap into.
@@ -279,10 +279,10 @@ TEST_CASE("queue indexing across a wrapped ring") {
                 q.sort();
                 $display("sort %p", q);
                 $display("pop %0d %0d", q.pop_back(), q.pop_front());
-                // A queue with no ring has no element 0 to read or write.
+                // A queue with no ring has no element to read or write at index 1.
                 q.delete();
                 i = 0; $display("empty %0d size %0d", q[i], q.size());
-                q[i] = 5; $display("still empty size %0d", q.size());
+                i = 1; q[i] = 5; $display("still empty size %0d", q.size());
                 for (k = 0; k < 4; k++) sq.push_back($sformatf("s%0d", k));
                 void'(sq.pop_front()); void'(sq.pop_front());
                 sq.push_back("s4"); sq.push_back("s5");
@@ -1899,4 +1899,80 @@ TEST_CASE("a cast of a popped array is not dropped (LRM 6.24.3)") {
             CHECK(run_capture(src) == "0102 0304\n");
         }
     }
+}
+
+// LRM 7.10.1: "writing to Q[$+1] is legal". A write to part of that element, or a method that
+// changes it, appends a default element first (docs/LRM_NOTES.md, note 226); whole-element
+// writes are covered by tests/lrm/queues/append_*.
+TEST_CASE("every kind of write to queue element $+1 appends one element") {
+    const std::string out = run_capture(R"(
+        module m;
+            typedef struct { int a; string s; } st_t;
+            class C;
+                int q[$];
+            endclass
+            int  q[$], qq[$][$], bq[$:1];
+            st_t sq[$];
+            logic [7:0] lq[$];
+            string strq[$];
+            C c;
+            task automatic give(output int v); v = 41; endtask
+            task automatic bump(inout int v); v += 2; endtask
+            initial begin
+                wait (q.size() == 3);
+                $display("woke at %0d", $time);
+            end
+            initial begin
+                int i, k;
+                logic [31:0] x = 'x;
+                give(q[$+1]); bump(q[$+1]); #1 q[$+1]++;
+                #1;
+                void'($sscanf("77", "%d", q[$+1]));
+                {q[q.size()], i} = 64'h0000_0007_0000_0008;
+                {>>{q[$+1]}} = 32'd9;
+                $display("%p", q);
+                // Past $+1, and at x or a negative index, nothing is written.
+                k = q.size() + 1;
+                give(q[k]); bump(q[$+2]); q[k]++; q[x] += 1; give(q[-1]);
+                void'($sscanf("77", "%d", q[k]));
+                $display("size %0d", q.size());
+
+                sq[$+1].a = 1;
+                sq[sq.size()].s = "two";
+                lq[$+1][3:0] = 4'h5;
+                qq[$+1][0] = 3;
+                qq[$+1].push_back(4);
+                qq[$+1][$+1] += 5;
+                sq[$+2].a = 9;
+                qq[$+2][0] = 9;
+                $display("%p %b %0d %p", sq, lq[0], lq.size(), qq);
+
+                // The source lies in the ring that the append replaces.
+                strq[0] = "a string too long to be held inside its own slot";
+                repeat (9) strq[$+1] = strq[$];
+                strq[$+1].itoa(12);
+                $sformat(strq[$+1], "<%s>", strq[0]);
+                strq[$+1].putc(0, "z");
+                $display("%0d %s %s %s [%s]", strq.size(), strq[9], strq[10], strq[11], strq[12]);
+
+                bq = '{1, 2};
+                bq[$+1]++;
+                give(bq[$+1]);
+                $display("%p", bq);
+
+                c = new;
+                c.q[c.q.size()] = 4;
+                c.q[$+1] += c.q[$];
+                $display("%p", c.q);
+            end
+        endmodule
+    )");
+    CHECK(out == "woke at 1\n"
+                 "'{41, 2, 1, 77, 7, 9}\n"
+                 "size 6\n"
+                 "'{'{a:1, s:\"\"}, '{a:0, s:\"two\"}} xxxx0101 1 '{'{3}, '{4}, '{5}}\n"
+                 "13 a string too long to be held inside its own slot 12 "
+                 "<a string too long to be held inside its own slot> []\n"
+                 "'{1, 2}\n"
+                 "'{4, 4}\n");
 }

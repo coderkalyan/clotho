@@ -763,7 +763,6 @@ bug "time_and_simulation_control/timeunit_function_constant" #383 legal code rej
 bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Non-integral leaf or element in a streamed aggregate or container
 bug "query_functions/bits_class_name_illegal" #814 `$bits` of a class name is accepted
 bug "query_functions/bits_constant_string_illegal" #504 illegal code accepted
-bug "query_functions/bits_containers" #164 `$+1` as an index
 bug "query_functions/bits_function_string_illegal" #333 `$bits` of a call returning a queue or string is accepted
 bug "query_functions/bits_function_queue_illegal" #333 `$bits` of a call returning a queue or string is accepted
 bug "query_functions/bits_real_illegal" #504 illegal code accepted
@@ -780,7 +779,6 @@ bug "query_functions/dimensions_enum" #816 array queries count a dimension for e
 bug "query_functions/dimensions_zero" #359 array query functions reject a `real` operand
 bug "query_functions/isunbounded_dollar_illegal" #504 illegal code accepted
 bug "query_functions/isunbounded_variable_illegal" #504 illegal code accepted
-bug "query_functions/query_dynamic_member" #164 `$+1` as an index
 bug "query_functions/size_constant_element_illegal" #504 illegal code accepted
 bug "query_functions/size_inner_dynamic_type_illegal" #504 illegal code accepted
 bug "query_functions/typename_anonymous" #782 `$typename` differs for variables of one anonymous struct declaration
@@ -884,7 +882,6 @@ refused "set_membership_and_streaming/stream_with_pack_forms" TODO: Bit-level st
 refused "set_membership_and_streaming/stream_with_unpack_partial" TODO: Bit-level stream buffer: `with` clause on a stream operand
 refused "set_membership_and_streaming/stream_with_unpack_resizes" TODO: Bit-level stream buffer: `with` clause on a stream operand
 refused "assignment_operators/legal_constraint" TODO: Constraint solver and the random-variable model: Constraint blocks
-refused "assignment_operators/target_dynamic_elements" #164 `$+1` as an index
 refused "assignment_operators/value_queue" #343 the inner assignment is dropped
 refused "assignment_operators/value_struct" #343 the inner assignment is dropped
 refused "set_membership_and_streaming/inside_queue_of_arrays" TODO: By-value aggregate and container values: `inside` set member that is a container with non-singular elements
@@ -1136,7 +1133,6 @@ refused "port_connections/port_select_inout" TODO: Net merging and aliasing belo
 bug "port_connections/ref_clocked_bit_select" #434 the shared code fits only one instance
 refused "parameters/defparam_last_wins" #114 the first defparam wins
 refused "parameters/defparam_untyped_target" #72 defparam of an untyped parameter
-refused "parameters/dollar_literal" #164 `$+1` as an index
 refused "parameters/isunbounded_hierarchical" #116 `$isunbounded` of a path
 refused "parameters/unbounded_value_range" #474 a `$` parameter as a bound
 refused "hierarchical_names/checker_instance" #138 checkers
@@ -2011,19 +2007,7 @@ refused "associative_arrays/literal_typed" #723 a typed associative-array litera
 refused "associative_arrays/wildcard_order" TODO: Associative-array operand or member
 refused "associative_arrays/wildcard_wide" #57 Associative-array wildcard `[*]` index wider than 64 bits is refused
 refused "associative_arrays/wildcard_wide_zeros" #57 Associative-array wildcard `[*]` index wider than 64 bits is refused
-refused "queues/append_compound" #164 `$+1` as an index
-refused "queues/append_inner" #164 `$+1` as an index
-refused "queues/append_empty" #164 `$+1` as an index
-refused "queues/append_index" #164 `$+1` as an index
-refused "queues/append_new" #164 `$+1` as an index
-refused "queues/bounded_append_overflow" #164 `$+1` as an index
 refused "queues/bounded_assign_sources" #724 a concatenation is refused as a dynamic array value, argument or return value
-refused "queues/dollar_arithmetic_member" #164 `$+1` as an index
-refused "queues/dollar_arithmetic_nested" #164 `$+1` as an index
-refused "queues/dollar_arithmetic" #164 `$+1` as an index
-refused "queues/method_on_next" #164 `$+1` as an index
-refused "queues/read_dollar_plus_one" #164 `$+1` as an index
-refused "queues/ref_nonexistent" #164 `$+1` as an index
 refused "array_locator_methods/concurrent_calls" #694 a queue pattern as a default argument value is refused
 refused "array_locator_methods/empty_assoc_source" #65 locator methods on an associative array are refused
 refused "array_locator_methods/find_index_narrow_key" #65 locator methods on an associative array are refused
