@@ -64,7 +64,56 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
         const ir::Place str = lower_lvalue(es.value(), b, Access::Write);
         return { &target, AssignTarget::StringChar{ str, lower_index(es.selector(), b) } };
     }
+    if (in_string_char(target)) {
+        return bind_string_bits(target, b);
+    }
     return bind_place(target, b);
+}
+
+// Whether `e` is a character of a string, or a bit or part select of one (LRM 6.16.2, 11.5.1).
+bool Lowerer::in_string_char(const Expression& e) {
+    switch (e.kind) {
+        case ExpressionKind::ElementSelect: {
+            const Expression& value = e.as<ElementSelectExpression>().value();
+            return is_string_expr(value) || in_string_char(value);
+        }
+        case ExpressionKind::RangeSelect:
+            return in_string_char(e.as<RangeSelectExpression>().value());
+        default:
+            return false;
+    }
+}
+
+// A bit or part of a string character has no place of its own: the character is copied into a
+// temp, the select is applied to the temp, and a write stores the temp back (StringBits). The
+// string and the index of the character are evaluated here, once.
+Lowerer::AssignTarget Lowerer::bind_string_bits(const Expression& target, hir::Builder& b) {
+    const Expression* ch = &target;
+    while (ch->kind != ExpressionKind::ElementSelect || !is_string_expr(ch->as<ElementSelectExpression>().value())) {
+        ch = ch->kind == ExpressionKind::RangeSelect ? &ch->as<RangeSelectExpression>().value()
+                                                     : &ch->as<ElementSelectExpression>().value();
+    }
+    const auto&         es  = ch->as<ElementSelectExpression>();
+    const ir::SourceLoc l   = loc(target);
+    const ir::Place     str = lower_lvalue(es.value(), b, Access::Write);
+    const ir::Index     idx = lower_index(es.selector(), b);
+    const ir::Place     chr = make_arg_temp(lower_type(*ch->type), b, l);
+    return { &target, AssignTarget::StringBits{ str, idx, chr, string_char_bits(target, chr, b) } };
+}
+
+// The part of the character in `chr` that `e` selects. The selects are applied from the character
+// outward, as lower_lvalue applies them to a place.
+ir::Place Lowerer::string_char_bits(const Expression& e, ir::Place chr, hir::Builder& b) {
+    const ir::SourceLoc l = loc(e);
+    if (e.kind == ExpressionKind::RangeSelect) {
+        const auto& rs = e.as<RangeSelectExpression>();
+        return lower_range_select(rs, string_char_bits(rs.value(), chr, b), b, l);
+    }
+    const auto& es = e.as<ElementSelectExpression>();
+    if (is_string_expr(es.value())) {
+        return chr;
+    }
+    return lower_packed_element_lvalue(es, string_char_bits(es.value(), chr, b), b, l);
 }
 
 // The value `target` holds, which is of an integral, real or string type.
@@ -74,6 +123,10 @@ ir::Index Lowerer::read_target(const AssignTarget& target, hir::Builder& b, ir::
     }
     if (const auto* c = std::get_if<AssignTarget::StringChar>(&target.storage)) {
         return b.binary(hir::Inst::Tag::StrGetc, b.load(c->str, l), c->index, l);
+    }
+    if (const auto* sb = std::get_if<AssignTarget::StringBits>(&target.storage)) {
+        b.assign(sb->chr, b.binary(hir::Inst::Tag::StrGetc, b.load(sb->str, l), sb->index, l), l);
+        return b.load(sb->bits, l);
     }
     const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage);
     assert(concat != nullptr && "a slice of an array is not read as a value");
@@ -110,6 +163,21 @@ void Lowerer::write_target(const AssignTarget& target,
         }
         // An index outside the string, or a zero byte, leaves it unchanged (LRM 6.16.2).
         b.str_putc(c->str, c->index, value, l);
+        return;
+    }
+    if (const auto* sb = std::get_if<AssignTarget::StringBits>(&target.storage)) {
+        if (when.at != hir::When::Now) {
+            throw LowerError{ ErrorReason::Unsupported,
+                              "nonblocking assignment to a string is not supported",
+                              to_source_span(target.expr->sourceRange) };
+        }
+        if (when.timing != nullptr) {
+            reject_timed_force_write(*target.expr);
+        }
+        // Copy the character, set the bits in the copy, and store the copy back (LRM 6.16.2).
+        b.assign(sb->chr, b.binary(hir::Inst::Tag::StrGetc, b.load(sb->str, l), sb->index, l), l);
+        assign_place(sb->bits, value, b, l, when);
+        b.str_putc(sb->str, sb->index, b.load(sb->chr, l), l);
         return;
     }
     // The last operand takes the least significant bits (LRM 11.4.12).

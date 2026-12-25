@@ -5169,15 +5169,35 @@ private:
         struct Slice {
             const RangeSelectExpression* expr;
         };
-        using Storage = std::variant<ir::Place, Concat, StringChar, Slice>;
+        // A bit or part of a string character (LRM 11.5.1 over 6.16.2). `chr` is a temp that
+        // holds a copy of the character, and `bits` is the selected part of `chr`. The
+        // character is copied into `chr` when the target is read or written, and a write stores
+        // `chr` back into the string.
+        struct StringBits {
+            ir::Place str;
+            ir::Index index;
+            ir::Place chr;
+            ir::Place bits;
+        };
+        using Storage = std::variant<ir::Place, Concat, StringChar, Slice, StringBits>;
 
         const Expression* expr;
         Storage           storage;
     };
 
+    // Whether `e` is a character of a string (LRM 6.16.2), or a bit or part select of one.
+    static bool in_string_char(const slang::ast::Expression& e);
+
     AssignTarget bind_place(const Expression& target, hir::Builder& b);
 
     AssignTarget bind_target(const Expression& target, hir::Builder& b);
+
+    // The bits of the string character that `target` selects, bound as a StringBits target.
+    AssignTarget bind_string_bits(const Expression& target, hir::Builder& b);
+
+    // The part of the character in `chr` that `e` selects: `chr` itself when `e` is the
+    // character, otherwise the select applied to the part below it.
+    ir::Place string_char_bits(const Expression& e, ir::Place chr, hir::Builder& b);
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
 
