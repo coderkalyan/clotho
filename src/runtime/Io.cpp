@@ -1179,6 +1179,9 @@ void mem_put(const MemDest& d, int64_t idx, uint64_t* must, uint64_t* may, uint6
     }
 }
 
+// XORed into an address, makes unsigned comparison order signed numbers.
+constexpr uint64_t kSignedOrder = uint64_t{ 1 } << 63;
+
 // The words of an unpacked array, or of the part of it that has storage.
 class ArrayWords {
 public:
@@ -1213,6 +1216,9 @@ public:
     }
     bool bounded() const {
         return true;
+    }
+    uint64_t flip() const {
+        return kSignedOrder;
     }
     // The address a file's `@` number stands for.
     int64_t address(uint64_t bits) const {
@@ -1263,9 +1269,6 @@ private:
     uint32_t             changed_ = 0;
 };
 
-// XORed into an address, makes unsigned comparison order signed numbers.
-constexpr uint64_t kSignedOrder = uint64_t{ 1 } << 63;
-
 // An associative array of integral index (LRM 21.4.1): every address of the index type names an
 // element, which a load creates when it is not there. An element is `leaves` slots of `stride`
 // bytes, the z plane `z_off` bytes into a slot (MemDest is the same layout for one element).
@@ -1312,7 +1315,8 @@ public:
         if (key_signed_) {
             return key_width_ >= 64 ? INT64_MAX : static_cast<int64_t>((uint64_t{ 1 } << (key_width_ - 1)) - 1);
         }
-        return key_width_ >= 63 ? INT64_MAX : static_cast<int64_t>((uint64_t{ 1 } << key_width_) - 1);
+        return key_width_ >= 64 ? static_cast<int64_t>(~uint64_t{ 0 })
+                                : static_cast<int64_t>((uint64_t{ 1 } << key_width_) - 1);
     }
     int64_t left() const {
         return lo();
@@ -1345,11 +1349,12 @@ public:
 
     // Creates the element at `addr`, if the index type has that address.
     bool open(int64_t addr) {
-        if (addr < lo() || addr > hi()) {
+        if (!has_address(addr)) {
             return false;
         }
-        // The index as a 2-state variable of its type holds it, sign-extended to whole words.
-        std::fill(index_.begin(), index_.end(), addr < 0 ? ~uint64_t{ 0 } : 0);
+        // The index as a 2-state variable of its type holds it, extended by its own signedness
+        // to whole words.
+        std::fill(index_.begin(), index_.end(), key_signed_ && addr < 0 ? ~uint64_t{ 0 } : 0);
         index_[0] = static_cast<uint64_t>(addr);
         select(static_cast<uint8_t*>(rt_assoc_put_raw(h_, ops_, index_.data(), &key_table_, alloc_)));
         return true;
@@ -1571,8 +1576,10 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
     // toward the highest, regardless of the range direction; a start-only form also
     // goes upward; a start>finish pair decrements. The direction persists across any
     // @addr directive in the file.
+    const uint64_t     flip  = sink.flip();
+    const auto         rank  = [&](int64_t at) { return static_cast<uint64_t>(at) ^ flip; };
     int64_t            addr  = a.has_start ? a.start : sink.first();
-    const AddressRange range = address_range(a, sink.lo(), sink.hi());
+    const AddressRange range = address_range(a, sink.lo(), sink.hi(), flip);
     const int64_t      dir   = range.step();
     // Loading stops at the finish address (if given) else the highest address; data
     // beyond that bound is ignored with a warning (LRM §21.4).
@@ -1587,11 +1594,13 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
     // The numbers the range the task names holds, one for each leaf of each of its words. A
     // file of another count is warned of, unless it gives addresses of its own (LRM 21.4). An
     // array with no end to fill, an associative array loaded from a start alone, has none.
-    const int64_t  leaves = order.leaves();
-    const __int128 range_words =
-      dir > 0 ? static_cast<__int128>(end) - addr + 1 : static_cast<__int128>(addr) - end + 1;
-    const __int128 expected = (range_words > 0 ? range_words : 0) * leaves;
-    const bool     counted  = a.has_finish || sink.bounded();
+    const int64_t           leaves      = order.leaves();
+    const bool              forward     = dir > 0 ? rank(end) >= rank(addr) : rank(addr) >= rank(end);
+    const unsigned __int128 range_words =
+      forward ? static_cast<unsigned __int128>(dir > 0 ? rank(end) - rank(addr) : rank(addr) - rank(end)) + 1 : 0;
+    const unsigned __int128 expected = range_words * static_cast<unsigned __int128>(leaves);
+    const bool              counted  = a.has_finish || sink.bounded();
+    bool                    past_end = !forward;
 
     // The word the numbers are filling, once its first has arrived. `row_ok` says it
     // names storage: an address outside the memory is reported once for its word, and
@@ -1695,8 +1704,9 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
             }
             // An address names a whole word of the highest dimension, so a word that
             // was only partly filled keeps its other leaves (LRM 21.4.3).
-            addr   = at;
-            in_row = false;
+            addr     = at;
+            past_end = false;
+            in_row   = false;
             order.restart();
             continue;
         }
@@ -1707,7 +1717,7 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
             break;
         }
         ++numbers;
-        if ((dir > 0 && addr > end) || (dir < 0 && addr < end)) {
+        if (past_end) {
             // Past the finish / highest address: the remaining file data is dropped.
             mem_load_report(
               a.site,
@@ -1731,10 +1741,14 @@ void load_words(Sink& sink, RowOrder& order, const std::vector<char>& buf, const
         }
         if (!order.next()) {
             in_row = false;
-            addr += dir;
+            if (addr == end) {
+                past_end = true;
+            } else {
+                addr += dir;
+            }
         }
     }
-    if (!cut && !saw_at && counted && numbers < expected) {
+    if (!cut && !saw_at && counted && static_cast<unsigned __int128>(numbers) < expected) {
         mem_load_report(a.site,
                         false,
                         fmt::format("{}: '{}' holds fewer words than the range [{}:{}]", task, path, range.first, end),
@@ -1921,10 +1935,12 @@ int32_t read_words(Sink&         sink,
                    const rt_loc* site,
                    uint64_t      now) {
     const uint32_t elem_bytes = (width + 7) / 8;
+    const uint64_t flip       = sink.flip();
+    const auto     rank       = [&](int64_t at) { return static_cast<uint64_t>(at) ^ flip; };
     const int64_t  hi         = sink.hi();
     int64_t        addr       = has_start ? start : sink.first();
     int64_t        remaining  = has_count ? max_count : sink.words();
-    if (addr < sink.lo() || addr > hi) {
+    if (rank(addr) < rank(sink.lo()) || rank(addr) > rank(hi)) {
         // The file position stays where it was: no byte is consumed for an address
         // that names no element.
         rt_fread_range_report(site, addr, sink.left(), sink.right(), now);
@@ -1940,7 +1956,8 @@ int32_t read_words(Sink&         sink,
 
     int32_t bytes_read = 0;
     bool    eof        = false;
-    while (!eof && addr <= hi && remaining > 0) {
+    bool    past_end   = false;
+    while (!eof && !past_end && remaining > 0) {
         // The word is selected when its first byte has arrived, so that an array that is
         // not there does not get an element for the end of the file.
         bool opened = false;
@@ -1981,7 +1998,11 @@ int32_t read_words(Sink&         sink,
                 break;
             }
         } while (order.next());
-        ++addr;
+        if (addr == hi) {
+            past_end = true;
+        } else {
+            ++addr;
+        }
         --remaining;
     }
     return bytes_read;

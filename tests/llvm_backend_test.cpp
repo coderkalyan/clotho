@@ -3345,6 +3345,64 @@ TEST_CASE("$readmemh into an associative array addresses the values of its index
     }
 }
 
+// Unsigned 64-bit associative indices order as unsigned numbers (LRM 21.4, 21.4.1),
+// zero-extend into wider unsigned indices, and stop at UINT64_MAX without wrapping.
+TEST_CASE("memory loads handle unsigned 64-bit associative addresses above 2^63-1") {
+    write_file("clotho_readmem_u64_1.hex", "11 22 33\n");
+    write_file("clotho_readmem_u64_2.hex", "@8000000000000000 aa\n@ffffffffffffffff bb\n");
+    write_file("clotho_fread_u64.bin", "\x41\x42\x43");
+    std::string design = R"(
+        module m;
+            logic [7:0] a [bit [63:0]], d [bit [63:0]], rt [bit [63:0]], w [bit [127:0]];
+            logic [7:0] fa [bit [63:0]];
+            integer fd, rc;
+            initial begin
+                $readmemh("@U1@", a, 5, 64'hffff_ffff_ffff_ffff);
+                $display("up %0d %h %h %h", a.num(), a[5], a[6], a[7]);
+                $readmemh("@U1@", d, 64'hffff_ffff_ffff_ffff, 5);
+                $display("down %0d %h %h %h",
+                          d.num(),
+                          d[64'hffff_ffff_ffff_ffff],
+                          d[64'hffff_ffff_ffff_fffe],
+                          d[64'hffff_ffff_ffff_fffd]);
+                $readmemh("@U2@", a);
+                $display("at %h %h", a[64'h8000_0000_0000_0000], a[64'hffff_ffff_ffff_ffff]);
+                $writememh("clotho_readmem_u64_rt.hex", a, 64'h8000_0000_0000_0000, 64'hffff_ffff_ffff_ffff);
+                $readmemh("clotho_readmem_u64_rt.hex", rt);
+                $display("rt %0d %h %h", rt.num(), rt[64'h8000_0000_0000_0000], rt[64'hffff_ffff_ffff_ffff]);
+                $readmemh("@U2@", w);
+                $display("wide %0d %h", w.num(), w[128'h0000_0000_0000_0000_8000_0000_0000_0000]);
+                $readmemh("@U1@", fa, 64'hffff_ffff_ffff_fffe);
+                $display("cap %0d %h %h", fa.num(), fa[64'hffff_ffff_ffff_fffe], fa[64'hffff_ffff_ffff_ffff]);
+                fa.delete();
+                fd = $fopen("@FB@", "rb");
+                rc = $fread(fa, fd, 64'hffff_ffff_ffff_fffe);
+                $display("fread %0d %0d %h %h next=%h",
+                         rc,
+                         fa.num(),
+                         fa[64'hffff_ffff_ffff_fffe],
+                         fa[64'hffff_ffff_ffff_ffff],
+                         $fgetc(fd));
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    design = with_path(design, "@U1@", "clotho_readmem_u64_1.hex");
+    design = with_path(design, "@U2@", "clotho_readmem_u64_2.hex");
+    design = with_path(design, "@FB@", "clotho_fread_u64.bin");
+    CHECK(run_capture(design) == "up 3 11 22 33\n"
+                                 "down 3 11 22 33\n"
+                                 "at aa bb\n"
+                                 "rt 2 aa bb\n"
+                                 "wide 2 aa\n"
+                                 "cap 2 11 22\n"
+                                 "fread 2 2 41 42 next=00000043\n");
+    std::remove("clotho_readmem_u64_1.hex");
+    std::remove("clotho_readmem_u64_2.hex");
+    std::remove("clotho_readmem_u64_rt.hex");
+    std::remove("clotho_fread_u64.bin");
+}
+
 // An entry of an associative array that is itself an array or an associative array is loaded as
 // the array it is, and created by the load as a store to it would be (7.8.7); its slice
 // is a slice of that array. An x or z key names no array: nothing is created, and the file is
