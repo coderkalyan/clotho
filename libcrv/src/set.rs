@@ -19,6 +19,8 @@
 //! [`Set::intersect`] and [`Set::without`] also return only members of `self`, so they never make a
 //! set larger.
 
+use std::borrow::Cow;
+
 use smallvec::SmallVec;
 
 use crate::Width;
@@ -27,6 +29,13 @@ use crate::Width;
 /// neighboring ranges, the leftmost first among equal ones. [`Set::intersect`] and
 /// [`Set::without`] do something else, because closing a gap can add a value that `self` lacks.
 pub(crate) const MAX_RANGES: usize = 64;
+
+/// The most pairs of ranges that [`Set::add`] combines, and quotients likewise. With more, both
+/// sets are first coarsened to [`PAIRED_RANGES`].
+const MAX_PAIRS: usize = 256;
+
+/// The square root of [`MAX_PAIRS`].
+const PAIRED_RANGES: usize = 16;
 
 /// The values from `low` to `high`, both included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -117,7 +126,7 @@ impl Set {
             ones |= range_ones;
         }
         // Merging keeps range ends, so they stay members.
-        limit_ranges(&mut ranges);
+        limit_ranges(&mut ranges, MAX_RANGES);
         let set = Set {
             width,
             zeros,
@@ -437,14 +446,44 @@ impl Set {
         Set::assemble(self.width, self.zeros, self.ones, ranges)
     }
 
+    /// The same set with its smallest gaps closed until at most `limit` ranges are left, which is
+    /// at least 1. It has every member of `self`, the same known bits and the same ends, and is
+    /// `self` if that has no more ranges.
+    pub(crate) fn coarsened(&self, limit: usize) -> Set {
+        let mut set = self.clone();
+        // Merging keeps range ends, so they stay members.
+        limit_ranges(&mut set.ranges, limit);
+        if cfg!(debug_assertions) {
+            set.check();
+        }
+        set
+    }
+
+    /// Both sets, coarsened if they have more than [`MAX_PAIRS`] pairs of ranges, for an
+    /// operation that goes through all pairs.
+    pub(crate) fn pairable<'a>(&'a self, other: &'a Set) -> [Cow<'a, Set>; 2] {
+        let many = self.ranges.len() * other.ranges.len() > MAX_PAIRS;
+        [self, other].map(|set| {
+            if many {
+                Cow::Owned(set.coarsened(PAIRED_RANGES))
+            } else {
+                Cow::Borrowed(set)
+            }
+        })
+    }
+
     /// The sums `x + y`, modulo 2 to the power of the width, of all members `x` of this set and
     /// `y` of `other`, and possibly more.
+    ///
+    /// Exact if the ranges of both sets contain only members, they have at most 256 pairs of
+    /// ranges, and the sums fit in [`MAX_RANGES`] ranges.
     pub(crate) fn add(&self, other: &Set) -> Set {
         self.assert_same_width(other);
+        let [left, right] = self.pairable(other);
         let max = self.width.max_value();
         let mut sums = Ranges::new();
-        for first in &self.ranges {
-            for second in &other.ranges {
+        for first in &left.ranges {
+            for second in &right.ranges {
                 // The sums of two ranges are all the integers from the sum of the lows to the sum
                 // of the highs.
                 let low = u128::from(first.low) + u128::from(second.low);
@@ -467,7 +506,7 @@ impl Set {
             }
         }
         sums.sort_unstable_by_key(|range| range.low);
-        let (zeros, ones) = self.known_bits_of_sum(other);
+        let (zeros, ones) = left.known_bits_of_sum(&right);
         Set::normalized(self.width, zeros, ones, sums)
     }
 
@@ -599,9 +638,10 @@ fn matching_at_most(value: u64, zeros: u64, ones: u64, max: u64) -> Option<u64> 
     matching_at_least(value ^ max, ones, zeros, max).map(|found| found ^ max)
 }
 
-/// Closes the smallest gaps between sorted, separate ranges until at most [`MAX_RANGES`] are left.
-fn limit_ranges(ranges: &mut Ranges) {
-    if ranges.len() <= MAX_RANGES {
+/// Closes the smallest gaps between sorted, separate ranges until at most `limit` are left, which
+/// is at least 1.
+fn limit_ranges(ranges: &mut Ranges, limit: usize) {
+    if ranges.len() <= limit {
         return;
     }
     // Closing one gap leaves the sizes of the others alone, so they can all be chosen at once.
@@ -614,7 +654,7 @@ fn limit_ranges(ranges: &mut Ranges) {
     gaps.sort_unstable();
     // `joins[i]` says that range `i` is merged into the one before it.
     let mut joins = vec![false; ranges.len()];
-    for &(_, position) in &gaps[..ranges.len() - MAX_RANGES] {
+    for &(_, position) in &gaps[..ranges.len() - limit] {
         joins[position + 1] = true;
     }
     let mut last = 0;
