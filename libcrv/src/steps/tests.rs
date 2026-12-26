@@ -1007,7 +1007,10 @@ fn a_candidate_that_is_rarely_completable_is_kept_only_if_it_is() {
     // From a limit at which some calls give up to one at which none does.
     for limit in [1, 100, 3_000, 200_000] {
         let mut seen = BTreeMap::new();
-        for _ in 0..CALLS {
+        // A call that gives up costs far more than one that does not, and only the
+        // calls that give up none are counted.
+        let calls = if limit == 200_000 { CALLS } else { CALLS / 12 };
+        for _ in 0..calls {
             let mut drawing = Drawing {
                 model: &model,
                 heights: &heights,

@@ -687,16 +687,21 @@ impl<'a, C: Choose> Drawing<'a, C> {
     /// The draw of `group` in one step, with its plan.
     fn planned(&mut self, state: &Narrowed, group: &Group, plan: &Plan) -> Drawn {
         self.work.spend(plan.build_cost());
-        let mut misses = 0;
+        let (mut missed, mut searched) = (0, false);
         loop {
             let found = plan.attempt(self.model, self.buffer, &mut self.choose);
             self.work.spend(plan.cost());
             if found {
                 break;
             }
-            misses += 1;
-            if misses == MISSES && self.has_none(state, &group.variables) {
-                return Drawn::NoSolution;
+            // A search is made once the misses have cost as much as it may, so that it
+            // at most doubles the work.
+            missed += plan.cost();
+            if !searched && missed >= SEARCH_SHARE {
+                searched = true;
+                if self.has_none(state, &group.variables) {
+                    return Drawn::NoSolution;
+                }
             }
             // Only after a miss, so a try that cannot miss is always made.
             if self.work.is_spent() {
