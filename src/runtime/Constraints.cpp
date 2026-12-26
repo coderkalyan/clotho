@@ -6,8 +6,10 @@
 
 // The solver of the run (LRM 18), which holds the model of each class that has been
 // solved: a model is given to it on first use and serves all objects of the class. It is
-// dropped when a run starts. Nothing else calls crv::Solver. A call allocates nothing once
-// its model and its buffers exist.
+// dropped when a run starts. Nothing else calls crv::Solver. Each solve allocates inside
+// libcrv, which prepares it afresh; the values of the calls and the results of each object
+// keep their capacity across calls, so the runtime's own vectors grow only to a larger
+// size.
 
 #include "RuntimeInternal.h"
 
