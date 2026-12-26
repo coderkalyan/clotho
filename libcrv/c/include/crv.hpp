@@ -78,6 +78,8 @@ using Link = CrvLink;
 // One of the models that a call solves together, with the call's values for it. It
 // refers to the arrays, which have to be there during the call.
 using Part = CrvPart;
+// A randc variable with what it keeps between calls: {part, variable} at first.
+using Cycle = CrvCycle;
 
 // `values` has one element per variable of the model and `enabled` one per block.
 inline Part part(ModelId model, std::span<const Value> values,
@@ -331,14 +333,34 @@ public:
   // use the solver, and an exception from it ends the program.
   template <class Random>
   SolveResult solve(std::span<const Part> parts, Random &&random) {
-    using Source = std::remove_reference_t<Random>;
-    // `noexcept`: an exception must not unwind through the library.
-    auto next = [](void *state) noexcept -> std::uint64_t {
-      return (*static_cast<Source *>(state))();
-    };
-    void *state = const_cast<void *>(static_cast<const void *>(std::addressof(random)));
     CrvResult result;
-    crv_solver_solve(handle_.get(), parts.data(), parts.size(), next, state, &result);
+    crv_solver_solve(handle_.get(), parts.data(), parts.size(), next<Random>, state(random),
+                     &result);
+    return of(result);
+  }
+
+  // Draws the next values of the cycles of randc variables, which are solved before the
+  // others, and updates them (crv_solver_cycle). `random` as for `solve`.
+  template <class Random>
+  SolveResult cycle(std::span<const Part> parts, std::span<Cycle> cycles, Random &&random) {
+    CrvResult result;
+    crv_solver_cycle(handle_.get(), parts.data(), parts.size(), cycles.data(), cycles.size(),
+                     next<Random>, state(random), &result);
+    return of(result);
+  }
+
+  // Why the solver cannot be used, or null if it can.
+  const char *error() const { return crv_solver_error(handle_.get()); }
+
+private:
+  // `noexcept`: an exception must not unwind through the library.
+  template <class Random> static std::uint64_t next(void *state) noexcept {
+    return (*static_cast<std::remove_reference_t<Random> *>(state))();
+  }
+  template <class Random> static void *state(Random &random) {
+    return const_cast<void *>(static_cast<const void *>(std::addressof(random)));
+  }
+  static SolveResult of(const CrvResult &result) {
     return {detail::status(result.status),
             result.part,
             {result.constraint},
@@ -347,10 +369,6 @@ public:
             result.approximate};
   }
 
-  // Why the solver cannot be used, or null if it can.
-  const char *error() const { return crv_solver_error(handle_.get()); }
-
-private:
   std::unique_ptr<CrvSolver, detail::Free> handle_;
 };
 
