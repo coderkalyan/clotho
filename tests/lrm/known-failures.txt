@@ -102,12 +102,10 @@ bug "named_events/nb_trigger_order_two" #512 the condition is read after both ev
 bug "named_events/order_same_step" #456 an event is missed
 bug "named_events/order_same_step_fail" #456 an event is missed
 bug "named_events/triggered_end_of_step" #462 only the first trigger wakes
-bug "intra_assignment_timing/nba_automatic_count" #383 legal code rejected
 bug "intra_assignment_timing/nba_program_region" #484 the update comes in the NBA region
 bug "intra_assignment_timing/repeat_or_events_block" #492 two events at one time count once
 bug "event_control/selected_object_replaced" #457 a re-pointed handle is ignored
 bug "named_events/order_nonblocking" #456 an event is missed
-bug "intra_assignment_timing/nba_automatic_delay" #383 legal code rejected
 bug "continuous_assignments/delay_unpacked_net" #383 legal code rejected, and #487 and TODO: Continuous assignment delay on a select, concatenation or aggregate target
 bug "continuous_assignments/illegal_mixed_concat" #504 illegal code accepted
 bug "continuous_assignments/illegal_variable_strength" #504 illegal code accepted
@@ -170,7 +168,6 @@ bug "parameters/defparam_array_port_width_illegal" #504 illegal code accepted
 bug "parameters/defparam_rhs_package_illegal" #504 illegal code accepted
 bug "parameters/defparam_sibling_array_instance_illegal" #114 the first defparam wins
 bug "parameters/no_default_defparam_illegal" #504 illegal code accepted
-bug "parameters/program_defparam" #383 legal code rejected
 bug "parameters/type_param_hierarchical_illegal" #504 illegal code accepted
 bug "hierarchical_names/duplicate_in_unselected_generate" #504 illegal code accepted
 bug "hierarchical_names/empty_loop_in_ancestor" #383 legal code rejected
@@ -211,7 +208,6 @@ bug "virtual_interfaces/procedural_assign" #494 legal code rejected
 bug "packages/export_original_name" #504 illegal code accepted
 bug "packages/export_star_original_name" #504 illegal code accepted
 bug "packages/export_star_other_package" #504 illegal code accepted
-bug "packages/export_through_two" #383 legal code rejected
 bug "packages/import_before_package" #504 illegal code accepted
 bug "packages/not_exported_qualified" #504 illegal code accepted
 bug "packages/not_exported_explicit" #504 illegal code accepted
@@ -229,7 +225,6 @@ bug "packages/variable_hides_package" #504 illegal code accepted
 bug "programs/exit_in_module_task" TODO: Abort of a call chain suspended in, or owned by, another frame
 bug "programs/illegal_anonymous_reads_program" #504 illegal code accepted
 bug "programs/port_design_change" #584 a shared net resolves in Reactive
-bug "programs/program_defparam" #383 legal code rejected
 bug "class_objects/this_in_initializer" #504 illegal code accepted
 bug "class_inheritance/const_instance_twice" #504 illegal code accepted
 bug "class_inheritance/local_name_outer" #383 legal code rejected
@@ -237,14 +232,11 @@ bug "class_inheritance/override_const_ref" #504 illegal code accepted
 bug "class_scope_and_parameters/extern_type_names" #504 illegal code accepted
 bug "class_scope_and_parameters/extern_type_rebinding" #504 illegal code accepted
 bug "class_scope_and_parameters/match_value_type" #559 two specializations are taken for one
-bug "class_scope_and_parameters/param_scope_nested" #383 legal code rejected
-bug "interface_classes/conflict_derived_return" #383 legal code rejected
 bug "interface_classes/hooks_called_directly" #696 the empty method of the interface runs
 bug "interface_classes/illegal_conflict_redeclared_in_diamond" #504 illegal code accepted
 bug "interface_classes/illegal_default_not_constant" #504 illegal code accepted
 bug "interface_classes/illegal_default_value" #504 illegal code accepted
 bug "interface_classes/illegal_implements_class_scope" #504 illegal code accepted
-bug "interface_classes/return_extending_interface" #383 legal code rejected
 bug "random_variables_and_randomize/args_unconstrained" #383 legal code rejected
 bug "random_variables_and_randomize/hooks_inactive_object" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/hooks_rand_mode" #564 `rand_mode` acts on the object, not the handle

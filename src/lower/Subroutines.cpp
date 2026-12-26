@@ -2578,7 +2578,17 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 args.push_back(agg_input_actual(src, pty, b, l));
                 continue;
             }
-            if (passes_own_storage(formals, actuals, i, pty)) {
+            // A DPI open-array actual is copied to the heap by Dpi.cpp when needed,
+            // so pass a variable or its simple slice directly instead of a stack temp.
+            const auto is_named = [](const Expression& e) {
+                return e.kind == ExpressionKind::NamedValue || e.kind == ExpressionKind::HierarchicalValue;
+            };
+            const bool direct_dpi_oa =
+              caller_copies && !is_positional_array_slice(src) && !is_dyn_array(src) &&
+              (is_named(src) || (src.kind == ExpressionKind::RangeSelect &&
+                                 is_unpacked_array(src.as<RangeSelectExpression>().value()) &&
+                                 is_named(src.as<RangeSelectExpression>().value())));
+            if (passes_own_storage(formals, actuals, i, pty) || direct_dpi_oa) {
                 args.push_back(lower_lvalue(
                   src, b, dir == slang::ast::ArgumentDirection::In ? Access::Read : Access::Write));
                 continue;

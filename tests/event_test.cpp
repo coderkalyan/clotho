@@ -502,3 +502,53 @@ TEST_CASE("a write by a variable initializer's function wakes no process") {
           initial #1 $display("%0d %0d %0d", k, a, y);
         endmodule)") == "1 5 6\n");
 }
+
+// LRM 13.3.2: only the event control after `@` in a nonblocking intra-assignment
+// timing control may not refer to an automatic variable; the delay and repeat count
+// are read when the statement runs.
+TEST_CASE("nonblocking intra-assignment delay and repeat count may be automatic (13.3.2)") {
+    CHECK(run_capture(R"(
+        module m;
+          bit clk = 0;
+          int qd = 1, qr = 1;
+          task automatic sched(int d, int n);
+            q_set: begin
+              qd <= #d 2;
+              qr <= repeat (n) @(posedge clk) 2;
+              d = 100;
+              n = 100;
+            end
+          endtask
+          initial begin
+            sched(3, 2);
+            #1 clk = 1;
+            #1 $display("t=2 qd=%0d qr=%0d", qd, qr);
+            clk = 0;
+            #1 clk = 1;
+            #1 $display("t=4 qd=%0d qr=%0d", qd, qr);
+          end
+        endmodule
+    )") == "t=2 qd=1 qr=1\nt=4 qd=2 qr=2\n");
+
+    for (const char* const stmt : {
+           "q <= @(posedge v) 2;",
+           "q <= @v 2;",
+           "q <= repeat (n) @(posedge v) 2;",
+           "q <= @(posedge clk iff v) 2;",
+           "q <= @(posedge clk or posedge v) 2;",
+           "q <= @(posedge arr[v]) 2;",
+         }) {
+        const LowerResult r = lower_text(std::format(R"(
+            module m;
+              bit clk, arr[4];
+              int q;
+              task automatic t(bit v, int n);
+                {}
+              endtask
+            endmodule
+        )",
+                                                     stmt));
+        INFO(stmt);
+        clotho::test::check_error(r, ErrorReason::Illegal, "cannot refer to automatic variable");
+    }
+}

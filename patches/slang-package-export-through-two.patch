@@ -1,0 +1,42 @@
+diff --git a/source/ast/symbols/CompilationUnitSymbols.cpp b/source/ast/symbols/CompilationUnitSymbols.cpp
+index 8330aad..1a9dec5 100644
+--- a/source/ast/symbols/CompilationUnitSymbols.cpp
++++ b/source/ast/symbols/CompilationUnitSymbols.cpp
+@@ -165,13 +165,34 @@ const Symbol* PackageSymbol::findForImport(std::string_view lookupName) const {
+             targetScope = packageParent->getParentScope();
+         }
+ 
+-        // Now look for a matching export.
++        // Now look for a matching export. LRM 26.6: `export p::*` also covers what p itself
++        // imported and exports, so p is asked in turn. Packages can export each other in a
++        // circle, and one that is already being asked for this name has nothing to add.
++        thread_local std::vector<std::pair<const PackageSymbol*, std::string_view>> asked;
++        const std::pair key(this, lookupName);
++        const bool circular = std::ranges::find(asked, key) != asked.end();
+         for (auto decl : exportDecls) {
+-            if (decl->package.valueText() != packageParent->name)
++            if (decl->item.kind != TokenKind::Star && decl->item.valueText() != symbol->name)
+                 continue;
+ 
+-            if (decl->item.kind == TokenKind::Star || decl->item.valueText() == symbol->name)
++            auto declPkgName = decl->package.valueText();
++            if (declPkgName == packageParent->name)
+                 return symbol;
++
++            if (circular)
++                continue;
++
++            for (auto imp : wildcardData->wildcardImports) {
++                auto impPkg = imp->getPackage();
++                if (!impPkg || impPkg->name != declPkgName)
++                    continue;
++
++                asked.push_back(key);
++                auto found = impPkg->findForImport(lookupName);
++                asked.pop_back();
++                if (found == symbol)
++                    return symbol;
++            }
+         }
+     }
+ 
