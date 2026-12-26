@@ -1571,6 +1571,10 @@ struct PcaTargets {
 // Walks the elaborated AST of one top module into an ir::Module.
 class Lowerer {
 public:
+    // Whether the system function `name` gives a property of its operand's type or declaration
+    // and does not read its value (LRM 20.6.2, 20.7).
+    static bool is_query_sysfn(std::string_view name);
+
     // `tick_fs` is the femtoseconds-per-wheel-tick (design-wide smallest time
     // unit), or 0 when no design unit set a timescale (unitless ticks).
     // `sources` shows the file names the simulation's banners print.

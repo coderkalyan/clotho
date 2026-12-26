@@ -279,6 +279,11 @@ private:
               n.left().visit(v);
               n.right().visit(v);
           },
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              if (!is_query_call(n)) {
+                  v.visitDefault(n);
+              }
+          },
           [&](auto& v, const slang::ast::BinaryExpression& n) {
               const bool divides =
                 n.op == slang::ast::BinaryOperator::Divide || n.op == slang::ast::BinaryOperator::Mod;
@@ -331,6 +336,11 @@ private:
         return it == prop_index_.end() ? std::nullopt : std::optional(it->second);
     }
 
+    // Whether `n` is a query of its operand's type or declaration (LRM 20.6.2, 20.7).
+    static bool is_query_call(const slang::ast::CallExpression& n) {
+        return n.isSystemCall() && Lowerer::is_query_sysfn(n.getSubroutineName());
+    }
+
     // Whether `e` reads a random variable of the object.
     bool reads_random(const Expression& e) {
         bool found = false;
@@ -339,6 +349,11 @@ private:
           [&](auto& v, const slang::ast::MemberAccessExpression& n) {
               found |= property_of(n).has_value();
               v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              if (!is_query_call(n)) {
+                  v.visitDefault(n);
+              }
           });
         e.visit(scan);
         return found;
@@ -457,15 +472,18 @@ private:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::CallExpression& n) {
-              // A cast (LRM 6.24.1), a count of ones or a one-hot test of random variables is
-              // translated, and a bit-vector function or a query of state is an input. Any other
+              // A query does not read its operand, so the operand is not visited. A cast (LRM 6.24.1),
+              // a count of ones or a one-hot test is translated, also over random variables, and a
+              // bit-vector function or $clog2 that reads no random variable is an input. Any other
               // function call is not supported.
+              if (is_query_call(n)) {
+                  return;
+              }
               const std::string_view name  = n.getSubroutineName();
               const bool             cast  = n.isSystemCall() && (name == "$signed" || name == "$unsigned");
-              const bool             count = n.isSystemCall() && (name == "$countones" || name == "$onehot" || name == "$onehot0");
-              const bool query = name == "$clog2" || name == "$bits" || name == "$size" || name == "$left" ||
-                                 name == "$right" || name == "$low" || name == "$high" || name == "$dimensions";
-              const bool state = n.isSystemCall() && !reads_random(n) && (Lowerer::is_pure_bitvec_sysfn(name) || query);
+              const bool count = n.isSystemCall() && (name == "$countones" || name == "$onehot" || name == "$onehot0");
+              const bool state =
+                n.isSystemCall() && !reads_random(n) && (Lowerer::is_pure_bitvec_sysfn(name) || name == "$clog2");
               if (!cast && !count && !state) {
                   refuse(n, "a function call in a constraint is not supported");
               }

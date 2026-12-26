@@ -390,6 +390,50 @@ TEST_CASE("an x or a zero divisor inside a state expression is an evaluation err
                      "wide x 0 7\n");
 }
 
+// $bits and the array query functions do not read the value of their operand (LRM 20.6.2, 20.7), so
+// a constraint may name a random variable in one: its width, size or dimensions are constants. A
+// state operand with x bits is not read either, so no x is an error there.
+TEST_CASE("a query of an operand does not read its value in a constraint") {
+    CHECK(run_capture(R"(
+        module m;
+            class Bits;
+                rand bit [7:0] x;
+                constraint c { x < $bits(x); }
+            endclass
+            class Size;
+                rand bit [7:0] x;
+                rand bit [3:0] a[2];
+                constraint c { x < $size(a); }
+            endclass
+            class Dims;
+                rand bit [7:0] x;
+                rand bit [3:0] a[2];
+                constraint c { x == $unpacked_dimensions(a); }
+            endclass
+            class StateBits;
+                rand bit [3:0] y;
+                logic [3:0] w;
+                constraint c { y == $bits(w); }
+            endclass
+            initial begin
+                automatic Bits b = new;
+                automatic Size s = new;
+                automatic Dims d = new;
+                automatic StateBits t = new;
+                automatic int ok;
+                ok = b.randomize();
+                $display("bits %0d %0d", ok, b.x < 8);
+                ok = s.randomize();
+                $display("size %0d %0d", ok, s.x < 2);
+                ok = d.randomize();
+                $display("dims %0d %0d", ok, d.x);
+                ok = t.randomize();
+                $display("state bits %0d %0d", ok, t.y);
+            end
+        endmodule
+    )") == "bits 1 1\nsize 1 1\ndims 1 1\nstate bits 1 4\n");
+}
+
 // An enum whose named constants all hold x or z has no value to give a random variable (LRM 18.3,
 // 18.4.2): randomize leaves it alone, and a constraint reads it as a state value. The x that
 // `v == A` reads follows from state alone, so only a state term can discard it (LRM 18.5.12).

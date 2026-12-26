@@ -2059,9 +2059,9 @@ ir::Operand Lowerer::lower_sysfunc(const CallExpression& call, hir::Builder& b) 
         return lower_bit_query(name, call, b, l);
     }
 
-    // Array query functions (LRM 20.7).
-    if (name == "$dimensions" || name == "$unpacked_dimensions" || name == "$left" || name == "$right" ||
-        name == "$low" || name == "$high" || name == "$increment" || name == "$size") {
+    // Array query functions (LRM 20.7): the queries of is_query_sysfn that $bits and $typename
+    // are not.
+    if (is_query_sysfn(name) && name != "$bits" && name != "$typename") {
         return lower_array_query(call, b, l);
     }
 
