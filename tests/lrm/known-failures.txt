@@ -234,7 +234,6 @@ bug "class_inheritance/override_const_ref" #504 illegal code accepted
 bug "class_scope_and_parameters/extern_type_names" #504 illegal code accepted
 bug "class_scope_and_parameters/extern_type_rebinding" #504 illegal code accepted
 bug "class_scope_and_parameters/match_value_type" #559 two specializations are taken for one
-bug "class_scope_and_parameters/param_scope_nested" #383 legal code rejected
 bug "interface_classes/hooks_called_directly" #696 the empty method of the interface runs
 bug "interface_classes/illegal_conflict_redeclared_in_diamond" #504 illegal code accepted
 bug "interface_classes/illegal_default_not_constant" #504 illegal code accepted

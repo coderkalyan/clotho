@@ -1096,6 +1096,45 @@ TEST_CASE("interface class: covariant return accepts derived class and extending
     clotho::test::check_error(wider, ErrorReason::Illegal, "return type");
 }
 
+// LRM 8.25.1: inside a nested class of a parameterized class C, C::p refers to
+// the enclosing specialization, not the default. Outside C it stays an error, and
+// C#() still denotes the default specialization.
+TEST_CASE("class scope: unadorned C::p in a nested class uses the enclosing specialization") {
+    CHECK(run_capture(R"(
+        class C #(int p = 1);
+          class Mid;
+            class Inner;
+              static function int get();
+                return C::p;
+              endfunction
+              static function int get_default();
+                return C#()::p;
+              endfunction
+            endclass
+          endclass
+          class InnerP #(int q = 2);
+            static function int both();
+              return C::p * 10 + InnerP::q;
+            endfunction
+          endclass
+        endclass
+        module m;
+          initial $display("%0d %0d %0d",
+                           C#(7)::Mid::Inner::get(),
+                           C#(7)::Mid::Inner::get_default(),
+                           C#(7)::InnerP#(5)::both());
+        endmodule
+    )") == "7 1 75\n");
+
+    const LowerResult outside = lower_text(R"(
+        class C #(int p = 1); endclass
+        module m;
+          initial $display("%0d", C::p);
+        endmodule
+    )");
+    clotho::test::check_error(outside, ErrorReason::Illegal, "generic class with '::'");
+}
+
 // -- Change-notifier layout (LRM 9.4.2, docs/design/classes.md) --------------
 //
 // A property some `@` / `wait` in the design waits on carries a hidden
