@@ -323,12 +323,14 @@ impl Problem {
             variables: Vec::new(),
             made: Vec::new(),
         };
+        // In one problem of three the variables have one width, so that `unique` can
+        // take many of them.
+        let common = (generator.random.below(3) == 0).then(|| width(2 + generator.random.below(3)));
         for _ in 0..3 + generator.random.below(3) {
-            let variable = generator.variable();
+            let variable = generator.variable(common);
             generator.variables.push(variable);
         }
-        let constraints = 1 + generator.random.below(3);
-        for _ in 0..constraints {
+        for _ in 0..1 + generator.random.below(3) {
             let constraint = generator.constraint();
             generator.builder.constraint(constraint);
         }
@@ -347,7 +349,7 @@ impl Problem {
                 _ => Value::Random,
             })
             .collect();
-        let enabled: Vec<bool> = (0..constraints).map(|_| random.below(10) != 0).collect();
+        let enabled: Vec<bool> = model.constraints().map(|_| random.below(10) != 0).collect();
         let mut description = format!("problem {seed}\n");
         for (number, (node, width)) in model.nodes().iter().enumerate() {
             let bits = width.bits();
@@ -391,9 +393,10 @@ impl Generator {
         width(1 + self.random.below(4))
     }
 
-    /// A new variable, in about one case in five with declared values.
-    fn variable(&mut self) -> Expr {
-        let width = self.width();
+    /// A new variable of the `common` width or else any, in about one case in five
+    /// with declared values.
+    fn variable(&mut self, common: Option<Width>) -> Expr {
+        let width = common.unwrap_or_else(|| self.width());
         let variable = if self.random.below(5) == 0 {
             let ranges: Vec<_> = (0..1 + self.random.below(3))
                 .map(|_| {
@@ -409,8 +412,34 @@ impl Generator {
         variable.expr()
     }
 
-    /// A Boolean to require: a comparison, an implication or a connective.
+    /// A Boolean to require: in one case of four a `unique` or a bound on a sum of
+    /// variables, and otherwise in three cases of five one that can determine a
+    /// variable, or a comparison, an implication or a connective.
+    ///
+    /// A `unique` can come with more constraints, which are added here.
     fn constraint(&mut self) -> Expr {
+        if self.random.below(4) == 0 {
+            if self.random.below(2) == 0
+                && let Some(unique) = self.unique()
+            {
+                return unique;
+            }
+            return self.total();
+        }
+        if self.random.below(5) < 3 {
+            let equation = self.equation();
+            return match self.random.below(6) {
+                0 => {
+                    let condition = self.boolean(1);
+                    self.builder.implies(condition, equation)
+                }
+                1 => {
+                    let other = self.boolean(1);
+                    self.builder.logical_or(equation, other)
+                }
+                _ => equation,
+            };
+        }
         match self.random.below(6) {
             0..=2 => self.comparison(2),
             3 => {
@@ -418,6 +447,224 @@ impl Generator {
                 self.builder.implies(left, right)
             }
             _ => self.connective(2),
+        }
+    }
+
+    /// From `least` to `most` different variables among `from`, in random order.
+    fn choose(&mut self, mut from: Vec<Expr>, least: u64, most: u64) -> Vec<Expr> {
+        let count = least + self.random.below(most.min(from.len() as u64) - least + 1);
+        for at in 0..count as usize {
+            let other = at + self.random.below((from.len() - at) as u64) as usize;
+            from.swap(at, other);
+        }
+        from.truncate(count as usize);
+        from
+    }
+
+    /// `unique` over 2 to 5 variables of one width, sometimes with an expression
+    /// among them. Some of the variables get a constraint on their values, so that
+    /// their sets differ in size and lie in each other. `None` if no two variables
+    /// have the width chosen.
+    fn unique(&mut self) -> Option<Expr> {
+        let number = self.random.below(self.variables.len() as u64) as usize;
+        let width = self.builder.width(self.variables[number]);
+        let builder = &self.builder;
+        let same: Vec<Expr> = self
+            .variables
+            .iter()
+            .copied()
+            .filter(|&variable| builder.width(variable) == width)
+            .collect();
+        if same.len() < 2 {
+            return None;
+        }
+        let mut operands = self.choose(same, 2, 5);
+        for &variable in &operands {
+            if self.random.below(4) == 0 {
+                // Ranges from 0 lie in each other.
+                let start = if self.random.below(2) == 0 {
+                    0
+                } else {
+                    self.random.below(width.max_value() + 1)
+                };
+                let end = start + self.random.below(width.max_value() + 1 - start);
+                let inside = self.builder.inside(variable, &[start..=end, end..=end]);
+                self.builder.constraint(inside);
+            }
+        }
+        if self.random.below(5) == 0 {
+            operands.push(self.expression(width, 1));
+        }
+        Some(self.builder.unique(&operands))
+    }
+
+    /// A sum of extensions of 2 to 5 variables, compared with a constant. In half of
+    /// these the variables are zero extended, and the sum is wide enough that it
+    /// cannot wrap unless a term is repeated or is not such an extension. In the
+    /// other half they are sign extended and compared signed, as sums of `byte` are
+    /// (11.4.3.1).
+    fn total(&mut self) -> Expr {
+        let variables = self.choose(self.variables.clone(), 2, 5);
+        let builder = &self.builder;
+        let widths = variables.iter().map(|&v| builder.width(v));
+        let width = width(3 + u64::from(widths.map(Width::bits).max().expect("a variable")));
+        let signed = self.random.below(2) == 0;
+        // The least and the largest total of the extensions.
+        let (mut smallest, mut largest) = (0, 0);
+        let mut terms = Vec::with_capacity(variables.len() + 1);
+        for variable in variables {
+            let values = self.builder.width(variable).max_value();
+            terms.push(if signed {
+                smallest += values / 2 + 1;
+                largest += values / 2;
+                self.builder.sign_extend(variable, width)
+            } else {
+                largest += values;
+                self.builder.zero_extend(variable, width)
+            });
+        }
+        match self.random.below(8) {
+            0 => {
+                let constant = self.random.below(4);
+                largest += constant;
+                terms.push(self.builder.constant(width, constant));
+            }
+            1 => terms.push(terms[0]),
+            2 => terms.push(self.expression(width, 1)),
+            _ => {}
+        }
+        let total = self.builder.sum(width, &terms);
+        self.made.push(total);
+        // Two's complement if the sum is signed.
+        let bound = self
+            .random
+            .below(smallest + largest + 1)
+            .wrapping_sub(smallest);
+        let bound = bound & width.max_value();
+        let constant = self.builder.constant(width, bound);
+        match self.random.below(4) {
+            0 => self.builder.equal(total, constant),
+            1 if signed => self.builder.less_signed(total, constant),
+            2 if signed => self.builder.less_signed(constant, total),
+            1 => self.builder.less(total, constant),
+            2 => self.builder.less(constant, total),
+            _ => {
+                let end = bound + self.random.below(4).min(width.max_value() - bound);
+                self.builder.inside(total, &[bound..=end, 0..=0])
+            }
+        }
+    }
+
+    /// `invertible == expression`, where the left side determines a variable in it
+    /// from the other operands, as a solver may use to compute that variable.
+    fn equation(&mut self) -> Expr {
+        let number = self.random.below(self.variables.len() as u64) as usize;
+        let bits = u64::from(self.builder.width(self.variables[number]).bits());
+        // Sometimes wider than the variable, which then is extended.
+        let width = width(bits + self.random.below(6).saturating_sub(3));
+        let left = self.invertible(width, 2);
+        let right = if self.random.below(3) == 0 {
+            self.invertible(width, 1)
+        } else {
+            self.holder(width)
+        };
+        let equation = self.builder.equal(left, right);
+        self.made.push(equation);
+        equation
+    }
+
+    /// An expression of width `width` with a path down to a variable along which each
+    /// operator gives different results for different values of the next operand.
+    fn invertible(&mut self, width: Width, depth: u32) -> Expr {
+        if depth == 0 || self.random.below(3) == 0 {
+            return self.holder(width);
+        }
+        let depth = depth - 1;
+        let bits = u64::from(width.bits());
+        let operator = self.random.below(7);
+        if operator == 5 && bits > 1 {
+            // The path goes through either part of a concatenation.
+            let low = 1 + self.random.below(bits - 1);
+            let (high, low) = (self::width(bits - low), self::width(low));
+            let (high, low) = if self.random.below(2) == 0 {
+                (self.invertible(high, depth), self.expression(low, 1))
+            } else {
+                (self.expression(high, 1), self.invertible(low, depth))
+            };
+            return self.builder.concat(high, low);
+        }
+        let next = self.invertible(width, depth);
+        let expr = match operator {
+            0 => self.builder.not(next),
+            1 => {
+                let other = self.expression(width, 1);
+                if self.random.below(2) == 0 {
+                    self.builder.subtract(next, other)
+                } else {
+                    self.builder.subtract(other, next)
+                }
+            }
+            2 => {
+                let other = self.expression(width, 1);
+                self.builder.xor(next, other)
+            }
+            3 => {
+                let mut terms = vec![next];
+                for _ in 0..1 + self.random.below(2) {
+                    // A repeated term is not determined by the sum.
+                    let term = if self.random.below(4) == 0 {
+                        next
+                    } else {
+                        self.expression(width, 1)
+                    };
+                    terms.push(term);
+                }
+                self.builder.sum(width, &terms)
+            }
+            4 => {
+                // Mostly an odd factor, which is what makes a product invertible.
+                let mut factor = self.random.below(width.max_value() + 1);
+                if self.random.below(4) != 0 {
+                    factor |= 1;
+                }
+                let factor = self.builder.constant(width, factor);
+                self.builder.multiply(next, factor)
+            }
+            5 => self.builder.not(next),
+            _ => {
+                let chosen = self.random.below(2);
+                let condition = self.builder.constant(Width::BOOLEAN, chosen);
+                let other = self.expression(width, 1);
+                if chosen == 1 {
+                    self.builder.select(condition, next, other)
+                } else {
+                    self.builder.select(condition, other, next)
+                }
+            }
+        };
+        self.made.push(expr);
+        expr
+    }
+
+    /// A variable of at most `width`, extended to it, or a leaf if there is none.
+    fn holder(&mut self, width: Width) -> Expr {
+        let builder = &self.builder;
+        let fitting: Vec<Expr> = self
+            .variables
+            .iter()
+            .copied()
+            .filter(|&variable| builder.width(variable) <= width)
+            .collect();
+        if fitting.is_empty() {
+            return self.leaf(width);
+        }
+        let variable = fitting[self.random.below(fitting.len() as u64) as usize];
+        if self.builder.width(variable) == width {
+            variable
+        } else if self.random.below(2) == 0 {
+            self.builder.zero_extend(variable, width)
+        } else {
+            self.builder.sign_extend(variable, width)
         }
     }
 

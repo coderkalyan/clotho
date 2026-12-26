@@ -12,16 +12,18 @@ use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{Request, Value};
 use crate::settle::{InvalidConstraint, Settled, settle};
 
-/// The [`Work`] after which a call stops: narrowing's rule applications, plus
-/// [`Plan::cost`] for each try. It bounds the work of a call that finds no solution. Work
-/// is a count and not a time, so a call stops at the same place on every machine.
+/// The [`Work`] after which a call stops: narrowing's rule applications and
+/// [`Plan::cost`] for each try. Planning is not charged.
+/// It bounds the work of a call that finds no solution. Work is a count and not a
+/// time, so a call stops at the same place on every machine.
 const WORK_LIMIT: u64 = 150_000;
 
 /// Why [`Solver::solve`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SolveError {
-    /// Evaluating this constraint fails whatever the random variables are (18.5.12).
+    /// Evaluating this constraint is an error that does not depend on the random
+    /// variables (18.5.12).
     InvalidConstraint(ConstraintId),
     /// No solution was found within the limit of work, and none was ruled out.
     LimitReached,
@@ -32,7 +34,7 @@ impl fmt::Display for SolveError {
         match self {
             SolveError::InvalidConstraint(constraint) => write!(
                 f,
-                "evaluating constraint {} fails whatever the random variables are",
+                "evaluating constraint {} is an error that does not depend on the random variables",
                 constraint.index()
             ),
             SolveError::LimitReached => {

@@ -1618,6 +1618,7 @@ struct ValueSweep {
                 case Inst::Tag::Loop:
                 case Inst::Tag::Break:
                 case Inst::Tag::Continue:
+                case Inst::Tag::Attempt:
                 case Inst::Tag::NamedBlock:
                 case Inst::Tag::Disable:
                 case Inst::Tag::DisableRemote:
@@ -1668,6 +1669,8 @@ struct ValueSweep {
                 case Inst::Tag::ObjRandSeed:
                 case Inst::Tag::ClassReset:
                 case Inst::Tag::RandcNext:
+                case Inst::Tag::RandQuery:
+                case Inst::Tag::RandCtl:
                 case Inst::Tag::EventTrigger:
                 case Inst::Tag::EventTriggerNb:
                 case Inst::Tag::EventTriggerNbDelayed:

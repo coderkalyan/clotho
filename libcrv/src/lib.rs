@@ -77,10 +77,6 @@
 
 mod evaluate;
 mod model;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "not all of narrowing is used by solving")
-)]
 mod narrow;
 mod plan;
 mod random;

@@ -1070,8 +1070,13 @@ private:
                                llvm::Value*      data,
                                llvm::Value*      slot_index);
 
-    Guarded element_select(const LValue& el, const LValueInfo& named, Index at, Index idx_expr,
-                           llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent);
+    Guarded element_select(const LValue&     el,
+                           const LValueInfo& named,
+                           Index             at,
+                           Index             idx_expr,
+                           llvm::Value*      inrange,
+                           llvm::Value*      unknown,
+                           llvm::Value*      extent);
 
     void lower_queue_push(Index i, bool front);
 
@@ -1370,9 +1375,15 @@ private:
                                        const std::string& name, BoundsWhat what, int32_t left,
                                        int32_t right, int32_t width = 1);
 
-    void add_elem_bounds_check(LValueInfo& target, Index at, const LValueInfo& named, Index idx_expr,
-                               llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent,
-                               int32_t left = 0, int32_t right = 0);
+    void add_elem_bounds_check(LValueInfo&       target,
+                               Index             at,
+                               const LValueInfo& named,
+                               Index             idx_expr,
+                               llvm::Value*      inrange,
+                               llvm::Value*      unknown,
+                               llvm::Value*      extent,
+                               int32_t           left  = 0,
+                               int32_t           right = 0);
 
     void add_select_bounds_check(LValueInfo& target, Index at, Index off_expr, const SelectVerdict& v,
                                  BoundsWhat what, uint32_t container_width, uint32_t sel_width);
@@ -1387,7 +1398,7 @@ private:
 
     void emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo& map, Index key, bool is_write);
 
-    void emit_bounds_report(const BoundsCheck& bc, bool is_write);
+    void emit_bounds_call(const BoundsCheck& bc, bool is_write);
 
     void emit_bounds_reports(const LValueInfo& lv, bool is_write);
 
@@ -1431,6 +1442,11 @@ private:
     void lower_fopen_mcd(Index i);
 
     void lower_system(Index i);
+
+    // The two randomize() session instructions (RandOp).
+    void lower_rand(Index i);
+
+    void emit_rand_end(llvm::Value* session);
 
     void lower_cover_query(Index i);
 
@@ -1957,6 +1973,122 @@ private:
 
     void lower_cond(Index i);
 
+    // -- Failed checks --
+
+    void lower_attempt(Index i);
+
+    // Whether the code being emitted is in an `attempt` body, so that a failed check leaves the
+    // body. A helper function made while one is being lowered is not in it.
+    bool in_attempt() const {
+        return attempt_ && attempt_->end->getParent() == b_.GetInsertBlock()->getParent();
+    }
+
+    // Every failed check goes through `check`, which alone decides between an `attempt` body and
+    // the code outside one.
+
+    // What a failed check does outside an `attempt` body.
+    enum class Outside : uint8_t {
+        Fatal,  // `report` makes the call that ends the run
+        Report, // under --sanitize=bounds `report` reports and the run goes on; else nothing
+        Silent, // nothing: the access or the runtime deals with it
+    };
+
+    // How the branch of a check is written.
+    struct CheckBranch {
+        const char* failed   = "attempt.fail";
+        const char* passed   = "attempt.ok";
+        bool        weighted = true;  // the failing side is the rare one
+        bool        fails_if = false; // the value of the condition where the check fails
+    };
+
+    // Goes on where the check passes. Where it fails, an `attempt` body is left with `kind`, and
+    // code outside one does what `outside` says. `cond` makes the condition and `report` the
+    // report, each only if it is used. Returns whether a failure leaves an `attempt` body.
+    template<class Cond, class Report>
+    bool check(FaultKind kind, Outside outside, const CheckBranch& shape, Cond&& cond, Report&& report) {
+        const bool leaves = in_attempt();
+        if (!leaves && (outside == Outside::Silent ||
+                        (outside == Outside::Report && !sanitizer_on(config_.sanitizers, Sanitizer::Bounds)))) {
+            return false;
+        }
+        llvm::Value* const value = cond();
+        if (const auto* c = llvm::dyn_cast<llvm::ConstantInt>(value);
+            leaves && c != nullptr && c->isOne() != shape.fails_if) {
+            return true;
+        }
+        auto* const fn     = b_.GetInsertBlock()->getParent();
+        auto* const failed = llvm::BasicBlock::Create(ctx_, shape.failed, fn);
+        auto* const passed = llvm::BasicBlock::Create(ctx_, shape.passed, fn);
+        auto* const br =
+          shape.fails_if ? b_.CreateCondBr(value, failed, passed) : b_.CreateCondBr(value, passed, failed);
+        if (shape.weighted) {
+            constexpr uint32_t often = 1u << 20;
+            br->setMetadata(
+              llvm::LLVMContext::MD_prof,
+              llvm::MDBuilder(ctx_).createBranchWeights(shape.fails_if ? 1 : often, shape.fails_if ? often : 1));
+        }
+        b_.SetInsertPoint(failed);
+        if (leaves) {
+            leave_attempt(kind);
+        } else if constexpr (std::is_void_v<std::invoke_result_t<Report>>) {
+            report();
+            b_.CreateBr(passed);
+        } else {
+            llvm::CallInst* const call = report();
+            call->addFnAttr(llvm::Attribute::NoReturn);
+            call->addFnAttr(llvm::Attribute::Cold);
+            b_.CreateUnreachable();
+        }
+        b_.SetInsertPoint(passed);
+        return leaves;
+    }
+
+    // A check that only an `attempt` body acts on.
+    template<class Cond>
+    bool check_attempt(FaultKind kind, Cond&& cond) {
+        return check(kind, Outside::Silent, {}, cond, [] {});
+    }
+
+    // The check of an index, which --sanitize=bounds reports. `make` gives the BoundsCheck.
+    template<class Cond, class Make>
+    void check_index(bool is_write, Cond&& ok, Make&& make) {
+        check(FaultKind::Index,
+              Outside::Report,
+              { .failed = "bounds.bad", .passed = "bounds.ok", .weighted = false },
+              ok,
+              [&] { emit_bounds_call(make(), is_write); });
+    }
+
+    void leave_attempt(FaultKind kind);
+
+    // Whether index verdicts are used, for a verdict that costs a call to make.
+    bool checks_bounds() const {
+        return in_attempt() || sanitizer_on(config_.sanitizers, Sanitizer::Bounds);
+    }
+
+    // `ok`, and that the index has no x or z bit, which `unknown` says.
+    llvm::Value* known_and(llvm::Value* ok, llvm::Value* unknown);
+
+    // Emits `call`, a queue method at the position `idx_expr` gives, so that it runs only where
+    // that has no x or z bit: with one the method has no effect (LRM 7.10.2.2, 7.10.2.3). The
+    // runtime refuses a position outside the queue.
+    template<class Call>
+    void when_position_known(Index idx_expr, Call&& call) {
+        llvm::Value* const unknown = any_unknown(idx_expr);
+        if (const auto* c = llvm::dyn_cast<llvm::ConstantInt>(unknown); c != nullptr && c->isZero()) {
+            call();
+            return;
+        }
+        auto* const fn   = b_.GetInsertBlock()->getParent();
+        auto* const then = llvm::BasicBlock::Create(ctx_, "position.known", fn);
+        auto* const cont = llvm::BasicBlock::Create(ctx_, "position.cont", fn);
+        b_.CreateCondBr(unknown, cont, then);
+        b_.SetInsertPoint(then);
+        call();
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+    }
+
     void lower_switch(Index i);
 
     void lower_select_lazy(Index i);
@@ -2214,12 +2346,27 @@ private:
     // `continue` leaves every targeted block opened inside the loop (leave_blocks).
     std::vector<size_t>         loop_block_depth_;
     std::vector<OpenNamedBlock> block_targets_;
+    // Innermost last. Generated code opens and closes them with no targeted block or
+    // loop of the source in between, so every exit taken while one is open leaves it,
+    // before any block.
+    std::vector<OpenSession> open_sessions_;
     // Another instance's record that place accesses go through (CtxOverride).
     llvm::Value*           ctx_override_        = nullptr;
     uint32_t               ctx_override_anchor_ = SignalSlot::no_anchor;
     std::optional<VcdFold> vcd_fold_;
-    // Missing a bracket around a waited-on string write fails the build instead of hanging waiters.
-    uint32_t str_chg_open_ = 0;
+    // The snapshots str_chg_snapshot took that str_chg_after has yet to release. Missing that
+    // bracket around a waited-on string write fails the build instead of hanging waiters.
+    llvm::SmallVector<llvm::Value*, 2> str_chg_open_;
+    // What the instruction being lowered has to restore after it (emit_schedule_guard), else null.
+    std::optional<llvm::Value*> caller_outer_;
+
+    // The innermost `attempt` whose body is being lowered.
+    struct AttemptExit {
+        llvm::BasicBlock* end;
+        llvm::PHINode*    kind;        // the instruction's value, in `end`
+        size_t            block_depth; // block_targets_.size() at entry
+    };
+    std::optional<AttemptExit> attempt_;
     // The instruction lower_region is lowering and how many GenSites it has added
     // so far; gen_inst_ is kNoGenInst outside one (a commit function, a dispatcher).
     static constexpr uint32_t kNoGenInst = UINT32_MAX;

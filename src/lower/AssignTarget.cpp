@@ -62,7 +62,7 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
         is_string_expr(target.as<ElementSelectExpression>().value())) {
         const auto&     es  = target.as<ElementSelectExpression>();
         const ir::Place str = lower_lvalue(es.value(), b, Access::Write);
-        return { &target, AssignTarget::StringChar{ str, lower_index(es.selector(), b) } };
+        return { &target, AssignTarget::StringChar{ str, lower_string_index(es.selector(), b) } };
     }
     if (in_string_char(target)) {
         return bind_string_bits(target, b);
