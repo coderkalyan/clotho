@@ -10,6 +10,10 @@ publish = false
 [lib]
 name = "crv"
 
+[dependencies]
+# Stores short range lists inline, without a heap allocation.
+smallvec = { version = "1", features = ["union"] }
+
 [workspace]
 
 [lints.rust]
