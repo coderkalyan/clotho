@@ -697,7 +697,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
                              "  class N; rand int v; endclass\n"
                              "  class C;\n"
                              "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r;\n"
-                             "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w;\n"
+                             "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str;\n"
                              "    constraint k { ") +
                  std::string(item) +
                  " }\n    function bit f(); return 1; endfunction\n  endclass\n"
@@ -720,6 +720,8 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("$clog2(x) == 2;", "a function call in a constraint is not supported");
     refused("$isunknown(x) == 0;", "a function call in a constraint is not supported");
     refused("$countbits(x, 1'b1) == 2;", "a function call in a constraint is not supported");
+    refused("x == st[kk ? 0 : 1];", "this expression is not supported in a constraint");
+    refused("str == \"ab\";", "'string' type is not valid in a constraint expression");
     refused("r < 3;", "a randc variable in a constraint is not supported");
     refused("s < 3;", "a static rand variable in a constraint is not supported");
     refused("h.v == x;", "a constraint that reads a rand variable through a handle is not supported");

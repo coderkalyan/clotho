@@ -204,7 +204,11 @@ through a handle that is not the object's own, and `constraint_mode()` and inlin
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
 over random variables; a bit-vector or size system function that reads no random
 variable is an input, and a user function is refused. `$isunknown`, `$countbits`
-and `$clog2` over a random variable are refused.
+and `$clog2` over a random variable are refused. A connective inside the index of
+a state array (`a[k ? 0 : 1]`) is refused with the lowering's message, `this
+expression is not supported in a constraint`, although the index reads only state.
+A string operand is refused too, even an equality of two strings:
+`'string' type is not valid in a constraint expression`.
 
 Unimplemented `BuiltIn` class
 methods are a **whitelist** in `lower_user_call`, so a new slang built-in fails
