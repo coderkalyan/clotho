@@ -88,19 +88,19 @@ impl ModelBuilder {
     /// Variable `n` of it becomes variable `same(n, earlier)` here, which has to have
     /// its width, or else a new one; `earlier` is what the variables before `n` became.
     /// Returns the variable that each became.
-    pub(crate) fn append(
+    fn append(
         &mut self,
         model: &Model,
         mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
     ) -> Vec<usize> {
-        let first_block = self.model.blocks;
-        self.model.blocks += model.blocks;
-        let mut variables = Vec::with_capacity(model.variables.len());
-        let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes.len());
-        for (node, width) in &model.nodes {
+        let first_block = self.model.blocks();
+        self.add_blocks(model.blocks());
+        let mut variables = Vec::with_capacity(model.variables().len());
+        let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes().len());
+        for (node, width) in model.nodes() {
             let expr = if let Node::Variable(number) = *node {
                 let (number, expr) = match same(number, &variables) {
-                    Some(there) => (there, self.model.variables[there]),
+                    Some(there) => (there, self.model.variables()[there]),
                     None => {
                         let new = self.variable(*width);
                         (new.index(), new.expr())
@@ -113,14 +113,14 @@ impl ModelBuilder {
             };
             exprs.push(expr);
         }
-        let declared = model.declared.iter();
+        let declared = model.declared().iter();
         let declared = declared.map(|&(number, inside)| (variables[number], exprs[inside.index()]));
         self.model.declared.extend(declared);
         self.model.declared.sort_by_key(|&(number, _)| number);
-        let constraints = model.constraints.iter();
-        let constraints = constraints
-            .map(|&(expr, BlockId(block))| (exprs[expr.index()], BlockId(first_block + block)));
-        self.model.constraints.extend(constraints);
+        for (id, expr) in model.constraints() {
+            let block = BlockId(first_block + model.block(id).index());
+            self.constraint(block, exprs[expr.index()]);
+        }
         variables
     }
 }

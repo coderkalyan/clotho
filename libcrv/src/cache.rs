@@ -25,7 +25,6 @@ use std::collections::HashMap;
 use crate::model::Model;
 use crate::prepare::{Component, Layout, Prepared, Scratch, prepare};
 use crate::request::Request;
-use crate::settle::check;
 
 /// The most that a solver keeps, in units of about one expression of a narrowed
 /// problem, some 200 bytes. A call that finds more kept drops all of it first, so
@@ -123,9 +122,7 @@ impl Cache {
         *self = Cache::default();
     }
 
-    /// Prepares a call of `model`, using what is kept.
-    ///
-    /// Panics if `request` does not fit the model, as described at [`Request`].
+    /// Prepares a call of `model`, which `request` has to fit, using what is kept.
     pub(crate) fn find(
         &mut self,
         model: &Model,
@@ -133,7 +130,6 @@ impl Cache {
         store: &mut Store,
         scratch: &mut Scratch,
     ) -> PreparedCall<'_> {
-        check(model, request);
         let at = self.layout(model, request, store);
         let Kept {
             serial,

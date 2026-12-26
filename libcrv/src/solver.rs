@@ -176,8 +176,8 @@ impl Solver {
 
     /// Checks the lengths of the parts, and drops what is kept if it is too much.
     fn begin(&mut self, parts: &[Part]) {
-        for part in parts {
-            check_lengths(&self.models[part.model.0].0, part);
+        for (number, part) in parts.iter().enumerate() {
+            check_part(number, &self.models[part.model.0].0, part);
         }
         // Between calls, as a call works with what is kept.
         if self.store.size > self.store.limit {
@@ -257,20 +257,32 @@ impl Joins {
     }
 }
 
-/// Panics unless the part has one value per variable and one flag per block. The
-/// lengths of the parts together are not enough, as a part's could make up for
-/// another's.
-fn check_lengths(model: &Model, part: &Part) {
+/// Panics unless part `number` of a call has one value per variable and one flag per
+/// block of its model, and each known value fits its variable. A linked variable's
+/// value is ignored.
+fn check_part(number: usize, model: &Model, part: &Part) {
+    let variables = model.variables();
     assert_eq!(
         part.values.len(),
-        model.variables().len(),
-        "wrong number of values"
+        variables.len(),
+        "wrong number of values in part {number}"
     );
     assert_eq!(
         part.enabled.len(),
         model.blocks(),
-        "wrong number of enable flags"
+        "wrong number of enable flags in part {number}"
     );
+    for (variable, (&expr, &value)) in variables.iter().zip(part.values).enumerate() {
+        if let Value::Known(value) = value
+            && value > model.width(expr).max_value()
+        {
+            let linked = part.links.iter().any(|link| link.variable == variable);
+            assert!(
+                linked,
+                "value {value} of variable {variable} of part {number} does not fit"
+            );
+        }
+    }
 }
 
 /// The error of the joined model in the numbers of the parts.
@@ -305,7 +317,7 @@ fn draw(
 ) -> Result<bool, SolveError> {
     // Of the errors and the proofs that there is no solution, the first in this order
     // counts, whichever component it is from: an error that settling finds, a
-    // constraint that is false or narrowing.
+    // constraint that is false, narrowing or planning.
     let prepared = found.prepared();
     let failed = prepared.clone().filter_map(|prepared| match prepared {
         Prepared::Failed(failed) => Some(*failed),
@@ -331,7 +343,8 @@ fn draw(
     let mut drawing = Drawing {
         model,
         choose: Uniform::new(random),
-        work: Budget::new(DRAW_LIMIT),
+        // Each component sets its own.
+        work: Budget::default(),
         buffer,
         solution,
     };
@@ -345,7 +358,6 @@ fn draw(
         drawing.work.spend(open.work);
         match drawing.component(open) {
             Drawn::Done => {}
-            Drawn::NoSolution => return Ok(false),
             Drawn::OutOfWork => return Err(SolveError::LimitReached),
         }
     }

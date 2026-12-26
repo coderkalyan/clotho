@@ -12,8 +12,6 @@ use crate::random::Choose;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Drawn {
     Done,
-    /// Proved: there is no solution.
-    NoSolution,
     /// The work ran out.
     OutOfWork,
 }
@@ -37,9 +35,6 @@ impl<C: Choose> Drawing<'_, C> {
         // The solutions are the combinations of one solution of each group, so
         // drawing each group on its own keeps the distribution.
         for plan in &open.groups {
-            let Some(plan) = plan else {
-                return Drawn::NoSolution;
-            };
             let drawn = self.planned(plan);
             if drawn != Drawn::Done {
                 return drawn;

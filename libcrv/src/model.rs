@@ -313,14 +313,14 @@ impl Node {
 #[derive(Clone, Debug, Default)]
 pub struct Model {
     /// Each node with its width, operands before the nodes that use them.
-    pub(crate) nodes: Vec<(Node, Width)>,
-    pub(crate) variables: Vec<Expr>,
+    nodes: Vec<(Node, Width)>,
+    variables: Vec<Expr>,
     /// The number of each variable made with [`ModelBuilder::variable_in`] and the
     /// Boolean that says whether it has one of its values, ascending.
     pub(crate) declared: Vec<(usize, Expr)>,
-    pub(crate) constraints: Vec<(Expr, BlockId)>,
+    constraints: Vec<(Expr, BlockId)>,
     /// The number of blocks.
-    pub(crate) blocks: usize,
+    blocks: usize,
 }
 
 impl Model {
@@ -346,8 +346,8 @@ impl Model {
     }
 
     /// The Booleans that hold while a variable is random, each with the number of the
-    /// variable, in the order of the variables. They are not among the
-    /// [`constraints`](Self::constraints).
+    /// variable, in the order of the variables. A variable of joined models can have
+    /// more than one. They are not among the [`constraints`](Self::constraints).
     pub(crate) fn declared(&self) -> &[(usize, Expr)] {
         &self.declared
     }
