@@ -1430,3 +1430,44 @@ fn an_order_that_runs_out_of_work_gives_an_approximate_solution() {
         assert!(solution.approximate.any());
     }
 }
+
+/// A weight that reads its own expression is drawn with it, and most of the items of
+/// a factor have no product with the other: the call still has a result.
+#[test]
+fn a_random_weight_over_a_factor_does_not_fail_the_call() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let [x, y] = [(); 2].map(|()| m.variable(width(32)).expr());
+    let product = m.multiply(x, y);
+    let value = number(&mut m, 32, 0x9e37_79b9);
+    let equal = m.equal(product, value);
+    m.constraint(block, equal);
+    let one = number(&mut m, 3, 1);
+    let low = m.truncate(y, width(3));
+    let mut items = Vec::new();
+    for (number_, weight) in [
+        (65_535, one),
+        (65_536, one),
+        (0xffff_fffe, low),
+        (0x7fff_ffff, one),
+    ] {
+        let at = number(&mut m, 32, number_);
+        items.push(item(at, weight));
+    }
+    m.dist(block, None, y, &items);
+    let model = m.finish();
+    let (values, enabled) = call(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut generator = SplitMix64(7);
+    let mut random = move || generator.next();
+    for _ in 0..10 {
+        let solution = solver.solve(request, &mut random);
+        let solution = solution.expect("within the limit").expect("a solution");
+        let values = solution.to_vec();
+        assert!(solver.model().accepts(&values), "{values:?}");
+    }
+}

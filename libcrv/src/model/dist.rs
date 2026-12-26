@@ -217,6 +217,10 @@ impl ModelBuilder {
         // Constant ranges are kept as one list, which is drawn from exactly.
         let mut weighted = Vec::new();
         let mut listed = Vec::new();
+        // The values of all items, if all bounds are constants, and whether a weight
+        // is not one.
+        let mut possible = Some(Vec::new());
+        let mut random_weight = false;
         let (mut any, mut in_list) = (None, None);
         for item in items {
             let Some((low, high)) = item.bounds else {
@@ -227,6 +231,14 @@ impl ModelBuilder {
                 _ => None,
             };
             let bounds = constant(self, low).zip(constant(self, high));
+            match (&mut possible, bounds) {
+                (Some(ranges), Some((low, high))) => {
+                    let found = bit_ranges(width, signed, low, high);
+                    ranges.extend(found.into_iter().map(|range| range.low..=range.high));
+                }
+                _ => possible = None,
+            }
+            random_weight |= constant(self, item.weight).is_none();
             if let (Some((low, high)), Some(weight)) = (bounds, constant(self, item.weight)) {
                 for range in bit_ranges(width, signed, low, high) {
                     let range = range.low..=range.high;
@@ -268,6 +280,12 @@ impl ModelBuilder {
             any = Some(self.either(any, part));
         }
         let mut member = any.unwrap_or_else(|| self.constant(Width::BOOLEAN, 0));
+        // What the items list, whatever their weights turn out to be: the values
+        // can be drawn from it, where the disjunction above can only be checked.
+        if let Some(ranges) = possible.filter(|_| random_weight && defaults.is_empty()) {
+            let listed = self.inside(expr, &ranges);
+            member = self.logical_and(listed, member);
+        }
         // An undefined operand makes the distribution undefined, whichever item
         // holds the value, so it is not 1 then (18.5.12).
         let parts = items.iter().flat_map(Weighted::parts);
