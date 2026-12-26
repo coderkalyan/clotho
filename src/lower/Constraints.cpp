@@ -1234,13 +1234,13 @@ private:
         }
         const auto info = scratch->extra_data<ir::ElemSelect>(scratch->payload(steps[next].instruction).op_extra.extra);
         const Term index        = translate(info.index, at);
-        const uint32_t each     = elements(array->elementType);
+        const auto     dim      = Lowerer::rand_shape(ty).dims.front();
         const size_t   rest     = ++next;
         const auto     at_coord = [&](int32_t coord) {
             next = rest;
             return element(what,
                            array->elementType,
-                           ordinal + static_cast<uint32_t>(coord - array->range.lower()) * each,
+                           ordinal + static_cast<uint32_t>(dim.elements_before(coord)),
                            steps,
                            next,
                            at);
@@ -1540,8 +1540,8 @@ private:
                       ? &whole->as<slang::ast::ElementSelectExpression>().value()
                       : &whole->as<slang::ast::RangeSelectExpression>().value();
         }
-        const slang::ast::Type* ty    = whole->type;
-        uint32_t                count = elements(*ty);
+        const Lowerer::RandShape shape = Lowerer::rand_shape(*whole->type);
+        uint32_t                 count = static_cast<uint32_t>(shape.count);
         std::ranges::reverse(selects);
         const auto coordinate = [&](const Expression& index) {
             const slang::ConstantValue value = fold(index);
@@ -1550,17 +1550,18 @@ private:
             }
             return value.integer().as<int32_t>().value_or(INT32_MIN);
         };
-        for (const Expression* select : selects) {
-            const auto*    array = fixed_array(*ty);
-            const uint32_t each  = elements(array->elementType);
+        // Each select is of the next dimension of the array.
+        for (size_t d = 0; d < selects.size(); ++d) {
+            const Expression*              select = selects[d];
+            const Lowerer::RandShape::Dim& dim    = shape.dims[d];
+            const auto*                    array  = fixed_array(*dim.array);
             if (select->kind == ExpressionKind::ElementSelect) {
                 const int32_t i = coordinate(select->as<slang::ast::ElementSelectExpression>().selector());
                 if (i < array->range.lower() || i > array->range.upper()) {
                     refuse(*select, "a member of unique outside its array is not supported");
                 }
-                first += static_cast<uint32_t>(i - array->range.lower()) * each;
-                ty    = &array->elementType;
-                count = each;
+                first += static_cast<uint32_t>(dim.elements_before(i));
+                count = static_cast<uint32_t>(dim.stride);
                 continue;
             }
             const auto& range = select->as<slang::ast::RangeSelectExpression>();
@@ -1574,20 +1575,16 @@ private:
             if (lo < array->range.lower() || hi > array->range.upper()) {
                 refuse(*select, "a member of unique outside its array is not supported");
             }
-            first += static_cast<uint32_t>(lo - array->range.lower()) * each;
-            count = static_cast<uint32_t>(hi - lo + 1) * each;
+            first += static_cast<uint32_t>(dim.elements_before(lo));
+            count = static_cast<uint32_t>(static_cast<uint64_t>(hi - lo + 1) * dim.stride);
         }
         const std::optional<StandIn> random = random_variable(*whole);
         if (!random && reads_random(*whole)) {
             refuse(e, "this member of unique is not supported");
         }
-        const slang::ast::Type* leaf_type = ty;
-        while (const auto* array = fixed_array(*leaf_type)) {
-            leaf_type = &array->elementType;
-        }
         const StandIn what = random ? *random : StandIn{ .state = whole };
         for (uint32_t k = 0; k < count; ++k) {
-            out.push_back(leaf(what, *leaf_type, first + k, e));
+            out.push_back(leaf(what, *shape.leaf, first + k, e));
         }
     }
 

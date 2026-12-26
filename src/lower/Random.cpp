@@ -2175,22 +2175,21 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                     continue;
                 }
                 if_followed(p, random, [&](ir::Place value, const slang::ast::Type& ty) {
-                    uint64_t element = 0;
+                    const RandShape shape = rand_shape(ty);
                     for_each_rand_element(
                       value,
-                      ty,
-                      [&](ir::Place elem, const slang::ast::Type&) {
+                      shape,
+                      [&](ir::Place elem, ir::Index element) {
                           const ir::Index handle = b.load(elem, l);
                           when(is_nonzero(handle), [&] {
                               const std::array<ir::Operand, 4> args{
                                   session(),
                                   handle,
                                   b.constant(module_.pool.put_int(i32, rand_key(p.ordinal, !p.fields)), l),
-                                  word(element)
+                                  element
                               };
                               b.rand_ctl(ir::RandOp::Link, args, l);
                           });
-                          ++element;
                       },
                       b,
                       l);
@@ -2381,17 +2380,19 @@ Lowerer::RandShape Lowerer::rand_shape(const slang::ast::Type& ty) {
         shape.count *= arr->range.width();
         shape.leaf = &arr->elementType.getCanonicalType();
     }
+    uint64_t stride = 1;
+    for (RandShape::Dim& d : std::views::reverse(shape.dims)) {
+        d.stride = stride;
+        stride *= d.width;
+    }
     return shape;
 }
 
-// Element `k` of `lv`, counted from each dimension's lowest index to its highest,
-// the last dimension fastest.
+// Element `k` of `lv`, as RandShape numbers them.
 ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, uint64_t k, hir::Builder& b, ir::SourceLoc l) {
-    uint64_t stride = shape.count;
     for (const RandShape::Dim& d : shape.dims) {
-        stride /= d.width;
-        const int64_t at = d.lower + static_cast<int64_t>(k / stride);
-        k %= stride;
+        const int64_t at = d.lower + static_cast<int64_t>(k / d.stride);
+        k %= d.stride;
         lv = b.elem_select(lv,
                            b.constant(module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(at)), l),
                            lower_type(*d.array),
@@ -2402,34 +2403,48 @@ ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, uint64_t k
 
 // The same for a `k` computed at run time.
 ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l) {
-    const ir::Ref u64    = make_int_type(64, false);
-    const auto    word   = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
-    uint64_t      stride = shape.count;
+    const ir::Ref u64  = make_int_type(64, false);
+    const auto    word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
     for (const RandShape::Dim& d : shape.dims) {
-        stride /= d.width;
         const ir::Index at = b.binary(hir::Inst::Tag::Add,
-                                      b.binary(hir::Inst::Tag::UDiv, k, word(stride), l),
+                                      b.binary(hir::Inst::Tag::UDiv, k, word(d.stride), l),
                                       word(static_cast<uint64_t>(static_cast<int64_t>(d.lower))),
                                       l);
-        k                  = b.binary(hir::Inst::Tag::UMod, k, word(stride), l);
+        k                  = b.binary(hir::Inst::Tag::UMod, k, word(d.stride), l);
         lv = b.elem_select(lv, b.convert(at, make_int_type(32, false), false, l), lower_type(*d.array), l);
     }
     return lv;
 }
 
-// Call `act` with the place and type of each element of `lv`, of type `ty`, in the
-// order rand_element counts them: of a fixed unpacked array, its elements; of any
-// other type, `lv` itself. The order is the draw order, which is reproducible (LRM
-// 18.14).
-void Lowerer::for_each_rand_element(ir::Place               lv,
-                                    const slang::ast::Type& ty,
-                                    RandElementAction       act,
-                                    hir::Builder&           b,
-                                    ir::SourceLoc           l) {
-    const RandShape shape = rand_shape(ty);
-    for (uint64_t k = 0; k < shape.count; ++k) {
-        act(rand_element(lv, shape, k, b, l), *shape.leaf);
+// Call `act` with the place and number of each element of `lv`, in the order
+// rand_element counts them: of a fixed unpacked array, its elements; of any other
+// type, `lv` itself. The order is the draw order, which is reproducible (LRM 18.14).
+// `act` is lowered once, in a loop, so that compile time does not grow with the number
+// of elements.
+void Lowerer::for_each_rand_element(ir::Place         lv,
+                                    const RandShape&  shape,
+                                    RandElementAction act,
+                                    hir::Builder&     b,
+                                    ir::SourceLoc     l) {
+    const ir::Ref u64 = make_int_type(64, false);
+    if (shape.dims.empty()) {
+        act(lv, iconst(u64, 0, b, l));
+        return;
     }
+    const TempCell at = make_temp_cell(u64, "rand_element");
+    b.assign(at.lv(b, l), iconst(u64, 0, b, l), l);
+    b.open_region();
+    const ir::Index      more = b.binary(hir::Inst::Tag::ULt, b.load(at.lv(b, l), l), iconst(u64, shape.count, b, l), l);
+    const ir::ExtraSlice cond = b.close_region();
+    b.open_region();
+    const ir::Index k = b.load(at.lv(b, l), l);
+    act(rand_element(lv, shape, k, b, l), k);
+    const ir::ExtraSlice body = b.close_region();
+    b.open_region();
+    const ir::Place next = at.lv(b, l);
+    b.assign(next, b.binary(hir::Inst::Tag::Add, b.load(at.lv(b, l), l), iconst(u64, 1, b, l), l), l);
+    const ir::ExtraSlice step = b.close_region();
+    b.loop(cond, more, body, step, /*bottom_test=*/false, l);
 }
 
 // Draw into the lvalue `lv` of type `ty`, element by element. `ty` holds no class
@@ -2439,12 +2454,13 @@ void Lowerer::emit_rand_value(ir::Place               lv,
                               const RandDraw&         draw,
                               hir::Builder&           b,
                               ir::SourceLoc           l) {
-    const auto draw_element = [&](ir::Place elem, const slang::ast::Type& et) {
-        if (const std::optional<ir::Index> value = draw_rand_value(et, draw, b, l)) {
+    const RandShape shape        = rand_shape(ty);
+    const auto      draw_element = [&](ir::Place elem, ir::Index) {
+        if (const std::optional<ir::Index> value = draw_rand_value(*shape.leaf, draw, b, l)) {
             b.assign(elem, *value, l);
         }
     };
-    for_each_rand_element(lv, ty, draw_element, b, l);
+    for_each_rand_element(lv, shape, draw_element, b, l);
 }
 
 // A random value of the singular type `ty`, or none for an enum with no value to take.
@@ -2859,22 +2875,12 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
             add(*object);
             continue;
         }
-        const ir::Place array = std::get<ir::Place>(given.handle);
-        const TempCell  at    = make_temp_cell(u64, "rand_root");
-        const ir::Place k     = at.lv(b, l);
-        b.assign(k, iconst(u64, 0, b, l), l);
-        b.open_region();
-        const ir::Index more =
-          b.binary(hir::Inst::Tag::ULt, b.load(at.lv(b, l), l), iconst(u64, given.shape.count, b, l), l);
-        const ir::ExtraSlice cond = b.close_region();
-        b.open_region();
-        add(b.load(rand_element(array, given.shape, b.load(at.lv(b, l), l), b, l), l));
-        const ir::ExtraSlice body = b.close_region();
-        b.open_region();
-        const ir::Place next = at.lv(b, l);
-        b.assign(next, b.binary(hir::Inst::Tag::Add, b.load(at.lv(b, l), l), iconst(u64, 1, b, l), l), l);
-        const ir::ExtraSlice step = b.close_region();
-        b.loop(cond, more, body, step, /*bottom_test=*/false, l);
+        for_each_rand_element(
+          std::get<ir::Place>(given.handle),
+          given.shape,
+          [&](ir::Place elem, ir::Index) { add(b.load(elem, l)); },
+          b,
+          l);
     }
     // A static variable that is an argument is assigned by this call, not again as a
     // variable of one of its objects. An element of a static array is assigned as the

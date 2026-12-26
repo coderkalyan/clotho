@@ -6765,11 +6765,22 @@ private:
 
     // What a random variable is made of: the type of its singular elements, how many
     // there are and, for an array, its dimensions, outermost first.
+    //
+    // Its elements are numbered from each dimension's lowest index to its highest, the
+    // last dimension fastest. rand_element gives the element of a number; the number of
+    // an element is the sum of elements_before of its index in each dimension.
     struct RandShape {
         struct Dim {
-            const slang::ast::Type* array = nullptr;
-            int32_t                 lower = 0;
-            uint32_t                width = 0;
+            const slang::ast::Type* array  = nullptr;
+            int32_t                 lower  = 0;
+            uint32_t                width  = 0;
+            uint64_t                stride = 1; // Elements in each element of the dimension.
+
+            // The elements of the lower indices: the number of the first element at
+            // `index`, counted within what the dimensions before this one select.
+            uint64_t elements_before(int64_t index) const {
+                return static_cast<uint64_t>(index - lower) * stride;
+            }
         };
         const slang::ast::Type* leaf  = nullptr;
         uint64_t                count = 1;
@@ -6795,13 +6806,13 @@ private:
                           hir::Builder&    b,
                           ir::SourceLoc    l);
 
-    using RandElementAction = slang::function_ref<void(ir::Place, const slang::ast::Type&)>;
+    using RandElementAction = slang::function_ref<void(ir::Place, ir::Index)>;
 
-    void for_each_rand_element(ir::Place               lv,
-                               const slang::ast::Type& ty,
-                               RandElementAction       act,
-                               hir::Builder&           b,
-                               ir::SourceLoc           l);
+    void for_each_rand_element(ir::Place         lv,
+                               const RandShape&  shape,
+                               RandElementAction act,
+                               hir::Builder&     b,
+                               ir::SourceLoc     l);
 
     void emit_rand_value(ir::Place               lv,
                          const slang::ast::Type& ty,
