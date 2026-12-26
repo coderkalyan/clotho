@@ -79,6 +79,8 @@ using Link = CrvLink;
 // One of the models that a call solves together, with the call's values for it. It
 // refers to the arrays, which have to be there during the call.
 using Part = CrvPart;
+// A randc variable with what it keeps between calls: {part, variable} at first.
+using Cycle = CrvCycle;
 
 // `values` has one element per variable of the model and `enabled` one per block.
 inline Part part(ModelId model, std::span<const Value> values,
@@ -338,6 +340,16 @@ public:
     crv_solver_solve(handle_.get(), parts.data(), parts.size(), next<Random>, state(random),
                      &result);
     return of(result, result.approximate ? crv_solver_approximate_cause(handle_.get()) : 0);
+  }
+
+  // Draws the next values of the cycles of randc variables, which are solved before the
+  // others, and updates them (crv_solver_cycle). `random` as for `solve`.
+  template <class Random>
+  SolveResult cycle(std::span<const Part> parts, std::span<Cycle> cycles, Random &&random) {
+    CrvResult result;
+    crv_solver_cycle(handle_.get(), parts.data(), parts.size(), cycles.data(), cycles.size(),
+                     next<Random>, state(random), &result);
+    return of(result, 0);
   }
 
   // Why the solver cannot be used, or null if it can.

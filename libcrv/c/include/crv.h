@@ -458,7 +458,7 @@ typedef struct {
 } CrvPart;
 
 /**
- * The result of crv_solver_solve.
+ * The result of crv_solver_solve and crv_solver_cycle.
  */
 typedef struct {
   /**
@@ -496,6 +496,30 @@ typedef struct {
    */
   bool approximate;
 } CrvResult;
+
+/**
+ * A `randc` variable of a call of crv_solver_cycle, with what it keeps from one call
+ * to the next. A variable starts with `used` and `permitted` all 0.
+ */
+typedef struct {
+  /**
+   * The number of the part in the call, from 0.
+   */
+  uint32_t part;
+  /**
+   * The number of the variable in that part.
+   */
+  uint32_t variable;
+  /**
+   * The values taken in the current cycle, a bit for each.
+   */
+  uint64_t used[4];
+  /**
+   * A hash of the combinations that the constraints permitted in the last call. The
+   * cycle starts over when they differ.
+   */
+  uint64_t permitted;
+} CrvCycle;
 
 #ifdef __cplusplus
 extern "C" {
@@ -885,6 +909,31 @@ uint32_t crv_solver_approximate_cause(const CrvSolver *solver);
 void crv_solver_solve(CrvSolver *solver,
                       const CrvPart *parts,
                       size_t part_count,
+                      uint64_t (*next_random)(void*),
+                      void *random_state,
+                      CrvResult *result);
+
+/**
+ * Draws the next values of the cycles of `randc` variables, which are solved before
+ * the other variables: the enabled constraints of the parts may read no other random
+ * variable, and none may be soft or have a distribution. Updates `used` and
+ * `permitted` of each cycle, also if there is no solution; the caller keeps them for
+ * the next call. A later crv_solver_solve takes the values as known.
+ *
+ * The arguments and the result are those of crv_solver_solve, with 0 for every random
+ * variable without a cycle. The status is LimitReached, with the cycles unchanged, if
+ * linked variables have more than 2^16 combinations.
+ *
+ * # Safety
+ *
+ * As for crv_solver_solve, and `cycles` points to `cycle_count` cycles that may be
+ * written, or is null if there are none.
+ */
+void crv_solver_cycle(CrvSolver *solver,
+                      const CrvPart *parts,
+                      size_t part_count,
+                      CrvCycle *cycles,
+                      size_t cycle_count,
                       uint64_t (*next_random)(void*),
                       void *random_state,
                       CrvResult *result);

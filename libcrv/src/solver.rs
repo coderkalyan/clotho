@@ -9,6 +9,7 @@ use std::ops::Deref;
 
 use crate::budget::{Budget, DRAW_LIMIT};
 use crate::cache::{Cache, KEEP_LIMIT, PreparedCall, Store};
+use crate::cycle::{self, Cycle};
 use crate::join::{Joined, join};
 use crate::model::{BlockId, ConstraintId, Model};
 use crate::prepare::{Prepared, Scratch};
@@ -149,6 +150,9 @@ pub struct Solver {
     values: Vec<Value>,
     enabled: Vec<bool>,
     joint: Vec<u64>,
+    cycles: cycle::Scratch,
+    /// The variable of each cycle of a call.
+    numbers: Vec<usize>,
 }
 
 impl Default for Solver {
@@ -169,6 +173,8 @@ impl Solver {
             values: Vec::new(),
             enabled: Vec::new(),
             joint: Vec::new(),
+            cycles: cycle::Scratch::default(),
+            numbers: Vec::new(),
         }
     }
 
@@ -254,6 +260,89 @@ impl Solver {
         Ok(approximate.map(|approximate| Solution {
             values: &self.solution,
             approximate,
+        }))
+    }
+
+    /// Values for the `randc` variables of the parts, those listed in `cycles`, each
+    /// the next of its cycle (18.4.2). They are solved before the other variables: the
+    /// enabled constraints may read no other random variable, and none may be soft or
+    /// have a distribution. The caller solves the rest in a later call of
+    /// [`solve`](Self::solve) with these as known values.
+    ///
+    /// The values are as those of [`solve`](Self::solve), with 0 for every random
+    /// variable without a cycle. `None` if there is no solution. A cycle starts over
+    /// if the constraints permit other combinations than in the last call, and when no
+    /// value of it that is not used yet is part of a solution; of the linked variables
+    /// as few start over as have to. The caller keeps `cycles` from one call to the
+    /// next, also if it gets no solution or the other variables have none: a value
+    /// counts as used once it is drawn.
+    ///
+    /// The cycle of a variable that is not random in the call is left as it is.
+    ///
+    /// [`SolveError::LimitReached`] if the linked variables have more than 2^16
+    /// combinations, without a change to `cycles`.
+    ///
+    /// Panics if a part is not as described at [`Part`], a cycle's variable does not
+    /// exist, is over 8 bits or has a second cycle, or a constraint is not as above.
+    pub fn cycle(
+        &mut self,
+        parts: &[Part<'_>],
+        cycles: &mut [Cycle],
+        random: &mut impl RandomSource,
+    ) -> Result<Option<Solution<'_>>, SolveError> {
+        self.begin(parts);
+        let single = matches!(parts, [part] if part.links.is_empty());
+        let (model, request, joined) = if single {
+            let request = Request {
+                values: parts[0].values,
+                enabled: parts[0].enabled,
+            };
+            (&self.models[parts[0].model.0].0, request, None)
+        } else {
+            let (joined, _) = self.joins.get(&self.models, parts, &mut self.store);
+            merge(joined, parts, &mut self.values, &mut self.enabled);
+            let request = Request {
+                values: &self.values,
+                enabled: &self.enabled,
+            };
+            (&joined.model, request, Some(&joined.variables))
+        };
+        self.numbers.clear();
+        for cycle in cycles.iter() {
+            let count = self.models[parts[cycle.part].model.0].0.variables().len();
+            assert!(cycle.variable < count, "a cycle of no variable");
+            let before = parts[..cycle.part].iter();
+            let start: usize = before
+                .map(|part| self.models[part.model.0].0.variables().len())
+                .sum();
+            let number = start + cycle.variable;
+            self.numbers
+                .push(joined.map_or(number, |variables| variables[number]));
+        }
+        let satisfiable = cycle::draw(
+            model,
+            request,
+            &self.numbers,
+            cycles,
+            &mut Uniform::new(random),
+            &mut self.cycles,
+            &mut self.joint,
+        )
+        .map_err(|error| match joined {
+            Some(_) => in_parts(error, &self.models, parts),
+            None => error,
+        })?;
+        self.solution.clear();
+        match joined {
+            Some(variables) => {
+                let joint = variables.iter().map(|&number| self.joint[number]);
+                self.solution.extend(joint);
+            }
+            None => self.solution.extend_from_slice(&self.joint),
+        }
+        Ok(satisfiable.then_some(Solution {
+            values: &self.solution,
+            approximate: Approximation::default(),
         }))
     }
 

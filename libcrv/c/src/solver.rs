@@ -5,7 +5,7 @@
 use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 
-use crv::{Link, Model, Part, Solution, SolveError, Solver, Value};
+use crv::{Cycle, Link, Model, Part, Solution, SolveError, Solver, Value};
 
 use crate::{Handle, array, enter, free, give};
 
@@ -91,7 +91,22 @@ pub enum CrvStatus {
     InvalidDisable,
 }
 
-/// The result of crv_solver_solve.
+/// A `randc` variable of a call of crv_solver_cycle, with what it keeps from one call
+/// to the next. A variable starts with `used` and `permitted` all 0.
+#[repr(C)]
+pub struct CrvCycle {
+    /// The number of the part in the call, from 0.
+    pub part: u32,
+    /// The number of the variable in that part.
+    pub variable: u32,
+    /// The values taken in the current cycle, a bit for each.
+    pub used: [u64; 4],
+    /// A hash of the combinations that the constraints permitted in the last call. The
+    /// cycle starts over when they differ.
+    pub permitted: u64,
+}
+
+/// The result of crv_solver_solve and crv_solver_cycle.
 #[repr(C)]
 pub struct CrvResult {
     /// How the call ended.
@@ -139,6 +154,7 @@ pub struct CrvSolver {
     values: Vec<Value>,
     enabled: Vec<bool>,
     links: Vec<Link>,
+    cycles: Vec<Cycle>,
     /// The model and the number of values, flags and links of each part.
     shapes: Vec<Shape>,
     /// The message of a panic, after which the solver is not used.
@@ -170,6 +186,7 @@ pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
             values: Vec::new(),
             enabled: Vec::new(),
             links: Vec::new(),
+            cycles: Vec::new(),
             shapes: Vec::new(),
             panic: None,
             cause: 0,
@@ -279,6 +296,58 @@ pub unsafe extern "C" fn crv_solver_solve(
     unsafe { result.write(outcome) };
 }
 
+/// Draws the next values of the cycles of `randc` variables, which are solved before
+/// the other variables: the enabled constraints of the parts may read no other random
+/// variable, and none may be soft or have a distribution. Updates `used` and
+/// `permitted` of each cycle, also if there is no solution; the caller keeps them for
+/// the next call. A later crv_solver_solve takes the values as known.
+///
+/// The arguments and the result are those of crv_solver_solve, with 0 for every random
+/// variable without a cycle. The status is LimitReached, with the cycles unchanged, if
+/// linked variables have more than 2^16 combinations.
+///
+/// # Safety
+///
+/// As for crv_solver_solve, and `cycles` points to `cycle_count` cycles that may be
+/// written, or is null if there are none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_solver_cycle(
+    solver: *mut CrvSolver,
+    parts: *const CrvPart,
+    part_count: usize,
+    cycles: *mut CrvCycle,
+    cycle_count: usize,
+    next_random: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
+    random_state: *mut c_void,
+    result: *mut CrvResult,
+) {
+    // SAFETY: the caller's guarantee about the solver, the arrays and the callback.
+    let outcome = unsafe {
+        enter(solver, |handle| {
+            handle.load(array(parts, part_count));
+            handle.cycles.clear();
+            let given = array(cycles.cast_const(), cycle_count);
+            handle.cycles.extend(given.iter().map(|cycle| Cycle {
+                part: cycle.part as usize,
+                variable: cycle.variable as usize,
+                used: cycle.used,
+                permitted: cycle.permitted,
+            }));
+            let next_random = next_random.expect("no source of random bits");
+            let outcome = handle.cycle(&mut move || next_random(random_state));
+            for (number, kept) in handle.cycles.iter().enumerate() {
+                let cycle = cycles.add(number);
+                (&raw mut (*cycle).used).write(kept.used);
+                (&raw mut (*cycle).permitted).write(kept.permitted);
+            }
+            outcome
+        })
+    };
+    let outcome = outcome.unwrap_or(CrvResult::of(CrvStatus::InternalError));
+    // SAFETY: the caller gives memory for the result, which may be uninitialized.
+    unsafe { result.write(outcome) };
+}
+
 impl CrvSolver {
     /// Converts the arguments of a call. Panics for a kind that is none.
     ///
@@ -339,6 +408,18 @@ impl CrvSolver {
             self.cause = found.map_or(0, |solution| solution.approximate.bits());
         }
         CrvResult::from(solved)
+    }
+
+    /// [`solve`](Self::solve) for the cycles that were loaded.
+    fn cycle(&mut self, random: &mut impl FnMut() -> u64) -> CrvResult {
+        let parts = parts(
+            &self.solver,
+            &self.shapes,
+            &self.values,
+            &self.enabled,
+            &self.links,
+        );
+        CrvResult::from(self.solver.cycle(&parts, &mut self.cycles, random))
     }
 }
 

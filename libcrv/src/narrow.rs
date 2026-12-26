@@ -590,12 +590,19 @@ impl Narrowed {
 }
 
 /// Sets of positions, each position linked towards the one that represents its set.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct DisjointSets(Vec<usize>);
 
 impl DisjointSets {
     /// Every position in a set of its own.
     pub(crate) fn new(length: usize) -> DisjointSets {
         DisjointSets((0..length).collect())
+    }
+
+    /// [`new`](Self::new) in the allocation of these sets.
+    pub(crate) fn reset(&mut self, length: usize) {
+        self.0.clear();
+        self.0.extend(0..length);
     }
 
     pub(crate) fn find(&mut self, mut position: usize) -> usize {
