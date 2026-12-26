@@ -41,7 +41,7 @@
 
 use std::borrow::Cow;
 
-use crate::budget::{Budget, FINAL_LIMIT, SEARCH_SHARE};
+use crate::budget::{Budget, DRAW_LIMIT, FINAL_LIMIT, SEARCH_SHARE};
 use crate::dist::{self, Choice, Item, value_with};
 use crate::draw::{Plan, count_of, member};
 use crate::model::{BlockId, Expr, Model, Node};
@@ -216,9 +216,33 @@ impl<'a, C: Choose> Drawing<'a, C> {
         match self.steps(state, group, choices) {
             // A step found neither a solution for the values of the earlier ones nor
             // a proof that there is none, so as a last resort those are given up.
+            // Orderings and weights make no call fail, so what tries without them
+            // find is found. The search can miss it where narrowing shows little.
+            Drawn::OutOfWork if self.without_them(state, group) => Drawn::Done,
             Drawn::OutOfWork => self.give_up(state, group),
             drawn => drawn,
         }
+    }
+
+    /// Draws `group` in one step, without orderings and weights, within a limit of
+    /// its own; whether a try hit.
+    fn without_them(&mut self, state: &Narrowed, group: &Group) -> bool {
+        let Some(plan) = Plan::new(self.model, state, group) else {
+            return false;
+        };
+        let mut work = Budget::new(DRAW_LIMIT);
+        work.spend(plan.build_cost());
+        while !plan.attempt(self.model, self.buffer, &mut self.choose) {
+            work.spend(plan.cost());
+            if work.is_spent() {
+                return false;
+            }
+        }
+        self.inexact.mark(Inexact::GAVE_UP);
+        for (&variable, value) in plan.variables().iter().zip(plan.values(self.buffer)) {
+            self.solution[number(self.model, variable)] = value;
+        }
+        true
     }
 
     fn steps(&mut self, state: &Narrowed, group: &Group, choices: &[Choice]) -> Drawn {
@@ -227,39 +251,42 @@ impl<'a, C: Choose> Drawing<'a, C> {
             return self.tuple(state, group, choices);
         }
         let ready = |choice: &Choice| choice.inputs.iter().all(|&p| state.decided(p).is_some());
-        let waiting: Vec<&Choice> = due.iter().copied().filter(|c| !ready(c)).collect();
-        if waiting.is_empty() {
-            return self.values(state, group, choices, &due);
-        }
-        // Those that can choose act before the inputs of the others are drawn: what
-        // they choose may be what those are computed from, and a distribution that
-        // cannot act yet must not fix its expression by an even draw first.
-        let chosen: Vec<&Choice> = due.iter().copied().filter(|c| ready(c)).collect();
+        let (chosen, waiting): (Vec<&Choice>, Vec<&Choice>) =
+            due.iter().copied().partition(|c| ready(c));
         // Whether one is computed from what another chooses, by the expressions.
         let feeds = |from: &Choice, to: &Choice| {
             let inputs = &to.input_variables;
-            from.variables
-                .iter()
-                .any(|v| inputs.binary_search(v).is_ok())
+            !std::ptr::eq(from, to)
+                && from
+                    .variables
+                    .iter()
+                    .any(|v| inputs.binary_search(v).is_ok())
         };
+        // Those that can choose act before the inputs of the others are drawn: what
+        // they choose may be what those are computed from, and a distribution that
+        // cannot act yet must not fix its expression by an even draw first.
         if !chosen.is_empty() {
             // One that does not feed a waiting one may still be linked with its
             // inputs by constraints, or not: then the order can matter.
-            if chosen
-                .iter()
-                .any(|from| !waiting.iter().any(|to| feeds(from, to)))
-            {
+            let unrelated = |from: &&Choice| !waiting.iter().any(|to| feeds(from, to));
+            if !waiting.is_empty() && chosen.iter().any(unrelated) {
                 self.inexact.mark(Inexact::WEIGHTS);
             }
-            return self.values(state, group, choices, &chosen);
+            // Those on what the condition or weights of another are computed from act
+            // before it, also where narrowing has decided these already.
+            let fed = |to: &&Choice| chosen.iter().any(|from| feeds(from, to));
+            let mut first: Vec<&Choice> = chosen.iter().copied().filter(|c| !fed(c)).collect();
+            if first.is_empty() {
+                self.inexact.mark(Inexact::WEIGHTS);
+                first = chosen;
+            }
+            return self.values(state, group, choices, &first);
         }
         // One that no other waiting one feeds, if there is such. Without, they use
         // each other's expressions, and no order gives all their weights.
-        let first = waiting.iter().find(|to| {
-            waiting
-                .iter()
-                .all(|from| std::ptr::eq(*from, **to) || !feeds(from, to))
-        });
+        let first = waiting
+            .iter()
+            .find(|to| !waiting.iter().any(|from| feeds(from, to)));
         if first.is_none() {
             self.inexact.mark(Inexact::WEIGHTS);
         }

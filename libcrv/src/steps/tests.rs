@@ -1231,3 +1231,87 @@ fn a_decided_weight_beside_a_drawn_condition_keeps_it_uniform() {
     ];
     check_probabilities(m, &[1, 0], &expected);
 }
+
+/// Draws the model with every variable random a few times; each call has to give a
+/// solution. Returns whether one of them was approximate.
+fn solves_without_failing(model: ModelBuilder) -> bool {
+    let model = model.finish().unwrap();
+    let (values, enabled) = call(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut generator = SplitMix64(1);
+    let mut random = move || generator.next();
+    let mut approximate = false;
+    for _ in 0..6 {
+        let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        approximate |= solution.approximate;
+        let values = solution.to_vec();
+        assert!(solver.model().accepts(&values), "{values:?}");
+    }
+    approximate
+}
+
+/// An ordering makes no call fail where narrowing shows too little for the search:
+/// `solve a before b` with `unique {u, u} ? unique {u, u} : (a * b)[0]`, where an
+/// even `a` has no `b`.
+#[test]
+fn an_ordering_does_not_make_a_call_fail() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let a = m.variable(width(33));
+    let b = m.variable(width(33));
+    let u = m.variable(width(63)).expr();
+    let never = m.unique(&[u, u]);
+    let product = m.multiply(a.expr(), b.expr());
+    let odd = m.truncate(product, Width::BOOLEAN);
+    let either = m.select(never, never, odd);
+    m.constraint(block, either);
+    m.solve_before(block, &[a], &[b]);
+    assert!(solves_without_failing(m));
+}
+
+/// Nor does a distribution: `x dist {63 := 1, default :/ 10}` beside one that leaves
+/// 63, 69 and 26 under a condition that narrowing does not see to hold.
+#[test]
+fn a_distribution_does_not_make_a_call_fail() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let x = m.variable(width(8)).expr();
+    let y = m.variable(width(64)).expr();
+    let wide = m.zero_extend(x, width(64));
+    let never = m.unique(&[y, y, wide]);
+    let guard = m.logical_not(never);
+    let [a, b, c] = [63, 69, 26].map(|value| number(&mut m, 8, value));
+    let (one, ten) = (number(&mut m, 4, 1), number(&mut m, 4, 10));
+    let rest = DistItem {
+        range: DistRange::Default,
+        weight: ten,
+        per: Per::Range,
+    };
+    m.dist(block, None, x, &[item(a, one), rest]);
+    let items = [item(a, one), item(b, one), item(c, one)];
+    m.dist(block, Some(guard), x, &items);
+    solves_without_failing(m);
+}
+
+/// A condition that narrowing has decided still counts as computed from its
+/// variables, so the distribution on them acts before the one under it: `if (!(x <
+/// -1)) x dist {0 := 1, 1 := 9}; x dist {0 := 1, 1 := 1}` with a signed 1-bit `x`.
+#[test]
+fn a_decided_condition_still_follows_the_distributions_it_reads() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let x = m.variable(Width::BOOLEAN).expr();
+    let one = number(&mut m, 1, 1);
+    let below = m.less_signed(x, one);
+    let guard = m.logical_not(below);
+    let items = one_to_nine(&mut m);
+    m.dist(block, Some(guard), x, &items);
+    let even = number(&mut m, 4, 1);
+    let items = two_items(&mut m, even, even);
+    m.dist(block, None, x, &items);
+    check_probabilities(m, &[0], &[(&[0], 0.5), (&[1], 0.5)]);
+}
