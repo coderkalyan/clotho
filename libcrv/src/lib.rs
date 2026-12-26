@@ -78,10 +78,10 @@
 //! ```
 
 mod bytes;
-mod draw;
 mod evaluate;
 mod model;
 mod narrow;
+mod plan;
 mod random;
 #[cfg(test)]
 mod reference;

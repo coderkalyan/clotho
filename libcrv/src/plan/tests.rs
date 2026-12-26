@@ -173,7 +173,7 @@ fn check_group(
     let bound = plan.bound().filter(|&bound| bound <= MAX_LEAVES as u128)?;
     let solutions = group_solutions(model, narrowed, group);
     let tree = walk(|decisions| {
-        plan.attempt(&mut buffer, decisions)
+        plan.attempt(model, &mut buffer, decisions)
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })?;
     if let Err(problem) = check_tree(&tree, &solutions, bound) {
@@ -265,7 +265,7 @@ fn check_listed(model: &Model, constraints: usize, expected: &[u64]) {
     let mut buffer = vec![None; model.nodes().len()];
     let plan = Plan::new(model, &narrowed, group).expect("values to draw");
     let tree = walk(|decisions| {
-        plan.attempt(&mut buffer, decisions)
+        plan.attempt(model, &mut buffer, decisions)
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })
     .expect("a small tree");
@@ -369,7 +369,7 @@ fn check_bytes(listed: usize, variables: usize, constrain: Constrain, solutions:
     let mut buffer = vec![None; model.nodes().len()];
     let plan = Plan::new(&model, &narrowed, group).expect("values to draw");
     let tree = walk(|decisions| {
-        plan.attempt(&mut buffer, decisions)
+        plan.attempt(&model, &mut buffer, decisions)
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })
     .expect("a small tree");
@@ -694,19 +694,16 @@ fn unique_beside_other_constraints() {
     assert_eq!(expression, (1, 0, 8 * 7 * 8));
 }
 
+/// Cutting 20 into three parts has `C(22, 2)` ways, fewer than the `16 * 16` draws of
+/// two terms.
 #[test]
-fn a_sum_with_a_total_never_misses() {
+fn a_sum_with_a_total_is_cut() {
     let (direct, computed, bound) = check_small(4, 3, |m, x| {
         let sum = total(m, x, 8);
         let twenty = number(m, sum, 20);
         vec![m.equal(sum, twenty)]
     });
-    // The triples of values up to 15 with sum 20.
-    let count = (0..16u32)
-        .flat_map(|a| (0..16).map(move |b| (a, b)))
-        .filter(|&(a, b)| (5..=20).contains(&(a + b)))
-        .count();
-    assert_eq!((direct, computed, bound), (1, 0, count as u128));
+    assert_eq!((direct, computed, bound), (1, 0, 22 * 21 / 2));
 }
 
 #[test]
@@ -718,13 +715,12 @@ fn sums_in_ranges_are_equally_likely() {
     });
     // The triples with sum at most 9.
     assert_eq!(below, (1, 0, 220));
-    let gaps = check_small(3, 3, |m, x| {
+    check_small(3, 3, |m, x| {
         let sum = total(m, x, 6);
         vec![m.inside(sum, &[3..=3, 9..=10])]
     });
-    assert_eq!(gaps.0, 1);
     // A constant term, and terms with known bits, which are left to checks.
-    let bits = check_small(3, 4, |m, x| {
+    check_small(3, 4, |m, x| {
         let mut terms = x.to_vec();
         terms.push(number(m, x[0], 3));
         let sum = total(m, &terms, 8);
@@ -733,7 +729,6 @@ fn sums_in_ranges_are_equally_likely() {
         let low = m.and(x[0], one);
         vec![m.equal(sum, eleven), m.equal(low, one)]
     });
-    assert_eq!(bits.0, 1);
 }
 
 #[test]
@@ -756,86 +751,22 @@ fn a_sum_that_can_wrap_is_drawn_exactly() {
     });
 }
 
-/// The table of a large total would have too many entries, so a variable is computed
-/// instead.
+/// A total in the middle of the values has more ways to cut than there are draws of
+/// all terms but one, which is then computed.
 #[test]
-fn a_sum_over_the_table_limit_is_not_drawn_directly() {
-    let width = Width::new(32).unwrap();
-    let mut m = ModelBuilder::new();
-    let x: Vec<Expr> = (0..3).map(|_| m.variable(width).expr()).collect();
-    let sum = total(&mut m, &x, 40);
-    let k = number(&mut m, sum, 1 << 20);
-    let equal = m.equal(sum, k);
-    require(&mut m, equal);
-    let model = m.finish();
-    let request = Request {
-        values: &[Value::Random; 3],
-        enabled: &[true],
-    };
-    let narrowed = narrow(&model, request).expect("there are solutions");
-    let groups = narrowed.groups(&model);
-    let plan = Plan::new(&model, &narrowed, &groups[0]).expect("values to draw");
-    assert_eq!((plan.direct(), plan.computed()), (0, 1));
+fn a_sum_that_cutting_would_not_narrow_is_computed() {
+    let (direct, computed, bound) = check_small(4, 3, |m, x| {
+        let sum = total(m, x, 8);
+        let k = number(m, sum, 22);
+        vec![m.equal(sum, k)]
+    });
+    assert_eq!((direct, computed, bound), (0, 1, 16 * 16));
 }
 
-/// Eighteen terms with a total of 1000: the combinations with at most that total are
-/// just below 2^128 in number, and the running sums of the table wrap around it.
+/// Twenty terms of 32 bits with a total of 1000: 1019 choose 19 ways, about 2^133,
+/// which no integer type holds.
 #[test]
-fn sum_counts_near_the_largest_are_exact() {
-    let width = Width::new(32).unwrap();
-    let mut m = ModelBuilder::new();
-    let x: Vec<Expr> = (0..18).map(|_| m.variable(width).expr()).collect();
-    let sum = total(&mut m, &x, 40);
-    let k = number(&mut m, sum, 1000);
-    let equal = m.equal(sum, k);
-    require(&mut m, equal);
-    let model = m.finish();
-    let request = Request {
-        values: &[Value::Random; 18],
-        enabled: &[true],
-    };
-    let narrowed = narrow(&model, request).expect("there are solutions");
-    let groups = narrowed.groups(&model);
-    let mut buffer = vec![None; model.nodes().len()];
-    let plan = Plan::new(&model, &narrowed, &groups[0]).expect("values to draw");
-    // The ways to write 1000 as 18 terms: 1017 choose 17.
-    // Row by row of Pascal's triangle, as the product formula overflows on the way.
-    let mut row = [0u128; 18];
-    row[0] = 1;
-    for _ in 0..1017 {
-        for chosen in (1..18).rev() {
-            row[chosen] += row[chosen - 1];
-        }
-    }
-    let count = row[17];
-    assert_eq!((plan.direct(), plan.bound()), (1, Some(count)));
-    let mut state = 1u64;
-    let mut source = move || {
-        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mixed = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb)
-    };
-    let mut choose = Uniform::new(&mut source);
-    let mut sums = [0u64; 18];
-    for _ in 0..200 {
-        assert!(plan.attempt(&mut buffer, &mut choose));
-        assert_eq!(plan.values(&buffer).sum::<u64>(), 1000);
-        for (sum, value) in sums.iter_mut().zip(plan.values(&buffer)) {
-            *sum += value;
-        }
-    }
-    // By symmetry each term has the mean 1000 / 18, about 55.6. Its standard
-    // deviation is about 53, so that of the mean of 200 draws is about 3.8.
-    for (term, sum) in sums.into_iter().enumerate() {
-        let mean = sum as f64 / 200.0;
-        assert!((33.0..=78.0).contains(&mean), "term {term} has mean {mean}");
-    }
-}
-
-/// Twenty terms with a total of 1000: 1019 choose 19 ways, about 2^133, so that there
-/// is no table to draw from.
-#[test]
-fn a_sum_with_too_many_ways_is_not_drawn_directly() {
+fn a_sum_with_more_ways_than_a_number_holds_is_cut() {
     let width = Width::new(32).unwrap();
     let mut m = ModelBuilder::new();
     let x: Vec<Expr> = (0..20).map(|_| m.variable(width).expr()).collect();
@@ -850,8 +781,95 @@ fn a_sum_with_too_many_ways_is_not_drawn_directly() {
     };
     let narrowed = narrow(&model, request).expect("there are solutions");
     let groups = narrowed.groups(&model);
+    let mut buffer = vec![None; model.nodes().len()];
     let plan = Plan::new(&model, &narrowed, &groups[0]).expect("values to draw");
-    assert_eq!(plan.direct(), 0);
+    assert_eq!((plan.direct(), plan.bound()), (1, None));
+    let mut state = 1u64;
+    let mut source = move || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mixed = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb)
+    };
+    let mut choose = Uniform::new(&mut source);
+    let mut sums = [0u64; 20];
+    for _ in 0..200 {
+        // Every part fits, as none is above the total.
+        assert!(plan.attempt(&model, &mut buffer, &mut choose));
+        assert_eq!(plan.values(&buffer).sum::<u64>(), 1000);
+        for (sum, value) in sums.iter_mut().zip(plan.values(&buffer)) {
+            *sum += value;
+        }
+    }
+    // By symmetry each term has the mean 50. Its standard deviation is about 48, so
+    // that of the mean of 200 draws is about 3.4.
+    for (term, sum) in sums.into_iter().enumerate() {
+        let mean = sum as f64 / 200.0;
+        assert!((30.0..=70.0).contains(&mean), "term {term} has mean {mean}");
+    }
+}
+
+/// The cut draw gives every combination with a sum in the range with the probability
+/// `1 / U`: with one total and with several, from either end of the sets.
+#[test]
+fn every_cut_of_a_sum_is_equally_likely() {
+    let width = Width::new(8).unwrap();
+    let (mut single, mut ranged, mut upper) = (0, 0, 0);
+    for count in 2..=5usize {
+        let mut m = ModelBuilder::new();
+        let x: Vec<Expr> = (0..count).map(|_| m.variable(width).expr()).collect();
+        let model = m.finish();
+        for span in 1..=4 {
+            let least = |at: usize| at as u64 % 3;
+            let all = span * count as u64;
+            let base: u64 = (0..count).map(least).sum();
+            for low in 0..=all {
+                for high in low..=all.min(low + 2) {
+                    let terms = x.iter().enumerate().map(|(at, &variable)| {
+                        let set = Set::range(width, least(at), least(at) + span);
+                        let values = set.count();
+                        (variable, smallvec![(set, values)])
+                    });
+                    let wanted = (u128::from(base + low), u128::from(base + high));
+                    let Some(cuts) = Cuts::new(terms, wanted.0, wanted.1) else {
+                        continue;
+                    };
+                    let mut solutions = vec![Vec::new()];
+                    for at in 0..count {
+                        solutions = (solutions.into_iter())
+                            .flat_map(|values: Vec<u64>| {
+                                (least(at)..=least(at) + span)
+                                    .map(move |value| [&values[..], &[value]].concat())
+                            })
+                            .collect();
+                    }
+                    solutions.retain(|values| {
+                        let sum = u128::from(values.iter().sum::<u64>());
+                        (wanted.0..=wanted.1).contains(&sum)
+                    });
+                    let mut buffer = vec![None; model.nodes().len()];
+                    let tree = walk(|decisions| {
+                        cuts.attempt(&mut buffer, decisions).then(|| {
+                            x.iter()
+                                .map(|e| buffer[e.index()].expect("written"))
+                                .collect()
+                        })
+                    });
+                    let Some(tree) = tree else { continue };
+                    let bound = cuts.count().expect("a small sum");
+                    check_tree(&tree, &solutions, bound).unwrap_or_else(|problem| {
+                        panic!("{count} values of span {span}, {low}..={high}: {problem}")
+                    });
+                    single += usize::from(low == high);
+                    ranged += usize::from(low < high);
+                    upper += usize::from(low + high > all);
+                }
+            }
+        }
+    }
+    assert!(
+        single > 30 && ranged > 30 && upper > 20,
+        "{single} {ranged} {upper}"
+    );
 }
 
 /// Plans for two parts of one problem, made before either is tried and tried in turn
@@ -884,7 +902,7 @@ fn two_states_share_a_buffer() {
     for _ in 0..3 {
         for (value, plan) in &parts {
             decisions.made = 0;
-            assert!(plan.attempt(&mut buffer, &mut decisions));
+            assert!(plan.attempt(&model, &mut buffer, &mut decisions));
             let got: Vec<u64> = plan.values(&buffer).collect();
             assert!(model.accepts(&[*value, got[0], got[1]]), "{value}: {got:?}");
         }
@@ -959,7 +977,7 @@ fn the_exact_check_finds_faults() {
                 fault,
                 first: true,
             };
-            plan.attempt(&mut buffer, &mut faulty)
+            plan.attempt(&model, &mut buffer, &mut faulty)
                 .then(|| plan.values(&buffer).collect::<Vec<_>>())
         })
         .expect("a small tree");
@@ -970,7 +988,7 @@ fn the_exact_check_finds_faults() {
     unchecked.unsettled.pop();
     let plan = Plan::new(&model, &narrowed, &unchecked).expect("values to draw");
     let tree = walk(|decisions| {
-        plan.attempt(&mut buffer, decisions)
+        plan.attempt(&model, &mut buffer, decisions)
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })
     .expect("a small tree");

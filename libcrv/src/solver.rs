@@ -5,9 +5,9 @@
 use std::error::Error;
 use std::fmt;
 
-use crate::draw::Plan;
 use crate::model::{ConstraintId, Model, Node};
 use crate::narrow::{Narrowed, Work};
+use crate::plan::Plan;
 use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{Request, Value};
 use crate::settle::{InvalidConstraint, Settled, settle};
@@ -20,6 +20,7 @@ const WORK_LIMIT: u64 = 150_000;
 
 /// Why [`Solver::solve`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SolveError {
     /// Evaluating this constraint is an error that does not depend on the random
     /// variables (18.5.12).
@@ -143,9 +144,8 @@ fn draw(
         let Some(plan) = Plan::new(model, narrowed, &group) else {
             return Ok(false);
         };
-        work.spend(plan.build_cost());
         loop {
-            let found = plan.attempt(buffer, choose);
+            let found = plan.attempt(model, buffer, choose);
             work.spend(plan.cost());
             if found {
                 break;

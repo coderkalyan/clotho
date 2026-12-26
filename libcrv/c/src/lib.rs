@@ -11,7 +11,6 @@
 //! freed.
 
 mod builder;
-mod solver;
 
 use std::any::Any;
 use std::ffi::CString;

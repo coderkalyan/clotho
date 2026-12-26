@@ -15,7 +15,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -31,35 +30,13 @@ struct BlockId {
   std::uint32_t index;
 };
 
-// A constraint, as an invalid one is reported.
+// A constraint.
 struct ConstraintId {
   std::uint32_t index;
 };
 
 using Range = CrvRange;
 using SignedRange = CrvSignedRange;
-
-// What a call says about one variable.
-using Value = CrvValue;
-inline constexpr Value random_value{CRV_VALUE_KIND_RANDOM, 0};
-inline constexpr Value error_value{CRV_VALUE_KIND_ERROR, 0};
-constexpr Value known(std::uint64_t value) { return {CRV_VALUE_KIND_KNOWN, value}; }
-
-enum class Status : std::uint32_t {
-  Solved = CRV_STATUS_SOLVED,
-  NoSolution = CRV_STATUS_NO_SOLUTION,
-  InvalidConstraint = CRV_STATUS_INVALID_CONSTRAINT,
-  LimitReached = CRV_STATUS_LIMIT_REACHED,
-  InternalError = CRV_STATUS_INTERNAL_ERROR,
-};
-
-struct SolveResult {
-  Status status;
-  // The invalid constraint, for that status.
-  ConstraintId constraint;
-  // If solved, one value per variable, valid until the next call on the solver.
-  std::span<const std::uint64_t> values;
-};
 
 // The bytes of a model, or why the builder cannot be used.
 struct Finished {
@@ -71,25 +48,7 @@ namespace detail {
 
 struct Free {
   void operator()(CrvBuilder *builder) const { crv_builder_free(builder); }
-  void operator()(CrvSolver *solver) const { crv_solver_free(solver); }
 };
-
-// No `default`, so that a compiler reports a status that is missing here.
-inline Status status(CrvStatus status) {
-  switch (status) {
-  case CRV_STATUS_SOLVED:
-    return Status::Solved;
-  case CRV_STATUS_NO_SOLUTION:
-    return Status::NoSolution;
-  case CRV_STATUS_INVALID_CONSTRAINT:
-    return Status::InvalidConstraint;
-  case CRV_STATUS_LIMIT_REACHED:
-    return Status::LimitReached;
-  case CRV_STATUS_INTERNAL_ERROR:
-    break;
-  }
-  return Status::InternalError;
-}
 
 } // namespace detail
 
@@ -217,50 +176,6 @@ private:
   }
 
   std::unique_ptr<CrvBuilder, detail::Free> handle_;
-};
-
-// Draws values that satisfy the constraints of a model. One thread at a time.
-class Solver {
-public:
-  // Empty if the library failed. A solver of bytes that are not those of a model has
-  // an error() and solves nothing.
-  static std::optional<Solver> make(std::span<const std::uint8_t> model) {
-    CrvSolver *handle = crv_solver_new(model.data(), model.size());
-    if (handle == nullptr) {
-      return std::nullopt;
-    }
-    return Solver(handle);
-  }
-
-  // `values` has one element per variable and `enabled` one per block. `random`
-  // returns 64 uniform random bits. It must not use the solver, and an exception
-  // from it ends the program.
-  template <class Random>
-  SolveResult solve(std::span<const Value> values,
-                    std::span<const std::uint8_t> enabled, Random &&random) {
-    using Source = std::remove_reference_t<Random>;
-    // `noexcept`: an exception must not unwind through the library.
-    auto next = [](void *state) noexcept -> std::uint64_t {
-      return (*static_cast<Source *>(state))();
-    };
-    void *state = const_cast<void *>(static_cast<const void *>(std::addressof(random)));
-    CrvResult result;
-    crv_solver_solve(handle_.get(), values.data(), values.size(), enabled.data(),
-                     enabled.size(), next, state, &result);
-    std::span<const std::uint64_t> solution;
-    if (result.values != nullptr) {
-      solution = {result.values, values.size()};
-    }
-    return {detail::status(result.status), {result.constraint}, solution};
-  }
-
-  // Why the solver cannot be used, or null if it can.
-  const char *error() const { return crv_solver_error(handle_.get()); }
-
-private:
-  explicit Solver(CrvSolver *handle) : handle_(handle) {}
-
-  std::unique_ptr<CrvSolver, detail::Free> handle_;
 };
 
 } // namespace crv

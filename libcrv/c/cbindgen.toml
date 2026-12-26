@@ -10,7 +10,7 @@ usize_is_size_t = true
 
 # Passed as integers, so no signature mentions them.
 [export]
-include = ["CrvUnary", "CrvBinary", "CrvResize", "CrvValueKind"]
+include = ["CrvUnary", "CrvBinary", "CrvResize"]
 
 [enum]
 rename_variants = "QualifiedScreamingSnakeCase"
