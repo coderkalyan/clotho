@@ -2,7 +2,8 @@
 // object, here a list of 100000. The two values of a 1-bit randc variable
 // alternate within an iteration (18.4.2), so the second call changes every one.
 // Each call runs the hooks of every object once (18.6.2): post_randomize() over the
-// long list, pre_randomize() over a shorter one.
+// long list, pre_randomize() over a shorter one, as its cost in Clotho grows with
+// the square of the length of a chain. The LRM sets no limit.
 class Node;
   randc bit c;
   bit old;

@@ -2172,10 +2172,13 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 }
                 when(b.binary(hir::Inst::Tag::Eq, asked, key(p), l), [&] {
                     if_followed(p, random, [&](ir::Place value, const slang::ast::Type& ty) {
-                        const ir::Place elem = rand_element(value, rand_shape(ty), ask(ir::RandOp::Index), b, l);
+                        const RandShape shape = rand_shape(ty);
+                        const ir::Place elem =
+                          shape.dims.empty() ? value : rand_element(value, shape, ask(ir::RandOp::Index), b, l);
                         const std::array<ir::Operand, 2> args{ session(), b.load(elem, l) };
                         b.rand_ctl(ir::RandOp::Answer, args, l);
                     });
+                    one_result();
                 });
             }
             one_result();
@@ -2653,19 +2656,6 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
 ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
     const auto                       draw   = [&] { return b.urandom(l); };
     const std::function<ir::Index()> drawer = draw;
-    std::vector<const Expression*>   targets;
-    bool                             handles = false;
-    for (const Expression* arg : call.arguments()) {
-        const Expression& target = arg->kind == ExpressionKind::Assignment
-                                     ? arg->as<slang::ast::AssignmentExpression>().left()
-                                     : *arg;
-        const slang::ast::Type& ty = target.type->getCanonicalType();
-        if (const char* why = rand_type_unsupported(ty); why != nullptr) {
-            unsupported(why);
-        }
-        handles = handles || rand_shape(ty).leaf->isClass();
-        targets.push_back(&target);
-    }
     const auto assign = [&](const Expression& target, const AssignTarget& bound) {
         const slang::ast::Type& ty = target.type->getCanonicalType();
         if (ty.isUnpackedArray()) {
@@ -2675,18 +2665,12 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
         }
     };
     const ir::Index result = b.constant(module_.pool.put_int(lower_type(*call.type), 1), l);
-    if (!handles) {
-        for (const Expression* target : targets) {
-            assign(*target, bind_place(*target, b));
-        }
-        return result;
-    }
 
     const ir::Ref u64 = make_int_type(64, false);
     // Every argument is evaluated here, at the call, which can call randomize(): the
     // handles to their objects, and a variable to its place, whose indices and objects
-    // are those of the call. Its address is looked up when it is assigned, after the
-    // hooks, which can move it.
+    // are those of the call. Its address is looked up when it is assigned, which can be
+    // after hooks have moved it.
     struct Roots {
         std::variant<ir::Index, ir::Place> handle; // a single one, or an array of them
         RandShape                          shape;
@@ -2694,20 +2678,31 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
     std::vector<Roots>                                      roots;
     std::vector<std::pair<const Expression*, AssignTarget>> values;
     ir::Ref                                                 any_ref = ir::Ref::Invalid;
-    for (const Expression* target : targets) {
-        const slang::ast::Type& ty    = target->type->getCanonicalType();
-        RandShape               shape = rand_shape(ty);
+    for (const Expression* arg : call.arguments()) {
+        const Expression& target =
+          arg->kind == ExpressionKind::Assignment ? arg->as<slang::ast::AssignmentExpression>().left() : *arg;
+        const slang::ast::Type& ty = target.type->getCanonicalType();
+        if (const char* why = rand_type_unsupported(ty); why != nullptr) {
+            unsupported(why);
+        }
+        RandShape shape = rand_shape(ty);
         if (!shape.leaf->isClass()) {
-            values.emplace_back(target, bind_place(*target, b));
+            values.emplace_back(&target, bind_place(target, b));
             continue;
         }
         any_ref = lower_type(*shape.leaf);
         if (shape.dims.empty()) {
-            roots.push_back({ .handle = lower_expr(*target, b), .shape = std::move(shape) });
+            roots.push_back({ .handle = lower_expr(target, b), .shape = std::move(shape) });
         } else {
             roots.push_back(
-              { .handle = std::get<ir::Place>(bind_place(*target, b).storage), .shape = std::move(shape) });
+              { .handle = std::get<ir::Place>(bind_place(target, b).storage), .shape = std::move(shape) });
         }
+    }
+    if (roots.empty()) {
+        for (const auto& [target, bound] : values) {
+            assign(*target, bound);
+        }
+        return result;
     }
     const std::array<ir::Operand, 1> seed{ b.convert(draw(), u64, false, l) };
     const ir::Index                  session = b.rand_query(ir::RandOp::BeginScope, seed, u64, l);
