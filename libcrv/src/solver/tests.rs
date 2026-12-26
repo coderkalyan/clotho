@@ -719,3 +719,37 @@ fn a_call_does_not_run_out_of_work_for_having_many_groups() {
         assert!(solution.values.chunks(2).all(|pair| pair[0] < pair[1]));
     });
 }
+
+/// `a * b == b ^ 456 ^ 680` and `a * b == b & (b + b)` of 10 bits have no solution,
+/// which narrowing and the search do not find within the limit but splitting does,
+/// with `a` and `b` solved before a third variable: the ordering keeps the proof.
+#[test]
+fn an_ordering_keeps_a_proof_that_there_is_no_solution() {
+    let mut m = ModelBuilder::new();
+    let [a, b] = [(); 2].map(|()| m.variable(width(10)));
+    let c = m.variable(width(2));
+    let product = m.multiply(a.expr(), b.expr());
+    let k = m.constant(width(10), 456);
+    let flipped = m.xor(b.expr(), k);
+    let l = m.constant(width(10), 680);
+    let other = m.xor(flipped, l);
+    let first = m.equal(product, other);
+    require(&mut m, first);
+    let twice = m.add(b.expr(), b.expr());
+    let common = m.and(b.expr(), twice);
+    let second = m.equal(product, common);
+    require(&mut m, second);
+    let wide = m.zero_extend(c.expr(), width(10));
+    let below = m.less_equal(wide, a.expr());
+    require(&mut m, below);
+    let block = m.block();
+    m.solve_before(block, &[a, b], &[c]);
+    let model = m.finish();
+    let (values, enabled) = all_random(&model);
+    let mut solver = One::new(model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    assert_eq!(solve(&mut solver, request, 0), Ok(None));
+}

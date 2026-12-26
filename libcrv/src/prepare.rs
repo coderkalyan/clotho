@@ -105,7 +105,8 @@ impl FirstStep {
         }
     }
 
-    /// Fills in the first step of each group that is solved in steps.
+    /// Fills in the first step of each group that is solved in steps. `None` if that
+    /// proves that there is no solution.
     fn prepare(
         call: &Call,
         choices: &[Choice],
@@ -113,14 +114,14 @@ impl FirstStep {
         groups: &mut [GroupPlan],
         buffer: &mut Vec<Option<u64>>,
         splitting: &mut Budget,
-    ) {
+    ) -> Option<()> {
         let model = call.model;
         if buffer.len() < model.nodes().len() {
             buffer.resize(model.nodes().len(), None);
         }
         // A component of many has its values copied only if it has a use for them.
         if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Stepped(..))) {
-            return;
+            return Some(());
         }
         let mut solution = call.known_values();
         let mut drawing = Drawing {
@@ -139,13 +140,16 @@ impl FirstStep {
             let dists = drawing.due(narrowed, group, choices);
             let Some(&choice) = dists.first() else {
                 let (checks, rest) = drawing.split_step(narrowed, group);
-                if let Some(plan) = Plan::new(model, narrowed, &checks) {
-                    // A step with no later one is drawn as a group of one step.
-                    let split = (!rest.is_empty())
-                        .then(|| steps::split_first(model, narrowed, &checks, &plan, splitting))
-                        .flatten();
-                    *first = FirstStep::Plan(Box::new(plan), split.map(Box::new));
-                }
+                let plan = Plan::new(model, narrowed, &checks)?;
+                // A step with no later one is drawn as a group of one step.
+                let outcome = (!rest.is_empty())
+                    .then(|| steps::split_first(model, narrowed, &checks, &plan, splitting));
+                let split = match outcome {
+                    Some(Outcome::Split(split)) => Some(Box::new(split)),
+                    Some(Outcome::NoSolution) => return None,
+                    Some(Outcome::Keep) | None => None,
+                };
+                *first = FirstStep::Plan(Box::new(plan), split);
                 continue;
             };
             // A condition, bound or weight that is not decided is drawn first.
@@ -188,6 +192,7 @@ impl FirstStep {
             });
             *first = FirstStep::Items(choice.constraint, items.collect());
         }
+        Some(())
     }
 }
 
@@ -757,7 +762,7 @@ impl Ready {
             return Prepared::Unsatisfiable;
         };
         let buffer = &mut scratch.buffer;
-        FirstStep::prepare(
+        let first = FirstStep::prepare(
             call,
             &choices,
             &narrowed,
@@ -765,6 +770,9 @@ impl Ready {
             buffer,
             &mut splitting,
         );
+        if first.is_none() {
+            return Prepared::Unsatisfiable;
+        }
         probe(call, &choices, &narrowed, &mut groups, buffer);
         Prepared::Ready(Box::new(Ready {
             work: work.used() + splitting.used(),

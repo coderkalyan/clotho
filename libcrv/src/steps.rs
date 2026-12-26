@@ -1165,23 +1165,21 @@ pub(crate) fn pick(choose: &mut impl Choose, weights: impl Iterator<Item = u128>
     unreachable!("the number is below the sum")
 }
 
-/// The split of the first step of a group that orderings and no distribution solve
-/// in steps, of `state`, if `plan`, the plan of what the step `checks`, hits too
-/// rarely.
+/// What splitting makes of the first step of a group that orderings and no
+/// distribution solve in steps, of `state`, with `plan`, the plan of what the step
+/// `checks`: a proof that there is no solution is one of the group, as the step checks
+/// some of its constraints.
 pub(crate) fn split_first(
     model: &Model,
     state: &Narrowed,
     checks: &Group,
     plan: &Plan,
     budget: &mut Budget,
-) -> Option<Split> {
+) -> Outcome {
     if checks.unsettled.is_empty() {
-        return None;
+        return Outcome::Keep;
     }
-    match Split::of(model, state, checks, plan, budget, step_box) {
-        Outcome::Split(split) => Some(split),
-        Outcome::Keep | Outcome::NoSolution => None,
-    }
+    Split::of(model, state, checks, plan, budget, step_box)
 }
 
 /// [`GroupsOfBox`] for a step over some of the variables of a group: what the step
