@@ -34,7 +34,7 @@
 
 use std::borrow::Cow;
 
-use crate::budget::{Budget, FINAL_LIMIT, GUIDED_LIMIT, RANDOM_SEARCH_LIMIT, SEARCH_SHARE};
+use crate::budget::{Budget, FINAL_LIMIT, GUIDED_FIRST_LIMIT, RANDOM_SEARCH_LIMIT, SEARCH_SHARE};
 use crate::dist::{self, Choice, Item, value_of};
 use crate::draw::split::{Outcome, Split};
 use crate::draw::{Plan, count_of, member};
@@ -548,7 +548,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
     /// values that `state` has from earlier steps stay.
     fn give_up(&mut self, state: &Narrowed, group: &Group) -> Drawn {
         let variables = &group.variables;
-        let mut budget = Budget::new(GUIDED_LIMIT);
+        let mut budget = Budget::new(GUIDED_FIRST_LIMIT);
         let guided = guided::draw(self.model, state, variables, &mut budget, &mut self.choose);
         self.work.spend(budget.used());
         let found = match guided {

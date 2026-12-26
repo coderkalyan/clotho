@@ -3,14 +3,36 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
+use crate::budget::GUIDED_FIRST_LIMIT;
 use crate::model::{Model, ModelBuilder};
 use crate::random::{SplitMix64, Uniform};
 use crate::reference::{Answer, One, answer, require};
 use crate::request::{Request, Value};
+use crate::settle::{Settled, settle};
 use crate::width::Width;
 
 fn width(bits: u32) -> Width {
     Width::new(bits).expect("a width from 1 to 64 bits")
+}
+
+/// The model narrowed, with every variable random.
+fn narrow(model: &Model) -> Narrowed {
+    let values = vec![Value::Random; model.variables().len()];
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let Ok(Settled::Open {
+        values,
+        constraints,
+        ..
+    }) = settle(model, request)
+    else {
+        panic!("something is left to solve");
+    };
+    let narrowed = Narrowed::new(model, &values, &constraints, &mut Budget::default());
+    narrowed.expect("there are solutions")
 }
 
 /// `a < b < c`: a descent gives `a`, `b` and then `c` a value among those left, so
@@ -34,10 +56,7 @@ fn the_candidate_taken_by_weight_is_near_uniform() {
     let Answer::Solutions(solutions) = answer(&model, request) else {
         panic!("a valid problem");
     };
-    let constraints: Vec<Expr> = model.constraints().map(|(_, expr)| expr).collect();
-    let values = vec![Value::Random; model.nodes().len()];
-    let state = Narrowed::new(&model, &values, &constraints, &mut Budget::default());
-    let state = state.expect("there are solutions");
+    let state = narrow(&model);
     let mut stream = SplitMix64(1);
     let mut choose = Uniform::new(&mut stream);
     let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
@@ -63,10 +82,9 @@ fn the_candidate_taken_by_weight_is_near_uniform() {
     assert!(distance < 0.12, "{distance}");
 }
 
-/// Eight regions of 32 pages, none with its start inside another: tries almost never
-/// hit, and the values of a call that gives them up still differ from call to call.
-#[test]
-fn draws_that_give_up_exact_tries_differ_between_calls() {
+/// Eight regions of 32 pages, each of one page or more and none with its start inside
+/// another, which values chosen one after the other almost never leave room for.
+fn regions() -> Model {
     let mut m = ModelBuilder::new();
     let regions: Vec<[Expr; 2]> = (0..8)
         .map(|_| [(); 2].map(|()| m.variable(width(9)).expr()))
@@ -90,7 +108,36 @@ fn draws_that_give_up_exact_tries_differ_between_calls() {
             }
         }
     }
-    let model: Model = m.finish().unwrap();
+    m.finish().unwrap()
+}
+
+/// Descents reach a solution of the regions within their budget, and another one each
+/// time.
+#[test]
+fn descents_place_regions_that_must_not_overlap() {
+    let model = regions();
+    let variables: Vec<Expr> = model.variables().to_vec();
+    let state = narrow(&model);
+    let mut stream = SplitMix64(1);
+    let mut choose = Uniform::new(&mut stream);
+    let found: Vec<Vec<u64>> = (0..20)
+        .filter_map(|_| {
+            let mut budget = Budget::new(GUIDED_FIRST_LIMIT);
+            let found = draw(&model, &state, &variables, &mut budget, &mut choose)?;
+            let value = |&v: &Expr| found.decided(v).flatten().expect("a value");
+            Some(variables.iter().map(value).collect())
+        })
+        .collect();
+    assert!(found.iter().all(|values| model.accepts(values)));
+    let distinct: BTreeSet<&Vec<u64>> = found.iter().collect();
+    assert!(distinct.len() >= 15, "{} of 20", distinct.len());
+}
+
+/// Eight regions: tries almost never hit, and the values of a call that gives them up
+/// still differ from call to call.
+#[test]
+fn draws_that_give_up_exact_tries_differ_between_calls() {
+    let model = regions();
     let values = vec![Value::Random; model.variables().len()];
     let enabled = vec![true; model.blocks()];
     let request = Request {
