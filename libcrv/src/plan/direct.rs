@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-//! Steps that write several variables at once, for the two operators that values
+//! Steps that write several variables at once, for the constraints that values
 //! drawn independently almost never satisfy: `unique` (18.5.4) and a sum with few
-//! totals, which is drawn by cutting its total into parts ([`Cuts`]).
+//! totals, and chains of comparisons; a sum is drawn by cutting its total into parts ([`Cuts`]).
 //!
 //! Each step has its own `U`: every combination of values that satisfies its
 //! operator comes out with probability `1 / U`, and otherwise the step misses or
@@ -225,7 +225,7 @@ impl Cuts {
         let points = self.points();
         let chosen = choose_sorted(points, self.parts() - 1, choose);
         let mut start = 0;
-        let mut ends = chosen.iter().map(|&at| u128::from(at)).chain([points]);
+        let mut ends = chosen.iter().copied().chain([points]);
         let mut part = || {
             let end = ends.next().expect("a part");
             let part = end - start;
@@ -247,7 +247,6 @@ impl Cuts {
 
 /// Numbers above 1 whose product is `C(rest + count, count)`, the number of ways to
 /// choose `count` of `rest + count`, which need not fit in any integer type.
-/// `rest + count` is at most 2^64.
 fn binomial_factors(rest: u64, count: u64) -> Vec<u128> {
     // The product is `(rest + 1) ... (rest + count) / (1 ... count)`, a whole
     // number, so every divisor can be taken out of the factors above it.
@@ -270,15 +269,15 @@ fn binomial_factors(rest: u64, count: u64) -> Vec<u128> {
 }
 
 /// `count` of the numbers below `points`, ascending, every such set equally likely
-/// (R. Floyd, in J. Bentley, "A sample of brilliance", 1987). `points` is at most
-/// 2^64 and at least `count`.
-fn choose_sorted(points: u128, count: usize, choose: &mut impl Choose) -> SmallVec<[u64; 64]> {
-    let mut chosen: SmallVec<[u64; 64]> = SmallVec::new();
+/// (R. Floyd, in J. Bentley, "A sample of brilliance", 1987). `points` is at least
+/// `count`.
+fn choose_sorted(points: u128, count: usize, choose: &mut impl Choose) -> SmallVec<[u128; 32]> {
+    let mut chosen: SmallVec<[u128; 32]> = SmallVec::new();
     for next in points - count as u128..points {
-        let drawn = choose.below(next + 1);
+        let drawn = choose.below_wide(next + 1);
         // `next` is above every number chosen before.
         match chosen.binary_search(&drawn) {
-            Ok(_) => chosen.push(next as u64),
+            Ok(_) => chosen.push(next),
             Err(at) => chosen.insert(at, drawn),
         }
     }
@@ -320,31 +319,51 @@ impl Chain {
         flip: u64,
         max: u64,
     ) -> Option<Chain> {
-        let (mut least, mut greatest) = (i128::MAX, i128::MIN);
-        let mut strict_before = 0u64;
         let mut terms = Vec::new();
+        // The bounds of the keys, which the links move along the chain: narrowing
+        // may have stopped before doing so.
+        let (mut lows, mut highs) = (Vec::new(), Vec::new());
+        let mut strict_before = 0u64;
         for (variable, parts, strict) in variables {
             let (low, high) = key_bounds(&parts, flip, max);
-            least = least.min(i128::from(low) - i128::from(strict_before));
-            greatest = greatest.max(i128::from(high) - i128::from(strict_before));
+            let below = lows.last().map_or(i128::MIN, |&low: &i128| {
+                let strict = strict_before > terms.last().map_or(0, |&(_, _, before)| before);
+                low + i128::from(strict)
+            });
+            lows.push(below.max(i128::from(low)));
+            highs.push(i128::from(high));
             terms.push((variable, parts, strict_before));
             strict_before += u64::from(strict);
         }
+        for at in (1..terms.len()).rev() {
+            let strict = i128::from(terms[at].2 - terms[at - 1].2);
+            highs[at - 1] = highs[at - 1].min(highs[at] - strict);
+        }
+        let (mut least, mut greatest) = (i128::MAX, i128::MIN);
+        for ((_, _, before), (low, high)) in terms.iter().zip(lows.into_iter().zip(highs)) {
+            if low > high {
+                // No values are in order, which the checks find.
+                return None;
+            }
+            least = least.min(low - i128::from(*before));
+            greatest = greatest.max(high - i128::from(*before));
+        }
         // `M + n - 1`; `M` is at least 1, as every set has a value.
         let points = (greatest - least) as u128 + terms.len() as u128;
-        if points > 1 << 64 {
-            return None;
-        }
         let chain = Chain {
             terms,
             flip,
             least,
             points,
         };
-        let product =
-            |factors: &mut dyn Iterator<Item = u128>| factors.fold(Weight::ONE, Weight::times);
-        let apart = product(&mut chain.terms.iter().map(|(_, parts, _)| count_of(parts)));
-        let together = product(&mut chain.factors().into_iter());
+        // `C(M + n - 1, n) < apart` as `M (M + 1) ... (M + n - 1) < apart * n!`,
+        // which needs no division.
+        let count = chain.terms.len() as u128;
+        let choices = chain.points - count;
+        let rising = (1..=count).map(|i| choices + i);
+        let together = rising.fold(Weight::ONE, Weight::times);
+        let apart = chain.terms.iter().map(|(_, parts, _)| count_of(parts));
+        let apart = apart.chain(1..=count).fold(Weight::ONE, Weight::times);
         (together < apart).then_some(chain)
     }
 
@@ -361,7 +380,7 @@ impl Chain {
         for (number, ((variable, parts, strict_before), &at)) in
             self.terms.iter().zip(&chosen).enumerate()
         {
-            let key = self.least + i128::from(at) - number as i128 + i128::from(*strict_before);
+            let key = self.least + at as i128 - number as i128 + i128::from(*strict_before);
             let Ok(key) = u64::try_from(key) else {
                 return false;
             };

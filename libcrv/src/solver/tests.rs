@@ -162,8 +162,7 @@ fn a_proof_from_planning_comes_before_drawing() {
 }
 
 /// Cases that values drawn one by one almost never satisfy: a product of two 32-bit
-/// variables with a given value, and a sum of many values whose table of counts would
-/// be too large. Each call finds a solution within the limit of work.
+/// variables with a given value, and a sum of many values with a large total. Each call finds a solution within the limit of work.
 #[test]
 fn products_and_large_sums_are_solved() {
     let word = width(32);
@@ -210,7 +209,7 @@ fn products_and_large_sums_are_solved() {
 /// Sorted arrays of 32-bit values: tries of values drawn one by one hit once in the
 /// factorial of the length, but the chain is drawn in one.
 #[test]
-fn sorted_arrays_are_exact_at_any_length() {
+fn sorted_arrays_are_drawn_without_a_miss() {
     for length in [8, 16, 32] {
         for strict in [false, true] {
             let mut m = ModelBuilder::new();
@@ -633,4 +632,57 @@ fn a_call_does_not_run_out_of_work_for_having_many_groups() {
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
         assert!(solution.chunks(2).all(|pair| pair[0] < pair[1]));
     });
+}
+
+/// Sorted arrays of 64-bit values, of 16 strictly or weakly ordered words beside a
+/// `unique` that shares one of them, and with one word equal to a variable declared
+/// after them: each is drawn as a chain.
+#[test]
+fn chains_are_drawn_whole_beside_other_constraints() {
+    for (bits, strict, unique, equal) in [
+        (64, true, false, false),
+        (64, false, false, false),
+        (16, true, true, false),
+        (16, false, false, true),
+    ] {
+        let mut m = ModelBuilder::new();
+        let x: Vec<Expr> = (0..16).map(|_| m.variable(width(bits)).expr()).collect();
+        let mut constraints = 0;
+        for pair in x.windows(2) {
+            let ordered = match strict {
+                true => m.less(pair[0], pair[1]),
+                false => m.less_equal(pair[0], pair[1]),
+            };
+            require(&mut m, ordered);
+            constraints += 1;
+        }
+        let mut variables = 16;
+        if unique {
+            let [y, z] = [(); 2].map(|()| m.variable(width(bits)).expr());
+            let distinct = m.unique(&[x[0], y, z]);
+            require(&mut m, distinct);
+            (variables, constraints) = (variables + 2, constraints + 1);
+        }
+        if equal {
+            let y = m.variable(width(bits)).expr();
+            let same = m.equal(x[8], y);
+            require(&mut m, same);
+            (variables, constraints) = (variables + 1, constraints + 1);
+        }
+        let values = vec![Value::Random; variables];
+        let enabled = vec![true; constraints];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let mut solver = One::new(m.finish());
+        let mut random = seeded(1);
+        for _ in 0..20 {
+            let drawn = solver.solve(request, &mut random);
+            let drawn = drawn.expect("within the limit").expect("solutions");
+            assert!(!drawn.approximate.any(), "{bits} {strict} {unique} {equal}");
+            let drawn = drawn.to_vec();
+            assert!(solver.model().accepts(&drawn), "{drawn:?}");
+        }
+    }
 }
