@@ -256,7 +256,8 @@ BuiltDesign build_modules_unoptimized(Module&                    m,
     root->setTargetTriple(target.getTargetTriple());
     root->setDataLayout(target.createDataLayout());
 
-    if (const auto refusal = check_backend(m)) {
+    std::optional<VcdPlan> vcd = plan_vcd(m);
+    if (const auto refusal = check_backend(m, vcd)) {
         report_backend_error(*refusal, resolve);
         return {};
     }
@@ -272,7 +273,8 @@ BuiltDesign build_modules_unoptimized(Module&                    m,
 
     BuiltDesign built;
     {
-        DesignEmitter be(m, storage_facts(m, config), ctx, *root, config, resolve, std::move(saved_profile));
+        DesignEmitter be(
+          m, storage_facts(m, config), ctx, *root, config, resolve, std::move(vcd), std::move(saved_profile));
         be.run();
         // A build must not go on past a mismatch.
         if (const auto& mismatch = be.mismatch()) {
@@ -484,10 +486,11 @@ SharedCodeCheck check_shared_code(Module& m, const LocResolver& resolve) {
     root.setDataLayout((*tm)->createDataLayout());
     SimulationConfig config;
     config.verify_shared_code = true;
-    if (auto refusal = check_backend(m)) {
+    std::optional<VcdPlan> vcd = plan_vcd(m);
+    if (auto refusal = check_backend(m, vcd)) {
         return { SharedCodeCheck::Outcome::Refused, std::move(refusal->message) };
     }
-    DesignEmitter be(m, storage_facts(m, config), ctx, root, config, resolve);
+    DesignEmitter be(m, storage_facts(m, config), ctx, root, config, resolve, std::move(vcd));
     be.run();
     if (const auto& mismatch = be.mismatch()) {
         std::string where;

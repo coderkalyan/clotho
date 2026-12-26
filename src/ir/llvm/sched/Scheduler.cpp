@@ -806,7 +806,7 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
     design_.ensure_active_queue();
     auto* ptr_ty        = llvm::PointerType::getUnqual(ctx_);
     auto* i32           = b_.getInt32Ty();
-    const bool uses_vcd = design_uses_vcd();
+    const bool uses_vcd      = design_.design_uses_vcd_;
 
     // Subscribe static always blocks without resuming them so coro-elide is preserved.
     b_.CreateStore(b_.getInt32(0), design_.sym(design_.sched_state_.active_head_gv));

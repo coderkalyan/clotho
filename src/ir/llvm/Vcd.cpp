@@ -5,6 +5,12 @@ namespace clotho::ir::backend {
 
 namespace {
 
+// Visits a variant with a lambda for each alternative.
+template<class... Fs>
+struct Overloaded : Fs... {
+    using Fs::operator()...;
+};
+
 // LRM 5.6.1 and 21.7.2.1. A reference is an identifier, so a name that is not a simple
 // identifier is written escaped, with its backslash. A scope name is a scope_identifier,
 // which is any ASCII text, so it is written as it is.
@@ -72,50 +78,19 @@ void BodyEmitter::emit_guarded_vcd_touch(llvm::FunctionCallee                   
     b_.SetInsertPoint(cont);
 }
 
-// Scan function bodies too because $dumpfile/$dumpvars may live in a task.
-bool Emitter::design_uses_vcd() const {
-    const auto scan = [](const Ir& ir) {
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            switch (ir.tag(static_cast<Index>(k))) {
-                case Inst::Tag::DumpFile:
-                case Inst::Tag::DumpVars:
-                case Inst::Tag::DumpLimit:
-                case Inst::Tag::DumpControl:
-                    return true;
-                default:
-                    break;
-            }
-        }
-        return false;
-    };
-    for (const Process& p : mod_.processes()) {
-        if (scan(p.ir)) {
-            return true;
-        }
-    }
-    for (uint32_t f = 0; f < mod_.function_count(); ++f) {
-        if (scan(mod_.function(static_cast<FunctionId>(f)).ir)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 void DesignEmitter::build_vcd_index() {
-    design_uses_vcd_ = design_uses_vcd();
+    design_uses_vcd_ = vcd_plan_.has_value();
     first_vcd_.assign(tree_.size(), -1);
     if (!design_uses_vcd_) {
         return;
     }
-    VcdPlan plan = plan_vcd(mod_);
-    for (const auto& [scope, first] : plan.scope_first) {
+    for (const auto& [scope, first] : vcd_plan_->scope_first) {
         const uint32_t aid = tree_.of_scope(scope);
         if (aid != SignalSlot::no_anchor && first_vcd_[aid] < 0) {
             first_vcd_[aid] = static_cast<int32_t>(first);
         }
     }
-    vcd_index_ = std::move(plan.index);
-    vcd_steps_ = std::move(plan.steps);
+    vcd_index_ = std::move(vcd_plan_->index);
 }
 
 llvm::Value* BodyEmitter::vcd_index_value(Signal sig, int32_t base) {
@@ -378,24 +353,16 @@ llvm::Function* BodyEmitter::vcd_register_fn() {
     const bool         verifying = std::exchange(design_.verifying_, false);
 
     VcdRows rows(env_->llmod, vcd_row_ty());
-    for (const VcdStep& step : design_.vcd_steps_) {
-        switch (step.kind) {
-            case VcdStep::Kind::Module:
-                rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = RT_VCD_SCOPE_MODULE }, step.name);
-                break;
-            case VcdStep::Kind::Scope:
-                rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = vcd_scope_kind(step.scope) }, step.name);
-                break;
-            case VcdStep::Kind::EndScope:
-                rows.add({ .kind = RT_VCD_ROW_UPSCOPE });
-                break;
-            case VcdStep::Kind::Alias:
-                design_.vcd_plan_alias(rows, *step.alias);
-                break;
-            case VcdStep::Kind::Var:
-                design_.vcd_plan_var(rows, step.sig, step.hidden);
-                break;
-        }
+    // The table is built once, so the steps go with it.
+    for (const VcdStep& step : std::exchange(design_.vcd_plan_->steps, {})) {
+        std::visit(
+          Overloaded{
+            [&](const VcdModule& s) { rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = RT_VCD_SCOPE_MODULE }, s.name); },
+            [&](const VcdScope& s) { rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = vcd_scope_kind(s.kind) }, s.name); },
+            [&](const VcdEndScope&) { rows.add({ .kind = RT_VCD_ROW_UPSCOPE }); },
+            [&](const VcdAlias& s) { design_.vcd_plan_alias(rows, s.alias); },
+            [&](const VcdVar& s) { design_.vcd_plan_var(rows, s); } },
+          step);
     }
     auto* const arr   = llvm::ArrayType::get(rows.ty, rows.rows.size());
     auto* const table = new llvm::GlobalVariable(env_->llmod, arr, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
@@ -457,16 +424,11 @@ void DesignEmitter::vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a)
 }
 
 // RT_VCD_FLAG_HIDDEN registers for aliases only with no $var line of its own.
-void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
-    const uint32_t    hide = hidden ? RT_VCD_FLAG_HIDDEN : 0u;
-    const SignalInfo& info = mod_.signal(sig);
-    if (info.name.empty()) {
-        return;
-    }
-    const types::VcdForm form = types::vcd_form(mod_.pool, info.type, info.vcd.var_type);
-    if (form == types::VcdForm::Omitted) {
-        return;
-    }
+void DesignEmitter::vcd_plan_var(VcdRows& rows, const VcdVar& var) {
+    const uint32_t    hide  = var.hidden ? RT_VCD_FLAG_HIDDEN : 0u;
+    const uint32_t    index = var.index;
+    const Signal      sig   = var.sig;
+    const SignalInfo& info  = mod_.signal(sig);
     // The declared name, not the flattened one, which carries the hierarchy and may have a dot
     // in an escaped name.
     const std::string_view leaf = info.vcd.name;
@@ -479,25 +441,14 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
     };
     if (info.is_event) {
         // LRM 15.5. Watches the object the handle named at $dumpvars time.
-        rows.add({ .kind  = RT_VCD_ROW_VAR,
-                   .width = 1,
-                   .flags = RT_VCD_FLAG_EVENT | hide,
-                   .index = static_cast<uint32_t>(vcd_index_[static_cast<uint32_t>(sig)]) },
+        rows.add({ .kind = RT_VCD_ROW_VAR, .width = 1, .flags = RT_VCD_FLAG_EVENT | hide, .index = index },
                  vcd_reference(leaf),
                  info.vcd,
                  gep(slot_of(sig).slot_ty, storage_address(slot_of(sig)), { 0, 0 }));
         return;
     }
-    const SignalSlot& s = slot_of(sig);
-    if (const std::optional<std::string> refusal = vcd_var_refusal(mod_, sig)) {
-        internal_error("internal: " + *refusal);
-    }
-    // What check_backend lets through without a `$var` form is a compiler-synthesized temporary.
-    if (types::vcd_element_refusal(form) != nullptr) {
-        return;
-    }
-    const uint32_t  flags   = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (s.is_real ? RT_VCD_FLAG_REAL : 0u) | hide;
-    const auto      index   = static_cast<uint32_t>(vcd_index_[static_cast<uint32_t>(sig)]);
+    const SignalSlot& s     = slot_of(sig);
+    const uint32_t    flags = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (s.is_real ? RT_VCD_FLAG_REAL : 0u) | hide;
     llvm::Constant* storage = storage_address(s);
     if (!s.is_array) {
         rows.add({ .kind = RT_VCD_ROW_VAR, .width = s.width, .flags = flags, .index = index },

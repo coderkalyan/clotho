@@ -56,12 +56,14 @@ inline std::string backend_error(std::string_view source) {
     const int saved = dup(fileno(stderr));
     dup2(fileno(tmp), fileno(stderr));
 
-    const int status = ir::run_jit(*r.module, nullptr, {}, {}, loc_resolver(r));
+    int               status = 0;
+    const std::string ran = capture_stdout([&] { status = ir::run_jit(*r.module, nullptr, {}, {}, loc_resolver(r)); });
 
     std::fflush(stderr);
     dup2(saved, fileno(stderr));
     close(saved);
     CHECK(status < 0);
+    CHECK(ran.empty());
 
     std::rewind(tmp);
     std::string out;
@@ -74,11 +76,12 @@ inline std::string backend_error(std::string_view source) {
     return out;
 }
 
-// Checks that `source` lowers and that the backend refuses it, and that what it writes to stderr
-// starts with `diagnostic`: the location, the message and its code.
+// Checks that `source` lowers and that the backend refuses it with one error: what it writes to
+// stderr starts with `diagnostic`, which is the location, the message and its code.
 inline void check_backend_rejected(std::string_view source, std::string_view diagnostic) {
     const std::string err = backend_error(source);
     CHECK_MESSAGE(err.starts_with(diagnostic), err);
+    CHECK_MESSAGE(err.find(": error: ") == err.rfind(": error: "), err);
 }
 
 // Runs `source`, which must compile, and returns its stdout.

@@ -277,6 +277,17 @@ TEST_CASE("DPI import: open array of int is zero-copy") {
     CHECK(run_capture(src) == "15\n");
 }
 
+// LRM 7.4.5, 35.5.6.1: a slice is an array, so it passes to an open-array formal.
+TEST_CASE("DPI import: open array over a slice") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_sum_int(input int a[]);
+          int arr[4] = '{1, 2, 3, 4};
+          initial $display("%0d", dpi_oa_sum_int(arr[1:2]));
+        endmodule)";
+    CHECK(run_capture(src) == "5\n");
+}
+
 // A packed `logic[7:0]` element is marshalled into a contiguous svLogicVecVal buffer
 // (rt_dpi_pack_arr_logic). x/z bits survive as aval/bval. Descending bounds ([3:1])
 // verify the svLeft/svRight/svLow/svHigh index normalization.

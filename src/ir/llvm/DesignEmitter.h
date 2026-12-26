@@ -21,6 +21,7 @@ public:
                   llvm::Module&           llmod,
                   const SimulationConfig& config,
                   const LocResolver&      resolve,
+                  std::optional<VcdPlan>  vcd,
                   feedback::SavedProfile  saved_profile = {})
       : EmitShared{ .mod      = mod,
                     .ctx      = ctx,
@@ -31,6 +32,7 @@ public:
       , facts_(std::move(facts))
       , tree_(mod)
       , nba_(mod, facts_)
+      , vcd_plan_(std::move(vcd))
       , saved_profile_(std::move(saved_profile)) {}
 
     void run();
@@ -510,7 +512,7 @@ private:
 
     void vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a);
 
-    void vcd_plan_var(VcdRows& rows, Signal sig, bool hidden = false);
+    void vcd_plan_var(VcdRows& rows, const VcdVar& var);
 
     llvm::GlobalVariable* dpi_caller_gv(llvm::GlobalVariable*& slot, llvm::Type* ty, const char* name);
     llvm::GlobalVariable* dpi_in_task_gv();
@@ -620,6 +622,9 @@ private:
     // The per-instruction claims of each body the x/z audit checks, keyed by the
     // body (Process::ir / Function::ir); filled only with SimulationConfig::xz_audit.
     ankerl::unordered_dense::map<const Ir*, const ValueBits*> audit_bits_;
+    // The dump's plan, in a design that controls a dump; build_vcd_index takes its numbers and
+    // vcd_register_fn its steps.
+    std::optional<VcdPlan> vcd_plan_;
     // With any feedback on.
     std::optional<FeedbackPlan> feedback_;
     // The counters of each owner; empty when a run is not counted.
@@ -652,8 +657,6 @@ private:
     std::vector<int32_t>  vcd_index_;
     // By instance: the dump index of its first signal, or -1.
     std::vector<int32_t> first_vcd_;
-    // The rows of the dump's registration table, before their storage.
-    std::vector<VcdStep> vcd_steps_;
     // Every function the three caches above hold, in whichever module: the helpers the
     // shared-code check compares by their code (CodeText::Helpers).
     ankerl::unordered_dense::set<const llvm::Function*> module_helpers_;

@@ -6037,8 +6037,8 @@ a: 7 1 2
 }
 
 // The backend decides its refusals on the IR, before it emits code, so it has to tell from the
-// IR which storage a place has and which instruction uses it. Each design is one module on line
-// 2, and the expected text is the location and message.
+// IR which storage a place has and which instruction uses it. `body` is on line 2, and the
+// refusal is expected where `refused: ` stands in it.
 // TODO: each of these designs is legal. Replace a case when Clotho supports it.
 TEST_CASE("a design the backend refuses is reported where it is refused") {
     constexpr std::string_view slice = "aggregate-element unpacked-array slice not supported";
@@ -6046,35 +6046,58 @@ TEST_CASE("a design the backend refuses is reported where it is refused") {
                                        "arrays, which is not supported";
     struct Refused {
         std::string_view body;
-        std::string_view at; // the text the location starts at, after `refused: `
         std::string_view message;
+        std::string_view before = ""; // what precedes the module
     };
     constexpr Refused designs[] = {
-        // A DPI open array over a slice of a struct member.
+        // A DPI open array over a slice of a struct member, for each direction.
         { "import \"DPI-C\" function void f(input int y[]); struct { int a[4]; } s[2]; "
           "initial refused: f(s[1].a[1:2]);",
-          "f(s[1]",
+          slice },
+        { "import \"DPI-C\" function void f(output int y[]); struct { int a[4]; } s; initial refused: f(s.a[1:2]);",
+          slice },
+        { "import \"DPI-C\" function void f(inout int y[]); struct { int a[4]; } s; initial refused: f(s.a[1:2]);",
           slice },
         // A formal of a subroutine, an element of a container, a property of an object and a
         // member of a virtual interface.
-        { "int a[4], b[2]; function void g(int y[4]); refused: b = y[1:2]; endfunction initial g(a);", "b = y", slice },
-        { "int d[][4], b[2]; initial begin refused: b = d[0][1:2]; $display(b[0]); end", "b = d", slice },
-        { "class C; int a[4]; endclass C c = new; int b[2]; initial refused: b = c.a[1:2];", "b = c", slice },
-        { "struct { int a[4]; } s; initial refused: $display(\"%p\", s.a[1:2]);", "s.a[1", slice },
-        { "int a[4][]; initial refused: $readmemh(\"n\", a);", "$readmemh", mem },
-        { "int a[int][]; int n; initial refused: n = $fread(a, 0);",
-          "$fread",
+        { "int a[4], b[2]; function void g(int y[4]); refused: b = y[1:2]; endfunction initial g(a);", slice },
+        { "int d[][4], b[2]; initial begin refused: b = d[0][1:2]; $display(b[0]); end", slice },
+        { "class C; int a[4]; endclass C c = new; int b[2]; initial refused: b = c.a[1:2];", slice },
+        { "I i(); virtual I v = i; int b[2]; initial refused: b = v.s.a[1:2];",
+          slice,
+          "interface I; struct { int a[4]; } s; endinterface " },
+        // A slice as a source after other code, a target, an operand and an argument.
+        { "struct { int a[4]; } s; int b[2]; initial begin $display(\"ran\"); refused: b = s.a[1:2]; end", slice },
+        { "struct { int a[4]; } s; int b[2]; initial begin refused: s.a[1:2] = b; $display(s.a[1]); end", slice },
+        { "struct { int a[4]; } s; int b[2]; initial begin refused: s.a[1:2] <= b; #1 $display(s.a[1]); end", slice },
+        { "struct { int a[4]; } s; int b[2]; initial if (refused: s.a[1:2] == b) $display(1);", slice },
+        { "struct { int a[4]; } s; initial $display(\"%p\", refused: s.a[1:2]);", slice },
+        { "int a[4][]; initial refused: $readmemh(\"n\", a);", mem },
+        { "int a[int][]; int n; initial n = refused: $fread(a, 0);",
           "$fread target is an array of dynamic arrays, queues or associative arrays, which is not supported" },
         { "int a[2][2]; initial begin refused: $dumpvars(0, m); end",
-          "$dumpvars",
           "VCD dump of multidimensional array 'a' is not supported" },
     };
+    constexpr std::string_view marker = "refused: ";
     for (const Refused& d : designs) {
         CAPTURE(d.body);
-        std::string body(d.body);
-        body.erase(body.find("refused: "), std::string_view("refused: ").size());
-        check_backend_rejected("module m;\n" + body + "\nendmodule\n",
-                               "source:2:" + std::to_string(body.find(d.at) + 1) +
-                                 ": error: " + std::string(d.message) + " [unsupported-construct]\n");
+        std::string  body(d.body);
+        const size_t at = body.find(marker);
+        body.erase(at, marker.size());
+        check_backend_rejected(std::string(d.before) + "module m;\n" + body + "\nendmodule\n",
+                               "source:2:" + std::to_string(at + 1) + ": error: " + std::string(d.message) +
+                                 " [unsupported-construct]\n");
     }
+}
+
+// LRM 7.4.5, 21.2.1.6. A slice of an array that no struct or container holds is not refused.
+TEST_CASE("%p prints a slice of an array") {
+    std::string pattern;
+    for (const char c : run_capture("module m; int a[4] = '{1, 2, 3, 4}; "
+                                    "initial $display(\"%p\", a[1:2]); endmodule")) {
+        if (c != ' ' && c != '\n') {
+            pattern += c;
+        }
+    }
+    CHECK((pattern == "'{2,3}" || pattern == "'{1:2,2:3}"));
 }

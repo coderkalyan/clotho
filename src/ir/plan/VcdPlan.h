@@ -1,35 +1,49 @@
 // What `$dumpvars` writes (LRM 21.7), in the order it writes it: the rows of the dump's
 // header and the number of each dump variable. The emitter builds its registration table from
-// these, and check_backend decides from them which variables the dump cannot write.
+// these, and check_backend refuses the dump for what `refusal` says.
 
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "ir/Module.h"
 
 namespace clotho::ir {
 
-struct VcdStep {
-    enum class Kind : uint8_t {
-        Module,   // opens the scope of a module instance
-        Scope,    // opens a named block, subroutine, generate block or package
-        EndScope, //
-        Alias,    // a port that shares its target's variable
-        Var,      // a signal
-    };
-
-    Kind                        kind;
-    DumpScope::Kind             scope{}; // Scope
-    std::string                 name{};  // Module, Scope
-    const InstanceScope::Alias* alias = nullptr;
-    Signal                      sig{ 0 }; // Var
-    // Var: registered for the aliases of it, with no `$var` line of its own.
-    bool hidden = false;
+// Opens the scope of a module instance.
+struct VcdModule {
+    std::string name;
 };
+
+// Opens a named block, subroutine, generate block or package.
+struct VcdScope {
+    DumpScope::Kind kind;
+    std::string     name;
+};
+
+struct VcdEndScope {};
+
+// A port that shares its target's variable.
+struct VcdAlias {
+    std::reference_wrapper<const InstanceScope::Alias> alias;
+};
+
+// A signal the dump writes.
+struct VcdVar {
+    Signal sig;
+    // The number of its first dump variable.
+    uint32_t index;
+    // Registered for the aliases of it, with no `$var` line of its own.
+    bool hidden;
+};
+
+using VcdStep = std::variant<VcdModule, VcdScope, VcdEndScope, VcdAlias, VcdVar>;
 
 struct VcdPlan {
     // The number of each signal's first dump variable, -1 for a signal with none. An array has
@@ -38,8 +52,11 @@ struct VcdPlan {
     // For each scope that numbers a variable, its id and the first number.
     std::vector<std::pair<uint32_t, uint32_t>> scope_first;
     std::vector<VcdStep>                       steps;
+    // Why the dump cannot be written, for the first signal that it cannot.
+    std::optional<std::string> refusal;
 };
 
-[[nodiscard]] VcdPlan plan_vcd(const Module& m);
+// The plan of the dump of `m`, or nullopt if no task of `m` controls a dump.
+[[nodiscard]] std::optional<VcdPlan> plan_vcd(const Module& m);
 
 } // namespace clotho::ir

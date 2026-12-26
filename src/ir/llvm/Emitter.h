@@ -588,8 +588,6 @@ protected:
 
     llvm::Constant* vcd_active_gv();
 
-    bool design_uses_vcd() const;
-
     // The dump registration is a table (rt_vcd_row) that root hands the runtime.
     struct VcdRows;
 

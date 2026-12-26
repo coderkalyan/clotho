@@ -1,6 +1,7 @@
 #include "ir/plan/VcdPlan.h"
 
 #include <algorithm>
+#include <cassert>
 #include <string_view>
 
 #include "ir/TypeModel.h"
@@ -87,6 +88,51 @@ DumpNode dump_package_tree(const Module& mod) {
     return root;
 }
 
+// Why the dump cannot write the signal, or nullopt if it writes it or leaves it out.
+std::optional<std::string> var_refusal(const Module& m, const SignalInfo& info, types::VcdForm form) {
+    if (const char* what = types::vcd_element_refusal(form); what != nullptr) {
+        // Compiler-synthesized temporaries (SourceLoc{0}) are skipped.
+        if (info.loc == SourceLoc{ 0 }) {
+            return std::nullopt;
+        }
+        return std::string("VCD dump of ") + what + " signal '" + info.name + "' is not supported";
+    }
+    // TODO: multidimensional arrays need per-dimension index naming.
+    if (form == types::VcdForm::Multidimensional && !types::signal_in_agg_storage(m.pool, info.type, info.force_agg)) {
+        return "VCD dump of multidimensional array '" + info.name + "' is not supported";
+    }
+    return std::nullopt;
+}
+
+// Scans function bodies too, as a task or function may control the dump.
+bool controls_dump(const Module& m) {
+    const auto scan = [](const Ir& ir) {
+        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
+            switch (ir.tag(static_cast<Index>(k))) {
+                case Inst::Tag::DumpFile:
+                case Inst::Tag::DumpVars:
+                case Inst::Tag::DumpLimit:
+                case Inst::Tag::DumpControl:
+                    return true;
+                default:
+                    break;
+            }
+        }
+        return false;
+    };
+    for (const Process& p : m.processes()) {
+        if (scan(p.ir)) {
+            return true;
+        }
+    }
+    for (uint32_t f = 0; f < m.function_count(); ++f) {
+        if (scan(m.function(static_cast<FunctionId>(f)).ir)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 class Planner {
 public:
     explicit Planner(const Module& m)
@@ -96,7 +142,7 @@ public:
         plan_.index.assign(mod_.signals().size(), -1);
         const auto tops = mod_.tops();
         if (tops.empty()) {
-            plan_.steps.push_back({ .kind = VcdStep::Kind::Module, .name = mod_.name });
+            plan_.steps.emplace_back(VcdModule{ mod_.name });
             for (uint32_t s = 0; s < mod_.signals().size(); ++s) {
                 number(static_cast<Signal>(s));
                 var(static_cast<Signal>(s));
@@ -228,12 +274,33 @@ private:
         index_node(index_node, tree, true);
     }
 
+    // Plans the variable of a signal, which is numbered, if the dump writes it.
     void var(Signal sig, bool hidden = false) {
-        plan_.steps.push_back({ .kind = VcdStep::Kind::Var, .sig = sig, .hidden = hidden });
+        const SignalInfo& info = mod_.signal(sig);
+        if (info.name.empty()) {
+            return;
+        }
+        const types::VcdForm form = types::vcd_form(mod_.pool, info.type, info.vcd.var_type);
+        if (form == types::VcdForm::Omitted) {
+            return;
+        }
+        if (std::optional<std::string> refusal = var_refusal(mod_, info, form)) {
+            if (!plan_.refusal) {
+                plan_.refusal = std::move(refusal);
+            }
+            return;
+        }
+        // Left without a refusal and without a `$var` form: a compiler-synthesized temporary.
+        if (types::vcd_element_refusal(form) != nullptr) {
+            return;
+        }
+        const int32_t index = plan_.index[static_cast<uint32_t>(sig)];
+        assert(index >= 0 && "a variable the dump writes is numbered");
+        plan_.steps.emplace_back(VcdVar{ sig, static_cast<uint32_t>(index), hidden });
     }
 
     void end_scope() {
-        plan_.steps.push_back({ .kind = VcdStep::Kind::EndScope });
+        plan_.steps.emplace_back(VcdEndScope{});
     }
 
     void package_node(const DumpNode& n) {
@@ -241,18 +308,18 @@ private:
             var(item.sig);
         }
         for (const DumpNode& sub : n.nodes) {
-            plan_.steps.push_back({ .kind = VcdStep::Kind::Scope, .scope = sub.step.kind, .name = sub.step.name });
+            plan_.steps.emplace_back(VcdScope{ sub.step.kind, sub.step.name });
             package_node(sub);
             end_scope();
         }
     }
 
     void scope_tree(const InstanceScope& sc) {
-        plan_.steps.push_back({ .kind = VcdStep::Kind::Module, .name = std::string(dump_leaf(sc.name)) });
+        plan_.steps.emplace_back(VcdModule{ std::string(dump_leaf(sc.name)) });
         const auto plan_node = [&](auto&& self, const DumpNode& n, bool root) -> void {
             for (const DumpNode::Item& item : n.items) {
                 if (item.alias != nullptr) {
-                    plan_.steps.push_back({ .kind = VcdStep::Kind::Alias, .alias = item.alias });
+                    plan_.steps.emplace_back(VcdAlias{ *item.alias });
                 } else {
                     var(item.sig);
                 }
@@ -265,7 +332,7 @@ private:
                 }
             }
             for (const DumpNode& sub : n.nodes) {
-                plan_.steps.push_back({ .kind = VcdStep::Kind::Scope, .scope = sub.step.kind, .name = sub.step.name });
+                plan_.steps.emplace_back(VcdScope{ sub.step.kind, sub.step.name });
                 self(self, sub, false);
                 end_scope();
             }
@@ -285,7 +352,10 @@ private:
 
 } // namespace
 
-VcdPlan plan_vcd(const Module& m) {
+std::optional<VcdPlan> plan_vcd(const Module& m) {
+    if (!controls_dump(m)) {
+        return std::nullopt;
+    }
     return Planner(m).run();
 }
 

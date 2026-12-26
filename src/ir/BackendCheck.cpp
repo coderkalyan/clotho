@@ -1,11 +1,11 @@
 #include "ir/BackendCheck.h"
 
+#include <functional>
 #include <string_view>
 
 #include "ir/CallGraph.h"
 #include "ir/DesignQueries.h"
 #include "ir/TypeModel.h"
-#include "ir/plan/VcdPlan.h"
 
 namespace clotho::ir {
 
@@ -87,9 +87,16 @@ std::optional<std::string> reactive_refusal(const Module& m, const CallGraph& ca
     return std::nullopt;
 }
 
+// The function a body belongs to, or nullopt for a process.
+using Enclosing = std::optional<std::reference_wrapper<const Function>>;
+
+Ref type_of_place(const Module& m, Enclosing fn, const Ir& ir, Index lv) {
+    return place_type(m, fn ? &fn->get() : nullptr, ir, lv);
+}
+
 // Whether the storage of the place `lv` is aggregate storage, for a place that is an unpacked
-// array. `fn` is the function `ir` belongs to, or null.
-bool place_in_agg_storage(const Module& m, const Function* fn, const Ir& ir, Index lv) {
+// array. `fn` is the function `ir` belongs to.
+bool place_in_agg_storage(const Module& m, Enclosing fn, const Ir& ir, Index lv) {
     const auto of_signal = [&](Signal sig) {
         const SignalInfo& info = m.signal(sig);
         return types::signal_in_agg_storage(m.pool, info.type, info.force_agg);
@@ -102,13 +109,13 @@ bool place_in_agg_storage(const Module& m, const Function* fn, const Ir& ir, Ind
             case Inst::Tag::IfaceSignal:
                 return of_signal(ir.extra_data<IfaceMember>(p.op_extra.extra).signal);
             case Inst::Tag::Local:
-                return types::local_in_agg_storage(m.pool, fn->local_types[p.local.index]);
+                return types::local_in_agg_storage(m.pool, fn->get().local_types[p.local.index]);
             case Inst::Tag::ArrSlice:
                 lv = p.op_extra.op;
                 continue;
             case Inst::Tag::ElemSelect:
                 // An element of a fixed array lies in the array's storage.
-                if (types::type_of(m.pool, place_type(m, fn, ir, p.op_extra.op)).kind == Type::Kind::UnpackedArray) {
+                if (types::type_of(m.pool, type_of_place(m, fn, ir, p.op_extra.op)).kind == Type::Kind::UnpackedArray) {
                     lv = p.op_extra.op;
                     continue;
                 }
@@ -123,7 +130,7 @@ bool place_in_agg_storage(const Module& m, const Function* fn, const Ir& ir, Ind
 
 // Whether walking the path of the place `lv` reaches an unpacked-array slice of aggregate
 // storage, which the backend cannot address. False for a value.
-bool walks_agg_slice(const Module& m, const Function* fn, const Ir& ir, Index lv) {
+bool walks_agg_slice(const Module& m, Enclosing fn, const Ir& ir, Index lv) {
     switch (ir.tag(lv)) {
         case Inst::Tag::ArrSlice:
             if (place_in_agg_storage(m, fn, ir, ir.payload(lv).op_extra.op)) {
@@ -164,30 +171,35 @@ bool is_path_step(Inst::Tag t) {
     }
 }
 
-// The DPI import the call `i` runs and the actuals it passes, or a null function.
-std::pair<const Function*, ExtraSlice> dpi_call(const Module& m, const Ir& ir, Index i) {
+struct DpiCall {
+    const Function& callee;
+    ExtraSlice      actuals;
+};
+
+// The DPI import the call `i` runs and the actuals it passes, if it runs one.
+std::optional<DpiCall> dpi_call(const Module& m, const Ir& ir, Index i) {
     if (ir.tag(i) == Inst::Tag::Call) {
         const auto      ci = ir.extra_data<CallInfo>(ir.payload(i).extra);
         const Function& f  = m.function(ci.func);
         if (f.is_dpi) {
-            return { &f, ci.args };
+            return DpiCall{ f, ci.args };
         }
     } else if (ir.tag(i) == Inst::Tag::CallVirtual) {
         const auto vci = ir.extra_data<VirtualCallInfo>(ir.payload(i).extra);
         if (vci.via_handle() && !m.vif_methods[vci.slot].empty()) {
             const Function& f = m.function(m.vif_methods[vci.slot].front());
             if (f.is_dpi) {
-                return { &f, vci.actuals() };
+                return DpiCall{ f, vci.actuals() };
             }
         }
     }
-    return { nullptr, {} };
+    return std::nullopt;
 }
 
 // Why the instruction `i` cannot be lowered. The dump of the whole design is refused at its
 // first `$dumpvars`, so `vcd` is the answer for it.
 std::optional<std::string> inst_refusal(const Module&                     m,
-                                        const Function*                   fn,
+                                        Enclosing                         fn,
                                         const Ir&                         ir,
                                         Index                             i,
                                         bool                              ambiguous_exit,
@@ -197,14 +209,15 @@ std::optional<std::string> inst_refusal(const Module&                     m,
     if (slice) {
         return "aggregate-element unpacked-array slice not supported";
     }
-    if (const auto [callee, actuals] = dpi_call(m, ir, i); callee != nullptr) {
-        const std::span<const Index> args = ir.region(actuals);
-        for (size_t k = 0; k < args.size() && k < callee->dpi_arg_ctypes.size(); ++k) {
-            if (callee->dpi_arg_ctypes[k] != DpiCType::OpenArray) {
+    if (const std::optional<DpiCall> call = dpi_call(m, ir, i)) {
+        const Function&              callee = call->callee;
+        const std::span<const Index> args   = ir.region(call->actuals);
+        for (size_t k = 0; k < args.size() && k < callee.dpi_arg_ctypes.size(); ++k) {
+            if (callee.dpi_arg_ctypes[k] != DpiCType::OpenArray) {
                 continue;
             }
             if (auto refusal =
-                  dpi_open_array_refusal(m.pool, place_type(m, fn, ir, args[k]), callee->dpi_arg_elem_ctypes[k])) {
+                  dpi_open_array_refusal(m.pool, type_of_place(m, fn, ir, args[k]), callee.dpi_arg_elem_ctypes[k])) {
                 return refusal;
             }
         }
@@ -304,48 +317,20 @@ std::optional<std::string> dpi_open_array_refusal(const InternPool& pool, Ref ac
     return std::nullopt;
 }
 
-std::optional<std::string> vcd_var_refusal(const Module& m, Signal sig) {
-    const SignalInfo& info = m.signal(sig);
-    if (info.name.empty() || info.is_event) {
-        return std::nullopt;
-    }
-    const types::VcdForm form = types::vcd_form(m.pool, info.type, info.vcd.var_type);
-    if (const char* what = types::vcd_element_refusal(form); what != nullptr) {
-        // Compiler-synthesized temporaries (SourceLoc{0}) are skipped.
-        if (info.loc == SourceLoc{ 0 }) {
-            return std::nullopt;
-        }
-        return std::string("VCD dump of ") + what + " signal '" + info.name + "' is not supported";
-    }
-    // TODO: multidimensional arrays need per-dimension index naming.
-    if (form == types::VcdForm::Multidimensional && !types::signal_in_agg_storage(m.pool, info.type, info.force_agg)) {
-        return "VCD dump of multidimensional array '" + info.name + "' is not supported";
-    }
-    return std::nullopt;
-}
-
-std::optional<BackendError> check_backend(const Module& m) {
+std::optional<BackendError> check_backend(const Module& m, const std::optional<VcdPlan>& vcd) {
     const CallGraph calls{ m };
     if (auto refusal = reactive_refusal(m, calls)) {
         return BackendError{ ErrorReason::Unsupported, std::move(*refusal) };
     }
-    const DesignQueries::ProgramExits         exits = DesignQueries::find_program_exits(m, calls);
-    std::optional<std::optional<std::string>> vcd; // computed at the first `$dumpvars`
-    const auto check_body = [&](const Function* fn, const Ir& ir, bool ambiguous_exit) -> std::optional<BackendError> {
+    const DesignQueries::ProgramExits exits = DesignQueries::find_program_exits(m, calls);
+    const std::optional<std::string>  dump  = vcd ? vcd->refusal : std::nullopt;
+    const auto check_body = [&](Enclosing fn, const Ir& ir, bool ambiguous_exit) -> std::optional<BackendError> {
         for (uint32_t k = 0; k < ir.inst_count(); ++k) {
             const auto i = static_cast<Index>(k);
             if (is_path_step(ir.tag(i))) {
                 continue;
             }
-            if (ir.tag(i) == Inst::Tag::DumpVars && !vcd) {
-                vcd.emplace();
-                for (const VcdStep& step : plan_vcd(m).steps) {
-                    if (step.kind == VcdStep::Kind::Var && (*vcd = vcd_var_refusal(m, step.sig))) {
-                        break;
-                    }
-                }
-            }
-            if (auto refusal = inst_refusal(m, fn, ir, i, ambiguous_exit, vcd ? *vcd : std::optional<std::string>{})) {
+            if (auto refusal = inst_refusal(m, fn, ir, i, ambiguous_exit, dump)) {
                 return BackendError{ ErrorReason::Unsupported,
                                      std::move(*refusal),
                                      SourceSpan{ ir.loc(i), ir.end(i) } };
@@ -357,12 +342,12 @@ std::optional<BackendError> check_backend(const Module& m) {
     for (size_t k = 0; k < m.function_count(); ++k) {
         const Function& f    = m.function(static_cast<FunctionId>(k));
         const bool ambiguous = !exits.fn_owner.empty() && exits.fn_owner[k] == DesignQueries::kAmbiguousProgramInst;
-        if (auto refusal = check_body(&f, f.ir, ambiguous)) {
+        if (auto refusal = check_body(f, f.ir, ambiguous)) {
             return refusal;
         }
     }
     for (const Process& p : m.processes()) {
-        if (auto refusal = check_body(nullptr, p.ir, false)) {
+        if (auto refusal = check_body(std::nullopt, p.ir, false)) {
             return refusal;
         }
     }
