@@ -319,11 +319,7 @@ fn check_listed(model: &Model, constraints: usize, expected: &[u64]) {
 
 #[test]
 fn long_lists_of_declared_values_never_miss() {
-    // Every even byte below 200 and three odd ones.
-    let bytes: Vec<u64> = (0..100)
-        .map(|half| 2 * half)
-        .chain([201, 231, 255])
-        .collect();
+    let bytes = listed_bytes();
     let mut m = ModelBuilder::new();
     m.variable_in(Width::new(8).unwrap(), &singles(&bytes));
     check_listed(&m.finish(), 0, &bytes);
@@ -777,10 +773,10 @@ fn sums_in_ranges_are_equally_likely() {
 
 #[test]
 fn a_sum_combines_with_unique() {
-    let both = check_small(3, 5, |m, x| {
-        let sum = total(m, &x[..3], 6);
-        let nine = number(m, sum, 9);
-        vec![m.equal(sum, nine), m.unique(x)]
+    let both = check_small(3, 6, |m, x| {
+        let sum = total(m, &x[..4], 6);
+        let two = number(m, sum, 2);
+        vec![m.equal(sum, two), m.unique(&x[3..])]
     });
     assert_eq!((both.0, both.1), (2, 0));
 }
@@ -805,6 +801,82 @@ fn a_sum_that_cutting_would_not_narrow_is_computed() {
         vec![m.equal(sum, k)]
     });
     assert_eq!((direct, computed, bound), (0, 1, 16 * 16));
+}
+
+/// The plan for the one group of `constraints` over variables of these widths.
+fn plan_of(widths: &[u32], constrain: Constrain) -> Plan {
+    let mut m = ModelBuilder::new();
+    let x: Vec<Expr> = widths
+        .iter()
+        .map(|&width| m.variable(Width::new(width).unwrap()).expr())
+        .collect();
+    let constraints = constrain(&mut m, &x);
+    for &constraint in &constraints {
+        m.constraint(constraint);
+    }
+    let model = m.finish();
+    let request = Request {
+        values: &vec![Value::Random; widths.len()],
+        enabled: &vec![true; constraints.len()],
+    };
+    let narrowed = narrow(&model, request).expect("there are solutions");
+    let groups = narrowed.groups(&model);
+    let [group] = groups.as_slice() else {
+        panic!("one group, not {groups:?}");
+    };
+    Plan::new(&model, &narrowed, group).expect("values to draw")
+}
+
+/// Cutting the sum would take the variables that the equalities compute, which then
+/// hold only by chance.
+#[test]
+fn a_sum_is_cut_only_if_the_whole_plan_gains() {
+    let chain = plan_of(&[8, 8, 8], |m, x| {
+        let sum = total(m, x, 16);
+        let limit = number(m, sum, 100);
+        let mut all = vec![m.less_equal(sum, limit)];
+        for pair in x.windows(2) {
+            let one = number(m, pair[0], 1);
+            let next = m.add(pair[0], one);
+            all.push(m.equal(pair[1], next));
+        }
+        all
+    });
+    assert_eq!((chain.direct(), chain.computed()), (0, 2));
+    assert!(chain.bound() <= Some(256), "{:?}", chain.bound());
+    let pairs = plan_of(&[8; 4], |m, x| {
+        let sum = total(m, x, 16);
+        let k = number(m, sum, 200);
+        vec![m.equal(sum, k), m.equal(x[0], x[1]), m.equal(x[2], x[3])]
+    });
+    assert!(pairs.bound() <= Some(1 << 16), "{:?}", pairs.bound());
+}
+
+/// The 8-bit variable is drawn and the 32-bit one computed, though the latter is in a
+/// `unique`.
+#[test]
+fn the_variable_with_the_most_values_is_computed_from_a_unique_too() {
+    let plan = plan_of(&[32, 32, 8, 8], |m, x| {
+        let factor = number(m, x[0], 0x0101_0101);
+        let mut all = vec![m.unique(&x[..2])];
+        for j in 0..2 {
+            let wide = m.zero_extend(x[j + 2], m.width(x[j]));
+            let product = m.multiply(wide, factor);
+            all.push(m.equal(x[j], product));
+        }
+        all
+    });
+    assert_eq!((plan.computed(), plan.bound()), (2, Some(1 << 16)));
+}
+
+/// Many words hardly ever collide, so they are drawn apart; a few are taken from what
+/// is left.
+#[test]
+fn a_large_unique_that_saves_no_tries_is_left_to_the_check() {
+    let many = plan_of(&[32; 100], |m, x| vec![m.unique(x)]);
+    assert_eq!(many.direct(), 0);
+    let tight = plan_of(&[5; 30], |m, x| vec![m.unique(x)]);
+    assert_eq!(tight.direct(), 1);
 }
 
 /// Twenty terms of 32 bits with a total of 1000: 1019 choose 19 ways, about 2^133,
@@ -916,8 +988,8 @@ fn every_cut_of_a_sum_is_equally_likely() {
     );
 }
 
-/// Plans for two parts of one problem, made before either is tried and tried in turn
-/// in one buffer: each has its own constants.
+/// Plans for two narrowings of one model, made before either is tried and tried in
+/// turn in one buffer: each has its own constants.
 #[test]
 fn two_states_share_a_buffer() {
     let width = Width::new(4).unwrap();
