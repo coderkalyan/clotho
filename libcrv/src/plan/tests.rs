@@ -1216,3 +1216,38 @@ fn a_try_writes_undefined_constants() {
     .expect("a small tree");
     check_tree(&tree, &solutions, 32).unwrap();
 }
+
+/// A factor picked among several has to fit the variable below it: a factor with bits
+/// that an extension cuts off would make the value it is cut to more likely.
+#[test]
+fn factors_below_extensions_are_equally_likely() {
+    fn wide() -> Width {
+        Width::new(5).unwrap()
+    }
+    fn product(m: &mut ModelBuilder, a: Expr, b: Expr, value: u64) -> Vec<Expr> {
+        let product = m.multiply(a, b);
+        let value = number(m, a, value);
+        vec![m.equal(product, value)]
+    }
+    let (computed, _) = check_computed(3, 2, |m, x| {
+        let (a, b) = (m.zero_extend(x[0], wide()), m.zero_extend(x[1], wide()));
+        product(m, a, b, 4)
+    });
+    assert_eq!(computed, 1);
+    check_computed(3, 2, |m, x| {
+        let (a, b) = (m.sign_extend(x[0], wide()), m.sign_extend(x[1], wide()));
+        product(m, a, b, 4)
+    });
+    check_computed(3, 2, |m, x| {
+        let (a, b) = (m.zero_extend(x[0], wide()), m.zero_extend(x[1], wide()));
+        let one = number(m, b, 1);
+        let next = m.add(b, one);
+        product(m, a, next, 4)
+    });
+    check_computed(2, 2, |m, x| {
+        let low = number(m, x[0], 1);
+        let a = m.concat(x[0], low);
+        let (a, b) = (m.zero_extend(a, wide()), m.zero_extend(x[1], wide()));
+        product(m, a, b, 6)
+    });
+}

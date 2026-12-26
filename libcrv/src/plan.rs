@@ -268,7 +268,24 @@ fn invert(
     for &(expr, position) in path {
         let operand = |operand: Expr| (model.width(operand), buffer[operand.index()]);
         let node = model.node(expr);
-        value = inverse(node, position, value, operand)?;
+        let found = inverse(node, position, value, operand)?;
+        // Each choice of a factor is one of several, so only an operand that gives
+        // it may be taken. An extension or a concatenation cuts bits off, which
+        // would let several choices end in the same value.
+        if computation.factor.is_some() {
+            let followed = node.operands().nth(position).expect("an operand");
+            let again = evaluate(node, model.width(expr), &[], |each| {
+                if each == followed {
+                    (model.width(each), Some(found))
+                } else {
+                    operand(each)
+                }
+            });
+            if again != Some(value) {
+                return None;
+            }
+        }
+        value = found;
     }
     Some(value)
 }
