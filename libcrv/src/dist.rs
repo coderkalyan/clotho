@@ -19,8 +19,7 @@
 
 use crate::model::{ConstraintId, Expr, Model, Node, Weighted};
 use crate::request::{Request, Value};
-use crate::set::{Range, gaps};
-use crate::width::Width;
+use crate::set::{Range, bit_ranges, gaps};
 
 /// One distribution of a call whose expression depends on random variables.
 #[derive(Clone, Debug)]
@@ -170,22 +169,6 @@ pub(crate) fn items(model: &Model, id: ConstraintId, value: impl Fn(Expr) -> u64
         }
     }
     items
-}
-
-/// The values from `low` to `high` as ascending ranges of bit patterns; with
-/// `signed`, both are two's complement numbers.
-pub(crate) fn bit_ranges(width: Width, signed: bool, low: u64, high: u64) -> Vec<Range> {
-    let max = width.max_value();
-    let sign = if signed { max ^ (max >> 1) } else { 0 };
-    // Flipping the sign bit turns signed order into unsigned order.
-    if low ^ sign > high ^ sign {
-        Vec::new()
-    } else if low <= high {
-        vec![Range { low, high }]
-    } else {
-        // Only a signed range that crosses 0 is left.
-        vec![Range { low: 0, high }, Range { low, high: max }]
-    }
 }
 
 /// Halves the weights until their sum fits 128 bits; a weight above 0 stays so.

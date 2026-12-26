@@ -3,6 +3,7 @@
 //! Distributions against enumeration: the frequencies of whole calls, and the choice
 //! of an item.
 
+use crate::width::Width;
 use std::collections::BTreeMap;
 
 use super::*;

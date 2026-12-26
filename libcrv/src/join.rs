@@ -2,7 +2,10 @@
 
 //! The models of the parts of a call as one model.
 
-use crate::model::{Model, ModelBuilder};
+use crate::model::{
+    BlockId, ConstraintId, Disable, Distribution, Expr, Model, ModelBuilder, Node, Soft,
+    VariableOrdering, Weighted,
+};
 use crate::request::{Link, ModelId, Part};
 
 /// What joining the parts of a call gives. It depends only on the models and the links
@@ -78,6 +81,92 @@ fn check<'a>(
             from.bits(),
             to.bits()
         );
+    }
+}
+
+impl ModelBuilder {
+    /// Adds the blocks, constraints, distributions, soft constraints, `disable soft`
+    /// items, orderings and declared values of `model` after those here.
+    /// Variable `n` of it becomes variable `same(n, earlier)` here, which has to have
+    /// its width, or else a new one; `earlier` is what the variables before `n` became.
+    /// Returns the variable that each became.
+    pub(crate) fn append(
+        &mut self,
+        model: &Model,
+        mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
+    ) -> Vec<usize> {
+        let first_block = self.model.blocks;
+        self.model.blocks += model.blocks;
+        let mut variables = Vec::with_capacity(model.variables.len());
+        let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes.len());
+        for (node, width) in &model.nodes {
+            let expr = if let Node::Variable(number) = *node {
+                let (number, expr) = match same(number, &variables) {
+                    Some(there) => (there, self.model.variables[there]),
+                    None => {
+                        let new = self.variable(*width);
+                        (new.index(), new.expr())
+                    }
+                };
+                variables.push(number);
+                expr
+            } else {
+                self.rebuild(&node.map_operands(|expr| exprs[expr.index()]), *width)
+            };
+            exprs.push(expr);
+        }
+        let declared = model.declared.iter();
+        let declared = declared.map(|&(number, inside)| (variables[number], exprs[inside.index()]));
+        self.model.declared.extend(declared);
+        self.model.declared.sort_by_key(|&(number, _)| number);
+        let first_constraint = self.model.constraints.len();
+        let at = |expr: Expr| exprs[expr.index()];
+        let dists = model.dists.iter().map(|dist| Distribution {
+            constraint: ConstraintId(first_constraint + dist.constraint.0),
+            guard: dist.guard.map(at),
+            expr: at(dist.expr),
+            signed: dist.signed,
+            items: (dist.items.iter())
+                .map(|item| Weighted {
+                    bounds: item.bounds.map(|(low, high)| (at(low), at(high))),
+                    weight: at(item.weight),
+                    per_value: item.per_value,
+                })
+                .collect(),
+        });
+        self.model.dists.extend(dists);
+        // Later models come after, so their soft constraints have the higher priority
+        // and their `disable soft` items discard those of earlier ones.
+        let softs = model.softs.iter().map(|soft| Soft {
+            constraint: ConstraintId(first_constraint + soft.constraint.0),
+            mentions: at(soft.mentions),
+        });
+        self.model.softs.extend(softs);
+        let constraints = model.constraints.iter();
+        let constraints = constraints
+            .map(|&(expr, BlockId(block))| (exprs[expr.index()], BlockId(first_block + block)));
+        self.model.constraints.extend(constraints);
+        let renumber = |list: &[u32]| {
+            list.iter()
+                .map(|&v| {
+                    u32::try_from(variables[v as usize]).expect("fewer variables than expressions")
+                })
+                .collect()
+        };
+        let orderings = model.orderings.iter().map(|ordering| VariableOrdering {
+            block: BlockId(first_block + ordering.block.0),
+            before: renumber(&ordering.before),
+            after: renumber(&ordering.after),
+        });
+        self.model.orderings.extend(orderings);
+        let disables = model.disables.iter().map(|disable| Disable {
+            position: first_constraint + disable.position,
+            block: BlockId(first_block + disable.block.0),
+            guard: disable.guard.map(|guard| exprs[guard.index()]),
+            variables: renumber(&disable.variables),
+        });
+        self.model.disables.extend(disables);
+        variables
     }
 }
 
