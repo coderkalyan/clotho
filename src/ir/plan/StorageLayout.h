@@ -46,8 +46,8 @@ inline constexpr Extent kWordExtent{ 8, 8 };
 // The records the runtime keeps in place for these types. The backend checks each against the
 // runtime's own declaration.
 inline constexpr Extent kStringExtent{ 32, 8 };
-inline constexpr Extent kDynArrayExtent{ 24, 8 };
-inline constexpr Extent kQueueExtent{ 40, 8 };
+inline constexpr Extent kDynArrayExtent{ 32, 8 };
+inline constexpr Extent kQueueExtent{ 48, 8 };
 inline constexpr Extent kAssocExtent{ 16, 8 };
 inline constexpr Extent kEventObjectExtent{ 48, 8 };
 

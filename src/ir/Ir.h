@@ -1303,6 +1303,7 @@ enum class RandOp : uint32_t {
     Key,        // (session) -> the variable of the handle asked about
     Index,      // (session) -> its element
     Path,       // (session, k) -> the k-th index to it
+    Flipped,    // (container's lvalue, queue?, i) -> rt_rand_flipped
     Hook,       // (session) -> whether to run the pre_randomize of the current object
     Rewalk,     // (session) -> whether another walk is needed, which this one then starts
     At,         // (session, k) -> the k-th object of the call, null past the last
@@ -1314,6 +1315,8 @@ enum class RandOp : uint32_t {
     Root,     // (session, object): an object the call starts from
     Link,     // (session, object, key, element): a handle of the current object
     Step,     // (session, index): one of the indices to the handle of the next Link
+    Flip,     // (container's lvalue, queue?, i, flipped): rt_rand_flip
+    Unflip,   // (container's lvalue, queue?): rt_rand_unflip
     Answer,   // (session, object): what the handle asked about leads to
     LeaveOut, // (session, static variable's lvalue): no argument names it
     SwapRng,  // (session, generator's lvalue): exchange with the call's

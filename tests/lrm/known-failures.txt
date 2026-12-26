@@ -1084,7 +1084,7 @@ refused "random_variables_and_randomize/array_associative" #182 `rand` property 
 bug "random_variables_and_randomize/array_resize" TODO: `rand` dynamic arrays and queues
 bug "random_variables_and_randomize/array_elements" TODO: `rand` dynamic arrays and queues
 bug "random_variables_and_randomize/array_resize_handles" TODO: `rand` dynamic arrays and queues
-refused "random_variables_and_randomize/array_resize_rand_mode" #182 `rand` property of an unsupported type, and TODO: rand_mode() on a subelement
+bug "random_variables_and_randomize/array_resize_rand_mode" TODO: `rand` dynamic arrays and queues
 refused "random_variables_and_randomize/array_size_inactive" #182 `rand` property of an unsupported type
 bug "random_variables_and_randomize/array_size_discarded_soft" TODO: `rand` dynamic arrays and queues
 refused "random_variables_and_randomize/failure_retains" #182 `rand` property of an unsupported type, and TODO: Inline constraints

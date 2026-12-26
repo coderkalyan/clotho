@@ -59,6 +59,79 @@ bool elem_makes_events(const rt_elem_ops* o) {
 
 } // namespace
 
+struct rt_rand_modes {
+    // Nonzero for an element whose mode is the opposite of its array's. Elements past
+    // the end have the array's.
+    std::vector<uint8_t> flipped;
+};
+
+namespace {
+
+rt_rand_modes*& modes_of(void* h, uint64_t queue) {
+    return queue != 0 ? static_cast<rt_queue*>(h)->modes : static_cast<rt_dynarr*>(h)->modes;
+}
+
+} // namespace
+
+extern "C" void rt_rand_modes_insert(rt_rand_modes* m, uint64_t i) {
+    if (i < m->flipped.size()) {
+        m->flipped.insert(m->flipped.begin() + static_cast<ptrdiff_t>(i), 0);
+    }
+}
+
+extern "C" void rt_rand_modes_erase(rt_rand_modes* m, uint64_t i) {
+    if (i < m->flipped.size()) {
+        m->flipped.erase(m->flipped.begin() + static_cast<ptrdiff_t>(i));
+    }
+}
+
+extern "C" void rt_rand_modes_truncate(rt_rand_modes* m, uint64_t n) {
+    if (n < m->flipped.size()) {
+        m->flipped.resize(n);
+    }
+}
+
+extern "C" void rt_rand_modes_free(void* h, uint64_t queue) {
+    delete std::exchange(modes_of(h, queue), nullptr);
+}
+
+extern "C" uint64_t rt_rand_flipped(const void* h, uint64_t queue, uint64_t i) {
+    const rt_rand_modes* const m = h != nullptr ? modes_of(const_cast<void*>(h), queue) : nullptr;
+    if (m == nullptr) {
+        return 0;
+    }
+    if (i == UINT64_MAX) {
+        return std::ranges::any_of(m->flipped, [](uint8_t f) { return f != 0; }) ? 1 : 0;
+    }
+    return i < m->flipped.size() ? m->flipped[i] : 0;
+}
+
+extern "C" void rt_rand_flip(void* h, uint64_t queue, uint64_t i, uint64_t flipped) {
+    if (h == nullptr) {
+        return;
+    }
+    rt_rand_modes*& m = modes_of(h, queue);
+    if (m == nullptr) {
+        if (flipped == 0) {
+            return;
+        }
+        m = new rt_rand_modes;
+    }
+    if (i >= m->flipped.size()) {
+        if (flipped == 0) {
+            return;
+        }
+        m->flipped.resize(i + 1);
+    }
+    m->flipped[i] = flipped != 0;
+}
+
+extern "C" void rt_rand_unflip(void* h, uint64_t queue) {
+    if (rt_rand_modes* const m = h != nullptr ? modes_of(h, queue) : nullptr; m != nullptr) {
+        m->flipped.clear();
+    }
+}
+
 namespace rt_internal {
 
 // Default-constructs the elements [first, count) of `buf`, whose elements before `first`
@@ -135,6 +208,9 @@ void clear(Handle* h, const rt_elem_ops* ops) {
     }
     buffer_free(s.base, s.cap * s.stride);
     adopt(h, nullptr, 0);
+    if (h->modes != nullptr) [[unlikely]] {
+        rt_rand_modes_truncate(h->modes, 0);
+    }
     ++h->epoch;
 }
 
@@ -214,8 +290,14 @@ extern "C" void rt_dynarr_new_copy(rt_dynarr* h, const rt_elem_ops* ops, int64_t
     if (!zeroed) {
         elem_init_unpublished(ops, buf, copy, count);
     }
+    // `new[n](a)` of the array itself keeps the elements it copies, with their modes.
+    rt_rand_modes* const kept = src == h ? std::exchange(h->modes, nullptr) : nullptr;
     clear(h, ops);
     adopt(h, buf, count);
+    if (kept != nullptr) {
+        h->modes = kept;
+        rt_rand_modes_truncate(kept, copy);
+    }
 }
 
 extern "C" void rt_dynarr_delete(rt_dynarr* h, const rt_elem_ops* ops) {

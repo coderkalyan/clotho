@@ -461,6 +461,10 @@ void BodyEmitter::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm:
         b_.CreateCall(RUNTIME_FN(rt_string_deinit), { slot });
     } else {
         emit_handle_delete(slot, type);
+        if (t.kind != Type::Kind::Assoc) {
+            b_.CreateCall(RUNTIME_FN(rt_rand_modes_free),
+                          { slot, b_.getInt64(t.kind == Type::Kind::Queue ? 1 : 0) });
+        }
     }
 }
 

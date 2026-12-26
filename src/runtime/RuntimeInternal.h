@@ -730,10 +730,25 @@ void move_contents(Handle* dst, Handle* src, Clear clear_handle) {
     clear_handle(dst);
     const uint64_t dst_epoch = dst->epoch;
     const uint64_t src_epoch = src->epoch;
-    *dst                     = *src;
-    dst->epoch               = dst_epoch;
-    *src                     = Handle{};
-    src->epoch               = src_epoch + 1;
+    // Modes belong to the variable, and every element of a moved container is new.
+    constexpr bool kHasModes = requires { dst->modes; };
+    rt_rand_modes* dst_modes = nullptr;
+    rt_rand_modes* src_modes = nullptr;
+    if constexpr (kHasModes) {
+        dst_modes = dst->modes;
+        src_modes = src->modes;
+    }
+    *dst       = *src;
+    dst->epoch = dst_epoch;
+    *src       = Handle{};
+    src->epoch = src_epoch + 1;
+    if constexpr (kHasModes) {
+        dst->modes = dst_modes;
+        src->modes = src_modes;
+        if (src_modes != nullptr) {
+            rt_rand_modes_truncate(src_modes, 0);
+        }
+    }
 }
 
 } // namespace rt_internal

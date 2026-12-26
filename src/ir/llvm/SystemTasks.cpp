@@ -599,6 +599,16 @@ void BodyEmitter::lower_rand(Index i) {
     const auto                   word = [&](size_t k) { return cast(must_of(args[k]), 64, false); };
     const auto                   u32  = [&](size_t k) { return cast(must_of(args[k]), 32, false); };
     const auto                   addr = [&](size_t k) { return slot_ptr(place(args[k], Access::Create).unguarded()); };
+    // The address of an argument that is a place that can be invalid, or 0 if it is.
+    const auto address = [&](size_t k) -> llvm::Value* {
+        llvm::AllocaInst* const slot = entry_alloca(b_.getInt64Ty(), "rand.place");
+        b_.CreateStore(b_.getInt64(0), slot);
+        place(args[k], Access::Create).when_valid(b_, [&](const LValue& lv) {
+            b_.CreateStore(b_.CreatePtrToInt(slot_ptr(lv), b_.getInt64Ty()), slot);
+        });
+        return b_.CreateLoad(b_.getInt64Ty(), slot);
+    };
+    const auto container = [&](size_t k) { return b_.CreateIntToPtr(address(k), raw_ptr_ty()); };
     const auto                   call = [&](llvm::FunctionCallee f, llvm::ArrayRef<llvm::Value*> a) {
         llvm::Value* const result = b_.CreateCall(f, a);
         if (ir_->tag(i) == Inst::Tag::RandQuery) {
@@ -657,6 +667,15 @@ void BodyEmitter::lower_rand(Index i) {
             return;
         case RandOp::Path:
             call(RUNTIME_FN(rt_rand_path), { word(0), word(1) });
+            return;
+        case RandOp::Flipped:
+            call(RUNTIME_FN(rt_rand_flipped), { container(0), word(1), word(2) });
+            return;
+        case RandOp::Flip:
+            call(RUNTIME_FN(rt_rand_flip), { container(0), word(1), word(2), word(3) });
+            return;
+        case RandOp::Unflip:
+            call(RUNTIME_FN(rt_rand_unflip), { container(0), word(1) });
             return;
         case RandOp::Step:
             call(RUNTIME_FN(rt_rand_step), { word(0), word(1) });
@@ -719,15 +738,6 @@ void BodyEmitter::lower_rand(Index i) {
             call(RUNTIME_FN(rt_crv_static), { u32(0), addr(1), word(2), word(3), u32(4) });
             return;
         case RandOp::SameAddress: {
-            // 0 for an element that does not exist, which is no place.
-            const auto address = [&](size_t k) -> llvm::Value* {
-                llvm::AllocaInst* const slot = entry_alloca(b_.getInt64Ty(), "rand.place");
-                b_.CreateStore(b_.getInt64(0), slot);
-                place(args[k], Access::Create).when_valid(b_, [&](const LValue& lv) {
-                    b_.CreateStore(b_.CreatePtrToInt(slot_ptr(lv), b_.getInt64Ty()), slot);
-                });
-                return b_.CreateLoad(b_.getInt64Ty(), slot);
-            };
             llvm::Value* const read = address(0);
             llvm::Value* const same = b_.CreateAnd(b_.CreateICmpEQ(read, address(1)), b_.CreateICmpNE(read, b_.getInt64(0)));
             set_value(i, two_val(b_.CreateZExt(same, b_.getInt64Ty())));

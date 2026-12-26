@@ -262,6 +262,9 @@ ir::Operand Lowerer::lower_dyn_array_method(std::string_view      name,
     if (is_locator_method(name) || is_reduction_method(name)) {
         return lower_array_iter_method(name, call, arr, b, l);
     }
+    if (name == "rand_mode") {
+        return lower_rand_mode_call(call, b, l);
+    }
     // TODO: `map` (LRM 7.12.5).
     unsupported("dynamic array method '" + std::string(name) + "' is not supported");
 }
@@ -1320,6 +1323,9 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
     }
     if (is_locator_method(name) || is_reduction_method(name)) {
         return lower_array_iter_method(name, call, q, b, l);
+    }
+    if (name == "rand_mode") {
+        return lower_rand_mode_call(call, b, l);
     }
     // TODO: `map` (LRM 7.12.5).
     unsupported("queue method '" + std::string(name) + "' is not supported");

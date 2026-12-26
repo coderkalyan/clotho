@@ -94,6 +94,9 @@ extern "C" void rt_queue_push_front(rt_queue*            h,
         copy_element(ops, sequence_of(h, ops->stride).at(0), elem, site);
     }
     h->len += 1;
+    if (h->modes != nullptr) [[unlikely]] {
+        rt_rand_modes_insert(h->modes, 0);
+    }
     apply_bound(h, ops, bound, site);
     // Every live element's logical index shifted up by one, so this reindexes
     // the whole queue even when the ring did not move.
@@ -108,6 +111,9 @@ extern "C" void rt_queue_pop_back(rt_queue* h, const rt_elem_ops* ops, void* out
     // vacated slot is not destroyed.
     h->len -= 1;
     std::memcpy(out, sequence_of(h, ops->stride).at(h->len), static_cast<size_t>(ops->stride));
+    if (h->modes != nullptr) [[unlikely]] {
+        rt_rand_modes_truncate(h->modes, h->len);
+    }
     ++h->epoch;
 }
 
@@ -118,6 +124,9 @@ extern "C" void rt_queue_pop_front(rt_queue* h, const rt_elem_ops* ops, void* ou
     std::memcpy(out, sequence_of(h, ops->stride).at(0), static_cast<size_t>(ops->stride));
     h->head = h->head + 1 == h->cap ? 0 : h->head + 1;
     h->len -= 1;
+    if (h->modes != nullptr) [[unlikely]] {
+        rt_rand_modes_erase(h->modes, 0);
+    }
     ++h->epoch;
 }
 
@@ -139,6 +148,9 @@ extern "C" void rt_queue_insert(rt_queue*            h,
         q_rotate_tail_to(s, i, s.len);
     }
     h->len += 1;
+    if (h->modes != nullptr) [[unlikely]] {
+        rt_rand_modes_insert(h->modes, i);
+    }
     apply_bound(h, ops, bound, site);
     ++h->epoch;
 }
@@ -154,6 +166,9 @@ extern "C" void rt_queue_delete_idx(rt_queue* h, const rt_elem_ops* ops, uint64_
         std::memcpy(s.at(j), s.at(j + 1), static_cast<size_t>(s.stride));
     }
     h->len -= 1;
+    if (h->modes != nullptr) [[unlikely]] {
+        rt_rand_modes_erase(h->modes, i);
+    }
     ++h->epoch;
 }
 
@@ -225,5 +240,8 @@ extern "C" void rt_queue_drop_tail(rt_queue* h, const rt_elem_ops* ops, uint64_t
         destroy_element(ops, sequence_of(h, ops->stride).at(i));
     }
     h->len = bound + 1;
+    if (h->modes != nullptr) {
+        rt_rand_modes_truncate(h->modes, h->len);
+    }
 }
 #endif

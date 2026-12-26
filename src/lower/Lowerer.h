@@ -6831,6 +6831,10 @@ private:
             uint64_t          bit   = 0;
             bool              dynamic = false;
             std::vector<Step> path;
+
+            // Whether the elements of its container have modes of their own, which the
+            // container keeps: it is the only dynamic array or queue on the way to them.
+            bool element_modes() const;
         };
         uint64_t           count = 0;
         std::vector<Group> groups;
@@ -6867,8 +6871,18 @@ private:
     // `$randomize` (LRM 18.14.2), the calling thread's for `std::randomize`.
     using RandDraw = std::function<ir::Index()>;
 
-    // Which elements of an array a draw assigns, by mode bit: a 64-bit 1 or 0.
-    using RandElementFilter = slang::function_ref<ir::Index(ir::Index bit)>;
+    // Which elements of an array a draw assigns, by mode bit and, as RandElementAction
+    // has it, whether the element's mode is the opposite: a 64-bit 1 or 0.
+    using RandElementFilter = slang::function_ref<ir::Index(ir::Index bit, std::optional<ir::Index> flipped)>;
+
+    // rt_rand_flipped of element `i` of the container of type `type` at `at`.
+    ir::Index rand_flipped(ir::Place at, const slang::ast::Type& type, ir::Index i, hir::Builder& b, ir::SourceLoc l);
+    // Give every element of the containers of `group`, under `property`, the mode of
+    // the array again.
+    void unflip_rand_elements(ir::Place                property,
+                              const RandShape::Group&  group,
+                              hir::Builder&            b,
+                              ir::SourceLoc            l);
 
     void emit_rand_assign(const RandProp&                  p,
                           const ClassRand&                 rd,
@@ -6878,12 +6892,14 @@ private:
                           hir::Builder&                    b,
                           ir::SourceLoc                    l);
 
-    // The place of an element, its number, its mode bit among those of the variable
-    // and its type. The number of an element of a shape with a dynamic group is 0, and
+    // The place of an element, its number, its mode bit among those of the variable,
+    // whether its mode is the opposite of that bit's (a 64-bit 1 or 0, for an element
+    // of a container with modes) and its type. The number of an element of a shape with a dynamic group is 0, and
     // for such a shape `path` has, at each call of the action, the number of its group,
     // then an index for each dimension on the way to it, or for a group without a
     // dynamic step its number within the group.
-    using RandElementAction = slang::function_ref<void(ir::Place, ir::Index, ir::Index, const slang::ast::Type&)>;
+    using RandElementAction =
+      slang::function_ref<void(ir::Place, ir::Index, ir::Index, std::optional<ir::Index>, const slang::ast::Type&)>;
 
     void for_each_rand_element(ir::Place               lv,
                                const RandShape&        shape,
@@ -6891,7 +6907,8 @@ private:
                                RandElementAction       act,
                                hir::Builder&           b,
                                ir::SourceLoc           l,
-                               std::vector<ir::Index>* path = nullptr);
+                               std::vector<ir::Index>* path = nullptr,
+                               bool                    modes = false);
 
     // `act` for one of the elements `which` names, if it is still there: for a shape
     // with a dynamic group the one that the path leads to, whose entries `path_at`

@@ -1585,11 +1585,17 @@ void rt_assoc_visit(const struct rt_assoc* h,
 // storage. A handle powers on zeroed — { null, 0, 0 } is the empty array — and is
 // released with rt_dynarr_delete. The per-element record layout is defined by the
 // backend; the runtime owns only the raw byte buffer.
+// The rand_modes of the elements of a container that is a rand variable (LRM 18.8),
+// made by the first rand_mode() on one of them.
+typedef struct rt_rand_modes rt_rand_modes;
+
 typedef struct rt_dynarr {
     void*    data;
     uint64_t len;
     // Relocation epoch: bumped by new / new_copy / delete / assign / move.
     uint64_t epoch;
+    // Null while every element has the mode of the array.
+    rt_rand_modes* modes;
 } rt_dynarr;
 
 // arr = new[n]: (re)allocate `h` to `n` elements, constructing each from the
@@ -1684,6 +1690,8 @@ typedef struct rt_queue {
     // the buffer and an insert or delete reindexes it, and even a push that fits
     // changes `len` — hence the meaning of `q[$]` — so every one of these bumps.
     uint64_t epoch;
+    // As rt_dynarr's.
+    rt_rand_modes* modes;
 } rt_queue;
 
 // Add a copy of `elem` before position `at` to a ring that is full: allocate a larger
@@ -1704,6 +1712,23 @@ void rt_queue_drop_tail(rt_queue* h, const rt_elem_ops* ops, uint64_t bound, con
 // The run-time warning for a bounded queue that was handed more elements than it
 // holds: `wanted` is how many the operation would have left in it, `bound` the `[$:N]`
 // max index. Printed once per overflowing operation, never suppressed.
+// What a container's operations owe its elements' modes, so that a mode stays with its
+// element and a new element has that of the array: an element was put in at position `i`,
+// or taken from it, or only the first `n` remain.
+void rt_rand_modes_insert(rt_rand_modes* m, uint64_t i);
+void rt_rand_modes_erase(rt_rand_modes* m, uint64_t i);
+void rt_rand_modes_truncate(rt_rand_modes* m, uint64_t n);
+// Free the modes of the container at `h`, an rt_queue if `queue` and an rt_dynarr
+// otherwise, which is being destroyed.
+void rt_rand_modes_free(void* h, uint64_t queue);
+// Whether element `i` of the container has the mode opposite to the array's, or, with `i`
+// UINT64_MAX, whether any does.
+uint64_t rt_rand_flipped(const void* h, uint64_t queue, uint64_t i);
+// Set that of element `i`, which the container has.
+void rt_rand_flip(void* h, uint64_t queue, uint64_t i, uint64_t flipped);
+// Every element has the array's mode again.
+void rt_rand_unflip(void* h, uint64_t queue);
+
 void rt_queue_overflow_report(const rt_alloc_site* site, uint64_t bound, uint64_t wanted, uint64_t now);
 
 // Bounded-queue max size argument for the push helpers: `bound` is the `[$:N]`
