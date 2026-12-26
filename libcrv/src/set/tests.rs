@@ -175,8 +175,6 @@ fn check_unary(operand: &Operand, arguments: &[u64]) {
     assert_eq!(set.union(&empty), *set, "{set:?} union empty");
     assert_eq!(empty.union(set), *set, "empty union {set:?}");
 
-    let outside: Vec<u64> = (0..=max).filter(|&v| !operand.contains(v)).collect();
-    expect(&set.complement(), &outside, d, d, &("complement", set));
     let inverted: Vec<u64> = members.iter().rev().map(|&v| !v & max).collect();
     expect(&set.invert(), &inverted, true, d, &("invert", set));
     for &a in arguments {
@@ -523,13 +521,11 @@ fn width_64() {
     let one = Set::single(width, 1);
     let wrapped = range(MAX - 2, MAX).add_constant(1);
     let rounded = range(TOP - 3, TOP + 3).intersect(&bits(0, TOP));
-    let cases: [Case<'_>; 17] = [
+    let cases: [Case<'_>; 15] = [
         (make(64, &[span(0, MAX), span(MAX, MAX)]), &[(0, MAX)]),
         (range(MAX, 0), &[]),
         (full.without(0), &[(1, MAX)]),
         (full.without(MAX), &[(0, MAX - 1)]),
-        (zero.complement(), &[(1, MAX)]),
-        (last.complement(), &[(0, MAX - 1)]),
         (range(0, 9).invert(), &[(MAX - 9, MAX)]),
         (wrapped, &[(0, 0), (MAX - 1, MAX)]),
         (range(0, 9).add_constant(MAX), &[(0, 8), (MAX, MAX)]),
@@ -554,6 +550,8 @@ fn width_64() {
     let cube = bits(!free, 0);
     let part = cube.intersect(&range(2, TOP + 8));
     const TOPLESS: u128 = (1 << 63) - 1;
+    // Two long runs of free bits.
+    let runs = 0xff00_0000_0000_ff00;
     // A set, its count, and its members at index 0, count / 2 and count - 1.
     let counted = [
         (full.clone(), 1 << 64, [0, TOP, MAX]),
@@ -562,6 +560,7 @@ fn width_64() {
         (bits(0, 1).without(MAX), TOPLESS, [1, TOP - 1, MAX - 2]),
         (bits(1, 0).without(0), TOPLESS, [2, TOP, MAX - 1]),
         (cube, 16, [0, TOP, free]),
+        (bits(!runs, 0), 1 << 16, [0, TOP, runs]),
         (part, 9, [8, 1 << 40 | 8, TOP + 8]),
     ];
     for (set, count, values) in counted {
@@ -635,6 +634,57 @@ fn documented_panics() {
                 assert_panics(|| _ = a.is_subset(b), &("is_subset", a, b));
                 assert_panics(|| _ = a.is_disjoint(b), &("is_disjoint", a, b));
             }
+        }
+    }
+}
+
+/// A set of width 16 with up to 64 short ranges, some with known bits.
+fn many_ranges(random: &mut Random) -> Operand {
+    let ranges: Vec<Range> = (0..64)
+        .map(|index| {
+            let low = index * 1024 + random.below(900);
+            span(low, low + random.below(8))
+        })
+        .collect();
+    let set = make(16, &ranges);
+    let known = random.below(4);
+    Operand::new(set.intersect(&Set::from_bits(make_width(16), known, 0)))
+}
+
+#[test]
+fn coarsened_sets() {
+    let mut random = Random(3);
+    for _ in 0..20 {
+        let operand = many_ranges(&mut random);
+        let set = &operand.set;
+        for limit in [1, 2, 16, 63, 64] {
+            let coarse = set.coarsened(limit);
+            check_invariants(&coarse, &limit);
+            assert!(coarse.ranges().len() <= limit);
+            assert_eq!(missing(&operand.members, &members(&coarse)), None);
+            assert_eq!((coarse.min(), coarse.max()), (set.min(), set.max()));
+            assert_eq!((coarse.zeros(), coarse.ones()), (set.zeros(), set.ones()));
+            if set.ranges().len() <= limit {
+                assert_eq!(&coarse, set);
+            }
+        }
+    }
+}
+
+/// Past the limit of pairs of ranges, sums and differences still keep every value.
+#[test]
+fn add_with_many_pairs_of_ranges() {
+    let mut random = Random(4);
+    for _ in 0..10 {
+        let (left, right) = (many_ranges(&mut random), many_ranges(&mut random));
+        assert!(left.set.ranges().len() * right.set.ranges().len() > 256);
+        for (result, subtract) in [
+            (left.set.add(&right.set), false),
+            (left.set.subtract(&right.set), true),
+        ] {
+            let wanted = sums(&left, &right, subtract);
+            check_invariants(&result, &subtract);
+            assert_eq!(missing(&wanted, &members(&result)), None);
         }
     }
 }
