@@ -25,12 +25,10 @@ use crate::random::Choose;
 /// left. A choice beyond the values that are left misses. So every tuple of distinct
 /// values comes out with probability `1 / (c_1 c_2 ...)`, without any fraction to
 /// compute.
-#[derive(Clone, Debug)]
 pub(super) struct Unique {
     members: Vec<Member>,
 }
 
-#[derive(Clone, Debug)]
 struct Member {
     variable: Expr,
     parts: Parts,
@@ -129,7 +127,6 @@ fn lies_in(inner: &Parts, outer: &Parts) -> bool {
 /// combination of values with a sum in the range is one way, with its own slack. A
 /// total nearer the largest possible one is cut as what the offsets are short of
 /// their largest, which maps the ways one to one.
-#[derive(Clone, Debug)]
 pub(super) struct Cuts {
     /// Each variable with its least value and the largest offset from it.
     terms: Vec<(Expr, u64, u64)>,
