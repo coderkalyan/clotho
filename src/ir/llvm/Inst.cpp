@@ -1439,10 +1439,10 @@ void BodyEmitter::lower_inst(Index i) {
             // LRM 18.6.
             const auto&  p    = ir_->payload(i).op_extra;
             const auto   info = ir_->extra_data<RandcInfo>(p.extra);
-            llvm::Value* seen = slot_ptr(place(p.op, Access::Create).unguarded());
+            llvm::Value* state = slot_ptr(place(p.op, Access::Create).unguarded());
             llvm::Value* rng  = slot_ptr(place(info.rng, Access::Create).unguarded());
             set_value(i, two_val(b_.CreateCall(RUNTIME_FN(rt_randc_next),
-                                               { seen, b_.getInt32(info.nvals), rng })));
+                                               { state, b_.getInt32(info.last), rng })));
             return;
         }
 

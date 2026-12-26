@@ -18,11 +18,66 @@ use crate::model::{
 use crate::narrow::{Group, Narrowed};
 use crate::random::RandomSource;
 use crate::request::{ModelId, Part, Request, Value};
+use crate::settle::{self, Unsettled, Within, settle_within};
 use crate::solver::{Solution, SolveError, Solver};
 use crate::width::Width;
 
 /// The most bits the random variables may have together.
 const MAX_RANDOM_BITS: u32 = 20;
+
+/// Panics unless there is one value per variable, each known value fits its variable,
+/// and there is one flag per block.
+fn check(model: &Model, request: Request) {
+    let variables = model.variables();
+    assert_eq!(
+        request.values.len(),
+        variables.len(),
+        "wrong number of values"
+    );
+    for (number, (&expr, &value)) in variables.iter().zip(request.values).enumerate() {
+        if let Value::Known(value) = value {
+            let fits = value <= model.width(expr).max_value();
+            assert!(fits, "value {value} of variable {number} does not fit");
+        }
+    }
+    assert_eq!(
+        request.enabled.len(),
+        model.blocks(),
+        "wrong number of enable flags"
+    );
+}
+
+/// What [`settle_within`] makes of all of `model` for a call: the value of every
+/// expression and what is left to be solved, `None` if a hard constraint is false.
+pub(crate) fn settle(
+    model: &Model,
+    request: Request,
+) -> Result<Option<(Vec<Value>, settle::Open)>, Unsettled> {
+    check(model, request);
+    let expressions: Vec<Expr> = (0..model.nodes().len())
+        .map(|index| model.expression(index))
+        .collect();
+    let constraints: Vec<(ConstraintId, Expr)> = model
+        .constraints()
+        .filter(|&(id, _)| request.enabled[model.block(id).index()])
+        .collect();
+    let declared: Vec<Expr> = (model.declared().iter())
+        .filter(|&&(number, _)| request.values[number] == Value::Random)
+        .map(|&(_, inside)| inside)
+        .collect();
+    let disables: Vec<usize> = (0..model.disables().len())
+        .filter(|&at| request.enabled[model.disables()[at].block.index()])
+        .collect();
+    let within = Within {
+        expressions: &expressions,
+        constraints: &constraints,
+        declared: &declared,
+        disables: &disables,
+    };
+    let mut values = vec![Value::Random; expressions.len()];
+    let open = settle_within(model, request.values, &within, &mut values)?;
+    Ok(open.map(|open| (values, open)))
+}
 
 /// What a call has to give.
 #[derive(Debug, PartialEq, Eq)]

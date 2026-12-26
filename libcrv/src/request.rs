@@ -33,7 +33,8 @@ impl ModelId {
 /// One of the models that a call solves together, with the call's values for it.
 ///
 /// Solving panics if a slice has the wrong length, a known value does not fit its
-/// width, or a link is not as [`Link`] requires.
+/// width, or a link is not as [`Link`] requires. The value of a linked variable is
+/// ignored.
 #[derive(Clone, Copy, Debug)]
 pub struct Part<'a> {
     /// The model, of the solver that is called.

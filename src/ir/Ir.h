@@ -1437,10 +1437,11 @@ struct RandInfo {
 struct RandcInfo {
     // The object's xoshiro256++ state lvalue (4 x `bit [63:0]`, LRM 18.14.2).
     Index rng;
-    // Values in one cycle: `1 << width`, with width <= 8 (wider randc is refused).
-    uint32_t nvals;
+    // One less than the number of values in a cycle: those of up to 32 bits, or the
+    // named constants of an enum.
+    uint32_t last;
 
-    static constexpr auto fields = std::tuple{ &RandcInfo::rng, &RandcInfo::nvals };
+    static constexpr auto fields = std::tuple{ &RandcInfo::rng, &RandcInfo::last };
 };
 
 // Severity level of a `severity` instruction. Selects the diagnostic label the

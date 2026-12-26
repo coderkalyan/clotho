@@ -66,7 +66,7 @@ fn shares(p: Problem, variables: usize) -> (Vec<Vec<f64>>, f64) {
     let mut approximate = 0;
     for _ in 0..CALLS {
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
-        approximate += u32::from(solution.approximate);
+        approximate += u32::from(solution.approximate.any());
         for (counts, &value) in counts.iter_mut().zip(solution.iter()) {
             counts[value as usize] += 1;
         }
@@ -218,7 +218,7 @@ fn large_distributions_are_marked_only_when_something_is_left_out() {
         let mut marked = 0;
         for _ in 0..200 {
             let solution = solver.solve(request, &mut random).unwrap().unwrap();
-            marked += u32::from(solution.approximate);
+            marked += u32::from(solution.approximate.any());
         }
         assert_eq!(marked > 0, expected, "{marked}");
     }

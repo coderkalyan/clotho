@@ -3,26 +3,23 @@
 //! Solving in steps against enumeration: the exact distribution of one try of a
 //! step, the search for completions, and the frequencies of whole calls.
 
+use crate::reference::settle;
+use crate::settle::Open;
 use std::collections::BTreeMap;
 
 use super::*;
 use crate::budget::Budget;
-use crate::draw::tests::{Decisions, check_tree, walk};
 use crate::model::{DistItem, DistRange, ModelBuilder, Per, Variable};
+use crate::plan::tests::{Decisions, check_tree, walk};
+use crate::prepare::FirstStep;
 use crate::random::Uniform;
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, group_solutions};
 use crate::search::{Found, groups_of, search};
-use crate::settle::{Settled, settle};
 use crate::solver::SolveError;
 use crate::width::Width;
 
 fn narrow(model: &Model, request: Request) -> Option<Narrowed> {
-    let Ok(Settled::Open {
-        values,
-        constraints,
-        ..
-    }) = settle(model, request)
-    else {
+    let Ok(Some((values, Open { constraints, .. }))) = settle(model, request) else {
         return None;
     };
     Narrowed::new(model, &values, &constraints, &mut Budget::default())
@@ -69,8 +66,7 @@ fn check_step(
         let mut drawing = Drawing {
             model,
             heights: &[],
-            first: None,
-            inexact: Inexact::default(),
+            inexact: Approximation::default(),
             choose: decisions,
             work: Budget::default(),
             buffer: &mut buffer,
@@ -223,7 +219,7 @@ fn check_frequencies(model: Model, request: Request, heights: &[usize]) {
     let mut random = move || generator.next();
     for _ in 0..CALLS {
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
-        assert!(!solution.approximate);
+        assert!(!solution.approximate.any());
         *counts.entry(solution.to_vec()).or_default() += 1;
     }
     assert!(counts.keys().all(|values| expected.contains_key(values)));
@@ -438,7 +434,7 @@ fn an_order_that_costs_too_much_is_given_up() {
     let mut approximate = 0;
     for _ in 0..20 {
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
-        approximate += u32::from(solution.approximate);
+        approximate += u32::from(solution.approximate.any());
         let values = solution.to_vec();
         assert!(solver.model().accepts(&values));
     }
@@ -574,14 +570,16 @@ fn a_small_limit_keeps_the_earlier_values() {
             let mut drawing = Drawing {
                 model: &model,
                 heights: &heights,
-                inexact: Inexact::default(),
-                first: None,
+                inexact: Approximation::default(),
                 choose: Uniform::new(&mut random),
                 work: Budget::new(limit),
                 buffer: &mut buffer,
                 solution: &mut solution,
             };
-            assert_eq!(drawing.group(&narrowed, &group, &[]), Drawn::Done);
+            assert_eq!(
+                drawing.group(&narrowed, &group, &[], &FirstStep::None),
+                Drawn::Done
+            );
             assert!(model.accepts(&solution));
             ones += solution[0];
         }
@@ -1014,14 +1012,16 @@ fn a_candidate_that_is_rarely_completable_is_kept_only_if_it_is() {
             let mut drawing = Drawing {
                 model: &model,
                 heights: &heights,
-                inexact: Inexact::default(),
-                first: None,
+                inexact: Approximation::default(),
                 choose: Uniform::new(&mut random),
                 work: Budget::new(limit),
                 buffer: &mut buffer,
                 solution: &mut solution,
             };
-            assert_eq!(drawing.group(&narrowed, &group, &[]), Drawn::Done);
+            assert_eq!(
+                drawing.group(&narrowed, &group, &[], &FirstStep::None),
+                Drawn::Done
+            );
             let exact = !drawing.inexact.any();
             assert!(model.accepts(&solution), "{limit}: {solution:?}");
             if exact {
@@ -1059,6 +1059,7 @@ fn is_marked(model: ModelBuilder) -> bool {
             .unwrap()
             .unwrap()
             .approximate
+            .any()
     })
 }
 
@@ -1250,7 +1251,7 @@ fn solves_without_failing(model: ModelBuilder) -> bool {
     let mut approximate = false;
     for _ in 0..6 {
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
-        approximate |= solution.approximate;
+        approximate |= solution.approximate.any();
         let values = solution.to_vec();
         assert!(solver.model().accepts(&values), "{values:?}");
     }

@@ -73,12 +73,15 @@ struct ModelId {
   std::uint32_t index;
 };
 
-// Makes a variable of a part the same as one of an earlier part; see crv.h.
+// Makes a variable of a part the same as one of an earlier part or an earlier one of
+// its own; see crv.h.
 using Link = CrvLink;
 // One of the models that a call solves together, with the call's values for it. It
 // refers to the arrays, which have to be there during the call.
 using Part = CrvPart;
-// A randc variable with what it keeps between calls: {part, variable} at first.
+// What a randc variable keeps between calls, {} before its first draw, and the variable
+// of a call that it belongs to: {part, variable, &state}.
+using CycleState = CrvCycleState;
 using Cycle = CrvCycle;
 
 // `values` has one element per variable of the model and `enabled` one per block.
@@ -102,9 +105,10 @@ struct SolveResult {
   // For a circular order, a block of that part with an ordering on the cycle; for an
   // invalid `disable soft`, the block that has it.
   BlockId block;
-  // If solved, whether the values may be drawn with other probabilities than the
-  // variable orderings ask for. They are legal in any case.
-  bool approximate;
+  // If solved, why the values may be drawn with other probabilities than asked
+  // for, as crv_solver_approximate_cause says it: 0 if they are exact. They are legal
+  // in any case.
+  std::uint32_t approximate;
 };
 
 // The bytes of a model, or why the builder cannot be used.
@@ -329,33 +333,30 @@ public:
     return id;
   }
 
-  // Solves the parts together. `random` returns 64 uniform random bits. It must not
-  // use the solver, and an exception from it ends the program.
+  // Solves the parts together. `random` is a function object or a function pointer
+  // that returns 64 uniform random bits. It must not use the solver, and an exception
+  // from it ends the program.
   template <class Random>
   SolveResult solve(std::span<const Part> parts, Random &&random) {
     CrvResult result;
     crv_solver_solve(handle_.get(), parts.data(), parts.size(), next<Random>, state(random),
                      &result);
-    return of(result);
+    return of(result, result.approximate ? crv_solver_approximate_cause(handle_.get()) : 0);
   }
 
   // Draws the next values of the cycles of randc variables, which are solved before the
   // others, and updates them (crv_solver_cycle). `random` as for `solve`.
   template <class Random>
-  SolveResult cycle(std::span<const Part> parts, std::span<Cycle> cycles, Random &&random) {
+  SolveResult cycle(std::span<const Part> parts, std::span<const Cycle> cycles,
+                    Random &&random) {
     CrvResult result;
     crv_solver_cycle(handle_.get(), parts.data(), parts.size(), cycles.data(), cycles.size(),
                      next<Random>, state(random), &result);
-    return of(result);
+    return of(result, 0);
   }
 
   // Why the solver cannot be used, or null if it can.
   const char *error() const { return crv_solver_error(handle_.get()); }
-
-  // Why the values of the last solve are approximate (crv_solver_approximate_cause).
-  std::uint32_t approximate_cause() const {
-    return crv_solver_approximate_cause(handle_.get());
-  }
 
 private:
   // `noexcept`: an exception must not unwind through the library.
@@ -365,13 +366,13 @@ private:
   template <class Random> static void *state(Random &random) {
     return const_cast<void *>(static_cast<const void *>(std::addressof(random)));
   }
-  static SolveResult of(const CrvResult &result) {
+  static SolveResult of(const CrvResult &result, std::uint32_t approximate) {
     return {detail::status(result.status),
             result.part,
             {result.constraint},
             {result.values, result.value_count},
             {result.block},
-            result.approximate};
+            approximate};
   }
 
   std::unique_ptr<CrvSolver, detail::Free> handle_;

@@ -3,6 +3,7 @@
 //! Distributions against enumeration: the frequencies of whole calls, and the choice
 //! of an item.
 
+use crate::width::Width;
 use std::collections::BTreeMap;
 
 use super::*;
@@ -114,7 +115,7 @@ fn check(model: Model, enabled: &[bool]) {
     let mut random = move || generator.next();
     for _ in 0..CALLS {
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
-        assert!(!solution.approximate);
+        assert!(!solution.approximate.any());
         *counts.entry(solution.to_vec()).or_default() += 1;
     }
     for values in counts.keys() {
@@ -408,7 +409,7 @@ fn share(solver: &mut One, variables: usize, event: impl Fn(&[u64]) -> bool) -> 
     let mut count = 0;
     for _ in 0..40_000 {
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
-        assert!(!solution.approximate);
+        assert!(!solution.approximate.any());
         count += u32::from(event(&solution));
     }
     f64::from(count) / 40_000.0
@@ -574,7 +575,7 @@ fn an_undecided_condition_after_the_expression_is_approximate() {
     for _ in 0..20 {
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
         // With `x == 1` the condition is free, and nothing is approximate.
-        assert_eq!(solution.approximate, solution[0] == 0);
+        assert_eq!(solution.approximate.any(), solution[0] == 0);
     }
 }
 

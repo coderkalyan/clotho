@@ -20,15 +20,16 @@
 use smallvec::SmallVec;
 
 use crate::budget::{Budget, GUIDED_CANDIDATES, GUIDED_LIMIT};
-use crate::draw::split::Weight;
 use crate::model::{Expr, Model};
 use crate::narrow::Narrowed;
+use crate::plan::weight::Weight;
 use crate::random::Choose;
 use crate::rules::Domain;
 use crate::set::Set;
 
 /// The descents in a row that have to fail before the first ends for choices to be
-/// of halves.
+/// of halves: two, as one can fail by an unlucky value, and a problem where values
+/// mostly fail would otherwise spend what it may on them.
 const VALUE_DESCENTS: u32 = 2;
 
 /// What a descent chooses of a variable.

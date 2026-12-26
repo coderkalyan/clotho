@@ -30,7 +30,7 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   unmarked classes keep no RNG and draw nothing at `new`; LRM_NOTES 63).
 - The block is three **ordinary class fields** appended after the declared
   properties: the xoshiro256++ state (`bit[63:0][4]`), a `rand_mode` word for the object's variables,
-  and one 256-bit already-used bitmap per `randc` property. Carrying them as
+  and the six words of the cycle of each `randc` property. Carrying them as
   fields rather than a backend layout extension keeps the whole backend out of
   the feature: member selects reach them, `new src` copies them, and GC tracing is
   unchanged (no pointers).
@@ -110,14 +110,15 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   over labels, not the base type's range; an enum with none is left alone); fixed
   unpacked array element-wise; non-`rand` and `rand_mode(0)` untouched.
 - The size of a dynamic array is never randomized without a constraint.
-- **`randc`** (18.4.2: every value of the range, `2^W` of them or an enum's named
-  constants, appears once per cycle in random order; an enum cycles over indices
-  into its constants):
-  a 256-bit seen-bitmap per property, not a permutation array. A draw picks
-  uniformly among the clear bits (popcount, Lemire-map, select the *i*-th clear
-  bit, set it) and clears when exhausted: an exact permutation, no shuffle, no
-  rejection. The one field rule that is a runtime call (`rt_randc_next`; the
-  backend passes pointers, not offsets).
+- **`randc`** (18.4.2: every value of the range, `2^W` of them for W up to 32 or
+  an enum's named constants, appears once per cycle in random order): a state of
+  six words per property (`runtime/RandcOrder.h`), which has a seed, drawn from
+  the object's generator when a cycle starts, that fixes the order, so that
+  `srandom` leaves a cycle alone (18.13.3). A cycle is over the ordinals of the
+  declared values in ascending unsigned order. Up to 256 of them keeps a bit for
+  each taken value and takes the unused one with the least key; more are a keyed
+  permutation and the number taken. A draw is a runtime call (`rt_randc_next`;
+  the backend passes pointers, not offsets).
 - The draw order (ordinal order, one rule per field) is a contract, not an
   accident: a class without constraints draws the same values as it would if no
   class had any.

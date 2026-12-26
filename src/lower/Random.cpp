@@ -26,25 +26,22 @@ Lowerer::RandProp Lowerer::admit_rand_prop(const slang::ast::ClassPropertySymbol
         }
         const auto* et = ty.as_if<slang::ast::EnumType>();
         p.cyclic       = true;
-        p.randc_vals   = et != nullptr ? static_cast<uint32_t>(rand_enum_values(*et).size()) : 1u << ty.getBitWidth();
+        p.randc_vals   = et != nullptr ? rand_enum_values(*et).size() : uint64_t{ 1 } << ty.getBitWidth();
     }
     return p;
 }
 
-// Why a `randc` variable of this type cannot be cycled, or null when it can.
-// LRM 18.4.2 lets an implementation cap randc and requires only 8 bits; the cycle
-// history is a 256-bit bitmap. An enum cycles over its named constants (LRM 18.3),
-// so it is their number that is bounded, not the width of the base type.
+// Why a `randc` variable of this type cannot be cycled, or null when it can. LRM
+// 18.4.2 lets an implementation cap randc and requires only 8 bits. An enum cycles
+// over its named constants (LRM 18.3), whatever its width.
 const char* Lowerer::randc_unsupported(const slang::ast::Type& ty) {
     if (!ty.isIntegral()) {
         return "randc is supported on an integral property only";
     }
-    if (const auto* et = ty.getCanonicalType().as_if<slang::ast::EnumType>()) {
-        return rand_enum_values(*et).size() > 256
-                 ? "randc on an enum with more than 256 named constants is not supported"
-                 : nullptr;
+    if (ty.getCanonicalType().isEnum()) {
+        return nullptr;
     }
-    return ty.getBitWidth() > 8 ? "randc wider than 8 bits is not supported" : nullptr;
+    return ty.getBitWidth() > 32 ? "randc wider than 32 bits is not supported" : nullptr;
 }
 
 // The `static rand` / `randc` property that `target` is the whole of, or null: an
@@ -91,7 +88,7 @@ std::vector<slang::SVInt> Lowerer::rand_enum_values(const slang::ast::EnumType& 
 ir::Signal Lowerer::static_rand_state(const slang::ast::ClassPropertySymbol& prop, bool history) {
     return companion_signal(declare_static_prop(prop),
                             history ? "$rand.randc" : "$rand.off",
-                            history ? rng_state_type()
+                            history ? randc_state_type()
                                     : word_array_type(static_cast<uint32_t>((rand_mode_bits(prop.getType()) + 63) / 64)));
 }
 
@@ -263,6 +260,11 @@ ir::Ref Lowerer::word_array_type(uint32_t count) {
 // rt_urandom_seed and the inlined xoshiro256++ step take.
 ir::Ref Lowerer::rng_state_type() {
     return word_array_type(4);
+}
+
+// The type of one `randc` element's cycle (rt_internal::RandcState).
+ir::Ref Lowerer::randc_state_type() {
+    return word_array_type(6);
 }
 
 // randcase (LRM 18.16): take one branch at random, weighted. Every weight is
@@ -2546,19 +2548,26 @@ void Lowerer::emit_rand_assign(const RandProp&                  p,
     const slang::ast::Type& ty     = p.sym->getType().getCanonicalType();
     if (p.cyclic) {
         // randc (LRM 18.4.2): the next value of a random permutation of the
-        // variable's range, tracked by a 256-bit history, one per object or, for a
-        // static variable, one for all of them. An enum's permutation is of the
-        // indices of its values.
+        // variable's range, its state one per object or, for a static variable, one
+        // for all of them. An enum's cycle is over its values in ascending unsigned
+        // order.
         if (p.randc_vals == 0) {
             return; // An enum with no 2-state constant has nothing to assign.
         }
         const ir::Place seen = *places.history;
         const ir::Place rng  = b.member_select(body, rd.rng_field, class_ref, l);
-        const ir::Index v    = b.randc_next(seen, rng, p.randc_vals, l);
+        const ir::Index v    = b.randc_next(seen, rng, static_cast<uint32_t>(p.randc_vals - 1), l);
         const ir::Ref   to   = lower_type(p.sym->getType());
         if (const auto* et = ty.as_if<slang::ast::EnumType>()) {
             const ir::Index index = b.convert(v, make_int_type(64, false), false, l);
-            b.assign(lv, emit_enum_pick(rand_enum_values(*et), to, index, b, l), l);
+            std::vector<slang::SVInt> values = rand_enum_values(*et);
+            for (slang::SVInt& value : values) {
+                value.setSigned(false);
+            }
+            std::ranges::sort(values, [](const slang::SVInt& a, const slang::SVInt& c) {
+                return static_cast<bool>(a < c);
+            });
+            b.assign(lv, emit_enum_pick(values, to, index, b, l), l);
             return;
         }
         b.assign(lv, b.convert(v, to, p.sym->getType().isSigned(), l), l);

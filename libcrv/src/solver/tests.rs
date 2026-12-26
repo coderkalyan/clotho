@@ -221,7 +221,7 @@ fn a_split_group_is_drawn_exactly_and_the_same_from_a_kept_split() {
         let solve = |solver: &mut One, random: &mut _| {
             let drawn = solver.solve(request, random).expect("within the limit");
             let drawn = drawn.expect("there are solutions");
-            assert!(!drawn.approximate);
+            assert!(!drawn.approximate.any());
             drawn.to_vec()
         };
         for call in 0..draws {
@@ -275,7 +275,7 @@ fn sorted_arrays_are_exact_at_any_length() {
                     .solve(request, &mut random)
                     .expect("within the limit");
                 let drawn = drawn.expect("there are solutions");
-                assert!(!drawn.approximate);
+                assert!(!drawn.approximate.any());
                 let drawn = drawn.to_vec();
                 assert!(solver.model().accepts(&drawn), "{drawn:?}");
                 sum += drawn[length / 2] as f64;
@@ -286,6 +286,32 @@ fn sorted_arrays_are_exact_at_any_length() {
             assert!((0.45..0.65).contains(&mean), "{length}: {mean}");
         }
     }
+}
+
+/// Planning proves that five 2-bit values cannot all differ. A call returns that
+/// proof although another component, which was made first, reaches the limit of work.
+#[test]
+fn a_proof_from_planning_comes_before_drawing() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| {
+        let factor = m.variable(width(32)).expr();
+        m.zero_extend(factor, width(64))
+    });
+    let product = m.multiply(x, y);
+    let target = m.constant(width(64), 1_073_741_789 * 1_073_741_827);
+    let equal = m.equal(product, target);
+    require(&mut m, equal);
+    let few: Vec<_> = (0..5).map(|_| m.variable(width(2)).expr()).collect();
+    let unique = m.unique(&few);
+    require(&mut m, unique);
+    let model = m.finish();
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let result = solve(&mut One::new(model), request, 1);
+    assert_eq!(result, Ok(None));
 }
 
 #[test]
@@ -689,7 +715,7 @@ fn a_call_does_not_run_out_of_work_for_having_many_groups() {
     with_limits_divided(200, || {
         let mut random = seeded(0);
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
-        assert!(!solution.approximate);
+        assert!(!solution.approximate.any());
         assert!(solution.values.chunks(2).all(|pair| pair[0] < pair[1]));
     });
 }

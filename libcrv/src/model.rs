@@ -6,10 +6,14 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 
-use crate::dist::bit_ranges;
 use crate::evaluate::evaluate;
 use crate::set::Range;
 use crate::width::Width;
+
+mod dist;
+
+pub use dist::{DistItem, DistRange, Per};
+pub(crate) use dist::{Distribution, Weighted};
 
 /// An expression of the [`ModelBuilder`] that returned it, and of the [`Model`] that
 /// builder finishes as.
@@ -94,74 +98,6 @@ pub(crate) struct Disable {
     pub(crate) guard: Option<Expr>,
     /// Variable numbers.
     pub(crate) variables: Box<[u32]>,
-}
-
-/// One item of a distribution (18.5.3).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DistItem {
-    /// The values of the item.
-    pub range: DistRange,
-    /// The weight, an expression of any width whose value is read as unsigned. It
-    /// must not depend on random variables in a call.
-    pub weight: Expr,
-    /// What the weight is given to.
-    pub per: Per,
-}
-
-/// The values of a [`DistItem`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DistRange {
-    /// From `low` to `high`, of the width of the expression; nothing if `low` is
-    /// above `high`. A single value has `low` equal to `high`. The bounds must not
-    /// depend on random variables in a call.
-    Values {
-        /// The least value.
-        low: Expr,
-        /// The greatest value.
-        high: Expr,
-    },
-    /// Every value that no other item lists, as `default :/ w` has it.
-    Default,
-}
-
-/// Whether the weight of a [`DistItem`] is that of each value or of the whole range.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Per {
-    /// `:=`: the range weighs the weight times its number of values.
-    Value,
-    /// `:/`: the range weighs the weight.
-    Range,
-}
-
-/// A distribution of a model, beside the constraint that says its expression has one
-/// of its values.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Distribution {
-    pub(crate) constraint: ConstraintId,
-    pub(crate) guard: Option<Expr>,
-    pub(crate) expr: Expr,
-    pub(crate) signed: bool,
-    pub(crate) items: Box<[Weighted]>,
-}
-
-impl Distribution {
-    /// The condition, the expression and every weight and bound. If one of them is
-    /// undefined, so is the distribution (18.5.3, 18.5.12).
-    pub(crate) fn parts(&self) -> impl Iterator<Item = Expr> {
-        let items = self.items.iter().flat_map(|item| {
-            let (low, high) = item.bounds.unzip();
-            [Some(item.weight), low, high].into_iter().flatten()
-        });
-        self.guard.into_iter().chain([self.expr]).chain(items)
-    }
-}
-
-/// A [`DistItem`] as a model keeps it; no bounds are the default.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Weighted {
-    pub(crate) bounds: Option<(Expr, Expr)>,
-    pub(crate) weight: Expr,
-    pub(crate) per_value: bool,
 }
 
 /// A constraint of a model.
@@ -411,21 +347,21 @@ impl Node {
 #[derive(Clone, Debug, Default)]
 pub struct Model {
     /// Each node with its width, operands before the nodes that use them.
-    nodes: Vec<(Node, Width)>,
-    variables: Vec<Expr>,
+    pub(crate) nodes: Vec<(Node, Width)>,
+    pub(crate) variables: Vec<Expr>,
     /// The number of each variable made with [`ModelBuilder::variable_in`] and the
     /// Boolean that says whether it has one of its values, ascending.
-    declared: Vec<(usize, Expr)>,
-    constraints: Vec<(Expr, BlockId)>,
-    orderings: Vec<VariableOrdering>,
+    pub(crate) declared: Vec<(usize, Expr)>,
+    pub(crate) constraints: Vec<(Expr, BlockId)>,
+    pub(crate) orderings: Vec<VariableOrdering>,
     /// In the order of their constraints.
-    dists: Vec<Distribution>,
+    pub(crate) dists: Vec<Distribution>,
     /// In the order of their constraints.
-    softs: Vec<Soft>,
+    pub(crate) softs: Vec<Soft>,
     /// In the order they were made.
-    disables: Vec<Disable>,
+    pub(crate) disables: Vec<Disable>,
     /// The number of blocks.
-    blocks: usize,
+    pub(crate) blocks: usize,
 }
 
 impl Model {
@@ -639,10 +575,10 @@ impl Model {
 /// [`select`](Self::select) say. A constraint holds only if it is defined and 1.
 #[derive(Default)]
 pub struct ModelBuilder {
-    model: Model,
+    pub(crate) model: Model,
     /// The expression of each node, so that equal nodes are shared. It is only looked
     /// up and never iterated, so nothing depends on hash order.
-    shared: HashMap<(Node, Width), Expr>,
+    pub(crate) shared: HashMap<(Node, Width), Expr>,
 }
 
 impl ModelBuilder {
@@ -766,90 +702,6 @@ impl ModelBuilder {
         }
     }
 
-    /// Adds the blocks, constraints, distributions, soft constraints, `disable soft`
-    /// items, orderings and declared values of `model` after those here.
-    /// Variable `n` of it becomes variable `same(n, earlier)` here, which has to have
-    /// its width, or else a new one; `earlier` is what the variables before `n` became.
-    /// Returns the variable that each became.
-    pub(crate) fn append(
-        &mut self,
-        model: &Model,
-        mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
-    ) -> Vec<usize> {
-        let first_block = self.model.blocks;
-        self.model.blocks += model.blocks;
-        let mut variables = Vec::with_capacity(model.variables.len());
-        let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes.len());
-        for (node, width) in &model.nodes {
-            let expr = if let Node::Variable(number) = *node {
-                let (number, expr) = match same(number, &variables) {
-                    Some(there) => (there, self.model.variables[there]),
-                    None => {
-                        let new = self.variable(*width);
-                        (new.number, new.expr)
-                    }
-                };
-                variables.push(number);
-                expr
-            } else {
-                self.rebuild(&node.map_operands(|expr| exprs[expr.index()]), *width)
-            };
-            exprs.push(expr);
-        }
-        let declared = model.declared.iter();
-        let declared = declared.map(|&(number, inside)| (variables[number], exprs[inside.index()]));
-        self.model.declared.extend(declared);
-        self.model.declared.sort_by_key(|&(number, _)| number);
-        let first_constraint = self.model.constraints.len();
-        let at = |expr: Expr| exprs[expr.index()];
-        let dists = model.dists.iter().map(|dist| Distribution {
-            constraint: ConstraintId(first_constraint + dist.constraint.0),
-            guard: dist.guard.map(at),
-            expr: at(dist.expr),
-            signed: dist.signed,
-            items: (dist.items.iter())
-                .map(|item| Weighted {
-                    bounds: item.bounds.map(|(low, high)| (at(low), at(high))),
-                    weight: at(item.weight),
-                    per_value: item.per_value,
-                })
-                .collect(),
-        });
-        self.model.dists.extend(dists);
-        // Later models come after, so their soft constraints have the higher priority
-        // and their `disable soft` items discard those of earlier ones.
-        let softs = model.softs.iter().map(|soft| Soft {
-            constraint: ConstraintId(first_constraint + soft.constraint.0),
-            mentions: at(soft.mentions),
-        });
-        self.model.softs.extend(softs);
-        let constraints = model.constraints.iter();
-        let constraints = constraints
-            .map(|&(expr, BlockId(block))| (exprs[expr.index()], BlockId(first_block + block)));
-        self.model.constraints.extend(constraints);
-        let renumber = |list: &[u32]| {
-            list.iter()
-                .map(|&v| {
-                    u32::try_from(variables[v as usize]).expect("fewer variables than expressions")
-                })
-                .collect()
-        };
-        let orderings = model.orderings.iter().map(|ordering| VariableOrdering {
-            block: BlockId(first_block + ordering.block.0),
-            before: renumber(&ordering.before),
-            after: renumber(&ordering.after),
-        });
-        self.model.orderings.extend(orderings);
-        let disables = model.disables.iter().map(|disable| Disable {
-            position: first_constraint + disable.position,
-            block: BlockId(first_block + disable.block.0),
-            guard: disable.guard.map(|guard| exprs[guard.index()]),
-            variables: renumber(&disable.variables),
-        });
-        self.model.disables.extend(disables);
-        variables
-    }
-
     /// A new block without constraints.
     pub fn block(&mut self) -> BlockId {
         self.model.blocks += 1;
@@ -893,46 +745,6 @@ impl ModelBuilder {
             None => expr,
         };
         let constraint = self.constraint(block, holds);
-        self.model.softs.push(Soft {
-            constraint,
-            mentions: expr,
-        });
-        constraint
-    }
-
-    /// A [`dist`](Self::dist) whose values are a [`soft`](Self::soft) constraint.
-    /// Its weights apply if it is kept.
-    ///
-    /// Panics where [`dist`](Self::dist) does.
-    #[track_caller]
-    pub fn soft_dist(
-        &mut self,
-        block: BlockId,
-        guard: Option<Expr>,
-        expr: Expr,
-        items: &[DistItem],
-    ) -> ConstraintId {
-        let constraint = self.dist(block, guard, expr, items);
-        self.model.softs.push(Soft {
-            constraint,
-            mentions: expr,
-        });
-        constraint
-    }
-
-    /// [`soft_dist`](Self::soft_dist) with the expression and the bounds read as two's
-    /// complement numbers.
-    ///
-    /// Panics where [`dist`](Self::dist) does.
-    #[track_caller]
-    pub fn soft_dist_signed(
-        &mut self,
-        block: BlockId,
-        guard: Option<Expr>,
-        expr: Expr,
-        items: &[DistItem],
-    ) -> ConstraintId {
-        let constraint = self.dist_signed(block, guard, expr, items);
         self.model.softs.push(Soft {
             constraint,
             mentions: expr,
@@ -995,210 +807,6 @@ impl ModelBuilder {
             self.model.disables.push(disable);
         }
         fits
-    }
-
-    /// Requires, while `block` is enabled and `guard`, if there is one, is 1, that
-    /// `expr` has a value of one of the `items` with a weight above 0, and weighs
-    /// these values as `expr dist { items }` does (18.5.3). There is at least one
-    /// item, and at most one default, which weighs its whole range.
-    ///
-    /// Panics if the builder does not have the block, the guard is not a Boolean,
-    /// there is no item, the defaults are not as said or a bound does not have the
-    /// width of `expr`.
-    #[track_caller]
-    pub fn dist(
-        &mut self,
-        block: BlockId,
-        guard: Option<Expr>,
-        expr: Expr,
-        items: &[DistItem],
-    ) -> ConstraintId {
-        self.distribution(block, guard, expr, false, items)
-    }
-
-    /// [`dist`](Self::dist) with the expression and the bounds read as two's
-    /// complement numbers.
-    ///
-    /// Panics where [`dist`](Self::dist) does.
-    #[track_caller]
-    pub fn dist_signed(
-        &mut self,
-        block: BlockId,
-        guard: Option<Expr>,
-        expr: Expr,
-        items: &[DistItem],
-    ) -> ConstraintId {
-        self.distribution(block, guard, expr, true, items)
-    }
-
-    #[track_caller]
-    fn distribution(
-        &mut self,
-        block: BlockId,
-        guard: Option<Expr>,
-        expr: Expr,
-        signed: bool,
-        items: &[DistItem],
-    ) -> ConstraintId {
-        let items: Box<[Weighted]> = items
-            .iter()
-            .map(|item| Weighted {
-                bounds: match item.range {
-                    DistRange::Values { low, high } => Some((low, high)),
-                    DistRange::Default => None,
-                },
-                weight: item.weight,
-                per_value: item.per == Per::Value,
-            })
-            .collect();
-        let member = self.member(guard, expr, signed, &items);
-        let constraint = self.constraint(block, member);
-        self.model.dists.push(Distribution {
-            constraint,
-            guard,
-            expr,
-            signed,
-            items,
-        });
-        constraint
-    }
-
-    /// The Boolean that says that `expr` may have its value under a distribution:
-    /// it is in an item with a weight above 0, or the guard is 0. Without such an
-    /// item it is 0.
-    #[track_caller]
-    fn member(
-        &mut self,
-        guard: Option<Expr>,
-        expr: Expr,
-        signed: bool,
-        items: &[Weighted],
-    ) -> Expr {
-        let width = self.width(expr);
-        let defaults: Vec<&Weighted> = items.iter().filter(|i| i.bounds.is_none()).collect();
-        assert!(
-            !items.is_empty(),
-            "`dist`, operand 0: the list of values is empty"
-        );
-        assert!(
-            defaults.len() <= 1 && !defaults.iter().any(|item| item.per_value),
-            "`dist`, operand 0: there can be one default, which weighs its whole range"
-        );
-        for (position, item) in items.iter().enumerate() {
-            if let Some((low, high)) = item.bounds {
-                self.require("dist", position, low, width);
-                self.require("dist", position, high, width);
-            }
-        }
-        // Constant ranges are kept as one list, which is drawn from exactly.
-        let mut weighted = Vec::new();
-        let mut listed = Vec::new();
-        let (mut any, mut in_list) = (None, None);
-        for item in items {
-            let Some((low, high)) = item.bounds else {
-                continue;
-            };
-            let constant = |m: &Self, e: Expr| match *m.model.node(e) {
-                Node::Constant(value) => Some(value),
-                _ => None,
-            };
-            let bounds = constant(self, low).zip(constant(self, high));
-            if let (Some((low, high)), Some(weight)) = (bounds, constant(self, item.weight)) {
-                for range in bit_ranges(width, signed, low, high) {
-                    let range = range.low..=range.high;
-                    listed.push(range.clone());
-                    if weight > 0 {
-                        weighted.push(range);
-                    }
-                }
-                continue;
-            }
-            let (below, above) = if signed {
-                (
-                    self.less_equal_signed(low, expr),
-                    self.less_equal_signed(expr, high),
-                )
-            } else {
-                (self.less_equal(low, expr), self.less_equal(expr, high))
-            };
-            let within = self.logical_and(below, above);
-            in_list = Some(self.either(in_list, within));
-            let nonzero = self.nonzero(item.weight);
-            let part = self.logical_and(within, nonzero);
-            any = Some(self.either(any, part));
-        }
-        if !weighted.is_empty() {
-            let part = self.inside(expr, &weighted);
-            any = Some(self.either(any, part));
-        }
-        if let Some(default) = defaults.first() {
-            if !listed.is_empty() {
-                let part = self.inside(expr, &listed);
-                in_list = Some(self.either(in_list, part));
-            }
-            let mut part = self.nonzero(default.weight);
-            if let Some(in_list) = in_list {
-                let outside = self.logical_not(in_list);
-                part = self.logical_and(outside, part);
-            }
-            any = Some(self.either(any, part));
-        }
-        let mut member = any.unwrap_or_else(|| self.constant(Width::BOOLEAN, 0));
-        // An undefined operand makes the distribution undefined, whichever item
-        // holds the value, so it is not 1 then (18.5.12).
-        let bounds = items.iter().flat_map(|item| {
-            let (low, high) = item.bounds.unzip();
-            [Some(item.weight), low, high].into_iter().flatten()
-        });
-        for part in std::iter::once(expr).chain(bounds) {
-            member = self.and_defined(member, part);
-        }
-        match guard {
-            Some(guard) => {
-                let implied = self.implies(guard, member);
-                self.and_defined(implied, guard)
-            }
-            None => member,
-        }
-    }
-
-    /// `boolean`, and that `part` is defined if the values of variables can make it
-    /// undefined. An error of a state value is found by settling instead.
-    fn and_defined(&mut self, boolean: Expr, part: Expr) -> Expr {
-        if !self.model.can_be_undefined(part) {
-            return boolean;
-        }
-        let defined = self.equal(part, part);
-        self.logical_and(boolean, defined)
-    }
-
-    fn either(&mut self, so_far: Option<Expr>, part: Expr) -> Expr {
-        match so_far {
-            Some(other) => self.logical_or(other, part),
-            None => part,
-        }
-    }
-
-    fn nonzero(&mut self, value: Expr) -> Expr {
-        let zero = self.constant(self.width(value), 0);
-        self.not_equal(value, zero)
-    }
-
-    /// Adds `dist`, whose constraint the builder already has, if it is what
-    /// [`dist`](Self::dist) would make.
-    pub(crate) fn add_distribution(&mut self, dist: Distribution) -> bool {
-        let last = self.model.dists.last().map(|d| d.constraint.0);
-        let id = dist.constraint.0;
-        if id >= self.model.constraints.len() || last.is_some_and(|last| last >= id) {
-            return false;
-        }
-        let nodes = self.model.nodes.len();
-        let member = self.member(dist.guard, dist.expr, dist.signed, &dist.items);
-        let same = self.model.nodes.len() == nodes && self.model.constraints[id].0 == member;
-        if same {
-            self.model.dists.push(dist);
-        }
-        same
     }
 
     /// Has the variables of `before` solved before those of `after` while `block` is

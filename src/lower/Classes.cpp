@@ -426,7 +426,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         }
         for (const RandProp& p : rand.props) {
             if (p.cyclic && p.fields) {
-                fields.push_back({ "$rand.randc", state_ty, p.fields->history });
+                fields.push_back({ "$rand.randc", randc_state_type(), p.fields->history });
             }
         }
     }
