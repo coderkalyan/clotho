@@ -13,7 +13,9 @@
 //! 1. *Conditions.* The conditions, bounds and weights of the distributions whose
 //!    expressions are complete in the step get values from a draw without the
 //!    distributions, so weights do not change how often they hold.
-//! 2. *Values.* Each such distribution chooses an item by weight and a value of it.
+//! 2. *Values.* Each such distribution chooses an item by weight and a value of it,
+//!    all of them together by a fitted table where they depend on each other (see
+//!    [`linked`](crate::linked)).
 //! 3. *Tuple.* The other variables of the step: with the values of the earlier steps
 //!    fixed, every tuple that some solution has is equally likely, whatever the
 //!    number of solutions with it. A try draws the tuple with a [`Plan`] over the
@@ -261,7 +263,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
                 self.inexact.mark(Approximation::WEIGHTS);
                 acting = chosen;
             }
-            return self.one_after_another(state, state, group, choices, &acting, first);
+            return self.values(state, group, choices, &acting, first);
         }
         // One that no other waiting one feeds, if there is such. Without, they use
         // each other's expressions, and no order gives all their weights.
@@ -412,8 +414,25 @@ impl<'a, C: Choose> Drawing<'a, C> {
     }
 
     /// Chooses the values of the distributions `due`, whose conditions, bounds and
-    /// weights have values, one after the other, and goes on with the later steps;
-    /// `before` is the state before the first of them chose.
+    /// weights have values, and goes on with the later steps.
+    fn values(
+        &mut self,
+        state: &Narrowed,
+        group: &Group,
+        choices: &[Choice],
+        due: &[&Choice],
+        first: &FirstStep,
+    ) -> Drawn {
+        if due.len() > 1
+            && let Some(drawn) = self.fitted(state, group, choices, due, first)
+        {
+            return drawn;
+        }
+        self.one_after_another(state, state, group, choices, due, first)
+    }
+
+    /// The values of the distributions `due`, one after the other; `before` is the
+    /// state before the first of them chose.
     fn one_after_another(
         &mut self,
         before: &Narrowed,
@@ -712,7 +731,12 @@ impl<'a, C: Choose> Drawing<'a, C> {
     }
 
     /// The steps after one that left `state`, over the variables `rest`.
-    fn next_steps(&mut self, state: &Narrowed, rest: &[Expr], choices: &[Choice]) -> Drawn {
+    pub(crate) fn next_steps(
+        &mut self,
+        state: &Narrowed,
+        rest: &[Expr],
+        choices: &[Choice],
+    ) -> Drawn {
         self.take_decided(state, rest);
         for group in self.groups_of(state, rest) {
             let drawn = self.steps(state, &group, choices, &FirstStep::None);
@@ -1016,14 +1040,19 @@ impl<C> Drawing<'_, C> {
 
     /// `state` with `expr` restricted to `allowed`, unless narrowing shows that there
     /// is no solution then.
-    fn required(&mut self, state: &Narrowed, expr: Expr, allowed: &Domain) -> Option<Narrowed> {
+    pub(crate) fn required(
+        &mut self,
+        state: &Narrowed,
+        expr: Expr,
+        allowed: &Domain,
+    ) -> Option<Narrowed> {
         let mut next = state.clone();
         next.require(self.model, expr, allowed, &mut self.work)?;
         Some(next)
     }
 
     /// The search, with its share of the work of the call.
-    fn search(&mut self, state: &Narrowed, variables: &[Expr]) -> Found {
+    pub(crate) fn search(&mut self, state: &Narrowed, variables: &[Expr]) -> Found {
         let model = self.model;
         self.work.share(SEARCH_SHARE, |budget| {
             search(model, state, variables, budget)

@@ -91,6 +91,7 @@ mod dist;
 mod evaluate;
 mod guided;
 mod join;
+mod linked;
 mod model;
 mod narrow;
 mod plan;

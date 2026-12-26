@@ -38,6 +38,10 @@ pub(crate) struct Scratch {
     drawn: Vec<u64>,
 }
 
+/// The joint probabilities that [`Drawing::table`] fits for linked distributions: the
+/// tuples of their values and the weight of each.
+pub(crate) type Table = (Vec<Vec<u64>>, Vec<u64>);
+
 /// What the first step of a group that is solved in steps takes, worked out ahead.
 /// It holds for the narrowed component itself, before anything is chosen, so it is
 /// passed only along the draw of that state.
@@ -47,6 +51,9 @@ pub(crate) enum FirstStep {
     None,
     /// The distribution of a constraint that is taken first and alone.
     Items(ConstraintId, Vec<ItemStep>),
+    /// Linked distributions, those of these constraints: their table, `None` if they
+    /// are taken one after the other, and the work it took.
+    Table(Box<[ConstraintId]>, Option<Table>, u64),
     /// A step without distributions: its plan, and the split if the plan hits too
     /// rarely.
     Plan(Box<Plan>, Option<Box<Split>>),
@@ -85,14 +92,15 @@ impl FirstStep {
     fn places(&self) -> usize {
         match self {
             FirstStep::Items(_, items) => items.iter().map(|item| item.after.len()).sum(),
-            FirstStep::None | FirstStep::Plan(..) => 0,
+            FirstStep::None | FirstStep::Table(..) | FirstStep::Plan(..) => 0,
         }
     }
 
-    /// The work that the items took.
+    /// The work that the items and the table took.
     fn work(&self) -> u64 {
         match self {
             FirstStep::Items(_, items) => items.iter().map(|item| item.work).sum(),
+            FirstStep::Table(_, _, work) => *work,
             FirstStep::None | FirstStep::Plan(..) => 0,
         }
     }
@@ -145,7 +153,11 @@ impl FirstStep {
             if undecided.any(|&part| narrowed.decided(part).is_none()) {
                 continue;
             }
+            drawing.work = Budget::new(DRAW_LIMIT);
             if dists.len() > 1 {
+                let table = drawing.table(narrowed, group, &dists);
+                let of = dists.iter().map(|choice| choice.constraint).collect();
+                *first = FirstStep::Table(of, table, drawing.work.used());
                 continue;
             }
             let weighted = drawing.items_of(narrowed, choice);

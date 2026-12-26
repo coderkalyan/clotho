@@ -83,9 +83,10 @@ impl Approximation {
     pub const GAVE_UP: Approximation = Approximation(1);
     /// A distribution may not have its weights.
     ///
-    /// Distributions that are taken one after the other have this only if an item of a
-    /// later one that was possible by itself was excluded by the earlier choices.
-    /// Within an item, values can then be uneven without it.
+    /// Distributions that are taken one after the other, being too large to fit
+    /// together, have this only if an item of a later one that was possible by itself
+    /// was excluded by the earlier choices. Within an item, values can then be uneven
+    /// without it.
     pub const WEIGHTS: Approximation = Approximation(2);
 
     /// Whether there is any reason.
