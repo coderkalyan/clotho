@@ -9,11 +9,26 @@
 //!   choices comes out with probability `1 / U`.
 //! - A variable is offered its narrowed set of values, or the part of that set in
 //!   the lists of the `inside` expressions that have to hold. Narrowing loses no
-//!   solution, and every solution satisfies those expressions, so every solution is
-//!   among these combinations.
+//!   solution, and every solution satisfies those expressions.
+//! - Some variables are chosen together by a *direct* step, for a `unique`, a sum or
+//!   a chain of comparisons (see [`direct`]). Such a step gives every combination that satisfies its
+//!   operator with the same probability, which every solution does.
+//! - A variable is *computed* instead of chosen if a node that has to have one value
+//!   determines it from other operands (see [`computed`]). It is a function of the
+//!   chosen values, and in a solution it has the value that this function gives. So
+//!   every solution is among the combinations, once: a solution's chosen values give
+//!   back that solution. Were there a second value that gives the node its value, the
+//!   solutions with that one could never come out.
+//! - A factor of a product with one value can have several values for one value of the
+//!   other factor. The step then chooses one of `2^k` numbers, each of which gives a
+//!   different value or none, and every value with that product has one. So a
+//!   solution still comes from exactly one combination of choices, and `U` gets the
+//!   factor `2^k`.
 //! - The try then accepts the combination exactly if it is a solution, which depends
-//!   on the chosen values and nothing else. So each solution comes out of a try with
-//!   probability `1 / U`, and otherwise the try misses.
+//!   on the chosen values and nothing else: a computed value has to be one of the
+//!   variable's values, and every check is made. So each solution comes out of a try
+//!   with probability `1 / U`, where `U` counts what is chosen, and otherwise the try
+//!   misses.
 //! - Tries are independent and repeated until one does not miss. With `S` solutions
 //!   and `m = 1 - S / U` the probability of a miss, a given solution is the result
 //!   with probability `(1 + m + m^2 + ...) / U = 1 / S`.
@@ -34,12 +49,12 @@ use smallvec::{SmallVec, smallvec};
 
 use self::build::Builder;
 use self::computed::Computation;
-use self::direct::{Cuts, Unique};
+use self::direct::{Chain, Cuts, Unique};
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model};
 use crate::narrow::{Group, Narrowed};
 use crate::random::Choose;
-use crate::rules::{Domain, inverse};
+use crate::rules::{Domain, factor_of, inverse};
 use crate::set::{Range, Set};
 
 /// Disjoint nonempty sets, each with the number of members in it and in those before
@@ -55,8 +70,11 @@ enum Step {
     Unique(Unique),
     /// Values for the variables of a sum.
     Cuts(Cuts),
-    /// Writes a variable: the one value with which the computation's path gives its
-    /// value. The try misses if the variable cannot have it.
+    /// Writes values for the variables of a chain of `<` and `<=`.
+    Chain(Chain),
+    /// Writes a variable: a value with which the computation's path gives its value,
+    /// the only one unless it chooses a factor. The try misses if the variable cannot
+    /// have it.
     Compute {
         variable: Expr,
         parts: Parts,
@@ -88,12 +106,13 @@ impl Plan {
     /// no value left, so there is no solution.
     pub(crate) fn new(model: &Model, narrowed: &Narrowed, group: &Group) -> Option<Plan> {
         let mut builder = Builder::new(model, narrowed, group)?;
-        // Sums claim their variables first, then computations, and then `unique`,
-        // which takes what is left of its operands: an equality gives a value for
-        // certain, where distinct values give it only by chance.
+        // Sums claim their variables first, then computations, then chains, and then
+        // `unique`, which takes what is left of its operands: an equality gives a
+        // value for certain, where distinct values give it only by chance.
         builder.cuts();
         let uniques = builder.unique_operands();
         let computations = builder.computations(&uniques);
+        builder.chains(&uniques, &computations);
         builder.uniques(uniques, &computations)?;
         Some(builder.order(computations))
     }
@@ -131,24 +150,20 @@ impl Plan {
                         return false;
                     }
                 }
+                Step::Chain(chain) => {
+                    if !chain.attempt(buffer, choose) {
+                        return false;
+                    }
+                }
                 Step::Compute {
                     variable,
                     parts,
                     computation,
                 } => {
-                    let mut value = computation.value;
-                    for &(expr, position) in &computation.path {
-                        let operand =
-                            |operand: Expr| (model.width(operand), buffer[operand.index()]);
-                        let node = model.node(expr);
-                        let Some(found) = inverse(node, position, value, operand) else {
-                            return false;
-                        };
-                        value = found;
-                    }
-                    if !holds(parts, value) {
+                    let found = invert(model, computation, buffer, choose);
+                    let Some(value) = found.filter(|&value| holds(parts, value)) else {
                         return false;
-                    }
+                    };
                     buffer[variable.index()] = Some(value);
                 }
                 Step::Evaluate { expr, check } => {
@@ -181,7 +196,8 @@ impl Plan {
     /// The number of steps that write several variables.
     #[cfg(test)]
     pub(crate) fn direct(&self) -> usize {
-        let direct = |step: &&Step| matches!(step, Step::Unique(_) | Step::Cuts(_));
+        let direct =
+            |step: &&Step| matches!(step, Step::Unique(_) | Step::Cuts(_) | Step::Chain(_));
         self.steps.iter().filter(direct).count()
     }
 
@@ -202,7 +218,14 @@ impl Plan {
                 Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
                 Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
                 Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
-                Step::Compute { .. } | Step::Evaluate { .. } => Some(product),
+                Step::Chain(chain) => {
+                    let mut factors = chain.factors().into_iter();
+                    factors.try_fold(product, u128::checked_mul)
+                }
+                Step::Compute { computation, .. } => {
+                    product.checked_mul(1 << computation.factor.unwrap_or(0))
+                }
+                Step::Evaluate { .. } => Some(product),
             })
     }
 }
@@ -223,6 +246,31 @@ fn member(parts: &Parts, index: u64) -> u64 {
 /// The part that `value` would be in.
 fn part_of(parts: &Parts, value: u64) -> usize {
     parts.partition_point(|(set, _)| set.max() < Some(value))
+}
+
+/// The value that inverting the nodes of `computation` gives, or `None` if the try
+/// misses.
+fn invert(
+    model: &Model,
+    computation: &Computation,
+    buffer: &[Option<u64>],
+    choose: &mut impl Choose,
+) -> Option<u64> {
+    let mut value = computation.value;
+    let mut path = computation.path.iter();
+    if let Some(k) = computation.factor {
+        let &(expr, position) = path.next().expect("a product");
+        let other = model.node(expr).operands().nth(1 - position);
+        let other = buffer[other.expect("two factors").index()]?;
+        let choice = choose.below(1 << k);
+        value = factor_of(value, other, choice, model.width(expr))?;
+    }
+    for &(expr, position) in path {
+        let operand = |operand: Expr| (model.width(operand), buffer[operand.index()]);
+        let node = model.node(expr);
+        value = inverse(node, position, value, operand)?;
+    }
+    Some(value)
 }
 
 /// Whether `value` is a member of `parts`.

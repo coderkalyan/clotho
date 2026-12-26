@@ -555,5 +555,9 @@ impl DisjointSets {
     }
 }
 
+mod order;
+
+pub(crate) use order::comparison;
+
 #[cfg(test)]
 mod tests;

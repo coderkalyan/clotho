@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::budget::with_limits_divided;
-use crate::model::{Model, ModelBuilder};
+use crate::model::{Expr, Model, ModelBuilder};
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
 use crate::request::{Request, Value};
@@ -133,6 +133,94 @@ fn assert_uniform(model: Model, name: &str) {
 
 fn width(bits: u32) -> Width {
     Width::new(bits).expect("a width from 1 to 64 bits")
+}
+
+/// Cases that values drawn one by one almost never satisfy: a product of two 32-bit
+/// variables with a given value, and a sum of many values whose table of counts would
+/// be too large. Each call finds a solution within the limit of work.
+#[test]
+fn products_and_large_sums_are_solved() {
+    let word = width(32);
+    let mut products = Vec::new();
+    for value in [100, 101] {
+        let mut m = ModelBuilder::new();
+        let [x, y] = [(); 2].map(|()| m.variable(word).expr());
+        let times = m.multiply(x, y);
+        let wanted = m.constant(word, value);
+        let equal = m.equal(times, wanted);
+        require(&mut m, equal);
+        products.push(m.finish());
+    }
+    let mut m = ModelBuilder::new();
+    let x: Vec<Expr> = (0..16).map(|_| m.variable(word).expr()).collect();
+    let most = m.constant(word, 100_000);
+    for &each in &x {
+        let at_most = m.less_equal(each, most);
+        require(&mut m, at_most);
+    }
+    let sum = m.sum(word, &x);
+    let equal = m.equal(sum, most);
+    require(&mut m, equal);
+    let sums = m.finish();
+    for model in products.into_iter().chain([sums]) {
+        let values = vec![Value::Random; model.variables().len()];
+        let enabled = vec![true; model.blocks()];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let mut solver = One::new(model);
+        let mut random = seeded(1);
+        for _ in 0..100 {
+            let drawn = solver
+                .solve(request, &mut random)
+                .expect("within the limit");
+            let drawn = drawn.expect("there are solutions").to_vec();
+            assert!(solver.model().accepts(&drawn), "{drawn:?}");
+        }
+    }
+}
+
+/// Sorted arrays of 32-bit values: tries of values drawn one by one hit once in the
+/// factorial of the length, but the chain is drawn in one.
+#[test]
+fn sorted_arrays_are_exact_at_any_length() {
+    for length in [8, 16, 32] {
+        for strict in [false, true] {
+            let mut m = ModelBuilder::new();
+            let x: Vec<Expr> = (0..length).map(|_| m.variable(width(32)).expr()).collect();
+            for pair in x.windows(2) {
+                let ordered = if strict {
+                    m.less(pair[0], pair[1])
+                } else {
+                    m.less_equal(pair[0], pair[1])
+                };
+                require(&mut m, ordered);
+            }
+            let values = vec![Value::Random; length];
+            let enabled = vec![true; length - 1];
+            let request = Request {
+                values: &values,
+                enabled: &enabled,
+            };
+            let mut solver = One::new(m.finish());
+            let mut random = seeded(1);
+            let mut sum = 0.0;
+            for _ in 0..200 {
+                let drawn = solver
+                    .solve(request, &mut random)
+                    .expect("within the limit");
+                let drawn = drawn.expect("there are solutions");
+                let drawn = drawn.to_vec();
+                assert!(solver.model().accepts(&drawn), "{drawn:?}");
+                sum += drawn[length / 2] as f64;
+            }
+            // The value in the middle of sorted uniform values is near the middle of
+            // the range.
+            let mean = sum / 200.0 / f64::from(u32::MAX);
+            assert!((0.45..0.65).contains(&mean), "{length}: {mean}");
+        }
+    }
 }
 
 #[test]
