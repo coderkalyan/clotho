@@ -26,15 +26,14 @@
 //! let c2 = m.less_equal(len, max_len);
 //! m.constraint(c2);
 //!
-//! let model = m.finish()?;
+//! let model = m.finish();
 //! assert!(model.accepts(&[/* len */ 3, /* kind */ 0, /* max_len */ 10]));
 //! assert!(!model.accepts(&[5, 0, 10]));
-//! # Ok::<(), crv::ModelError>(())
 //! ```
 
 mod evaluate;
 mod model;
 mod width;
 
-pub use model::{ConstraintId, Expr, Model, ModelBuilder, ModelError, OperandError, Variable};
+pub use model::{ConstraintId, Expr, Model, ModelBuilder, Variable};
 pub use width::Width;
