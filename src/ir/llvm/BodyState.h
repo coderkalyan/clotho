@@ -81,10 +81,6 @@ struct FunctionExit {
 // What the instructions of one member have lowered to. A fused group lowers several processes
 // into one LLVM function, each with its own; every other body has one member.
 struct MemberState {
-    // The randomize() session the body begins (RandOp::Begin), and whether the code
-    // being emitted runs between that and its End.
-    llvm::AllocaInst*                   rand_session = nullptr;
-    bool                                rand_open    = false;
     std::vector<Plane>                  values;
     std::vector<std::optional<Guarded>> lvals;
     // The type of every instruction (ir/Typing.h).
@@ -108,7 +104,9 @@ struct MemberState {
     bool       checks_schedule = false;
 };
 
-// `remote` is kNoDisableTarget for purely lexical targets.
+// A scope that an exit has to leave: a targeted block, or an open randomize() session
+// (RandOp::Begin to RandOp::End). `remote` is kNoDisableTarget for purely lexical
+// targets and for a session.
 struct OpenNamedBlock {
     uint32_t          label;
     uint32_t          remote;
@@ -123,6 +121,8 @@ struct OpenNamedBlock {
     // LRM 9.7.
     bool              ends_thread = false;
     llvm::BasicBlock* kill        = nullptr;
+    // A session's token, 0 when it was not begun; null for a block.
+    llvm::AllocaInst* session = nullptr;
 };
 
 // The dump-var touch of the store being serviced, while service_wait_queue

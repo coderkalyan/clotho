@@ -46,6 +46,19 @@ const char* Lowerer::randc_unsupported(const slang::ast::Type& ty) {
     return ty.getBitWidth() > 8 ? "randc wider than 8 bits is not supported" : nullptr;
 }
 
+// The `static rand` / `randc` property that `target` is the whole of, or null: an
+// element or a part of one is not the variable.
+const slang::ast::ClassPropertySymbol* Lowerer::whole_static_rand(const Expression& target) {
+    if (target.kind != ExpressionKind::MemberAccess && target.kind != ExpressionKind::NamedValue) {
+        return nullptr;
+    }
+    const slang::ast::Symbol* sym  = target.getSymbolReference();
+    const auto*               prop = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
+    const bool                rand = prop != nullptr && prop->lifetime == slang::ast::VariableLifetime::Static &&
+                                     prop->randMode != slang::ast::RandMode::None;
+    return rand ? prop : nullptr;
+}
+
 // Why a `static rand` / `randc` property is not randomized, or null when it is.
 // Such a property stays an ordinary variable of its class, and only a use that
 // asks for it to be random reports the reason.
@@ -2018,7 +2031,10 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
             }
         });
     };
-    const auto end = [&] { b.rand_ctl(ir::RandOp::End, {}, l); };
+    const auto end = [&] {
+        const std::array<ir::Operand, 1> args{ session() };
+        b.rand_ctl(ir::RandOp::End, args, l);
+    };
     // Call `act` with the place and type of the handle variable `p` if the call
     // follows it: the one rule of which handles lead to objects, for the walk and
     // for the check of a path.
@@ -2494,8 +2510,8 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
 ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
     const auto                       draw   = [&] { return b.urandom(l); };
     const std::function<ir::Index()> drawer = draw;
-    std::vector<const Expression*>   values;
-    std::vector<const Expression*>   handles;
+    std::vector<const Expression*>   targets;
+    bool                             handles = false;
     for (const Expression* arg : call.arguments()) {
         const Expression& target = arg->kind == ExpressionKind::Assignment
                                      ? arg->as<slang::ast::AssignmentExpression>().left()
@@ -2504,7 +2520,8 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
         if (const char* why = rand_type_unsupported(ty); why != nullptr) {
             unsupported(why);
         }
-        (rand_shape(ty).leaf->isClass() ? handles : values).push_back(&target);
+        handles = handles || rand_shape(ty).leaf->isClass();
+        targets.push_back(&target);
     }
     const auto assign = [&](const Expression& target, const AssignTarget& bound) {
         const slang::ast::Type& ty = target.type->getCanonicalType();
@@ -2515,32 +2532,39 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
         }
     };
     const ir::Index result = b.constant(module_.pool.put_int(lower_type(*call.type), 1), l);
-    if (handles.empty()) {
-        for (const Expression* target : values) {
+    if (!handles) {
+        for (const Expression* target : targets) {
             assign(*target, bind_place(*target, b));
         }
         return result;
     }
 
     const ir::Ref u64 = make_int_type(64, false);
-    // The handles are evaluated once, here, which can call randomize().
+    // Every argument is evaluated here, at the call, which can call randomize(): the
+    // handles to their objects, and a variable to its place, whose indices and objects
+    // are those of the call. Its address is looked up when it is assigned, after the
+    // hooks, which can move it.
     struct Roots {
-        std::optional<ir::Index> object; // a single handle
-        std::optional<ir::Place> array;
-        RandShape                shape;
+        std::variant<ir::Index, ir::Place> handle; // a single one, or an array of them
+        RandShape                          shape;
     };
-    std::vector<Roots> roots;
-    ir::Ref            any_ref = ir::Ref::Invalid;
-    for (const Expression* target : handles) {
+    std::vector<Roots>                                      roots;
+    std::vector<std::pair<const Expression*, AssignTarget>> values;
+    ir::Ref                                                 any_ref = ir::Ref::Invalid;
+    for (const Expression* target : targets) {
         const slang::ast::Type& ty    = target->type->getCanonicalType();
-        Roots                   given = { .shape = rand_shape(ty) };
-        any_ref                       = lower_type(*given.shape.leaf);
-        if (given.shape.dims.empty()) {
-            given.object = lower_expr(*target, b);
-        } else {
-            given.array = std::get<ir::Place>(bind_place(*target, b).storage);
+        RandShape               shape = rand_shape(ty);
+        if (!shape.leaf->isClass()) {
+            values.emplace_back(target, bind_place(*target, b));
+            continue;
         }
-        roots.push_back(std::move(given));
+        any_ref = lower_type(*shape.leaf);
+        if (shape.dims.empty()) {
+            roots.push_back({ .handle = lower_expr(*target, b), .shape = std::move(shape) });
+        } else {
+            roots.push_back(
+              { .handle = std::get<ir::Place>(bind_place(*target, b).storage), .shape = std::move(shape) });
+        }
     }
     const std::array<ir::Operand, 1> seed{ b.convert(draw(), u64, false, l) };
     const ir::Index                  session = b.rand_query(ir::RandOp::BeginScope, seed, u64, l);
@@ -2549,19 +2573,20 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
             const std::array<ir::Operand, 2> args{ session, object };
             b.rand_ctl(ir::RandOp::Root, args, l);
         };
-        if (given.object) {
-            add(*given.object);
+        if (const ir::Index* object = std::get_if<ir::Index>(&given.handle)) {
+            add(*object);
             continue;
         }
-        const TempCell  at = make_temp_cell(u64, "rand_root");
-        const ir::Place k  = at.lv(b, l);
+        const ir::Place array = std::get<ir::Place>(given.handle);
+        const TempCell  at    = make_temp_cell(u64, "rand_root");
+        const ir::Place k     = at.lv(b, l);
         b.assign(k, iconst(u64, 0, b, l), l);
         b.open_region();
         const ir::Index more =
           b.binary(hir::Inst::Tag::ULt, b.load(at.lv(b, l), l), iconst(u64, given.shape.count, b, l), l);
         const ir::ExtraSlice cond = b.close_region();
         b.open_region();
-        add(b.load(rand_element(*given.array, given.shape, b.load(at.lv(b, l), l), b, l), l));
+        add(b.load(rand_element(array, given.shape, b.load(at.lv(b, l), l), b, l), l));
         const ir::ExtraSlice body = b.close_region();
         b.open_region();
         const ir::Place next = at.lv(b, l);
@@ -2570,17 +2595,12 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
         b.loop(cond, more, body, step, /*bottom_test=*/false, l);
     }
     // A static variable that is an argument is assigned by this call, not again as a
-    // variable of one of its objects.
-    std::vector<std::optional<AssignTarget>> bound(values.size());
-    for (size_t k = 0; k < values.size(); ++k) {
-        const slang::ast::Symbol* sym  = values[k]->getSymbolReference();
-        const auto*               prop = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
-        if (prop == nullptr || prop->lifetime != slang::ast::VariableLifetime::Static) {
-            continue;
-        }
-        bound[k] = bind_place(*values[k], b);
-        if (const auto* place = std::get_if<ir::Place>(&bound[k]->storage)) {
-            const std::array<ir::Operand, 2> args{ session, *place };
+    // variable of one of its objects. An element of a static array is assigned as the
+    // argument and again with its array, if an object of the call has it.
+    for (const auto& [target, bound] : values) {
+        const auto* prop = whole_static_rand(*target);
+        if (prop != nullptr && static_rand_unsupported(*prop) == nullptr) {
+            const std::array<ir::Operand, 2> args{ session, b.signal(declare_static_prop(*prop), l) };
             (void)b.rand_query(ir::RandOp::Take, args, u64, l);
         }
     }
@@ -2588,12 +2608,12 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
     b.call(rand_gather(any_ref), token, l);
     // Every pre_randomize has run: the variables of the scope are assigned here, and
     // those of the objects in the other half. (Constraints over both are solved
-    // between the two.) Bound only now, as a hook can move an element's storage.
-    for (size_t k = 0; k < values.size(); ++k) {
-        assign(*values[k], bound[k] ? *bound[k] : bind_place(*values[k], b));
+    // between the two.)
+    for (const auto& [target, bound] : values) {
+        assign(*target, bound);
     }
     b.call(rand_finish(any_ref), token, l);
-    b.rand_ctl(ir::RandOp::End, {}, l);
+    b.rand_ctl(ir::RandOp::End, token, l);
     return result;
 }
 
@@ -2625,8 +2645,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
     // A static property's rand_mode is one flag for all instances (LRM 18.8), so
     // it is read and written where it lives, whatever object names it, and needs
     // no class layout: a static method may be lowered before its class is.
-    if (shared && prop->randMode != slang::ast::RandMode::None &&
-        (target.kind == ExpressionKind::MemberAccess || target.kind == ExpressionKind::NamedValue)) {
+    if (whole_static_rand(target) != nullptr) {
         if (const char* why = static_rand_unsupported(*prop)) {
             unsupported(why);
         }

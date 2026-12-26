@@ -2787,6 +2787,8 @@ Ruled by the LRM judges (Inferred).
   move. Against it, 18.12 presents the function for data "that do not belong to a class".
   Every `pre_randomize()` runs before any argument gets a value, and every `post_randomize()`
   after all have theirs (18.6.2).
+- The indices and objects that select an argument are evaluated at the call too, and every
+  argument is identified by them after the hooks.
 - Handle arguments are evaluated once, at the call: a `pre_randomize()` that assigns a variable
   passed to `std::randomize` does not change which object takes part. 18.12 gives the arguments as
   "the variables that are to be assigned random values", and they are identified when the call is

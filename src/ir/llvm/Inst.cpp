@@ -2079,14 +2079,16 @@ size_t BodyEmitter::block_index(uint32_t label) const {
     internal_error("internal: disable of a block that does not enclose it");
 }
 
-// Unlink open remote-block nodes innermost first on exits that skip the block's end block.
-// Otherwise the reused or freed frame leaves a dangling pointer or cycle.
+// Unlink open remote-block nodes, and end open randomize() sessions, innermost first on
+// exits that skip the block's end block. Otherwise the reused or freed frame leaves a
+// dangling pointer or cycle, and a session keeps its objects alive.
 llvm::BasicBlock* BodyEmitter::leave_blocks(size_t floor, llvm::BasicBlock* to) {
     return leave_from(block_targets_.size(), floor, to);
 }
 
 llvm::BasicBlock* BodyEmitter::leave_from(size_t top, size_t floor, llvm::BasicBlock* to) {
-    while (top > floor && block_targets_[top - 1].remote == kNoDisableTarget) {
+    while (top > floor && block_targets_[top - 1].remote == kNoDisableTarget &&
+           block_targets_[top - 1].session == nullptr) {
         --top;
     }
     if (top <= floor) {
@@ -2103,8 +2105,12 @@ llvm::BasicBlock* BodyEmitter::leave_from(size_t top, size_t floor, llvm::BasicB
     llvm::BasicBlock*                     next = leave_from(top - 1, floor, to);
     llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(landing);
-    emit_disable_unlink(blk.remote, blk.node);
-    b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(design_.disable_node_ty(), blk.node, 5));
+    if (blk.session != nullptr) {
+        emit_rand_end(b_.CreateLoad(b_.getInt64Ty(), blk.session));
+    } else {
+        emit_disable_unlink(blk.remote, blk.node);
+        b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(design_.disable_node_ty(), blk.node, 5));
+    }
     b_.CreateBr(next);
     return landing;
 }

@@ -322,9 +322,6 @@ llvm::Value* DesignEmitter::pend_record_slot() {
 
 void BodyEmitter::emit_finish_exit() {
     has_finish_exit_ = true;
-    if (member_.rand_open) {
-        emit_rand_end();
-    }
     if (!in_subroutine()) {
         if (coro_.has_value()) {
             b_.CreateBr(leave_blocks(0, coro().final_bb));
@@ -337,7 +334,7 @@ void BodyEmitter::emit_finish_exit() {
                 deinit_body_strings();
                 b_.CreateRetVoid();
             }
-            b_.CreateBr(member_.finish_bb);
+            b_.CreateBr(leave_blocks(0, member_.finish_bb));
         }
         return;
     }
@@ -545,16 +542,15 @@ void BodyEmitter::lower_rand(Index i) {
         }
         return result;
     };
-    // One slot a body: it begins one session at a time, and ends it before the next.
+    // The session is left like a targeted block until its End (leave_blocks). The slot
+    // holds 0 where the Begin was not reached.
     const auto begin = [&](llvm::FunctionCallee f, llvm::ArrayRef<llvm::Value*> a) {
-        llvm::Function* const fn = b_.GetInsertBlock()->getParent();
-        if (member_.rand_session == nullptr || member_.rand_session->getFunction() != fn) {
-            member_.rand_session = entry_alloca(b_.getInt64Ty(), "rand.session");
-            LlvmBuilder ab(member_.rand_session->getParent(), std::next(member_.rand_session->getIterator()));
-            ab.CreateStore(ab.getInt64(0), member_.rand_session);
-        }
-        b_.CreateStore(call(f, a), member_.rand_session);
-        member_.rand_open = true;
+        llvm::AllocaInst* const slot = entry_alloca(b_.getInt64Ty(), "rand.session");
+        LlvmBuilder             ab(slot->getParent(), std::next(slot->getIterator()));
+        ab.CreateStore(ab.getInt64(0), slot);
+        b_.CreateStore(call(f, a), slot);
+        block_targets_.push_back(
+          { .label = UINT32_MAX, .remote = kNoDisableTarget, .node = nullptr, .end = nullptr, .session = slot });
     };
     switch (info.op) {
         case RandOp::Names: {
@@ -580,8 +576,10 @@ void BodyEmitter::lower_rand(Index i) {
             begin(RUNTIME_FN(rt_rand_begin_scope), { word(0) });
             return;
         case RandOp::End:
-            emit_rand_end();
-            member_.rand_open = false;
+            assert(!block_targets_.empty() && block_targets_.back().session != nullptr && "a session is open");
+            emit_rand_end(word(0));
+            b_.CreateStore(b_.getInt64(0), block_targets_.back().session);
+            block_targets_.pop_back();
             return;
         case RandOp::Next:
             call(RUNTIME_FN(rt_rand_next), { word(0) });
@@ -634,9 +632,8 @@ void BodyEmitter::lower_rand(Index i) {
     }
 }
 
-// End the randomize() session this body has open.
-void BodyEmitter::emit_rand_end() {
-    b_.CreateCall(RUNTIME_FN(rt_rand_end), { b_.CreateLoad(b_.getInt64Ty(), member_.rand_session) });
+void BodyEmitter::emit_rand_end(llvm::Value* session) {
+    b_.CreateCall(RUNTIME_FN(rt_rand_end), { session });
 }
 
 void BodyEmitter::lower_cover_query(Index i) {

@@ -50,7 +50,7 @@ struct Session {
     ankerl::unordered_dense::set<const void*> assigned;  // static variables already assigned
     std::array<uint64_t, 4>                   own_rng{}; // the generator of a std::randomize call
     std::optional<uint64_t*>                  rng;       // the called object's
-    const uint64_t*                           names      = nullptr; // what the call's arguments name, if it has any
+    std::optional<const uint64_t*>            names;     // what the call's arguments name
     uint64_t                                  answer     = 0;       // what the handle last asked about leads to
     uint32_t                                  roots      = 0;       // links that are roots
     uint32_t                                  next_root  = 0;       // the first root the walk has not followed
@@ -110,7 +110,7 @@ Session& open_session() {
     reset(s.left_out);
     reset(s.assigned);
     s.rng   = std::nullopt;
-    s.names = nullptr;
+    s.names = std::nullopt;
     return s;
 }
 
@@ -124,7 +124,9 @@ extern "C" uint64_t rt_rand_begin(const uint64_t* names, uint64_t object, uint64
     Session& s = open_session();
     add_root(s, object);
     s.rng   = rng;
-    s.names = names;
+    if (names != nullptr) {
+        s.names = names;
+    }
     return g_depth;
 }
 
@@ -250,13 +252,14 @@ extern "C" void rt_rand_link(uint64_t token, uint64_t object, uint32_t key, uint
 // they do for the object it is called on (LRM 18.11).
 extern "C" uint64_t rt_rand_named(uint64_t token, uint64_t object) {
     const Session& s = session(token);
-    return s.names != nullptr && object == s.links[0].object ? 1 : 0;
+    return s.names && object == s.links[0].object ? 1 : 0;
 }
 
 // Word `index` of what the arguments name, among object or static variables.
 extern "C" uint64_t rt_rand_names(uint64_t token, uint32_t shared, uint32_t index) {
-    const uint64_t* const names = session(token).names;
-    assert(names != nullptr && "a call with arguments");
+    const Session& s = session(token);
+    assert(s.names && "a call with arguments");
+    const uint64_t* const names = *s.names;
     if (index >= names[shared]) {
         return 0;
     }

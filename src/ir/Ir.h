@@ -1266,8 +1266,8 @@ struct ClassResetInfo {
 
 // Which step of a randomize() session a rand_query / rand_ctl performs (LRM 18.5.8,
 // runtime/Randomize.cpp). A session token is the 64-bit result of Begin or BeginScope;
-// every other op but Names takes it first, except End, which ends the one the body began
-// (and the backend ends it too on every other way out of the body). u32-wide so RandInfo
+// every other op but Names takes it first. A body ends its sessions in the reverse order
+// of their Begin, and the backend ends them too on every other way out of it. u32-wide so RandInfo
 // has no padding.
 enum class RandOp : uint32_t {
     // RandQuery.
@@ -1291,7 +1291,7 @@ enum class RandOp : uint32_t {
     Answer,   // (session, object): what the handle asked about leads to
     LeaveOut, // (session, static variable's lvalue): no argument names it
     SwapRng,  // (session, generator's lvalue): exchange with the call's
-    End,      // (): end the session the body began
+    End,      // (session): end the session the body began last
 };
 
 // Extra payload for the two randomization session tags.

@@ -2014,6 +2014,8 @@ private:
 
     const char* randc_unsupported(const slang::ast::Type& ty);
 
+    static const slang::ast::ClassPropertySymbol* whole_static_rand(const Expression& target);
+
     const char* static_rand_unsupported(const slang::ast::ClassPropertySymbol& prop);
 
     ModeBit    object_mode(const ClassRand& rd,

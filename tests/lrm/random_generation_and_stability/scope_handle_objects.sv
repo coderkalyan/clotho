@@ -17,11 +17,17 @@ class Item;
   endfunction
 endclass
 
+// No randc variable, whose use of the generator the LRM leaves open.
+class Plain;
+  rand int v;
+endclass
+
 module top;
   Item one = new;
   Item x, y, none;
   Item arr [3];
   Item held_arr [3];
+  Plain plain [3];
   int ok, old_arr [3];
   bit [2:0] changed_arr;
   bit [15:0] seen;
@@ -56,19 +62,20 @@ module top;
     $display("array: ok=%0d changed=%b same=%0d pre=%0d %0d %0d", ok, changed_arr,
              arr == held_arr, arr[0].pre, arr[1].pre, arr[2].pre);
 
-    arr[2].srandom(6);
-    void'(arr[2].randomize());
-    expected = arr[2].v;
-    arr[2].srandom(6);
-    void'(std::randomize(arr));
-    void'(arr[2].randomize());
-    $display("object rng: %0d", arr[2].v == expected);
+    foreach (plain[i]) plain[i] = new;
+    plain[2].srandom(6);
+    void'(plain[2].randomize());
+    expected = plain[2].v;
+    plain[2].srandom(6);
+    void'(std::randomize(plain));
+    void'(plain[2].randomize());
+    $display("object rng: %0d", plain[2].v == expected);
 
     process::self().srandom(9);
-    void'(std::randomize(arr));
-    first = arr[0].v;
+    void'(std::randomize(plain));
+    first = plain[0].v;
     process::self().srandom(9);
-    void'(std::randomize(arr));
-    $display("thread rng: %0d", arr[0].v == first);
+    void'(std::randomize(plain));
+    $display("thread rng: %0d", plain[0].v == first);
   end
 endmodule
