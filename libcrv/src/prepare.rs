@@ -17,7 +17,7 @@ use crate::model::{BlockId, ConstraintId, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::random::{SplitMix64, Uniform};
 use crate::request::{Request, Value};
-use crate::settle::{self, InvalidConstraint, Unsettled, Within, settle_within};
+use crate::settle::{self, Unsettled, Within, settle_within};
 use crate::soft;
 use crate::steps::{self, Drawing, Drawn, Inexact, is_ordered, is_weighted};
 
@@ -506,8 +506,6 @@ pub(crate) enum Prepared {
     Invalid(ConstraintId),
     /// A constraint is false whatever the random variables are.
     False,
-    /// A weight or bound of this constraint's distribution is an error.
-    InvalidWeight(ConstraintId),
     /// Narrowing finds that there is no solution.
     Unsatisfiable,
     Open(Box<Open>),
@@ -662,10 +660,7 @@ impl Open {
             }
         }
         let constraints = &constraints;
-        let choices = match dist::choices(model, call.request, &component.dists, states, &dropped) {
-            Ok(choices) => choices,
-            Err(InvalidConstraint(constraint)) => return Prepared::InvalidWeight(constraint),
-        };
+        let choices = dist::choices(model, call.request, &component.dists, states, &dropped);
         // Under a `disable soft` whose condition can be undefined, the condition of
         // a soft distribution cannot say when exactly its weights apply.
         let unsure = choices.iter().any(|choice| {

@@ -3,6 +3,8 @@
 //! Solving in steps against enumeration: the exact distribution of one try of a
 //! step, the search for completions, and the frequencies of whole calls.
 
+use crate::reference::settle;
+use crate::settle::Open;
 use std::collections::BTreeMap;
 
 use super::*;
@@ -12,17 +14,11 @@ use crate::model::{DistItem, DistRange, ModelBuilder, Per, Variable};
 use crate::random::Uniform;
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, group_solutions};
 use crate::search::{Found, groups_of, search};
-use crate::settle::{Settled, settle};
 use crate::solver::SolveError;
 use crate::width::Width;
 
 fn narrow(model: &Model, request: Request) -> Option<Narrowed> {
-    let Ok(Settled::Open {
-        values,
-        constraints,
-        ..
-    }) = settle(model, request)
-    else {
+    let Ok(Some((values, Open { constraints, .. }))) = settle(model, request) else {
         return None;
     };
     Narrowed::new(model, &values, &constraints, &mut Budget::default())

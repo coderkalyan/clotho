@@ -4,6 +4,8 @@
 //! walked, and every solution of the group has to come out with the probability
 //! `1 / U` and nothing else may come out (18.5.9).
 
+use crate::reference::settle;
+use crate::settle::Open;
 use std::collections::BTreeMap;
 
 use super::direct::Cuts;
@@ -16,7 +18,6 @@ use crate::reference::{Problem, SplitMix64, group_solutions, require};
 use crate::request::{Request, Value};
 use crate::rules::Domain;
 use crate::set::Set;
-use crate::settle::{Settled, settle};
 use crate::width::Width;
 
 /// The most leaves a tree may have to be walked.
@@ -155,12 +156,7 @@ pub(crate) fn check_tree(tree: &Tree, solutions: &[Vec<u64>], bound: u128) -> Re
 /// One call, narrowed. `None` if settling or narrowing finds no solution, or a
 /// constraint is invalid.
 fn narrow(model: &Model, request: Request) -> Option<Narrowed> {
-    let Ok(Settled::Open {
-        values,
-        constraints,
-        ..
-    }) = settle(model, request)
-    else {
+    let Ok(Some((values, Open { constraints, .. }))) = settle(model, request) else {
         return None;
     };
     Narrowed::new(model, &values, &constraints, &mut Budget::default())

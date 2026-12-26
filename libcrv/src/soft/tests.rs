@@ -7,7 +7,8 @@ use crate::budget::Budget;
 use crate::model::{BlockId, DistItem, DistRange, ModelBuilder, Per, Variable};
 use crate::reference::One;
 use crate::reference::SplitMix64;
-use crate::settle::{Settled, settle};
+use crate::reference::settle;
+use crate::settle::Open;
 use crate::solver::SolveError;
 use crate::width::Width;
 
@@ -331,7 +332,7 @@ fn chunks_keep_what_one_at_a_time_keeps() {
             values: &[Value::Random; 2],
             enabled: &[true],
         };
-        let Ok(Settled::Open { values, soft, .. }) = settle(&model, request) else {
+        let Ok(Some((values, Open { soft, .. }))) = settle(&model, request) else {
             panic!("only soft constraints");
         };
         let mut one_at_a_time = Vec::new();

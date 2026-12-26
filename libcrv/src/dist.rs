@@ -20,7 +20,6 @@
 use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::request::{Request, Value};
 use crate::set::{Range, gaps};
-use crate::settle::InvalidConstraint;
 use crate::width::Width;
 
 /// One distribution of a call whose expression depends on random variables.
@@ -63,15 +62,14 @@ pub(crate) struct Item {
 }
 
 /// Those of the distributions at the positions `dists` of [`Model::dists`] that apply
-/// in a call, given the value of each expression from settling. The error is a
-/// distribution whose weights or bounds are an error.
+/// in a call, given the value of each expression from settling.
 pub(crate) fn choices(
     model: &Model,
     request: Request,
     dists: &[usize],
     values: &[Value],
     dropped: &[bool],
-) -> Result<Vec<Choice>, InvalidConstraint> {
+) -> Vec<Choice> {
     let mut choices = Vec::new();
     for dist in dists.iter().map(|&at| &model.dists()[at]) {
         if dropped[dist.constraint.index()] {
@@ -127,7 +125,7 @@ pub(crate) fn choices(
             input_variables,
         });
     }
-    Ok(choices)
+    choices
 }
 
 /// The items of the distribution of a constraint that have a weight above 0, given

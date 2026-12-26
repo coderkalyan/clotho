@@ -484,8 +484,7 @@ fn draw(
     let outcomes = found.prepared();
     // Of the errors and the proofs that there is no solution, the first in this order
     // counts, whichever component it is from: a `disable soft` with an error, an
-    // invalid constraint, a circular order, a constraint that is false, an invalid
-    // weight or bound, narrowing.
+    // invalid constraint, a circular order, a constraint that is false, narrowing.
     let disable = outcomes.clone().filter_map(|prepared| match prepared {
         Prepared::InvalidDisable(at) => Some(*at),
         _ => None,
@@ -520,12 +519,6 @@ fn draw(
         .any(|prepared| matches!(prepared, Prepared::False))
     {
         return Ok(None);
-    }
-    if let Some(error) = first(|prepared| match prepared {
-        Prepared::InvalidWeight(constraint) => Some(*constraint),
-        _ => None,
-    }) {
-        return Err(error);
     }
     let mut inexact = Inexact::default();
     for prepared in outcomes.clone() {

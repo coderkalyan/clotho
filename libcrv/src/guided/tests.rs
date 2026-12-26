@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+use crate::reference::settle;
+use crate::settle::Open;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
@@ -8,7 +10,6 @@ use crate::model::{Model, ModelBuilder};
 use crate::random::{SplitMix64, Uniform};
 use crate::reference::{Answer, One, answer, require};
 use crate::request::{Request, Value};
-use crate::settle::{Settled, settle};
 use crate::width::Width;
 
 fn width(bits: u32) -> Width {
@@ -23,12 +24,7 @@ fn narrow(model: &Model) -> Narrowed {
         values: &values,
         enabled: &enabled,
     };
-    let Ok(Settled::Open {
-        values,
-        constraints,
-        ..
-    }) = settle(model, request)
-    else {
+    let Ok(Some((values, Open { constraints, .. }))) = settle(model, request) else {
         panic!("something is left to solve");
     };
     let narrowed = Narrowed::new(model, &values, &constraints, &mut Budget::default());
