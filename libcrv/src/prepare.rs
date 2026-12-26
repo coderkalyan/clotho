@@ -42,6 +42,9 @@ pub(crate) struct First {
     /// For linked distributions, the first of them: their table, `None` if they are
     /// taken one after the other, and the work it took.
     tables: Vec<(ConstraintId, Option<Table>, u64)>,
+    /// For a group of which no distribution acts in the first step, by its first
+    /// variable: the plan of that step.
+    plans: Vec<(Expr, Plan)>,
 }
 
 impl First {
@@ -58,11 +61,18 @@ impl First {
         found.map(|(_, table, work)| (table.as_ref(), *work))
     }
 
+    /// The plan of the first step of the group that begins with `variable`.
+    pub(crate) fn plan(&self, variable: Expr) -> Option<&Plan> {
+        let found = self.plans.iter().find(|(of, _)| *of == variable);
+        found.map(|(_, plan)| plan)
+    }
+
     fn size(&self) -> usize {
+        let plans = self.plans.iter().map(|(_, plan)| plan.size());
         let items = self.items.iter().map(|(_, items)| items.len());
         let tables = self.tables.iter().flat_map(|table| &table.1);
         let tuples = tables.map(|(tuples, _)| tuples.len());
-        items.sum::<usize>() / 4 + tuples.sum::<usize>()
+        plans.sum::<usize>() + items.sum::<usize>() / 4 + tuples.sum::<usize>()
     }
 
     fn new(
@@ -100,6 +110,10 @@ impl First {
             };
             let dists = drawing.due(narrowed, group, choices);
             let Some(&choice) = dists.first() else {
+                let (checks, _) = drawing.split_step(narrowed, group);
+                if let Some(plan) = Plan::new(model, narrowed, &checks) {
+                    first.plans.push((group.variables[0], plan));
+                }
                 continue;
             };
             // A condition, bound or weight that is not decided is drawn first.
