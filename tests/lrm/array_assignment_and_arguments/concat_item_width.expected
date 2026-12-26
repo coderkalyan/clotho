@@ -1,2 +1,6 @@
-sum: 44
-unsized one: 1
+fixed: 44 1
+dynamic: 55
+queue: 44 1
+return: 44 1
+argument: 44
+parameter: 44 1

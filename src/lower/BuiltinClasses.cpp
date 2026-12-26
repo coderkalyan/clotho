@@ -43,7 +43,7 @@ ir::Ref Lowerer::lower_process_class(const slang::ast::ClassType& clt) {
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
     if (class_depth_ == 1) {
-        drain_rand_bodies();
+        drain_class_bodies();
     }
     return ref;
 }
@@ -78,7 +78,7 @@ ir::Ref Lowerer::lower_semaphore_class(const slang::ast::ClassType& clt) {
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
     if (class_depth_ == 1) {
-        drain_rand_bodies();
+        drain_class_bodies();
     }
     return ref;
 }
@@ -240,7 +240,7 @@ ir::Ref Lowerer::lower_mailbox_class(const slang::ast::ClassType& clt) {
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
     if (class_depth_ == 1) {
-        drain_rand_bodies();
+        drain_class_bodies();
     }
     return ref;
 }
@@ -323,7 +323,7 @@ ir::Ref Lowerer::lower_weak_class(const slang::ast::ClassType& clt) {
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
     if (class_depth_ == 1) {
-        drain_rand_bodies();
+        drain_class_bodies();
     }
     abandon.committed = true;
     return ref;
