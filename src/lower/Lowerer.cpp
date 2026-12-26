@@ -88,6 +88,16 @@ ir::Index Lowerer::lower_index(const Expression& e, hir::Builder& b) {
     return i;
 }
 
+ir::Index Lowerer::lower_index_as(const Expression& e, ir::Ref type, hir::Builder& b) {
+    const ir::Index i = coerce(lower_expr(e, b), *e.type, type, b, loc(e));
+    b.set_end(i, to_source_loc(e.sourceRange.end()));
+    return i;
+}
+
+ir::Index Lowerer::lower_string_index(const Expression& e, hir::Builder& b) {
+    return lower_index_as(e, make_int_type(32, false), b);
+}
+
 ir::Index Lowerer::as_signed_number(ir::Index v, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l) {
     if (t.isSigned()) {
         return v;

@@ -268,7 +268,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 // s[i] reads the byte at i, 0 when out of range — identical to
                 // getc (LRM 6.16.3).
                 const ir::Index str = b.load(lower_lvalue(es.value(), b, Access::Read), l);
-                return b.binary(hir::Inst::Tag::StrGetc, str, lower_index(es.selector(), b), l);
+                return b.binary(hir::Inst::Tag::StrGetc, str, lower_string_index(es.selector(), b), l);
             }
             if (auto c = try_lower_constant_select(expr, b, l)) {
                 return *c;
@@ -2254,7 +2254,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
                 }
                 const ir::Place chr = make_arg_temp(lower_type(*expr.type), b, l);
                 const ir::Index str = b.load(lower_lvalue(es.value(), b, Access::Read), l);
-                b.assign(chr, b.binary(hir::Inst::Tag::StrGetc, str, lower_index(es.selector(), b), l), l);
+                b.assign(chr, b.binary(hir::Inst::Tag::StrGetc, str, lower_string_index(es.selector(), b), l), l);
                 return chr;
             }
             const ir::Place base = lower_lvalue(es.value(), b, access);

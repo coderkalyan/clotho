@@ -18,9 +18,9 @@ void BodyEmitter::lower_region(std::span<const Index> region) {
         try {
             const bool guarded                      = member_.caller != CallerKind::Allowed || member_.checks_schedule;
             const std::optional<llvm::Value*> outer = guarded ? emit_schedule_guard(i) : std::nullopt;
-            caller_outer_                           = outer.value_or(nullptr);
+            caller_outer_                           = outer;
             lower_inst(i);
-            caller_outer_ = nullptr;
+            caller_outer_.reset();
             // Every snapshot is released by the instruction that takes it, unless it never ran.
             str_chg_open_.clear();
             if (outer) {
@@ -842,25 +842,20 @@ void BodyEmitter::lower_inst(Index i) {
             // Deliberate deviation from LRM 11.4.12.1: runtime count supported; negative refused.
             llvm::Constant* site = alloc_site_global(loc_text(i), "string replication");
             if (type_of(p.binary.r).four_state) {
-                auto* fn   = b_.GetInsertBlock()->getParent();
-                auto* bad  = llvm::BasicBlock::Create(ctx_, "strrepl.xz", fn);
-                auto* cont = llvm::BasicBlock::Create(ctx_, "strrepl.ok", fn);
-                auto* br   = b_.CreateCondBr(any_unknown(p.binary.r), bad, cont);
-                br->setMetadata(llvm::LLVMContext::MD_prof,
-                                llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
-                b_.SetInsertPoint(bad);
-                end_failed(FaultKind::BadSize, [&] {
-                    llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-                    return b_.CreateCall(RUNTIME_FN(rt_string_repl_invalid),
-                                         { b_.getInt64(0), b_.getInt32(1), site, now });
-                });
-                b_.SetInsertPoint(cont);
+                check(
+                  FaultKind::BadSize,
+                  Outside::Fatal,
+                  { .failed = "strrepl.xz", .passed = "strrepl.ok", .fails_if = true },
+                  [&] { return any_unknown(p.binary.r); },
+                  [&] {
+                      llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+                      return b_.CreateCall(RUNTIME_FN(rt_string_repl_invalid),
+                                           { b_.getInt64(0), b_.getInt32(1), site, now });
+                  });
             }
             llvm::Value* n = cast(must_of(p.binary.r), 64, true);
-            // A negative multiplier is otherwise found by the runtime.
-            if (in_attempt()) {
-                fail_attempt_unless(b_.CreateICmpSGE(n, b_.getInt64(0)), FaultKind::BadSize);
-            }
+            // Outside an `attempt` the runtime finds a negative multiplier.
+            check_attempt(FaultKind::BadSize, [&] { return b_.CreateICmpSGE(n, b_.getInt64(0)); });
             b_.CreateCall(RUNTIME_FN(rt_string_repl), { str_of(i), str_of(p.binary.l), n, site });
             return;
         }

@@ -2447,7 +2447,7 @@ ir::Index Lowerer::lower_string_method(std::string_view name, const CallExpressi
     }
     if (name == "getc" && args.size() == 2) {
         const ir::Index s = recv();
-        const ir::Index i = lower_index(*args[1], b);
+        const ir::Index i = lower_string_index(*args[1], b);
         return b.binary(T::StrGetc, s, i, l);
     }
     if (name == "toupper") {
@@ -2474,7 +2474,7 @@ ir::Index Lowerer::lower_string_method(std::string_view name, const CallExpressi
     }
     if (name == "putc" && args.size() == 3) {
         const ir::Place str = lower_lvalue(*args[0], b, Access::Write);
-        const ir::Index idx = lower_index(*args[1], b);
+        const ir::Index idx = lower_string_index(*args[1], b);
         return b.str_putc(str, idx, lower_expr(*args[2], b), l);
     }
     if (name == "atoi") {

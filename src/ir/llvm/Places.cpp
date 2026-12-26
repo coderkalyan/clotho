@@ -98,20 +98,20 @@ Guarded BodyEmitter::const_part_place(Guarded lv, const PartSelect& ps) {
     const uint32_t     outer_width = lv.width;
     lv.bit_off                     = b_.CreateAdd(lv.bit_off, b_.getInt64(static_cast<int32_t>(ps.lsb)));
     lv.width                       = ps.msb - ps.lsb + 1;
-    // A constant part-select has no verdict for --sanitize=bounds, but it can leave an `attempt`.
-    if (in_attempt()) {
-        const auto first = static_cast<int64_t>(static_cast<int32_t>(ps.lsb));
-        fail_attempt_unless(b_.getInt1(first >= 0 && first + lv.width <= outer_width), FaultKind::Index);
-    }
     // LRM 11.5.1.
-    if (!resolve_constant_select(lv, cbase, outer_width, b_.getFalse())) {
+    std::optional<SelectVerdict> sv = resolve_constant_select(lv, cbase, outer_width, b_.getFalse());
+    if (!sv) {
         const auto first = static_cast<int64_t>(static_cast<int32_t>(ps.lsb));
         if (first < 0 || first + lv.width > outer_width) {
-            set_select_bounds(lv, cbase, outer_width, lv.width, b_.getFalse());
+            sv = set_select_bounds(lv, cbase, outer_width, lv.width, b_.getFalse());
         } else if (lv.masked() && lv.width != outer_width) {
             // Stacked on a bounds-checked dynamic select, a write must narrow the inherited mask.
             lv.range_mask_outer = true;
         }
+    }
+    // --sanitize=bounds reports no constant part-select.
+    if (sv) {
+        check_attempt(FaultKind::Index, [&] { return sv->fully; });
     }
     return lv;
 }
@@ -285,15 +285,16 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
         slot = find();
         // LRM 7.8.6, 7.9.11. The access of an entry that is not there, with no default of the
         // user's to stand for it. Events can also have the default that reads make.
-        if (key && in_attempt()) {
-            llvm::Value* there = b_.CreateIsNotNull(slot);
-            if (types::has_ctor_leaf(mod_.pool, elem)) {
+        if (key) {
+            check_attempt(FaultKind::Index, [&]() -> llvm::Value* {
+                if (!types::has_ctor_leaf(mod_.pool, elem)) {
+                    return b_.CreateIsNotNull(slot);
+                }
                 llvm::Value* const exists = key_call(
                   k, k.raw ? RUNTIME_FN(rt_assoc_exists_raw) : RUNTIME_FN(rt_assoc_exists), { handle, k.ptr, k.desc });
                 llvm::Value* const given = b_.CreateCall(RUNTIME_FN(rt_assoc_default_given), { handle });
-                there                    = b_.CreateICmpNE(b_.CreateOr(exists, given), b_.getInt32(0));
-            }
-            fail_attempt_unless(there, FaultKind::Index);
+                return b_.CreateICmpNE(b_.CreateOr(exists, given), b_.getInt32(0));
+            });
         }
         if (makes_default) {
             slot = pointer_if(b_.CreateIsNull(slot), dflt, slot);
