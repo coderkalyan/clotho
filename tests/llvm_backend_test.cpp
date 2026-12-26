@@ -1322,6 +1322,95 @@ TEST_CASE("%t of a negative operand prints its sign in a constant and in a runti
 
 // LRM 21.2.1.3 gives the display rules for an unknown or high-impedance value only
 // for %d, %h/%x/%o and %b, and says nothing for %t (docs/LRM_NOTES.md, note 41). A
+// LRM Table 20-3, 3.14.3, 20.4.3: constant $sformatf("%t", ...) uses the global time
+// precision, width 20 (unless overridden), 0 fractional digits, and rounds once ties away from zero.
+TEST_CASE("constant $sformatf %t uses scope unit and global precision") {
+    const std::string out = run_capture(R"(
+        `timescale 1ns/1ps
+        module t;
+          localparam string C = $sformatf("%t", 1.0625);
+          localparam string CN = $sformatf("%0t", -1.0625);
+          localparam string CZ = $sformatf("%0t", -0.0004);
+          localparam string CL = $sformatf("%-8t", 2);
+          localparam string CI = $sformatf("%0t", -5);
+          localparam string CU = $sformatf("%0t", 4'hf);
+          localparam string CX = $sformatf("%0t", 4'bxxxx);
+          localparam string CPX = $sformatf("%0t", 4'b1x01);
+          localparam string CPZ = $sformatf("%0t", 4'b1z01);
+          localparam string CO = $sformatf("%0t", 64'h8000_0000_0000_0000);
+          localparam string CS = $sformatf("%0t", 64'sh8000_0000_0000_0000);
+          initial begin
+            $display("[%s]", C);
+            $display("[%t]", 1.0625);
+            $display("[%s] [%0t]", CN, -1.0625);
+            $display("[%s] [%0t]", CZ, -0.0004);
+            $display("[%s] [%-8t]", CL, 2);
+            $display("[%s] [%0t]", CI, -5);
+            $display("[%s] [%0t]", CU, 4'hf);
+            $display("[%s] [%0t]", CX, 4'bxxxx);
+            $display("[%s] [%0t]", CPX, 4'b1x01);
+            $display("[%s] [%0t]", CPZ, 4'b1z01);
+            $display("[%s] [%0t]", CO, 64'h8000_0000_0000_0000);
+            $display("[%s] [%0t]", CS, 64'sh8000_0000_0000_0000);
+          end
+        endmodule
+    )");
+    CHECK(out == "[                1063]\n"
+                 "[                1063]\n"
+                 "[-1063] [-1063]\n"
+                 "[0] [0]\n"
+                 "[2000    ] [2000    ]\n"
+                 "[-5000] [-5000]\n"
+                 "[15000] [15000]\n"
+                 "[x] [x]\n"
+                 "[X] [X]\n"
+                 "[Z] [Z]\n"
+                 "[9223372036854775807000] [9223372036854775807000]\n"
+                 "[-9223372036854775807000] [-9223372036854775807000]\n");
+
+    const std::string wide_scale = run_capture(R"(
+        `timescale 100s/1fs
+        module t;
+          localparam string C = $sformatf("%0t", 93);
+          localparam string CR = $sformatf("%0t", 93.0);
+          initial $display("[%s] [%0t] [%s] [%0t]", C, 93, CR, 93.0);
+        endmodule
+    )");
+    CHECK(wide_scale == "[9300000000000000000] [9300000000000000000] "
+                        "[9300000000000000000] [9300000000000000000]\n");
+
+    const std::string single_round = run_capture(R"(
+        `timescale 1ns/1ps
+        module t;
+          localparam string CT = $sformatf("%0t", 1.0005);
+          initial $display("[%s] [%0t]", CT, 1.0005);
+        endmodule
+    )");
+    CHECK(single_round == "[1000] [1000]\n");
+}
+
+TEST_CASE("constant $sformatf %t uses global precision from another module and unitless mode") {
+    const std::string timed = run_capture(R"(
+        `timescale 1ns/1ns
+        module a;
+          localparam string C = $sformatf("%0t", 1.0625);
+          initial $display("[%s] [%0t]", C, 1.0625);
+        endmodule
+        `timescale 1ns/1ps
+        module b;
+        endmodule
+    )");
+    CHECK(timed == "[1063] [1063]\n");
+
+    const std::string unitless = run_capture(R"(
+        module u;
+          localparam string C = $sformatf("%0t", 2.5);
+          initial $display("[%s] [%0t]", C, 2.5);
+        endmodule
+    )");
+    CHECK(unitless == "[3] [3]\n");
+}
+
 // %t operand with an x or z bit used to print its known bits as a time: x as 0,
 // `8'b0000_1x01` as 9 units. It now prints the one character %d prints for it, `x`
 // when every bit is x, `z` when every bit is z, `X` when some are x, `Z` when some

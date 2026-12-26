@@ -380,10 +380,9 @@ fn more_distinct_values_than_there_are_have_no_solution() {
     assert_eq!(solve(&mut solver, request, 1), Ok(None));
 }
 
-/// Forty terms with a total of 1000 have more than 2^128 combinations, so that no
-/// table is built for them. There are solutions, so `None` is wrong.
+/// Forty terms with a total of 1000 have more than 2^128 ways to be cut.
 #[test]
-fn a_sum_beyond_the_table_is_never_without_solution() {
+fn a_sum_with_more_ways_than_a_number_holds_is_solved() {
     let mut m = ModelBuilder::new();
     let x: Vec<_> = (0..40).map(|_| m.variable(width(16)).expr()).collect();
     let wide: Vec<_> = x.iter().map(|&x| m.zero_extend(x, width(32))).collect();
@@ -397,12 +396,10 @@ fn a_sum_beyond_the_table_is_never_without_solution() {
         enabled: &[true],
     };
     for seed in 0..20 {
-        match solve(&mut solver, request, seed) {
-            Ok(Some(values)) => assert!(solver.model().accepts(&values)),
-            // Without a table only one term is computed, and the others rarely add
-            // up to at most the total.
-            other => assert_eq!(other, Err(SolveError::LimitReached)),
-        }
+        let values = solve(&mut solver, request, seed)
+            .expect("cut")
+            .expect("solutions");
+        assert!(solver.model().accepts(&values));
     }
 }
 

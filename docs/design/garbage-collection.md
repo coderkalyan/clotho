@@ -32,8 +32,8 @@ configuration does not.
   not store a handle (both assertable).
 - Alive means exactly: a handle in design state or a static property; in a live
   coroutine frame; in a live element of a traced container (assoc keys
-  included); in a live class body; in a registered runtime staging image; a
-  pending detached event trigger; an outstanding `ref` or interior pointer.
+  included); in a live class body; in a nonblocking update that waits, as a value or as
+  the event it triggers; an outstanding `ref` or interior pointer.
 
 ## Guiding decisions
 

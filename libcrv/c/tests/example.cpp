@@ -9,6 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
 
 #define CHECK(condition)                                                               \
   do {                                                                                 \
@@ -23,90 +26,139 @@ namespace {
 using crv::Builder;
 using crv::Expr;
 
-// One operator applied to two variables, to see that each method takes operands of
-// the widths of its operator and gives a result of the width of its operator.
+using Bytes = std::vector<std::uint8_t>;
+
+// The bytes of the model of a builder of crv.h, which is freed.
+Bytes finished(CrvBuilder *builder) {
+  CrvBytes bytes{};
+  CHECK(crv_builder_finish(builder, &bytes));
+  Bytes result(bytes.data, bytes.data + bytes.length);
+  crv_bytes_free(bytes);
+  crv_builder_free(builder);
+  return result;
+}
+
+// A method of the wrapper and the call of crv.h that it stands for, applied to two
+// variables.
 struct Case {
   Expr (*apply)(Builder &, Expr, Expr);
-  std::uint32_t a_width, b_width, width;
+  CrvExpr (*direct)(CrvBuilder *, CrvExpr, CrvExpr);
+  std::uint32_t x_width, y_width;
 };
 
-#define BINARY(name, a_width, width)                                                   \
-  Case { [](Builder &m, Expr x, Expr y) { return m.name(x, y); }, a_width, a_width, width }
-#define OTHER(a_width, b_width, width, ...)                                            \
+#define OPERATION(x_width, y_width, wrapped, direct)                                   \
   Case {                                                                               \
     [](Builder &m, [[maybe_unused]] Expr x, [[maybe_unused]] Expr y) {                 \
-      return __VA_ARGS__;                                                              \
+      return m.wrapped;                                                                \
     },                                                                                 \
-        a_width, b_width, width                                                        \
+        [](CrvBuilder *b, [[maybe_unused]] CrvExpr x, [[maybe_unused]] CrvExpr y) {    \
+          return direct;                                                               \
+        },                                                                             \
+        x_width, y_width                                                               \
   }
+#define BINARY(name, number, x_width, y_width)                                         \
+  OPERATION(x_width, y_width, name(x, y), crv_builder_binary(b, number, x, y))
 
 void operators() {
+  static const crv::Range ranges[] = {{0, 1}, {10, 12}};
+  static const crv::SignedRange signed_ranges[] = {{-6, -4}};
+  static const std::uint64_t entries[] = {5, 6, 7, 8};
   const Case cases[] = {
-      BINARY(add, 4, 4),
-      BINARY(subtract, 4, 4),
-      BINARY(multiply, 4, 4),
-      BINARY(divide_unsigned, 4, 4),
-      BINARY(remainder_unsigned, 4, 4),
-      BINARY(divide_signed, 4, 4),
-      BINARY(remainder_signed, 4, 4),
-      BINARY(and_, 4, 4),
-      BINARY(or_, 4, 4),
-      BINARY(xor_, 4, 4),
-      BINARY(shift_left, 4, 4),
-      BINARY(shift_right, 4, 4),
-      BINARY(shift_right_signed, 4, 4),
-      BINARY(concat, 4, 8),
-      BINARY(equal, 4, 1),
-      BINARY(not_equal, 4, 1),
-      BINARY(less, 4, 1),
-      BINARY(less_signed, 4, 1),
-      BINARY(less_equal, 4, 1),
-      BINARY(less_equal_signed, 4, 1),
-      BINARY(logical_and, 1, 1),
-      BINARY(logical_or, 1, 1),
-      BINARY(implies, 1, 1),
-      BINARY(equivalent, 1, 1),
-      OTHER(4, 4, 4, m.not_(x)),
-      OTHER(1, 1, 1, m.logical_not(x)),
-      OTHER(4, 4, 6, m.zero_extend(x, 6)),
-      OTHER(4, 4, 6, m.sign_extend(x, 6)),
-      OTHER(4, 4, 2, m.truncate(x, 2)),
-      OTHER(1, 4, 4, m.select(x, m.constant(4, 2), y)),
-      OTHER(4, 4, 1,
-            m.inside(x, std::array{crv::Range{0, 1}, crv::Range{10, 12}})),
-      OTHER(4, 4, 1,
-            m.inside_signed(x, std::array{crv::SignedRange{-6, -4}})),
-      OTHER(2, 4, 4, m.table(x, 4, std::array<std::uint64_t, 4>{5, 6, 7, 8})),
-      OTHER(4, 4, 3, m.count_ones(x, 3)),
-      OTHER(4, 4, 1, m.unique(std::array{x, y})),
-      OTHER(4, 4, 4, m.sum(4, std::array{x, y, x})),
+      BINARY(add, CRV_BINARY_ADD, 4, 4),
+      BINARY(subtract, CRV_BINARY_SUBTRACT, 4, 4),
+      BINARY(multiply, CRV_BINARY_MULTIPLY, 4, 4),
+      BINARY(divide_unsigned, CRV_BINARY_DIVIDE_UNSIGNED, 4, 4),
+      BINARY(remainder_unsigned, CRV_BINARY_REMAINDER_UNSIGNED, 4, 4),
+      BINARY(divide_signed, CRV_BINARY_DIVIDE_SIGNED, 4, 4),
+      BINARY(remainder_signed, CRV_BINARY_REMAINDER_SIGNED, 4, 4),
+      BINARY(and_, CRV_BINARY_AND, 4, 4),
+      BINARY(or_, CRV_BINARY_OR, 4, 4),
+      BINARY(xor_, CRV_BINARY_XOR, 4, 4),
+      BINARY(shift_left, CRV_BINARY_SHIFT_LEFT, 4, 8),
+      BINARY(shift_right, CRV_BINARY_SHIFT_RIGHT, 4, 8),
+      BINARY(shift_right_signed, CRV_BINARY_SHIFT_RIGHT_SIGNED, 4, 8),
+      BINARY(concat, CRV_BINARY_CONCAT, 4, 8),
+      BINARY(equal, CRV_BINARY_EQUAL, 4, 4),
+      BINARY(not_equal, CRV_BINARY_NOT_EQUAL, 4, 4),
+      BINARY(less, CRV_BINARY_LESS, 4, 4),
+      BINARY(less_signed, CRV_BINARY_LESS_SIGNED, 4, 4),
+      BINARY(less_equal, CRV_BINARY_LESS_EQUAL, 4, 4),
+      BINARY(less_equal_signed, CRV_BINARY_LESS_EQUAL_SIGNED, 4, 4),
+      BINARY(logical_and, CRV_BINARY_LOGICAL_AND, 1, 1),
+      BINARY(logical_or, CRV_BINARY_LOGICAL_OR, 1, 1),
+      BINARY(implies, CRV_BINARY_IMPLIES, 1, 1),
+      BINARY(equivalent, CRV_BINARY_EQUIVALENT, 1, 1),
+      OPERATION(4, 4, not_(x), crv_builder_unary(b, CRV_UNARY_NOT, x)),
+      OPERATION(1, 1, logical_not(x), crv_builder_unary(b, CRV_UNARY_LOGICAL_NOT, x)),
+      OPERATION(4, 4, zero_extend(x, 6),
+                crv_builder_resize(b, CRV_RESIZE_ZERO_EXTEND, x, 6)),
+      OPERATION(4, 4, sign_extend(x, 6),
+                crv_builder_resize(b, CRV_RESIZE_SIGN_EXTEND, x, 6)),
+      OPERATION(4, 4, truncate(x, 2),
+                crv_builder_resize(b, CRV_RESIZE_TRUNCATE, x, 2)),
+      OPERATION(1, 4, select(x, y, m.constant(4, 2)),
+                crv_builder_select(b, x, y, crv_builder_constant(b, 4, 2))),
+      OPERATION(4, 4, inside(x, ranges), crv_builder_inside(b, x, ranges, 2)),
+      OPERATION(4, 4, inside_signed(x, signed_ranges),
+                crv_builder_inside_signed(b, x, signed_ranges, 1)),
+      OPERATION(2, 4, table(x, 4, entries), crv_builder_table(b, x, 4, entries, 4)),
+      OPERATION(4, 4, count_ones(x, 3), crv_builder_count_ones(b, x, 3)),
+      OPERATION(4, 4, unique(std::array{x, y}),
+                crv_builder_unique(b, std::array{x, y}.data(), 2)),
+      OPERATION(4, 4, sum(4, std::array{x, y, x}),
+                crv_builder_sum(b, 4, std::array{x, y, x}.data(), 3)),
   };
   for (const Case &row : cases) {
     Builder m;
-    const Expr a = m.variable(row.a_width).expr;
-    const Expr b = m.variable(row.b_width).expr;
-    const Expr result = m.variable(row.width).expr;
-    m.constraint(m.block(), m.equal(row.apply(m, a, b), result));
+    const Expr x = m.variable(row.x_width).expr;
+    const Expr y = m.variable(row.y_width).expr;
+    const Expr result = row.apply(m, x, y);
+    CrvBuilder *raw = crv_builder_new();
+    const CrvExpr raw_x = crv_builder_variable(raw, row.x_width).expr;
+    const CrvExpr raw_y = crv_builder_variable(raw, row.y_width).expr;
+    const CrvExpr raw_result = row.direct(raw, raw_x, raw_y);
     if (m.error() != nullptr) {
       std::fprintf(stderr, "case %td: %s\n", &row - cases, m.error());
     }
-    CHECK(m.finish().model);
+    const crv::Finished wrapped = m.finish();
+    if (result.number != raw_result.number || wrapped.model != finished(raw)) {
+      std::fprintf(stderr, "case %td differs from crv.h\n", &row - cases);
+      std::exit(1);
+    }
   }
 }
 
-// Two blocks, two constraints and a variable with declared values give the bytes of a
-// model.
+// Variables, constants, blocks and constraints give the same model as the calls of
+// crv.h, also in a builder that has finished one before.
 void model() {
+  static const crv::Range values[] = {{3, 9}};
+  CrvBuilder *raw = crv_builder_new();
+  const CrvExpr raw_len = crv_builder_variable_in(raw, 8, values, 1).expr;
+  const CrvExpr raw_max = crv_builder_variable(raw, 8).expr;
+  const std::uint32_t raw_first = crv_builder_block(raw);
+  const std::uint32_t raw_second = crv_builder_block(raw);
+  const CrvExpr four = crv_builder_constant(raw, 8, 4);
+  crv_builder_constraint(
+      raw, raw_second, crv_builder_binary(raw, CRV_BINARY_LESS, raw_len, four));
+  crv_builder_constraint(
+      raw, raw_first,
+      crv_builder_binary(raw, CRV_BINARY_LESS_EQUAL, raw_len, raw_max));
+  const Bytes expected = finished(raw);
+
   Builder m;
-  const Expr len = m.variable_in(8, std::array{crv::Range{3, 9}}).expr;
-  const Expr max_len = m.variable(8).expr;
-  const crv::BlockId first = m.block();
-  const crv::BlockId second = m.block();
-  CHECK(m.constraint(first, m.less(len, m.constant(8, 4))).index == 0);
-  CHECK(m.constraint(second, m.less_equal(len, max_len)).index == 1);
-  CHECK(m.error() == nullptr);
-  const crv::Finished finished = m.finish();
-  CHECK(finished.model && !finished.model->empty() && finished.error.empty());
+  for (int round = 0; round < 2; ++round) {
+    const crv::Variable len = m.variable_in(8, values);
+    const crv::Variable max_len = m.variable(8);
+    CHECK(len.index == 0 && max_len.index == 1);
+    const crv::BlockId first = m.block();
+    const crv::BlockId second = m.block();
+    CHECK(first.index == 0 && second.index == 1);
+    CHECK(m.constraint(second, m.less(len.expr, m.constant(8, 4))).index == 0);
+    CHECK(m.constraint(first, m.less_equal(len.expr, max_len.expr)).index == 1);
+    CHECK(m.error() == nullptr);
+    const crv::Finished finished = m.finish();
+    CHECK(finished.model == expected && finished.error.empty());
+  }
 }
 
 std::string first_error(Builder &m) {

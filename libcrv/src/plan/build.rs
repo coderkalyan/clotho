@@ -16,6 +16,10 @@ use crate::model::{Expr, Model, Node, UnaryOperator};
 use crate::narrow::{Group, Narrowed};
 use crate::set::{Range, overlaps};
 
+/// The most variables of a `unique` whose step costs little enough to be used
+/// whatever it saves.
+const CHEAP_UNIQUE: usize = 16;
+
 /// A plan being built.
 pub(super) struct Builder<'a> {
     model: &'a Model,
@@ -119,28 +123,32 @@ impl<'a> Builder<'a> {
         found.ok()
     }
 
-    /// Takes the variables of each sum that cutting draws with a smaller `U`.
-    pub(super) fn cuts(&mut self) {
-        for &expr in &self.group.unsettled {
-            let Some((variables, low, high)) = sum_terms(self.model, self.narrowed, expr) else {
-                continue;
-            };
+    /// The step that cutting would draw each sum with, and the items it would
+    /// write.
+    pub(super) fn cut_steps(&self) -> Vec<(Vec<usize>, Cuts)> {
+        let sums = self.group.unsettled.iter();
+        sums.filter_map(|&expr| {
+            let (variables, low, high) = sum_terms(self.model, self.narrowed, expr)?;
             let at: Vec<usize> = variables.iter().filter_map(|&v| self.item(v)).collect();
-            if at.iter().any(|&at| self.claimed[at]) {
-                continue;
-            }
             let terms = at.iter().map(|&at| {
                 let parts = self.choices[at].clone().expect("a variable");
                 (self.items[at], parts)
             });
-            let Some(cuts) = Cuts::new(terms, low, high) else {
-                continue;
-            };
-            // A cut point is drawn and a value written for each.
-            self.operands += 2 * at.len();
-            at.iter().for_each(|&at| self.claimed[at] = true);
-            self.direct.push((at, Step::Cuts(cuts)));
+            let cuts = Cuts::new(terms, low, high)?;
+            Some((at, cuts))
+        })
+        .collect()
+    }
+
+    /// Lets cutting draw the variables of a sum, unless a step has one of them.
+    pub(super) fn cut(&mut self, at: &[usize], cuts: &Cuts) {
+        if at.iter().any(|&at| self.claimed[at]) {
+            return;
         }
+        // A cut point is drawn and a value written for each.
+        self.operands += 2 * at.len();
+        at.iter().for_each(|&at| self.claimed[at] = true);
+        self.direct.push((at.to_vec(), Step::Cuts(cuts.clone())));
     }
 
     /// The items of the variables of each `unique` that has to hold.
@@ -177,7 +185,7 @@ impl<'a> Builder<'a> {
             .collect();
         let rank = |at: usize| {
             let count = self.choices[at].as_ref().map_or(0, count_of);
-            (!self.claimed[at]).then_some((distinct[at], Reverse(count)))
+            (!self.claimed[at]).then_some((Reverse(count), distinct[at]))
         };
         computed::choose(
             self.model,
@@ -204,13 +212,19 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let members = at.iter().map(|&at| {
-                self.claimed[at] = true;
                 (
                     self.items[at],
                     self.choices[at].clone().expect("a variable"),
                 )
             });
             let unique = Unique::new(members.collect())?;
+            // A try of the step costs the square of the number of variables, so for
+            // many it has to save tries: plain draws that hardly ever collide are
+            // cheaper, and the check finds the rest.
+            if at.len() > CHEAP_UNIQUE && !unique.narrows() {
+                continue;
+            }
+            at.iter().for_each(|&at| self.claimed[at] = true);
             // Each value is written, after reading those taken before it.
             self.operands += at.len() * (at.len() + 1) / 2;
             self.direct.push((at, Step::Unique(unique)));
@@ -341,7 +355,6 @@ fn sum_terms(model: &Model, narrowed: &Narrowed, expr: Expr) -> Option<(Vec<Expr
     if variables.len() < 2 || sorted.len() < variables.len() || wraps {
         return None;
     }
-    // Totals below 0 are none, which [`Cuts`] sees from `low > high`.
     let high = u128::from(high).checked_sub(constant)?;
     let low = u128::from(low).saturating_sub(constant);
     Some((variables, low, high))

@@ -107,7 +107,7 @@ struct SchedState {
 
     uint32_t                                           event_node_next = 0;
 
-    // Head of the NBA pending chain (clotho.event_pend_head).
+    // Head of the chain of events a collection triggers (clotho.event_pend_head).
     llvm::GlobalVariable*                              event_pend_head_gv = nullptr;
 
     llvm::GlobalVariable* chg_shared_gv = nullptr;
@@ -162,15 +162,19 @@ struct SchedState {
     // It is never queued.
     std::vector<bool> event_net;
 
+    // Per process: such a net that releases an update or triggers an event, so that the NBA region
+    // does not hold its evaluation.
+    std::vector<bool> event_net_in_pass;
+
     // Per signal: written by such a process.
     std::vector<bool> event_net_target;
 
     uint32_t n_event_nets = 0;
 
-    // Some event net is the trigger of a `<= @`, so each change is a release moment of its own.
+    // Some event net releases something, so each change of a signal is a moment of its own.
     bool event_net_triggers = false;
 
-    // Nonzero while evaluation waits for an operation to end.
+    // BodyEmitter::NetHold in force.
     llvm::GlobalVariable* event_net_hold_gv = nullptr;
 
     // Never shares a schedule group with other rows.

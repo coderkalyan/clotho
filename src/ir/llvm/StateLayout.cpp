@@ -201,8 +201,6 @@ void DesignEmitter::build_slots() {
         const Type&  ty  = std::get<Type>(mod_.pool.get(sigs[i].type));
 
         SignalSlot& slot = slots_[i];
-        slot.vif_rec      = facts_.vif_nba[i];
-        slot.intra_masked = nba_.masks_timed_records(Signal{ i });
         slot.ir_type     = sigs[i].type;
         slot.storage_ty  = agg_storage_ty(sigs[i].type);
         slot.width       = lay.width == 0 ? 1 : lay.width;
@@ -846,36 +844,13 @@ void DesignEmitter::assign_id_fields() {
         a.fill(no_id);
         return a;
     }());
-    for (uint32_t k = 0; k < intra_nba_sigs_.size(); ++k) {
-        id_val_[static_cast<uint32_t>(intra_nba_sigs_[k])][static_cast<uint32_t>(IdFamily::Intra)] = k;
+    for (uint32_t k = 0; k < inertial_sigs_.size(); ++k) {
+        id_val_[static_cast<uint32_t>(inertial_sigs_[k])][static_cast<uint32_t>(IdFamily::Inertial)] = k;
     }
     for (uint32_t i = 0; i < n && i < trigger_id_.size(); ++i) {
         for (uint32_t e = 0; e < 3; ++e) {
             if (trigger_id_[i][e] >= 0) {
                 id_val_[i][static_cast<uint32_t>(IdFamily::TrigPos) + e] = static_cast<uint32_t>(trigger_id_[i][e]);
-            }
-        }
-    }
-    // A member a handle writes (SignalSlot::vif_rec) is staged under the ids of the
-    // representative the code names, and the code reads them through the record of
-    // whichever instance the handle named. So the record of every instance the handle
-    // can name has the representative's ids. The instances of another type of handle
-    // have queues of their own: their members can differ in type, and their records in
-    // layout.
-    for (const std::vector<Signal>& member : mod_.vif_members) {
-        for (uint32_t f = 0; f < kIdFamilies; ++f) {
-            uint32_t rep = no_id;
-            for (const Signal sig : member) {
-                const auto si = static_cast<uint32_t>(sig);
-                if (slots_[si].vif_rec && rep == no_id) {
-                    rep = id_val_[si][f];
-                }
-            }
-            for (const Signal sig : member) {
-                const auto si = static_cast<uint32_t>(sig);
-                if (slots_[si].vif_rec && id_val_[si][f] == no_id) {
-                    id_val_[si][f] = rep;
-                }
             }
         }
     }
