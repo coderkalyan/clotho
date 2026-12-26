@@ -82,41 +82,84 @@ pub(super) fn contradicts(model: &Model, narrowed: &Narrowed) -> bool {
 }
 
 /// Whether a strict one of the `links`, each from, to and whether it is strict, is on
-/// a circle: its start can then be reached from its end.
+/// a circle: both of its ends are then in one strongly connected component. The time
+/// is that of sorting the links.
 fn has_strict_circle(links: &[(Expr, Expr, bool)]) -> bool {
+    // The ends, numbered by their place among themselves.
+    let mut ends: Vec<usize> = links
+        .iter()
+        .flat_map(|&(from, to, _)| [from.index(), to.index()])
+        .collect();
+    ends.sort_unstable();
+    ends.dedup();
+    let place = |expr: Expr| ends.binary_search(&expr.index()).expect("an end");
     let mut edges: Vec<(usize, usize)> = links
         .iter()
-        .map(|&(from, to, _)| (from.index(), to.index()))
+        .map(|&(from, to, _)| (place(from), place(to)))
         .collect();
     edges.sort_unstable();
-    let ends = edges.iter().map(|&(from, to)| from.max(to) + 1);
-    let ends = ends.max().unwrap_or(0);
-    // Where the edges of each end start.
-    let mut starts = vec![0; ends + 1];
-    for &(from, _) in &edges {
+    let component = components(ends.len(), &edges);
+    let mut strict = links.iter().filter(|link| link.2);
+    strict.any(|&(from, to, _)| component[place(from)] == component[place(to)])
+}
+
+/// The strongly connected component of each of `count` vertices with these `edges`,
+/// ascending, as the vertex that the search came to first (Tarjan).
+fn components(count: usize, edges: &[(usize, usize)]) -> Vec<usize> {
+    const NONE: usize = usize::MAX;
+    // Where the edges of each vertex start.
+    let mut starts = vec![0; count + 1];
+    for &(from, _) in edges {
         starts[from + 1] += 1;
     }
-    for at in 0..ends {
+    for at in 0..count {
         starts[at + 1] += starts[at];
     }
-    // For each end, the last search that came to it.
-    let mut seen = vec![usize::MAX; ends];
-    let mut left = Vec::new();
-    let strict = links.iter().filter(|link| link.2);
-    strict.enumerate().any(|(search, &(from, to, _))| {
-        left.clear();
-        left.push(to.index());
-        seen[to.index()] = search;
-        while let Some(at) = left.pop() {
-            if at == from.index() {
-                return true;
+    // When each vertex was come to, and the earliest of those that it leads back to.
+    let mut order = vec![NONE; count];
+    let mut low = vec![0; count];
+    let mut component = vec![NONE; count];
+    // The vertices without a component yet, and the path of the search, each with its
+    // next edge.
+    let (mut open, mut path) = (Vec::new(), Vec::<(usize, usize)>::new());
+    let mut reached = 0;
+    for root in 0..count {
+        let mut enter = (order[root] == NONE).then_some(root);
+        loop {
+            if let Some(vertex) = enter.take() {
+                order[vertex] = reached;
+                low[vertex] = reached;
+                reached += 1;
+                open.push(vertex);
+                path.push((vertex, starts[vertex]));
             }
-            for &(_, next) in &edges[starts[at]..starts[at + 1]] {
-                if std::mem::replace(&mut seen[next], search) != search {
-                    left.push(next);
+            let Some((vertex, edge)) = path.last_mut() else {
+                break;
+            };
+            let vertex = *vertex;
+            if *edge < starts[vertex + 1] {
+                let next = edges[*edge].1;
+                *edge += 1;
+                if order[next] == NONE {
+                    enter = Some(next);
+                } else if component[next] == NONE {
+                    low[vertex] = low[vertex].min(order[next]);
+                }
+                continue;
+            }
+            path.pop();
+            if low[vertex] == order[vertex] {
+                while let Some(member) = open.pop() {
+                    component[member] = vertex;
+                    if member == vertex {
+                        break;
+                    }
                 }
             }
+            if let Some(&(before, _)) = path.last() {
+                low[before] = low[before].min(low[vertex]);
+            }
         }
-        false
-    })
+    }
+    component
 }

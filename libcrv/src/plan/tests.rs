@@ -752,7 +752,6 @@ fn a_chain_over_one_range_is_drawn_exactly_without_a_miss() {
                     .collect();
                 for (at, pair) in x.windows(2).enumerate() {
                     let kind = if mix >> at & 1 == 0 { strict } else { loose };
-                    // Every other link is written from the larger side.
                     let constraint = link(&mut m, kind, pair[0], pair[1]);
                     require(&mut m, constraint);
                 }
@@ -920,8 +919,8 @@ fn unique_values_from_uneven_sets_are_equally_likely() {
 #[test]
 fn unique_beside_other_constraints() {
     let ordered = check_small(3, 3, |m, x| vec![m.unique(x), m.less(x[0], x[1])]);
-    // Narrowing takes a value from each of the ordered two.
-    assert_eq!(ordered, (1, 0, 7 * 7 * 6));
+    // The two ordered ones are a chain, and `unique` is a check.
+    assert_eq!(ordered, (1, 0, 224));
     // The equality computes `a`, and `unique` draws the two others.
     let equality = check_small(3, 3, |m, x| {
         let one = number(m, x[1], 1);

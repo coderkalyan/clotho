@@ -113,7 +113,7 @@ impl Plan {
         builder.cuts();
         let uniques = builder.unique_operands();
         let computations = builder.computations(&uniques);
-        builder.chains(&uniques, &computations);
+        builder.chains(&computations);
         builder.uniques(uniques, &computations)?;
         Some(builder.order(computations))
     }
