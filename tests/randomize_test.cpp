@@ -434,6 +434,153 @@ TEST_CASE("a query of an operand does not read its value in a constraint") {
     )") == "bits 1 1\nsize 1 1\ndims 1 1\nstate bits 1 4\n");
 }
 
+// The error of a state read fails the call even where the other alternative could hold, and the
+// variable keeps its value.
+TEST_CASE("a null handle read beside a random alternative fails the call and keeps the variable") {
+    CHECK(run_capture(R"(
+        module t;
+          class V; bit v; endclass
+          class C; rand int y; V h; constraint k { (h.v == 1) || (y == 3); } endclass
+          class D; rand int y; V h; constraint k { !((h.v == 1) && (y == 3)); } endclass
+          initial begin
+            C c = new; D d = new; int r;
+            c.y = 7; r = c.randomize(); $display("%0d %0d", r, c.y);
+            d.y = 7; r = d.randomize(); $display("%0d %0d", r, d.y);
+          end
+        endmodule
+    )") == "0 7\n0 7\n");
+}
+
+TEST_CASE("an out-of-range index beside a random alternative fails the call and keeps the variable") {
+    CHECK(run_capture(R"(
+        module t;
+          class C; rand int y; bit a[4]; int k; constraint q { (a[k] == 1) || (y == 3); } endclass
+          initial begin
+            C c = new; int r;
+            c.y = 7; c.k = 9; r = c.randomize(); $display("%0d %0d", r, c.y);
+          end
+        endmodule
+    )") == "0 7\n");
+}
+
+TEST_CASE("a byte with a signed range is solved within it") {
+    CHECK(run_capture(R"(
+        module t;
+          class C; rand byte x; constraint k { x > -5; x < -1; } endclass
+          initial begin
+            C c = new; bit [3:0] seen; int r;
+            for (int i = 0; i < 300; i++) begin
+              r = c.randomize();
+              if (r) seen[c.x + 4] = 1;
+            end
+            $display("%b", seen);
+          end
+        endmodule
+    )") == "0111\n");
+}
+
+// `x;` is `x != 0` and `!x;` is `x == 0`.
+TEST_CASE("a variable alone as a constraint is nonzero, and its negation is zero") {
+    CHECK(run_capture(R"(
+        module t;
+          class C; rand bit [1:0] x; constraint k { x; } endclass
+          class D; rand bit [1:0] x; constraint k { !x; } endclass
+          initial begin
+            C c = new; D d = new; bit [3:0] seen; int r;
+            for (int i = 0; i < 200; i++) begin
+              r = c.randomize();
+              if (r) seen[c.x] = 1;
+            end
+            $display("%b", seen);
+            r = d.randomize(); $display("%0d %0d", r, d.x);
+          end
+        endmodule
+    )") == "1110\n1 0\n");
+}
+
+// A shift by the width or more gives zero, so the 4-bit result is 0 for n >= 4.
+TEST_CASE("a shift by the width or more is zero in a constraint") {
+    CHECK(run_capture(R"(
+        module t;
+          class C; rand bit [2:0] n; rand bit [3:0] d; constraint k { d == 4'd1 << n; } endclass
+          initial begin
+            C c = new; int bad = 0; int r;
+            for (int i = 0; i < 400; i++) begin
+              r = c.randomize();
+              if (r != 1 || c.d != (4'd1 << c.n)) bad++;
+            end
+            $display("bad %0d", bad);
+          end
+        endmodule
+    )") == "bad 0\n");
+}
+
+// A rand variable of a base class, held by a contained handle, is solved under the constraint of
+// its derived class.
+TEST_CASE("a derived class's constraint on a base variable applies through a contained handle") {
+    CHECK(run_capture(R"(
+        module t;
+          class Base; rand bit [7:0] x; endclass
+          class Derived extends Base; constraint k { x == 200; } endclass
+          class Outer; rand Base b; endclass
+          initial begin
+            Outer o = new; Derived d = new; int r;
+            o.b = d; r = o.randomize(); $display("%0d %0d", r, d.x);
+          end
+        endmodule
+    )") == "1 200\n");
+}
+
+// randc cycles through its values while the constraint is satisfiable; a call the constraint
+// refuses keeps the cycle's value.
+TEST_CASE("a randc variable under a constraint cycles its values and keeps them when refused") {
+    CHECK(run_capture(R"(
+        module t;
+          class C; randc bit [1:0] c; rand bit [3:0] x; int lim; constraint k { x == lim; } endclass
+          initial begin
+            C o = new; bit [3:0] seen; int r; int ok = 1;
+            o.lim = 5;
+            for (int i = 0; i < 4; i++) begin
+              r = o.randomize();
+              if (r != 1) ok = 0;
+              seen[o.c] = 1;
+            end
+            $display("%0d %b", ok, seen);
+            o.lim = 99; r = o.randomize(); $display("%0d", r);
+          end
+        endmodule
+    )") == "1 1111\n0\n");
+}
+
+// A static constraint and its prototype must agree on `static`.
+TEST_CASE("a static constraint whose prototype is not static is an error at its declaration") {
+    const LowerResult r = lower_text(R"(
+        class C;
+          rand int v;
+          extern constraint c;
+        endclass
+        static constraint C::c { v == 2; }
+        module top; endmodule
+    )");
+    CHECK_FALSE(r.ok);
+    CHECK_MESSAGE(r.diagnostic_text().find("mismatch of 'static'") != std::string::npos, r.diagnostic_text());
+}
+
+TEST_CASE("a static constraint that overrides a non-static pure one is an error") {
+    const LowerResult r = lower_text(R"(
+        virtual class C;
+          rand int v;
+          pure constraint c;
+        endclass
+        class D extends C;
+          static constraint c { v == 6; }
+        endclass
+        module top; endmodule
+    )");
+    CHECK_FALSE(r.ok);
+    CHECK_MESSAGE(r.diagnostic_text().find("mismatch of 'static'") != std::string::npos, r.diagnostic_text());
+}
+
 // A chain of additions is one sum for the solver: a budget over eight variables is solved on each
 // call, and never ends the run at the solver's limit (the nested sums of a chain did).
 TEST_CASE("a chain of additions over eight variables is solved on every call") {
