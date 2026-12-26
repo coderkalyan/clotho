@@ -234,25 +234,67 @@ private:
         return out_.constant(l_.module_.pool.put_int(l_.make_int_type(64, false), v), l);
     }
 
-    // if (v has no x or z bit) put(number, v)
-    void put(uint32_t number, ir::Index v, ir::SourceLoc l) {
-        const ir::ValueType t    = out_.type_of(v);
-        const auto          give = [&](ir::Index value) {
-            const std::array<ir::Operand, 2> args{ word(number, l),
-                                                   out_.convert(value, l_.make_int_type(64, false), false, l) };
-            out_.rand_ctl(ir::RandOp::CrvPut, args, l);
+    // The condition that the input `e` needs for its value to be given, or none where it needs
+    // none. An input has no connective, so no error in it is discarded (LRM 18.5.12, 11.3.5):
+    // each 4-state state operand that `e` reads has no x or z bit, and each integral divisor is
+    // not zero (LRM 11.4.3). `**` is refused in a constraint, so no other operator can give an
+    // error from known operands. Operators over the operands give x from it, and the value of
+    // `e` is tested for x by give_value.
+    std::optional<ir::Index> sound(const Expression& e, hir::Builder& b) {
+        std::optional<ir::Index> all;
+        const auto               require = [&](ir::Index cond) {
+            all = all ? b.binary(hir::Inst::Tag::Land, *all, cond, l_.loc(e)) : cond;
         };
-        if (!t.four_state) {
-            give(v);
-            return;
-        }
-        const ir::Index unknown = out_.unary(hir::Inst::Tag::IsUnknown, v, l);
-        out_.open_region();
-        give(out_.to_two(v, l_.make_int_type(t.width, false), l));
-        const ir::ExtraSlice known = out_.close_region();
-        out_.open_region();
-        const ir::ExtraSlice none = out_.close_region();
-        out_.cond(out_.unary(hir::Inst::Tag::Lnot, unknown, l), known, none, l);
+        // A read of a state operand is tested as a whole, with the selects applied to it.
+        const auto known = [&](const Expression& n) {
+            if (!n.type->isIntegral() || !n.type->isFourState() || constant_of(n).isInteger()) {
+                return;
+            }
+            const ir::Index value = l_.lower_expr(n, b);
+            require(b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::IsUnknown, value, l_.loc(n)), l_.loc(n)));
+        };
+        // The operand under a select or a member, unless it is the variable itself: that is
+        // tested by `known` on the select, so that a bit that is not read is not tested.
+        const auto under = [](const Expression& value, auto& v) {
+            if (value.as_if<slang::ast::NamedValueExpression>() == nullptr) {
+                value.visit(v);
+            }
+        };
+        auto scan = slang::ast::makeVisitor(
+          [&](auto&, const slang::ast::NamedValueExpression& n) { known(n); },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              known(n);
+              under(n.value(), v);
+          },
+          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              known(n);
+              under(n.value(), v);
+              n.selector().visit(v);
+          },
+          [&](auto& v, const slang::ast::RangeSelectExpression& n) {
+              known(n);
+              under(n.value(), v);
+              n.left().visit(v);
+              n.right().visit(v);
+          },
+          [&](auto& v, const slang::ast::BinaryExpression& n) {
+              const bool divides =
+                n.op == slang::ast::BinaryOperator::Divide || n.op == slang::ast::BinaryOperator::Mod;
+              const slang::ConstantValue divisor       = constant_of(n.right());
+              const auto                 value         = divisor.isInteger() && !divisor.integer().hasUnknown()
+                                                           ? divisor.integer().as<uint64_t>()
+                                                           : std::nullopt;
+              const bool                 nonzero_const = value && *value != 0;
+              if (divides && n.right().type->isIntegral() && !nonzero_const) {
+                  const ir::Index     d   = l_.lower_expr(n.right(), b);
+                  const ir::ValueType t   = b.type_of(d);
+                  const ir::Index     two = t.four_state ? b.to_two(d, l_.make_int_type(t.width, false), l_.loc(n)) : d;
+                  require(b.unary(hir::Inst::Tag::RedOr, two, l_.loc(n)));
+              }
+              v.visitDefault(n);
+          });
+        e.visit(scan);
+        return all;
     }
 
     ir::Index stand_in(Term term, ir::Ref type, ir::SourceLoc l) {

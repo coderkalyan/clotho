@@ -2017,6 +2017,10 @@ private:
         std::vector<std::optional<uint32_t>> variables;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
+    // Gives the model variable `variable` the value `v`, where `sound` holds, or everywhere if it
+    // is absent. A value with an x or z bit gives the variable none: an evaluation error, which
+    // the solver reads as one (LRM 18.3, 18.5.12).
+    void give_value(hir::Builder& b, ir::Index variable, ir::Index v, std::optional<ir::Index> sound, ir::SourceLoc l);
     ConstraintSolve  emit_constraint_solve(const slang::ast::ClassType&                     clt,
                                            const ClassRand&                                 rd,
                                            ir::Place                                        body,
