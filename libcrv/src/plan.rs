@@ -26,13 +26,17 @@
 //! a solution says nothing about which solution follows.
 
 mod build;
+mod computed;
 
 use smallvec::{SmallVec, smallvec};
 
+use self::build::Builder;
+use self::computed::Computation;
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model};
+use crate::narrow::{Group, Narrowed};
 use crate::random::Choose;
-use crate::rules::Domain;
+use crate::rules::{Domain, inverse};
 use crate::set::{Range, Set};
 
 /// Disjoint nonempty sets, each with the number of members in it and in those before
@@ -43,6 +47,13 @@ type Parts = SmallVec<[(Set, u128); 1]>;
 enum Step {
     /// Writes a variable: one of the members of `parts`, all equally likely.
     Draw { variable: Expr, parts: Parts },
+    /// Writes a variable: the one value with which the computation's path gives its
+    /// value. The try misses if the variable cannot have it.
+    Compute {
+        variable: Expr,
+        parts: Parts,
+        computation: Computation,
+    },
     /// Writes an operator, applied to the values of its operands. With `check`, the
     /// try misses unless the result is one of its possibilities.
     Evaluate { expr: Expr, check: Option<Domain> },
@@ -64,6 +75,14 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    /// The plan for `group`, one of `narrowed.groups(model)`. `None`: a variable has
+    /// no value left, so there is no solution.
+    pub(crate) fn new(model: &Model, narrowed: &Narrowed, group: &Group) -> Option<Plan> {
+        let mut builder = Builder::new(model, narrowed, group)?;
+        let computations = builder.computations();
+        Some(builder.order(computations))
+    }
+
     /// The variables of the group, in the order of [`values`](Self::values).
     pub(crate) fn variables(&self) -> &[Expr] {
         &self.variables
@@ -86,6 +105,26 @@ impl Plan {
                 Step::Draw { variable, parts } => {
                     let index = choose.below(count_of(parts));
                     buffer[variable.index()] = Some(member(parts, index));
+                }
+                Step::Compute {
+                    variable,
+                    parts,
+                    computation,
+                } => {
+                    let mut value = computation.value;
+                    for &(expr, position) in &computation.path {
+                        let operand =
+                            |operand: Expr| (model.width(operand), buffer[operand.index()]);
+                        let node = model.node(expr);
+                        let Some(found) = inverse(node, position, value, operand) else {
+                            return false;
+                        };
+                        value = found;
+                    }
+                    if !holds(parts, value) {
+                        return false;
+                    }
+                    buffer[variable.index()] = Some(value);
                 }
                 Step::Evaluate { expr, check } => {
                     let operand = |operand: Expr| (model.width(operand), buffer[operand.index()]);
@@ -114,6 +153,13 @@ impl Plan {
         self.cost
     }
 
+    /// The number of variables that a try computes.
+    #[cfg(test)]
+    pub(crate) fn computed(&self) -> usize {
+        let computes = |step: &&Step| matches!(step, Step::Compute { .. });
+        self.steps.iter().filter(computes).count()
+    }
+
     /// `U`, the product of the numbers of values that the steps choose from, or `None`
     /// if it does not fit: each solution comes out of a try with probability `1 / U`.
     #[cfg(test)]
@@ -122,7 +168,7 @@ impl Plan {
             .iter()
             .try_fold(1u128, |product, step| match step {
                 Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
-                Step::Evaluate { .. } => Some(product),
+                Step::Compute { .. } | Step::Evaluate { .. } => Some(product),
             })
     }
 }
@@ -138,6 +184,12 @@ fn member(parts: &Parts, index: u64) -> u64 {
     // The members before this part are fewer than `index`.
     let before = at.checked_sub(1).map_or(0, |last| parts[last].1 as u64);
     parts[at].0.nth(index - before)
+}
+
+/// Whether `value` is a member of `parts`.
+fn holds(parts: &Parts, value: u64) -> bool {
+    let at = parts.partition_point(|(set, _)| set.max() < Some(value));
+    parts.get(at).is_some_and(|(set, _)| set.contains(value))
 }
 
 /// The members of `values`, restricted to the ranges of `list` if there is one.

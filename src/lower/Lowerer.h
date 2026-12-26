@@ -6273,6 +6273,44 @@ private:
         Restore<slang::SourceRange>     range_;
     };
 
+    // The names and time scale of the scope that declares a body being built, which
+    // are not those of whatever scope reached it (LRM 3.14.2.3).
+    class DeclScope {
+    public:
+        DeclScope(Lowerer& l, const Scope* decl)
+          : scope_(l.scope_, decl)
+          , mul_(l.time_mul_)
+          , prec_(l.prec_over_tick_) {
+            if (l.tick_fs_ != 0 && decl != nullptr) {
+                l.apply_time_scale(*decl);
+            }
+        }
+
+    private:
+        Restore<const Scope*> scope_;
+        Restore<uint64_t>     mul_;
+        Restore<uint64_t>     prec_;
+    };
+
+    // The context of a synthesized method of the class `cls` (LRM 8.11): formal k is
+    // Local k, `this` the first, and no other body's object or frame is visible.
+    struct MethodFrame {
+        MethodFrame(Lowerer& l, ir::Ref cls, std::initializer_list<ir::Ref> formals)
+          : param_types{ cls }
+          , no_this(l.this_object_, std::nullopt)
+          , fn_scope(l, &ctx) {
+            param_types.insert(param_types.end(), formals);
+            ctx.local_types = param_types;
+            ctx.has_this    = true;
+            ctx.this_class  = cls;
+        }
+
+        std::vector<ir::Ref>                param_types;
+        FnCtx                               ctx;
+        Restore<std::optional<ThisObject>> no_this;
+        FnScope                             fn_scope;
+    };
+
     // The PreInit segment of the instance that declares a static, while the
     // lowering that declares it runs somewhere else. A subroutine body is built at
     // its first call site, which can be in another instance (`a.f()`), and a static
@@ -6576,6 +6614,14 @@ private:
                           ir::Ref          class_ref,
                           hir::Builder&    b,
                           ir::SourceLoc    l);
+
+    using RandElementAction = slang::function_ref<void(ir::Place, const slang::ast::Type&)>;
+
+    void for_each_rand_element(ir::Place               lv,
+                               const slang::ast::Type& ty,
+                               RandElementAction       act,
+                               hir::Builder&           b,
+                               ir::SourceLoc           l);
 
     void emit_rand_value(ir::Place               lv,
                          const slang::ast::Type& ty,
