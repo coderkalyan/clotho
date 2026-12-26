@@ -1,0 +1,6 @@
+hooks: ok=1 pre=1 post=1 plain=3
+null: ok=1 null=1
+twice: ok=16 seen=ffff pre=16 post=16
+array: ok=20 changed=111 same=1 pre=20 20 20
+object rng: 1
+thread rng: 1

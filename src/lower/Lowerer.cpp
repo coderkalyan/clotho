@@ -88,6 +88,16 @@ ir::Index Lowerer::lower_index(const Expression& e, hir::Builder& b) {
     return i;
 }
 
+ir::Index Lowerer::lower_index_as(const Expression& e, ir::Ref type, hir::Builder& b) {
+    const ir::Index i = coerce(lower_expr(e, b), *e.type, type, b, loc(e));
+    b.set_end(i, to_source_loc(e.sourceRange.end()));
+    return i;
+}
+
+ir::Index Lowerer::lower_string_index(const Expression& e, hir::Builder& b) {
+    return lower_index_as(e, make_int_type(32, false), b);
+}
+
 ir::Index Lowerer::as_signed_number(ir::Index v, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l) {
     if (t.isSigned()) {
         return v;
@@ -142,18 +152,19 @@ void Lowerer::emit_report(hir::Builder&               b,
                           std::string_view            fmt,
                           std::span<const ir::FmtArg> args,
                           ir::SourceLoc               l,
-                          uint32_t                    defer) {
+                          uint32_t                    defer,
+                          ir::FaultKind               fault) {
     const ScopeName scope = hier_name();
     if (!scope.in_instance) {
         std::string banner = where;
         if (scope.text.empty()) {
             banner.pop_back(); // a scope-less call keeps no dangling space
         }
-        b.severity(level, banner + scope.text, fmt, args, l, defer);
+        b.severity(level, banner + scope.text, fmt, args, l, defer, ir::kNoIndex, {}, fault);
         return;
     }
     const ir::Index path = b.inst_path(l);
-    b.severity(level, where, fmt, args, l, defer, path, scope.text);
+    b.severity(level, where, fmt, args, l, defer, path, scope.text, fault);
 }
 
 // Banner for a unique/priority case or if violation, located at the statement.

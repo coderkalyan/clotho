@@ -49,7 +49,10 @@ public:
         if (vci.via_handle()) {
             return uint64_t{ 1 } << 62 | vci.slot;
         }
-        const bool                    iface = vci.iface_index != kNoIface;
+        if (vci.iface_index == kAnyClass) {
+            return uint64_t{ 1 } << 61 | vci.slot;
+        }
+        const bool                    iface = vci.via_iface();
         const std::optional<uint32_t> id    = iface ? mod_.iface_type_id(vci.class_ref) : type_id(vci.class_ref);
         if (!id) {
             assert(mod_.incomplete() && "an interface dispatch names an interface class");
@@ -75,7 +78,15 @@ public:
 private:
     // The entry of `vci` in the table of each class its receiver can be.
     void override_targets(const VirtualCallInfo& vci, std::vector<FunctionId>& out) const {
-        const bool iface = vci.iface_index != kNoIface;
+        if (vci.iface_index == kAnyClass) {
+            for (const ClassDesc& desc : mod_.class_descs()) {
+                if (!desc.is_abstract && vci.slot < desc.slots.size()) {
+                    out.push_back(desc.slots[vci.slot]);
+                }
+            }
+            return;
+        }
+        const bool iface = vci.via_iface();
         // LRM 8.26.
         const std::optional<uint32_t> id  = iface ? mod_.iface_type_id(vci.class_ref) : type_id(vci.class_ref);
         const auto&                   map = iface ? implementers_ : subclasses_;

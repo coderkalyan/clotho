@@ -661,6 +661,12 @@ size_t shortest_double(char* out, double d);
 // wait for a delay or for an edge of a variable.
 void nba_visit(void (*visit)(rt_nba_rec* rec));
 
+// ---- randomize() sessions (Randomize.cpp) ----
+
+void rand_reset();
+// The objects of the calls in progress.
+void rand_gc_roots(void (*visit)(void* handle));
+
 // ---- Event objects the runtime keeps alive (Scheduler.cpp) ----
 //
 // Calls `visit` on every event handle held where the collector does not scan: the chain of
