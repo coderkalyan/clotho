@@ -10,8 +10,8 @@
 //! - A variable is offered its narrowed set of values, or the part of that set in
 //!   the lists of the `inside` expressions that have to hold. Narrowing loses no
 //!   solution, and every solution satisfies those expressions.
-//! - Some variables are chosen together by a *direct* step, for a `unique` or a sum
-//!   (see [`direct`]). Such a step gives every combination that satisfies its
+//! - Some variables are chosen together by a *direct* step, for a `unique`, a sum or
+//!   a chain of comparisons (see [`direct`]). Such a step gives every combination that satisfies its
 //!   operator with the same probability, which every solution does.
 //! - A variable is *computed* instead of chosen if a node that has to have one value
 //!   determines it from other operands (see [`computed`]). It is a function of the
@@ -51,10 +51,10 @@ use std::collections::{BTreeMap, VecDeque};
 use smallvec::{SmallVec, smallvec};
 
 use self::computed::{Computation, Needs};
-use self::direct::{Cuts, Sum, Unfit, Unique};
+use self::direct::{Chain, Cuts, Sum, Unfit, Unique};
 use crate::evaluate::evaluate;
-use crate::model::{Expr, Model, Node, UnaryOperator};
-use crate::narrow::{Group, Narrowed};
+use crate::model::{BinaryOperator, Expr, Model, Node, UnaryOperator};
+use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::random::Choose;
 use crate::rules::{Domain, factor_of, inverse};
 use crate::set::{Range, Set, overlaps};
@@ -77,6 +77,8 @@ enum Step {
     Sum(Sum),
     /// As [`Step::Sum`], for a sum whose table would be too large.
     Cuts(Cuts),
+    /// Writes values for the variables of a chain of `<` and `<=`.
+    Chain(Chain),
     /// Writes a variable: a value with which the computation's path gives its value,
     /// the only one unless it chooses a factor. The try misses if the variable cannot
     /// have it.
@@ -169,8 +171,8 @@ impl Plan {
             let found = items.binary_search_by_key(&expr.index(), |each| each.index());
             found.ok()
         };
-        // Sums claim their variables first, then computations, then `unique`, which
-        // takes what is left of its operands: an equality gives a value for certain,
+        // Sums claim their variables first, then computations, then chains, and then
+        // `unique`, which takes what is left of its operands: an equality gives a value for certain,
         // where distinct values give it only by chance.
         let mut claimed = vec![false; items.len()];
         let mut direct = Vec::new();
@@ -233,6 +235,33 @@ impl Plan {
             (!claimed[at]).then_some((distinct[at], Reverse(count)))
         };
         let mut computations = computed::choose(model, narrowed, &items, &starts, rank, &mut needs);
+
+        // A computed variable stays computed: an equality that determines it holds
+        // by chance only if both its sides are drawn.
+        let taken: Vec<bool> = (claimed.iter().zip(&computations))
+            .map(|(&claimed, computation)| claimed || computation.is_some())
+            .collect();
+        for (at, flip) in chains(model, narrowed, group, &items, &taken) {
+            // A `unique` that reaches beyond the chain draws its variables better
+            // together, and the comparisons are then checks.
+            let in_chain = |variable: &usize| at.iter().any(|&(each, _)| each == *variable);
+            let beyond =
+                |unique: &Vec<usize>| unique.iter().any(in_chain) && !unique.iter().all(in_chain);
+            if uniques.iter().any(beyond) {
+                continue;
+            }
+            let max = model.width(items[at[0].0]).max_value();
+            let members = at.iter().map(|&(at, strict)| {
+                let parts = choices[at].clone().expect("a variable");
+                (items[at], parts, strict)
+            });
+            let Some(chain) = Chain::new(members, flip, max) else {
+                continue;
+            };
+            operands += at.len();
+            at.iter().for_each(|&(at, _)| claimed[at] = true);
+            direct.push((at.iter().map(|&(at, _)| at).collect(), Step::Chain(chain)));
+        }
 
         for mut at in uniques {
             at.retain(|&at| !claimed[at] && computations[at].is_none());
@@ -329,6 +358,7 @@ impl Plan {
         let build_cost = sums.clone().map(Sum::build_cost).sum();
         let cuts = steps.iter().filter_map(|step| match step {
             Step::Cuts(cuts) => Some(cuts.try_cost()),
+            Step::Chain(chain) => Some(chain.try_cost()),
             _ => None,
         });
         let pick_cost = sums.map(Sum::try_cost).sum::<u64>() + cuts.sum::<u64>();
@@ -375,6 +405,11 @@ impl Plan {
                 }
                 Step::Cuts(cuts) => {
                     if !cuts.attempt(buffer, choose) {
+                        return false;
+                    }
+                }
+                Step::Chain(chain) => {
+                    if !chain.attempt(buffer, choose) {
                         return false;
                     }
                 }
@@ -443,6 +478,7 @@ impl Plan {
         let tables = self.steps.iter().map(|step| match step {
             Step::Sum(sum) => sum.entries() / 8,
             Step::Cuts(cuts) => cuts.size(),
+            Step::Chain(chain) => chain.size(),
             _ => 0,
         });
         self.steps.len() + self.constants.len() + tables.sum::<usize>()
@@ -456,7 +492,12 @@ impl Plan {
     /// The number of steps that write several variables.
     #[cfg(test)]
     pub(crate) fn direct(&self) -> usize {
-        let direct = |step: &&Step| matches!(step, Step::Unique(_) | Step::Sum(_) | Step::Cuts(_));
+        let direct = |step: &&Step| {
+            matches!(
+                step,
+                Step::Unique(_) | Step::Sum(_) | Step::Cuts(_) | Step::Chain(_)
+            )
+        };
         self.steps.iter().filter(direct).count()
     }
 
@@ -476,7 +517,8 @@ impl Plan {
                 Step::Draw { parts, .. } => factors.push(count_of(parts)),
                 Step::Unique(unique) => factors.extend(unique.bounds()),
                 Step::Sum(sum) => factors.push(sum.count()),
-                Step::Cuts(cuts) => factors.extend(cuts.factors().into_iter().map(u128::from)),
+                Step::Cuts(cuts) => factors.extend(cuts.factors()),
+                Step::Chain(chain) => factors.extend(chain.factors()),
                 Step::Compute { computation, .. } => {
                     factors.extend(computation.factor.map(|k| 1 << k));
                 }
@@ -486,11 +528,16 @@ impl Plan {
         })
     }
 
-    /// The variables that a try computes.
-    pub(crate) fn computed_variables(&self) -> impl Iterator<Item = Expr> {
-        self.steps.iter().filter_map(|step| match step {
-            Step::Compute { variable, .. } => Some(*variable),
-            _ => None,
+    /// The variables whose own set is no factor of `U`, so that halving it need not
+    /// lower `U`: the computed ones and those of a chain.
+    pub(crate) fn variables_without_factor(&self) -> impl Iterator<Item = Expr> {
+        self.steps.iter().flat_map(|step| {
+            let (computed, chain) = match step {
+                Step::Compute { variable, .. } => (Some(*variable), None),
+                Step::Chain(chain) => (None, Some(chain.variables())),
+                _ => (None, None),
+            };
+            computed.into_iter().chain(chain.into_iter().flatten())
         })
     }
 
@@ -499,6 +546,95 @@ impl Plan {
     pub(crate) fn bound(&self) -> Option<u128> {
         self.factors().try_fold(1u128, u128::checked_mul)
     }
+}
+
+/// The chains among the variables of a group that no step has claimed, as paths of
+/// disjoint variables: each variable with its position in `items` and whether the link
+/// to the next one is strict, and the bits that turn a value into its key, the sign
+/// bit for signed comparisons. A link is a comparison of two of the variables that
+/// every solution of the group has to satisfy, one way or the other.
+fn chains(
+    model: &Model,
+    narrowed: &Narrowed,
+    group: &Group,
+    items: &[Expr],
+    claimed: &[bool],
+) -> Vec<(Vec<(usize, bool)>, u64)> {
+    let item = |expr: Expr| {
+        let found = items.binary_search_by_key(&expr.index(), |each| each.index());
+        found.ok().filter(|&at| !claimed[at])
+    };
+    // Collected first, as most groups have none and then nothing has to be set up.
+    let mut links = SmallVec::<[(usize, usize, bool, u64); 8]>::new();
+    for &expr in &group.evaluated {
+        let Node::Binary {
+            operator: operator @ (BinaryOperator::Less | BinaryOperator::LessSigned),
+            left,
+            right,
+        } = *model.node(expr)
+        else {
+            continue;
+        };
+        // A comparison that is decided is so in every solution: `left < right`, or
+        // else `right <= left`.
+        let Some(Some(value)) = narrowed.decided(expr) else {
+            continue;
+        };
+        let (from, to, strict) = match value {
+            1 => (left, right, true),
+            _ => (right, left, false),
+        };
+        let (Some(from), Some(to)) = (item(from), item(to)) else {
+            continue;
+        };
+        if !matches!(model.node(items[from]), Node::Variable(_))
+            || !matches!(model.node(items[to]), Node::Variable(_))
+        {
+            continue;
+        }
+        let flip = match operator {
+            BinaryOperator::LessSigned => 1 << (model.width(left).bits() - 1),
+            _ => 0,
+        };
+        links.push((from, to, strict, flip));
+    }
+    if links.is_empty() {
+        return Vec::new();
+    }
+    // The next variable of each, whether the link to it is strict, and its flip.
+    let mut next: Vec<Option<(usize, bool, u64)>> = vec![None; items.len()];
+    // The flip of the link to each variable from the one before.
+    let mut before: Vec<Option<u64>> = vec![None; items.len()];
+    let mut joined = DisjointSets::new(items.len());
+    for (from, to, strict, flip) in links {
+        // A path has one order, and no variable twice.
+        let same_order = |other: Option<u64>| other.is_none_or(|other| other == flip);
+        if next[from].is_some()
+            || before[to].is_some()
+            || !same_order(before[from])
+            || !same_order(next[to].map(|(.., flip)| flip))
+            || joined.find(from) == joined.find(to)
+        {
+            continue;
+        }
+        joined.join(from, to);
+        next[from] = Some((to, strict, flip));
+        before[to] = Some(flip);
+    }
+    let heads = (0..items.len()).filter(|&at| before[at].is_none());
+    heads
+        .filter_map(|head| {
+            let (.., flip) = next[head]?;
+            let mut path = Vec::new();
+            let mut at = head;
+            while let Some((to, strict, _)) = next[at] {
+                path.push((at, strict));
+                at = to;
+            }
+            path.push((at, false));
+            Some((path, flip))
+        })
+        .collect()
 }
 
 /// The number of members of all `parts`, which are not empty.

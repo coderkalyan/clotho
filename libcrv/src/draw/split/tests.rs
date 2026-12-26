@@ -43,11 +43,15 @@ fn narrow_random(model: &Model) -> Option<Narrowed> {
     )
 }
 
-/// `count` variables of `bits` bits, each less than the next.
+/// `count` variables of `bits` bits, each, with its lowest bit flipped, less than
+/// the next with its lowest bit flipped. That is as sparse as a chain, which would be
+/// drawn directly.
 fn chain(bits: u32, count: usize) -> Model {
     let mut m = ModelBuilder::new();
     let x: Vec<Expr> = (0..count).map(|_| m.variable(width(bits)).expr()).collect();
-    for pair in x.windows(2) {
+    let one = m.constant(width(bits), 1);
+    let flipped: Vec<Expr> = x.iter().map(|&x| m.xor(x, one)).collect();
+    for pair in flipped.windows(2) {
         let less = m.less(pair[0], pair[1]);
         require(&mut m, less);
     }
