@@ -147,10 +147,26 @@ private:
     ankerl::unordered_dense::map<uint32_t, std::vector<ir::Index>> expanded_;
 };
 
+// The place of the state signal `s`, reached through `handle` when the write is through a virtual
+// interface.
+ir::Place state_place(ir::Builder& mir, ir::Signal s, ir::Index handle, ir::SourceLoc l) {
+    return handle == ir::kNoIndex ? mir.signal(s, l) : mir.iface_signal(handle, s, l);
+}
+
+// What a nonblocking store of a variable with `state` is handed: its update happens in the NBA
+// region, so it is tested there (LRM 10.6.2).
+ir::StoreNbHold hold_of(ir::Builder& mir, const ir::ForceState& state, ir::Index handle, ir::SourceLoc l) {
+    const auto      place = [&](ir::Signal s) { return ir::place_as_value(state_place(mir, s, handle, l)); };
+    ir::StoreNbHold hold{ .force_site = place(state.force_site) };
+    if (state.assign_site) {
+        hold.assign_site = place(*state.assign_site);
+    }
+    return hold;
+}
+
 // `assign` in MIR, returning its store. A variable with `force` state (`state`, read through
 // `handle` when the write is through a virtual interface) keeps its value while a `force` or a
-// procedural `assign` owns it (LRM 10.6.2). A blocking update happens here, so it is tested
-// here; a nonblocking one happens in the NBA region, so its commit is handed the state.
+// procedural `assign` owns it (LRM 10.6.2). A blocking update happens here, so it is tested here.
 ir::Index emit_assign(ir::Builder&          mir,
                       ir::InternPool&       pool,
                       ir::Place             place,
@@ -163,18 +179,11 @@ ir::Index emit_assign(ir::Builder&          mir,
     if (state == nullptr) {
         return nonblocking ? mir.store_nb(place, value, l) : mir.store(place, value, l);
     }
-    const auto site = [&](ir::Signal s) {
-        return handle == ir::kNoIndex ? mir.signal(s, l) : mir.iface_signal(handle, s, l);
-    };
     if (nonblocking) {
-        std::optional<ir::Place> assign_site;
-        if (state->assign_site) {
-            assign_site = site(*state->assign_site);
-        }
-        return mir.store_nb_gated(place, value, site(state->force_site), assign_site, l);
+        return mir.store_nb_gated(place, value, hold_of(mir, *state, handle, l), l);
     }
     const auto is_free = [&](ir::Signal s) {
-        const ir::Index cur  = mir.load(site(s), l);
+        const ir::Index cur  = mir.load(state_place(mir, s, handle, l), l);
         const ir::Index none = mir.constant(pool.put_int(pool.int_type(32, false), 0), l);
         return mir.binary(ir::Inst::Tag::CaseEq, cur, none, l);
     };
@@ -202,11 +211,27 @@ ir::Index Builder::assign(ir::Place place, ir::Index value, ir::SourceLoc loc, W
 
 const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
     handle = ir::kNoIndex;
-    // A write a `force`, a procedural `assign` or a net resolver marks as its own passes.
-    if (mod_.force_states.empty() || override_marks_.contains(static_cast<uint32_t>(k))) {
+    if (mod_.force_states.empty()) {
         return nullptr;
     }
-    const auto at = static_cast<uint32_t>(root(place_at(payloads_[k].binary.l)));
+    ir::Index place;
+    switch (tags_[k]) {
+        case Tag::Assign:
+        case Tag::AssignNb:
+            place = payloads_[k].binary.l;
+            break;
+        case Tag::StoreNbDelay:
+        case Tag::StoreNbEvent:
+            place = payloads_[k].op_extra.op;
+            break;
+        default:
+            return nullptr;
+    }
+    // A write a `force`, a procedural `assign` or a net resolver marks as its own passes.
+    if (override_marks_.contains(static_cast<uint32_t>(k))) {
+        return nullptr;
+    }
+    const auto at = static_cast<uint32_t>(root(place_at(place)));
     if (tags_[at] == Tag::Signal) {
         return mod_.force_state(payloads_[at].signal);
     }
@@ -303,10 +328,18 @@ ir::Ir Builder::finish() {
         const Tag             tag  = tags_[k];
         const ir::PayloadKind kind = ir::payload_kind(tag);
         ir::InstPayload       p    = payloads_[k];
+        ir::Index             handle;
+        const ir::ForceState* state = gate_of(k, handle);
+        const size_t          first = mir.scratch_.size();
+        // An instruction that stands for several is listed as all of them.
+        const auto added = [&](ir::Index store) {
+            if (state == nullptr) {
+                convert.add(store);
+            } else {
+                convert.add(store, std::span(mir.scratch_).subspan(first));
+            }
+        };
         if (tag == Tag::Assign || tag == Tag::AssignNb) {
-            ir::Index             handle;
-            const ir::ForceState* state = gate_of(k, handle);
-            const size_t          first = mir.scratch_.size();
             const auto            store = emit_assign(mir,
                                                       pool_,
                                                       place_at(convert(p.binary.l)),
@@ -315,11 +348,7 @@ ir::Ir Builder::finish() {
                                                       state,
                                                       convert(handle),
                                                       locs_[k]);
-            if (state == nullptr) {
-                convert.add(store);
-            } else {
-                convert.add(store, std::span(mir.scratch_).subspan(first));
-            }
+            added(store);
             continue;
         }
         ir::for_each_payload_operand(
@@ -329,7 +358,18 @@ ir::Ir Builder::finish() {
           [&] {
               with_record(tag, [&]<class R>(std::type_identity<R>) { convert.record<R>(ir::record_at(kind, p)); });
           });
-        convert.add(mir.emit({ static_cast<ir::Inst::Tag>(tag), p }, locs_[k]));
+        if (state != nullptr) {
+            const ir::StoreNbHold hold = hold_of(mir, *state, convert(handle), locs_[k]);
+            with_record(tag, [&]<class R>(std::type_identity<R>) {
+                if constexpr (std::is_base_of_v<ir::StoreNbHold, R>) {
+                    const ir::ExtraIndex at             = ir::record_at(kind, p);
+                    R                    info           = ir::decode_extra<R>(mir.extra_, at);
+                    static_cast<ir::StoreNbHold&>(info) = hold;
+                    ir::encode_extra(std::span<uint32_t>(mir.extra_), at, info);
+                }
+            });
+        }
+        added(mir.emit({ static_cast<ir::Inst::Tag>(tag), p }, locs_[k]));
     }
 
     // emit() put every instruction in the open region; the root holds what this one's does.

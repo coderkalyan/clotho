@@ -145,7 +145,8 @@ public:
     Index str_write(Tag tag, Place dst, Index value, SourceLoc loc);
 
     // Nonblocking intra-assignment delay `lvalue <= #delay value` (LRM 9.4.5):
-    // sample `value` now, store it to `lvalue` after `delay` ticks.
+    // sample `value` now, store it to `lvalue` after `delay` ticks. As for hir::Builder::assign,
+    // the update is dropped if a `force` or procedural `assign` owns the variable then.
     Index store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc);
 
     // Inertial continuous-assignment delay `assign #delay lvalue = value` (LRM
@@ -155,7 +156,8 @@ public:
 
     // Nonblocking intra-assignment event `lvalue <= repeat(count) @(edge trig) value`
     // (LRM 9.4.5): sample `value` and `count` now, store to `lvalue` after `count`
-    // occurrences of `trig`'s `edge`. `count` is a constant 1 for a plain `@e`.
+    // occurrences of `trig`'s `edge`, unless the variable is then owned, as for store_nb_delay.
+    // `count` is a constant 1 for a plain `@e`.
     Index store_nb_event(Place lvalue, Index value, Index count, ExtraRun<IntraTrigger> trigs, SourceLoc loc);
 
     // Record that the write `store` (as store() or hir::Builder::assign() returns it) is one
@@ -918,11 +920,8 @@ public:
     Index store(Place place, Index value, SourceLoc loc);
     Index store_nb(Place place, Index value, SourceLoc loc);
 
-    // Nonblocking assignment `lvalue <= value` to a variable a force or procedural
-    // `assign` can own: the NBA region drops the update while `force_site`, or
-    // `assign_site` unless it is absent, is nonzero (LRM 10.6). Both are the places of the
-    // target's state signals (Signal, or IfaceSignal through a handle).
-    Index store_nb_gated(Place lvalue, Index value, Place force_site, std::optional<Place> assign_site, SourceLoc loc);
+    // Nonblocking assignment `lvalue <= value` to a variable that `hold` can hold (LRM 10.6).
+    Index store_nb_gated(Place lvalue, Index value, StoreNbHold hold, SourceLoc loc);
 
     using BasicBuilder::finish; // $finish
     // Freeze the built state into an Ir, sealing the root region. The builder is

@@ -1,0 +1,19 @@
+held 9
+released later 9
+released before 5
+delay 4
+event 6
+released at its time 1
+forced at its time 9
+assign 9
+deassign 3
+pattern 9 8
+concatenation 9 6
+no delay 9
+no delay, released 3 8
+static 9 4
+static, released 5
+bits 1010
+bits, released 1011
+no edge 0
+edge 1

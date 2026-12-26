@@ -1663,21 +1663,26 @@ void Lowerer::scan_force_targets(const Statement& body) {
 // position in the body, so join_pca_targets can give every instance of the type
 // its state, and a package / `$unit` / class-static variable by symbol, which
 // alloc_unscoped_pca_states gives its one state. A net, and a shape the lowering
-// refuses, needs none. The scan reads procedural blocks only (docs/TODO.md,
-// "`force` inside a task or function").
+// refuses, needs none. Only procedural blocks make a target (docs/TODO.md, "`force`
+// inside a task or function"), but a subroutine can also `assign` one of theirs.
 void Lowerer::scan_pca_targets(const RootSymbol& root, PcaTargets& out) {
     struct Scan : ASTVisitor<Scan, VisitFlags::AllGood> {
-        PcaTargets* out      = nullptr;
-        bool        in_block = false;
+        PcaTargets* out         = nullptr;
+        bool        in_block    = false;
+        bool        subroutines = false; // look for the `assign`s of subroutines
 
-        void handle(const SubroutineSymbol&) {}
+        void handle(const SubroutineSymbol& subroutine) {
+            if (subroutines) {
+                visitDefault(subroutine);
+            }
+        }
         void handle(const ProceduralBlockSymbol& blk) {
             in_block = true;
             visitDefault(blk);
             in_block = false;
         }
         void handle(const ProceduralAssignStatement& s) {
-            if (in_block && s.assignment.kind == ExpressionKind::Assignment) {
+            if ((in_block || (subroutines && !s.isForce)) && s.assignment.kind == ExpressionKind::Assignment) {
                 note(s.assignment.as<AssignmentExpression>().left(), !s.isForce);
             }
             visitDefault(s);
@@ -1702,7 +1707,9 @@ void Lowerer::scan_pca_targets(const RootSymbol& root, PcaTargets& out) {
                         return;
                     }
                 }
-                out->unscoped.emplace_back(&v, assign);
+                if (in_block) {
+                    out->unscoped.emplace_back(&v, assign);
+                }
                 return;
             }
             const auto&                 body = owner->asSymbol().as<slang::ast::InstanceBodySymbol>();
@@ -1713,12 +1720,33 @@ void Lowerer::scan_pca_targets(const RootSymbol& root, PcaTargets& out) {
                     return;
                 }
             }
-            out->members.push_back({ .body = &body, .path = path, .assign = assign });
+            if (in_block) {
+                out->members.push_back({ .body = &body, .path = path, .assign = assign });
+            }
         }
     };
     Scan v;
     v.out = &out;
     root.visit(v);
+    if (out.members.empty() && out.unscoped.empty()) {
+        return;
+    }
+    v.subroutines = true;
+    root.visit(v);
+    std::vector<const ClassType*> classes;
+    for (const PackageSymbol* package : root.getCompilation().getPackages()) {
+        package->visit(v);
+        collect_class_types(*package, classes);
+    }
+    for (const CompilationUnitSymbol* unit : root.compilationUnits) {
+        collect_class_types(*unit, classes);
+    }
+    for (const InstanceSymbol* top : root.topInstances) {
+        collect_class_types(top->body, classes);
+    }
+    for (const ClassType* c : classes) {
+        c->visit(v);
+    }
 }
 
 // The state of each package, `$unit` and class-static target (PcaTargets::
@@ -2153,34 +2181,6 @@ ir::Index Lowerer::site_is(ir::Signal                site,
     return b.binary(hir::Inst::Tag::CaseEq, cur, want, l);
 }
 
-void Lowerer::reject_timed_force_write(const Expression& lhs) {
-    if (force_state_of_lvalue(lhs) != nullptr) {
-        // TODO: intra-assignment timing (`x = #5 e` / `x <= @e2 e`) on a write to a
-        // force target. LRM 10.6.2 suppresses the update, which for a delayed
-        // assignment is decided when it commits, not when the RHS is sampled; the
-        // deferred records (store_nb_delay / store_nb_event) carry no predicate.
-        unsupported("intra-assignment timing on a write to a force-target variable "
-                    "is not supported");
-    }
-}
-
-// A member written through a virtual interface handle answers with its representative's
-// state.
-const ir::ForceState* Lowerer::force_state_of_lvalue(const Expression& lhs) {
-    if (const MemberAccessExpression* ma = vif_member_access(lhs)) {
-        const std::optional<ir::Signal> rep = vif_member_rep_quiet(ma->member, vif_named_body(ma->value()));
-        if (!rep) {
-            return nullptr; // the write's own lowering reports what it cannot reach
-        }
-        // Every instance of a type with a forced member has its state before any
-        // write of it lowers (scan_pca_targets), so the representative answers
-        // for all of them.
-        return module_.force_state(*rep);
-    }
-    const ValueSymbol* root = lvalue_root(lhs);
-    return root == nullptr ? nullptr : force_state_of(*root);
-}
-
 // The member access a `vif.m` lvalue (or a select of one) writes through, or null
 // when the lvalue reaches no member through a handle.
 const MemberAccessExpression* Lowerer::vif_member_access(const Expression& lhs) {
@@ -2398,10 +2398,10 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
     }
     const ir::Signal v          = signal_of(*sym);
     const ir::Signal force_site = fs->force_site;
-    // TODO(#894): a variable only a task's `assign` targets has no assign state when a block
-    // forces it, because the scan reads procedural blocks. Signal 0 stands in, so running
-    // such a statement writes there; a call that never happens costs nothing.
-    const ir::Signal assign_site = fs->assign_site.value_or(ir::Signal{ 0 });
+    if (!fs->assign_site) {
+        internal_error("internal: scan_pca_targets missed a procedural assign");
+    }
+    const ir::Signal assign_site = *fs->assign_site;
 
     // Procedural continuous `assign` (LRM 10.6.1): overrides ordinary procedural
     // writes, is itself overridden by force. assign_site was allocated by the

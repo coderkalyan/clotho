@@ -70,10 +70,10 @@ scoped to the statically known forceable set.
   (`wire_ports`, an implicit continuous assignment, LRM 4.9.6) are gated and
   made `force_site`-sensitive (`add_continuous_process`, for every variable the
   body assigns, `hir::Builder::force_sites`), so `release` reverts to them.
-- A nonblocking write is gated at commit time, in the NBA region
-  (`StoreNbGated{lvalue, value, force_site, assign_site?}`): a `force` drops an
-  NBA staged before it in the same step; one staged while forced lands if a
-  `release` comes first. Block commits load the state in
+- A nonblocking write is gated at commit time, in the NBA region. Its instruction
+  names the state signals (`ir::StoreNbHold`), also when it waits for a delay or an
+  event first (LRM 9.4.5): a `force` drops an update staged before it; one staged
+  while forced lands if a `release` comes first. Block commits load the state in
   `emit_block_commit_body`; a member written through a virtual interface
   replays through the record's instance (`emit_log_commit_fn`).
   Only a forceable target pays.

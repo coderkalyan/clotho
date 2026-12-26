@@ -798,7 +798,6 @@ refused "procedural_continuous_assignments/force_net_concat" TODO: `force` / `re
 refused "procedural_continuous_assignments/force_second_execution" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_string" #315 force of a string or class handle
 refused "procedural_continuous_assignments/illegal_force_mixed_concat" #504 illegal code accepted
-refused "procedural_continuous_assignments/override_intra_assignment_delay" TODO: Intra-assignment timing on a write to a `force` target
 refused "procedural_continuous_assignments/pca_in_automatic_task" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/release_gate_variable" #107 a gate on a force target
 refused "procedural_continuous_assignments/release_one_of_concat" TODO: `force` / `release` of a concatenation

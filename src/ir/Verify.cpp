@@ -144,24 +144,26 @@ private:
                 check_store(i, p.binary.l, p.binary.r);
                 return;
             case Tag::StoreNbDelay:
-            case Tag::StoreInertialDelay:
-                check_store(i, p.op_extra.op, ir_.extra_data<StoreNbDelayInfo>(p.op_extra.extra).value);
+            case Tag::StoreInertialDelay: {
+                const auto info = ir_.extra_data<StoreNbDelayInfo>(p.op_extra.extra);
+                check_store(i, p.op_extra.op, info.value);
+                check_hold(i, info);
+                // The update of a continuous assignment tests no state.
+                if (ir_.tag(i) == Tag::StoreInertialDelay && info.force_site != kNoIndex) {
+                    report(Rule::OperandKind, i);
+                }
                 return;
-            case Tag::StoreNbEvent:
-                check_store(i, p.op_extra.op, ir_.extra_data<StoreNbEventInfo>(p.op_extra.extra).value);
+            }
+            case Tag::StoreNbEvent: {
+                const auto info = ir_.extra_data<StoreNbEventInfo>(p.op_extra.extra);
+                check_store(i, p.op_extra.op, info.value);
+                check_hold(i, info);
                 return;
+            }
             case Tag::StoreNbGated: {
                 const auto info = ir_.extra_data<StoreNbGatedInfo>(p.op_extra.extra);
                 check_store(i, p.op_extra.op, info.value);
-                // The commit reads the state signals themselves, so they have to
-                // be whole signals: the target's own, or through a virtual
-                // interface handle the representative's.
-                const auto state = [&](Index s) {
-                    return valid(s) && (ir_.tag(s) == Tag::Signal || ir_.tag(s) == Tag::IfaceSignal);
-                };
-                if (!state(info.force_site) || (info.assign_site != kNoIndex && !state(info.assign_site))) {
-                    report(Rule::OperandKind, i);
-                }
+                check_hold(i, info);
                 return;
             }
             case Tag::ZExt:
@@ -361,6 +363,19 @@ private:
         }
         if (!v.is_real && v.four_state != l.four_state) {
             report(Rule::StoreDomain, i, v, l);
+        }
+    }
+
+    // The commit reads the state signals themselves, so they have to be whole signals: the
+    // target's own, or through a virtual interface handle the representative's.
+    void check_hold(Index i, const StoreNbHold& hold) {
+        const auto state = [&](Index s) {
+            return valid(s) && (ir_.tag(s) == Tag::Signal || ir_.tag(s) == Tag::IfaceSignal);
+        };
+        const bool force  = hold.force_site == kNoIndex || state(hold.force_site);
+        const bool assign = hold.assign_site == kNoIndex || (hold.force_site != kNoIndex && state(hold.assign_site));
+        if (!force || !assign) {
+            report(Rule::OperandKind, i);
         }
     }
 

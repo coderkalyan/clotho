@@ -423,7 +423,7 @@ void BodyEmitter::lower_inst(Index i) {
             assert(lv.is_signal && "a nonblocking assignment targets a signal");
             const uint32_t leaf   = design_.nba_.leaf_of(*ir_, lv_i);
             const bool     shadow = design_.nba_.of(lv.sig)[leaf].route == NbaRoute::Shadow;
-            const NbaHold  hold   = gated ? nba_hold_of(*ir_, i) : NbaHold{};
+            const NbaHold  hold   = nba_hold_of(*ir_, i);
             lv.when_valid(b_, [&](const LValue& v) {
                 if (shadow) {
                     // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
@@ -462,7 +462,7 @@ void BodyEmitter::lower_inst(Index i) {
             emit_encoding_check(rhs, type_of(info.value).four_state, i);
             llvm::Value*  ticks = cast(must_of(info.delay), 64, false);
             // LRM 7.4.5, 11.5.1. Do not arm an invalid index.
-            lv.when_valid(b_, [&](const LValue& v) { store_nb_after(v, rhs, ticks); });
+            lv.when_valid(b_, [&](const LValue& v) { store_nb_after(v, rhs, ticks, nba_hold_of(*ir_, i)); });
             return;
         }
 
@@ -501,7 +501,7 @@ void BodyEmitter::lower_inst(Index i) {
                 }
             }
             // Out-of-range variable index: register nothing.
-            lv.when_valid(b_, [&](const LValue& v) { store_nb_on(v, rhs, count, ids, traced); });
+            lv.when_valid(b_, [&](const LValue& v) { store_nb_on(v, rhs, count, ids, traced, nba_hold_of(*ir_, i)); });
             return;
         }
 
