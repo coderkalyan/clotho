@@ -251,8 +251,13 @@ void BodyEmitter::leave_attempt(FaultKind kind) {
     if (caller_outer_) {
         b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, *caller_outer_ });
     }
-    attempt_->kind->addIncoming(b_.getInt32(static_cast<uint32_t>(kind)), b_.GetInsertBlock());
-    b_.CreateBr(leave_blocks(attempt_->block_depth, attempt_->end, attempt_->sessions));
+    // Leaving can go through cleanup blocks, so the block that reaches `end` with the
+    // kind is one of this exit's own.
+    auto* const out = llvm::BasicBlock::Create(ctx_, "attempt.out", b_.GetInsertBlock()->getParent());
+    b_.CreateBr(leave_blocks(attempt_->block_depth, out, attempt_->sessions));
+    b_.SetInsertPoint(out);
+    attempt_->kind->addIncoming(b_.getInt32(static_cast<uint32_t>(kind)), out);
+    b_.CreateBr(attempt_->end);
     // The rest of the body may not run, so its NBAs from here on need a block of their own.
     ++cur_seg_epoch_;
 }

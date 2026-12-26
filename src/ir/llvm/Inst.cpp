@@ -1885,7 +1885,8 @@ void BodyEmitter::lower_attempt(Index i) {
     llvm::PHINode* const kind = b_.CreatePHI(b_.getInt32Ty(), 2, "attempt.kind");
     b_.SetInsertPoint(from);
 
-    const std::optional<AttemptExit> outer = std::exchange(attempt_, AttemptExit{ end, kind, block_targets_.size(), open_sessions_.size() });
+    const std::optional<AttemptExit> outer =
+      std::exchange(attempt_, AttemptExit{ end, kind, block_targets_.size(), open_sessions_.size() });
     lower_region(ir_->region(info.body));
     attempt_ = outer;
     if (!b_.GetInsertBlock()->hasTerminator()) {
