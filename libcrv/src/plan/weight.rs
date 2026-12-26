@@ -20,6 +20,11 @@ impl Weight {
     pub(crate) fn times(self, count: u128) -> Weight {
         product([self, round(count, 0)].into_iter())
     }
+
+    /// The product with `other`, rounded up.
+    pub(super) fn and(self, other: Weight) -> Weight {
+        product([self, other].into_iter())
+    }
 }
 
 /// `value * 2^exponent` rounded up to a mantissa of 64 bits.
