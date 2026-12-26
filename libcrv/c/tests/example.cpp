@@ -298,6 +298,31 @@ std::string first_error(Builder &m);
 
 // A class with `soft x == 3; soft y == 5;`, and a call site with `soft x == 4;
 // disable soft y if on;`: the later one wins, and `y` is free while `on` is 1.
+void cycles() {
+  // randc bit [1:0] x, y; constraint x != y;
+  Builder m;
+  const Expr x = m.variable(2).expr;
+  const Expr y = m.variable(2).expr;
+  m.constraint(m.block(), m.not_equal(x, y));
+  crv::Solver solver;
+  const std::optional<crv::ModelId> id = solver.add(model_of(m));
+  CHECK(id);
+  const std::array<crv::Value, 2> values{crv::random_value, crv::random_value};
+  const std::array<std::uint8_t, 1> enabled{1};
+  const crv::Part part = crv::part(*id, values, enabled);
+  std::array<crv::Cycle, 2> kept{crv::Cycle{0, 0, {}, 0}, crv::Cycle{0, 1, {}, 0}};
+  Random random;
+  unsigned seen = 0;
+  for (int i = 0; i < 4; ++i) {
+    const crv::SolveResult result = solver.cycle({&part, 1}, kept, random);
+    CHECK(result.status == Status::Solved && result.values.size() == 2);
+    CHECK(result.values[0] != result.values[1]);
+    CHECK((seen & 1U << result.values[0]) == 0);
+    seen |= 1U << result.values[0];
+    CHECK(kept[0].used[0] == seen);
+  }
+}
+
 void soft_constraints() {
   Builder m;
   const crv::Variable x = m.variable(8);
@@ -539,6 +564,7 @@ int main() {
   example_and_statuses();
   arguments_are_copied();
   parts();
+  cycles();
   solve_before();
   distributions();
   soft_constraints();

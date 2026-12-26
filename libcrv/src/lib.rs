@@ -88,6 +88,7 @@
 mod budget;
 mod bytes;
 mod cache;
+mod cycle;
 mod dist;
 mod draw;
 mod evaluate;
@@ -110,6 +111,7 @@ mod steps;
 mod width;
 
 pub use bytes::InvalidBytes;
+pub use cycle::Cycle;
 pub use model::{
     BlockId, ConstraintId, DistItem, DistRange, Expr, Model, ModelBuilder, ModelError,
     OperandError, Per, Variable,

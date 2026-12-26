@@ -407,7 +407,7 @@ pub(crate) use crate::random::SplitMix64;
 
 impl SplitMix64 {
     /// A value from 0 to `count - 1`. The bias of the remainder does not matter here.
-    fn below(&mut self, count: u64) -> u64 {
+    pub(crate) fn below(&mut self, count: u64) -> u64 {
         self.next() % count
     }
 }
