@@ -412,10 +412,9 @@ impl Narrowed {
             let (_, &at) = all.find(|&(operand, _)| operand == expr)?;
             self.domains[at].as_only().flatten()
         };
-        let mut relevant = node.relevant_operands(known).peekable();
-        // The relevant operands are some of all operands, in the same order.
-        let all = node.operands().zip(&self.graph.operands[position]);
-        all.filter_map(move |(operand, &at)| relevant.next_if_eq(&operand).map(|_| at))
+        let ignored = node.ignored_operand(known);
+        let all = node.operands().zip(operands);
+        all.filter_map(move |(operand, &at)| (Some(operand) != ignored).then_some(at))
     }
 
     /// Restricts every expression whose relevant operands have one possibility each to
@@ -520,7 +519,12 @@ impl Narrowed {
         }
         // Operands come before their users, so one pass downward walks everything.
         for position in (0..length).rev() {
-            if graph.operands[position].is_empty() {
+            // Most have no operand left to choose, which is quicker to see than which
+            // of the operands count.
+            let any_open = graph.operands[position]
+                .iter()
+                .any(|&at| self.domains[at].as_only().is_none());
+            if !any_open {
                 continue;
             }
             let relevant = self.relevant(model, position);
