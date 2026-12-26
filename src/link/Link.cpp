@@ -179,8 +179,8 @@ bool link_host(std::span<const std::string> objects,
         "--hash-style=gnu",
         "--build-id",
         "--eh-frame-hdr",
-        // libunwind.a asks for libdl and libpthread by name, to be searched for;
-        // they are linked by path below.
+        // libcrv's archive member asks for libdl and libpthread by name, to be searched
+        // for: they are linked by path below.
         "--no-dependent-libraries",
         "-z",
         "relro",
@@ -217,17 +217,13 @@ bool link_host(std::span<const std::string> objects,
         args.push_back(libs.libdl);
     }
     args.push_back("--pop-state");
-    // Nothing of the unwinder is exported: a shared DPI library that unwinds keeps
-    // using the one it was linked with.
-    args.push_back("--exclude-libs=libunwind.a");
-    // libcrv and the unwinder after the C library and compiler-rt, so that those
-    // define whatever both do. Archive members are linked only where referred to.
+    // libcrv after the C library and compiler-rt, so that those define whatever both
+    // do. Its archive member, with the unwinder, is linked only where referred to.
     for (const std::string& file : {
            libs.libc,
            kit_path(scratch, "libc_nonshared.a"),
            kit_path(scratch, "builtins.a"),
            kit_path(scratch, "crv.a"),
-           kit_path(scratch, "libunwind.a"),
            kit_path(scratch, "crtend.o"),
            kit_path(scratch, "crtn.o"),
          }) {
