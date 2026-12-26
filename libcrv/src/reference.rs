@@ -8,15 +8,45 @@
 //! constraints are stated again here.
 
 use std::fmt::Write as _;
+use std::sync::atomic::Ordering::Relaxed;
 
 use crate::evaluate::evaluate;
 use crate::model::{BinaryOperator, ConstraintId, Expr, Model, ModelBuilder, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::request::{Request, Value};
+use crate::settle::{self, Unsettled, Within, settle_within};
 use crate::width::Width;
 
 /// The most bits the random variables may have together.
 const MAX_RANDOM_BITS: u32 = 20;
+
+/// What [`settle_within`] makes of all of `model` for a call: the value of every
+/// expression and what is left to be solved, `None` if a constraint is false.
+pub(crate) fn settle(
+    model: &Model,
+    request: Request,
+) -> Result<Option<(Vec<Value>, settle::Open)>, Unsettled> {
+    settle::check(model, request);
+    let expressions: Vec<Expr> = (0..model.nodes().len())
+        .map(|index| model.expression(index))
+        .collect();
+    let constraints: Vec<(ConstraintId, Expr)> = model
+        .constraints()
+        .filter(|&(id, _)| request.enabled[model.block(id).index()])
+        .collect();
+    let declared: Vec<Expr> = (model.declared().iter())
+        .filter(|&&(number, _)| request.values[number] == Value::Random)
+        .map(|&(_, inside)| inside)
+        .collect();
+    let within = Within {
+        expressions: &expressions,
+        constraints: &constraints,
+        declared: &declared,
+    };
+    let mut values = vec![Value::Random; expressions.len()];
+    let open = settle_within(model, request.values, &within, &mut values)?;
+    Ok(open.map(|open| (values, open)))
+}
 
 /// What a call has to give.
 #[derive(Debug, PartialEq, Eq)]
@@ -284,6 +314,25 @@ pub(crate) fn group_solutions(model: &Model, narrowed: &Narrowed, group: &Group)
         })
     });
     combinations
+}
+
+/// Runs `each` for every seed, on all cores. A test over many random problems takes a
+/// fraction of the time that way.
+pub(crate) fn for_seeds(seeds: std::ops::Range<u64>, each: impl Fn(u64) + Sync) {
+    let next = std::sync::atomic::AtomicU64::new(seeds.start);
+    let work = || loop {
+        let seed = next.fetch_add(1, Relaxed);
+        if seed >= seeds.end {
+            break;
+        }
+        each(seed);
+    };
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(work);
+        }
+    });
 }
 
 /// The splitmix64 generator, which gives the same problems and random words on every

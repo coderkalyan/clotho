@@ -77,11 +77,13 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod budget;
 mod bytes;
 mod evaluate;
 mod model;
 mod narrow;
 mod plan;
+mod prepare;
 mod random;
 #[cfg(test)]
 mod reference;
@@ -90,6 +92,7 @@ mod rules;
 mod set;
 mod settle;
 mod solver;
+mod steps;
 mod width;
 
 pub use model::{BlockId, ConstraintId, Expr, Model, ModelBuilder, Variable};

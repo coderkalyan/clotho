@@ -5,18 +5,13 @@
 use std::error::Error;
 use std::fmt;
 
-use crate::model::{ConstraintId, Model, Node};
-use crate::narrow::{Narrowed, Work};
-use crate::plan::Plan;
-use crate::random::{Choose, RandomSource, Uniform};
+use crate::budget::{Budget, DRAW_LIMIT};
+use crate::model::{ConstraintId, Model};
+use crate::prepare::{Layout, Prepared, Scratch, prepare};
+use crate::random::{RandomSource, Uniform};
 use crate::request::{Request, Value};
-use crate::settle::{InvalidConstraint, Settled, settle};
-
-/// The [`Work`] after which a call stops: narrowing's rule applications and
-/// [`Plan::cost`] for each try. Planning is not charged.
-/// It bounds the work of a call that finds no solution. Work is a count and not a
-/// time, so a call stops at the same place on every machine.
-const WORK_LIMIT: u64 = 150_000;
+use crate::settle::{Unsettled, check};
+use crate::steps::{Drawing, Drawn};
 
 /// Why [`Solver::solve`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,19 +45,19 @@ impl Error for SolveError {}
 #[derive(Clone, Debug)]
 pub struct Solver {
     model: Model,
-    /// What [`solve`](Self::solve) returns, kept to reuse its allocation.
+    /// What [`solve`](Self::solve) returns, kept to reuse its allocation, as is the
+    /// following.
     solution: Vec<u64>,
-    /// What the plans work in, kept likewise.
-    buffer: Vec<Option<u64>>,
+    scratch: Scratch,
 }
 
 impl Solver {
     /// A solver for `model`.
     pub fn new(model: Model) -> Solver {
         Solver {
-            solution: Vec::new(),
-            buffer: vec![None; model.nodes().len()],
             model,
+            solution: Vec::new(),
+            scratch: Scratch::default(),
         }
     }
 
@@ -78,6 +73,9 @@ impl Solver {
     /// value, and one whose value is [`Value::Error`] has 0. The random bits read
     /// depend only on the model, the request and what the source returns.
     ///
+    /// Each set of random variables that constraints connect has its own limit of
+    /// work, so a call does not reach it for having many of them.
+    ///
     /// Panics if `request` does not fit the model, as described at [`Request`].
     pub fn solve(
         &mut self,
@@ -85,81 +83,77 @@ impl Solver {
         random: &mut impl RandomSource,
     ) -> Result<Option<&[u64]>, SolveError> {
         let model = &self.model;
-        let settled = settle(model, request)
-            .map_err(|InvalidConstraint(id)| SolveError::InvalidConstraint(id))?;
-        let Settled::Open {
-            values,
-            constraints,
-        } = settled
-        else {
-            return Ok(None);
-        };
-        let mut work = Work::new(WORK_LIMIT);
-        let Some(narrowed) = Narrowed::new(model, &values, &constraints, &mut work) else {
-            return Ok(None);
-        };
-
-        self.solution.clear();
-        let given = request.values.iter().map(|&value| match value {
-            Value::Known(value) => value,
-            // `draw` writes the random ones.
-            Value::Random | Value::Error => 0,
-        });
-        self.solution.extend(given);
+        check(model, request);
+        let layout = Layout::new(model, request);
+        let prepared: Vec<Prepared> = (layout.components.iter())
+            .map(|component| prepare(model, request, component, &mut self.scratch))
+            .collect();
+        let buffer = &mut self.scratch.buffer;
         let found = draw(
             model,
-            &narrowed,
-            request.values,
-            &mut Uniform::new(random),
-            &mut work,
-            &mut self.buffer,
+            &prepared,
+            request,
+            random,
+            buffer,
             &mut self.solution,
         )?;
         Ok(found.then_some(self.solution.as_slice()))
     }
 }
 
-/// Writes into `solution` a value for every variable that is random in `values`, all
-/// solutions of `narrowed` equally likely. `false`: there is no solution.
+/// Writes a solution of a prepared call into `solution`. `false`: there is no
+/// solution.
 fn draw(
     model: &Model,
-    narrowed: &Narrowed,
-    values: &[Value],
-    choose: &mut impl Choose,
-    work: &mut Work,
-    buffer: &mut [Option<u64>],
-    solution: &mut [u64],
+    prepared: &[Prepared],
+    request: Request,
+    random: &mut impl RandomSource,
+    buffer: &mut Vec<Option<u64>>,
+    solution: &mut Vec<u64>,
 ) -> Result<bool, SolveError> {
-    for (number, (&variable, &value)) in model.variables().iter().zip(values).enumerate() {
-        // A variable with one possible value is in no group.
-        if value == Value::Random
-            && let Some(Some(only)) = narrowed.decided(variable)
-        {
-            solution[number] = only;
-        }
+    // Of the errors and the proofs that there is no solution, the first in this order
+    // counts, whichever component it is from: an error that settling finds, a
+    // constraint that is false, narrowing or planning.
+    let failed = prepared.iter().filter_map(|prepared| match prepared {
+        Prepared::Failed(failed) => Some(*failed),
+        _ => None,
+    });
+    if let Some(failed) = failed.min_by_key(Unsettled::rank) {
+        return Err(failed.error());
     }
-    // The solutions are the combinations of one solution of each group, so drawing
-    // each group uniformly and on its own draws them uniformly.
-    for group in narrowed.groups(model) {
-        let Some(plan) = Plan::new(model, narrowed, &group) else {
-            return Ok(false);
+    if !(prepared.iter()).all(|prepared| matches!(prepared, Prepared::Ready(_))) {
+        return Ok(false);
+    }
+
+    solution.clear();
+    let given = request.values.iter().map(|&value| match value {
+        Value::Known(value) => value,
+        // Drawing writes the random ones.
+        Value::Random | Value::Error => 0,
+    });
+    solution.extend(given);
+    if buffer.len() < model.nodes().len() {
+        buffer.resize(model.nodes().len(), None);
+    }
+    let mut drawing = Drawing {
+        model,
+        choose: Uniform::new(random),
+        // Each component sets its own.
+        work: Budget::default(),
+        buffer,
+        solution,
+    };
+    for prepared in prepared {
+        let Prepared::Ready(open) = prepared else {
+            unreachable!("every component has a problem to draw");
         };
-        loop {
-            let found = plan.attempt(model, buffer, choose);
-            work.spend(plan.cost());
-            if found {
-                break;
-            }
-            // Only after a miss, so a try that cannot miss is always made.
-            if work.is_spent() {
-                return Err(SolveError::LimitReached);
-            }
-        }
-        for (&variable, value) in plan.variables().iter().zip(plan.values(buffer)) {
-            let Node::Variable(number) = *model.node(variable) else {
-                unreachable!("a group holds variables");
-            };
-            solution[number] = value;
+        // Each component has the whole limit, so that a call does not run out of work
+        // for having many of them. What preparing it took is part of it.
+        drawing.work = Budget::new(DRAW_LIMIT);
+        drawing.work.spend(open.work);
+        match drawing.component(open) {
+            Drawn::Done => {}
+            Drawn::OutOfWork => return Err(SolveError::LimitReached),
         }
     }
     Ok(true)
