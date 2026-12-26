@@ -1899,7 +1899,7 @@ endif()
 # carries no sanitizer runtime, so instrumented code
 # there could neither link nor load. The compiler that builds it is sanitized.
 if(CLOTHO_SANITIZE)
-  foreach(target clotho_runtime_exe clotho_exe_crv_object clotho_exe_dpi_object clotho_exe_dpi_shared clotho_dpi_shadow
+  foreach(target clotho_runtime_exe clotho_exe_crv_object clotho_exe_cxx_object clotho_exe_dpi_object clotho_exe_dpi_shared clotho_dpi_shadow
                  clotho_gc_dpi_object clotho_dpi_scope_object clotho_dpi_scope_task_object
                  clotho_dpi_scope_archive clotho_dpi_shadow_archive)
     if(TARGET ${target})
