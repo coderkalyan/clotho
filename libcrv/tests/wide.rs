@@ -286,9 +286,8 @@ fn a_difference_of_one_to_four_is_uniform_as_a_sum() {
     }
 }
 
-/// Also fails with variables of one word: a try takes `b` as `a + 1`.
+/// The same difference, bounded by two compares instead of a sum.
 #[test]
-#[ignore = "b - a is always 1"]
 fn a_difference_of_one_to_four_is_uniform_as_two_compares() {
     let mut b = Build::new();
     let (a, c) = (b.random(2), b.random(2));
