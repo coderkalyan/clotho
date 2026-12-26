@@ -189,12 +189,9 @@ bug "modports/export_per_interface_instance" #383 legal code rejected, and #79
 bug "modports/export_task" #383 legal code rejected, and #79
 bug "modports/expression_nested_item" #383 legal code rejected
 bug "modports/expression_package_names" #383 legal code rejected, and TODO: Modport expression over a select or concatenation
-bug "modports/illegal_default_not_in_prototype" #504 illegal code accepted
 bug "modports/illegal_default_without_prototype" #504 illegal code accepted
 bug "modports/illegal_named_without_prototype" #504 illegal code accepted
 bug "modports/illegal_modport_of_array" #504 illegal code accepted
-bug "modports/import_default_scope" #383 legal code rejected
-bug "modports/import_default_from_prototype" #546 the prototype's default argument
 bug "modports/inout_net_resolves" #545 drivers through a modport
 bug "virtual_interfaces/assign_follows_handle" #383 legal code rejected
 bug "virtual_interfaces/force_follows_handle" #383 legal code rejected
