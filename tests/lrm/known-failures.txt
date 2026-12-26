@@ -259,6 +259,7 @@ bug "random_variables_and_randomize/rand_mode_handle_shared" #564 `rand_mode` ac
 bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
 bug "random_generation_and_stability/range_named_arguments" #383 legal code rejected
 bug "random_generation_and_stability/scope_local_qualifier" #383 legal code rejected, and TODO: Inline constraints
+bug "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted
 bug "random_generation_and_stability/static_initializer" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_process_per_instance" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_object" #571 no initialization RNG per instance
@@ -1189,7 +1190,6 @@ refused "random_generation_and_stability/scope_no_arguments" TODO: Inline constr
 refused "random_generation_and_stability/scope_omitted_parentheses" TODO: Constraint solver and the random-variable model
 refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_related_variables" TODO: Inline constraints
-refused "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_soft_no_arguments" TODO: Constraint solver and the random-variable model
 refused "random_generation_and_stability/scope_state_variables" TODO: Inline constraints
 refused "random_generation_and_stability/scope_update_event" TODO: Inline constraints

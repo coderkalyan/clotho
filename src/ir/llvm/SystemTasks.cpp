@@ -542,15 +542,13 @@ void BodyEmitter::lower_rand(Index i) {
         }
         return result;
     };
-    // The session is left like a targeted block until its End (leave_blocks). The slot
-    // holds 0 where the Begin was not reached.
+    // Every exit ends the session until its End (leave_blocks).
     const auto begin = [&](llvm::FunctionCallee f, llvm::ArrayRef<llvm::Value*> a) {
-        llvm::AllocaInst* const slot = entry_alloca(b_.getInt64Ty(), "rand.session");
-        LlvmBuilder             ab(slot->getParent(), std::next(slot->getIterator()));
-        ab.CreateStore(ab.getInt64(0), slot);
-        b_.CreateStore(call(f, a), slot);
-        block_targets_.push_back(
-          { .label = UINT32_MAX, .remote = kNoDisableTarget, .node = nullptr, .end = nullptr, .session = slot });
+        llvm::AllocaInst* const token = entry_alloca(b_.getInt64Ty(), "rand.session");
+        LlvmBuilder             ab(token->getParent(), std::next(token->getIterator()));
+        ab.CreateStore(ab.getInt64(0), token);
+        b_.CreateStore(call(f, a), token);
+        open_sessions_.push_back({ .token = token });
     };
     switch (info.op) {
         case RandOp::Names: {
@@ -576,10 +574,10 @@ void BodyEmitter::lower_rand(Index i) {
             begin(RUNTIME_FN(rt_rand_begin_scope), { word(0) });
             return;
         case RandOp::End:
-            assert(!block_targets_.empty() && block_targets_.back().session != nullptr && "a session is open");
+            assert(!open_sessions_.empty() && "a session is open");
             emit_rand_end(word(0));
-            b_.CreateStore(b_.getInt64(0), block_targets_.back().session);
-            block_targets_.pop_back();
+            b_.CreateStore(b_.getInt64(0), open_sessions_.back().token);
+            open_sessions_.pop_back();
             return;
         case RandOp::Next:
             call(RUNTIME_FN(rt_rand_next), { word(0) });

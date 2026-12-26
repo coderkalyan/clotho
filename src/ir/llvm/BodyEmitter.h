@@ -2255,6 +2255,10 @@ private:
     // `continue` leaves every targeted block opened inside the loop (leave_blocks).
     std::vector<size_t>         loop_block_depth_;
     std::vector<OpenNamedBlock> block_targets_;
+    // Innermost last. Generated code opens and closes them with no targeted block or
+    // loop of the source in between, so every exit taken while one is open leaves it,
+    // before any block.
+    std::vector<OpenSession> open_sessions_;
     // Another instance's record that place accesses go through (CtxOverride).
     llvm::Value*           ctx_override_        = nullptr;
     uint32_t               ctx_override_anchor_ = SignalSlot::no_anchor;

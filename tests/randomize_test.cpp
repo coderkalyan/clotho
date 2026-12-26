@@ -52,8 +52,8 @@ TEST_CASE("the per-object stream is reproducible run to run (LRM 18.14.2)") {
 
 // -- std::randomize with class handles (LRM 18.12) ----------------------------
 
-// slang takes an element as an argument, beyond the identifiers of 18.12's syntax.
-// Its index is that of the call, also when a hook changes the variable that gave it,
+// An element of an unpacked array is an argument (LRM 6.24.3, 18.12; LRM_NOTES
+// 162). Its index is that of the call, also when a hook changes the variable that gave it,
 // and an element of a static array leaves the array's other elements to the object.
 TEST_CASE("std::randomize selects an element argument at the call") {
     constexpr std::string_view src = R"(
@@ -66,6 +66,10 @@ TEST_CASE("std::randomize selects an element argument at the call") {
             endclass
             initial begin
                 automatic C c = new();
+                void'(std::randomize(i, a[i])); // the i of the call, without a handle too
+                $display("%0d %0d", a[0] != 0, a[1] != 0);
+                a = '{0, 0};
+                i = 0;
                 void'(std::randomize(a[i], c));
                 $display("%0d %0d", a[0] != 0, a[1] != 0);
                 C::s = '{0, 0, 0};
@@ -78,7 +82,7 @@ TEST_CASE("std::randomize selects an element argument at the call") {
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "1 0\n1 1 1\n1 1 1\n");
+    CHECK(run_capture(src) == "1 0\n1 0\n1 1 1\n1 1 1\n");
 }
 
 // The index of an argument can make a call of its own, which is separate from the
