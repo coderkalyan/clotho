@@ -90,6 +90,7 @@ mod cache;
 mod dist;
 mod draw;
 mod evaluate;
+mod guided;
 mod join;
 mod linked;
 mod model;

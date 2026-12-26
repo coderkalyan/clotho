@@ -267,61 +267,70 @@ fn factors() -> Model {
 fn keeping_changes_no_call_at_the_limit_of_work() {
     // A tenth of the limits: what a call does where it reaches them does not depend
     // on how large they are.
-    with_limits_divided(10, || {
-        let near = near_the_limit(false);
-        let squares = ordered_squares();
-        let near_weighted = near_the_limit(true);
-        let factors = factors();
-        let mut solvers = Solvers::new(&[&near, &squares, &near_weighted, &factors]);
-        let mut seen = Seen::default();
-        let count = near.variables().len();
-        let enabled = vec![true; near.blocks()];
-        let mut random = SplitMix64(1);
-        for step in 0..120 {
-            let mut values = vec![Value::Random; count];
-            values[0] = Value::Known([1, 12_345, 40_001][step % 3]);
-            values[1] = Value::Known(random.next() % 2);
-            let part = Part {
-                model: id(&solvers, 0),
-                values: &values,
-                enabled: &enabled,
-                links: &[],
-            };
-            solvers.call(&[part], random.next() % 64, &mut seen, "near the limit");
-            if step % 4 == 1 {
-                let enabled = vec![true; near_weighted.blocks()];
+    let total = Mutex::new(Seen::default());
+    // In four parts on their own cores, each with its own solvers.
+    for_seeds(0..4, |part_number| {
+        with_limits_divided(10, || {
+            let near = near_the_limit(false);
+            let squares = ordered_squares();
+            let near_weighted = near_the_limit(true);
+            let factors = factors();
+            let mut solvers = Solvers::new(&[&near, &squares, &near_weighted, &factors]);
+            let mut seen = Seen::default();
+            let count = near.variables().len();
+            let enabled = vec![true; near.blocks()];
+            let mut random = SplitMix64(part_number + 1);
+            for step in 30 * part_number..30 * (part_number + 1) {
+                let mut values = vec![Value::Random; count];
+                values[0] = Value::Known([1, 12_345, 40_001][step as usize % 3]);
+                values[1] = Value::Known(random.next() % 2);
                 let part = Part {
-                    model: id(&solvers, 2),
+                    model: id(&solvers, 0),
                     values: &values,
                     enabled: &enabled,
                     links: &[],
                 };
-                solvers.call(&[part], random.next() % 64, &mut seen, "weighted");
+                solvers.call(&[part], random.next() % 64, &mut seen, "near the limit");
+                if step % 4 == 1 {
+                    let enabled = vec![true; near_weighted.blocks()];
+                    let part = Part {
+                        model: id(&solvers, 2),
+                        values: &values,
+                        enabled: &enabled,
+                        links: &[],
+                    };
+                    solvers.call(&[part], random.next() % 64, &mut seen, "weighted");
+                }
+                if step % 4 == 0 {
+                    let part = Part {
+                        model: id(&solvers, 1),
+                        values: &[Value::Random; 2],
+                        enabled: &[true],
+                        links: &[],
+                    };
+                    solvers.call(&[part], random.next() % 8, &mut seen, "squares");
+                }
+                if step % 20 == 0 {
+                    let part = Part {
+                        model: id(&solvers, 3),
+                        values: &[Value::Random; 2],
+                        enabled: &[true],
+                        links: &[],
+                    };
+                    solvers.call(&[part], random.next() % 8, &mut seen, "factors");
+                }
             }
-            if step % 4 == 0 {
-                let part = Part {
-                    model: id(&solvers, 1),
-                    values: &[Value::Random; 2],
-                    enabled: &[true],
-                    links: &[],
-                };
-                solvers.call(&[part], random.next() % 8, &mut seen, "squares");
+            let mut total = total.lock().expect("no panic with the lock held");
+            for (kind, count) in &seen.0 {
+                *total.0.entry(kind).or_default() += count;
             }
-            if step % 20 == 0 {
-                let part = Part {
-                    model: id(&solvers, 3),
-                    values: &[Value::Random; 2],
-                    enabled: &[true],
-                    links: &[],
-                };
-                solvers.call(&[part], random.next() % 8, &mut seen, "factors");
-            }
-        }
-        println!("{seen:?}");
-        for kind in ["solved", "approximate", "limit"] {
-            assert!(seen.0.get(kind).is_some_and(|&count| count > 5), "{seen:?}");
-        }
+        });
     });
+    let seen = total.into_inner().expect("no panic with the lock held");
+    println!("{seen:?}");
+    for kind in ["solved", "approximate", "limit"] {
+        assert!(seen.0.get(kind).is_some_and(|&count| count > 5), "{seen:?}");
+    }
 }
 
 /// `x dist {[0:3] := a, [4:high] :/ b, default :/ c}` under `guard`, and `x < y`, so

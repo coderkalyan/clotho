@@ -21,6 +21,22 @@ pub(crate) const PREPARE_LIMIT: u64 = 1_000_000;
 /// drawing of every call that uses the split.
 pub(crate) const SPLIT_LIMIT: u64 = 100_000;
 
+/// The units that the descents of a guided draw spend on candidates to take one
+/// from, the most that they spend while none has ended, and the most candidates.
+pub(crate) const GUIDED_LIMIT: u64 = 32_000;
+pub(crate) const GUIDED_FIRST_LIMIT: u64 = 2 * GUIDED_LIMIT;
+pub(crate) const GUIDED_CANDIDATES: usize = 16;
+
+/// The units that the exact tries which preparing makes for the groups of one
+/// component may spend: half of a call's, so that a group for which none succeeds
+/// has little chance to succeed in a call.
+pub(crate) const PROBE_LIMIT: u64 = DRAW_LIMIT / 2;
+
+/// The units of the last search when it takes random values, so that results vary.
+/// Where it finds nothing with them, the search with the least values follows, with
+/// [`FINAL_LIMIT`].
+pub(crate) const RANDOM_SEARCH_LIMIT: u64 = FINAL_LIMIT / 4;
+
 /// The units of the last search for any solution, made where exact tries give up.
 pub(crate) const FINAL_LIMIT: u64 = 1_000_000;
 
@@ -29,6 +45,7 @@ pub(crate) const FINAL_LIMIT: u64 = 1_000_000;
 pub(crate) struct Budget {
     used: u64,
     limit: u64,
+    probe: bool,
 }
 
 impl Default for Budget {
@@ -64,7 +81,21 @@ impl Budget {
         Budget {
             used: 0,
             limit: scaled(limit),
+            probe: false,
         }
+    }
+
+    /// The budget of tries that only ask whether exact ones succeed: what they are
+    /// spent from gives up instead of taking a result that is not exact.
+    pub(crate) fn probe(limit: u64) -> Budget {
+        Budget {
+            probe: true,
+            ..Budget::new(limit)
+        }
+    }
+
+    pub(crate) fn is_probe(&self) -> bool {
+        self.probe
     }
 
     /// The units spent so far.

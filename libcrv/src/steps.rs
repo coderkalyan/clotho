@@ -41,17 +41,18 @@
 
 use std::borrow::Cow;
 
-use crate::budget::{Budget, FINAL_LIMIT, SEARCH_SHARE};
+use crate::budget::{Budget, FINAL_LIMIT, GUIDED_FIRST_LIMIT, RANDOM_SEARCH_LIMIT, SEARCH_SHARE};
 use crate::dist::{self, Choice, Item, value_with};
 use crate::draw::split::{Outcome, Split};
 use crate::draw::{Plan, count_of, member};
+use crate::guided;
 use crate::model::{BlockId, Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::prepare::{First, GroupPlan, Open};
 use crate::random::Choose;
 use crate::request::{Request, Value};
 use crate::rules::{Domain, Possibility};
-use crate::search::{Found, keep_of, search, value};
+use crate::search::{Found, keep_of, search, search_random};
 use crate::set::Range;
 
 /// The orderings that count in a call, as pairs of variable numbers with the block
@@ -190,25 +191,39 @@ impl<'a, C: Choose> Drawing<'a, C> {
         // The solutions are the combinations of one solution of each group, so
         // drawing each group on its own keeps the distribution.
         for plan in &open.groups {
-            let drawn = match plan {
-                GroupPlan::Plain(Some(plan), group) => self.planned(&open.narrowed, group, plan),
-                GroupPlan::Split(split, group) => self.split_draw(&open.narrowed, group, split),
-                GroupPlan::Weighted(number, items) if !items.is_empty() => {
-                    let weights = items.iter().map(|&(weight, _)| weight);
-                    let (_, values) = &items[pick(&mut self.choose, weights)];
-                    let index = self.choose.below(count_of(values));
-                    self.solution[*number] = member(values, index);
-                    self.work.spend(1);
-                    Drawn::Done
-                }
-                GroupPlan::Plain(None, _) | GroupPlan::Weighted(..) => Drawn::NoSolution,
-                GroupPlan::Stepped(group) => self.group(&open.narrowed, group, &open.choices),
-            };
+            let drawn = self.planned_group(&open.narrowed, plan, &open.choices);
             if drawn != Drawn::Done {
                 return drawn;
             }
         }
         Drawn::Done
+    }
+
+    /// Writes into the solution values for the variables of one group of a prepared
+    /// component, narrowed to `state`.
+    pub(crate) fn planned_group(
+        &mut self,
+        state: &'a Narrowed,
+        plan: &GroupPlan,
+        choices: &[Choice],
+    ) -> Drawn {
+        match plan {
+            GroupPlan::Plain(Some(plan), group) => self.planned(state, group, plan),
+            GroupPlan::Split(split, group) => self.split_draw(state, group, split),
+            GroupPlan::Approximate(group, descents) => {
+                self.approximate_draw(state, group, *descents)
+            }
+            GroupPlan::Weighted(number, items) if !items.is_empty() => {
+                let weights = items.iter().map(|&(weight, _)| weight);
+                let (_, values) = &items[pick(&mut self.choose, weights)];
+                let index = self.choose.below(count_of(values));
+                self.solution[*number] = member(values, index);
+                self.work.spend(1);
+                Drawn::Done
+            }
+            GroupPlan::Plain(None, _) | GroupPlan::Weighted(..) => Drawn::NoSolution,
+            GroupPlan::Stepped(group) => self.group(state, group, choices),
+        }
     }
 
     /// Writes into the solution values for the variables of `group`, one of
@@ -711,14 +726,51 @@ impl<'a, C: Choose> Drawing<'a, C> {
         }
     }
 
-    /// Takes for `group` a solution that the search finds, where drawing gives up.
+    /// Takes for `group` a guided draw, where drawing gives up, and if that finds
+    /// none, a solution that the search finds: with random values, or as a last
+    /// resort with the least ones, which find one where few values can be taken. The
+    /// values that `state` has from earlier steps stay.
     fn give_up(&mut self, state: &Narrowed, group: &Group) -> Drawn {
-        let mut budget = Budget::new(FINAL_LIMIT);
-        match search(self.model, state, &group.variables, &mut budget) {
+        if self.work.is_probe() {
+            return Drawn::OutOfWork;
+        }
+        self.approximate_draw(state, group, true)
+    }
+
+    /// Values that are not drawn exactly: by guided descents unless `descents` is
+    /// false, else by search.
+    fn approximate_draw(&mut self, state: &Narrowed, group: &Group, descents: bool) -> Drawn {
+        let variables = &group.variables;
+        let guided = descents.then(|| {
+            let mut budget = Budget::new(GUIDED_FIRST_LIMIT);
+            let found = guided::draw(self.model, state, variables, &mut budget, &mut self.choose);
+            self.work.spend(budget.used());
+            found
+        });
+        let guided = guided.flatten();
+        let found = match guided {
+            Some(next) => Found::Solution(next),
+            None => {
+                let mut budget = Budget::new(RANDOM_SEARCH_LIMIT);
+                let choose = &mut self.choose;
+                let mut found = search_random(self.model, state, variables, &mut budget, choose);
+                self.work.spend(budget.used());
+                if matches!(found, Found::Unknown) {
+                    let mut budget = Budget::new(FINAL_LIMIT);
+                    found = search(self.model, state, variables, &mut budget);
+                    self.work.spend(budget.used());
+                }
+                found
+            }
+        };
+        match found {
             Found::Solution(found) => {
                 self.inexact.mark(Inexact::GAVE_UP);
-                for &variable in &group.variables {
-                    self.solution[number(self.model, variable)] = value(&found, variable);
+                for &variable in variables {
+                    let number = number(self.model, variable);
+                    let values = &found.domain(variable).values;
+                    // What nothing is left to check of can be any of its values.
+                    self.solution[number] = values.nth(self.choose.below(values.count()));
                 }
                 Drawn::Done
             }
