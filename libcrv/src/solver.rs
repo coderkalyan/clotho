@@ -2,13 +2,15 @@
 
 //! Solving a model for the values of one call.
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
 
 use crate::budget::{Budget, DRAW_LIMIT};
+use crate::cache::{Cache, KEEP_LIMIT, PreparedCall, Store};
 use crate::join::{Joined, join};
 use crate::model::{ConstraintId, Model};
-use crate::prepare::{Layout, Prepared, Scratch, prepare};
+use crate::prepare::{Prepared, Scratch};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
 use crate::settle::Unsettled;
@@ -48,10 +50,15 @@ impl fmt::Display for SolveError {
 impl Error for SolveError {}
 
 /// Draws values that satisfy the constraints of models.
-#[derive(Clone, Debug, Default)]
+///
+/// It keeps what calls work out, within a fixed bound, to solve later ones faster.
+/// What is kept never changes what a call does.
+#[derive(Clone, Debug)]
 pub struct Solver {
-    /// Each at its [`ModelId::index`].
-    models: Vec<Model>,
+    /// Each at its [`ModelId::index`], with what is kept of its calls.
+    models: Vec<(Model, Cache)>,
+    joins: Joins,
+    store: Store,
     scratch: Scratch,
     /// What [`solve`](Self::solve) returns, kept to reuse its allocation, as are the
     /// following.
@@ -62,21 +69,36 @@ pub struct Solver {
     joint: Vec<u64>,
 }
 
+impl Default for Solver {
+    fn default() -> Solver {
+        Solver::new()
+    }
+}
+
 impl Solver {
     /// A solver without models.
     pub fn new() -> Solver {
-        Solver::default()
+        Solver {
+            models: Vec::new(),
+            joins: Joins::default(),
+            store: Store::new(KEEP_LIMIT),
+            scratch: Scratch::default(),
+            solution: Vec::new(),
+            values: Vec::new(),
+            enabled: Vec::new(),
+            joint: Vec::new(),
+        }
     }
 
     /// Takes `model`, to be solved in later calls.
     pub fn add(&mut self, model: Model) -> ModelId {
-        self.models.push(model);
+        self.models.push((model, Cache::default()));
         ModelId(self.models.len() - 1)
     }
 
     /// The model with this id. Panics if the id is of another solver and out of range.
     pub fn model(&self, id: ModelId) -> &Model {
-        &self.models[id.0]
+        &self.models[id.0].0
     }
 
     /// The id with this [`ModelId::index`], or `None` if the solver has no such model.
@@ -95,7 +117,8 @@ impl Solver {
     /// [`Value::Error`] has 0. The random bits read depend only on the models, the
     /// parts and what the source returns.
     ///
-    /// A call of several parts solves the model that they make together.
+    /// A call of several parts solves the model that they make together. It is made
+    /// once for the same models and links and then kept like the rest.
     ///
     /// Each set of random variables that constraints connect has its own limit of
     /// work, so a call does not reach it for having many of them.
@@ -106,48 +129,62 @@ impl Solver {
         parts: &[Part<'_>],
         random: &mut impl RandomSource,
     ) -> Result<Option<&[u64]>, SolveError> {
-        for (number, part) in parts.iter().enumerate() {
-            check_part(number, &self.models[part.model.0], part);
-        }
+        self.begin(parts);
         // One part without links is its model as it is.
         if let [part] = parts
             && part.links.is_empty()
         {
-            let model = &self.models[part.model.0];
+            let (model, cache) = &mut self.models[part.model.0];
             let request = Request {
                 values: part.values,
                 enabled: part.enabled,
             };
-            let found = solve_model(
+            let found = cache.find(model, request, &mut self.store, &mut self.scratch);
+            let found = draw(
                 model,
+                &found,
                 request,
                 random,
-                &mut self.scratch,
+                &mut self.scratch.buffer,
                 &mut self.solution,
             )?;
             return Ok(found.then_some(self.solution.as_slice()));
         }
-        let models = &self.models;
-        let joined = join(models, parts);
-        merge(&joined, parts, &mut self.values, &mut self.enabled);
+        let (joined, cache) = self.joins.get(&self.models, parts, &mut self.store);
+        merge(joined, parts, &mut self.values, &mut self.enabled);
         let request = Request {
             values: &self.values,
             enabled: &self.enabled,
         };
-        let found = solve_model(
+        let found = cache.find(&joined.model, request, &mut self.store, &mut self.scratch);
+        let found = draw(
             &joined.model,
+            &found,
             request,
             random,
-            &mut self.scratch,
+            &mut self.scratch.buffer,
             &mut self.joint,
         )
-        .map_err(|error| in_parts(error, models, parts))?;
+        .map_err(|error| in_parts(error, &self.models, parts))?;
         self.solution.clear();
         if found {
             let joint = joined.variables.iter().map(|&number| self.joint[number]);
             self.solution.extend(joint);
         }
         Ok(found.then_some(self.solution.as_slice()))
+    }
+
+    /// Checks the lengths of the parts, and drops what is kept if it is too much.
+    fn begin(&mut self, parts: &[Part]) {
+        for (number, part) in parts.iter().enumerate() {
+            check_part(number, &self.models[part.model.0].0, part);
+        }
+        // Between calls, as a call works with what is kept.
+        if self.store.size > self.store.limit {
+            self.joins.kept.clear();
+            self.models.iter_mut().for_each(|(_, cache)| cache.clear());
+            self.store.size = 0;
+        }
     }
 }
 
@@ -163,6 +200,72 @@ fn merge(joined: &Joined, parts: &[Part], values: &mut Vec<Value>, enabled: &mut
     }
     enabled.clear();
     enabled.extend(parts.iter().flat_map(|part| part.enabled));
+}
+
+#[cfg(test)]
+impl Solver {
+    /// Replaces [`KEEP_LIMIT`].
+    pub(crate) fn keep_at_most(&mut self, limit: usize) {
+        self.store.limit = limit;
+    }
+
+    /// The number of joins kept.
+    pub(crate) fn kept(&self) -> usize {
+        self.joins.kept.len()
+    }
+
+    /// The size of all that is kept, as [`KEEP_LIMIT`] counts it.
+    pub(crate) fn kept_size(&self) -> usize {
+        self.store.size
+    }
+
+    /// [`kept_size`](Self::kept_size), counted again from what is here.
+    pub(crate) fn recounted_size(&self) -> usize {
+        let models = self.models.iter().map(|(_, cache)| cache.size());
+        let joins = self
+            .joins
+            .kept
+            .iter()
+            .map(|(key, (joined, cache))| joined.model.size() + key.len() + cache.size());
+        models.sum::<usize>() + joins.sum::<usize>()
+    }
+}
+
+/// The joined models that are kept.
+#[derive(Clone, Debug, Default)]
+struct Joins {
+    /// By the key that [`Joins::get`] makes. It is only looked up and never iterated,
+    /// so nothing depends on hash order.
+    kept: HashMap<Box<[usize]>, (Joined, Cache)>,
+    /// The key of the call, kept to reuse its allocation.
+    key: Vec<usize>,
+}
+
+impl Joins {
+    /// The join of `parts`, made now unless it is kept, and what is kept of its calls.
+    fn get(
+        &mut self,
+        models: &[(Model, Cache)],
+        parts: &[Part],
+        store: &mut Store,
+    ) -> (&Joined, &mut Cache) {
+        // The models and links, which are all that a join depends on.
+        self.key.clear();
+        for part in parts {
+            self.key.extend([part.model.0, part.links.len()]);
+            let links = part.links.iter();
+            self.key
+                .extend(links.flat_map(|link| [link.variable, link.part, link.other]));
+        }
+        if !self.kept.contains_key(self.key.as_slice()) {
+            let joined = join(|id: ModelId| &models[id.0].0, parts);
+            store.size += joined.model.size() + self.key.len();
+            let made = (joined, Cache::default());
+            self.kept.insert(self.key.as_slice().into(), made);
+        }
+        let (joined, cache) = self.kept.get_mut(self.key.as_slice()).expect("inserted");
+        (joined, cache)
+    }
 }
 
 /// Panics unless part `number` of a call has one value per variable and one flag per
@@ -194,13 +297,13 @@ fn check_part(number: usize, model: &Model, part: &Part) {
 }
 
 /// The error of the joined model in the numbers of the parts.
-fn in_parts(error: SolveError, models: &[Model], parts: &[Part]) -> SolveError {
+fn in_parts(error: SolveError, models: &[(Model, Cache)], parts: &[Part]) -> SolveError {
     match error {
         SolveError::InvalidConstraint { constraint, .. } => {
             // Each part has its constraints in the joined model after those before it.
             let mut number = constraint.index();
             for (part, each) in parts.iter().enumerate() {
-                let count = models[each.model.0].constraints().count();
+                let count = models[each.model.0].0.constraints().count();
                 if number < count {
                     let constraint = ConstraintId(number);
                     return SolveError::InvalidConstraint { part, constraint };
@@ -213,34 +316,11 @@ fn in_parts(error: SolveError, models: &[Model], parts: &[Part]) -> SolveError {
     }
 }
 
-/// Writes into `solution` a value for every variable of `model`. `false`: there is no
-/// solution. The part that an error names is 0.
-fn solve_model(
-    model: &Model,
-    request: Request,
-    random: &mut impl RandomSource,
-    scratch: &mut Scratch,
-    solution: &mut Vec<u64>,
-) -> Result<bool, SolveError> {
-    let layout = Layout::new(model, request);
-    let prepared: Vec<Prepared> = (layout.components.iter())
-        .map(|component| prepare(model, request, component, scratch))
-        .collect();
-    draw(
-        model,
-        &prepared,
-        request,
-        random,
-        &mut scratch.buffer,
-        solution,
-    )
-}
-
 /// Writes a solution of a prepared call into `solution`. `false`: there is no
 /// solution.
 fn draw(
     model: &Model,
-    prepared: &[Prepared],
+    found: &PreparedCall,
     request: Request,
     random: &mut impl RandomSource,
     buffer: &mut Vec<Option<u64>>,
@@ -249,14 +329,15 @@ fn draw(
     // Of the errors and the proofs that there is no solution, the first in this order
     // counts, whichever component it is from: an error that settling finds, a
     // constraint that is false, narrowing or planning.
-    let failed = prepared.iter().filter_map(|prepared| match prepared {
+    let prepared = found.prepared();
+    let failed = prepared.clone().filter_map(|prepared| match prepared {
         Prepared::Failed(failed) => Some(*failed),
         _ => None,
     });
     if let Some(failed) = failed.min_by_key(Unsettled::rank) {
         return Err(failed.error());
     }
-    if !(prepared.iter()).all(|prepared| matches!(prepared, Prepared::Ready(_))) {
+    if !(prepared.clone()).all(|prepared| matches!(prepared, Prepared::Ready(_))) {
         return Ok(false);
     }
 

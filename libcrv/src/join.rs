@@ -3,10 +3,11 @@
 //! The models of the parts of a call as one model.
 
 use crate::model::{BlockId, Expr, Model, ModelBuilder, Node};
-use crate::request::{Link, Part};
+use crate::request::{Link, ModelId, Part};
 
 /// What joining the parts of a call gives. It depends only on the models and the links
 /// of the parts.
+#[derive(Clone, Debug)]
 pub(crate) struct Joined {
     /// The variables are those of the parts in order, the linked ones left out, the
     /// blocks and constraints those of the parts in order.
@@ -17,14 +18,14 @@ pub(crate) struct Joined {
 }
 
 /// Joins the `models` of the `parts`. Panics if a link is not as [`Link`] requires.
-pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
+pub(crate) fn join<'a>(model_of: impl Fn(ModelId) -> &'a Model, parts: &[Part]) -> Joined {
     let mut builder = ModelBuilder::new();
     let mut variables = Vec::new();
     // Where the variables of each part start in `variables`.
     let mut starts: Vec<usize> = Vec::with_capacity(parts.len());
     for part in parts {
-        let model = &models[part.model.0];
-        check(models, &parts[..starts.len()], model, part.links);
+        let model = model_of(part.model);
+        check(&model_of, &parts[..starts.len()], model, part.links);
         let appended = builder.append(model, |variable, own| {
             let at = part
                 .links
@@ -46,7 +47,12 @@ pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
 
 /// Panics unless the `links` of a part with `model` after the parts `earlier` are as
 /// [`Part::links`] and [`Link`] require.
-fn check(models: &[Model], earlier: &[Part], model: &Model, links: &[Link]) {
+fn check<'a>(
+    model_of: &impl Fn(ModelId) -> &'a Model,
+    earlier: &[Part],
+    model: &Model,
+    links: &[Link],
+) {
     let ascending = links
         .windows(2)
         .all(|two| two[0].variable < two[1].variable);
@@ -67,7 +73,7 @@ fn check(models: &[Model], earlier: &[Part], model: &Model, links: &[Link]) {
             "a link of part {number} to part {part}, not to an earlier part or an earlier \
              variable of its own"
         );
-        let target = earlier.get(part).map_or(model, |to| &models[to.model.0]);
+        let target = earlier.get(part).map_or(model, |to| model_of(to.model));
         let (from, to) = (model.variables(), target.variables());
         assert!(
             variable < from.len() && other < to.len(),

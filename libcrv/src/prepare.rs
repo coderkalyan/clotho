@@ -4,7 +4,8 @@
 //! parts of the problem are separate, what is settled, the narrowed sets, the groups
 //! and their plans.
 //!
-//! None of it takes the caller's random words.
+//! None of it takes the caller's random words, so that it is the same however often it
+//! is done, and can be kept (see [`cache`](crate::cache)).
 
 use crate::budget::{Budget, DRAW_LIMIT};
 use crate::model::{ConstraintId, Expr, Model, Node};
@@ -22,8 +23,27 @@ pub(crate) struct Scratch {
     states: Vec<Value>,
 }
 
-/// What depends on the flags and on which values of a call are random.
+/// What a call says about a variable, apart from its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Random,
+    Known,
+    Error,
+}
+
+fn kind(value: Value) -> Kind {
+    match value {
+        Value::Random => Kind::Random,
+        Value::Known(_) => Kind::Known,
+        Value::Error => Kind::Error,
+    }
+}
+
+/// What depends on the flags and on the kinds of the values of a call alone.
+#[derive(Clone, Debug)]
 pub(crate) struct Layout {
+    enabled: Box<[bool]>,
+    kinds: Box<[Kind]>,
     /// The constraints without a random variable first, if there are any, then those
     /// of each set of random variables that constraints connect, in the order of its
     /// first variable, then the random variables without constraints.
@@ -32,9 +52,26 @@ pub(crate) struct Layout {
 
 impl Layout {
     pub(crate) fn new(model: &Model, request: Request) -> Layout {
+        let connections = Connections::find(model, request);
         Layout {
-            components: Connections::find(model, request).components(model),
+            enabled: request.enabled.into(),
+            kinds: request.values.iter().map(|&value| kind(value)).collect(),
+            components: connections.components(model, request),
         }
+    }
+
+    pub(crate) fn fits(&self, request: Request) -> bool {
+        *self.enabled == *request.enabled
+            && (self.kinds.iter().copied()).eq(request.values.iter().map(|&value| kind(value)))
+    }
+
+    /// As [`KEEP_LIMIT`] counts it.
+    pub(crate) fn size(&self) -> usize {
+        let components = self.components.iter().map(|component| {
+            let expressions = component.within.len() + component.constraints.len();
+            2 + (expressions + component.reads.len()) / 8
+        });
+        1 + self.kinds.len() / 64 + components.sum::<usize>()
     }
 }
 
@@ -104,7 +141,7 @@ impl Connections {
 
     /// The components that what is connected forms, in the order of
     /// [`Layout::components`].
-    fn components(self, model: &Model) -> Vec<Component> {
+    fn components(self, model: &Model, request: Request) -> Vec<Component> {
         let Connections {
             constraints,
             declared,
@@ -161,10 +198,20 @@ impl Connections {
                 }
             }
             within.sort_unstable_by_key(|expr| expr.index());
+            let reads = within
+                .iter()
+                .filter_map(|&expr| match *model.node(expr) {
+                    Node::Variable(number) if kind(request.values[number]) == Kind::Known => {
+                        Some(number)
+                    }
+                    _ => None,
+                })
+                .collect();
             Component {
                 within,
                 constraints,
                 declared,
+                reads,
             }
         };
         let mut components = Vec::new();
@@ -191,6 +238,7 @@ struct Own {
 }
 
 /// Constraints that share no random variable with the others.
+#[derive(Clone, Debug)]
 pub(crate) struct Component {
     /// The expressions of the constraints and variables, ascending, the operands of
     /// each among them.
@@ -199,9 +247,29 @@ pub(crate) struct Component {
     constraints: Vec<(ConstraintId, Expr)>,
     /// [`Model::declared`] of the random variables.
     declared: Vec<Expr>,
+    /// The numbers of the known variables whose values the component depends on.
+    reads: Vec<usize>,
 }
 
-/// What a component comes to before anything is drawn.
+impl Component {
+    /// Whether the component depends on no value of a call.
+    pub(crate) fn reads_nothing(&self) -> bool {
+        self.reads.is_empty()
+    }
+
+    /// Writes into `key` the values of the call that [`prepare`] looks at.
+    pub(crate) fn key(&self, request: Request, key: &mut Vec<u64>) {
+        key.clear();
+        key.extend(self.reads.iter().map(|&read| match request.values[read] {
+            Value::Known(value) => value,
+            _ => unreachable!("a read variable is known"),
+        }));
+    }
+}
+
+/// What a component comes to before anything is drawn: a property of the model, the
+/// layout of the call and the values that the component reads.
+#[derive(Clone, Debug)]
 pub(crate) enum Prepared {
     /// Settling finds an error.
     Failed(Unsettled),
@@ -212,6 +280,7 @@ pub(crate) enum Prepared {
 }
 
 /// A narrowed component.
+#[derive(Clone, Debug)]
 pub(crate) struct Ready {
     /// What narrowing took, which counts toward the component's limit.
     pub(crate) work: u64,
@@ -219,6 +288,8 @@ pub(crate) struct Ready {
     pub(crate) decided: Vec<(usize, u64)>,
     /// The plan of each group.
     pub(crate) groups: Vec<Plan>,
+    /// The number of expressions that were narrowed.
+    expressions: usize,
 }
 
 /// Prepares a component for a call with these values.
@@ -240,6 +311,17 @@ pub(crate) fn prepare(
         Err(failed) => Prepared::Failed(failed),
         Ok(None) => Prepared::Unsatisfiable,
         Ok(Some(open)) => Ready::narrow(model, request, component, open, scratch),
+    }
+}
+
+impl Prepared {
+    /// As [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it: the expressions of the component,
+    /// and for what is made from them the work that took.
+    pub(crate) fn size(&self) -> usize {
+        let Prepared::Ready(open) = self else {
+            return 2;
+        };
+        2 + open.expressions + (open.work / 8) as usize
     }
 }
 
@@ -280,6 +362,7 @@ impl Ready {
             work: work.used(),
             decided,
             groups,
+            expressions: narrowed.len(),
         }))
     }
 }

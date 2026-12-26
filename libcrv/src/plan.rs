@@ -47,6 +47,7 @@ use crate::set::{Range, Set};
 type Parts = SmallVec<[(Set, u128); 1]>;
 
 /// One step of a try. It writes the values of expressions into the buffer.
+#[derive(Clone, Debug)]
 enum Step {
     /// Writes a variable: one of the members of `parts`, all equally likely.
     Draw { variable: Expr, parts: Parts },
@@ -71,6 +72,7 @@ enum Step {
 /// A try works in a buffer with one value for each expression of the model, at its
 /// [`Expr::index`], `None` if undefined. All plans of a model can share a buffer,
 /// because a try reads only what it has written itself.
+#[derive(Clone, Debug)]
 pub(crate) struct Plan {
     variables: Vec<Expr>,
     /// The operands with one possibility, written at the start of every try. A step
