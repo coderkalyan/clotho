@@ -263,7 +263,15 @@ impl Node {
         &self,
         known: impl Fn(Expr) -> Option<u64>,
     ) -> impl Iterator<Item = Expr> {
-        let ignored = match *self {
+        let ignored = self.ignored_operand(known);
+        self.operands()
+            .filter(move |&operand| Some(operand) != ignored)
+    }
+
+    /// The operand that [`relevant_operands`](Self::relevant_operands) leaves out,
+    /// if there is one.
+    pub(crate) fn ignored_operand(&self, known: impl Fn(Expr) -> Option<u64>) -> Option<Expr> {
+        match *self {
             Node::Select {
                 condition,
                 then,
@@ -273,9 +281,7 @@ impl Node {
                 // The condition counts even if it is also that operand.
                 .filter(|&ignored| ignored != condition),
             _ => None,
-        };
-        self.operands()
-            .filter(move |&operand| Some(operand) != ignored)
+        }
     }
 }
 

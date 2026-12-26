@@ -3,14 +3,17 @@
 //! [`Narrowed`] against the enumeration of [`reference`](crate::reference) on random
 //! problems, and its precision on small cases.
 
+use crate::reference::settle;
+use crate::settle::Open;
+use std::sync::Mutex;
+
 use super::*;
 use crate::model::{Expr, Model, ModelBuilder, Node};
 use crate::reference::{
-    Answer, Problem, answer, combinations, evaluate_all, group_solutions, operands, require,
-    variable_number,
+    Answer, Problem, SplitMix64, answer, combinations, evaluate_all, for_seeds, group_solutions,
+    operands, require, variable_number,
 };
 use crate::request::Value;
-use crate::settle::{Settled, settle};
 use crate::width::Width;
 
 /// The expressions that a kept constraint needs and the random variables, ascending:
@@ -98,22 +101,18 @@ struct Statistics {
 fn check(problem: &Problem, limit: Option<u64>, statistics: &mut Statistics) -> u64 {
     let model = &problem.model;
     let description = &problem.description;
-    let Ok(Settled::Open {
-        values,
-        constraints,
-    }) = settle(model, problem.request())
-    else {
+    let Ok(Some((values, Open { constraints, .. }))) = settle(model, problem.request()) else {
         return 0;
     };
     let Answer::Solutions(solutions) = answer(model, problem.request()) else {
         panic!("settle does not find the invalid constraint\n{description}");
     };
     statistics.open += 1;
-    let narrow = |work: &mut Work| Narrowed::new(model, &values, &constraints, work);
-    let mut work = limit.map_or_else(Work::default, Work::new);
+    let narrow = |work: &mut Budget| Narrowed::new(model, &values, &constraints, work);
+    let mut work = limit.map_or_else(Budget::default, Budget::new);
     let Some(narrowed) = narrow(&mut work) else {
         assert!(solutions.is_empty(), "there are solutions\n{description}");
-        assert!(narrow(&mut Work::default()).is_none(), "{description}");
+        assert!(narrow(&mut Budget::default()).is_none(), "{description}");
         statistics.proved_without_solution += 1;
         return work.used();
     };
@@ -134,7 +133,7 @@ fn check(problem: &Problem, limit: Option<u64>, statistics: &mut Statistics) -> 
 
     // The same problem gives the same result.
     let groups = narrowed.groups(model);
-    let mut same = limit.map_or_else(Work::default, Work::new);
+    let mut same = limit.map_or_else(Budget::default, Budget::new);
     let again = narrow(&mut same).expect("there was a result the first time");
     for &expr in &needed {
         assert_eq!(narrowed.domain(expr), again.domain(expr), "{description}");
@@ -190,16 +189,22 @@ fn check(problem: &Problem, limit: Option<u64>, statistics: &mut Statistics) -> 
 #[test]
 fn random_problems_keep_their_solutions() {
     const PROBLEMS: u64 = 1000;
-    let mut statistics = Statistics::default();
-    for seed in 0..PROBLEMS {
+    let total = Mutex::new(Statistics::default());
+    for_seeds(0..PROBLEMS, |seed| {
+        let mut statistics = Statistics::default();
         check(&Problem::generate(seed), None, &mut statistics);
-    }
+        let mut total = total.lock().expect("no panic with the lock held");
+        total.open += statistics.open;
+        total.proved_without_solution += statistics.proved_without_solution;
+        total.groups_to_check += statistics.groups_to_check;
+        total.several_groups += statistics.several_groups;
+    });
     let Statistics {
         open,
         proved_without_solution,
         groups_to_check,
         several_groups,
-    } = statistics;
+    } = total.into_inner().expect("no panic with the lock held");
     println!(
         "{open} open problems: {proved_without_solution} proved to have no solution, \
          {groups_to_check} with something to check, {several_groups} with several groups"
@@ -230,25 +235,22 @@ fn stopping_at_any_point_keeps_the_solutions() {
 }
 
 /// Narrows a model in which every constraint is in force.
-fn narrow(model: &Model, values: &[Value], work: &mut Work) -> Option<Narrowed> {
+fn narrow(model: &Model, values: &[Value], work: &mut Budget) -> Option<Narrowed> {
     let enabled = vec![true; model.constraints().count()];
     let request = crate::request::Request {
         values,
         enabled: &enabled,
     };
     match settle(model, request).expect("no constraint is invalid") {
-        Settled::NoSolution => panic!("settled without narrowing"),
-        Settled::Open {
-            values,
-            constraints,
-        } => Narrowed::new(model, &values, &constraints, work),
+        None => panic!("settled without narrowing"),
+        Some((values, open)) => Narrowed::new(model, &values, &open.constraints, work),
     }
 }
 
 /// [`narrow`] with every variable random.
 fn narrow_random(model: &Model) -> Option<Narrowed> {
     let values = vec![Value::Random; model.variables().len()];
-    narrow(model, &values, &mut Work::default())
+    narrow(model, &values, &mut Budget::default())
 }
 
 /// The smallest value, the largest value and the number of values of `expr`.
@@ -345,7 +347,8 @@ fn known_value_decides_an_implication() {
     let model = m.finish();
     for (kind, expected) in [(0, (0, 3, 4)), (1, (0, 255, 256))] {
         let values = [Value::Known(kind), Value::Random];
-        let narrowed = narrow(&model, &values, &mut Work::default()).expect("there are solutions");
+        let narrowed =
+            narrow(&model, &values, &mut Budget::default()).expect("there are solutions");
         assert_eq!(bounds(&narrowed, len), expected, "kind {kind}");
     }
 }
@@ -477,7 +480,7 @@ fn unselected_arm_does_not_join_groups() {
         Value::Random,
         Value::Random,
     ];
-    let narrowed = narrow(&model, &values, &mut Work::default()).expect("there are solutions");
+    let narrowed = narrow(&model, &values, &mut Budget::default()).expect("there are solutions");
     let group = |variables: &[Expr], evaluated: &[Expr], unsettled: &[Expr]| Group {
         variables: variables.to_vec(),
         evaluated: evaluated.to_vec(),
@@ -530,7 +533,7 @@ fn requiring_a_value_narrows_again() {
     let model = m.finish();
     let narrowed = narrow_random(&model).expect("there are solutions");
     let only = |value| Domain::defined(Set::single(width(4), value));
-    let mut work = Work::default();
+    let mut work = Budget::default();
     let mut restricted = narrowed.clone();
     assert!(restricted.require(&model, b, &only(1), &mut work).is_some());
     assert_eq!(bounds(&restricted, a), (0, 0, 1));
@@ -556,8 +559,74 @@ fn work_limit_ends_slow_narrowing() {
     require(&mut m, below);
     require(&mut m, above);
     let model = m.finish();
-    let mut work = Work::default();
+    let mut work = Budget::default();
     // There is no solution, so both outcomes are right.
     narrow(&model, &[Value::Random; 2], &mut work);
     assert!(work.used() <= 10_000, "{} rule applications", work.used());
+}
+
+/// The groups are those found without what propagation has recorded.
+fn check_groups(model: &Model, narrowed: &Narrowed, description: &str) {
+    let mut fresh = narrowed.clone();
+    fresh.unsettled.fill(None);
+    assert_eq!(narrowed.groups(model), fresh.groups(model), "{description}");
+}
+
+/// Narrowing by more requirements looks only at what has changed. That is enough: a
+/// pass over every expression afterwards, which the first narrowing makes, changes
+/// nothing, and the groups are those found without what propagation has recorded.
+#[test]
+fn a_narrowing_of_what_changed_is_that_of_everything() {
+    let mut required = 0;
+    for seed in 0..1000 {
+        let problem = Problem::generate(seed);
+        let model = &problem.model;
+        let Ok(Some((values, Open { constraints, .. }))) = settle(model, problem.request()) else {
+            continue;
+        };
+        // With little work, propagation stops early, and the pass has more to do.
+        for limit in [1, 100, u64::MAX] {
+            let mut work = Budget::new(limit);
+            let Some(mut narrowed) = Narrowed::new(model, &values, &constraints, &mut work) else {
+                continue;
+            };
+            let mut random = SplitMix64(seed);
+            check_groups(model, &narrowed, &problem.description);
+            for _ in 0..8 {
+                let open: Vec<Expr> = model
+                    .variables()
+                    .iter()
+                    .copied()
+                    .filter(|&v| {
+                        values[v.index()] == Value::Random && narrowed.decided(v).is_none()
+                    })
+                    .collect();
+                if open.is_empty() {
+                    break;
+                }
+                let variable = open[random.next() as usize % open.len()];
+                let domain = narrowed.domain(variable).values.clone();
+                let value = domain.nth(random.next() % domain.count() as u64);
+                let only = Domain::only(model.width(variable), Some(value));
+                let mut work = Budget::new(limit);
+                if narrowed
+                    .require(model, variable, &only, &mut work)
+                    .is_none()
+                {
+                    break;
+                }
+                required += 1;
+                check_groups(model, &narrowed, &problem.description);
+                let mut again = narrowed.clone();
+                let mut queue = Queue::new(again.domains.len());
+                assert!(
+                    again.evaluate_decided(model, &mut queue, true).is_some(),
+                    "{}",
+                    problem.description
+                );
+                assert_eq!(again.domains, narrowed.domains, "{}", problem.description);
+            }
+        }
+    }
+    assert!(required > 1000, "{required}");
 }

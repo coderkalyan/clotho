@@ -7,14 +7,14 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::budget::Budget;
 use crate::model::{Model, ModelBuilder};
-use crate::narrow::{Group, Narrowed, Work};
+use crate::narrow::{Group, Narrowed};
 use crate::random::{Choose, Uniform};
-use crate::reference::{Problem, group_solutions, require};
+use crate::reference::{Problem, group_solutions, require, settle};
 use crate::request::{Request, Value};
 use crate::rules::Domain;
 use crate::set::Set;
-use crate::settle::{Settled, settle};
 use crate::width::Width;
 
 /// The most leaves a tree may have to be walked.
@@ -145,14 +145,10 @@ fn check_tree(tree: &Tree, solutions: &[Vec<u64>], bound: u128) -> Result<(), St
 /// One call, narrowed. `None` if settling or narrowing finds no solution, or a
 /// constraint is invalid.
 fn narrow(model: &Model, request: Request) -> Option<Narrowed> {
-    let Ok(Settled::Open {
-        values,
-        constraints,
-    }) = settle(model, request)
-    else {
+    let Ok(Some((values, open))) = settle(model, request) else {
         return None;
     };
-    Narrowed::new(model, &values, &constraints, &mut Work::default())
+    Narrowed::new(model, &values, &open.constraints, &mut Budget::default())
 }
 
 /// Checks every try of the plan for `group`, and returns the number of leaves, or
@@ -935,7 +931,7 @@ fn two_states_share_a_buffer() {
     let parts = [0, 5].map(|value| {
         let mut part = whole.clone();
         let only = Domain::defined(Set::single(width, value));
-        part.require(&model, x, &only, &mut Work::default())
+        part.require(&model, x, &only, &mut Budget::default())
             .expect("there are solutions");
         let groups = part.groups(&model);
         let plan = Plan::new(&model, &part, &groups[0]).expect("values to draw");

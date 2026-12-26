@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::budget::with_limits_divided;
 use crate::model::{Model, ModelBuilder};
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, Problem, SplitMix64, answer, require};
@@ -490,4 +491,30 @@ fn blocks_switch_their_constraints_together() {
             .unwrap()
             > 3
     );
+}
+
+/// A thousand groups that share nothing, each of which needs little work: together
+/// they need more than one group may spend, and none gives up its exact tries.
+#[test]
+fn a_call_does_not_run_out_of_work_for_having_many_groups() {
+    let mut builder = ModelBuilder::new();
+    let block = builder.block();
+    for _ in 0..1000 {
+        let a = builder.variable(width(8)).expr();
+        let b = builder.variable(width(8)).expr();
+        let below = builder.less(a, b);
+        builder.constraint(block, below);
+    }
+    let model = builder.finish();
+    let (values, enabled) = all_random(&model);
+    let mut solver = Solver::new(model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    with_limits_divided(200, || {
+        let mut random = seeded(0);
+        let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        assert!(solution.chunks(2).all(|pair| pair[0] < pair[1]));
+    });
 }

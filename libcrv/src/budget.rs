@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: MIT
+
+//! The work a call may do, in units that do not depend on the machine, and all the
+//! limits on it (DESIGN.md 7.1).
+
+/// The unit of the limits below.
+const BASE: u64 = 15_000;
+
+/// The units that drawing the values of one component of a call may spend before it
+/// gives up: narrowing and every try. Preparing a component narrows it within this
+/// limit too, and what that took is charged to the drawing of every call that uses it.
+pub(crate) const DRAW_LIMIT: u64 = 10 * BASE;
+
+/// The work of a call or of a part of it, and the most it may be.
+#[derive(Debug)]
+pub(crate) struct Budget {
+    used: u64,
+    limit: u64,
+}
+
+impl Default for Budget {
+    /// A budget without a limit. Each narrowing still has its own.
+    fn default() -> Budget {
+        Budget::new(u64::MAX)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static DIVISOR: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+/// Runs `test` with every limit of a budget made on this thread divided by `by`, so
+/// that it reaches the limits without the time that they take.
+#[cfg(test)]
+pub(crate) fn with_limits_divided(by: u64, test: impl FnOnce()) {
+    DIVISOR.set(by);
+    test();
+    DIVISOR.set(1);
+}
+
+/// A limit as the budgets of this thread have it.
+fn scaled(limit: u64) -> u64 {
+    #[cfg(test)]
+    let limit = limit / DIVISOR.get();
+    limit
+}
+
+impl Budget {
+    pub(crate) fn new(limit: u64) -> Budget {
+        Budget {
+            used: 0,
+            limit: scaled(limit),
+        }
+    }
+
+    /// The units spent so far.
+    pub(crate) fn used(&self) -> u64 {
+        self.used
+    }
+
+    pub(crate) fn spend(&mut self, units: u64) {
+        self.used = self.used.saturating_add(units);
+    }
+
+    /// Whether the limit is reached.
+    pub(crate) fn is_spent(&self) -> bool {
+        self.used >= self.limit
+    }
+
+    /// The value of [`Budget::used`] at which a narrowing of a problem of this `size`
+    /// that starts now stops.
+    pub(crate) fn stop(&self, size: u64) -> u64 {
+        self.limit.min(self.used + 4 * size + 64)
+    }
+}
