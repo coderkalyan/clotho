@@ -27,8 +27,8 @@ use crate::model::{BlockId, Model};
 use crate::prepare::{Component, Layout, Prepared, Scratch, prepare};
 use crate::request::Request;
 
-/// The most that a solver keeps, in units of about one expression of a problem,
-/// some 200 bytes. A call that finds more kept drops all of it first, so
+/// The most that a solver keeps, in units of about one expression of a narrowed
+/// problem, some 200 bytes. A call that finds more kept drops all of it first, so
 /// that one call can go beyond the limit by what it adds.
 pub(crate) const KEEP_LIMIT: usize = 1 << 18;
 

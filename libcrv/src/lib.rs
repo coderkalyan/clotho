@@ -87,6 +87,7 @@
 mod budget;
 mod bytes;
 mod cache;
+mod dist;
 mod evaluate;
 mod guided;
 mod join;
@@ -106,7 +107,9 @@ mod solver;
 mod steps;
 mod width;
 
-pub use model::{BlockId, ConstraintId, Expr, Model, ModelBuilder, Variable};
+pub use model::{
+    BlockId, ConstraintId, DistItem, DistRange, Expr, Model, ModelBuilder, Per, Variable,
+};
 pub use random::RandomSource;
 pub use request::{Link, ModelId, Part, Value};
 pub use solver::{Approximation, Solution, SolveError, Solver};

@@ -4,12 +4,13 @@
 //! distribution of its results, and [`Uniform`].
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use super::*;
 use crate::budget::with_limits_divided;
 use crate::model::{Expr, Model, ModelBuilder};
 use crate::random::{Choose, Uniform};
-use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
+use crate::reference::{Answer, One, Problem, SplitMix64, answer, for_seeds, require};
 use crate::request::{Request, Value};
 use crate::width::Width;
 
@@ -32,8 +33,8 @@ fn solve(solver: &mut One, request: Request, seed: u64) -> Result<Option<Vec<u64
 /// problems are small enough for plain draws to find one.
 #[test]
 fn random_problems_give_solutions_of_the_reference() {
-    let mut unproven = 0;
-    for number in 0..1000 {
+    let unproven = AtomicU32::new(0);
+    for_seeds(0..1000, |number| {
         let problem = Problem::generate(number);
         let description = &problem.description;
         let expected = answer(&problem.model, problem.request());
@@ -57,13 +58,14 @@ fn random_problems_give_solutions_of_the_reference() {
                     if solutions.is_empty() =>
                 {
                     // Another seed would only spend the limit again.
-                    unproven += 1;
+                    unproven.fetch_add(1, Relaxed);
                     break;
                 }
                 (result, _) => panic!("{result:?} where {expected:?}\n{description}"),
             }
         }
-    }
+    });
+    let unproven = unproven.into_inner();
     println!("{unproven} problems without a solution ended at the limit of work");
 }
 
@@ -135,32 +137,6 @@ fn width(bits: u32) -> Width {
     Width::new(bits).expect("a width from 1 to 64 bits")
 }
 
-/// Planning proves that five 2-bit values cannot all differ. A call returns that
-/// proof although another component, which was made first, reaches the limit of work.
-#[test]
-fn a_proof_from_planning_comes_before_drawing() {
-    let mut m = ModelBuilder::new();
-    let [x, y] = [(); 2].map(|()| {
-        let factor = m.variable(width(32)).expr();
-        m.zero_extend(factor, width(64))
-    });
-    let product = m.multiply(x, y);
-    let target = m.constant(width(64), 1_073_741_789 * 1_073_741_827);
-    let equal = m.equal(product, target);
-    require(&mut m, equal);
-    let few: Vec<_> = (0..5).map(|_| m.variable(width(2)).expr()).collect();
-    let unique = m.unique(&few);
-    require(&mut m, unique);
-    let model = m.finish();
-    let (values, enabled) = all_random(&model);
-    let request = Request {
-        values: &values,
-        enabled: &enabled,
-    };
-    let result = solve(&mut One::new(model), request, 1);
-    assert_eq!(result, Ok(None));
-}
-
 /// Cases that values drawn one by one almost never satisfy: a product of two 32-bit
 /// variables with a given value, and a sum of many values whose table of counts would
 /// be too large. Each call finds a solution within the limit of work.
@@ -208,42 +184,63 @@ fn products_and_large_sums_are_solved() {
 }
 
 /// `a` a power of two or 0, which values drawn one by one almost never are, and
-/// `a <= b`: drawn by a split, so that a solver that has kept the split draws what a
-/// new one does.
+/// `a <= b`: drawn by a split, also as the first step of `solve a before b`. So no
+/// call is approximate, `a` has each of its 33 values equally often, and a solver
+/// that has kept the split draws what a new one does.
 #[test]
 fn a_split_group_is_drawn_exactly_and_the_same_from_a_kept_split() {
-    let word = width(32);
-    let mut m = ModelBuilder::new();
-    let [a, b] = [(); 2].map(|()| m.variable(word));
-    let one = m.constant(word, 1);
-    let below = m.subtract(a.expr(), one);
-    let and = m.and(a.expr(), below);
-    let zero = m.constant(word, 0);
-    let power = m.equal(and, zero);
-    let block = m.block();
-    m.constraint(block, power);
-    let at_most = m.less_equal(a.expr(), b.expr());
-    m.constraint(block, at_most);
-    let model = m.finish();
-    let request = Request {
-        values: &[Value::Random; 2],
-        enabled: &[true],
-    };
-    let mut kept = One::new(model.clone());
-    let mut random = seeded(1);
-    // The same words, for solvers that have kept nothing.
-    let mut twin = seeded(1);
-    let draws = 20;
-    let solve = |solver: &mut One, random: &mut _| {
-        let drawn = solver.solve(request, random).expect("within the limit");
-        let drawn = drawn.expect("there are solutions");
-        drawn.to_vec()
-    };
-    for call in 0..draws {
-        let drawn = solve(&mut kept, &mut random);
-        assert!(model.accepts(&drawn), "{drawn:?}");
-        if call < 5 {
-            assert_eq!(solve(&mut One::new(model.clone()), &mut twin), drawn);
+    for ordered in [false, true] {
+        let word = width(32);
+        let mut m = ModelBuilder::new();
+        let [a, b] = [(); 2].map(|()| m.variable(word));
+        let one = m.constant(word, 1);
+        let below = m.subtract(a.expr(), one);
+        let and = m.and(a.expr(), below);
+        let zero = m.constant(word, 0);
+        let power = m.equal(and, zero);
+        let block = m.block();
+        m.constraint(block, power);
+        let at_most = m.less_equal(a.expr(), b.expr());
+        m.constraint(block, at_most);
+        if ordered {
+            m.solve_before(block, &[a], &[b]);
+        }
+        let model = m.finish();
+        let request = Request {
+            values: &[Value::Random; 2],
+            enabled: &[true],
+        };
+        let mut kept = One::new(model.clone());
+        let mut random = seeded(1);
+        // The same words, for solvers that have kept nothing.
+        let mut twin = seeded(1);
+        let mut counts = BTreeMap::new();
+        // Without the order, a value of `a` has as many solutions as there are values
+        // of `b` from it on, so only the ordered draws are counted.
+        let draws = if ordered { 1650 } else { 20 };
+        let solve = |solver: &mut One, random: &mut _| {
+            let drawn = solver.solve(request, random).expect("within the limit");
+            let drawn = drawn.expect("there are solutions");
+            assert!(!drawn.approximate.any());
+            drawn.to_vec()
+        };
+        for call in 0..draws {
+            let drawn = solve(&mut kept, &mut random);
+            assert!(model.accepts(&drawn), "{drawn:?}");
+            if call < 5 {
+                assert_eq!(solve(&mut One::new(model.clone()), &mut twin), drawn);
+            }
+            *counts.entry(drawn[0]).or_insert(0u32) += 1;
+        }
+        if ordered {
+            assert_eq!(counts.len(), 33);
+            let expected = f64::from(draws) / 33.0;
+            let statistic: f64 = counts
+                .values()
+                .map(|&count| (f64::from(count) - expected).powi(2) / expected)
+                .sum();
+            // Exceeded by a chi-square variable of 32 degrees of freedom once in 10^6.
+            assert!(statistic < 90.0, "{statistic}");
         }
     }
 }
@@ -278,6 +275,7 @@ fn sorted_arrays_are_exact_at_any_length() {
                     .solve(request, &mut random)
                     .expect("within the limit");
                 let drawn = drawn.expect("there are solutions");
+                assert!(!drawn.approximate.any());
                 let drawn = drawn.to_vec();
                 assert!(solver.model().accepts(&drawn), "{drawn:?}");
                 sum += drawn[length / 2] as f64;
@@ -288,6 +286,32 @@ fn sorted_arrays_are_exact_at_any_length() {
             assert!((0.45..0.65).contains(&mean), "{length}: {mean}");
         }
     }
+}
+
+/// Planning proves that five 2-bit values cannot all differ. A call returns that
+/// proof although another component, which was made first, reaches the limit of work.
+#[test]
+fn a_proof_from_planning_comes_before_drawing() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| {
+        let factor = m.variable(width(32)).expr();
+        m.zero_extend(factor, width(64))
+    });
+    let product = m.multiply(x, y);
+    let target = m.constant(width(64), 1_073_741_789 * 1_073_741_827);
+    let equal = m.equal(product, target);
+    require(&mut m, equal);
+    let few: Vec<_> = (0..5).map(|_| m.variable(width(2)).expr()).collect();
+    let unique = m.unique(&few);
+    require(&mut m, unique);
+    let model = m.finish();
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let result = solve(&mut One::new(model), request, 1);
+    assert_eq!(result, Ok(None));
 }
 
 #[test]
@@ -580,14 +604,33 @@ fn sixteen_unique_nibbles_take_every_value() {
     }
 }
 
-/// Each `x` has one `y` for which the product is right, if `x` is odd, so plain draws
-/// hit a solution with probability 2^-65. A solver that finds one is right too, but
+/// A count above 2^64 takes two words, of which the first is the high one, and takes
+/// others if they are not below it.
+#[test]
+fn wide_uniform_values_are_exact() {
+    let count = 3 << 63;
+    let wide = |words: &[u64]| {
+        let mut source = scripted(words);
+        Uniform::new(&mut source).below_wide(count)
+    };
+    assert_eq!(wide(&[0, 7]), 7);
+    assert_eq!(wide(&[1 << 63, 5]), 1 << 64 | 5);
+    assert_eq!(wide(&[1 << 63, u64::MAX, 0, 9]), 9);
+    // The first pair is the count itself.
+    assert_eq!(wide(&[1 << 63, 1 << 63, 0, 9]), 9);
+    assert_eq!(wide(&[1 << 63, (1 << 63) - 1]), count - 1);
+}
+
+/// The only solutions are the two prime factors in either order, so plain draws hit
+/// one with probability 2^-63. A solver that finds one is right too, but
 /// there is one, so `None` is not.
 #[test]
 fn problem_beyond_plain_draws_reaches_the_limit() {
     let mut m = ModelBuilder::new();
-    let x = m.variable(width(64)).expr();
-    let y = m.variable(width(64)).expr();
+    let [x, y] = [(); 2].map(|()| {
+        let factor = m.variable(width(32)).expr();
+        m.zero_extend(factor, width(64))
+    });
     let product = m.multiply(x, y);
     let number = 1_073_741_789 * 1_073_741_827;
     let target = m.constant(width(64), number);
@@ -651,7 +694,7 @@ fn blocks_switch_their_constraints_together() {
 }
 
 /// A thousand groups that share nothing, each of which needs little work: together
-/// they need more than one group may spend.
+/// they need more than one group may spend, and none gives up its exact tries.
 #[test]
 fn a_call_does_not_run_out_of_work_for_having_many_groups() {
     let mut builder = ModelBuilder::new();
@@ -672,6 +715,7 @@ fn a_call_does_not_run_out_of_work_for_having_many_groups() {
     with_limits_divided(200, || {
         let mut random = seeded(0);
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
-        assert!(solution.chunks(2).all(|pair| pair[0] < pair[1]));
+        assert!(!solution.approximate.any());
+        assert!(solution.values.chunks(2).all(|pair| pair[0] < pair[1]));
     });
 }

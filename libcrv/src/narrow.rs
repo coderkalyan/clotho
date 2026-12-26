@@ -12,7 +12,7 @@
 use std::borrow::Borrow;
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use smallvec::SmallVec;
 
@@ -39,12 +39,21 @@ struct Graph {
     /// place: the rules of `?:` do not read it.
     operands: Vec<SmallVec<[usize; 3]>>,
     users: Vec<Vec<usize>>,
+    /// Pairs of expressions whose variables [`Narrowed::groups`] puts together.
+    links: Box<[(Expr, Option<Expr>)]>,
 }
 
 impl Graph {
     /// The graph of the part of `model` in `within`: expressions in ascending order
-    /// that include the `constraints` and every operand of one of them.
-    fn new(model: &Model, values: &[Value], constraints: &[Expr], within: &[Expr]) -> Graph {
+    /// that include the `constraints`, the expressions of the `links` and every
+    /// operand of one of them.
+    fn new(
+        model: &Model,
+        values: &[Value],
+        constraints: &[Expr],
+        links: &[(Expr, Option<Expr>)],
+        within: &[Expr],
+    ) -> Graph {
         // Indexed by position in `within`, so that the work does not grow with the rest
         // of the model, which may have many components.
         let at = |expr: Expr| {
@@ -59,7 +68,10 @@ impl Graph {
         let random = |expr: &&Expr| {
             matches!(model.node(**expr), Node::Variable(_)) && values[expr.index()] == Value::Random
         };
-        for expr in constraints.iter().chain(within.iter().filter(random)) {
+        let linked = links.iter();
+        let linked = linked.flat_map(|(first, second)| std::iter::once(first).chain(second));
+        let further = linked.chain(within.iter().filter(random));
+        for expr in constraints.iter().chain(further) {
             needed[at(*expr)] = true;
         }
         // Users come after their operands, so one pass downward reaches everything.
@@ -75,6 +87,7 @@ impl Graph {
             expressions: Vec::new(),
             operands: Vec::new(),
             users: Vec::new(),
+            links: links.into(),
         };
         // The position in the graph of each expression of `within` that is needed.
         let mut positions = vec![0; within.len()];
@@ -162,7 +175,7 @@ impl Queue {
 /// A clone shares the graph and copies the domains.
 #[derive(Clone, Debug)]
 pub(crate) struct Narrowed {
-    graph: Rc<Graph>,
+    graph: Arc<Graph>,
     /// One per expression of the graph.
     domains: Vec<Domain>,
     /// Whether each expression is unsettled, where propagation has applied its rule
@@ -197,21 +210,24 @@ impl Narrowed {
     /// solution.
     ///
     /// Only the expressions of `within` are looked at: they are in ascending order and
-    /// include the `constraints` and every operand of one of them. `values` has an
-    /// element for every expression of the model, of which those of `within` count.
+    /// include the `constraints`, the expressions of the `links` and every operand of
+    /// one of them. `values` has an element for every expression of the model, of which those
+    /// of `within` count. [`domain`](Self::domain) also accepts the expressions of the
+    /// `links`, of which nothing is required.
     pub(crate) fn within(
         model: &Model,
         values: &[Value],
         constraints: &[Expr],
+        links: &[(Expr, Option<Expr>)],
         within: &[Expr],
         work: &mut Budget,
     ) -> Option<Narrowed> {
-        let graph = Rc::new(Graph::new(model, values, constraints, within));
+        let graph = Arc::new(Graph::new(model, values, constraints, links, within));
         let used = work.used();
         let mut narrowed = Narrowed {
             domains: Vec::with_capacity(graph.expressions.len()),
             unsettled: vec![None; graph.expressions.len()],
-            graph: Rc::clone(&graph),
+            graph: Arc::clone(&graph),
             size: 0,
         };
         for (position, &expr) in graph.expressions.iter().enumerate() {
@@ -256,7 +272,13 @@ impl Narrowed {
         let all: Vec<Expr> = (0..model.nodes().len())
             .map(|index| model.expression(index))
             .collect();
-        Narrowed::within(model, values, constraints, &all, work)
+        Narrowed::within(model, values, constraints, &[], &all, work)
+    }
+
+    /// Whether `work` has all that one narrowing from here may use left, so that the
+    /// result and the work do not depend on what has been spent.
+    pub(crate) fn has_room(&self, work: &Budget) -> bool {
+        work.stop(self.size) == work.used() + 4 * self.size + 64
     }
 
     /// Requires `expr`, one that [`domain`](Self::domain) accepts, to have a
@@ -315,6 +337,11 @@ impl Narrowed {
     pub(crate) fn domain(&self, expr: Expr) -> &Domain {
         let position = self.graph.position(expr);
         &self.domains[position.expect("an expression that no constraint needs")]
+    }
+
+    /// The one possibility of `expr`, if it is here and has only one.
+    pub(crate) fn decided_if_known(&self, expr: Expr) -> Option<Possibility> {
+        self.domains[self.graph.position(expr)?].as_only()
     }
 
     fn operand_domains(&self, position: usize) -> SmallVec<[Domain; 3]> {
@@ -379,7 +406,7 @@ impl Narrowed {
                 backward(node, &self.domains[position], &mut operands);
                 // Two positions can hold the same expression; restricting it once for
                 // each intersects what both allow.
-                let graph = Rc::clone(&self.graph);
+                let graph = Arc::clone(&self.graph);
                 for (&operand, allowed) in graph.operands[position].iter().zip(&operands) {
                     self.restrict(operand, allowed, queue)?;
                 }
@@ -414,7 +441,7 @@ impl Narrowed {
     /// as changed, which is enough where the others were so restricted before: nothing
     /// that their outcome is found from has changed.
     fn evaluate_decided(&mut self, model: &Model, queue: &mut Queue, all: bool) -> Option<()> {
-        let graph = Rc::clone(&self.graph);
+        let graph = Arc::clone(&self.graph);
         let start = if all { 0 } else { queue.first_changed };
         // What a restriction marks comes after the expression restricted.
         for position in start..graph.expressions.len() {
@@ -480,6 +507,10 @@ impl Narrowed {
     /// combination that passes all checks. Such an operand therefore ends the walk
     /// down: if it restricts its own operands, it is unsettled itself and starts a
     /// walk of its own.
+    ///
+    /// The variables below both expressions of a link of
+    /// [`within`](Self::within) are in one group, also where no constraint connects
+    /// them.
     pub(crate) fn groups(&self, model: &Model) -> Vec<Group> {
         let graph = &*self.graph;
         let length = graph.expressions.len();
@@ -487,6 +518,19 @@ impl Narrowed {
         let mut evaluated = vec![false; length];
         let mut unsettled = vec![false; length];
         let mut reached = vec![false; length];
+        for &(first, second) in &graph.links {
+            let open = |expr: Expr| {
+                let at = graph.position(expr)?;
+                self.domains[at].as_only().is_none().then_some(at)
+            };
+            let (first, second) = (open(first), second.and_then(open));
+            for at in [first, second].into_iter().flatten() {
+                reached[at] = true;
+            }
+            if let (Some(first), Some(second)) = (first, second) {
+                sets.join(first, second);
+            }
+        }
         // Operands come before their users, so one pass downward walks everything.
         for position in (0..length).rev() {
             // Most have no operand left to choose, which is quicker to see than which

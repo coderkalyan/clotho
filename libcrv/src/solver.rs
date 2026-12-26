@@ -81,6 +81,12 @@ impl Approximation {
     /// Drawing gave up, and a solution that the search found was taken, so orderings
     /// and uniformity do not hold for it.
     pub const GAVE_UP: Approximation = Approximation(1);
+    /// A distribution may not have its weights.
+    ///
+    /// Distributions that are taken one after the other have this only if an item of a
+    /// later one that was possible by itself was excluded by the earlier choices.
+    /// Within an item, values can then be uneven without it.
+    pub const WEIGHTS: Approximation = Approximation(2);
 
     /// Whether there is any reason.
     pub fn any(self) -> bool {
@@ -92,7 +98,7 @@ impl Approximation {
         self.0 & cause.0 != 0
     }
 
-    /// A bit for each reason: 1 for [`GAVE_UP`](Self::GAVE_UP).
+    /// A bit for each reason: 1 and 2 in the order of the constants.
     pub fn bits(self) -> u8 {
         self.0
     }
@@ -169,8 +175,8 @@ impl Solver {
     }
 
     /// Values for every variable of the parts that satisfy the enabled constraints of
-    /// all of them, all solutions equally likely (18.5.9); `None` if there is no
-    /// solution.
+    /// all of them, all solutions equally likely (18.5.9) unless variable orderings
+    /// say otherwise; `None` if there is no solution.
     ///
     /// The values are those of the variables of the first part in the order they were
     /// made, then those of the second, and so on; a linked variable has the value of
@@ -180,9 +186,6 @@ impl Solver {
     ///
     /// A call of several parts solves the model that they make together. It is made
     /// once for the same models and links and then kept like the rest.
-    ///
-    /// Each set of random variables that constraints connect has its own limit of
-    /// work, so a call does not reach it for having many of them.
     ///
     /// Panics if a part is not as described at [`Part`].
     pub fn solve(
@@ -241,7 +244,7 @@ impl Solver {
         }))
     }
 
-    /// Checks the lengths of the parts, and drops what is kept if it is too much.
+    /// Checks the parts, and drops what is kept if it is too much.
     fn begin(&mut self, parts: &[Part]) {
         for (number, part) in parts.iter().enumerate() {
             check_part(number, &self.models[part.model.0].0, part);
@@ -366,7 +369,7 @@ fn check_part(number: usize, model: &Model, part: &Part) {
 /// The error of the joined model in the numbers of the parts.
 fn in_parts(error: SolveError, models: &[(Model, Cache)], parts: &[Part]) -> SolveError {
     // The part that has the thing with this number in the joined model, where each
-    // part has `count` of them after those before it, and its number there.
+    // part has `count` of them, and its number there.
     let find = |mut number: usize, count: fn(&Model) -> usize| {
         for (part, each) in parts.iter().enumerate() {
             let count = count(&models[each.model.0].0);
@@ -393,7 +396,8 @@ fn in_parts(error: SolveError, models: &[(Model, Cache)], parts: &[Part]) -> Sol
 }
 
 /// Writes a solution of a prepared call into `solution` and returns why it is
-/// approximate; `None` if there is no solution.
+/// approximate; `None` if there is no solution. The part that an
+/// error names is 0.
 fn draw(
     model: &Model,
     found: &PreparedCall,
@@ -402,10 +406,10 @@ fn draw(
     buffer: &mut Vec<Option<u64>>,
     solution: &mut Vec<u64>,
 ) -> Result<Option<Approximation>, SolveError> {
+    let prepared = found.prepared();
     // Of the errors and the proofs that there is no solution, the first in this order
     // counts, whichever component it is from: an error that settling finds, a
     // circular order, a constraint that is false, narrowing or planning.
-    let prepared = found.prepared();
     let failed = prepared.clone().filter_map(|prepared| match prepared {
         Prepared::Failed(failed) => Some(*failed),
         _ => None,
@@ -439,8 +443,7 @@ fn draw(
         heights,
         inexact: Approximation::default(),
         choose: Uniform::new(random),
-        // Each component sets its own.
-        work: Budget::default(),
+        work: Budget::new(DRAW_LIMIT),
         buffer,
         solution,
     };

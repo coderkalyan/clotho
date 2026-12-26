@@ -249,6 +249,36 @@ typedef uint32_t CrvValueKind;
 #endif // __cplusplus
 
 /**
+ * What the weight of a CrvDistItem is given to.
+ */
+enum CrvDistKind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * `:=`: the range weighs the weight times its number of values.
+   */
+  CRV_DIST_KIND_PER_VALUE,
+  /**
+   * `:/`: the range weighs the weight.
+   */
+  CRV_DIST_KIND_PER_RANGE,
+  /**
+   * `default :/`: every value that no other item lists weighs the weight together.
+   * The bounds of the item are ignored.
+   */
+  CRV_DIST_KIND_DEFAULT,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum CrvDistKind CrvDistKind;
+#else
+typedef uint32_t CrvDistKind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * Makes a model. One thread at a time may use it.
  */
 typedef struct CrvBuilder CrvBuilder;
@@ -324,6 +354,28 @@ typedef struct {
    */
   int64_t last;
 } CrvSignedRange;
+
+/**
+ * One item of a distribution.
+ */
+typedef struct {
+  /**
+   * A CrvDistKind.
+   */
+  uint32_t kind;
+  /**
+   * The least value of the range, of the width of the expression.
+   */
+  CrvExpr low;
+  /**
+   * The greatest value of the range.
+   */
+  CrvExpr high;
+  /**
+   * The weight, read as unsigned.
+   */
+  CrvExpr weight;
+} CrvDistItem;
 
 /**
  * One variable's part of a call.
@@ -641,18 +693,6 @@ CrvExpr crv_builder_sum(CrvBuilder *builder,
                         size_t count);
 
 /**
- * Finishes the model and leaves the builder empty. Returns true and the bytes of the
- * model in `out`, or false and why the builder cannot be used. The caller frees `out`
- * with crv_bytes_free in both cases.
- *
- * # Safety
- *
- * `builder` is null or from crv_builder_new, not yet freed and not in use. `out`
- * points to memory for a CrvBytes.
- */
-bool crv_builder_finish(CrvBuilder *builder, CrvBytes *out);
-
-/**
  * While the block is enabled, the variables of `before` are solved before those of
  * `after` (`solve ... before`). This changes how likely each solution is, never which
  * values are solutions.
@@ -668,6 +708,51 @@ void crv_builder_solve_before(CrvBuilder *builder,
                               size_t before_count,
                               const CrvVariable *after,
                               size_t after_count);
+
+/**
+ * `expr dist { items }`: while the block is enabled and `*guard`, if `guard` is not
+ * null, is 1, `expr` has a value of an item with a weight above 0, and the weights
+ * say how likely each value is. Returns the number of the constraint.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+ * null or points to an expression, and `items` points to `count` items.
+ */
+uint32_t crv_builder_dist(CrvBuilder *builder,
+                          uint32_t block,
+                          const CrvExpr *guard,
+                          CrvExpr expr,
+                          const CrvDistItem *items,
+                          size_t count);
+
+/**
+ * crv_builder_dist with the expression and the bounds read as two's complement
+ * numbers.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+ * null or points to an expression, and `items` points to `count` items.
+ */
+uint32_t crv_builder_dist_signed(CrvBuilder *builder,
+                                 uint32_t block,
+                                 const CrvExpr *guard,
+                                 CrvExpr expr,
+                                 const CrvDistItem *items,
+                                 size_t count);
+
+/**
+ * Finishes the model and leaves the builder empty. Returns true and the bytes of the
+ * model in `out`, or false and why the builder cannot be used. The caller frees `out`
+ * with crv_bytes_free in both cases.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `out`
+ * points to memory for a CrvBytes.
+ */
+bool crv_builder_finish(CrvBuilder *builder, CrvBytes *out);
 
 /**
  * A solver without models, or null if the library failed.
@@ -708,8 +793,8 @@ const char *crv_solver_error(const CrvSolver *solver);
 
 /**
  * Why the values of the last crv_solver_solve that found some are approximate, a sum
- * of 1 if drawing gave up and took a solution that a search found. 0 if they are
- * exact, or there is no solver.
+ * of 1 if drawing gave up and took a solution that a search found and 2 if a
+ * distribution may not have its weights. 0 if they are exact, or there is no solver.
  *
  * # Safety
  *

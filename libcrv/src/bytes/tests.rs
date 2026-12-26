@@ -25,6 +25,7 @@ fn assert_round_trip(model: &Model, description: &str) {
     }
     assert!(read.constraints().eq(model.constraints()), "{description}");
     assert_eq!(read.orderings(), model.orderings(), "{description}");
+    assert_eq!(read.dists(), model.dists(), "{description}");
     assert_eq!(read.to_bytes(), bytes, "{description}");
 }
 
@@ -111,14 +112,18 @@ fn another_format_is_reported() {
 #[test]
 fn every_one_byte_change_panics_or_gives_a_model() {
     let mut m = ModelBuilder::new();
-    let a = m.variable(width(3)).expr();
-    let b = m.variable_in(width(3), &[1..=5]).expr();
+    let first = m.variable(width(3));
+    let second = m.variable_in(width(3), &[1..=5]);
+    let (a, b) = (first.expr(), second.expr());
     let block = m.block();
-    let (first, second) = (
-        m.variable_at(0).expect("made"),
-        m.variable_at(1).expect("made"),
-    );
     m.solve_before(block, &[first], &[second]);
+    let one = m.constant(width(3), 1);
+    let item = crate::model::DistItem {
+        range: crate::model::DistRange::Values { low: one, high: a },
+        weight: one,
+        per: crate::model::Per::Value,
+    };
+    m.dist(block, None, b, &[item]);
     let sum = m.add(a, b);
     let four = m.constant(width(3), 4);
     let below = m.less(sum, four);

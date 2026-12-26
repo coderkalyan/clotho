@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: MIT
 
-//! Calls of several parts, against the reference on the one model that the parts are
-//! a split of.
+//! A random problem of [`reference`](crate::reference) split into two parts has the
+//! solutions of the problem.
 
-// `variable_in` takes a list of ranges, also of one.
+// `variable_in` takes a list of ranges, and a list of one range is meant as written.
 #![allow(clippy::single_range_in_vec_init)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use super::*;
-use crate::model::{ConstraintId, Expr, Node};
-use crate::reference::for_seeds;
-use crate::reference::{Answer, Problem, SplitMix64, answer, operands, state_value};
+use crate::model::{ConstraintId, DistItem, DistRange, Expr, Node, Per};
+use crate::reference::{
+    Answer, Problem, SplitMix64, answer, has_distribution_error, operands, state_value,
+};
+use crate::reference::{for_seeds, require};
 use crate::request::{ModelId, Request, Value};
 use crate::solver::{SolveError, Solver};
 use crate::steps::heights;
@@ -63,6 +65,22 @@ fn split(problem: &Problem, seed: u64) -> [Side; 2] {
         let mut used = vec![false; model.nodes().len()];
         for (id, expr) in model.constraints() {
             used[expr.index()] |= side_of[id.index()] == side;
+        }
+        // A distribution also needs what its constraint does not read.
+        for dist in model.dists() {
+            if side_of[dist.constraint.index()] == side {
+                let items = dist.items.iter().flat_map(|item| {
+                    let (low, high) = item.bounds.unzip();
+                    [Some(item.weight), low, high].into_iter().flatten()
+                });
+                for expr in [Some(dist.expr), dist.guard]
+                    .into_iter()
+                    .flatten()
+                    .chain(items)
+                {
+                    used[expr.index()] = true;
+                }
+            }
         }
         for at in (0..used.len()).rev() {
             if used[at] {
@@ -144,7 +162,31 @@ fn split(problem: &Problem, seed: u64) -> [Side; 2] {
             }
             let at = |expr: Expr| exprs[expr.index()].expect("used");
             let block = blocks[model.block(id).index()];
-            builder.constraint(block, at(expr));
+            let Some(dist) = model.dists().iter().find(|dist| dist.constraint == id) else {
+                builder.constraint(block, at(expr));
+                constraints.push(id);
+                continue;
+            };
+            let items: Vec<DistItem> = (dist.items.iter())
+                .map(|item| DistItem {
+                    range: item.bounds.map_or(DistRange::Default, |(low, high)| {
+                        let (low, high) = (at(low), at(high));
+                        DistRange::Values { low, high }
+                    }),
+                    weight: at(item.weight),
+                    per: if item.per_value {
+                        Per::Value
+                    } else {
+                        Per::Range
+                    },
+                })
+                .collect();
+            let (guard, expr) = (dist.guard.map(at), at(dist.expr));
+            if dist.signed {
+                builder.dist_signed(block, guard, expr, &items);
+            } else {
+                builder.dist(block, guard, expr, &items);
+            }
             constraints.push(id);
         }
         for (ordering, &at) in model.orderings().iter().zip(&ordered) {
@@ -238,7 +280,8 @@ fn split_problems_have_the_solutions_of_the_whole() {
             let at = side.constraints.iter().position(|&id| {
                 let (_, expr) = whole.constraints().nth(id.index()).expect("a constraint");
                 problem.enabled[whole.block(id).index()]
-                    && state_value(whole, &problem.values, expr) == Value::Error
+                    && (state_value(whole, &problem.values, expr) == Value::Error
+                        || has_distribution_error(whole, &problem.values, id))
             });
             at.map(|constraint| (part, constraint))
         });
@@ -650,4 +693,143 @@ fn wrong_parts_panic() {
     assert!(catch_unwind(action).is_err(), "a link in the only part");
     assert_eq!(call(&mut solver, &[], 0), Ok(Some(Vec::new())));
     assert!(call(&mut solver, &[good, good], 0).unwrap().is_some());
+}
+
+/// A class with `rand bit s; rand bit [2:0] d; constraint c { s -> d == 0; }` and the
+/// constraints of a call site, which refer to `s` and `d`, each with `solve s before d`
+/// or the other way round if `order` says so.
+struct Objects {
+    solver: Solver,
+    ids: [ModelId; 2],
+}
+
+impl Objects {
+    /// `order` is for the class and the call site: `Some(true)` is `s` before `d`,
+    /// `Some(false)` is `d` before `s`.
+    fn new(order: [Option<bool>; 2]) -> Objects {
+        let mut solver = Solver::new();
+        let ids = order.map(|order| {
+            let mut m = ModelBuilder::new();
+            let s = m.variable(Width::BOOLEAN);
+            let d = m.variable(width(3));
+            let block = m.block();
+            let zero = m.constant(width(3), 0);
+            let is_zero = m.equal(d.expr(), zero);
+            let implies = m.implies(s.expr(), is_zero);
+            m.constraint(block, implies);
+            match order {
+                Some(true) => m.solve_before(block, &[s], &[d]),
+                Some(false) => m.solve_before(block, &[d], &[s]),
+                None => {}
+            }
+            solver.add(m.finish())
+        });
+        Objects { solver, ids }
+    }
+
+    fn call(&mut self, enabled: [bool; 2], seed: u64) -> Result<Option<Vec<u64>>, SolveError> {
+        let links = [0, 1].map(|variable| Link {
+            variable,
+            part: 0,
+            other: variable,
+        });
+        let values = [Value::Random; 2];
+        let flags = enabled.map(|flag| [flag]);
+        let parts = [0, 1].map(|part| Part {
+            model: self.ids[part],
+            values: &values,
+            enabled: &flags[part],
+            links: if part == 0 { &[] } else { &links },
+        });
+        call(&mut self.solver, &parts, seed)
+    }
+
+    /// How often `s` is 1.
+    fn ones(&mut self, enabled: [bool; 2]) -> f64 {
+        let ones: u64 = (0..4000)
+            .map(|seed| self.call(enabled, seed).unwrap().unwrap()[0])
+            .sum();
+        ones as f64 / 4000.0
+    }
+}
+
+/// An ordering of either part orders the variables that are linked, while its block
+/// is enabled: `s` is 1 in half of the calls instead of in one of the 9 solutions.
+#[test]
+fn orderings_of_either_part_hold_across_links() {
+    let near = |found: f64, expected: f64| {
+        assert!((found - expected).abs() < 0.03, "{found}, not {expected}");
+    };
+    for order in [[Some(true), None], [None, Some(true)]] {
+        let mut objects = Objects::new(order);
+        near(objects.ones([true, true]), 0.5);
+        // Without the ordering's block, its constraint is left in the other part.
+        let ordering_off = order.map(|each| each.is_none());
+        near(objects.ones(ordering_off), 1.0 / 9.0);
+    }
+    near(Objects::new([None, None]).ones([true, true]), 1.0 / 9.0);
+}
+
+/// A circle that only the joined model has is an error of the call.
+#[test]
+fn a_circle_across_parts_is_an_error() {
+    let mut objects = Objects::new([Some(true), Some(false)]);
+    let error = objects.call([true, true], 0).unwrap_err();
+    let SolveError::CircularOrder { part, block } = error else {
+        panic!("{error:?}");
+    };
+    assert!(part < 2 && block.index() == 0, "{error:?}");
+    for enabled in [[true, false], [false, true]] {
+        assert!(objects.call(enabled, 0).unwrap().is_some());
+    }
+}
+
+/// A distribution of a part weighs a variable that is linked to one of an earlier
+/// part: the constraints of `randomize() with { x dist {...}; }`.
+#[test]
+fn a_distribution_of_a_part_weighs_a_linked_variable() {
+    let byte = width(8);
+    let mut m = ModelBuilder::new();
+    let x = m.variable(byte).expr();
+    let limit = m.constant(byte, 16);
+    let below = m.less(x, limit);
+    require(&mut m, below);
+    let class = m.finish();
+    let mut m = ModelBuilder::new();
+    let x = m.variable(byte).expr();
+    let block = m.block();
+    let [zero, three, four, top] = [0, 3, 4, 255].map(|value| m.constant(byte, value));
+    let [one, nine] = [1, 9].map(|value| m.constant(byte, value));
+    let item = |low, high, weight| DistItem {
+        range: DistRange::Values { low, high },
+        weight,
+        per: Per::Range,
+    };
+    m.dist(
+        block,
+        None,
+        x,
+        &[item(zero, three, nine), item(four, top, one)],
+    );
+    let site = m.finish();
+
+    let mut solver = Solver::new();
+    let [class, site] = [class, site].map(|model| solver.add(model));
+    let links = [Link {
+        variable: 0,
+        part: 0,
+        other: 0,
+    }];
+    let values = [Value::Random];
+    let part = |model, links| Part {
+        model,
+        values: &values,
+        enabled: &[true],
+        links,
+    };
+    let call_parts = [part(class, &[]), part(site, &links[..])];
+    let low = (0..4000)
+        .filter(|&seed| call(&mut solver, &call_parts, seed).unwrap().unwrap()[0] < 4)
+        .count();
+    assert!((3500..3700).contains(&low), "{low} of 4000");
 }

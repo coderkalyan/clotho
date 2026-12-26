@@ -2,13 +2,18 @@
 
 //! Constraints as a graph of expressions.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 
 use crate::evaluate::evaluate;
 use crate::set::Range;
 use crate::width::Width;
+
+mod dist;
+
+pub use dist::{DistItem, DistRange, Per};
+pub(crate) use dist::{Distribution, Weighted};
 
 /// An expression of the [`ModelBuilder`] that returned it, and of the [`Model`] that
 /// builder finishes as.
@@ -66,6 +71,15 @@ impl BlockId {
     }
 }
 
+/// One `solve ... before` (18.5.9): the variables of `before` are solved before those
+/// of `after`, while `block` is enabled. The variables are given by number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VariableOrdering {
+    pub(crate) block: BlockId,
+    pub(crate) before: Box<[u32]>,
+    pub(crate) after: Box<[u32]>,
+}
+
 /// A constraint of a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ConstraintId(pub(crate) usize);
@@ -75,15 +89,6 @@ impl ConstraintId {
     pub fn index(self) -> usize {
         self.0
     }
-}
-
-/// One `solve ... before` (18.5.9): the variables of `before` are solved before those
-/// of `after`, while `block` is enabled. The variables are given by number.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct VariableOrdering {
-    pub(crate) block: BlockId,
-    pub(crate) before: Box<[u32]>,
-    pub(crate) after: Box<[u32]>,
 }
 
 /// Defines an operator enum together with the list of its variants, so that the list
@@ -322,15 +327,17 @@ impl Node {
 #[derive(Clone, Debug, Default)]
 pub struct Model {
     /// Each node with its width, operands before the nodes that use them.
-    nodes: Vec<(Node, Width)>,
-    variables: Vec<Expr>,
+    pub(crate) nodes: Vec<(Node, Width)>,
+    pub(crate) variables: Vec<Expr>,
     /// The number of each variable made with [`ModelBuilder::variable_in`] and the
     /// Boolean that says whether it has one of its values, ascending.
     pub(crate) declared: Vec<(usize, Expr)>,
-    constraints: Vec<(Expr, BlockId)>,
+    pub(crate) constraints: Vec<(Expr, BlockId)>,
     pub(crate) orderings: Vec<VariableOrdering>,
+    /// In the order of their constraints.
+    pub(crate) dists: Vec<Distribution>,
     /// The number of blocks.
-    blocks: usize,
+    pub(crate) blocks: usize,
 }
 
 impl Model {
@@ -343,7 +350,11 @@ impl Model {
             Node::Unique(operands) | Node::Sum(operands) => operands.len(),
             _ => 0,
         });
-        self.nodes.len() + nodes.sum::<usize>() / 8
+        let dists = self.dists.iter().map(|dist| dist.items.len());
+        let orderings = self.orderings.iter();
+        let orderings = orderings.map(|each| each.before.len() + each.after.len());
+        let lists = nodes.chain(dists).chain(orderings);
+        self.nodes.len() + lists.sum::<usize>() / 8
     }
 
     /// What `expr` is. Panics if the model has no such expression.
@@ -369,7 +380,8 @@ impl Model {
 
     /// The Booleans that hold while a variable is random, each with the number of the
     /// variable, in the order of the variables. A variable of joined models can have
-    /// more than one. They are not among the [`constraints`](Self::constraints).
+    /// more than one. They are not among the
+    /// [`constraints`](Self::constraints).
     pub(crate) fn declared(&self) -> &[(usize, Expr)] {
         &self.declared
     }
@@ -390,6 +402,25 @@ impl Model {
     /// The block of a constraint.
     pub(crate) fn block(&self, constraint: ConstraintId) -> BlockId {
         self.constraints[constraint.0].1
+    }
+
+    /// The distributions, in the order of their constraints.
+    pub(crate) fn dists(&self) -> &[Distribution] {
+        &self.dists
+    }
+
+    /// The distribution of a constraint, if it has one.
+    pub(crate) fn find_dist(&self, constraint: ConstraintId) -> Option<&Distribution> {
+        let found = self
+            .dists
+            .binary_search_by_key(&constraint.index(), |dist| dist.constraint.index());
+        found.ok().map(|at| &self.dists[at])
+    }
+
+    /// The distribution of a constraint that has one.
+    pub(crate) fn dist(&self, constraint: ConstraintId) -> &Distribution {
+        self.find_dist(constraint)
+            .expect("a constraint with a distribution")
     }
 
     /// The variable orderings, in the order they were made.
@@ -417,15 +448,53 @@ impl Model {
             let fits = value <= self.width(expr).max_value();
             assert!(fits, "value {value} of variable {number} does not fit");
         }
-        let mut results: Vec<Option<u64>> = Vec::with_capacity(self.nodes.len());
-        for (node, width) in &self.nodes {
-            let operand = |expr: Expr| (self.width(expr), results[expr.index()]);
-            let result = evaluate(node, *width, values, operand);
-            results.push(result);
-        }
+        let results = self.values_up_to(self.nodes.len(), values, |_| None);
         self.constraints
             .iter()
             .all(|(expr, _)| results[expr.index()] == Some(1))
+    }
+
+    /// Whether `expr` divides by what may be 0 or reads past the end of a table.
+    pub(crate) fn can_be_undefined(&self, expr: Expr) -> bool {
+        use BinaryOperator::{DivideSigned, DivideUnsigned, RemainderSigned, RemainderUnsigned};
+        let mut seen = HashSet::new();
+        let mut left = vec![expr];
+        while let Some(expr) = left.pop() {
+            if !seen.insert(expr.index()) {
+                continue;
+            }
+            let node = self.node(expr);
+            match *node {
+                Node::Binary {
+                    operator: DivideUnsigned | DivideSigned | RemainderUnsigned | RemainderSigned,
+                    right,
+                    ..
+                } if !matches!(*self.node(right), Node::Constant(value) if value != 0) => {
+                    return true;
+                }
+                Node::Table { .. } => return true,
+                _ => left.extend(node.operands()),
+            }
+        }
+        false
+    }
+
+    /// The values of the first `count` expressions when the variables have the values
+    /// of `values`, except for those of which `decided` has it. `None` is undefined.
+    pub(crate) fn values_up_to(
+        &self,
+        count: usize,
+        values: &[u64],
+        decided: impl Fn(Expr) -> Option<Option<u64>>,
+    ) -> Vec<Option<u64>> {
+        let mut results: Vec<Option<u64>> = Vec::with_capacity(count);
+        for (node, width) in &self.nodes[..count] {
+            let operand = |expr: Expr| (self.width(expr), results[expr.index()]);
+            let result = decided(self.expression(results.len()))
+                .unwrap_or_else(|| evaluate(node, *width, values, operand));
+            results.push(result);
+        }
+        results
     }
 }
 
@@ -457,7 +526,7 @@ pub struct ModelBuilder {
     pub(crate) model: Model,
     /// The expression of each node, so that equal nodes are shared. It is only looked
     /// up and never iterated, so nothing depends on hash order.
-    shared: HashMap<(Node, Width), Expr>,
+    pub(crate) shared: HashMap<(Node, Width), Expr>,
 }
 
 impl ModelBuilder {
@@ -646,6 +715,12 @@ impl ModelBuilder {
             self.model.orderings.push(ordering);
         }
         known
+    }
+
+    /// The constraint with this [`ConstraintId::index`], if the builder has it.
+    pub(crate) fn constraint_id(&self, number: u32) -> Option<ConstraintId> {
+        let number = number as usize;
+        (number < self.model.constraints.len()).then_some(ConstraintId(number))
     }
 
     /// The model of the variables and constraints made.

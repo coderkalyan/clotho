@@ -1028,6 +1028,37 @@ fn inverses_of_every_row_at_width_64() {
     }
 }
 
+/// The choices give exactly the values that the factor can have, each once.
+#[test]
+fn the_choices_of_a_factor_give_every_value_once() {
+    for bits in 1..=5 {
+        let width = Width::new(bits).unwrap();
+        let values = 0..=width.max_value();
+        for product in values.clone() {
+            for factor in values.clone() {
+                let mut found: Vec<u64> = values
+                    .clone()
+                    .filter_map(|choice| factor_of(product, factor, choice, width))
+                    .collect();
+                found.sort_unstable();
+                let times = |&y: &u64| factor.wrapping_mul(y) & width.max_value() == product;
+                let expected: Vec<u64> = values.clone().filter(times).collect();
+                assert_eq!(found, expected, "{factor} * y == {product} at width {bits}");
+            }
+        }
+    }
+    // At width 64 with no bit free, 1, 63 and all 64.
+    let width = Width::new(64).unwrap();
+    let top = 1 << 63;
+    assert_eq!(factor_of(15, 3, 0, width), Some(5));
+    assert_eq!(factor_of(15, 3, 1, width), None);
+    assert_eq!(factor_of(top, top, 5, width), Some(11));
+    assert_eq!(factor_of(top, top, top - 1, width), Some(u64::MAX));
+    assert_eq!(factor_of(top, top, top, width), None);
+    assert_eq!(factor_of(0, 0, u64::MAX, width), Some(u64::MAX));
+    assert_eq!(factor_of(1, 0, 0, width), None);
+}
+
 /// A product by an odd constant at width 64, and a sum.
 #[test]
 fn inverses_at_width_64() {
@@ -1300,35 +1331,4 @@ fn domain_operations() {
             }
         }
     }
-}
-
-/// The choices give exactly the values that the factor can have, each once.
-#[test]
-fn the_choices_of_a_factor_give_every_value_once() {
-    for bits in 1..=5 {
-        let width = Width::new(bits).unwrap();
-        let values = 0..=width.max_value();
-        for product in values.clone() {
-            for factor in values.clone() {
-                let mut found: Vec<u64> = values
-                    .clone()
-                    .filter_map(|choice| factor_of(product, factor, choice, width))
-                    .collect();
-                found.sort_unstable();
-                let times = |&y: &u64| factor.wrapping_mul(y) & width.max_value() == product;
-                let expected: Vec<u64> = values.clone().filter(times).collect();
-                assert_eq!(found, expected, "{factor} * y == {product} at width {bits}");
-            }
-        }
-    }
-    // At width 64 with no bit free, 1, 63 and all 64.
-    let width = Width::new(64).unwrap();
-    let top = 1 << 63;
-    assert_eq!(factor_of(15, 3, 0, width), Some(5));
-    assert_eq!(factor_of(15, 3, 1, width), None);
-    assert_eq!(factor_of(top, top, 5, width), Some(11));
-    assert_eq!(factor_of(top, top, top - 1, width), Some(u64::MAX));
-    assert_eq!(factor_of(top, top, top, width), None);
-    assert_eq!(factor_of(0, 0, u64::MAX, width), Some(u64::MAX));
-    assert_eq!(factor_of(1, 0, 0, width), None);
 }

@@ -655,7 +655,7 @@ fn a_narrowing_of_what_changed_is_that_of_everything() {
                 required += 1;
                 check_groups(model, &narrowed, &problem.description);
                 let mut again = narrowed.clone();
-                let mut queue = Queue::new(again.domains.len());
+                let mut queue = Queue::new(again.len());
                 assert!(
                     again.evaluate_decided(model, &mut queue, true).is_some(),
                     "{}",

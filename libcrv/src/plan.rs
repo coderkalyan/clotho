@@ -60,7 +60,7 @@ use crate::set::{Range, Set};
 
 /// Disjoint nonempty sets, each with the number of members in it and in those before
 /// it.
-type Parts = SmallVec<[(Set, u128); 1]>;
+pub(crate) type Parts = SmallVec<[(Set, u128); 1]>;
 
 /// One step of a try. It writes the values of expressions into the buffer.
 #[derive(Clone, Debug)]
@@ -103,8 +103,8 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// The plan for `group`, one of `narrowed.groups(model)`. `None`: a variable has
-    /// no value left, so there is no solution.
+    /// The plan for `group`, one of `narrowed.groups(model)`. `None`: there is no
+    /// solution.
     pub(crate) fn new(model: &Model, narrowed: &Narrowed, group: &Group) -> Option<Plan> {
         let mut builder = Builder::new(model, narrowed, group)?;
         // Sums claim their variables first, then computations, then chains, and then
@@ -249,12 +249,12 @@ impl Plan {
 }
 
 /// The number of members of all `parts`, which are not empty.
-fn count_of(parts: &Parts) -> u128 {
+pub(crate) fn count_of(parts: &Parts) -> u128 {
     parts.last().expect("a value").1
 }
 
 /// The member of `parts` with `index` smaller ones.
-fn member(parts: &Parts, index: u64) -> u64 {
+pub(crate) fn member(parts: &Parts, index: u64) -> u64 {
     let at = parts.partition_point(|&(_, end)| end <= u128::from(index));
     // The members before this part are fewer than `index`.
     let before = at.checked_sub(1).map_or(0, |last| parts[last].1 as u64);
@@ -308,7 +308,6 @@ fn invert(
     Some(value)
 }
 
-/// Whether `value` is a member of `parts`.
 fn holds(parts: &Parts, value: u64) -> bool {
     let part = parts.get(part_of(parts, value));
     part.is_some_and(|(set, _)| set.contains(value))
@@ -323,7 +322,7 @@ fn index_of(parts: &Parts, value: u64) -> Option<u64> {
 }
 
 /// The members of `values`, restricted to the ranges of `list` if there is one.
-fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
+pub(crate) fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
     let Some(list) = list else {
         return smallvec![(values.clone(), values.count())];
     };

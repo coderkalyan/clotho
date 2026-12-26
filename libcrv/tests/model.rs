@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use crv::{Expr, Model, ModelBuilder, Width};
+use crv::{DistItem, DistRange, Expr, Model, ModelBuilder, Per, Width};
 
 type Binary = fn(&mut ModelBuilder, Expr, Expr) -> Expr;
 type Resize = fn(&mut ModelBuilder, Expr, Width) -> Expr;
@@ -672,7 +672,7 @@ fn panic_message(action: impl FnOnce()) -> Option<String> {
 #[rustfmt::skip]
 fn wrong_operands_panic() {
     // The message, the widths of the variables given, and the call.
-    let cases: [Case; 28] = [
+    let cases: [Case; 31] = [
         ("`logical_and`, operand 0: width 13 where 1 is required", &[13, 1],
             |m, x, _| m.logical_and(x[0], x[1])),
         ("`logical_and`, operand 1: width 13 where 1 is required", &[1, 13],
@@ -691,6 +691,22 @@ fn wrong_operands_panic() {
             |m, x, _| m.select(x[0], x[1], x[2])),
         ("`constraint`, operand 0: width 13 where 1 is required", &[13],
             |m, x, _| { let block = m.block(); m.constraint(block, x[0]); x[0] }),
+        ("`dist`, operand 0: the list of values is empty", &[13],
+            |m, x, _| { let block = m.block(); m.dist(block, None, x[0], &[]); x[0] }),
+        ("`dist`, operand 0: there can be one default, which weighs its whole range", &[13],
+            |m, x, _| {
+                let block = m.block();
+                let item = DistItem { range: DistRange::Default, weight: x[0], per: Per::Range };
+                m.dist(block, None, x[0], &[item, item]);
+                x[0]
+            }),
+        ("`dist`, operand 0: width 29 where 13 is required", &[13, 29],
+            |m, x, _| {
+                let block = m.block();
+                let range = DistRange::Values { low: x[0], high: x[1] };
+                m.dist(block, None, x[0], &[DistItem { range, weight: x[0], per: Per::Value }]);
+                x[0]
+            }),
         ("`sum`, operand 0: width 29 where 13 is required", &[29], |m, x, to| m.sum(to, x)),
         ("`sum`, operand 0: width 29 where 13 is required", &[29],
             |m, x, to| m.sum(to, &[x[0], x[0]])),

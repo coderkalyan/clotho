@@ -11,7 +11,10 @@ use std::fmt::Write as _;
 use std::sync::atomic::Ordering::Relaxed;
 
 use crate::evaluate::evaluate;
-use crate::model::{BinaryOperator, ConstraintId, Expr, Model, ModelBuilder, Node};
+use crate::model::{
+    BinaryOperator, BlockId, ConstraintId, DistItem, DistRange, Expr, Model, ModelBuilder, Node,
+    Per,
+};
 use crate::narrow::{Group, Narrowed};
 use crate::random::RandomSource;
 use crate::request::{ModelId, Part, Request, Value};
@@ -236,6 +239,37 @@ pub(crate) fn combinations(model: &Model, values: &[Value]) -> impl Iterator<Ite
     })
 }
 
+/// Whether the constraint has a `dist` of which the condition, the expression, a
+/// weight or a bound is an error (18.5.3), which the constraint itself can hide. A
+/// condition that is known to be false eliminates the `dist`, so that nothing in it
+/// is evaluated (18.5.12).
+pub(crate) fn has_distribution_error(
+    model: &Model,
+    values: &[Value],
+    constraint: ConstraintId,
+) -> bool {
+    let Some(dist) = model
+        .dists()
+        .iter()
+        .find(|dist| dist.constraint == constraint)
+    else {
+        return false;
+    };
+    let state = |expr: Expr| state_value(model, values, expr);
+    if dist
+        .guard
+        .is_some_and(|guard| state(guard) == Value::Known(0))
+    {
+        return false;
+    }
+    let mut parts: Vec<Expr> = dist.guard.into_iter().chain([dist.expr]).collect();
+    for item in &dist.items {
+        parts.push(item.weight);
+        parts.extend(item.bounds.into_iter().flat_map(|(low, high)| [low, high]));
+    }
+    parts.into_iter().any(|part| state(part) == Value::Error)
+}
+
 /// The answer to `request`.
 pub(crate) fn answer(model: &Model, request: Request) -> Answer {
     let flags = request.enabled.len();
@@ -245,9 +279,10 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
         .constraints()
         .filter(|&(id, _)| request.enabled[model.block(id).index()])
         .collect();
-    let invalid = in_force
-        .iter()
-        .find(|&&(_, expr)| state_value(model, request.values, expr) == Value::Error);
+    let invalid = in_force.iter().find(|&&(id, expr)| {
+        has_distribution_error(model, request.values, id)
+            || state_value(model, request.values, expr) == Value::Error
+    });
     if let Some(&(id, _)) = invalid {
         return Answer::Invalid(id);
     }
@@ -386,6 +421,7 @@ impl Problem {
             builder: ModelBuilder::new(),
             variables: Vec::new(),
             made: Vec::new(),
+            state: None,
         };
         // In one problem of three the variables have one width, so that `unique` can
         // take many of them.
@@ -409,14 +445,24 @@ impl Problem {
                 .builder
                 .constraint(blocks[block as usize], constraint);
         }
+        // Distributions, in one problem of three, from their own stream for the same
+        // reason as the blocks.
+        let mut weighting = SplitMix64(seed ^ 0x5555_5555_5555_5555);
+        if weighting.below(3) == 0 {
+            for _ in 0..1 + weighting.below(3) {
+                let block = blocks[weighting.below(3) as usize];
+                generator.distribution(&mut weighting, block);
+            }
+        }
         let Generator {
             mut random,
             builder,
             variables,
+            state,
             ..
         } = generator;
         let model = builder.finish();
-        let values: Vec<Value> = variables
+        let mut values: Vec<Value> = variables
             .iter()
             .map(|&variable| match random.below(20) {
                 0 => Value::Error,
@@ -424,6 +470,10 @@ impl Problem {
                 _ => Value::Random,
             })
             .collect();
+        // Made after all the others, so it is the last one.
+        if state.is_some() {
+            values.push(Value::Known(weighting.below(16)));
+        }
         let enabled: Vec<bool> = (0..model.blocks()).map(|_| random.below(10) != 0).collect();
         let mut description = format!("problem {seed}\n");
         for (number, (node, width)) in model.nodes().iter().enumerate() {
@@ -435,6 +485,7 @@ impl Problem {
             .map(|(id, expr)| (expr, model.block(id)))
             .collect();
         writeln!(description, "  constraints: {constraints:?}").unwrap();
+        writeln!(description, "  distributions: {:?}", model.dists()).unwrap();
         let declared = model.declared();
         writeln!(description, "  declared: {declared:?}").unwrap();
         writeln!(description, "  values: {values:?}").unwrap();
@@ -503,6 +554,9 @@ struct Generator {
     variables: Vec<Expr>,
     /// The operators made so far, to be used again.
     made: Vec<Expr>,
+    /// The variable that weights and bounds are computed from, if one was made. No
+    /// call makes it random.
+    state: Option<Expr>,
 }
 
 impl Generator {
@@ -528,6 +582,81 @@ impl Generator {
             self.builder.variable(width)
         };
         variable.expr()
+    }
+
+    /// The state variable brought to `width`.
+    fn state(&mut self, width: Width) -> Expr {
+        let four = self::width(4);
+        let state = *self
+            .state
+            .get_or_insert_with(|| self.builder.variable(four).expr());
+        if width < four {
+            self.builder.truncate(state, width)
+        } else {
+            self.builder.zero_extend(state, width)
+        }
+    }
+
+    /// A weight or a bound of width `width` that does not depend on random variables:
+    /// mostly a constant, and else computed from the state variable.
+    fn fixed(&mut self, random: &mut SplitMix64, width: Width) -> Expr {
+        let value = random.below(width.max_value() + 1);
+        let constant = self.builder.constant(width, value);
+        match random.below(6) {
+            0 => self.state(width),
+            1 => {
+                let state = self.state(width);
+                self.builder.add(state, constant)
+            }
+            _ => constant,
+        }
+    }
+
+    /// Adds a `dist` over a variable or an expression, sometimes signed, under a
+    /// guard or with a default. Ranges can be empty, weights 0.
+    fn distribution(&mut self, random: &mut SplitMix64, block: BlockId) {
+        let expr = if random.below(4) == 0 {
+            let width = self.width();
+            self.expression(width, 1)
+        } else {
+            self.variables[random.below(self.variables.len() as u64) as usize]
+        };
+        let width = self.builder.width(expr);
+        let guard = (random.below(4) == 0).then(|| self.boolean(1));
+        let mut items = Vec::new();
+        for _ in 0..1 + random.below(3) {
+            let low = self.fixed(random, width);
+            let high = if random.below(2) == 0 {
+                low
+            } else {
+                self.fixed(random, width)
+            };
+            let weight_width = self::width(1 + random.below(3));
+            let per = if random.below(2) == 0 {
+                Per::Value
+            } else {
+                Per::Range
+            };
+            items.push(DistItem {
+                range: DistRange::Values { low, high },
+                weight: self.fixed(random, weight_width),
+                per,
+            });
+        }
+        // With a default the distribution rarely leaves values out.
+        if random.below(4) != 0 {
+            let weight_width = self::width(1 + random.below(3));
+            items.push(DistItem {
+                range: DistRange::Default,
+                weight: self.fixed(random, weight_width),
+                per: Per::Range,
+            });
+        }
+        if random.below(4) == 0 {
+            self.builder.dist_signed(block, guard, expr, &items);
+        } else {
+            self.builder.dist(block, guard, expr, &items);
+        }
     }
 
     /// A Boolean to require: in one case of four a `unique` or a bound on a sum of

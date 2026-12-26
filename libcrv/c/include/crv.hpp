@@ -31,10 +31,23 @@ struct BlockId {
   std::uint32_t index;
 };
 
-// A constraint.
+// A constraint, as an invalid one is reported.
 struct ConstraintId {
   std::uint32_t index;
 };
+
+// One item of a distribution: `[low:high] := weight`, `[low:high] :/ weight` or
+// `default :/ weight`. A single value is a range with `low` equal to `high`.
+using DistItem = CrvDistItem;
+inline DistItem per_value(Expr low, Expr high, Expr weight) {
+  return {CRV_DIST_KIND_PER_VALUE, low, high, weight};
+}
+inline DistItem per_range(Expr low, Expr high, Expr weight) {
+  return {CRV_DIST_KIND_PER_RANGE, low, high, weight};
+}
+inline DistItem default_item(Expr weight) {
+  return {CRV_DIST_KIND_DEFAULT, {}, {}, weight};
+}
 
 using Range = CrvRange;
 using SignedRange = CrvSignedRange;
@@ -229,6 +242,18 @@ public:
                              after.data(), after.size());
   }
 
+  // `expr dist { items }`, under `guard` if there is one.
+  ConstraintId dist(BlockId block, Expr expr, std::span<const DistItem> items,
+                    std::optional<Expr> guard = std::nullopt) {
+    return {crv_builder_dist(get(), block.index, guard ? &*guard : nullptr, expr,
+                             items.data(), items.size())};
+  }
+  ConstraintId dist_signed(BlockId block, Expr expr, std::span<const DistItem> items,
+                           std::optional<Expr> guard = std::nullopt) {
+    return {crv_builder_dist_signed(get(), block.index, guard ? &*guard : nullptr, expr,
+                                    items.data(), items.size())};
+  }
+
   // Why the builder cannot be used, or null if it can. The text is valid while the
   // builder lives.
   const char *error() const { return crv_builder_error(handle_.get()); }
@@ -283,14 +308,7 @@ public:
     CrvResult result;
     crv_solver_solve(handle_.get(), parts.data(), parts.size(), next<Random>, state(random),
                      &result);
-    std::span<const std::uint64_t> solution;
-    if (result.values != nullptr) {
-      solution = {result.values, result.value_count};
-    }
-    const std::uint32_t approximate =
-        result.approximate ? crv_solver_approximate_cause(handle_.get()) : 0;
-    return {detail::status(result.status), result.part, {result.constraint}, solution,
-            {result.block}, approximate};
+    return of(result, result.approximate ? crv_solver_approximate_cause(handle_.get()) : 0);
   }
 
   // Why the solver cannot be used, or null if it can.
@@ -304,6 +322,15 @@ private:
   template <class Random> static void *state(Random &random) {
     return const_cast<void *>(static_cast<const void *>(std::addressof(random)));
   }
+  static SolveResult of(const CrvResult &result, std::uint32_t approximate) {
+    return {detail::status(result.status),
+            result.part,
+            {result.constraint},
+            {result.values, result.value_count},
+            {result.block},
+            approximate};
+  }
+
   std::unique_ptr<CrvSolver, detail::Free> handle_;
 };
 

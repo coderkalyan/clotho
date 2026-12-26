@@ -716,5 +716,21 @@ fn implied_bits(ranges: &[Range], max: u64) -> (u64, u64) {
     })
 }
 
+/// The values from `low` to `high` as ascending ranges of bit patterns; with
+/// `signed`, both are two's complement numbers.
+pub(crate) fn bit_ranges(width: Width, signed: bool, low: u64, high: u64) -> Vec<Range> {
+    let max = width.max_value();
+    let sign = if signed { max ^ (max >> 1) } else { 0 };
+    // Flipping the sign bit turns signed order into unsigned order.
+    if low ^ sign > high ^ sign {
+        Vec::new()
+    } else if low <= high {
+        vec![Range { low, high }]
+    } else {
+        // Only a signed range that crosses 0 is left.
+        vec![Range { low: 0, high }, Range { low, high: max }]
+    }
+}
+
 #[cfg(test)]
 mod tests;

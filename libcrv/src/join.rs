@@ -2,7 +2,10 @@
 
 //! The models of the parts of a call as one model.
 
-use crate::model::{BlockId, Expr, Model, ModelBuilder, Node, VariableOrdering};
+use crate::model::{
+    BlockId, ConstraintId, Distribution, Expr, Model, ModelBuilder, Node, VariableOrdering,
+    Weighted,
+};
 use crate::request::{Link, ModelId, Part};
 
 /// What joining the parts of a call gives. It depends only on the models and the links
@@ -90,8 +93,8 @@ fn check<'a>(
 }
 
 impl ModelBuilder {
-    /// Adds the blocks, constraints, orderings and declared values of `model` after
-    /// those here.
+    /// Adds the blocks, constraints, distributions, orderings and declared values of
+    /// `model` after those here.
     /// Variable `n` of it becomes variable `same(n, earlier)` here, which has to have
     /// its width, or else a new one; `earlier` is what the variables before `n` became.
     /// Returns the variable that each became.
@@ -100,14 +103,14 @@ impl ModelBuilder {
         model: &Model,
         mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
     ) -> Vec<usize> {
-        let first_block = self.model.blocks();
-        self.add_blocks(model.blocks());
-        let mut variables = Vec::with_capacity(model.variables().len());
-        let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes().len());
-        for (node, width) in model.nodes() {
+        let first_block = self.model.blocks;
+        self.model.blocks += model.blocks;
+        let mut variables = Vec::with_capacity(model.variables.len());
+        let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes.len());
+        for (node, width) in &model.nodes {
             let expr = if let Node::Variable(number) = *node {
                 let (number, expr) = match same(number, &variables) {
-                    Some(there) => (there, self.model.variables()[there]),
+                    Some(there) => (there, self.model.variables[there]),
                     None => {
                         let new = self.variable(*width);
                         (new.index(), new.expr())
@@ -120,10 +123,29 @@ impl ModelBuilder {
             };
             exprs.push(expr);
         }
-        let declared = model.declared().iter();
+        let declared = model.declared.iter();
         let declared = declared.map(|&(number, inside)| (variables[number], exprs[inside.index()]));
         self.model.declared.extend(declared);
         self.model.declared.sort_by_key(|&(number, _)| number);
+        let first_constraint = self.model.constraints.len();
+        let at = |expr: Expr| exprs[expr.index()];
+        let dists = model.dists.iter().map(|dist| Distribution {
+            constraint: ConstraintId(first_constraint + dist.constraint.0),
+            guard: dist.guard.map(at),
+            expr: at(dist.expr),
+            signed: dist.signed,
+            items: (dist.items.iter())
+                .map(|item| Weighted {
+                    bounds: item.bounds.map(|(low, high)| (at(low), at(high))),
+                    weight: at(item.weight),
+                    per_value: item.per_value,
+                })
+                .collect(),
+        });
+        self.model.dists.extend(dists);
+        for &(expr, BlockId(block)) in &model.constraints {
+            self.constraint(BlockId(first_block + block), exprs[expr.index()]);
+        }
         let renumber = |list: &[u32]| {
             list.iter()
                 .map(|&v| {
@@ -131,17 +153,12 @@ impl ModelBuilder {
                 })
                 .collect()
         };
-        for ordering in model.orderings() {
-            self.model.orderings.push(VariableOrdering {
-                block: BlockId(first_block + ordering.block.index()),
-                before: renumber(&ordering.before),
-                after: renumber(&ordering.after),
-            });
-        }
-        for (id, expr) in model.constraints() {
-            let block = BlockId(first_block + model.block(id).index());
-            self.constraint(block, exprs[expr.index()]);
-        }
+        let orderings = model.orderings.iter().map(|ordering| VariableOrdering {
+            block: BlockId(first_block + ordering.block.0),
+            before: renumber(&ordering.before),
+            after: renumber(&ordering.after),
+        });
+        self.model.orderings.extend(orderings);
         variables
     }
 }

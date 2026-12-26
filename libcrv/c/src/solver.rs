@@ -231,8 +231,8 @@ pub unsafe extern "C" fn crv_solver_error(solver: *const CrvSolver) -> *const c_
 }
 
 /// Why the values of the last crv_solver_solve that found some are approximate, a sum
-/// of 1 if drawing gave up and took a solution that a search found. 0 if they are
-/// exact, or there is no solver.
+/// of 1 if drawing gave up and took a solution that a search found and 2 if a
+/// distribution may not have its weights. 0 if they are exact, or there is no solver.
 ///
 /// # Safety
 ///
