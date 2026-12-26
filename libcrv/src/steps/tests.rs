@@ -381,6 +381,29 @@ fn a_chain_through_a_fixed_variable_is_solved_together() {
 }
 
 /// Two groups with an ordering each, and one variable without constraints.
+/// An ordering of one array before another: one edge for each element, not for each
+/// pair, of which there would be 400 million.
+#[test]
+fn long_lists_of_an_ordering_are_ordered() {
+    const ELEMENTS: usize = 20_000;
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| {
+        let elements = (0..ELEMENTS).map(|_| m.variable(width(1)));
+        elements.collect::<Vec<_>>()
+    });
+    let block = m.block();
+    m.solve_before(block, &x, &y);
+    let model = m.finish();
+    let values = vec![Value::Random; 2 * ELEMENTS];
+    let request = Request {
+        values: &values,
+        enabled: &[true],
+    };
+    let heights = heights(&model, request).unwrap();
+    assert!(heights[..ELEMENTS].iter().all(|&height| height == 1));
+    assert!(heights[ELEMENTS..].iter().all(|&height| height == 0));
+}
+
 #[test]
 fn independent_groups_stay_independent() {
     let mut m = ModelBuilder::new();

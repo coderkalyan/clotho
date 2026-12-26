@@ -57,22 +57,38 @@ use crate::search::{Found, keep_of, search, search_random};
 use crate::set::Range;
 use crate::solver::Approximation;
 
-/// The orderings that count in a call, as pairs of variable numbers with the block
-/// that says so: those of the enabled blocks in which both variables are random
-/// (18.5.9, 18.8, 18.9). So a variable that is not random passes no order on: with
-/// `a` before `b` before `c` and `b` not random, `a` and `c` are not ordered.
-fn edges(model: &Model, request: Request) -> Vec<(usize, usize, BlockId)> {
-    let random = |number: u32| request.values[number as usize] == Value::Random;
-    let mut edges = Vec::new();
+/// The orderings that count in a call as a graph: those of the enabled blocks in which
+/// a variable is random on either side (18.5.9, 18.8, 18.9). So a variable that is not
+/// random passes no order on: with `a` before `b` before `c` and `b` not random, `a`
+/// and `c` are not ordered. The nodes are the variables, by number, and then one node
+/// per ordering, with edges from each of its variables that come before it and to
+/// each that come after, so that the edges are as many as the variables listed.
+struct Orderings {
+    successors: Vec<Vec<usize>>,
+    /// The block of each ordering node, in the order of the nodes.
+    blocks: Vec<BlockId>,
+}
+
+fn orderings(model: &Model, request: Request) -> Orderings {
+    let random = |number: &&u32| request.values[**number as usize] == Value::Random;
+    let count = model.variables().len();
+    let mut successors = vec![Vec::new(); count];
+    let mut blocks = Vec::new();
     for ordering in model.orderings() {
-        if request.enabled[ordering.block.index()] {
-            for &first in ordering.before.iter().filter(|&&v| random(v)) {
-                let after = ordering.after.iter().filter(|&&v| random(v));
-                edges.extend(after.map(|&then| (first as usize, then as usize, ordering.block)));
-            }
+        if !request.enabled[ordering.block.index()] {
+            continue;
         }
+        let mut after = ordering.after.iter().filter(random).peekable();
+        let mut before = ordering.before.iter().filter(random).peekable();
+        if after.peek().is_none() || before.peek().is_none() {
+            continue;
+        }
+        let node = successors.len();
+        successors.push(after.map(|&then| then as usize).collect());
+        before.for_each(|&first| successors[first as usize].push(node));
+        blocks.push(ordering.block);
     }
-    edges
+    Orderings { successors, blocks }
 }
 
 /// For each variable, the length of the longest chain of variables that are to be
@@ -82,23 +98,29 @@ pub(crate) fn heights(model: &Model, request: Request) -> Result<Vec<usize>, Blo
     if model.orderings().is_empty() {
         return Ok(Vec::new());
     }
-    let edges = edges(model, request);
-    if edges.is_empty() {
+    let Orderings { successors, blocks } = orderings(model, request);
+    if blocks.is_empty() {
         return Ok(Vec::new());
     }
     let count = model.variables().len();
-    let mut heights = vec![0; count];
-    // The variables that wait for no height are those whose successors all have one.
-    let mut waiting = vec![0; count];
-    let mut before = vec![Vec::new(); count];
-    for &(first, then, _) in &edges {
-        waiting[first] += 1;
-        before[then].push(first);
+    let nodes = successors.len();
+    let mut heights = vec![0; nodes];
+    // The nodes that wait for no height are those whose successors all have one.
+    let mut waiting = vec![0; nodes];
+    let mut predecessors = vec![Vec::new(); nodes];
+    for (first, after) in successors.iter().enumerate() {
+        waiting[first] = after.len();
+        for &then in after {
+            predecessors[then].push(first);
+        }
     }
-    let mut ready: Vec<usize> = (0..count).filter(|&v| waiting[v] == 0).collect();
+    let mut ready: Vec<usize> = (0..nodes).filter(|&node| waiting[node] == 0).collect();
     while let Some(then) = ready.pop() {
-        for &first in &before[then] {
-            heights[first] = heights[first].max(heights[then] + 1);
+        // A variable comes a step after the ordering node that precedes it, which
+        // has the step of the variables before it.
+        let step = usize::from(then < count);
+        for &first in &predecessors[then] {
+            heights[first] = heights[first].max(heights[then] + step);
             waiting[first] -= 1;
             if waiting[first] == 0 {
                 ready.push(first);
@@ -106,21 +128,24 @@ pub(crate) fn heights(model: &Model, request: Request) -> Result<Vec<usize>, Blo
         }
     }
     let Some(mut at) = waiting.iter().position(|&left| left > 0) else {
+        heights.truncate(count);
         return Ok(heights);
     };
-    // A variable that waits has a successor that waits, so following these from one
-    // ends on a cycle.
+    // A node that waits has a successor that waits, so following these from one ends
+    // on a cycle.
     let next = |at: usize| {
-        let mut out = edges
-            .iter()
-            .filter(|&&(first, then, _)| first == at && waiting[then] > 0);
-        *out.next().expect("a successor that waits")
+        let mut after = successors[at].iter().filter(|&&then| waiting[then] > 0);
+        *after.next().expect("a successor that waits")
     };
-    let mut seen = vec![false; count];
+    let mut seen = vec![false; nodes];
     while !std::mem::replace(&mut seen[at], true) {
-        at = next(at).1;
+        at = next(at);
     }
-    Err(next(at).2)
+    // Variables and ordering nodes take turns on the cycle.
+    if at < count {
+        at = next(at);
+    }
+    Err(blocks[at - count])
 }
 
 /// The failures of a step after which the search is asked whether there is a solution
