@@ -250,13 +250,6 @@ bug "interface_classes/illegal_default_value" #504 illegal code accepted
 bug "interface_classes/illegal_implements_class_scope" #504 illegal code accepted
 bug "interface_classes/return_extending_interface" #383 legal code rejected
 bug "random_variables_and_randomize/args_unconstrained" #383 legal code rejected
-bug "random_variables_and_randomize/hooks_inactive_object" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/hooks_rand_mode" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/many_variables_handles" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/object_handle_inactive" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/rand_mode_handle_element" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/rand_mode_handle_shared" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
 bug "random_generation_and_stability/range_named_arguments" #383 legal code rejected
 bug "random_generation_and_stability/static_initializer" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_process_per_instance" #571 no initialization RNG per instance
@@ -1087,7 +1080,7 @@ refused "programs/top_level_references" TODO: One signal map across top-level mo
 refused "class_objects/object_kept_by_nonblocking" TODO: Deferred record with an owned payload or a target that is not a signal
 refused "class_objects/object_kept_pending_value" #557 a timed nonblocking assignment to a class handle
 refused "class_inheritance/super_new_initialized_local" #668 a local before `super.new` is refused
-refused "random_variables_and_randomize/args_array" TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property, and TODO: rand_mode() on a subelement
+refused "random_variables_and_randomize/args_array" TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/args_enum" TODO: randomize(x) naming a non-rand property, and TODO: Inline constraints
 refused "random_variables_and_randomize/args_object" TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/args_set" TODO: randomize(x) naming a non-rand property
@@ -1104,10 +1097,7 @@ refused "random_variables_and_randomize/enum_domain_struct" #182 `rand` property
 refused "random_variables_and_randomize/failure_retains" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_variables_and_randomize/hooks_build_members" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/hooks_resized_array" #182 `rand` property of an unsupported type
-refused "random_variables_and_randomize/illegal_rand_mode_query_struct" #182 `rand` property of an unsupported type, and #566 a query of a whole array is accepted
-refused "random_variables_and_randomize/many_elements" TODO: rand_mode() on a subelement
-refused "random_variables_and_randomize/rand_mode_array" TODO: Inline constraints, and TODO: rand_mode() on a subelement
-refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: rand_mode() on a subelement, and TODO: Inline constraints
+refused "random_variables_and_randomize/illegal_rand_mode_query_struct" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/rand_mode_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/rand_mode_struct_in_constraint" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/rand_range" TODO: Inline constraints
@@ -1875,10 +1865,6 @@ refused "file_input/scan_z_words" #88 `$fscanf` / `$sscanf`: `%t`, `%u`, `%z`, `
 refused "file_input/sscanf_from_bytes" #145 `$sscanf` from an unpacked array of `byte` is refused
 refused "file_input/sscanf_into_source" #87 scan and plusargs tasks require a literal format or search string
 bug "memory_files/uneven_subarrays" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets
-bug "random_variables_and_randomize/interface_handle_inactive" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/rand_mode_in_member" #564 `rand_mode` acts on the object, not the handle
-bug "constraint_blocks/object_array_elements" #564 `rand_mode` acts on the object, not the handle
-bug "constraint_blocks/object_inactive_handle" #564 `rand_mode` acts on the object, not the handle
 bug "query_functions/dimensions_constant_enum" #816 array queries count a dimension for enum, packed struct or string elements
 refused "vcd_files/array_argument" #62 `$dumpvars` dumps only the whole design
 refused "vcd_files/levels_mixed" #62 `$dumpvars` dumps only the whole design
@@ -1916,5 +1902,4 @@ refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal
 refused "formatted_input/plusargs_string_variable" #87 the search string has to be a literal
 refused "formatted_input/scan_format_variable" #87 the format has to be a literal
 refused "constraint_blocks/arguments" TODO: randomize(x) naming a non-rand property
-refused "constraint_blocks/inactive_element" TODO: rand_mode() on a subelement
 refused "inline_constraints/arguments_with" TODO: randomize(x) naming a non-rand property

@@ -66,8 +66,10 @@ std::vector<Part> g_described; // the first g_described_count, kept for their me
 size_t            g_described_count = 0;
 uint64_t          g_describing      = 0; // the session, between rt_crv_describe and rt_crv_solve_all
 
-// The variables that are random in the call, by object and key: what the objects said.
-ankerl::unordered_dense::set<std::pair<uint64_t, uint32_t>> g_active;
+// The elements that are random in the call, as the objects said: 64 to an entry, by
+// object, key and word.
+using ActiveWord = std::pair<uint64_t, std::pair<uint32_t, uint64_t>>;
+ankerl::unordered_dense::map<ActiveWord, uint64_t> g_active;
 
 // The causes of approximate values that have been warned of, by model.
 ankerl::unordered_dense::map<const rt_crv_model*, uint32_t> g_warned;
@@ -264,6 +266,11 @@ uint32_t group_of(uint32_t part) {
     return part;
 }
 
+bool random_element(uint64_t object, uint32_t key, uint64_t element) {
+    const auto it = g_active.find(ActiveWord{ object, { key, element / 64 } });
+    return it != g_active.end() && (it->second >> (element % 64) & 1) != 0;
+}
+
 // Link the variables of `parts` that stand for one random variable, to the first that
 // does. One that only parts which name it declare is made random if its object says
 // so, and left to the first of them to store.
@@ -326,7 +333,7 @@ void link_parts(std::span<Part* const> parts, uint64_t session) {
                 }
                 continue;
             }
-            if (d.ref != nullptr && g_active.contains({ d.ref->object, d.ref->key })) {
+            if (d.ref != nullptr && random_element(d.ref->object, d.ref->key, d.ref->element)) {
                 part.values[d.variable]  = crv::random_value;
                 part.targets[d.variable] = d.ref->object;
             }
@@ -434,10 +441,10 @@ rt_crv_static(uint32_t variable, const void* shared, uint64_t element, uint64_t 
       { .variable = variable, .key = key, .element = element, .object = object, .shared = shared });
 }
 
-extern "C" void rt_crv_active(uint64_t session, uint32_t key, uint64_t on, uint64_t object) {
+extern "C" void rt_crv_active(uint64_t session, uint32_t key, uint64_t word, uint64_t bits, uint64_t object) {
     (void)session;
-    if (on != 0) {
-        g_active.insert({ object, key });
+    if (bits != 0) {
+        g_active[{ object, { key, word } }] = bits;
     }
 }
 

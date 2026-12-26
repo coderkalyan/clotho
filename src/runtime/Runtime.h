@@ -1313,7 +1313,7 @@ void     rt_crv_begin(uint64_t object);
 void     rt_crv_enable(uint32_t block, uint32_t on);
 void     rt_crv_random(uint32_t variable);
 void     rt_crv_put(uint32_t variable, uint64_t value);
-void     rt_crv_active(uint64_t session, uint32_t key, uint64_t on, uint64_t object);
+void     rt_crv_active(uint64_t session, uint32_t key, uint64_t word, uint64_t bits, uint64_t object);
 // The variable is element `element` of the `rand` property `key` of `object`: one with the
 // same element of another model if the object is one of the call, else state.
 void     rt_crv_ref(uint32_t variable, uint64_t object, uint32_t key, uint64_t element);

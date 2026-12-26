@@ -771,7 +771,7 @@ void BodyEmitter::lower_rand(Index i) {
             call(RUNTIME_FN(rt_crv_stash), { word(0), crv_model_global(info) });
             return;
         case RandOp::CrvActive:
-            call(RUNTIME_FN(rt_crv_active), { word(0), u32(1), word(2), word(3) });
+            call(RUNTIME_FN(rt_crv_active), { word(0), u32(1), word(2), word(3), word(4) });
             return;
         case RandOp::CrvRest:
             call(RUNTIME_FN(rt_crv_rest), { word(0) });

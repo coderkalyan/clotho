@@ -1,0 +1,11 @@
+m 0 1 0 0 1
+big 1 0 0 1 1 1
+s 0 1 1
+ok=20 m=000000bf static65=0
+big: 198 changed, 100 0, 199 0, value 42
+inline: ok=1 42 43
+inline on an inactive element: ok=0
+off 0 0 1
+one on 1 0 0
+all on 1 1 1
+all off 0 0 0

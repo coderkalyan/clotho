@@ -288,6 +288,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     uint32_t idx = weak_root ? weak_body_fields(root) : sync_root ? sync_body_fields(root) : 0;
     ClassRand               rand;
     uint32_t                     object_rands = 0;
+    uint64_t                     mode_bits    = 0;
     uint32_t                     static_rands = 0;
     for (const slang::ast::ClassType* k : chain) {
         for (const auto& prop : k->membersOfType<slang::ast::ClassPropertySymbol>()) {
@@ -302,7 +303,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             // is left an ordinary variable.
             if (prop.randMode != slang::ast::RandMode::None && shared) {
                 if (static_rand_unsupported(prop) == nullptr) {
-                    rand.props.push_back(admit_rand_prop(prop, std::nullopt, static_rands++));
+                    rand.props.push_back(admit_rand_prop(prop, std::nullopt, static_rands++, 0));
                 }
             } else if (prop.randMode != slang::ast::RandMode::None) {
                 // TODO(#182): rand real, dynamic array, queue, associative array, unpacked struct (LRM 18.4).
@@ -313,7 +314,11 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
                                       to_source_span(
                                         slang::SourceRange{ prop.location, prop.location + prop.name.size() }) };
                 }
-                rand.props.push_back(admit_rand_prop(prop, idx, object_rands++));
+                if (prop.getType().getCanonicalType().isUnpackedArray()) {
+                    mode_bits = (mode_bits + 63) / 64 * 64;
+                }
+                rand.props.push_back(admit_rand_prop(prop, idx, object_rands++, static_cast<uint32_t>(mode_bits)));
+                mode_bits += rand_mode_bits(prop.getType());
             }
             if (shared) {
                 continue;
@@ -365,8 +370,8 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         rand.present    = true;
         rand.rng_field  = block++;
         rand.mode_field = block++;
-        // One bit per object variable, and one word when there is none.
-        rand.mode_words = object_rands / 64 + 1;
+        // One word when there is no object variable.
+        rand.mode_words = static_cast<uint32_t>(mode_bits / 64 + 1);
         if (!rand.blocks.empty()) {
             rand.con_mode_field = block++;
             rand.con_mode_words = static_cast<uint32_t>(rand.blocks.size() + 63) / 64;
