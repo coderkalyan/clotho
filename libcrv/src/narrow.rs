@@ -43,6 +43,10 @@ impl Work {
     }
 
     /// The units spent so far.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only tests read the work spent")
+    )]
     pub(crate) fn used(&self) -> u64 {
         self.used
     }
@@ -249,6 +253,7 @@ impl Narrowed {
     /// Requires `expr`, one that [`domain`](Self::domain) accepts, to have a
     /// possibility of `allowed`, and narrows again. `None`: there is no solution, and
     /// the domains are then of no further use.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only tests require a value"))]
     pub(crate) fn require(
         &mut self,
         model: &Model,

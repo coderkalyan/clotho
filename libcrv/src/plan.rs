@@ -27,17 +27,30 @@
 
 mod build;
 mod computed;
+mod direct;
+mod weight;
 
 use smallvec::{SmallVec, smallvec};
 
 use self::build::Builder;
 use self::computed::Computation;
+use self::direct::{Cuts, Unique};
+use self::weight::Weight;
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model};
 use crate::narrow::{Group, Narrowed};
 use crate::random::Choose;
 use crate::rules::{Domain, inverse};
 use crate::set::{Range, Set};
+
+/// The most sums of a group that are tried as cut, which bounds the work of
+/// planning.
+const MOST_SUMS: usize = 8;
+
+/// Whether the first fraction, numerator and denominator, is below the second.
+fn smaller(a: (Weight, Weight), b: (Weight, Weight)) -> bool {
+    a.0.and(b.1) < b.0.and(a.1)
+}
 
 /// Disjoint nonempty sets, each with the number of members in it and in those before
 /// it.
@@ -47,6 +60,10 @@ type Parts = SmallVec<[(Set, u128); 1]>;
 enum Step {
     /// Writes a variable: one of the members of `parts`, all equally likely.
     Draw { variable: Expr, parts: Parts },
+    /// Writes distinct values for several variables.
+    Unique(Unique),
+    /// Values for the variables of a sum.
+    Cuts(Cuts),
     /// Writes a variable: the one value with which the computation's path gives its
     /// value. The try misses if the variable cannot have it.
     Compute {
@@ -78,9 +95,56 @@ impl Plan {
     /// The plan for `group`, one of `narrowed.groups(model)`. `None`: a variable has
     /// no value left, so there is no solution.
     pub(crate) fn new(model: &Model, narrowed: &Narrowed, group: &Group) -> Option<Plan> {
-        let mut builder = Builder::new(model, narrowed, group)?;
-        let computations = builder.computations();
-        Some(builder.order(computations))
+        let first = Builder::new(model, narrowed, group)?;
+        let sums = first.cut_steps();
+        let finish = |mut builder: Builder, taken: &[usize]| {
+            // Sums claim their variables first, then computations, and then
+            // `unique`, which takes what is left of its operands: an equality gives
+            // a value for certain, where distinct values give it only by chance.
+            for &number in taken {
+                let (at, cuts) = &sums[number];
+                builder.cut(at, cuts);
+            }
+            let uniques = builder.unique_operands();
+            let computations = builder.computations(&uniques);
+            builder.uniques(uniques, &computations)?;
+            Some(builder.order(computations))
+        };
+        // A sum that takes variables leaves fewer to compute, so it is cut only if
+        // the `U` of the whole plan is smaller with it.
+        let mut best = finish(first, &[])?;
+        let mut taken = Vec::new();
+        for number in 0..sums.len().min(MOST_SUMS) {
+            taken.push(number);
+            let plan = finish(Builder::new(model, narrowed, group)?, &taken)?;
+            match smaller(plan.weight(), best.weight()) {
+                true => best = plan,
+                false => {
+                    taken.pop();
+                }
+            }
+        }
+        Some(best)
+    }
+
+    /// `U` as a numerator and a denominator.
+    fn weight(&self) -> (Weight, Weight) {
+        let mut over = Weight::ONE;
+        let mut under = Weight::ONE;
+        for step in &self.steps {
+            match step {
+                Step::Draw { parts, .. } => over = over.times(count_of(parts)),
+                Step::Unique(unique) => {
+                    over = unique.bounds().fold(over, Weight::times);
+                }
+                Step::Cuts(cuts) => {
+                    let (ways, orders) = cuts.ways();
+                    (over, under) = (over.and(ways), under.and(orders));
+                }
+                Step::Compute { .. } | Step::Evaluate { .. } => {}
+            }
+        }
+        (over, under)
     }
 
     /// The variables of the group, in the order of [`values`](Self::values).
@@ -105,6 +169,16 @@ impl Plan {
                 Step::Draw { variable, parts } => {
                     let index = choose.below(count_of(parts));
                     buffer[variable.index()] = Some(member(parts, index));
+                }
+                Step::Unique(unique) => {
+                    if !unique.attempt(buffer, choose) {
+                        return false;
+                    }
+                }
+                Step::Cuts(cuts) => {
+                    if !cuts.attempt(buffer, choose) {
+                        return false;
+                    }
                 }
                 Step::Compute {
                     variable,
@@ -153,6 +227,13 @@ impl Plan {
         self.cost
     }
 
+    /// The number of steps that write several variables.
+    #[cfg(test)]
+    pub(crate) fn direct(&self) -> usize {
+        let direct = |step: &&Step| matches!(step, Step::Unique(_) | Step::Cuts(_));
+        self.steps.iter().filter(direct).count()
+    }
+
     /// The number of variables that a try computes.
     #[cfg(test)]
     pub(crate) fn computed(&self) -> usize {
@@ -168,6 +249,8 @@ impl Plan {
             .iter()
             .try_fold(1u128, |product, step| match step {
                 Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
+                Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
+                Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
                 Step::Compute { .. } | Step::Evaluate { .. } => Some(product),
             })
     }
@@ -186,10 +269,23 @@ fn member(parts: &Parts, index: u64) -> u64 {
     parts[at].0.nth(index - before)
 }
 
+/// The part that `value` would be in.
+fn part_of(parts: &Parts, value: u64) -> usize {
+    parts.partition_point(|(set, _)| set.max() < Some(value))
+}
+
 /// Whether `value` is a member of `parts`.
 fn holds(parts: &Parts, value: u64) -> bool {
-    let at = parts.partition_point(|(set, _)| set.max() < Some(value));
-    parts.get(at).is_some_and(|(set, _)| set.contains(value))
+    let part = parts.get(part_of(parts, value));
+    part.is_some_and(|(set, _)| set.contains(value))
+}
+
+/// The number of members of `parts` below `value`, if it is one.
+fn index_of(parts: &Parts, value: u64) -> Option<u64> {
+    let at = part_of(parts, value);
+    let index = parts.get(at)?.0.index_of(value)?;
+    let before = at.checked_sub(1).map_or(0, |last| parts[last].1 as u64);
+    Some(before + index)
 }
 
 /// The members of `values`, restricted to the ranges of `list` if there is one.

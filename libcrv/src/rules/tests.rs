@@ -7,7 +7,7 @@
 //! their combinations and checks both directions. The expected answers come from
 //! `evaluate` alone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::thread;
 
 use super::{Domain, backward, cost, forward, inverse, is_invertible};
@@ -914,6 +914,116 @@ fn inverses_recover_the_operand() {
         "select",
     ];
     for name in expected {
+        assert!(invertible.contains(name), "{name} is never invertible");
+    }
+}
+
+/// Whether [`is_invertible`] says yes only where no two values of the operand give the
+/// same result, for every subset of the other operands and of the result known.
+#[test]
+fn invertibility_holds_with_operands_unknown() {
+    for base in [1, 2, 3, 4] {
+        for row in ROWS.iter().filter(|row| base > 1 || row.0 == "equal") {
+            let subject = Subject::new(row, base);
+            let widths = &subject.operand_widths;
+            let values: Vec<Vec<Option<u64>>> = widths
+                .iter()
+                .map(|width| (0..=width.max_value()).map(Some).collect())
+                .collect();
+            // Every combination by its result, for each position and each choice of
+            // the other operands.
+            let combinations: Vec<_> = combinations(&values).collect();
+            for position in 0..widths.len() {
+                let followed = subject.node.operands().nth(position).expect("an operand");
+                // Whether two values of the operand give `result` with these others.
+                let mut preimages = BTreeMap::new();
+                for combination in &combinations {
+                    let mut others = *combination;
+                    others[position] = None;
+                    let result = subject.evaluate(combination);
+                    *preimages.entry((others, result)).or_insert(0) += 1;
+                }
+                for known in 0..1u32 << widths.len() {
+                    if known >> position & 1 == 1 {
+                        continue;
+                    }
+                    let shown = |others: &[Option<u64>], at: usize| {
+                        others[at].filter(|_| known >> at & 1 == 1)
+                    };
+                    for ((others, result), &count) in &preimages {
+                        if result.is_none() || count < 2 {
+                            continue;
+                        }
+                        let operand = |expr: Expr| {
+                            let at = expr.index();
+                            let value = if expr == followed {
+                                None
+                            } else {
+                                shown(others, at)
+                            };
+                            (widths[at], value)
+                        };
+                        for result in [None, *result] {
+                            assert!(
+                                !is_invertible(&subject.node, position, result, operand),
+                                "{} at {base}, operand {position}: {count} values give \
+                                 {result:?} with {others:?}, of which {known:#b} are known",
+                                row.0
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Every operator at base 64 gives the operand back from random values.
+#[test]
+fn inverses_of_every_row_at_width_64() {
+    let mut invertible = BTreeSet::new();
+    for row in ROWS {
+        let subject = Subject::new(row, 64);
+        let widths = &subject.operand_widths;
+        let mut random = Random(row.0.len() as u64);
+        for _ in 0..200 {
+            let combination: Vec<Option<u64>> = widths
+                .iter()
+                .map(|&width| Some(random.value(width)))
+                .collect();
+            let Some(result) = subject.evaluate(&combination) else {
+                continue;
+            };
+            let known = |expr: Expr| (widths[expr.index()], combination[expr.index()]);
+            for (position, expr) in subject.node.operands().enumerate() {
+                if !is_invertible(&subject.node, position, Some(result), known) {
+                    continue;
+                }
+                invertible.insert(row.0);
+                let without = |other: Expr| {
+                    let (width, value) = known(other);
+                    (width, value.filter(|_| other != expr))
+                };
+                assert_eq!(
+                    inverse(&subject.node, position, result, without),
+                    combination[position],
+                    "{}, operand {position} of {combination:?}",
+                    row.0
+                );
+            }
+        }
+    }
+    for name in [
+        "not",
+        "zero_extend",
+        "sign_extend",
+        "subtract",
+        "multiply",
+        "xor",
+        "concat, wide high part",
+        "concat, wide low part",
+        "select",
+    ] {
         assert!(invertible.contains(name), "{name} is never invertible");
     }
 }

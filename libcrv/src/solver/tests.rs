@@ -285,9 +285,6 @@ fn disjoint_values_cannot_be_equal() {
     assert!(matches!(result, Ok(None)), "{result:?}");
 }
 
-/// Each `x` has one `y` for which the product is right, if `x` is odd, so plain draws
-/// hit a solution with probability 2^-65. A solver that finds one is right too, but
-/// there is one, so `None` is not.
 /// Two long lists without a common value: the sets that narrowing works with can
 /// overlap, and drawing finds that there is nothing to draw.
 #[test]
@@ -342,6 +339,91 @@ fn an_equation_of_a_sum_never_misses() {
     }
 }
 
+#[test]
+fn more_distinct_values_than_there_are_have_no_solution() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<_> = (0..5).map(|_| m.variable(width(2)).expr()).collect();
+    let unique = m.unique(&x);
+    m.constraint(unique);
+    let mut solver = Solver::new(m.finish());
+    let request = Request {
+        values: &[Value::Random; 5],
+        enabled: &[true],
+    };
+    assert_eq!(solve(&mut solver, request, 1), Ok(None));
+}
+
+/// Forty terms with a total of 1000 have more than 2^128 ways to be cut.
+#[test]
+fn a_sum_with_more_ways_than_a_number_holds_is_solved() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<_> = (0..40).map(|_| m.variable(width(16)).expr()).collect();
+    let wide: Vec<_> = x.iter().map(|&x| m.zero_extend(x, width(32))).collect();
+    let sum = m.sum(width(32), &wide);
+    let total = m.constant(width(32), 1000);
+    let equal = m.equal(sum, total);
+    m.constraint(equal);
+    let mut solver = Solver::new(m.finish());
+    let request = Request {
+        values: &[Value::Random; 40],
+        enabled: &[true],
+    };
+    for seed in 0..20 {
+        let values = solve(&mut solver, request, seed)
+            .expect("cut")
+            .expect("solutions");
+        assert!(solver.model().accepts(&values));
+    }
+}
+
+/// Three 64-bit terms can wrap, so the total of 10 is modulo 2^64 and the values are
+/// not bounded by it.
+#[test]
+fn a_wide_sum_that_wraps_takes_large_values() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<_> = (0..3).map(|_| m.variable(width(64)).expr()).collect();
+    let sum = m.sum(width(64), &x);
+    let ten = m.constant(width(64), 10);
+    let equal = m.equal(sum, ten);
+    m.constraint(equal);
+    let draws = draws_of(m.finish());
+    for values in &draws {
+        let total = values.iter().fold(0u64, |total, &v| total.wrapping_add(v));
+        assert_eq!(total, 10, "{values:?}");
+    }
+    assert!(draws.iter().flatten().any(|&value| value > 10));
+}
+
+#[test]
+fn wide_variables_can_be_unique() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<_> = (0..3).map(|_| m.variable(width(64)).expr()).collect();
+    let unique = m.unique(&x);
+    m.constraint(unique);
+    for values in draws_of(m.finish()) {
+        let [a, b, c] = values[..] else {
+            panic!("three values, not {values:?}");
+        };
+        assert!(a != b && a != c && b != c, "{values:?}");
+    }
+}
+
+/// As many variables as there are values, so that each value comes once.
+#[test]
+fn sixteen_unique_nibbles_take_every_value() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<_> = (0..16).map(|_| m.variable(width(4)).expr()).collect();
+    let unique = m.unique(&x);
+    m.constraint(unique);
+    for mut values in draws_of(m.finish()) {
+        values.sort_unstable();
+        assert_eq!(values, (0..16).collect::<Vec<_>>());
+    }
+}
+
+/// Each `x` has one `y` for which the product is right, if `x` is odd, so plain draws
+/// hit a solution with probability 2^-65. A solver that finds one is right too, but
+/// there is one, so `None` is not.
 #[test]
 fn problem_beyond_plain_draws_reaches_the_limit() {
     let mut m = ModelBuilder::new();
