@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ir/llvm/Emitter.h"
+#include "ir/plan/VcdPlan.h"
 
 namespace clotho::ir::backend {
 
@@ -19,7 +20,8 @@ public:
                   llvm::LLVMContext&      ctx,
                   llvm::Module&           llmod,
                   const SimulationConfig& config,
-                  const LocResolver&      resolve)
+                  const LocResolver&      resolve,
+                  feedback::SavedProfile  saved_profile = {})
       : EmitShared{ .mod      = mod,
                     .ctx      = ctx,
                     .root_env = { .llmod = llmod, .is_root = true },
@@ -28,7 +30,8 @@ public:
       , Emitter(static_cast<EmitShared&>(*this))
       , facts_(std::move(facts))
       , tree_(mod)
-      , nba_(mod, facts_) {}
+      , nba_(mod, facts_)
+      , saved_profile_(std::move(saved_profile)) {}
 
     void run();
 
@@ -45,6 +48,16 @@ public:
 
     stability::Layout take_stability() {
         return std::move(stability_);
+    }
+
+    // What SimulationConfig::verify_shared_code found: code shared by instances that is not what
+    // one of them lowers for itself, which is a bug of the emitter.
+    struct SharedCodeMismatch {
+        std::string message;
+        SourceSpan  span;
+    };
+    const std::optional<SharedCodeMismatch>& mismatch() const {
+        return mismatch_;
     }
 
 private:
@@ -275,10 +288,6 @@ private:
 
     llvm::Constant* program_live_ptr();
 
-    void build_program_instances();
-
-    void build_program_exit_owners();
-
     uint32_t program_exit_owner_of(FunctionId id) const;
 
     uint32_t program_exit_relation(FunctionId id, uint32_t anchor) const;
@@ -499,12 +508,6 @@ private:
 
     void build_vcd_index();
 
-    void vcd_index_scope(const InstanceScope& sc, uint32_t& next);
-
-    void vcd_index_signal(Signal sig, uint32_t& next);
-
-    void vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc);
-    void vcd_plan_packages(VcdRows& rows);
     void vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a);
 
     void vcd_plan_var(VcdRows& rows, Signal sig, bool hidden = false);
@@ -621,7 +624,9 @@ private:
     std::optional<FeedbackPlan> feedback_;
     // The counters of each owner; empty when a run is not counted.
     std::vector<llvm::GlobalVariable*> feedback_gvs_;
-    // Those of a saved profile (`config_.feedback_use`).
+    // The profile `config_.feedback_use` names, empty without one.
+    const feedback::SavedProfile saved_profile_;
+    // Its weights for the bodies of this design.
     feedback::Weights profile_;
     // Each unit entry of a group of one row (emit_sched_entries), sorted.
     std::vector<SwapEntry> swap_entries_;
@@ -647,8 +652,8 @@ private:
     std::vector<int32_t>  vcd_index_;
     // By instance: the dump index of its first signal, or -1.
     std::vector<int32_t> first_vcd_;
-    // 1 = named by a scope alias; 2 = hidden in its instance scope; 3 = hidden after packages.
-    std::vector<uint8_t> vcd_hidden_;
+    // The rows of the dump's registration table, before their storage.
+    std::vector<VcdStep> vcd_steps_;
     // Every function the three caches above hold, in whichever module: the helpers the
     // shared-code check compares by their code (CodeText::Helpers).
     ankerl::unordered_dense::set<const llvm::Function*> module_helpers_;
@@ -737,6 +742,13 @@ private:
     std::vector<std::unique_ptr<llvm::Module>> verify_modules_;
     std::vector<std::unique_ptr<ModuleEnv>>    verify_envs_;
     bool                                       verifying_       = false;
+    std::optional<SharedCodeMismatch>          mismatch_;
+    // Keeps the first mismatch found.
+    void record_mismatch(std::string message, SourceSpan span) {
+        if (!mismatch_) {
+            mismatch_ = SharedCodeMismatch{ std::move(message), span };
+        }
+    }
     uint64_t                                   verified_groups_ = 0;
     std::chrono::nanoseconds                   verify_time_{};
     uint64_t                                   verified_subroutines_ = 0;

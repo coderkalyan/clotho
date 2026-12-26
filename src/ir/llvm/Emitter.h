@@ -51,6 +51,7 @@
 
 #include "Diagnostic.h"
 #include "ir/Analysis.h"
+#include "ir/BackendCheck.h"
 #include "ir/InternPool.h"
 #include "ir/Ir.h"
 #include "ir/TypeModel.h"
@@ -69,18 +70,6 @@
 #include "runtime/Trace.h"
 
 namespace clotho::ir::backend {
-
-struct BackendError {
-    BackendError(ErrorReason reason, std::string message, SourceSpan span = {})
-      : reason(reason)
-      , message(std::move(message))
-      , span(span) {}
-
-    ErrorReason reason;
-    std::string message;
-    // Invalid for a whole-design guard, which has no construct to point at.
-    SourceSpan span;
-};
 
 // Print `e` to stderr, with its source line and a caret where `resolve` can supply them.
 void report_backend_error(const BackendError& e, const LocResolver& resolve);
@@ -652,9 +641,9 @@ protected:
     // -- State --
 
     // The program instance whose exit a body reaches (LRM 24.3), or one of these.
-    static constexpr uint32_t kNoProgramInst = ~0u;
-    // LRM 24.7. Refused when reached by multiple program instances or design code.
-    static constexpr uint32_t kAmbiguousProgramInst = ~1u;
+    static constexpr uint32_t kNoProgramInst = DesignQueries::kNoProgramInst;
+    // LRM 24.7. Refused (check_backend) when reached by multiple program instances or design code.
+    static constexpr uint32_t kAmbiguousProgramInst = DesignQueries::kAmbiguousProgramInst;
     // In a subroutine's key (program_exit_relation): the program instance of the
     // subroutine's own instance, which its code reads from the record.
     static constexpr uint32_t kOwnProgramInst = ~2u;

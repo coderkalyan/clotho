@@ -38,6 +38,7 @@
 #include "ir/Module.h"
 
 using namespace clotho;
+using test::backend_error;
 using test::run_capture;
 
 namespace {
@@ -6033,4 +6034,49 @@ a: 7 1 2
         }
     }
     CHECK((pattern == "a='{5,6,7}\nd='{1,2,3}\n" || pattern == "a='{-1:5,0:6,1:7}\nd='{1:1,0:2,-1:3}\n"));
+}
+
+// The backend decides its refusals on the IR, before it emits code, so it has to tell from the
+// IR which storage a place has and which instruction uses it. Each design is one module on line
+// 2, and the expected text is the location and message.
+// TODO: each of these designs is legal. Replace a case when Clotho supports it.
+TEST_CASE("a design the backend refuses is reported where it is refused") {
+    constexpr std::string_view slice = "aggregate-element unpacked-array slice not supported";
+    constexpr std::string_view mem   = "$readmem target is an array of dynamic arrays, queues or associative "
+                                       "arrays, which is not supported";
+    struct Refused {
+        std::string_view body;
+        std::string_view at; // the text the location starts at, after `refused: `
+        std::string_view message;
+    };
+    constexpr Refused designs[] = {
+        // A DPI open array over a slice of a struct member.
+        { "import \"DPI-C\" function void f(input int y[]); struct { int a[4]; } s[2]; "
+          "initial refused: f(s[1].a[1:2]);",
+          "f(s[1]",
+          slice },
+        // A formal of a subroutine, an element of a container, a property of an object and a
+        // member of a virtual interface.
+        { "int a[4], b[2]; function void g(int y[4]); refused: b = y[1:2]; endfunction initial g(a);", "b = y", slice },
+        { "int d[][4], b[2]; initial begin refused: b = d[0][1:2]; $display(b[0]); end", "b = d", slice },
+        { "class C; int a[4]; endclass C c = new; int b[2]; initial refused: b = c.a[1:2];", "b = c", slice },
+        { "struct { int a[4]; } s; initial refused: $display(\"%p\", s.a[1:2]);", "s.a[1", slice },
+        { "int a[4][]; initial refused: $readmemh(\"n\", a);", "$readmemh", mem },
+        { "int a[int][]; int n; initial refused: n = $fread(a, 0);",
+          "$fread",
+          "$fread target is an array of dynamic arrays, queues or associative arrays, which is not supported" },
+        { "int a[2][2]; initial begin refused: $dumpvars(0, m); end",
+          "$dumpvars",
+          "VCD dump of multidimensional array 'a' is not supported" },
+    };
+    for (const Refused& d : designs) {
+        CAPTURE(d.body);
+        std::string body(d.body);
+        body.erase(body.find("refused: "), std::string_view("refused: ").size());
+        const std::string source   = "module m;\n" + body + "\nendmodule\n";
+        const std::string err      = backend_error(source);
+        const std::string expected = "source:2:" + std::to_string(body.find(d.at) + 1) +
+                                     ": error: " + std::string(d.message) + " [unsupported-construct]\n";
+        CHECK_MESSAGE(err.starts_with(expected), err, expected);
+    }
 }

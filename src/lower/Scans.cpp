@@ -3021,8 +3021,8 @@ void ReactiveSafetyChecker::handle(const AssignmentExpression& a) {
     // ordinary NBA region rather than its Re-NBA one, and 4.4.2.8 scopes Re-NBA
     // to updates issued from the reactive region set without saying which
     // slot's region a delayed one belongs to. The LRM does not settle it, so it
-    // is refused rather than guessed; check_reactive_code
-    // (ir/ReactiveCheck.cpp) refuses the same three tags.
+    // is refused rather than guessed; check_backend
+    // (ir/BackendCheck.cpp) refuses the same three tags.
     if (a.timingControl != nullptr) {
         reject("an intra-assignment delay",
                "the update commits in a later time slot's ordinary NBA region rather than that "

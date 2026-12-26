@@ -5,25 +5,6 @@ namespace clotho::ir::backend {
 
 namespace {
 
-// Shared by dump-var numbering and the registration table so their orders cannot disagree.
-struct DumpNode {
-    // `alias` is null for a signal.
-    struct Item {
-        Signal                      sig{ 0 };
-        const InstanceScope::Alias* alias = nullptr;
-    };
-
-    DumpScope                         step;
-    std::vector<Item>                 items;
-    std::vector<DumpNode>             nodes;
-    std::vector<const InstanceScope*> instances;
-};
-
-std::string_view dump_leaf(std::string_view name) {
-    const auto dot = name.rfind('.');
-    return dot == std::string_view::npos ? name : name.substr(dot + 1);
-}
-
 // LRM 5.6.1 and 21.7.2.1. A reference is an identifier, so a name that is not a simple
 // identifier is written escaped, with its backslash. A scope name is a scope_identifier,
 // which is any ASCII text, so it is written as it is.
@@ -46,65 +27,6 @@ std::string vcd_reference(std::string_view leaf, std::string_view index = {}) {
         ref += ']';
     }
     return ref;
-}
-
-std::vector<DumpScope> dump_generate_path(std::string_view name) {
-    std::vector<DumpScope> path;
-    for (auto dot = name.find('.'); dot != std::string_view::npos; dot = name.find('.')) {
-        path.push_back({ DumpScope::Kind::Generate, std::string(name.substr(0, dot)) });
-        name.remove_prefix(dot + 1);
-    }
-    return path;
-}
-
-DumpNode& dump_node(DumpNode& root, const std::vector<DumpScope>& path) {
-    DumpNode* n = &root;
-    for (const DumpScope& step : path) {
-        auto it = std::ranges::find(n->nodes, step, &DumpNode::step);
-        if (it == n->nodes.end()) {
-            it = n->nodes.insert(n->nodes.end(), DumpNode{ .step = step, .items = {}, .nodes = {}, .instances = {} });
-        }
-        n = &*it;
-    }
-    return *n;
-}
-
-DumpNode dump_tree(const Module& mod, const InstanceScope& sc) {
-    DumpNode root;
-    size_t   next_alias = 0;
-    for (uint32_t k = 0; k <= sc.signals.size(); ++k) {
-        for (; next_alias < sc.aliases.size() && sc.aliases[next_alias].pos == k; ++next_alias) {
-            const InstanceScope::Alias& a = sc.aliases[next_alias];
-            dump_node(root, a.info.dump_scope).items.push_back({ .sig = Signal{ 0 }, .alias = &a });
-        }
-        // An automatic variable makes no item, so a block that holds nothing else makes no scope.
-        if (k < sc.signals.size() && !mod.signal(sc.signals[k]).automatic) {
-            dump_node(root, mod.signal(sc.signals[k]).dump_scope)
-              .items.push_back({ .sig = sc.signals[k], .alias = nullptr });
-        }
-    }
-    for (const InstanceScope& child : sc.children) {
-        dump_node(root, dump_generate_path(child.name)).instances.push_back(&child);
-    }
-    return root;
-}
-
-// The variables of the packages and `$unit`, one child per package. No instance
-// scope lists them; lowering gives the package's scope to those the dump takes,
-// and to unpacked structs, which are not written.
-DumpNode dump_package_tree(const Module& mod) {
-    DumpNode root;
-    for (uint32_t i = 0; i < mod.signals().size(); ++i) {
-        const Signal      sig{ i };
-        const SignalInfo& info = mod.signal(sig);
-        if (!info.declared_static() || info.dump_scope.empty() ||
-            info.dump_scope.front().kind != DumpScope::Kind::Package ||
-            types::vcd_form(mod.pool, info.type, info.vcd.var_type) != types::VcdForm::Value) {
-            continue;
-        }
-        dump_node(root, info.dump_scope).items.push_back({ .sig = sig, .alias = nullptr });
-    }
-    return root;
 }
 
 // LRM 21.7.2.1. Generate blocks dump as `begin`.
@@ -179,127 +101,21 @@ bool Emitter::design_uses_vcd() const {
     return false;
 }
 
-// Must stay in lockstep with vcd_register_fn.
 void DesignEmitter::build_vcd_index() {
     design_uses_vcd_ = design_uses_vcd();
     first_vcd_.assign(tree_.size(), -1);
     if (!design_uses_vcd_) {
         return;
     }
-    vcd_index_.assign(mod_.signals().size(), -1);
-    vcd_hidden_.assign(mod_.signals().size(), 0);
-    uint32_t   next = 0;
-    const auto tops = mod_.tops();
-    if (tops.empty()) {
-        for (uint32_t si = 0; si < mod_.signals().size(); ++si) {
-            vcd_index_signal(static_cast<Signal>(si), next);
-        }
-    } else {
-        const auto mark = [&](auto&& self, const InstanceScope& sc) -> void {
-            for (const InstanceScope::Alias& a : sc.aliases) {
-                vcd_hidden_[static_cast<uint32_t>(a.target)] = 1;
-            }
-            for (const InstanceScope& child : sc.children) {
-                self(self, child);
-            }
-        };
-        for (const InstanceScope& top : tops) {
-            mark(mark, top);
-        }
-        for (const InstanceScope& top : tops) {
-            vcd_index_scope(top, next);
-        }
-        const auto index_package = [&](auto&& self, const DumpNode& n) -> void {
-            for (const DumpNode::Item& item : n.items) {
-                vcd_index_signal(item.sig, next);
-            }
-            for (const DumpNode& sub : n.nodes) {
-                self(self, sub);
-            }
-        };
-        index_package(index_package, dump_package_tree(mod_));
-        // An alias target outside every instance and outside the dumped packages
-        // (e.g. a package variable connected to a port under $dumpvars(0, top))
-        // still needs a hidden dump var so the port alias has an index (LRM 21.7.1.2).
-        for (uint32_t si = 0; si < mod_.signals().size(); ++si) {
-            if (vcd_hidden_[si] == 1 && vcd_index_[si] < 0) {
-                const uint32_t before = next;
-                vcd_index_signal(static_cast<Signal>(si), next);
-                if (next != before) {
-                    vcd_hidden_[si] = 3;
-                }
-            }
+    VcdPlan plan = plan_vcd(mod_);
+    for (const auto& [scope, first] : plan.scope_first) {
+        const uint32_t aid = tree_.of_scope(scope);
+        if (aid != SignalSlot::no_anchor && first_vcd_[aid] < 0) {
+            first_vcd_[aid] = static_cast<int32_t>(first);
         }
     }
-}
-
-void DesignEmitter::vcd_index_scope(const InstanceScope& sc, uint32_t& next) {
-    const uint32_t aid = tree_.of_scope(sc.id);
-    const auto index = [&](Signal sig) {
-        const uint32_t before = next;
-        vcd_index_signal(sig, next);
-        if (next != before && aid != SignalSlot::no_anchor && first_vcd_[aid] < 0) {
-            first_vcd_[aid] = static_cast<int32_t>(before);
-        }
-    };
-    const DumpNode      tree = dump_tree(mod_, sc);
-    std::vector<Signal> declared_nested;
-    const auto          collect_nested = [&](auto&& self, const DumpNode& n) -> void {
-        for (const DumpNode::Item& item : n.items) {
-            if (item.alias == nullptr) {
-                declared_nested.push_back(item.sig);
-            }
-        }
-        for (const DumpNode& sub : n.nodes) {
-            self(self, sub);
-        }
-    };
-    for (const DumpNode& sub : tree.nodes) {
-        collect_nested(collect_nested, sub);
-    }
-    std::sort(declared_nested.begin(), declared_nested.end());
-    const auto index_node = [&](auto&& self, const DumpNode& n, bool root) -> void {
-        for (const DumpNode::Item& item : n.items) {
-            if (item.alias == nullptr) {
-                index(item.sig);
-            }
-        }
-        if (root) {
-            for (const Signal sig : sc.locals) {
-                const auto si = static_cast<uint32_t>(sig);
-                if (vcd_hidden_[si] == 1 && vcd_index_[si] < 0 &&
-                    !std::binary_search(declared_nested.begin(), declared_nested.end(), sig)) {
-                    index(sig);
-                    vcd_hidden_[si] = 2;
-                }
-            }
-        }
-        for (const DumpNode& sub : n.nodes) {
-            self(self, sub, false);
-        }
-        for (const InstanceScope* child : n.instances) {
-            vcd_index_scope(*child, next);
-        }
-    };
-    index_node(index_node, tree, true);
-}
-
-void DesignEmitter::vcd_index_signal(Signal sig, uint32_t& next) {
-    const SignalInfo& info = mod_.signal(sig);
-    if (info.name.empty()) {
-        return;
-    }
-    const types::VcdForm form = types::vcd_form(mod_.pool, info.type, info.vcd.var_type);
-    if (form == types::VcdForm::Omitted || types::vcd_element_refusal(form) != nullptr) {
-        return;
-    }
-    const SignalSlot& s = slot_of(sig);
-    if (s.is_array) {
-        vcd_index_[static_cast<uint32_t>(sig)] = static_cast<int32_t>(next);
-        next += s.elem_count;
-        return;
-    }
-    vcd_index_[static_cast<uint32_t>(sig)] = static_cast<int32_t>(next++);
+    vcd_index_ = std::move(plan.index);
+    vcd_steps_ = std::move(plan.steps);
 }
 
 llvm::Value* BodyEmitter::vcd_index_value(Signal sig, int32_t base) {
@@ -561,19 +377,25 @@ llvm::Function* BodyEmitter::vcd_register_fn() {
     LoweredBody* const recording = std::exchange(design_.recording_, nullptr);
     const bool         verifying = std::exchange(design_.verifying_, false);
 
-    VcdRows    rows(env_->llmod, vcd_row_ty());
-    const auto tops = mod_.tops();
-    if (tops.empty()) {
-        rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = RT_VCD_SCOPE_MODULE }, mod_.name);
-        for (uint32_t s = 0; s < mod_.signals().size(); ++s) {
-            design_.vcd_plan_var(rows, static_cast<Signal>(s));
+    VcdRows rows(env_->llmod, vcd_row_ty());
+    for (const VcdStep& step : design_.vcd_steps_) {
+        switch (step.kind) {
+            case VcdStep::Kind::Module:
+                rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = RT_VCD_SCOPE_MODULE }, step.name);
+                break;
+            case VcdStep::Kind::Scope:
+                rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = vcd_scope_kind(step.scope) }, step.name);
+                break;
+            case VcdStep::Kind::EndScope:
+                rows.add({ .kind = RT_VCD_ROW_UPSCOPE });
+                break;
+            case VcdStep::Kind::Alias:
+                design_.vcd_plan_alias(rows, *step.alias);
+                break;
+            case VcdStep::Kind::Var:
+                design_.vcd_plan_var(rows, step.sig, step.hidden);
+                break;
         }
-        rows.add({ .kind = RT_VCD_ROW_UPSCOPE });
-    } else {
-        for (const InstanceScope& top : tops) {
-            design_.vcd_plan_scope_tree(rows, top);
-        }
-        design_.vcd_plan_packages(rows);
     }
     auto* const arr   = llvm::ArrayType::get(rows.ty, rows.rows.size());
     auto* const table = new llvm::GlobalVariable(env_->llmod, arr, /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage,
@@ -595,57 +417,6 @@ llvm::Function* BodyEmitter::vcd_register_fn() {
     design_.verifying_ = verifying;
     design_.recording_ = recording;
     return decls_.vcd_register_fn;
-}
-
-// Each package and `$unit` is a scope beside the top instances (LRM 21.7.1.2:
-// "all the variables in the model").
-void DesignEmitter::vcd_plan_packages(VcdRows& rows) {
-    const auto plan_node = [&](auto&& self, const DumpNode& n) -> void {
-        for (const DumpNode::Item& item : n.items) {
-            vcd_plan_var(rows, item.sig);
-        }
-        for (const DumpNode& sub : n.nodes) {
-            rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = vcd_scope_kind(sub.step.kind) }, sub.step.name);
-            self(self, sub);
-            rows.add({ .kind = RT_VCD_ROW_UPSCOPE });
-        }
-    };
-    plan_node(plan_node, dump_package_tree(mod_));
-    for (uint32_t si = 0; si < mod_.signals().size(); ++si) {
-        if (vcd_hidden_[si] == 3) {
-            vcd_plan_var(rows, static_cast<Signal>(si), /*hidden=*/true);
-        }
-    }
-}
-
-void DesignEmitter::vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc) {
-    rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = RT_VCD_SCOPE_MODULE }, dump_leaf(sc.name));
-    const auto plan_node = [&](auto&& self, const DumpNode& n, bool root) -> void {
-        for (const DumpNode::Item& item : n.items) {
-            if (item.alias != nullptr) {
-                vcd_plan_alias(rows, *item.alias);
-            } else {
-                vcd_plan_var(rows, item.sig);
-            }
-        }
-        if (root) {
-            for (const Signal sig : sc.locals) {
-                if (vcd_hidden_[static_cast<uint32_t>(sig)] == 2) {
-                    vcd_plan_var(rows, sig, /*hidden=*/true);
-                }
-            }
-        }
-        for (const DumpNode& sub : n.nodes) {
-            rows.add({ .kind = RT_VCD_ROW_SCOPE, .flags = vcd_scope_kind(sub.step.kind) }, sub.step.name);
-            self(self, sub, false);
-            rows.add({ .kind = RT_VCD_ROW_UPSCOPE });
-        }
-        for (const InstanceScope* child : n.instances) {
-            vcd_plan_scope_tree(rows, *child);
-        }
-    };
-    plan_node(plan_node, dump_tree(mod_, sc), true);
-    rows.add({ .kind = RT_VCD_ROW_UPSCOPE });
 }
 
 // LRM 21.7.2.3. Aliases share their target's identifier code and dump-var index.
@@ -718,13 +489,12 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
         return;
     }
     const SignalSlot& s = slot_of(sig);
-    // Compiler-synthesized temporaries (SourceLoc{0}) are skipped.
-    if (const char* what = types::vcd_element_refusal(form); what != nullptr) {
-        if (info.loc == SourceLoc{ 0 }) {
-            return;
-        }
-        throw BackendError{ ErrorReason::Unsupported,
-                            std::string("VCD dump of ") + what + " signal '" + info.name + "' is not supported" };
+    if (const std::optional<std::string> refusal = vcd_var_refusal(mod_, sig)) {
+        internal_error("internal: " + *refusal);
+    }
+    // What check_backend lets through without a `$var` form is a compiler-synthesized temporary.
+    if (types::vcd_element_refusal(form) != nullptr) {
+        return;
     }
     const uint32_t  flags   = (s.four_state ? RT_VCD_FLAG_FOUR_STATE : 0u) | (s.is_real ? RT_VCD_FLAG_REAL : 0u) | hide;
     const auto      index   = static_cast<uint32_t>(vcd_index_[static_cast<uint32_t>(sig)]);
@@ -738,12 +508,7 @@ void DesignEmitter::vcd_plan_var(VcdRows& rows, Signal sig, bool hidden) {
         return;
     }
 
-    // TODO: multidimensional arrays need per-dimension index naming.
-    const Type& at = std::get<Type>(mod_.pool.get(info.type));
-    if (form == types::VcdForm::Multidimensional) {
-        throw BackendError{ ErrorReason::Unsupported,
-                            "VCD dump of multidimensional array '" + info.name + "' is not supported" };
-    }
+    const Type& at     = std::get<Type>(mod_.pool.get(info.type));
     const auto  stride = static_cast<uint32_t>(layout_of(s.slot_ty).extent().bytes);
     // An escaped leaf takes its backslash and the index after a space (vcd_array).
     rows.add({ .kind   = RT_VCD_ROW_ARRAY,

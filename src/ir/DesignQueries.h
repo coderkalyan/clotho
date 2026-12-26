@@ -93,6 +93,22 @@ public:
     // Functions reachable from an action block (ReactivePend).
     static std::vector<bool> find_reactive_fns(const Module& mod, const CallGraph& calls);
 
+    // No program instance owns the exit a body reaches, or more than one thread origin does.
+    static constexpr uint32_t kNoProgramInst        = ~0u;
+    static constexpr uint32_t kAmbiguousProgramInst = ~1u;
+
+    // The program instances (LRM 24.3) and whose exit (LRM 24.7) each subroutine's code takes.
+    struct ProgramExits {
+        // By instance, its `initial` processes, as indices into Module::processes().
+        std::vector<std::vector<uint32_t>> inst_procs;
+        // By process, its instance or kNoProgramInst. Empty in a design with no program `initial`.
+        std::vector<uint32_t> inst_of_proc;
+        // By function, the one instance that reaches it, kNoProgramInst or kAmbiguousProgramInst.
+        // Empty likewise.
+        std::vector<uint32_t> fn_owner;
+    };
+    static ProgramExits find_program_exits(const Module& mod, const CallGraph& calls);
+
     // Whether the function draws from a generator state of its own (LRM 18.14).
     bool fn_owns_rng(FunctionId id) const;
 

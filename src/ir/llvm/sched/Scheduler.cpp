@@ -122,81 +122,6 @@ llvm::Constant* DesignEmitter::program_live_ptr() {
 }
 
 // LRM 24.3. Partitioned per program instance (`Process::scope`).
-void DesignEmitter::build_program_instances() {
-    const auto   all   = mod_.processes();
-    const size_t nproc = all.size();
-    sched_state_.program_inst_procs.clear();
-    sched_state_.program_inst_of_proc.clear();
-    if (!queries_->has_program_initial()) {
-        return;
-    }
-    sched_state_.program_inst_of_proc.assign(nproc, kNoProgramInst);
-    std::vector<uint32_t> scope_of_inst;
-    for (uint32_t k = 0; k < nproc; ++k) {
-        if (all[k].activation != Activation::Reactive) {
-            continue;
-        }
-        uint32_t inst = kNoProgramInst;
-        for (uint32_t i = 0; i < scope_of_inst.size(); ++i) {
-            if (scope_of_inst[i] == all[k].scope) {
-                inst = i;
-                break;
-            }
-        }
-        if (inst == kNoProgramInst) {
-            inst = static_cast<uint32_t>(scope_of_inst.size());
-            scope_of_inst.push_back(all[k].scope);
-            sched_state_.program_inst_procs.emplace_back();
-        }
-        sched_state_.program_inst_of_proc[k] = inst;
-        sched_state_.program_inst_procs[inst].push_back(k);
-    }
-}
-
-// LRM 24.7. kNoProgramInst (ignored), <inst> (owned), or kAmbiguousProgramInst (refused).
-void DesignEmitter::build_program_exit_owners() {
-    const size_t nfn = mod_.function_count();
-    sched_state_.program_exit_owner.assign(nfn, kNoProgramInst);
-    if (sched_state_.program_inst_procs.empty()) {
-        return;
-    }
-    const CallGraph& calls = queries_->call_graph();
-    for (uint32_t inst = 0; inst < sched_state_.program_inst_procs.size(); ++inst) {
-        std::vector<FunctionId> seeds;
-        for (const uint32_t p : sched_state_.program_inst_procs[inst]) {
-            calls.callees(mod_.processes()[p], EdgeKind::Calls, seeds);
-        }
-        const std::vector<bool> reached = calls.reach(std::move(seeds), EdgeKind::Calls);
-        for (size_t f = 0; f < nfn; ++f) {
-            if (reached[f]) {
-                uint32_t& owner = sched_state_.program_exit_owner[f];
-                owner           = owner == kNoProgramInst ? inst : kAmbiguousProgramInst;
-            }
-        }
-    }
-    // LRM 24.7, 24.3.1. Non-`initial` processes (including reactive continuous ones) seed the ignored arm.
-    std::vector<FunctionId> seeds;
-    for (const Process& p : mod_.processes()) {
-        if (p.activation != Activation::Reactive) {
-            calls.callees(p, EdgeKind::Calls, seeds);
-        }
-    }
-    const std::vector<bool> from_design = calls.reach(std::move(seeds), EdgeKind::Calls);
-    // LRM 35.8. C code can call an export in any thread, so a function reached from one has no
-    // single owner either. A task keeps the answer of its SystemVerilog calls (#1077).
-    std::vector<FunctionId> exports;
-    for (const DpiExport& ex : mod_.dpi_exports) {
-        exports.push_back(ex.func);
-    }
-    const std::vector<bool> from_c = calls.reach(std::move(exports), EdgeKind::Calls);
-    for (size_t f = 0; f < nfn; ++f) {
-        const bool outside = from_design[f] || (from_c[f] && !mod_.function(static_cast<FunctionId>(f)).is_task);
-        if (outside && sched_state_.program_exit_owner[f] != kNoProgramInst) {
-            sched_state_.program_exit_owner[f] = kAmbiguousProgramInst;
-        }
-    }
-}
-
 uint32_t DesignEmitter::program_exit_owner_of(FunctionId id) const {
     const auto k = static_cast<uint32_t>(id);
     return k < sched_state_.program_exit_owner.size() ? sched_state_.program_exit_owner[k] : kNoProgramInst;
@@ -235,13 +160,7 @@ void BodyEmitter::lower_program_exit(Index i) {
         return;
     }
     if (cur_program_inst_ == kAmbiguousProgramInst) {
-        // TODO: `$exit` in a subroutine reached by multiple thread origins (LRM 24.7).
-        throw BackendError{ ErrorReason::Unsupported,
-                            "`$exit` in a subroutine reachable from more than one program "
-                            "instance's `initial` procedures, or from an `initial` and from "
-                            "code that is not one, is not supported: LRM 24.7 answers by "
-                            "where the calling thread originates and this body is lowered "
-                            "once for every caller" };
+        internal_error("internal: `$exit` in a body that more than one thread origin reaches");
     }
     llvm::BasicBlock* exit = proc_abort_exit();
     if (exit == nullptr) {

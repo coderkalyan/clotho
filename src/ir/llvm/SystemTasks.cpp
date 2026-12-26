@@ -252,10 +252,7 @@ llvm::Value* BodyEmitter::expect_trace_id(uint32_t monitor) {
 // LRM 16.17. Stored untagged because lower_expect_wake always pushes to the reactive ring.
 void BodyEmitter::lower_expect_wait(Index i) {
     if (in_subroutine()) {
-        // TODO: `expect` inside a task (LRM 16.17).
-        throw BackendError{ ErrorReason::Unsupported,
-                            "an `expect` inside a task or function is not supported: the process it "
-                            "blocks would resume in the Active region" };
+        internal_error("internal: `expect` inside a task or function"); // lowering refuses it
     }
     const auto info = ir_->extra_data<ExpectInfo>(ir_->payload(i).extra);
     llvm::Value* q  = expect_queue_ptr(info.monitor);
@@ -1112,10 +1109,6 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     const bool      writes = access != Access::Read;
     const HandleUse use    = writes ? HandleUse::Place : HandleUse::Read;
     const Guarded   g      = place(target, access);
-    if (g.is_string) {
-        throw BackendError{ ErrorReason::Unsupported,
-                            std::string(task) + " target is an array of strings, which is not supported" };
-    }
     emit_bounds_reports(g, writes);
 
     const Ref  named     = slice != kMemSliceNone ? base_type : type;
@@ -1127,6 +1120,9 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     if (slice != kMemSliceNone && (slice == kMemSliceQueue) != queue) {
         internal_error("internal: a slice of a queue is a queue slice, and no other slice is");
     }
+    if (const auto refusal = mem_target_refusal(mod_.pool, task, named, type, g.is_agg)) {
+        internal_error("internal: " + *refusal);
+    }
 
     const bool        flat = !container && !g.is_agg;
     llvm::StructType* slot_ty;
@@ -1134,30 +1130,17 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
     bool              has_z;
     uint32_t          width;
     if (flat) {
+        // Flat storage is a signal's: a local array, an element of a container and a member are
+        // all in aggregate storage.
         if (!g.is_signal || !design_.slot_of(g.sig).is_array) {
-            throw BackendError{ ErrorReason::Unsupported,
-                                std::string(task) + " target is not a memory held in a module signal" };
+            internal_error("internal: a memory in flat storage is not a module signal");
         }
         slot_ty    = g.slot_ty;
         four_state = g.four_state;
         has_z      = g.has_z;
         width      = g.store_width;
     } else {
-        const Ref  leaf = types::leaf_type(mod_.pool, container ? named_ty.element : type);
-        const Type lt   = std::get<Type>(mod_.pool.get(leaf));
-        if (lt.kind == Type::Kind::DynArray || lt.kind == Type::Kind::Queue || lt.kind == Type::Kind::Assoc) {
-            throw BackendError{ ErrorReason::Unsupported,
-                                std::string(task) + " target is an array of dynamic arrays, queues or associative "
-                                                    "arrays, which is not supported" };
-        }
-        const bool plain = lt.kind == Type::Kind::Logic || lt.kind == Type::Kind::LogicNeverZ ||
-                           lt.kind == Type::Kind::Bit || lt.kind == Type::Kind::PackedArray ||
-                           lt.kind == Type::Kind::Real || lt.kind == Type::Kind::ShortReal ||
-                           (lt.kind == Type::Kind::Struct && lt.is_packed);
-        if (!plain) {
-            throw BackendError{ ErrorReason::Unsupported,
-                                std::string(task) + " target's elements are not integral or real values" };
-        }
+        const Ref    leaf = types::leaf_type(mod_.pool, container ? named_ty.element : type);
         const Layout lay = mod_.pool.layout(leaf);
         width            = lay.width == 0 ? 1 : lay.width;
         four_state       = lay.domain == Domain::Four;

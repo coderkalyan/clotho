@@ -821,6 +821,7 @@ add_library(clotho_ir_core STATIC
   src/ir/plan/Signature.cpp
   src/ir/plan/StateLayout.cpp
   src/ir/plan/StorageLayout.cpp
+  src/ir/plan/VcdPlan.cpp
   src/ir/Builder.cpp
   src/ir/Printer.cpp
   src/ir/NeverZ.cpp
@@ -829,7 +830,7 @@ add_library(clotho_ir_core STATIC
   src/ir/Verify.cpp
   src/ir/Analysis.cpp
   src/ir/DesignQueries.cpp
-  src/ir/ReactiveCheck.cpp
+  src/ir/BackendCheck.cpp
   src/ir/CallGraph.cpp
   src/ir/Schedules.cpp
   src/ir/Eval.cpp

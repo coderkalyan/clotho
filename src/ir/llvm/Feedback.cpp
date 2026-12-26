@@ -6,26 +6,6 @@
 
 namespace clotho::ir::backend {
 
-static feedback::SavedProfile read_saved_profile(const std::string& path) {
-    std::FILE* const f = std::fopen(path.c_str(), "rb");
-    if (f == nullptr) {
-        throw BackendError{ ErrorReason::Invocation, "--feedback-use: cannot read '" + path + "'" };
-    }
-    std::string text;
-    char        buf[65536];
-    size_t      n = 0;
-    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
-        text.append(buf, n);
-    }
-    std::fclose(f);
-    std::string                           error;
-    std::optional<feedback::SavedProfile> saved = feedback::parse_profile(text, error);
-    if (!saved) {
-        throw BackendError{ ErrorReason::Invocation, "--feedback-use: '" + path + "', " + error };
-    }
-    return std::move(*saved);
-}
-
 void DesignEmitter::build_feedback() {
     const bool count =
       !config_.feedback_report.empty() || !config_.feedback_save.empty() || config_.tier_up_after.has_value();
@@ -33,7 +13,6 @@ void DesignEmitter::build_feedback() {
     if (!count && !use) {
         return;
     }
-    const feedback::SavedProfile saved = use ? read_saved_profile(config_.feedback_use) : feedback::SavedProfile{};
     feedback_.emplace(mod_,
                       tree_,
                       *queries_,
@@ -46,7 +25,7 @@ void DesignEmitter::build_feedback() {
                       });
     const feedback::Map& map = feedback_->map();
     if (use) {
-        feedback::SavedWeights weights = feedback::weights_of(map, saved);
+        feedback::SavedWeights weights = feedback::weights_of(map, saved_profile_);
         std::fprintf(stderr,
                      "--feedback-use: %u bodies weighted, %u changed since the profile, %u not in it\n",
                      weights.used,

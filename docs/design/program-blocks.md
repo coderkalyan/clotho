@@ -82,7 +82,7 @@ policy.
 - `$exit` is `Inst::Tag::ProgramExit` with no payload (appended at the enum's
   end). 24.7 scopes it by the originating thread, so the owner is a property of
   the body: a program `initial` owns its instance; a fork child, task or
-  function takes `build_program_exit_owners`' per-`FunctionId` closure; any
+  function takes `DesignQueries::find_program_exits`' per-`FunctionId` closure; any
   non-`initial` process owns none, and `$exit` there is ignored per 24.7,
   with a `program-exit-ignored` warning where a design process contains it
   lexically. It marks every `initial` of the instance (`with_self`) with what

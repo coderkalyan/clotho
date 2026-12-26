@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <expected>
 #include <mutex>
 
 #include <llvm/ADT/DenseMap.h>
@@ -25,8 +26,9 @@
 #include <llvm/Support/ThreadPool.h>
 #include <llvm/Support/Threading.h>
 
+#include "ir/BackendCheck.h"
+#include "ir/Feedback.h"
 #include "ir/NeverZ.h"
-#include "ir/ReactiveCheck.h"
 #include "ir/Verify.h"
 #include "ir/llvm/RuntimeBitcode.h"
 
@@ -215,6 +217,30 @@ DesignFacts storage_facts(Module& m, const SimulationConfig& config) {
     return facts;
 }
 
+// The profile the file at `path` holds (--feedback-use).
+std::expected<feedback::SavedProfile, BackendError> read_saved_profile(const std::string& path) {
+    const auto refused = [](std::string why) {
+        return std::unexpected(BackendError{ ErrorReason::Invocation, std::move(why) });
+    };
+    std::FILE* const f = std::fopen(path.c_str(), "rb");
+    if (f == nullptr) {
+        return refused("--feedback-use: cannot read '" + path + "'");
+    }
+    std::string text;
+    char        buf[65536];
+    size_t      n = 0;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
+        text.append(buf, n);
+    }
+    std::fclose(f);
+    std::string                           error;
+    std::optional<feedback::SavedProfile> saved = feedback::parse_profile(text, error);
+    if (!saved) {
+        return refused("--feedback-use: '" + path + "', " + error);
+    }
+    return std::move(*saved);
+}
+
 } // namespace
 
 BuiltDesign build_modules_unoptimized(Module&                    m,
@@ -230,28 +256,34 @@ BuiltDesign build_modules_unoptimized(Module&                    m,
     root->setTargetTriple(target.getTargetTriple());
     root->setDataLayout(target.createDataLayout());
 
-    if (auto refusal = check_reactive_code(m)) {
-        report_backend_error(BackendError{ ErrorReason::Unsupported, std::move(*refusal) }, resolve);
+    if (const auto refusal = check_backend(m)) {
+        report_backend_error(*refusal, resolve);
         return {};
+    }
+    feedback::SavedProfile saved_profile;
+    if (!config.feedback_use.empty()) {
+        auto read = read_saved_profile(config.feedback_use);
+        if (!read) {
+            report_backend_error(read.error(), resolve);
+            return {};
+        }
+        saved_profile = std::move(*read);
     }
 
     BuiltDesign built;
-    try {
-        DesignEmitter be(m, storage_facts(m, config), ctx, *root, config, resolve);
+    {
+        DesignEmitter be(m, storage_facts(m, config), ctx, *root, config, resolve, std::move(saved_profile));
         be.run();
-        built.modules  = be.take_unit_modules();
-        built.feedback     = be.take_feedback();
-        built.swap_entries = be.take_swap_entries();
-        built.runtime_symbols = be.runtime_symbols();
-        built.stability    = be.take_stability();
-    } catch (const BackendError& e) {
-        report_backend_error(e, resolve);
-        // The one bug reported this way is the shared-code mismatch, which check_shared_code
-        // reads as a result; a build must not go on past it.
-        if (e.reason == ErrorReason::Internal) {
+        // A build must not go on past a mismatch.
+        if (const auto& mismatch = be.mismatch()) {
+            report_backend_error(BackendError{ ErrorReason::Internal, mismatch->message, mismatch->span }, resolve);
             std::abort();
         }
-        return {};
+        built.modules         = be.take_unit_modules();
+        built.feedback        = be.take_feedback();
+        built.swap_entries    = be.take_swap_entries();
+        built.runtime_symbols = be.runtime_symbols();
+        built.stability       = be.take_stability();
     }
     built.modules.insert(built.modules.begin(), std::move(root));
 
@@ -452,21 +484,17 @@ SharedCodeCheck check_shared_code(Module& m, const LocResolver& resolve) {
     root.setDataLayout((*tm)->createDataLayout());
     SimulationConfig config;
     config.verify_shared_code = true;
-    if (auto refusal = check_reactive_code(m)) {
-        return { SharedCodeCheck::Outcome::Refused, std::move(*refusal) };
+    if (auto refusal = check_backend(m)) {
+        return { SharedCodeCheck::Outcome::Refused, std::move(refusal->message) };
     }
-    try {
-        DesignEmitter be(m, storage_facts(m, config), ctx, root, config, resolve);
-        be.run();
-    } catch (const BackendError& e) {
-        if (!e.message.starts_with("internal: the code shared by")) {
-            return { SharedCodeCheck::Outcome::Refused, e.message };
-        }
+    DesignEmitter be(m, storage_facts(m, config), ctx, root, config, resolve);
+    be.run();
+    if (const auto& mismatch = be.mismatch()) {
         std::string where;
-        if (e.span.valid() && resolve) {
-            where = resolve(e.span).where + ": ";
+        if (mismatch->span.valid() && resolve) {
+            where = resolve(mismatch->span).where + ": ";
         }
-        return { SharedCodeCheck::Outcome::Mismatch, where + "error: " + e.message };
+        return { SharedCodeCheck::Outcome::Mismatch, where + "error: " + mismatch->message };
     }
     return {};
 }

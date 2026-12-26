@@ -578,6 +578,24 @@ TEST_CASE("cli: build refuses the options its output cannot carry") {
     }
 }
 
+TEST_CASE("cli: build writes nothing for a design only the backend refuses") {
+    const Scratch  s;
+    const fs::path design = s.write("design.sv", "module m; int a[4][]; initial $readmemh(\"n\", a); endmodule\n");
+    SUBCASE("no executable") {
+        const fs::path sim = s.path("sim");
+        const Result   r   = s.run(std::format("build -o \"{}\" \"{}\"", sim.string(), design.string()));
+        CHECK(r.code == 1);
+        CHECK(contains(r.err, "$readmem target"));
+        CHECK_FALSE(fs::exists(sim));
+    }
+    SUBCASE("no module text") {
+        const Result r = s.run(std::format("build --emit=llvm -o - \"{}\"", design.string()));
+        CHECK(r.code == 1);
+        CHECK(contains(r.err, "$readmem target"));
+        CHECK(r.out.empty());
+    }
+}
+
 TEST_CASE("cli: build and run accept the code-generation options") {
     const Scratch  s;
     const fs::path design = s.write("design.sv", kParamDesign);

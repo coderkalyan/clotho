@@ -226,14 +226,7 @@ llvm::Value* BodyEmitter::build_dpi_dynarray_desc(const LValue&             lv,
                                                 DpiCType                  elem_ct,
                                                 ArgDir                    dir,
                                                 std::vector<OaWriteBack>& backs) {
-    const DynElem e            = design_.dynarr_elem(lv.type);
-    const bool    named_scalar = elem_ct == DpiCType::Byte || elem_ct == DpiCType::Shortint ||
-                              elem_ct == DpiCType::Int || elem_ct == DpiCType::Longint;
-    if (!named_scalar || e.four_state) {
-        throw BackendError{ ErrorReason::Unsupported,
-                            "DPI open-array over a dynamic array supports only "
-                            "byte/shortint/int/longint (zero-copy) elements so far" };
-    }
+    const DynElem        e   = design_.dynarr_elem(lv.type);
     const SequenceFields seq = load_sequence(container_ptr(lv, lv.type, HandleUse::Read), lv.type);
     llvm::Value* const   len = b_.CreateZExtOrTrunc(seq.len, b_.getInt32Ty());
     const uint32_t       ew  = e.width;
@@ -257,16 +250,12 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                      a
                                                     std::vector<OaWriteBack>&  backs,
                                                     std::vector<llvm::Value*>& heap) {
     const LValue lv = place(a, arg_access(dir)).unguarded();
-    const Type&  at = std::get<Type>(mod_.pool.get(lv.type));
-    if (at.kind == Type::Kind::DynArray) {
-        // LRM 7.5. Packed dynamic arrays are not yet supported.
-        return build_dpi_dynarray_desc(lv, elem_ct, dir, backs);
+    if (const auto refusal = dpi_open_array_refusal(mod_.pool, lv.type, elem_ct)) {
+        internal_error("internal: " + *refusal);
     }
-    if (at.kind != Type::Kind::UnpackedArray) {
-        // TODO: queue open-array actuals.
-        throw BackendError{ ErrorReason::Unsupported,
-                            "DPI open-array actual must be a fixed-size unpacked "
-                            "array or dynamic array (queue deferred)" };
+    const Type& at = std::get<Type>(mod_.pool.get(lv.type));
+    if (at.kind == Type::Kind::DynArray) {
+        return build_dpi_dynarray_desc(lv, elem_ct, dir, backs);
     }
     const uint32_t n     = array_dim(at);
     const int32_t  left  = static_cast<int32_t>(at.left);

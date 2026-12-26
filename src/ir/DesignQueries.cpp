@@ -568,6 +568,75 @@ bool DesignQueries::has_cover_sites() const {
     return false;
 }
 
+DesignQueries::ProgramExits DesignQueries::find_program_exits(const Module& mod, const CallGraph& calls) {
+    ProgramExits out;
+    const auto   all   = mod.processes();
+    const size_t nproc = all.size();
+    if (std::ranges::none_of(all, [](const Process& p) { return p.activation == Activation::Reactive; })) {
+        return out;
+    }
+    out.inst_of_proc.assign(nproc, kNoProgramInst);
+    std::vector<uint32_t> scope_of_inst;
+    for (uint32_t k = 0; k < nproc; ++k) {
+        if (all[k].activation != Activation::Reactive) {
+            continue;
+        }
+        uint32_t inst = kNoProgramInst;
+        for (uint32_t i = 0; i < scope_of_inst.size(); ++i) {
+            if (scope_of_inst[i] == all[k].scope) {
+                inst = i;
+                break;
+            }
+        }
+        if (inst == kNoProgramInst) {
+            inst = static_cast<uint32_t>(scope_of_inst.size());
+            scope_of_inst.push_back(all[k].scope);
+            out.inst_procs.emplace_back();
+        }
+        out.inst_of_proc[k] = inst;
+        out.inst_procs[inst].push_back(k);
+    }
+
+    // LRM 24.7. kNoProgramInst (ignored), <inst> (owned), or kAmbiguousProgramInst (refused).
+    const size_t nfn = mod.function_count();
+    out.fn_owner.assign(nfn, kNoProgramInst);
+    for (uint32_t inst = 0; inst < out.inst_procs.size(); ++inst) {
+        std::vector<FunctionId> seeds;
+        for (const uint32_t p : out.inst_procs[inst]) {
+            calls.callees(all[p], EdgeKind::Calls, seeds);
+        }
+        const std::vector<bool> reached = calls.reach(std::move(seeds), EdgeKind::Calls);
+        for (size_t f = 0; f < nfn; ++f) {
+            if (reached[f]) {
+                uint32_t& owner = out.fn_owner[f];
+                owner           = owner == kNoProgramInst ? inst : kAmbiguousProgramInst;
+            }
+        }
+    }
+    // LRM 24.7, 24.3.1. Non-`initial` processes (including reactive continuous ones) seed the ignored arm.
+    std::vector<FunctionId> seeds;
+    for (const Process& p : all) {
+        if (p.activation != Activation::Reactive) {
+            calls.callees(p, EdgeKind::Calls, seeds);
+        }
+    }
+    const std::vector<bool> from_design = calls.reach(std::move(seeds), EdgeKind::Calls);
+    // LRM 35.8. C code can call an export in any thread, so a function reached from one has no
+    // single owner either. A task keeps the answer of its SystemVerilog calls (#1077).
+    std::vector<FunctionId> exports;
+    for (const DpiExport& ex : mod.dpi_exports) {
+        exports.push_back(ex.func);
+    }
+    const std::vector<bool> from_c = calls.reach(std::move(exports), EdgeKind::Calls);
+    for (size_t f = 0; f < nfn; ++f) {
+        const bool outside = from_design[f] || (from_c[f] && !mod.function(static_cast<FunctionId>(f)).is_task);
+        if (outside && out.fn_owner[f] != kNoProgramInst) {
+            out.fn_owner[f] = kAmbiguousProgramInst;
+        }
+    }
+    return out;
+}
+
 bool DesignQueries::has_observed() const {
     for (const Process& p : mod_.processes()) {
         if (p.activation == Activation::Observed) {
