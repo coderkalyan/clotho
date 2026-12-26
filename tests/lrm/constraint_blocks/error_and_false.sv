@@ -1,6 +1,7 @@
 // A null handle that is an evaluation error on one side of `&&` is discarded when the other side
 // is false: the conjunction is false, so the constraint fails and randomize() returns 0 without a
-// report. Under `!`, the same false conjunction is true, so the call succeeds (18.5.12).
+// report. Under `!`, the same false conjunction is true, so the call succeeds. A constraint must
+// hold to be satisfied (18.3), so a false one fails the call; 18.5.12 gives the discard.
 class H;
   int v = 1;
 endclass

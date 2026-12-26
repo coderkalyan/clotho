@@ -7,17 +7,17 @@ endclass
 
 class LeftAnd;
   rand bit [3:0] y; H h; bit t = 1;
-  constraint c { (h.v == 1) && t; y == 3; }
+  constraint c { (h.v == 0) && t; y == 3; }
 endclass
 
 class RightAnd;
   rand bit [3:0] y; H h; bit t = 1;
-  constraint c { t && (h.v == 1); y == 3; }
+  constraint c { t && (h.v == 0); y == 3; }
 endclass
 
 class Negated;
   rand bit [3:0] y; H h; bit t = 1;
-  constraint c { !((h.v == 1) && t); y == 3; }
+  constraint c { !((h.v == 0) && t); y == 3; }
 endclass
 
 module t;
