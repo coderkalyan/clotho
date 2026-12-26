@@ -52,11 +52,11 @@ use crate::set::Set;
 const TRIGGER: u64 = SPLIT_LIMIT / 16;
 
 /// Splitting stops once [`HITS`] of at most [`TRIALS`] tries in a row hit, as does
-/// the trial of the unsplit plan (DESIGN.md 6.4).
+/// the trial of the unsplit plan.
 const HITS: u32 = 4;
 const TRIALS: u32 = 16;
 
-/// The most values of a variable that is split before any with more (DESIGN.md 6.4).
+/// The most values of a variable that is split before any with more.
 const FEW: u128 = 16;
 
 /// The seed of the stream of the tries that splitting makes.

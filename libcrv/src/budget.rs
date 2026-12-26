@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 //! The work a call may do, in units that do not depend on the machine, and all the
-//! limits on it (DESIGN.md 7.1).
+//! limits on it.
 
 /// The unit of the limits below: what one search for a solution may spend of the
 /// budget it is a part of. Each limit is a multiple of it.
