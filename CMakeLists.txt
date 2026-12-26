@@ -547,6 +547,11 @@ FetchContent_Declare(
   # recorded as an upward reference, as a dotted one is, so that a later instance of the
   # same body is not taken for a copy of this one. Not upstream.
   #
+  # slang-concat-item-type: 10.10 takes each item of an unpacked array concatenation
+  # by its self-determined type and assigns it to an element. slang sized the item's
+  # operands by the element type, as for an assignment, so `{a + b}` of bytes into an
+  # `int` queue kept the carry and `{'1}` was -1. Not upstream.
+  #
   # slang-nonblocking-targets: LRM 10.4.2 forbids a nonblocking assignment to an element
   # of a dynamically sized array. slang tested the type of the variable, so it missed one
   # held in a fixed array, and did not pass the kind of assignment to the elements of an
@@ -717,6 +722,8 @@ if(CLOTHO_SVA)
   target_include_directories(libsva SYSTEM INTERFACE ${_libsva_include})
 endif()
 
+include(cmake/Libcrv.cmake)
+
 # Simulation runtime: native support routines the JIT'd design calls into. No
 # LLVM and no slang — plain native code, so it stays linkable on its own. The
 # timing wheel is part of this surface: the runtime exposes it behind a C ABI.
@@ -750,6 +757,9 @@ target_include_directories(clotho_runtime PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 # already in every clotho link.
 target_link_libraries(clotho_runtime PRIVATE clotho_warnings unordered_dense::unordered_dense
                                              fmt::fmt)
+# The solver that constraints are solved with, in clotho and, through the kit below, in
+# executables.
+target_link_libraries(clotho_runtime PUBLIC clotho_crv)
 if(WIN32)
   # $finish(2)'s resource line has no getrusage here; it reads peak working set
   # through GetProcessMemoryInfo (psapi).
@@ -1136,7 +1146,8 @@ message(STATUS "libc++ headers for executables: ${CLOTHO_LIBCXX_INCLUDE_DIR} (${
 # executable links the MinGW-w64 runtime statically, whose ZPL-2.1 parts require
 # its notices in a binary; its notice file says so itself.
 set(clotho_exe_notices
-  src/runtime/exe-notices.txt src/runtime/LICENSE LICENSES/unordered_dense.txt LICENSES/fmt.txt)
+  src/runtime/exe-notices.txt src/runtime/LICENSE LICENSES/unordered_dense.txt LICENSES/fmt.txt
+  LICENSES/libcrv.txt LICENSES/smallvec.txt LICENSES/rust-std.txt LICENSES/Unicode-3.0.txt)
 if(WIN32)
   list(APPEND clotho_exe_notices LICENSES/MinGW-w64-runtime.txt)
 endif()
@@ -1328,10 +1339,52 @@ function(clotho_kit_file out file)
   set(${out} "${file}=${path}" PARENT_SCOPE)
 endfunction()
 
-set(clotho_kit "runtime.a=$<TARGET_FILE:clotho_runtime_exe>" "builtins.a=${clotho_builtins}")
+# libcrv, linked into an executable only where something refers to it. A panic inside it
+# needs LLVM's unwinder: on Linux that is in the same archive member, as one object with
+# libcrv's own symbols local (cmake/CombineCrv.cmake). On Windows it is a kit file of its
+# own. On macOS it is in libSystem. Windows and macOS keep Rust's and the unwinder's
+# global symbols in crv.a, so a DPI library that defines them too does not link there.
+find_program(CLOTHO_LLVM_AR llvm-ar HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
+set(clotho_kit_crv "${CMAKE_CURRENT_BINARY_DIR}/kit/crv.a")
+if(NOT APPLE AND NOT WIN32)
+  set(clotho_crv_stripped "${CMAKE_CURRENT_BINARY_DIR}/kit/crv-stripped.a")
+else()
+  set(clotho_crv_stripped "${clotho_kit_crv}")
+endif()
+add_custom_command(
+  OUTPUT "${clotho_crv_stripped}"
+  COMMAND ${CMAKE_COMMAND} "-DAR=${CLOTHO_LLVM_AR}" "-DINPUT=${clotho_crv_library}" "-DOUTPUT=${clotho_crv_stripped}"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/StripCrv.cmake"
+  DEPENDS "${clotho_crv_library}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/StripCrv.cmake"
+  VERBATIM)
+
+set(clotho_kit "runtime.a=$<TARGET_FILE:clotho_runtime_exe>" "builtins.a=${clotho_builtins}"
+               "crv.a=${clotho_kit_crv}")
+if(NOT APPLE)
+  execute_process(COMMAND "${CLOTHO_CLANG}" -print-file-name=libunwind.a
+                  OUTPUT_VARIABLE clotho_unwind OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(NOT IS_ABSOLUTE "${clotho_unwind}" OR NOT EXISTS "${clotho_unwind}")
+    message(FATAL_ERROR "LLVM's libunwind.a, which executables with constraints link, was not found by "
+                        "${CLOTHO_CLANG} (Debian/Ubuntu: libunwind-${LLVM_VERSION_MAJOR}-dev)")
+  endif()
+  if(WIN32)
+    list(APPEND clotho_kit "libunwind.a=${clotho_unwind}")
+  else()
+    find_program(CLOTHO_LLD ld.lld HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
+    find_program(CLOTHO_LLVM_OBJCOPY llvm-objcopy HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
+    add_custom_command(
+      OUTPUT "${clotho_kit_crv}"
+      COMMAND ${CMAKE_COMMAND} "-DLD=${CLOTHO_LLD}" "-DOBJCOPY=${CLOTHO_LLVM_OBJCOPY}" "-DAR=${CLOTHO_LLVM_AR}"
+              "-DINPUT=${clotho_crv_stripped}" "-DUNWIND=${clotho_unwind}" "-DOUTPUT=${clotho_kit_crv}"
+              -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CombineCrv.cmake"
+      DEPENDS "${clotho_crv_stripped}" "${clotho_unwind}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CombineCrv.cmake"
+      VERBATIM)
+  endif()
+endif()
 if(WIN32)
   foreach(file crt2.o crtbegin.o crtend.o libmingw32.a libmingwex.a libmoldname.a libmsvcrt.a libadvapi32.a
-               libshell32.a libuser32.a libkernel32.a libpsapi.a)
+               libshell32.a libuser32.a libkernel32.a libpsapi.a libntdll.a libuserenv.a libws2_32.a
+               libdbghelp.a libsynchronization.a)
     clotho_kit_file(entry ${file})
     list(APPEND clotho_kit "${entry}")
   endforeach()
@@ -1409,6 +1462,7 @@ set(CLOTHO_TEST_SOURCES
   tests/test_main.cpp
   tests/sva_test.cpp
   tests/coverage_test.cpp
+  tests/crv_test.cpp
   tests/feedback_test.cpp
   tests/feedback_profile_test.cpp
   tests/tier_up_test.cpp
@@ -1529,7 +1583,8 @@ if(CLOTHO_DAP)
   list(APPEND CLOTHO_TEST_SOURCES tests/dap_test.cpp)
 endif()
 add_executable(clotho_test ${CLOTHO_TEST_SOURCES})
-target_link_libraries(clotho_test PRIVATE clotho clotho_ir clotho_legalize doctest::doctest clotho_warnings)
+target_link_libraries(clotho_test PRIVATE clotho clotho_ir clotho_legalize clotho_crv doctest::doctest
+                                          clotho_warnings)
 if(CLOTHO_LSP)
   target_link_libraries(clotho_test PRIVATE clotho_lsp glaze::glaze)
 endif()
@@ -1684,14 +1739,76 @@ set_tests_properties(exe PROPERTIES PASS_REGULAR_EXPRESSION "exe: ok 12345 00000
 # What an executable says it contains: the MinGW-w64 runtime's notices too on
 # Windows, which links it in.
 add_test(NAME exe_licenses COMMAND "${CMAKE_CURRENT_BINARY_DIR}/exe${CMAKE_EXECUTABLE_SUFFIX}" --licenses)
+# libcrv's notices come after the runtime's, and the MinGW-w64 runtime's last.
 if(WIN32)
-  set_tests_properties(exe_licenses PROPERTIES PASS_REGULAR_EXPRESSION "MinGW-w64 runtime licensing")
+  set_tests_properties(exe_licenses PROPERTIES
+    PASS_REGULAR_EXPRESSION "The Rust Standard Library.*MinGW-w64 runtime licensing")
 else()
-  set_tests_properties(exe_licenses PROPERTIES PASS_REGULAR_EXPRESSION "Mozilla Public License Version 2.0")
+  set_tests_properties(exe_licenses PROPERTIES
+    PASS_REGULAR_EXPRESSION "Mozilla Public License Version 2.0.*The Rust Standard Library")
 endif()
+# An executable that does not solve constraints carries none of libcrv, its Rust runtime
+# or the unwinder: a DPI library that defines their symbols would clash with them.
+find_program(CLOTHO_LLVM_NM llvm-nm HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
+add_test(NAME exe_no_crv_symbols
+         COMMAND ${CMAKE_COMMAND} "-DNM=${CLOTHO_LLVM_NM}"
+                 "-DEXE=${CMAKE_CURRENT_BINARY_DIR}/exe${CMAKE_EXECUTABLE_SUFFIX}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckSymbols.cmake")
 
 add_library(clotho_exe_dpi_object OBJECT tests/exe/dpi.c)
 set_target_properties(clotho_exe_dpi_object PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# libcrv in an executable, which the runtime does not refer to yet: C that does is
+# linked in as a DPI object, solves, and gets the error status of a panic back, which
+# needs the unwinder.
+add_library(clotho_exe_crv_object OBJECT tests/exe/crv.c)
+set_target_properties(clotho_exe_crv_object PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(clotho_exe_crv_object PRIVATE "${clotho_crv_source_dir}/c/include")
+clotho_exe_test(exe_crv tests/exe/crv.sv DPI $<TARGET_OBJECTS:clotho_exe_crv_object>
+                DEPENDS clotho_exe_crv_object)
+add_test(NAME exe_crv COMMAND "${CMAKE_CURRENT_BINARY_DIR}/exe_crv${CMAKE_EXECUTABLE_SUFFIX}")
+set_tests_properties(exe_crv PROPERTIES PASS_REGULAR_EXPRESSION "crv: ok")
+
+# Linux only, for now: the libraries that the C++ and Rust code need beside libcrv's unwinder
+# are the system's libgcc_s and libstdc++, which the other platforms do not link this way.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  execute_process(COMMAND "${CMAKE_C_COMPILER}" -print-file-name=libgcc_s.so.1
+                  OUTPUT_VARIABLE clotho_libgcc_s OUTPUT_STRIP_TRAILING_WHITESPACE)
+  execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -print-file-name=libstdc++.so.6
+                  OUTPUT_VARIABLE clotho_libstdcxx OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if(NOT IS_ABSOLUTE "${clotho_libgcc_s}" OR NOT EXISTS "${clotho_libgcc_s}"
+     OR NOT IS_ABSOLUTE "${clotho_libstdcxx}" OR NOT EXISTS "${clotho_libstdcxx}")
+    message(FATAL_ERROR "libgcc_s.so.1 and libstdc++.so.6, which the C++ and Rust DPI tests link, "
+                        "were not found by ${CMAKE_C_COMPILER} and ${CMAKE_CXX_COMPILER}")
+  endif()
+
+  # A C++ object that unwinds through a destructor: it needs the system's unwinder, and
+  # the link must not hand it LLVM's.
+  add_library(clotho_exe_cxx_object OBJECT tests/exe/cxx_throw.cpp)
+  set_target_properties(clotho_exe_cxx_object PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  clotho_exe_test(exe_crv_cxx tests/exe/crv_cxx.sv
+                  DPI $<TARGET_OBJECTS:clotho_exe_crv_object> $<TARGET_OBJECTS:clotho_exe_cxx_object>
+                      "${clotho_libgcc_s}" "${clotho_libstdcxx}"
+                  DEPENDS clotho_exe_crv_object clotho_exe_cxx_object)
+  add_test(NAME exe_crv_cxx COMMAND "${CMAKE_CURRENT_BINARY_DIR}/exe_crv_cxx${CMAKE_EXECUTABLE_SUFFIX}")
+  set_tests_properties(exe_crv_cxx PROPERTIES PASS_REGULAR_EXPRESSION "cxx: ok")
+
+  # A Rust static library, built with the pinned rustc that libcrv uses, and its own
+  # copy of Rust's runtime, which unwinds through libgcc_s.
+  set(clotho_rust_dpi "${CMAKE_CURRENT_BINARY_DIR}/rust_dpi.a")
+  add_custom_command(
+    OUTPUT "${clotho_rust_dpi}"
+    COMMAND "${RUSTC_EXECUTABLE}" --crate-type staticlib --edition 2021 -C panic=unwind -C opt-level=2
+            --target ${clotho_rust_target} -o "${clotho_rust_dpi}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/exe/rust_dpi.rs"
+    WORKING_DIRECTORY "${clotho_crv_source_dir}"
+    DEPENDS tests/exe/rust_dpi.rs
+    VERBATIM)
+  clotho_exe_test(exe_crv_rust tests/exe/crv_rust.sv
+                  DPI $<TARGET_OBJECTS:clotho_exe_crv_object> "${clotho_rust_dpi}" "${clotho_libgcc_s}"
+                  DEPENDS clotho_exe_crv_object "${clotho_rust_dpi}")
+  add_test(NAME exe_crv_rust COMMAND "${CMAKE_CURRENT_BINARY_DIR}/exe_crv_rust${CMAKE_EXECUTABLE_SUFFIX}")
+  set_tests_properties(exe_crv_rust PROPERTIES PASS_REGULAR_EXPRESSION "rust: ok")
+endif()
+
 clotho_exe_test(exe_dpi_object tests/exe/dpi.sv DPI $<TARGET_OBJECTS:clotho_exe_dpi_object>
                 DEPENDS clotho_exe_dpi_object)
 add_test(NAME exe_dpi_object COMMAND "${CMAKE_CURRENT_BINARY_DIR}/exe_dpi_object${CMAKE_EXECUTABLE_SUFFIX}")
@@ -1776,7 +1893,7 @@ endif()
 # carries no sanitizer runtime, so instrumented code
 # there could neither link nor load. The compiler that builds it is sanitized.
 if(CLOTHO_SANITIZE)
-  foreach(target clotho_runtime_exe clotho_exe_dpi_object clotho_exe_dpi_shared clotho_dpi_shadow
+  foreach(target clotho_runtime_exe clotho_exe_crv_object clotho_exe_dpi_object clotho_exe_dpi_shared clotho_dpi_shadow
                  clotho_gc_dpi_object clotho_dpi_scope_object clotho_dpi_scope_task_object
                  clotho_dpi_scope_archive clotho_dpi_shadow_archive)
     if(TARGET ${target})

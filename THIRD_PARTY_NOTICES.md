@@ -3,6 +3,7 @@
 Clotho is licensed under GPL-3.0-only (`LICENSE.txt`), with these exceptions:
 
 - `src/runtime/` is licensed under MPL-2.0 (`src/runtime/LICENSE`).
+- `libcrv/` is licensed under MIT (`libcrv/LICENSE`, also `LICENSES/libcrv.txt`).
 - `patches/` is licensed under MIT (`patches/LICENSE`).
 - `docs/cla/` is adapted from the Project Harmony contributor agreements
   (HA-CLA-I and HA-CLA-E v1.0) and, like them, is licensed under CC BY 3.0; see
@@ -45,6 +46,24 @@ three components bundled with it, nowhere.
 | The same on macOS: LLVM's libc++ and libc++abi | Apache-2.0 WITH LLVM-exception | `LICENSES/LLVM.txt` |
 | The same on Windows: llvm-mingw's libc++, libc++abi, libunwind and compiler-rt, and the MinGW-w64 runtime | Apache-2.0 WITH LLVM-exception; the MinGW-w64 runtime's licenses | `LICENSES/LLVM.txt`, `LICENSES/MinGW-w64-runtime.txt` |
 | [libsva](https://github.com/coderkalyan/libsva), including the [Zig](https://ziglang.org) standard library and compiler-rt it is built with | MIT | `LICENSES/libsva.txt`, `LICENSES/zig.txt` |
+
+## Linked into `clotho` and into executables that solve constraints
+
+libcrv is written in Rust and built with cargo from the crates `libcrv/Cargo.lock`
+pins and the Rust standard library of the toolchain `libcrv/rust-toolchain.toml`
+pins. `clotho` contains them (it embeds the library it links into executables);
+an executable contains them only if something in it refers to libcrv.
+
+| Component | License | Text |
+|---|---|---|
+| [smallvec](https://github.com/servo/rust-smallvec) | MIT or Apache-2.0; used under MIT | `LICENSES/smallvec.txt` |
+| The [Rust standard library](https://github.com/rust-lang/rust), with the crates built into it (compiler_builtins, gimli, addr2line, object, rustc-demangle, hashbrown, miniz_oxide, adler2, memchr, cfg-if, libc) | MIT or Apache-2.0, used under MIT; compiler_builtins also Apache-2.0 WITH LLVM-exception | `LICENSES/rust-std.txt`, `LICENSES/LLVM.txt` |
+| The standard library's Unicode tables | Unicode-3.0 | `LICENSES/Unicode-3.0.txt` |
+| LLVM's libunwind (in executables on Linux and Windows) | Apache-2.0 WITH LLVM-exception, whose exception waives notices for code embedded by compilation | `LICENSES/LLVM.txt` |
+
+Every executable's `--licenses` prints the notices of libcrv, smallvec, the
+standard library and Unicode, whether or not it contains them: the text is fixed
+when `clotho` is built.
 
 ## Linked into every simulation
 
