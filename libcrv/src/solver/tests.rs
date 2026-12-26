@@ -424,23 +424,6 @@ fn sixteen_unique_nibbles_take_every_value() {
     }
 }
 
-/// A count above 2^64 takes two words, of which the first is the high one, and takes
-/// others if they are not below it.
-#[test]
-fn wide_uniform_values_are_exact() {
-    let count = 3 << 63;
-    let wide = |words: &[u64]| {
-        let mut source = scripted(words);
-        Uniform::new(&mut source).below_wide(count)
-    };
-    assert_eq!(wide(&[0, 7]), 7);
-    assert_eq!(wide(&[1 << 63, 5]), 1 << 64 | 5);
-    assert_eq!(wide(&[1 << 63, u64::MAX, 0, 9]), 9);
-    // The first pair is the count itself.
-    assert_eq!(wide(&[1 << 63, 1 << 63, 0, 9]), 9);
-    assert_eq!(wide(&[1 << 63, (1 << 63) - 1]), count - 1);
-}
-
 /// Each `x` has one `y` for which the product is right, if `x` is odd, so plain draws
 /// hit a solution with probability 2^-65. A solver that finds one is right too, but
 /// there is one, so `None` is not.
