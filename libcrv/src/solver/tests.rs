@@ -157,7 +157,7 @@ fn a_proof_from_planning_comes_before_drawing() {
         values: &values,
         enabled: &enabled,
     };
-    let result = solve(&mut Solver::new(model), request, 1);
+    let result = solve(&mut One::new(model), request, 1);
     assert_eq!(result, Ok(None));
 }
 

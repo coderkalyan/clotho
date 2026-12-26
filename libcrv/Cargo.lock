@@ -112,7 +112,6 @@ version = "0.0.0"
 dependencies = [
  "cbindgen",
  "libcrv",
- "smallvec",
 ]
 
 [[package]]

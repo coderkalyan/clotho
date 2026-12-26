@@ -11,7 +11,7 @@ use crate::model::{ConstraintId, Model};
 use crate::prepare::{Layout, Prepared, Scratch, prepare};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
-use crate::settle::{Unsettled, check};
+use crate::settle::Unsettled;
 use crate::steps::{Drawing, Drawn};
 
 /// Why [`Solver::solve`] has no answer.
@@ -106,8 +106,8 @@ impl Solver {
         parts: &[Part<'_>],
         random: &mut impl RandomSource,
     ) -> Result<Option<&[u64]>, SolveError> {
-        for part in parts {
-            check_lengths(&self.models[part.model.0], part);
+        for (number, part) in parts.iter().enumerate() {
+            check_part(number, &self.models[part.model.0], part);
         }
         // One part without links is its model as it is.
         if let [part] = parts
@@ -128,7 +128,7 @@ impl Solver {
             return Ok(found.then_some(self.solution.as_slice()));
         }
         let models = &self.models;
-        let joined = join(|id: ModelId| &models[id.0], parts);
+        let joined = join(models, parts);
         merge(&joined, parts, &mut self.values, &mut self.enabled);
         let request = Request {
             values: &self.values,
@@ -165,20 +165,32 @@ fn merge(joined: &Joined, parts: &[Part], values: &mut Vec<Value>, enabled: &mut
     enabled.extend(parts.iter().flat_map(|part| part.enabled));
 }
 
-/// Panics unless the part has one value per variable and one flag per block. The
-/// lengths of the parts together are not enough, as a part's could make up for
-/// another's.
-fn check_lengths(model: &Model, part: &Part) {
+/// Panics unless part `number` of a call has one value per variable and one flag per
+/// block of its model, and each known value fits its variable. A linked variable's
+/// value is ignored.
+fn check_part(number: usize, model: &Model, part: &Part) {
+    let variables = model.variables();
     assert_eq!(
         part.values.len(),
-        model.variables().len(),
-        "wrong number of values"
+        variables.len(),
+        "wrong number of values in part {number}"
     );
     assert_eq!(
         part.enabled.len(),
         model.blocks(),
-        "wrong number of enable flags"
+        "wrong number of enable flags in part {number}"
     );
+    for (variable, (&expr, &value)) in variables.iter().zip(part.values).enumerate() {
+        if let Value::Known(value) = value
+            && value > model.width(expr).max_value()
+        {
+            let linked = part.links.iter().any(|link| link.variable == variable);
+            assert!(
+                linked,
+                "value {value} of variable {variable} of part {number} does not fit"
+            );
+        }
+    }
 }
 
 /// The error of the joined model in the numbers of the parts.
@@ -210,7 +222,6 @@ fn solve_model(
     scratch: &mut Scratch,
     solution: &mut Vec<u64>,
 ) -> Result<bool, SolveError> {
-    check(model, request);
     let layout = Layout::new(model, request);
     let prepared: Vec<Prepared> = (layout.components.iter())
         .map(|component| prepare(model, request, component, scratch))

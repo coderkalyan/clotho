@@ -217,7 +217,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
             // The joined model has exactly these solutions.
             let models = sides.each_ref().map(|side| side.model.clone());
             let call_parts = parts(&sides, [ModelId(0), ModelId(1)], &problem.enabled);
-            let joined = join(|id: ModelId| &models[id.index()], &call_parts);
+            let joined = join(&models, &call_parts);
             let mut values = Vec::new();
             let all = sides.iter().flat_map(|side| &side.values);
             for (&number, &value) in joined.variables.iter().zip(all) {
@@ -417,6 +417,44 @@ fn a_link_to_a_later_variable_of_the_same_part_panics() {
         call(&mut solver, &[part], 0).unwrap();
     }));
     assert!(called.is_err());
+}
+
+/// A mistake is reported with the part and the variable of that part. The value of a
+/// linked variable is ignored, so it can be any.
+#[test]
+fn a_value_that_does_not_fit_is_named_by_its_part() {
+    let mut m = ModelBuilder::new();
+    m.variable(width(4));
+    m.variable(width(4));
+    let mut solver = Solver::new();
+    let id = solver.add(m.finish());
+    let link = [Link {
+        variable: 0,
+        part: 0,
+        other: 0,
+    }];
+    let random = [Value::Random; 2];
+    let good = Part {
+        model: id,
+        values: &random,
+        enabled: &[],
+        links: &[],
+    };
+    let ignored = [Value::Known(300), Value::Random];
+    let linked = Part {
+        values: &ignored,
+        links: &link,
+        ..good
+    };
+    assert!(call(&mut solver, &[good, linked], 0).unwrap().is_some());
+    let wrong = Part {
+        values: &[Value::Known(300), Value::Known(300)],
+        ..linked
+    };
+    let action = AssertUnwindSafe(|| call(&mut solver, &[good, wrong], 0));
+    let panic = catch_unwind(action).expect_err("a value that does not fit");
+    let message = panic.downcast_ref::<String>().expect("a message");
+    assert_eq!(message, "value 300 of variable 1 of part 1 does not fit");
 }
 
 #[test]

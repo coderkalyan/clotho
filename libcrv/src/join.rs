@@ -3,11 +3,10 @@
 //! The models of the parts of a call as one model.
 
 use crate::model::{BlockId, Expr, Model, ModelBuilder, Node};
-use crate::request::{Link, ModelId, Part};
+use crate::request::{Link, Part};
 
 /// What joining the parts of a call gives. It depends only on the models and the links
 /// of the parts.
-#[derive(Clone, Debug)]
 pub(crate) struct Joined {
     /// The variables are those of the parts in order, the linked ones left out, the
     /// blocks and constraints those of the parts in order.
@@ -18,14 +17,14 @@ pub(crate) struct Joined {
 }
 
 /// Joins the `models` of the `parts`. Panics if a link is not as [`Link`] requires.
-pub(crate) fn join<'a>(model_of: impl Fn(ModelId) -> &'a Model, parts: &[Part]) -> Joined {
+pub(crate) fn join(models: &[Model], parts: &[Part]) -> Joined {
     let mut builder = ModelBuilder::new();
     let mut variables = Vec::new();
     // Where the variables of each part start in `variables`.
     let mut starts: Vec<usize> = Vec::with_capacity(parts.len());
     for part in parts {
-        let model = model_of(part.model);
-        check(&model_of, &parts[..starts.len()], model, part.links);
+        let model = &models[part.model.0];
+        check(models, &parts[..starts.len()], model, part.links);
         let appended = builder.append(model, |variable, own| {
             let at = part
                 .links
@@ -47,12 +46,7 @@ pub(crate) fn join<'a>(model_of: impl Fn(ModelId) -> &'a Model, parts: &[Part]) 
 
 /// Panics unless the `links` of a part with `model` after the parts `earlier` are as
 /// [`Part::links`] and [`Link`] require.
-fn check<'a>(
-    model_of: &impl Fn(ModelId) -> &'a Model,
-    earlier: &[Part],
-    model: &Model,
-    links: &[Link],
-) {
+fn check(models: &[Model], earlier: &[Part], model: &Model, links: &[Link]) {
     let ascending = links
         .windows(2)
         .all(|two| two[0].variable < two[1].variable);
@@ -67,7 +61,7 @@ fn check<'a>(
             part < earlier.len() || part == earlier.len() && other < variable,
             "a link to part {part}, not to an earlier part or an earlier variable of its own"
         );
-        let target = earlier.get(part).map_or(model, |to| model_of(to.model));
+        let target = earlier.get(part).map_or(model, |to| &models[to.model.0]);
         let (from, to) = (model.variables(), target.variables());
         assert!(
             variable < from.len() && other < to.len(),
@@ -88,19 +82,19 @@ impl ModelBuilder {
     /// Variable `n` of it becomes variable `same(n, earlier)` here, which has to have
     /// its width, or else a new one; `earlier` is what the variables before `n` became.
     /// Returns the variable that each became.
-    pub(crate) fn append(
+    fn append(
         &mut self,
         model: &Model,
         mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
     ) -> Vec<usize> {
-        let first_block = self.model.blocks;
-        self.model.blocks += model.blocks;
-        let mut variables = Vec::with_capacity(model.variables.len());
-        let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes.len());
-        for (node, width) in &model.nodes {
+        let first_block = self.model.blocks();
+        self.add_blocks(model.blocks());
+        let mut variables = Vec::with_capacity(model.variables().len());
+        let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes().len());
+        for (node, width) in model.nodes() {
             let expr = if let Node::Variable(number) = *node {
                 let (number, expr) = match same(number, &variables) {
-                    Some(there) => (there, self.model.variables[there]),
+                    Some(there) => (there, self.model.variables()[there]),
                     None => {
                         let new = self.variable(*width);
                         (new.index(), new.expr())
@@ -113,14 +107,14 @@ impl ModelBuilder {
             };
             exprs.push(expr);
         }
-        let declared = model.declared.iter();
+        let declared = model.declared().iter();
         let declared = declared.map(|&(number, inside)| (variables[number], exprs[inside.index()]));
         self.model.declared.extend(declared);
         self.model.declared.sort_by_key(|&(number, _)| number);
-        let constraints = model.constraints.iter();
-        let constraints = constraints
-            .map(|&(expr, BlockId(block))| (exprs[expr.index()], BlockId(first_block + block)));
-        self.model.constraints.extend(constraints);
+        for (id, expr) in model.constraints() {
+            let block = BlockId(first_block + model.block(id).index());
+            self.constraint(block, exprs[expr.index()]);
+        }
         variables
     }
 }
