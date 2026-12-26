@@ -21,6 +21,11 @@ impl Weight {
         product([self, round(count, 0)].into_iter())
     }
 
+    /// The product with `other`, rounded up.
+    pub(super) fn and(self, other: Weight) -> Weight {
+        product([self, other].into_iter())
+    }
+
     /// This weight, at most `largest`, in units of 2 to the exponent of `largest`,
     /// rounded up.
     pub(crate) fn units_at(self, largest: Weight) -> u128 {
