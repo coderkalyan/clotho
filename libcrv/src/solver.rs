@@ -15,7 +15,7 @@ use crate::model::{BlockId, ConstraintId, Model};
 use crate::prepare::{Prepared, Scratch};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
-use crate::settle::check;
+use crate::settle::{Unsettled, check};
 use crate::steps::{Drawing, Drawn, Inexact};
 
 /// Why [`Solver::solve`] has no answer.
@@ -310,18 +310,9 @@ impl Solver {
             &mut self.cycles,
             &mut self.joint,
         )
-        .map_err(|failure| {
-            let error = match failure {
-                cycle::Failure::Invalid(constraint) => SolveError::InvalidConstraint {
-                    part: 0,
-                    constraint,
-                },
-                cycle::Failure::TooMany => SolveError::LimitReached,
-            };
-            match joined {
-                Some(_) => in_parts(error, &self.models, parts),
-                None => error,
-            }
+        .map_err(|error| match joined {
+            Some(_) => in_parts(error, &self.models, parts),
+            None => error,
         })?;
         self.solution.clear();
         match joined {
@@ -483,29 +474,14 @@ fn draw(
     let model = found.model;
     let outcomes = found.prepared();
     // Of the errors and the proofs that there is no solution, the first in this order
-    // counts, whichever component it is from: a `disable soft` with an error, an
-    // invalid constraint, a circular order, a constraint that is false, narrowing.
-    let disable = outcomes.clone().filter_map(|prepared| match prepared {
-        Prepared::InvalidDisable(at) => Some(*at),
+    // counts, whichever component it is from: an error that settling finds, a
+    // circular order, a constraint that is false or narrowing.
+    let failed = outcomes.clone().filter_map(|prepared| match prepared {
+        Prepared::Failed(failed) => Some(*failed),
         _ => None,
     });
-    if let Some(at) = disable.min() {
-        let block = model.disables()[at].block;
-        return Err(SolveError::InvalidDisable { part: 0, block });
-    }
-    let first = |of: fn(&Prepared) -> Option<ConstraintId>| {
-        let invalid = outcomes.clone().filter_map(of);
-        let constraint = invalid.min_by_key(|constraint| constraint.index())?;
-        Some(SolveError::InvalidConstraint {
-            part: 0,
-            constraint,
-        })
-    };
-    if let Some(error) = first(|prepared| match prepared {
-        Prepared::Invalid(constraint) => Some(*constraint),
-        _ => None,
-    }) {
-        return Err(error);
+    if let Some(failed) = failed.min_by_key(Unsettled::rank) {
+        return Err(failed.error(model));
     }
     let heights = match found.heights {
         Ok(heights) => heights,
@@ -514,12 +490,6 @@ fn draw(
             return Err(SolveError::CircularOrder { part: 0, block });
         }
     };
-    if outcomes
-        .clone()
-        .any(|prepared| matches!(prepared, Prepared::False))
-    {
-        return Ok(None);
-    }
     let mut inexact = Inexact::default();
     for prepared in outcomes.clone() {
         let Prepared::Open(open) = prepared else {

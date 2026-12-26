@@ -16,15 +16,41 @@
 use crate::evaluate::evaluate_state;
 use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::request::{Request, Value};
-use crate::soft::{self, InvalidDisable};
+use crate::soft;
+use crate::solver::SolveError;
 
-/// Why [`settle_within`] fails.
+/// Why [`settle_within`] fails: what evaluating is an error, which fails the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unsettled {
+    /// An enabled constraint (18.5.12).
     Constraint(ConstraintId),
-    /// The position in [`Model::disables`] of a `disable soft` whose condition is an
-    /// error.
+    /// The condition of the `disable soft` at this position of [`Model::disables`].
     Disable(usize),
+}
+
+impl Unsettled {
+    /// Which of several counts: that of a `disable soft` before that of a
+    /// constraint, and of each kind the first.
+    pub(crate) fn rank(&self) -> (bool, usize) {
+        match *self {
+            Unsettled::Disable(at) => (false, at),
+            Unsettled::Constraint(constraint) => (true, constraint.index()),
+        }
+    }
+
+    /// As [`SolveError`] says it, in part 0.
+    pub(crate) fn error(self, model: &Model) -> SolveError {
+        match self {
+            Unsettled::Constraint(constraint) => SolveError::InvalidConstraint {
+                part: 0,
+                constraint,
+            },
+            Unsettled::Disable(at) => SolveError::InvalidDisable {
+                part: 0,
+                block: model.disables()[at].block,
+            },
+        }
+    }
 }
 
 /// What [`settle_within`] leaves to be solved.
@@ -65,8 +91,7 @@ pub(crate) fn settle_within(
 ) -> Result<Option<Open>, Unsettled> {
     let expressions = within.expressions.iter().copied();
     evaluate_states(model, variables, expressions, values);
-    let mut dropped = soft::discarded(model, within.disables, values)
-        .map_err(|InvalidDisable(at)| Unsettled::Disable(at))?;
+    let mut dropped = soft::discarded(model, within.disables, values)?;
     let mut constraints = Vec::new();
     let mut soft = Vec::new();
     let mut is_false = false;

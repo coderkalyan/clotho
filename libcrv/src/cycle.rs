@@ -14,7 +14,8 @@ use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::narrow::DisjointSets;
 use crate::random::Choose;
 use crate::request::{Request, Value};
-use crate::settle::{Unsettled, Within, settle_within};
+use crate::settle::{Within, settle_within};
+use crate::solver::SolveError;
 
 /// The most combinations of values of linked `randc` variables that a call enumerates.
 /// Beyond it, a call ends without an answer.
@@ -43,14 +44,6 @@ impl Cycle {
     fn is_used(&self, value: u64) -> bool {
         self.used[(value / 64) as usize] >> (value % 64) & 1 == 1
     }
-}
-
-/// Why a call has no values.
-pub(crate) enum Failure {
-    /// The constraint cannot be evaluated (18.3, 18.5.12).
-    Invalid(ConstraintId),
-    /// More than [`LINK_LIMIT`] combinations.
-    TooMany,
 }
 
 /// No slot, for an expression that reads no variable.
@@ -130,11 +123,11 @@ pub(crate) fn draw(
     choose: &mut impl Choose,
     scratch: &mut Scratch,
     solution: &mut Vec<u64>,
-) -> Result<bool, Failure> {
+) -> Result<bool, SolveError> {
     let mut satisfiable = prepare(model, request, numbers, scratch)?;
     for group in &mut scratch.groups {
         if LINK_LIMIT.checked_shr(group.bits).unwrap_or(0) == 0 {
-            return Err(Failure::TooMany);
+            return Err(SolveError::LimitReached);
         }
         enumerate(
             model,
@@ -182,7 +175,7 @@ fn prepare(
     request: Request,
     numbers: &[usize],
     scratch: &mut Scratch,
-) -> Result<bool, Failure> {
+) -> Result<bool, SolveError> {
     let enabled = |id| request.enabled[model.block(id).index()];
     assert!(
         model.softs().iter().all(|soft| !enabled(soft.constraint)),
@@ -239,11 +232,8 @@ fn prepare(
         declared: &scratch.declared,
         disables: &[],
     };
-    let holds = match settle_within(model, request.values, &within, &mut scratch.state) {
-        Ok(open) => open.is_some(),
-        Err(Unsettled::Constraint(id)) => return Err(Failure::Invalid(id)),
-        Err(Unsettled::Disable(_)) => unreachable!("no `disable soft` is looked at"),
-    };
+    let open = settle_within(model, request.values, &within, &mut scratch.state);
+    let holds = open.map_err(|failed| failed.error(model))?.is_some();
 
     scratch.reads.clear();
     scratch.reads.resize(count, NONE);

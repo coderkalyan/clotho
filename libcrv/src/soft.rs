@@ -18,12 +18,7 @@ use crate::model::{ConstraintId, Disable, Expr, Model, Weighted};
 use crate::narrow::Narrowed;
 use crate::request::{Request, Value};
 use crate::search::{Found, search};
-use crate::settle::values;
-
-/// A `disable soft` whose condition is an error in the call: its position in
-/// [`Model::disables`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct InvalidDisable(pub(crate) usize);
+use crate::settle::{Unsettled, values};
 
 /// Calls `visit` with each soft constraint that `disable` mentions a variable of and
 /// that has a lower priority.
@@ -57,7 +52,7 @@ pub(crate) fn discarded(
     model: &Model,
     disables: &[usize],
     values: &[Value],
-) -> Result<Vec<bool>, InvalidDisable> {
+) -> Result<Vec<bool>, Unsettled> {
     let mut discarded = vec![false; model.constraints().count()];
     for &at in disables {
         let disable = &model.disables()[at];
@@ -65,7 +60,7 @@ pub(crate) fn discarded(
             None => {}
             Some(Value::Known(0) | Value::Random) => continue,
             Some(Value::Known(_)) => {}
-            Some(Value::Error) => return Err(InvalidDisable(at)),
+            Some(Value::Error) => return Err(Unsettled::Disable(at)),
         }
         mentioned(model, disable, |id| discarded[id.index()] = true);
     }

@@ -492,14 +492,10 @@ impl Component {
 /// layout of the call and the values that the component reads.
 #[derive(Clone, Debug)]
 pub(crate) enum Prepared {
-    /// The condition of the `disable soft` at this position of [`Model::disables`] is
-    /// an error.
-    InvalidDisable(usize),
-    /// Evaluating this constraint fails.
-    Invalid(ConstraintId),
-    /// A constraint is false whatever the random variables are.
-    False,
-    /// Narrowing finds that there is no solution.
+    /// Settling finds an error.
+    Failed(Unsettled),
+    /// A constraint is false whatever the random variables are, or narrowing finds
+    /// that there is no solution.
     Unsatisfiable,
     Open(Box<Open>),
 }
@@ -560,9 +556,8 @@ pub(crate) fn prepare(
         disables: &component.disables,
     };
     match settle_within(model, request.values, &within, &mut scratch.states) {
-        Err(Unsettled::Disable(at)) => Prepared::InvalidDisable(at),
-        Err(Unsettled::Constraint(constraint)) => Prepared::Invalid(constraint),
-        Ok(None) => Prepared::False,
+        Err(failed) => Prepared::Failed(failed),
+        Ok(None) => Prepared::Unsatisfiable,
         Ok(Some(open)) => {
             let call = Call {
                 model,
