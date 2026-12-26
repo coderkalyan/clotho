@@ -41,7 +41,7 @@
 
 use std::borrow::Cow;
 
-use crate::budget::{Budget, DRAW_LIMIT, FINAL_LIMIT, SEARCH_SHARE};
+use crate::budget::{Budget, FINAL_LIMIT, SEARCH_SHARE};
 use crate::dist::{self, Choice, Item, value_with};
 use crate::draw::split::{Outcome, Split};
 use crate::draw::{Plan, count_of, member};
@@ -218,33 +218,9 @@ impl<'a, C: Choose> Drawing<'a, C> {
         match self.steps(state, group, choices) {
             // A step found neither a solution for the values of the earlier ones nor
             // a proof that there is none, so as a last resort those are given up.
-            // Orderings and weights make no call fail, so what tries without them
-            // find is found. The search can miss it where narrowing shows little.
-            Drawn::OutOfWork if self.without_them(state, group) => Drawn::Done,
             Drawn::OutOfWork => self.give_up(state, group),
             drawn => drawn,
         }
-    }
-
-    /// Draws `group` in one step, without orderings and weights, within a limit of
-    /// its own; whether a try hit.
-    fn without_them(&mut self, state: &Narrowed, group: &Group) -> bool {
-        let Some(plan) = Plan::new(self.model, state, group) else {
-            return false;
-        };
-        let mut work = Budget::new(DRAW_LIMIT);
-        work.spend(plan.build_cost());
-        while !plan.attempt(self.model, self.buffer, &mut self.choose) {
-            work.spend(plan.cost());
-            if work.is_spent() {
-                return false;
-            }
-        }
-        self.inexact.mark(Inexact::GAVE_UP);
-        for (&variable, value) in plan.variables().iter().zip(plan.values(self.buffer)) {
-            self.solution[number(self.model, variable)] = value;
-        }
-        true
     }
 
     fn steps(&mut self, state: &Narrowed, group: &Group, choices: &[Choice]) -> Drawn {
