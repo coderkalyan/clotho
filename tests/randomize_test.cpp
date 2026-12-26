@@ -6,6 +6,7 @@
 
 #include "Capture.h"
 #include "Lower.h"
+#include "Subprocess.h"
 
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
@@ -129,32 +130,200 @@ TEST_CASE("std::randomize inside an argument of std::randomize") {
     CHECK(run_capture(src) == "0 1 1 1\n0 1 1 1\n0 1 1 1\n");
 }
 
-// -- 7. The refusal surface --------------------------------------------------
+// -- Constraint blocks: what the solver evaluates --------------------------------
 
-// Every constraint form is refused by its own name (PRINCIPLES.md: never silently
-// accept). A constraint block used to compile silently, which is worse than a
-// crash: the class randomized as if the constraint were not there. A class
-// carrying one, or a rand property of an undrawable type, is refused when the
-// class is lowered, at the block or the property -- whether or not anything
-// randomizes it, and whether the construct is in the class or a base.
-TEST_CASE("constraints are refused, each by its own message") {
-    {
-        // The diagnostic points at the constraint block's name (line 5, column 28).
-        const std::string err = reject(R"(
+// A nonrandom part of a constraint is evaluated as an expression is: an operand or arm that
+// is not selected is not evaluated, so its index out of range is no error.
+TEST_CASE("an unselected operand inside a nonrandom part of a constraint does not fault") {
+    CHECK(run_capture(R"(
         module m;
             class C;
-                rand bit [3:0] x;
-                constraint q { x > 4; }
+                rand bit x, y;
+                bit a[2] = '{1, 1};
+                int k = 5;
+                constraint c { x == (k < 2 && a[k]); y == (k < 2 ? a[k] : 1'b1); }
             endclass
             initial begin
+                automatic C o = new();
+                $display("%0d %0d %0d", o.randomize(), o.x, o.y);
+            end
+        endmodule
+    )") == "1 0 1\n");
+}
+
+#if !defined(_WIN32)
+// What Clotho says when a constraint cannot be evaluated (LRM 18.5.12): the block and the
+// source line of the item. A call without a solution says nothing.
+TEST_CASE("an invalid constraint is reported with its block and item") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class D;
+                rand bit [3:0] x;
+                constraint none { x == 1; x == 2; }
+            endclass
+            class C;
+                rand bit [3:0] x;
+                bit [3:0] n = 0;
+                constraint bad { x != 0;
+                                 x % n == 0; }
+            endclass
+            initial begin
+                automatic D d = new();
                 automatic C c = new();
-                void'(c.randomize());
+                $display("%0d", d.randomize());
+                $display("%0d", c.randomize());
             end
         endmodule
     )");
-        CHECK(err.find("constraint block 'q' is not supported") != std::string::npos);
-        CHECK(err.find(":5:28") != std::string::npos);
-    }
+    CHECK(run.out == "0\n0\n");
+    CHECK(run.err.find("block 'bad' of class C cannot be evaluated") != std::string::npos);
+    CHECK(run.err.find("x % n == 0;") != std::string::npos);
+    CHECK(run.err.find("block 'none'") == std::string::npos);
+}
+#endif
+
+// Clotho's choice (the LRM does not say): a division by a random zero that a connective
+// masks excludes nothing (LRM 11.4.7, 11.4.11), and other combinations are solutions.
+TEST_CASE("a division by a random zero that a connective masks excludes nothing") {
+    CHECK(run_capture(R"(
+        module t;
+          class P;
+            rand bit [1:0] a, b;
+
+            function void show(string name);
+              bit seen[4][4];
+              repeat (1000) if (this.randomize() == 1) seen[a][b] = 1;
+              $write("%s:", name);
+              foreach (seen[i, j]) if (seen[i][j]) $write(" %0d%0d", i, j);
+              $write("\n");
+            endfunction
+          endclass
+
+          class And extends P;
+            constraint c { !(b != 0 && a / b == 1); }
+          endclass
+
+          class Or extends P;
+            constraint c { b == 0 || a / b == 1; }
+          endclass
+
+          class Conditional extends P;
+            constraint c { b == 0 ? a == 3 : a / b == 1; }
+          endclass
+
+          And n;
+          Or o;
+          Conditional q;
+
+          initial begin
+            n = new;
+            o = new;
+            q = new;
+            n.show("&&");
+            o.show("||");
+            q.show("?:");
+          end
+        endmodule
+    )") == "&&: 00 01 02 03 10 12 13 20 21 23 30 31\n||: 00 10 11 20 22 30 32 33\n?:: 11 22 30 32 33\n");
+}
+
+// The same choice: !E is an error, so b is never 0.
+TEST_CASE("negation does not turn an evaluation error into a solution") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit [1:0] a, b;
+            constraint c { !(a / b == 0); }
+          endclass
+
+          C c;
+          bit seen[4][4];
+          bit failed;
+
+          initial begin
+            c = new;
+            repeat (1000) begin
+              if (c.randomize() != 1) failed = 1;
+              seen[c.a][c.b] = 1;
+            end
+            $display("failed: %0d", failed);
+            $write("ab:");
+            foreach (seen[i, j]) if (seen[i][j]) $write(" %0d%0d", i, j);
+            $write("\n");
+          end
+        endmodule
+    )") == "failed: 0\nab: 11 21 22 31 32 33\n");
+}
+
+// The same choice, of a remainder (LRM 11.4.3).
+TEST_CASE("a remainder by a random zero is not a solution and does not fail the call") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit [1:0] a, b;
+            constraint c { a % b == a; }
+          endclass
+
+          C c;
+          bit seen[4][4];
+          bit failed;
+
+          initial begin
+            c = new;
+            repeat (1000) begin
+              if (c.randomize() != 1) failed = 1;
+              seen[c.a][c.b] = 1;
+            end
+            $display("failed: %0d", failed);
+            $write("ab:");
+            foreach (seen[i, j]) if (seen[i][j]) $write(" %0d%0d", i, j);
+            $write("\n");
+          end
+        endmodule
+    )") == "failed: 0\nab: 01 02 03 12 13 23\n");
+}
+
+// -- 7. The refusal surface --------------------------------------------------
+
+// Each construct that the solver does not support is a compile error at its own line,
+// whether or not the class is randomized, so that no constraint is dropped silently
+// (PRINCIPLES.md).
+TEST_CASE("unsupported constraint forms are compile errors at their line") {
+    const auto refused = [](std::string_view item, std::string_view message) {
+        const std::string err =
+          reject(std::string("module m;\n"
+                             "  class N; rand int v; endclass\n"
+                             "  class C;\n"
+                             "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r;\n"
+                             "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w;\n"
+                             "    constraint k { ") +
+                 std::string(item) +
+                 " }\n    function bit f(); return 1; endfunction\n  endclass\n"
+                 "  initial begin automatic C c = new(); end\nendmodule\n");
+        CAPTURE(item);
+        CHECK(err.find(message) != std::string::npos);
+        CHECK(err.find(":6:") != std::string::npos);
+    };
+    refused("soft x == 1;", "soft constraints are not supported");
+    refused("x dist {1 := 1, 2 := 2};", "dist constraints are not supported");
+    refused("solve x before y; x < y;", "solve ... before is not supported");
+    refused("disable soft x;", "disable soft is not supported");
+    refused("x inside {1, 2};", "inside in a constraint is not supported");
+    refused("x -> y == 1;", "-> constraints are not supported");
+    refused("if (x == 1) y == 2;", "if and else constraints are not supported");
+    refused("foreach (a[i]) a[i] < 4;", "foreach constraints are not supported");
+    refused("unique { x, y };", "unique constraints are not supported");
+    refused("x == (y ** 2);", "** in a constraint is not supported");
+    refused("x == f();", "a function call in a constraint is not supported");
+    refused("$countones(x) == 2;", "a function call in a constraint is not supported");
+    refused("r < 3;", "a randc variable in a constraint is not supported");
+    refused("s < 3;", "a static rand variable in a constraint is not supported");
+    refused("h.v == x;", "a constraint that reads a rand variable through a handle is not supported");
+    refused("this.x == 1;", "a constraint that reads a rand variable through a handle is not supported");
+    refused("a[0] == 1;", "a random array in a constraint is not supported");
+    refused("x == a[y];", "a random index in a constraint is not supported");
+    refused("x[y] == 1;", "a random index in a constraint is not supported");
+    refused("w == 1;", "a constraint over a vector wider than 64 bits is not supported");
 
     CHECK(reject(R"(
         module m;
@@ -216,52 +385,21 @@ TEST_CASE("statics that only randomize() reaches are initialized ahead of an ini
     CHECK(run_capture(src) == "10 11 10 3 1\n");
 }
 
-// A constraint block may reference a property declared later in the class (LRM 8.6 /
-// 18.5: a constraint block is bound the way a method body is). The refusal must be
-// the constraint-block one, not a name-resolution error.
+// A constraint block is bound the way a method body is, so it may reference a property
+// declared later in the class (LRM 8.6, 18.5).
 TEST_CASE("a constraint block may reference a property declared later in the class") {
-    const std::string err = reject(R"(
+    CHECK(run_capture(R"(
         module m;
             class C;
-                constraint q { x > 4; }
+                constraint q { x > 14; }
                 rand bit [3:0] x;
             endclass
-            initial begin automatic C c = new(); void'(c.randomize()); end
+            initial begin
+                automatic C c = new();
+                $display("%0d %0d", c.randomize(), c.x);
+            end
         endmodule
-    )");
-    CHECK(err.find("used before its declaration") == std::string::npos);
-    CHECK(err.find("constraint block 'q' is not supported") != std::string::npos);
-}
-
-// The class is refused when it is lowered, not when it is randomized: a design that
-// merely contains a constrained class, or one whose constraint is in a base, does not
-// compile. The exception is a class first reached from inside a class-method body that
-// is built only because the class's method table needs it: the existing stub rule turns
-// that method into a warning plus a run-time fatal (tested below; removal is #147).
-TEST_CASE("a constrained class is refused although nothing randomizes it") {
-    CHECK(reject(R"(
-        module m;
-            class C;
-                rand bit [3:0] x;
-                constraint k { x > 4; }
-            endclass
-            initial begin automatic C c = new(); c.x = 3; end
-        endmodule
-    )")
-            .find("constraint block 'k' is not supported") != std::string::npos);
-
-    CHECK(reject(R"(
-        module m;
-            class B;
-                rand bit [3:0] x;
-                constraint k { x > 4; }
-            endclass
-            class D extends B;
-            endclass
-            initial begin automatic D d = new(); end
-        endmodule
-    )")
-            .find("constraint block 'k' is not supported") != std::string::npos);
+    )") == "1 15\n");
 }
 
 // LRM 11.4.11, Table 11-2, A.8.3, A.1.10: the second operand of `?:` is a full
@@ -403,16 +541,16 @@ TEST_CASE("rand properties of an undrawable type are refused at the property") {
     }
 }
 
-// A constrained class first reached from a class method built only for the method
-// table (here `A.f`, virtual) is refused by the stub rule, not by an error: the method
-// compiles to a warning and dies at run time if called. Pins today's behaviour until
+// A class with an unsupported constraint first reached from a class method built only for
+// the method table (here `A.f`, virtual) is refused by the stub rule, not by an error: the
+// method compiles to a warning and dies at run time if called. Pins today's behaviour until
 // the stub rule is removed (#147).
-TEST_CASE("a constrained class reached inside a stubbed method is a warning and a run-time fatal") {
+TEST_CASE("a refused constraint reached inside a stubbed method is a warning and a run-time fatal") {
     const LowerResult r = lower_text(R"(
         module m;
             class C;
                 rand bit [3:0] x;
-                constraint k { x > 4; }
+                constraint k { soft x > 4; }
             endclass
             class A;
                 virtual function void f();
@@ -424,7 +562,7 @@ TEST_CASE("a constrained class reached inside a stubbed method is a warning and 
         endmodule
     )");
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    CHECK(r.diagnostic_text().find("constraint block 'k' is not supported") != std::string::npos);
+    CHECK(r.diagnostic_text().find("soft constraints are not supported") != std::string::npos);
 }
 
 // The remaining legal-but-unimplemented rand surface, each loud and each carrying
