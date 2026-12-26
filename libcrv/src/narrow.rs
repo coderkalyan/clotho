@@ -164,9 +164,10 @@ pub(crate) struct Narrowed {
     graph: Rc<Graph>,
     /// One per expression of the graph.
     domains: Vec<Domain>,
-    /// Whether each expression is unsettled. It is kept so that
+    /// Whether each expression is unsettled, where that is known. It is kept so that
     /// [`groups`](Self::groups) does not apply the rule again, and because settled
-    /// is kept: every expression with operands has an answer after a narrowing.
+    /// is kept: [`require`](Self::require) first gets an answer for every expression
+    /// with operands.
     ///
     /// Settled means that whatever possibilities the operands take, the value is a
     /// possibility of the expression. Narrowing operands keeps it so, as that only
@@ -272,6 +273,13 @@ impl Narrowed {
         allowed: &Domain,
         work: &mut Budget,
     ) -> Option<()> {
+        // What the narrowing before left without an answer gets one from the domains
+        // as they are, so that it is kept if the answer is that it is settled.
+        for position in 0..self.graph.expressions.len() {
+            if self.unsettled[position].is_none() && !self.graph.operands[position].is_empty() {
+                self.unsettled[position] = Some(self.is_unsettled(model, position));
+            }
+        }
         let stop = work.stop(self.size);
         self.require_all(model, &[expr], allowed, 0..0, work, stop)
     }
@@ -300,15 +308,7 @@ impl Narrowed {
         self.propagate(model, &mut queue, work, stop)?;
         // [`groups`](Self::groups) relies on this. It holds from the first narrowing on,
         // so that later ones only have to look at what has changed.
-        self.evaluate_decided(model, &mut queue, !further.is_empty())?;
-        // What the work limit left without an answer gets one now, so that it is
-        // kept if the answer is that it is settled.
-        for position in 0..self.graph.expressions.len() {
-            if self.unsettled[position].is_none() && !self.graph.operands[position].is_empty() {
-                self.unsettled[position] = Some(self.is_unsettled(model, position));
-            }
-        }
-        Some(())
+        self.evaluate_decided(model, &mut queue, !further.is_empty())
     }
 
     /// The number of expressions.

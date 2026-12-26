@@ -4,8 +4,9 @@
 //! on it.
 
 /// The units that splitting the groups of one component may spend: narrowing,
-/// building plans, tries and the size of what is made. What it took counts toward the
-/// drawing of every call that uses the split.
+/// building plans, tries and the size of what is made. What the split of a group took
+/// counts toward the drawing of every call that draws with it, and nothing does for a
+/// group whose plan is kept.
 pub(crate) const SPLIT_LIMIT: u64 = 75_000;
 
 /// The units that drawing the values of one component of a call may spend before it

@@ -51,9 +51,10 @@ use crate::set::Set;
 /// for it, so that trying the plan adds little to a split.
 const TRIGGER: u64 = SPLIT_LIMIT / 16;
 
-/// A plan is kept if [`HITS`] tries of it hit within the work of the trial, or else at
-/// least [`HITS`] of [`TRIALS`] of those made. Splitting stops once that many of at
-/// most [`TRIALS`] tries in a row hit.
+/// A plan is kept as soon as one of its first [`HITS`] tries hits, so that trying a
+/// plan that hits often takes a try or two. Else it is kept if [`HITS`] tries hit within
+/// the work of the trial, or at least [`HITS`] of [`TRIALS`] of those made. Splitting
+/// stops once that many of at most [`TRIALS`] tries in a row hit.
 const HITS: u32 = 4;
 const TRIALS: u32 = 16;
 
@@ -65,7 +66,7 @@ const SEED: u64 = 0x5917_7e11_b0c5_2d6f;
 
 /// What splitting a group gives.
 pub(crate) enum Outcome {
-    /// The plan is as good as any split that was found.
+    /// No split that was found takes less work for a solution than the plan.
     Keep,
     Split(Split),
     /// Proved: the group has no solution.
@@ -142,11 +143,13 @@ impl Split {
             return Outcome::Keep;
         }
         let mut hits = 0;
-        for _ in 0..tries {
+        for tried in 0..tries {
             work.spend(plan.cost());
-            hits += u32::from(plan.attempt(model, buffer, &mut choose));
-            if hits == HITS {
-                return Outcome::Keep;
+            if plan.attempt(model, buffer, &mut choose) {
+                hits += 1;
+                if tried < u64::from(HITS) || hits == HITS {
+                    return Outcome::Keep;
+                }
             }
         }
         if u64::from(hits) * u64::from(TRIALS) >= tries * u64::from(HITS) {
@@ -155,17 +158,22 @@ impl Split {
 
         let mut splitter = Splitter::new(model, narrowed, group, plan.clone());
         let plain = splitter.split.parts[0].weight;
-        let (mut hits, mut trials) = (0, 0);
+        // The last tries, and the work that they took.
+        let (mut hits, mut trials, mut taken) = (0, 0, 0);
         while hits < HITS && !work.is_spent() {
             if splitter.split.parts[0].weight == Weight::default() {
                 return Outcome::NoSolution;
             }
             if trials == TRIALS {
-                (hits, trials) = (0, 0);
+                (hits, trials, taken) = (0, 0, 0);
             }
             trials += 1;
-            let split = &splitter.split;
-            match split.attempt(model, buffer, &mut choose, solution, work) {
+            let before = work.used();
+            let found = splitter
+                .split
+                .attempt(model, buffer, &mut choose, solution, work);
+            taken += work.used() - before;
+            match found {
                 Ok(()) => hits += 1,
                 Err(leaf) => splitter.split_leaf(leaf, work),
             }
@@ -173,7 +181,12 @@ impl Split {
         let weight = splitter.split.parts[0].weight;
         if weight == Weight::default() {
             Outcome::NoSolution
-        } else if weight < plain {
+        // The work for a solution is in proportion to the weight times the work of a
+        // try. A try of a split goes through its tree, so the split is kept only if
+        // its weight is lower by more than that costs.
+        } else if weight.times(u128::from(taken.max(1)))
+            < plain.times(u128::from(plan.cost() * u64::from(trials.max(1))))
+        {
             Outcome::Split(splitter.finish())
         } else {
             Outcome::Keep

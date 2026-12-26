@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::budget::with_limits_divided;
+use crate::budget::{SPLIT_LIMIT, with_limits_divided};
 use crate::model::{Expr, Model, ModelBuilder};
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
@@ -839,4 +839,48 @@ fn a_call_does_not_run_out_of_work_for_having_many_groups() {
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
         assert!(solution.chunks(2).all(|pair| pair[0] < pair[1]));
     });
+}
+
+/// `x * x` with given low 14 bits, and the other bits of `x` in one of many ranges:
+/// halving the set of `x` narrows the product no further, so that a split would cost
+/// more for each solution than the plan does. Every call finds one, and what trying
+/// to split took is not charged to its draws.
+#[test]
+fn a_split_that_costs_more_than_the_plan_is_not_kept() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(33)).expr();
+    let low = m.truncate(x, width(12));
+    let low = m.zero_extend(low, width(14));
+    let square = m.multiply(low, low);
+    let wanted = m.constant(width(14), 2820);
+    let equal = m.equal(square, wanted);
+    require(&mut m, equal);
+    let twelve = m.constant(width(32), 12);
+    let high = m.shift_right(x, twelve);
+    let high = m.truncate(high, width(15));
+    let listed: Vec<_> = (0..64).map(|n| 512 * n..=512 * n + 24).collect();
+    let within = m.inside(high, &listed);
+    require(&mut m, within);
+    let model = m.finish();
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let component = &Layout::new(&model, request).components[0];
+    let prepared = prepare(&model, request, component, &mut Scratch::default());
+    let Prepared::Ready(ready) = prepared else {
+        panic!("there are solutions");
+    };
+    // What narrowing took, far below what the tries of splitting take.
+    assert!(ready.work < SPLIT_LIMIT / 10, "{}", ready.work);
+    let mut solver = One::new(model.clone());
+    let mut random = seeded(1);
+    for _ in 0..200 {
+        let drawn = solver
+            .solve(request, &mut random)
+            .expect("within the limit");
+        let drawn = drawn.expect("there are solutions");
+        assert!(model.accepts(drawn), "{drawn:?}");
+    }
 }

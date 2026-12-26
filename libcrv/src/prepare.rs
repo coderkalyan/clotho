@@ -285,6 +285,9 @@ impl Ready {
         // others none.
         let mut waiting = groups.iter().filter(|g| !g.unsettled.is_empty()).count() as u64;
         let mut splitting = Budget::new(SPLIT_LIMIT);
+        // What the splits that are drawn with took. The draws of a group that is kept
+        // as it is have the same work to spend as if it had not been tried.
+        let mut taken = 0;
         if scratch.buffer.len() < model.nodes().len() {
             scratch.buffer.resize(model.nodes().len(), None);
         }
@@ -296,15 +299,20 @@ impl Ready {
             let shares = waiting.max(1);
             waiting -= u64::from(!group.unsettled.is_empty());
             splitting.share(shares, |work| {
-                plan_group(model, &narrowed, group, work, buffers)
+                let before = work.used();
+                let plan = plan_group(model, &narrowed, group, work, buffers);
+                if let Some(GroupPlan::Split(_)) = plan {
+                    taken += work.used() - before;
+                }
+                plan
             })
         });
         // Planning and splitting can prove what narrowing does not.
-        let Some(groups) = plans.collect() else {
+        let Some(groups) = plans.collect::<Option<Vec<_>>>() else {
             return Prepared::Unsatisfiable;
         };
         Prepared::Ready(Box::new(Ready {
-            work: work.used() + splitting.used(),
+            work: work.used() + taken,
             decided,
             groups,
         }))
