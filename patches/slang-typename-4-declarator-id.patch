@@ -1,0 +1,204 @@
+diff --git a/include/slang/ast/Compilation.h b/include/slang/ast/Compilation.h
+index f68d55ce5..08c61bc76 100644
+--- a/include/slang/ast/Compilation.h
++++ b/include/slang/ast/Compilation.h
+@@ -699,6 +699,11 @@ public:
+     /// Gets the next system ID to use for identifying union types.
+     int getNextUnionSystemId() { return nextUnionSystemId++; }
+ 
++    /// Gets the system ID of the anonymous struct or union that `syntax` declares in `scope`.
++    /// The declarators of one declaration share it, since LRM 6.22.1 matches their types.
++    int getStructSystemId(const syntax::SyntaxNode& syntax, const Scope& scope);
++    int getUnionSystemId(const syntax::SyntaxNode& syntax, const Scope& scope);
++
+     /// @}
+     /// @name Types
+     /// @{
+@@ -971,6 +976,8 @@ private:
+     int nextStructSystemId = 1;
+     int nextUnionSystemId = 1;
+ 
++    flat_hash_map<std::tuple<const syntax::SyntaxNode*, const Scope*>, int> aggregateSystemIds;
++
+     TypedBumpAllocator<GenericClassDefSymbol> genericClassAllocator;
+     TypedBumpAllocator<AssertionInstanceDetails> assertionDetailsAllocator;
+     TypedBumpAllocator<ConfigBlockSymbol> configBlockAllocator;
+diff --git a/include/slang/ast/types/AllTypes.h b/include/slang/ast/types/AllTypes.h
+index dc7068134..e5ecaa626 100644
+--- a/include/slang/ast/types/AllTypes.h
++++ b/include/slang/ast/types/AllTypes.h
+@@ -293,7 +293,7 @@ public:
+     int systemId;
+ 
+     PackedStructType(Compilation& compilation, bool isSigned, SourceLocation loc,
+-                     const ASTContext& context);
++                     const ASTContext& context, int systemId);
+ 
+     void serializeTo(ASTSerializer&) const {}
+ 
+@@ -319,7 +319,8 @@ public:
+     /// The system-generated ID.
+     int systemId;
+ 
+-    UnpackedStructType(Compilation& compilation, SourceLocation loc, const ASTContext& context);
++    UnpackedStructType(Compilation& compilation, SourceLocation loc, const ASTContext& context,
++                       int systemId);
+ 
+     void serializeTo(ASTSerializer&) const {}
+ 
+@@ -348,7 +349,7 @@ public:
+     uint32_t tagBits;
+ 
+     PackedUnionType(Compilation& compilation, bool isSigned, bool isTagged, bool isSoft,
+-                    SourceLocation loc, const ASTContext& context);
++                    SourceLocation loc, const ASTContext& context, int systemId);
+ 
+     void serializeTo(ASTSerializer& serializer) const;
+ 
+@@ -378,7 +379,7 @@ public:
+     bool isTagged;
+ 
+     UnpackedUnionType(Compilation& compilation, bool isTagged, SourceLocation loc,
+-                      const ASTContext& context);
++                      const ASTContext& context, int systemId);
+ 
+     void serializeTo(ASTSerializer& serializer) const;
+ 
+diff --git a/source/ast/Compilation.cpp b/source/ast/Compilation.cpp
+index 9caafef76..c63334395 100644
+--- a/source/ast/Compilation.cpp
++++ b/source/ast/Compilation.cpp
+@@ -1762,6 +1762,20 @@ void Compilation::forceElaborate(const Symbol& symbol) {
+         genericClass->getInvalidSpecialization().visit(visitor);
+ }
+ 
++int Compilation::getStructSystemId(const syntax::SyntaxNode& syntax, const Scope& scope) {
++    auto [it, inserted] = aggregateSystemIds.try_emplace({&syntax, &scope}, nextStructSystemId);
++    if (inserted)
++        nextStructSystemId++;
++    return it->second;
++}
++
++int Compilation::getUnionSystemId(const syntax::SyntaxNode& syntax, const Scope& scope) {
++    auto [it, inserted] = aggregateSystemIds.try_emplace({&syntax, &scope}, nextUnionSystemId);
++    if (inserted)
++        nextUnionSystemId++;
++    return it->second;
++}
++
+ const Type& Compilation::getType(SyntaxKind typeKind) const {
+     auto it = knownTypes.find(typeKind);
+     return it == knownTypes.end() ? *errorType : *it->second;
+diff --git a/source/ast/symbols/SymbolBuilders.cpp b/source/ast/symbols/SymbolBuilders.cpp
+index aa96db184..146805342 100644
+--- a/source/ast/symbols/SymbolBuilders.cpp
++++ b/source/ast/symbols/SymbolBuilders.cpp
+@@ -95,7 +95,8 @@ MethodBuilder ClassBuilder::addMethod(std::string_view name, const Type& retType
+ StructBuilder::StructBuilder(const Scope& scope, LookupLocation lookupLocation) :
+     compilation(scope.getCompilation()),
+     type(*compilation.emplace<UnpackedStructType>(compilation, NL,
+-                                                  ASTContext(scope, lookupLocation))) {
++                                                  ASTContext(scope, lookupLocation),
++                                                  compilation.getNextStructSystemId())) {
+ }
+ 
+ void StructBuilder::addField(std::string_view name, const Type& fieldType,
+diff --git a/source/ast/types/AllTypes.cpp b/source/ast/types/AllTypes.cpp
+index ed6616df6..da6564672 100644
+--- a/source/ast/types/AllTypes.cpp
++++ b/source/ast/types/AllTypes.cpp
+@@ -845,9 +845,9 @@ void QueueType::serializeTo(ASTSerializer& serializer) const {
+ }
+ 
+ PackedStructType::PackedStructType(Compilation& compilation, bool isSigned, SourceLocation loc,
+-                                   const ASTContext& context) :
++                                   const ASTContext& context, int systemId) :
+     IntegralType(SymbolKind::PackedStructType, "", loc, 0, isSigned, false),
+-    Scope(compilation, this), systemId(compilation.getNextStructSystemId()) {
++    Scope(compilation, this), systemId(systemId) {
+ 
+     // Struct types don't live as members of the parent scope (they're "owned" by
+     // the declaration containing them) but we hook up the parent pointer so that
+@@ -861,8 +861,9 @@ const Type& PackedStructType::fromSyntax(Compilation& comp, const StructUnionTyp
+     const bool isSigned = syntax.signing.kind == TokenKind::SignedKeyword;
+     bool issuedError = false;
+ 
+-    auto structType = comp.emplace<PackedStructType>(comp, isSigned, syntax.keyword.location(),
+-                                                     parentContext);
++    auto structType = comp.emplace<PackedStructType>(
++        comp, isSigned, syntax.keyword.location(), parentContext,
++        comp.getStructSystemId(syntax, *parentContext.scope));
+     structType->setSyntax(syntax);
+ 
+     ASTContext context(*structType, LookupLocation::max, parentContext.flags);
+@@ -933,9 +934,9 @@ const Type& PackedStructType::fromSyntax(Compilation& comp, const StructUnionTyp
+ }
+ 
+ UnpackedStructType::UnpackedStructType(Compilation& compilation, SourceLocation loc,
+-                                       const ASTContext& context) :
++                                       const ASTContext& context, int systemId) :
+     Type(SymbolKind::UnpackedStructType, "", loc), Scope(compilation, this),
+-    systemId(compilation.getNextStructSystemId()) {
++    systemId(systemId) {
+ 
+     // Struct types don't live as members of the parent scope (they're "owned" by
+     // the declaration containing them) but we hook up the parent pointer so that
+@@ -956,7 +957,8 @@ const Type& UnpackedStructType::fromSyntax(const ASTContext& context,
+     SLANG_ASSERT(!syntax.packed);
+ 
+     auto& comp = context.getCompilation();
+-    auto result = comp.emplace<UnpackedStructType>(comp, syntax.keyword.location(), context);
++    auto result = comp.emplace<UnpackedStructType>(
++        comp, syntax.keyword.location(), context, comp.getStructSystemId(syntax, *context.scope));
+ 
+     uint64_t bitOffset = 0;
+     uint64_t bitstreamWidth = 0;
+@@ -1014,9 +1016,10 @@ const Type& UnpackedStructType::fromSyntax(const ASTContext& context,
+ }
+ 
+ PackedUnionType::PackedUnionType(Compilation& compilation, bool isSigned, bool isTagged,
+-                                 bool isSoft, SourceLocation loc, const ASTContext& context) :
++                                 bool isSoft, SourceLocation loc, const ASTContext& context,
++                                 int systemId) :
+     IntegralType(SymbolKind::PackedUnionType, "", loc, 0, isSigned, false),
+-    Scope(compilation, this), systemId(compilation.getNextUnionSystemId()), isTagged(isTagged),
++    Scope(compilation, this), systemId(systemId), isTagged(isTagged),
+     isSoft(isSoft), tagBits(0) {
+ 
+     // Union types don't live as members of the parent scope (they're "owned" by
+@@ -1033,8 +1036,9 @@ const Type& PackedUnionType::fromSyntax(Compilation& comp, const StructUnionType
+     bool issuedError = false;
+     uint32_t fieldIndex = 0;
+ 
+-    auto unionType = comp.emplace<PackedUnionType>(comp, isSigned, isTagged, isSoft,
+-                                                   syntax.keyword.location(), parentContext);
++    auto unionType = comp.emplace<PackedUnionType>(
++        comp, isSigned, isTagged, isSoft, syntax.keyword.location(), parentContext,
++        comp.getUnionSystemId(syntax, *parentContext.scope));
+     unionType->setSyntax(syntax);
+ 
+     ASTContext context(*unionType, LookupLocation::max, parentContext.flags);
+@@ -1114,9 +1118,9 @@ void PackedUnionType::serializeTo(ASTSerializer& serializer) const {
+ }
+ 
+ UnpackedUnionType::UnpackedUnionType(Compilation& compilation, bool isTagged, SourceLocation loc,
+-                                     const ASTContext& context) :
++                                     const ASTContext& context, int systemId) :
+     Type(SymbolKind::UnpackedUnionType, "", loc), Scope(compilation, this),
+-    systemId(compilation.getNextUnionSystemId()), isTagged(isTagged) {
++    systemId(systemId), isTagged(isTagged) {
+ 
+     // Union types don't live as members of the parent scope (they're "owned" by
+     // the declaration containing them) but we hook up the parent pointer so that
+@@ -1144,8 +1148,9 @@ const Type& UnpackedUnionType::fromSyntax(const ASTContext& context,
+ 
+     auto& comp = context.getCompilation();
+     bool isTagged = syntax.taggedOrSoft.kind == TokenKind::TaggedKeyword;
+-    auto result = comp.emplace<UnpackedUnionType>(comp, isTagged, syntax.keyword.location(),
+-                                                  context);
++    auto result = comp.emplace<UnpackedUnionType>(
++        comp, isTagged, syntax.keyword.location(), context,
++        comp.getUnionSystemId(syntax, *context.scope));
+ 
+     SmallVector<const FieldSymbol*> fields;
+     for (auto member : syntax.members) {

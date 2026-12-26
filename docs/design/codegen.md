@@ -376,7 +376,8 @@ and call to `@clotho.notify` as the store to `clk`.
 
 The shadow only works when the address of the target is known at compile time. An
 assignment like `mem[i] <= v` instead adds a record with the address and the value
-to a queue, and the NBA region goes through that queue in order.
+to the log of updates, and the NBA region goes through the log in order. So does one to
+a variable that `<= @(...)` or `->> @(...)` waits for.
 
 ## The scheduler loop
 

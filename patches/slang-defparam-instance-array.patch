@@ -1,0 +1,52 @@
+--- a/source/ast/DefParamResolver.cpp
++++ b/source/ast/DefParamResolver.cpp
+@@ -361,8 +361,9 @@
+     }
+ 
+     void handle(const InstanceSymbol& symbol) {
+-        if (symbol.name.empty() || symbol.body.flags.has(InstanceFlags::Uninstantiated) ||
+-            hierarchyProblem) {
++        // An instance without a name is skipped, unless it is an element of an array.
++        if ((symbol.name.empty() && symbol.arrayPath.empty()) ||
++            symbol.body.flags.has(InstanceFlags::Uninstantiated) || hierarchyProblem) {
+             return;
+         }
+ 
+@@ -425,6 +426,14 @@
+         generateDepth--;
+     }
+ 
++    void handle(const InstanceArraySymbol& symbol) {
++        for (auto element : symbol.elements) {
++            if (hierarchyProblem)
++                return;
++            element->visit(*this);
++        }
++    }
++
+     void handle(const GenerateBlockArraySymbol& symbol) {
+         for (auto& member : symbol.members()) {
+             if (hierarchyProblem)
+--- a/source/ast/symbols/ParameterSymbols.cpp
++++ b/source/ast/symbols/ParameterSymbols.cpp
+@@ -352,7 +352,7 @@
+         }
+ 
+         auto& sym = scope->asSymbol();
+-        if (sym.kind == SymbolKind::InstanceArray || sym.kind == SymbolKind::GenerateBlock)
++        if (sym.kind == SymbolKind::GenerateBlock)
+             return &sym;
+ 
+         if (sym.kind != SymbolKind::InstanceBody) {
+@@ -364,6 +364,11 @@
+         SLANG_ASSERT(body.parentInstance);
+         scope = body.parentInstance->getParentScope();
+ 
++        // Each element of an instance array is a hierarchy of its own, so one element
++        // can't reach another through the array they share.
++        if (scope && scope->asSymbol().kind == SymbolKind::InstanceArray)
++            return &scope->asSymbol();
++
+         isInsideBind |= body.flags.has(InstanceFlags::ParentFromBind);
+ 
+         // We are also disallowed from having defparams inside an instance that has interface

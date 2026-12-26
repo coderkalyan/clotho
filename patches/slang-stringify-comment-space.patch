@@ -1,0 +1,16 @@
+diff --git a/source/parsing/Lexer.cpp b/source/parsing/Lexer.cpp
+index 7ed1506..e0ce9c6 100644
+--- a/source/parsing/Lexer.cpp
++++ b/source/parsing/Lexer.cpp
+@@ -125,6 +125,11 @@ Token Lexer::stringify(BumpAllocator& alloc, SourceManager& sourceManager,
+                 (tripleQuoted && t.kind == TriviaKind::EndOfLine)) {
+                 text.append_range(t.getRawText());
+             }
++            else if (t.kind == TriviaKind::BlockComment || t.kind == TriviaKind::LineComment) {
++                // Comments are not included in stringified text, but still separate tokens
++                // as a single space (IEEE 1800-2023 5.2, 22.5.1).
++                text.push_back(' ');
++            }
+         }
+     };
+ 

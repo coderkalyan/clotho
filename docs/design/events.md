@@ -69,25 +69,24 @@ so those paths need no branch.
 
 ## Nonblocking triggers
 
-`->> e` defers the trigger to the NBA region (LRM 15.5.1). The object is marked
-pending and linked onto a pending chain; the NBA region walks that chain after
-committing nonblocking assignments and fires each event in the order the `->>`
-statements executed (LRM 4.6). A process woken by `-> e` sees values from
-before the NBA commit, one woken by `->> e` sees them after.
+`->> e` creates a nonblocking update (LRM 15.5.1), which triggers the event where a
+nonblocking assignment would change a variable. It waits in the log of updates with
+the assignments, and the NBA region performs all of them in the order their
+statements executed (LRM 4.6). Two `->> e` are two updates and trigger the event
+twice. A process woken by `-> e` sees values from before the NBA region, one woken
+by `->> e` sees them after.
 
-`->> #d e` puts a timer on the wheel that carries the handle, and fires the
-event in the NBA region of the slot where the delay expires. A delay that turns
-out to be zero never reaches the wheel: it is the same as `->> e`.
-`->> @(x) e` and `->> repeat(n) @(x) e` register a one-shot subscription on the
-edge of `x`, counting down `n` occurrences, that triggers `e` when it matures.
-No process hosts any of these waits; the triggering process carries on.
+In `->> #d e`, `->> @(x) e` and `->> repeat(n) @(x) e` the update is created when the
+delay ends or the last occurrence comes. Its record waits as that of `y <= #d v` does
+([scheduling](scheduling.md)), and no process hosts the wait: the triggering process
+carries on.
 
 ## Where the work is done
 
 Triggering and waiting are emitted into the generated code
-(`src/ir/llvm/Events.cpp`). The C runtime only allocates event objects and keeps
-the records that outlive a process: the pending chain, timers and
-subscriptions, and the dump registration. Generated code is already callable
+(`src/ir/llvm/sched/EventObjs.cpp`). The C runtime only allocates event objects and
+keeps the records that outlive a process: the updates of `->>` and the dump
+registration. Generated code is already callable
 from the runtime, because the timing wheel calls back into it when a timer
 expires, so the runtime never needs a "schedule this process" entry point of its
 own.
@@ -152,13 +151,9 @@ blocking the sender.
 - **Wake-list iteration reads `next` before waking a node**, because the woken
   process unlinks its own node. Keep that order even though the waker currently
   finishes first.
-- **The NBA-region drain uses its own wheel pointer.** The process-body wheel
-  value is stale there, so the shared fire routine takes the wheel as an
-  argument.
 - **The runtime's own records are collector roots.** The collector finds live
   objects by tracing from its roots, the references it knows are in use, so the
-  pending chain, `->> #d` timers, `->> @(x)` subscriptions and the dump have to
-  be among them, or an event only they refer to would be collected. A record that
+  updates of `->>` and the events a dump watches have to be among them, or an event only they refer to would be collected. A record that
   waits on an event as its control (`->> @(c) e`, `x <= @(c) v`) is the
   opposite case: it is released once `c` becomes unreachable, since nothing can
   trigger it any more.

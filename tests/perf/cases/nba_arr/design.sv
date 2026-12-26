@@ -1,5 +1,5 @@
 // Nonblocking writes to unpacked-array elements, 256 per clock: stresses the
-// array-NBA record path -- an rt_nba_arr_slot call and a record store per
+// array-NBA record path -- a record appended to the log of updates per
 // element write, then a per-record replay in the NBA region.
 // The register-NBA benches (regs/thunk_ff)
 // never touch this path.

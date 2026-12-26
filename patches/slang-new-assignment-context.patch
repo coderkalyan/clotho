@@ -1,0 +1,37 @@
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index 91608823d..fdab6daeb 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -668,6 +668,7 @@ error EmptyConcatNotAllowed "concatenation cannot be empty"
+ error TimingControlNotAllowed "timing control is not allowed in this context"
+ error NewArrayTarget "new array expression can only be used in an assignment to a dynamic array type"
+ error NewClassTarget "new class expression can only be used in an assignment to a class type"
++error NewNotInBlockingAssign "{} constructor can only be used in a variable declaration or untimed blocking procedural assignment"
+ error UnpackedConcatSize "array concatenation for {} requires {} elements but {} were provided"
+ error UnpackedConcatAssociative "array concatenations cannot be used for associative arrays"
+ error InvalidClassAccess "cannot access '{}' in {} with '.'"
+diff --git a/source/ast/expressions/AssignmentExpressions.cpp b/source/ast/expressions/AssignmentExpressions.cpp
+index ce6e371c6..8a3c0a530 100644
+--- a/source/ast/expressions/AssignmentExpressions.cpp
++++ b/source/ast/expressions/AssignmentExpressions.cpp
+@@ -384,6 +384,20 @@ Expression& AssignmentExpression::fromSyntax(Compilation& compilation,
+         }
+     }
+ 
++    if (!rhs->bad() &&
++        (rhs->kind == ExpressionKind::NewClass || rhs->kind == ExpressionKind::NewArray ||
++         rhs->kind == ExpressionKind::CopyClass) &&
++        (isNonBlocking || op || timingControl ||
++         rightExpr->kind == SyntaxKind::ParenthesizedExpression ||
++         !context.flags.has(ASTFlags::TopLevelStatement) ||
++         context.flags.has(ASTFlags::NonProcedural))) {
++        // LRM 7.5.1, Syntax 10-2, Syntax 10-3: class_new and dynamic_array_new are only valid in
++        // variable declaration assignments and untimed blocking procedural assignment statements.
++        auto kind = rhs->kind == ExpressionKind::NewArray ? "dynamic array"sv : "class"sv;
++        context.addDiag(diag::NewNotInBlockingAssign, rhs->sourceRange) << kind;
++        return badExpr(compilation, nullptr);
++    }
++
+     return fromComponents(compilation, op, assignFlags, lhs, *rhs, syntax.operatorToken.range(),
+                           timingControl, syntax.sourceRange(), context);
+ }

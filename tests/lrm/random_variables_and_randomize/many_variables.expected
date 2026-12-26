@@ -1,0 +1,7 @@
+initial: ok=20 kept:
+modes v0=1 v1=0 v5=1 v63=0 v64=0 v65=1 v69=0
+four off: ok=20 kept: v1 v63 v64 v69
+through a handle: ok=20 kept: v1 v63 v64 v69
+object off: ok=20 changed:
+v65 on: ok=20 changed: v65
+object on: ok=20 kept:

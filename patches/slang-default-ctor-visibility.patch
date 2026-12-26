@@ -1,0 +1,78 @@
+diff --git a/source/ast/symbols/ClassSymbols.cpp b/source/ast/symbols/ClassSymbols.cpp
+index 11ca1a9e7..ab6fc85bc 100644
+--- a/source/ast/symbols/ClassSymbols.cpp
++++ b/source/ast/symbols/ClassSymbols.cpp
+@@ -672,18 +672,24 @@ const Expression* ClassType::getBaseConstructorCall() const {
+     // it has no arguments or all of the arguments have default values.
+     // If our own constructor declares a 'default' arg then this requirement
+     // is removed since we will insert the appropriate call arguments automatically.
+-    if (baseConstructor && !callExpr && !constructorHasDefault) {
+-        for (auto arg : baseConstructor->as<SubroutineSymbol>().getArguments()) {
+-            if (!arg->getDefaultValue()) {
+-                auto& diag = context.addDiag(diag::BaseConstructorNotCalled,
+-                                             extendsClause.sourceRange());
+-                diag << name << baseClass->name;
+-                diag.addNote(diag::NoteDeclarationHere, baseConstructor->location);
+-                return nullptr;
++    if (baseConstructor && !callExpr) {
++        if (!constructorHasDefault) {
++            for (auto arg : baseConstructor->as<SubroutineSymbol>().getArguments()) {
++                if (!arg->getDefaultValue()) {
++                    auto& diag = context.addDiag(diag::BaseConstructorNotCalled,
++                                                 extendsClause.sourceRange());
++                    diag << name << baseClass->name;
++                    diag.addNote(diag::NoteDeclarationHere, baseConstructor->location);
++                    return nullptr;
++                }
+             }
+         }
+ 
+-        Lookup::ensureVisible(*baseConstructor, context, extendsClause.sourceRange());
++        // IEEE 1800-2023 8.17 NOTE 1, 8.18: a local base constructor stays inaccessible
++        // through `default`.
++        Lookup::ensureVisible(*baseConstructor, context,
++                              extendsClause.defaultedArg ? extendsClause.defaultedArg->sourceRange()
++                                                         : extendsClause.sourceRange());
+     }
+ 
+     baseConstructorCall = callExpr;
+diff --git a/source/ast/symbols/SubroutineSymbols.cpp b/source/ast/symbols/SubroutineSymbols.cpp
+index f301bb988..68df7cdcd 100644
+--- a/source/ast/symbols/SubroutineSymbols.cpp
++++ b/source/ast/symbols/SubroutineSymbols.cpp
+@@ -623,16 +623,19 @@ struct LocalVarCheckVisitor {
+ 
+         if constexpr (std::is_base_of_v<Expression, T>) {
+             if (ValueExpressionBase::isKind(expr.kind)) {
+-                if (auto sym = expr.getSymbolReference();
+-                    sym && sym->kind == SymbolKind::ClassProperty) {
+-                    checkVisibility(*sym, expr, sym->template as<ClassPropertySymbol>().visibility);
+-                }
++                if (auto sym = expr.getSymbolReference())
++                    checkVisibility(*sym, expr);
++            }
++            else if (expr.kind == ExpressionKind::MemberAccess) {
++                // IEEE 1800-2023 8.17: a local member reached through a handle still counts.
++                auto& member = expr.template as<MemberAccessExpression>().member;
++                checkVisibility(member, expr);
+             }
+             else if (expr.kind == ExpressionKind::Call) {
+                 auto& call = expr.template as<CallExpression>();
+                 if (!call.isSystemCall()) {
+                     auto& sub = *std::get<const SubroutineSymbol*>(call.subroutine);
+-                    checkVisibility(sub, expr, sub.visibility);
++                    checkVisibility(sub, expr);
+                 }
+             }
+ 
+@@ -642,8 +645,8 @@ struct LocalVarCheckVisitor {
+         }
+     }
+ 
+-    void checkVisibility(const Symbol& symbol, const Expression& expr, Visibility visibility) {
+-        if (visibility == Visibility::Local) {
++    void checkVisibility(const Symbol& symbol, const Expression& expr) {
++        if (Lookup::getVisibility(symbol) == Visibility::Local) {
+             auto& diag = scope.addDiag(diag::DefaultSuperArgLocalReference, syntax.sourceRange());
+             diag << argName << symbol.name;
+             diag.addNote(diag::NoteReferencedHere, expr.sourceRange);

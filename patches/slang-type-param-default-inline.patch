@@ -1,0 +1,93 @@
+diff --git a/source/ast/symbols/ClassSymbols.cpp b/source/ast/symbols/ClassSymbols.cpp
+index 37e55c9..7caa964 100644
+--- a/source/ast/symbols/ClassSymbols.cpp
++++ b/source/ast/symbols/ClassSymbols.cpp
+@@ -1058,6 +1058,14 @@ const Type* GenericClassDefSymbol::getSpecializationImpl(
+     SmallVector<const Symbol*> paramSymbols;
+     SmallVector<const ConstantValue*> paramValues;
+     SmallVector<const Type*> typeParams;
++    SmallVector<const Type*> altTypeParams;
++    const Symbol* selfDefaultOwner = nullptr;
++    bool selfDefaultConflict = false;
++    auto isInlineSyntax = [](const SyntaxNode* node) {
++        return node && (node->kind == SyntaxKind::StructType ||
++                        node->kind == SyntaxKind::UnionType ||
++                        node->kind == SyntaxKind::EnumType);
++    };
+     for (auto& decl : paramDecls) {
+         auto& param = paramBuilder.createParam(decl, *classType, instanceLoc);
+         if (paramBuilder.hasErrors()) {
+@@ -1078,27 +1086,60 @@ const Type* GenericClassDefSymbol::getSpecializationImpl(
+             }
+             else {
+                 auto& tps = sym.as<TypeParameterSymbol>();
+-                typeParams.push_back(&tps.targetType.getType().getCanonicalType());
++                // An unoverridden inline struct, union, or enum default is the same type
++                // across specializations that share all earlier parameters (IEEE 1800-2023 8.25).
++                // Deferring resolution also avoids elaborating the class before populate() sets
++                // its syntax.
++                bool isInlineDefault =
++                    !tps.targetType.getFlags().has(DeclaredTypeFlags::TypeOverridden) &&
++                    isInlineSyntax(tps.targetType.getTypeSyntax());
++                if (isInlineDefault) {
++                    typeParams.push_back(nullptr);
++                    altTypeParams.push_back(nullptr);
++                }
++                else {
++                    const Type& rt = tps.targetType.getType().getCanonicalType();
++                    typeParams.push_back(&rt);
++                    if (isInlineSyntax(tps.defaultValSyntax) &&
++                        rt.getSyntax() == tps.defaultValSyntax && rt.getParentScope() &&
++                        rt.getParentScope()->asSymbol().kind == SymbolKind::ClassType &&
++                        rt.getParentScope()->asSymbol().as<ClassType>().genericClass == this) {
++                        const Symbol* owner = &rt.getParentScope()->asSymbol();
++                        if (!selfDefaultOwner)
++                            selfDefaultOwner = owner;
++                        else if (selfDefaultOwner != owner)
++                            selfDefaultConflict = true;
++                        altTypeParams.push_back(nullptr);
++                    }
++                    else {
++                        altTypeParams.push_back(&rt);
++                    }
++                }
+             }
+         }
+     }
+ 
+     classType->genericParameters = paramSymbols.copy(comp);
+     if (!forceInvalidParams) {
+-        detail::ClassSpecializationKey key(paramValues.copy(comp), typeParams.copy(comp));
+-        if (classType->isUninstantiated) {
+-            // If we're in an uninstantiated scope we save this specialization
+-            // in a separate map so that we don't try to elaborate it further
+-            // and potentially cause spurious errors to be issued.
+-            auto [it, inserted] = uninstantiatedSpecMap.emplace(key, classType);
+-            if (!inserted)
+-                return it->second;
+-        }
+-        else {
+-            auto [it, inserted] = specMap.emplace(key, classType);
+-            if (!inserted)
++        auto& targetMap = classType->isUninstantiated ? uninstantiatedSpecMap : specMap;
++        auto copiedValues = paramValues.copy(comp);
++        // An explicit override naming an existing specialization's own inline default
++        // (e.g. S#(type(a.u))) matches the entry that keyed that default as nullptr.
++        if (selfDefaultOwner && !selfDefaultConflict) {
++            detail::ClassSpecializationKey altKey(copiedValues, altTypeParams.copy(comp));
++            if (auto it = targetMap.find(altKey);
++                it != targetMap.end() && it->second == selfDefaultOwner) {
+                 return it->second;
++            }
+         }
++
++        detail::ClassSpecializationKey key(copiedValues, typeParams.copy(comp));
++        // If we're in an uninstantiated scope we save this specialization
++        // in a separate map so that we don't try to elaborate it further
++        // and potentially cause spurious errors to be issued.
++        auto [it, inserted] = targetMap.emplace(key, classType);
++        if (!inserted)
++            return it->second;
+     }
+ 
+     // Not found, so this is a new entry. Fill in its members and store the

@@ -1,0 +1,36 @@
+diff --git a/include/slang/ast/types/Type.h b/include/slang/ast/types/Type.h
+index 64061cc..79ccfa7 100644
+--- a/include/slang/ast/types/Type.h
++++ b/include/slang/ast/types/Type.h
+@@ -286,7 +286,7 @@ public:
+ 
+     /// Determines whether instances with type arguments of this type and the given one can
+     /// be checked as one. Unlike isSameSpecialization the two must also read the same in
+-    /// $typename, except that structs and unions declared apart are compared field by field.
++    /// $typename.
+     bool isSameElaboration(const Type& rhs) const;
+ 
+     /// Gets a combination of flags for integral types; for non-integral types,
+diff --git a/source/ast/types/Type.cpp b/source/ast/types/Type.cpp
+index 773cba2..7cb0822 100644
+--- a/source/ast/types/Type.cpp
++++ b/source/ast/types/Type.cpp
+@@ -874,17 +874,8 @@ bool Type::isSameElaboration(const Type& rhs) const {
+     if (&l == &r)
+         return true;
+ 
+-    if (l.kind != r.kind)
+-        return false;
+-
+-    if (l.isStruct() || l.isUnion()) {
+-        return l.isSigned() == r.isSigned() &&
+-               haveSameFields(l, r, [](const Type& lf, const Type& rf) {
+-                   return lf.isSameElaboration(rf);
+-               });
+-    }
+-
+     // Matching types can differ in how $typename spells them.
++    // Structs and unions declared apart do not match (IEEE 1800-2023 6.22.1 d).
+     return l.isSameSpecialization(r) && l.toString() == r.toString();
+ }
+ 

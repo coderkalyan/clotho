@@ -1,0 +1,6 @@
+modes cyclic 0 1 static 0 1
+ok=16 others changed=66
+cyclic off: 5
+cyclic on: seen=ffff
+static off: 9
+static on: changed=1

@@ -5,8 +5,8 @@ obvious ones are the procedures: `initial`, `always`, `final`. A `fork` creates
 more of them at run time, as children of the process that executed it, and the
 built-in `process` class (LRM 9.7) lets code reflect on a process: ask for its
 status, wait for it, kill it, or suspend and resume it. `disable` (LRM 9.6.2)
-ends whatever is executing a named block or task, and `disable fork` and
-`wait fork` act on all of a process's descendants.
+ends whatever is executing a named block or task, `disable fork` acts on all of a
+process's descendants, and `wait fork` on its immediate children.
 
 It helps to keep two things apart: a *process* is a thread of execution, and a
 *body* is a piece of code that a thread runs. A procedure's body, each branch of
@@ -77,9 +77,25 @@ record.
 
 A function may fork too, but only `join_none` (LRM 13.4.4); the children belong
 to the calling process and start when it next blocks. LRM 13.4.4 also limits who
-may call such a function at all (not a static initializer, a continuous
-assignment, a `final` block, `$strobe`/`$monitor` or a DPI export). Clotho checks
-that once over the whole design's call graph after lowering.
+may call a function that forks, or schedules an event by `<=`, `->>` or a
+clocking drive (not a static initializer, a continuous assignment, a `final`
+block or `$strobe`/`$monitor`); a DPI export may not fork.
+
+One pass over the design's call graph after lowering (`check_schedules`,
+`ir/Schedules.cpp`) judges the calls such a thread makes. A call is certain to
+schedule when it runs however its body runs, and so does a scheduling statement
+in every function it can enter. "However its body runs" is read off the top-level
+statements, in order, up to the first that can leave the body or end the run; an
+`if`, a `case`, a loop or a `?:` operand is never part of it. A certain call is a
+compile-time error. Any other that may reach a scheduling statement is accepted
+and checked as it runs: around each call, the forbidden body names its thread in
+the wheel (`rt_caller_swap`), and each statement it may reach tests the name
+before it schedules anything (`rt_schedule_check`). Functions do not suspend, so
+one name for the running thread is enough; an event net, which runs inside
+another thread's write, takes the name off while it does. Only the bodies the
+call graph links this way carry either instruction. Lowering states on each
+process what thread it is (`Process::caller_kind`), and `ir/Schedules.h` says
+which statements and which threads the two errors are about.
 
 ## Bounding the scheduler's buffers
 
@@ -117,11 +133,24 @@ call, rather than as a global "current process" pointer. A global would have to
 be stored at every resume point, and one missed store gives a silently wrong
 identity.
 
-**The process tree.** A fork child links itself under its parent. When a thread
-finishes, it moves its own live children up to its parent before unlinking
-itself. So a thread has no live descendants exactly when its child list is
-empty: `wait fork` waits for that, and `kill` or `disable fork` can still reach
-a grandchild whose parent already finished, as LRM 9.6.3 requires.
+**The process tree.** A fork child links itself under the thread that forked it.
+`kill` and `disable fork` walk the whole subtree, finished threads included (LRM
+9.6.3, 9.7). `wait fork` waits for the immediate children only (LRM 9.6.1), so
+each block counts the children it forked that have not completed.
+
+A finished thread's block leaves the tree when it has no children. While it has
+some and a `process` object names it, it stays, because `kill` on that handle
+must end them. When no object names it, nothing can refer to it, and its
+children move up to its parent, marked as not counted there. A chain of threads
+that each fork the next and end therefore does not hold a block per ended
+thread. The blocks of the design's static processes are never freed and keep
+their children.
+
+**Waiting for a thread.** `await` links a node in the waiting frame into the
+target's waiter list. `wait fork` has one possible waiter, the thread itself,
+and uses its own field. Whoever completes takes the nodes off and wakes them; a
+woken waiter whose node is off the list is done and does not read the target's
+block again, which by then may belong to another thread.
 
 ## Ending a thread from outside
 
@@ -155,6 +184,23 @@ suspension point. Two mechanisms prevent the double wake.
 
 A killed thread's flag stays set forever, so no stale wait-list entry can wake
 it after its frame is gone.
+
+**A thread can also be marked while it runs**, by a `kill` it executes itself or
+that one of the functions, tasks or fork children it runs inline executes. So
+after a `kill`, and after a call that can reach a `kill` or `$exit` (a fact of
+the call graph; a virtual call can reach any override, and a DPI import any
+export), the body tests its mark and leaves. A function has the same exit for
+this as for `$finish`: its teardown, without the copy-out. Where a fork child can
+kill, all the children are created before any runs, so the walk marks the ones
+that have not started. A function called from code that no thread runs (a
+continuous assignment) is passed no control block and tests that first. A DPI
+export runs in the thread that called the import, whose control block the import
+call saves for it (LRM 35.8). A process that reaches `process::self` or
+`disable fork` through a call is a coroutine.
+
+An `expect` parks on a waiter list like `await`'s. A thread that leaves it by
+abort takes itself off, and the monitor runs an action block only while the list
+is not empty.
 
 **`kill` and `disable fork`** walk the target's subtree in the process tree,
 mark every live thread and force-wake it. **`disable` of a block or task**

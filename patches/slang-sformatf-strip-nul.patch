@@ -1,0 +1,13 @@
+diff --git a/source/ast/builtins/MiscSystemFuncs.cpp b/source/ast/builtins/MiscSystemFuncs.cpp
+index fcdb3f436..f01fb3103 100644
+--- a/source/ast/builtins/MiscSystemFuncs.cpp
++++ b/source/ast/builtins/MiscSystemFuncs.cpp
+@@ -63,6 +63,8 @@ public:
+         if (!result)
+             return nullptr;
+ 
++        // IEEE 1800-2023 6.16: a string value shall not contain "\0".
++        std::erase(*result, '\0');
+         return *result;
+     }
+ 

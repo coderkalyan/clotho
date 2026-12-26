@@ -1,0 +1,36 @@
+diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
+index 98e81d4..900dbde 100644
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -820,8 +820,17 @@ Expression& Expression::create(Compilation& compilation, const ExpressionSyntax&
+                 extraFlags |= ASTFlags::AssignmentAllowed;
+             }
+ 
+-            result = &create(compilation, *syntax.as<ParenthesizedExpressionSyntax>().expression,
+-                             context, extraFlags, assignmentTarget);
++            {
++                auto& inner = *syntax.as<ParenthesizedExpressionSyntax>().expression;
++                result = &create(compilation, inner, context, extraFlags, assignmentTarget);
++                // Preserve the syntax node of a call expanded from a let declaration or
++                // an assertion/let formal port instead of replacing it with the wrapper
++                // parentheses around the use (IEEE 1800-2023 11.12, 16.8.1).
++                if (result->syntax && result->syntax != &inner &&
++                    result->kind == ExpressionKind::Call) {
++                    return *result;
++                }
++            }
+             break;
+         case SyntaxKind::UnaryPlusExpression:
+         case SyntaxKind::UnaryMinusExpression:
+@@ -1014,6 +1023,11 @@ Expression& Expression::create(Compilation& compilation, const ExpressionSyntax&
+         default:
+             if (NameSyntax::isKind(syntax.kind)) {
+                 result = &bindName(compilation, syntax.as<NameSyntax>(), nullptr, nullptr, context);
++                // The syntax node might already be assigned when a let declaration or
++                // an assertion/let formal port expands in place (IEEE 1800-2023 11.12,
++                // 16.8.1). Return early to avoid overwriting that syntax node.
++                if (result->syntax)
++                    return *result;
+                 break;
+             }
+             else if (DataTypeSyntax::isKind(syntax.kind)) {

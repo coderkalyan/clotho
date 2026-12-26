@@ -202,7 +202,7 @@ struct Model {
         rt_gc_init(&cfg);
         // What generated code calls next: it resets the runtime's own records of
         // event objects, which name objects of whatever run came before.
-        rt_run_init(&pend_head);
+        rt_run_init(&pend_head, nullptr);
         for (uint32_t k = 0; k < kRoots; ++k) {
             root_obj[k]     = kNone;
             root_offsets[k] = 8 * k;
@@ -614,7 +614,7 @@ struct Heap {
         cfg.request_offset  = static_cast<int32_t>(rt_gc_mutator_request_offset());
         cfg.mutator_bytes   = static_cast<int32_t>(rt_gc_mutator_bytes());
         rt_gc_init(&cfg);
-        rt_run_init(&pend_head);
+        rt_run_init(&pend_head, nullptr);
         for (uint32_t k = 0; k < slots; ++k) {
             offsets[k] = 8 * k;
         }

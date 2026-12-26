@@ -1689,9 +1689,7 @@ int main(int argc, char** argv) {
     if (command == Command::Run) {
         const auto resolve = clotho::loc_resolver(result);
         const int  rc      = clotho::ir::run_jit(*result.module, tp, config, plusargs, resolve);
-        // run_jit returns a negative sentinel on setup failure; the design's own
-        // status passes through unchanged.
-        status = rc < 0 ? 1 : rc;
+        status = clotho::ir::process_status(rc);
     } else {
         status = write_artifact(result, emit, out, target_ptr, config, tp) ? 0 : 1;
     }

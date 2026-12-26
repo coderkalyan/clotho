@@ -1,0 +1,16 @@
+diff --git a/source/parsing/NumberParser.cpp b/source/parsing/NumberParser.cpp
+index 554cb41c9..f4b39ec80 100644
+--- a/source/parsing/NumberParser.cpp
++++ b/source/parsing/NumberParser.cpp
+@@ -254,6 +254,11 @@ Token NumberParser::finishValue(Token firstToken, bool singleToken, bool isNegat
+         if (!digits[0].isUnknown())
+             bits += (bitwidth_t)std::bit_width(digits[0].value);
+ 
++        // [5.7.1] An unsized number needs the width of its value, plus a sign bit if signed,
++        // so that its value is positive: 'sh8000_0000 is 2147483648 and 33 bits wide.
++        if (sizeBits == 0 && signFlag)
++            bits++;
++
+         if (bits > sizeBits) {
+             if (sizeBits == 0) {
+                 if (bits > SVInt::MAX_BITS) {

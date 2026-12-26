@@ -34,7 +34,8 @@ namespace {
 // coordinates of the root's storage: for a packed net, the bit within the
 // vector; for a fixed unpacked array of packed elements, `leaf ordinal * element
 // width + bit within the element`, leaves in row-major order (the backend's flat
-// array storage model). Mirrors the frontend's net_region_of.
+// array storage model). The frontend's Lowerer::net_bits answers the same question over the
+// AST, with its own numbering.
 //
 // `whole` marks a store whose bits cannot be pinned (a run-time index, an
 // unpacked-struct member): the caller then marks every bit driven. `empty` marks
@@ -518,7 +519,7 @@ struct Structural {
                 }
                 case Inst::Tag::TaskCallVirtual: {
                     const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(p.extra);
-                    call_actuals(ir, vci.func, vci.args, /*copy_out=*/true, &facts.writes);
+                    call_actuals(ir, vci.func, vci.actuals(), /*copy_out=*/true, &facts.writes);
                     break;
                 }
                 case Inst::Tag::Call: {
@@ -528,7 +529,7 @@ struct Structural {
                 }
                 case Inst::Tag::CallVirtual: {
                     const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(p.extra);
-                    call_actuals(ir, vci.func, vci.args, /*copy_out=*/false, nullptr);
+                    call_actuals(ir, vci.func, vci.actuals(), /*copy_out=*/false, nullptr);
                     break;
                 }
                 case Inst::Tag::StrobePend:
@@ -1015,12 +1016,9 @@ struct ValueSweep {
     // allowlist: a tag not named here is not assumed known.
     static bool known_four_state(Inst::Tag t) {
         switch (t) {
-            // LRM 6.16.9: atoi() and its kin return `integer` read from the
-            // string's characters, which hold no x or z.
+            // LRM 6.16.9: atoi() reads decimal digits only, which hold no x or z. The
+            // other atoi functions take x and z digits (5.7.1), so they are not listed.
             case Inst::Tag::StrAtoi:
-            case Inst::Tag::StrAtohex:
-            case Inst::Tag::StrAtooct:
-            case Inst::Tag::StrAtobin:
             // A string's bytes as a packed value: characters hold no x or z.
             case Inst::Tag::StrToPacked:
             // A real holds no x or z, so neither does the integer or bit pattern
@@ -1146,6 +1144,7 @@ struct ValueSweep {
                     break;
 
                 case Inst::Tag::ClassNew:
+                case Inst::Tag::ClassNewBare:
                     // The object handle is a 2-state 64-bit pointer; never x/z.
                     val_z[raw] = 0;
                     val_x[raw] = 0;
@@ -1504,7 +1503,7 @@ struct ValueSweep {
                     // only forgoes an optimization, never correctness.
                     const VirtualCallInfo        vci    = ir.extra_data<VirtualCallInfo>(p.extra);
                     const Function&              callee = m.function(vci.func);
-                    const std::span<const Index> args   = ir.region(vci.args);
+                    const std::span<const Index> args   = ir.region(vci.actuals());
                     for (size_t k = 0; k < args.size(); ++k) {
                         const ArgDir dir = callee.arg_dirs.empty() ? ArgDir::In : callee.arg_dirs[k];
                         if (dir != ArgDir::In) {
@@ -1619,6 +1618,7 @@ struct ValueSweep {
                 case Inst::Tag::Loop:
                 case Inst::Tag::Break:
                 case Inst::Tag::Continue:
+                case Inst::Tag::Attempt:
                 case Inst::Tag::NamedBlock:
                 case Inst::Tag::Disable:
                 case Inst::Tag::DisableRemote:
@@ -1631,6 +1631,7 @@ struct ValueSweep {
                 case Inst::Tag::StrobePend:
                 case Inst::Tag::ReactivePend:
                 case Inst::Tag::ExpectWait:
+                case Inst::Tag::ExpectWaiting:
                 case Inst::Tag::ExpectWake:
                 // Process control (LRM 9.7): a status word, a handle, or a
                 // statement -- all definite 2-state, none derived from an operand's
@@ -1666,7 +1667,10 @@ struct ValueSweep {
                 case Inst::Tag::UrandomRange:
                 case Inst::Tag::ObjRandom:
                 case Inst::Tag::ObjRandSeed:
+                case Inst::Tag::ClassReset:
                 case Inst::Tag::RandcNext:
+                case Inst::Tag::RandQuery:
+                case Inst::Tag::RandCtl:
                 case Inst::Tag::EventTrigger:
                 case Inst::Tag::EventTriggerNb:
                 case Inst::Tag::EventTriggerNbDelayed:
@@ -1684,15 +1688,14 @@ struct ValueSweep {
                 case Inst::Tag::StrCmp:
                 case Inst::Tag::StrICmp:
                 case Inst::Tag::StrRepl:
-                case Inst::Tag::TaggedFmtP:
                 case Inst::Tag::StrUpper:
                 case Inst::Tag::StrLower:
                 case Inst::Tag::StrSubstr:
-                case Inst::Tag::EnumName:
-                case Inst::Tag::ContainerFmtP:
+                case Inst::Tag::FormatP:
                 case Inst::Tag::StrFromPacked:
                 case Inst::Tag::StrToPacked:
                 case Inst::Tag::StrAppendPacked:
+                case Inst::Tag::StrAppendByte:
                 case Inst::Tag::StrAtoi:
                 case Inst::Tag::StrAtohex:
                 case Inst::Tag::StrAtooct:
@@ -2002,6 +2005,55 @@ std::vector<std::vector<Signal>> unit_twins(const Module& m) {
     return twins;
 }
 
+// DesignFacts::releasing_edges and releasing.
+void collect_releasing_edges(const Module& m, DesignFacts& facts) {
+    std::vector<std::array<bool, 3>>& edges = facts.releasing_edges;
+    edges.assign(m.signals().size(), {});
+    const auto add = [&](Signal sig, uint32_t edge) {
+        if (!m.signal(sig).is_event) {
+            edges[static_cast<uint32_t>(sig)][edge] = true;
+        }
+    };
+    const auto scan = [&](const Ir& ir) {
+        for (size_t k = 0; k < ir.inst_count(); ++k) {
+            const auto i = static_cast<Index>(k);
+            if (ir.tag(i) == Inst::Tag::StoreNbEvent) {
+                for (const IntraTrigger& t : ir.intra_trigs(ir.payload(i).op_extra.extra)) {
+                    add(t.signal, t.edge);
+                }
+            } else if (ir.tag(i) == Inst::Tag::EventTriggerNbEvent) {
+                const auto info = ir.extra_data<EventDetachInfo>(ir.payload(i).op_extra.extra);
+                add(info.signal, info.edge);
+            }
+        }
+    };
+    for (const Process& p : m.processes()) {
+        scan(p.ir);
+    }
+    for (uint32_t f = 0; f < m.function_count(); ++f) {
+        scan(m.function(static_cast<FunctionId>(f)).ir);
+    }
+    using Edges = std::array<bool, 3>;
+    join_instances_of_code(m, facts.unit_twins, edges, [](Edges x, const Edges& y) {
+        return Edges{ x[0] || y[0], x[1] || y[1], x[2] || y[2] };
+    });
+    // An event control on an expression waits for a net, which changes with the operands.
+    facts.releasing.assign(m.signals().size(), false);
+    for (size_t s = 0; s < facts.releasing.size(); ++s) {
+        facts.releasing[s] = edges[s] != std::array<bool, 3>{};
+    }
+    for (size_t k = 0; k < m.processes().size(); ++k) {
+        const Process& p = m.processes()[k];
+        if (p.event_net && std::ranges::any_of(facts.processes[k].body.writes,
+                                               [&](Signal s) { return facts.releasing[static_cast<uint32_t>(s)]; })) {
+            for (const WaitEvent& w : p.wait_events) {
+                facts.releasing[static_cast<uint32_t>(w.signal)] = true;
+            }
+        }
+    }
+    join_instances_of_code(m, facts.unit_twins, facts.releasing, [](bool x, bool y) { return x || y; });
+}
+
 // Join the per-instruction bits of the bodies a unit's instances may run as one
 // code (DesignFacts::process_values / function_values). The backend lowers a unit's
 // group or subroutine once and runs it in every instance whose lowering would be the
@@ -2125,7 +2177,7 @@ void join_twin_bodies(const Module& m, DesignFacts& facts) {
 std::vector<bool> collect_vif_nba(const Module& m) {
     std::vector<bool> vif_nba(m.signals().size(), false);
     bool              any  = false;
-    const auto        scan = [&](const Ir& ir, bool whole_body_is_vif) {
+    const auto        scan = [&](const Ir& ir) {
         for (size_t k = 0; k < ir.inst_count(); ++k) {
             const auto idx      = static_cast<Index>(k);
             const bool deferred = ir.tag(idx) == Inst::Tag::StoreNbDelay || ir.tag(idx) == Inst::Tag::StoreNbEvent;
@@ -2139,22 +2191,15 @@ std::vector<bool> collect_vif_nba(const Module& m) {
             if (ir.tag(r.root) == Inst::Tag::IfaceSignal) {
                 vif_nba[static_cast<uint32_t>(
                   ir.extra_data<IfaceMember>(ir.payload(r.root).op_extra.extra).signal.rep)] = true;
-                any = true;
-                continue;
-            }
-            // Inside handle-dispatched subroutines, bare member references are handle writes.
-            if (whole_body_is_vif && ir.tag(r.root) == Inst::Tag::Signal) {
-                vif_nba[static_cast<uint32_t>(ir.payload(r.root).signal)] = true;
-                any                                                       = true;
+                any                                                                          = true;
             }
         }
     };
     for (const Process& pr : m.processes()) {
-        scan(pr.ir, /*whole_body_is_vif=*/false);
+        scan(pr.ir);
     }
     for (size_t f = 0; f < m.function_count(); ++f) {
-        const Function& fn = m.function(static_cast<FunctionId>(f));
-        scan(fn.ir, fn.takes_iface_ctx);
+        scan(m.function(static_cast<FunctionId>(f)).ir);
     }
     if (any) {
         spread_over_vif_members(m, vif_nba, std::logical_or<bool>{});
@@ -2337,6 +2382,7 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
 
     // ---- Instances of one unit. ----
     facts.unit_twins = unit_twins(m);
+    collect_releasing_edges(m, facts);
 
     // ---- Virtual interface reach. ----
     facts.vif_reachable = vif_reachable(m);
@@ -2407,21 +2453,15 @@ DesignFacts analyze(const Module& m, AnalyzeOptions options) {
         }
     }
 
-    // Seed 9: a virtual call runs whichever override its dispatch picks (LRM 8.20,
-    // 8.26), so the sweep cannot follow its actuals into one body: every function a
-    // vtable or an interface-class table names may be entered with x and z in any
-    // 4-state input, inout or ref formal.
+    // Seed 9: a dispatched call runs whichever body it picks (LRM 8.20, 8.26, 25.9), so the
+    // sweep cannot follow its actuals into one body: every function a dispatch can run may
+    // be entered with x and z in any 4-state input, inout or ref formal.
     std::vector<bool> dispatch_target(nfn, false);
-    for (const ClassDesc& cd : m.class_descs()) {
-        for (const FunctionId f : cd.slots) {
+    m.for_each_dispatched([&](FunctionId f) {
+        if (f != m.iface_unreachable) {
             dispatch_target[static_cast<uint32_t>(f)] = true;
         }
-        for (const FunctionId f : cd.iface_slots) {
-            if (f != m.iface_unreachable) {
-                dispatch_target[static_cast<uint32_t>(f)] = true;
-            }
-        }
-    }
+    });
     for (uint32_t f = 0; f < nfn; ++f) {
         if (!dispatch_target[f]) {
             continue;

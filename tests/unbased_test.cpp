@@ -66,6 +66,34 @@ TEST_CASE("an unsized x or z literal connected to a wide port fills the port") {
     )") == "xxxxxxxxxxxxxxxxxxxxxxxxx zzzzzzzzzzzzzzzzzzzzzzzzz\n");
 }
 
+// LRM 5.7.1: an unsized number that requires more than 32 bits has at least the minimum width
+// for its value, including a sign bit if signed. So an unsized signed based number with bit 31
+// set is positive and 33 bits wide, and 'sh7fff_ffff (which fits 32 bits with its sign bit) is
+// still 32. The decimal and octal forms follow the same rule, and so does a value above 64 bits.
+TEST_CASE("an unsized signed based literal is positive and as wide as its value plus a sign bit") {
+    const std::string out = run_capture(R"(
+        module m;
+            longint v;
+            initial begin
+                v = 'sh8000_0000;                        $display("%0d", v);
+                $display("%0d", $bits('sh8000_0000));
+                $display("%0d", -'sh8000_0000);
+                $display("%0d", 'sh8000_0000 + 1);
+                $display("%0d", $bits('sh7fff_ffff));
+                $display("%0d", 'sh7fff_ffff);
+                $display("%0d", 'sh1_0000_0000_0000_0000);
+                $display("%0d", $bits('sd4294967295));
+                $display("%0d", 'sd4294967295);
+                $display("%0d", $bits('so37777777777));
+                $display("%0d", 'so37777777777);
+                $display("%0d", 'h8000_0000);
+            end
+        endmodule
+    )");
+    CHECK(out == "2147483648\n33\n-2147483648\n2147483649\n32\n2147483647\n"
+                 "18446744073709551616\n33\n4294967295\n33\n4294967295\n2147483648\n");
+}
+
 // An untyped parameter whose value is unsized takes an implementation-dependent
 // width of at least 32 bits (LRM 6.20.2), although `'1` alone is one bit wide in
 // a self-determined context (5.7.1). docs/LRM_NOTES.md note 45.

@@ -42,10 +42,9 @@ struct Specialized {
     std::string_view name;
     unsigned         descriptor_param;
 };
-constexpr std::array<Specialized, 3> kSpecialized = {
+constexpr std::array<Specialized, 2> kSpecialized = {
     Specialized{ "rt_queue_insert", 1 },
     Specialized{ "rt_queue_delete_idx", 1 },
-    Specialized{ "rt_queue_append_range", 2 },
 };
 
 // The calls that encode a key by a table, with the table's parameter.

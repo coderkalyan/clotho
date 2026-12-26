@@ -102,14 +102,29 @@ double rng_uniform(uint32_t& seed) {
     return (b - a) * (c - 1.0) + a;
 }
 
+// A real draw truncated toward zero, limited to the int32 range. Annex N's C leaves
+// the conversion of a larger value undefined, so it saturates, as rtl_dist_uniform
+// keeps its result within its bounds (LRM 20.14.2). Not a number, which $dist_erlang
+// computes for a mean of 0, gives 0.
+int32_t saturate_int32(double v) {
+    return std::isnan(v) ? 0 : static_cast<int32_t>(std::clamp(v, -2147483648.0, 2147483647.0));
+}
+
+// Annex N's conversion in rtl_dist_uniform and $random: truncate toward zero, and one
+// lower for any negative value, integral or not. uniform() can slightly exceed its
+// upper bound, so a draw over any range that ends near the largest integer can reach
+// 2^31.
+int32_t annex_floor(double r) {
+    return saturate_int32(r >= 0 ? r : r - 1);
+}
+
 // One $random draw off `seed`: advance the generator (mutating `seed`) and take
 // rtl_dist_uniform's INT32_MIN/INT32_MAX branch — renormalize the uniform across
 // the full 32-bit span, then floor toward negative infinity.
 int32_t rng_draw(uint32_t& seed) {
     double r = (rng_uniform(seed) + 2147483648.0) / 4294967295.0;
     r        = r * 4294967296.0 - 2147483648.0;
-    const long i = r >= 0 ? static_cast<long>(r) : static_cast<long>(r - 1);
-    return static_cast<int32_t>(i);
+    return annex_floor(r);
 }
 
 } // namespace
@@ -150,12 +165,6 @@ double dist_uniform_real(int32_t* seed, int32_t start, int32_t end) {
     double unit = static_cast<double>(std::bit_cast<float>((state >> 9) | 0x3f800000u));
     unit        = unit + unit * epsilon;
     return (high - low) * (unit - 1.0) + low;
-}
-
-// Annex N's conversion of a real draw to an integer: truncate toward zero, and
-// one lower for any negative value, integral or not.
-int32_t annex_floor(double r) {
-    return r >= 0 ? static_cast<int32_t>(r) : static_cast<int32_t>(r - 1);
 }
 
 // $dist_uniform: an integer in [start, end] from one real draw. The draw's span
@@ -242,10 +251,7 @@ double dist_erlang_real(int32_t* seed, int32_t k, int32_t mean) {
 
 // Round-half-away-from-zero to int32, matching the reference rtl_dist_* wrappers.
 int32_t dist_round(double r) {
-    if (r >= 0) {
-        return static_cast<int32_t>(r + 0.5);
-    }
-    return -static_cast<int32_t>(-r + 0.5);
+    return saturate_int32(r >= 0 ? r + 0.5 : r - 0.5);
 }
 
 // Pack the updated seed (high 32) with the signed integer draw (low 32).

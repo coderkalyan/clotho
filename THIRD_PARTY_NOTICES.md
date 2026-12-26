@@ -56,7 +56,7 @@ not. An executable prints the runtime's license and both notices for
 `--licenses` (`src/runtime/exe-notices.txt`).
 
 `clotho` also embeds, and links into every executable, files from the toolchain
-it was built with (docs/design/executables.md):
+it was built with:
 
 | Component | License | Notice in an executable |
 |---|---|---|

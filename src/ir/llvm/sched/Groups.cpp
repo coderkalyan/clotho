@@ -341,8 +341,8 @@ void DesignEmitter::compute_fusion_groups() {
     // Bodies reaching $urandom cannot be thunks (no frame for RNG state).
     // Reactive-home processes cannot be thunks (bit 0 and bit 1 tags are mutually exclusive).
     const auto thunkable = [&](uint32_t k) {
-        return sched_state_.event_net[k] || (config_.thunk && facts_.processes[k].simple_always &&
-                                             !all[k].reactive_home && !queries_->proc_draws_rng(k));
+        return sched_state_.event_net[k] || (config_.thunk && needs_no_thread(k) && !all[k].reactive_home &&
+                                             !queries_->proc_draws_rng(k));
     };
 
     // Group size is capped; schedule group row counts are not.
@@ -426,7 +426,7 @@ void DesignEmitter::compute_fusion_groups() {
             bool           simple = config_.fuse && !sched_state_.event_net[u.procs.front()[o]];
             bool           thunk  = true;
             for (const auto& pj : u.procs) {
-                simple = simple && facts_.processes[pj[o]].simple_always && !facts_.processes[pj[o]].gen_counter;
+                simple = simple && needs_no_thread(pj[o]) && !facts_.processes[pj[o]].gen_counter;
                 thunk  = thunk && thunkable(pj[o]);
             }
             u.thunk[o] = thunk ? 1 : 0;
@@ -684,19 +684,22 @@ void DesignEmitter::compute_fusion_groups() {
     build_sched_groups(pos);
 }
 
-// Only non-comb thunk groups share a schedule group, and event nets only with each other.
+// Only non-comb thunk groups share a schedule group. Event nets share one only with each other, and
+// only if the NBA region holds the evaluation of both or of neither.
 void DesignEmitter::build_sched_groups(const std::vector<uint32_t>& pos) {
     const auto all = mod_.processes();
     sched_state_.sched.clear();
     sched_state_.sched_of.assign(sched_state_.groups.size(), 0);
-    std::map<std::tuple<EventSet, bool, bool, bool>, uint32_t> shared;
+    std::map<std::tuple<EventSet, bool, bool, bool, bool>, uint32_t> shared;
     for (uint32_t g = 0; g < sched_state_.groups.size(); ++g) {
         const Process& front = all[sched_state_.groups[g].front()];
         if (sched_state_.thunk_group[g] && !sched_state_.group_comb[g] && !sched_state_.group_events[g].empty()) {
-            auto key = std::make_tuple(canonical_events(sched_state_.group_events[g]),
-                                       front.self_start,
-                                       front.reactive_home,
-                                       static_cast<bool>(sched_state_.event_net[sched_state_.groups[g].front()]));
+            auto key =
+              std::make_tuple(canonical_events(sched_state_.group_events[g]),
+                              front.self_start,
+                              front.reactive_home,
+                              static_cast<bool>(sched_state_.event_net[sched_state_.groups[g].front()]),
+                              static_cast<bool>(sched_state_.event_net_in_pass[sched_state_.groups[g].front()]));
             const auto [it, fresh] = shared.try_emplace(std::move(key), static_cast<uint32_t>(sched_state_.sched.size()));
             if (!fresh) {
                 sched_state_.sched[it->second].rows.push_back(g);

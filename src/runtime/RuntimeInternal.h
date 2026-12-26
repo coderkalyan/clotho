@@ -30,8 +30,10 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <optional>
 #include <queue>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -76,13 +78,24 @@ static_assert(alignof(rt_timer) == alignof(clotho::Timer));
 static_assert(offsetof(rt_timer, next) == offsetof(clotho::Timer, next));
 static_assert(offsetof(rt_timer, on_expire) == offsetof(clotho::Timer, on_expire));
 
-// rt_wheel is opaque inline storage the caller owns; the wheel is constructed in
+// What one simulation's rt_wheel holds.
+struct WheelState {
+    RuntimeWheel wheel;
+    // The running thread, when it may not schedule an event (rt_caller_swap).
+    const rt_caller* caller = nullptr;
+};
+
+// rt_wheel is opaque inline storage the caller owns; the state is constructed in
 // place by rt_wheel_init. The storage must be big and aligned enough to hold it.
-static_assert(sizeof(RuntimeWheel) <= sizeof(rt_wheel));
-static_assert(alignof(RuntimeWheel) <= alignof(rt_wheel));
+static_assert(sizeof(WheelState) <= sizeof(rt_wheel));
+static_assert(alignof(WheelState) <= alignof(rt_wheel));
+
+inline WheelState* state_of(rt_wheel* w) {
+    return reinterpret_cast<WheelState*>(w->storage);
+}
 
 inline RuntimeWheel* unwrap(rt_wheel* w) {
-    return reinterpret_cast<RuntimeWheel*>(w->storage);
+    return &state_of(w)->wheel;
 }
 
 // -- $timeformat / %t state --
@@ -106,10 +119,12 @@ struct TimeFormat {
 // NOTE: Globals with a non-trivial destructor are declared `extern` here and
 // defined in one .cpp. As `inline` variables, clang guards their initialization
 // with __cxa_guard_acquire, which an executable's runtime does not link (no C++
-// library; docs/design/executables.md).
+// library).
 extern TimeFormat timeformat;
 
+void render_fs(std::string& out, unsigned __int128 fs, bool negative);
 void render_time(std::string& out, uint64_t ticks, bool negative);
+void render_time_real(std::string& out, double ticks);
 
 [[noreturn]] void format_fatal(const std::string& what);
 
@@ -121,6 +136,7 @@ void render_time(std::string& out, uint64_t ticks, bool negative);
 // text in hand. Reported in the ordinary located-fatal shape (headline, source
 // caret, simulation time) and defined with that block below.
 [[noreturn]] void dynfmt_fatal(const rt_fmt_dyn* dyn, const std::string& what);
+void              dynfmt_warn(const rt_fmt_dyn* dyn, const std::string& what);
 
 // A specifier rendered back as source text, so a dynfmt_fatal headline can name
 // the conversion the format asked for.
@@ -176,32 +192,143 @@ int64_t sat_round_i64(double v);
 
 int64_t integral_time_ticks(const rt_arg& a, uint64_t mul);
 
-int64_t real_time_ticks(double v, uint64_t mul);
-
 const rt_arg& coerce_dyn_arg(const rt_arg& a, char conv, CoercedArg& scratch, const rt_fmt_dyn* dyn);
 
 void render_p_scalar(std::string& out, const rt_arg& a);
+
+// Append the `n` bytes at `p` as a string literal (LRM 5.9), as `%p` prints a string.
+void append_quoted(std::string& out, const char* p, uint64_t n);
 
 void render(std::string& out, std::string_view fmt, uint32_t argc, const rt_arg* argv, const rt_fmt_dyn* dyn = nullptr);
 
 // One channel or FD: its stream, null when not open, and the errno its most recent
 // operation left, 0 for none (LRM 21.3.7).
+//
+// Every read, write and repositioning of `file` goes through this, because C
+// libraries differ in what they do on their own. C leaves a read after a write
+// undefined, and the reverse, without a call between them (C23 7.23.5.3); they
+// disagree on the position of a stream opened for append; and on pushed back
+// characters, which are therefore kept here rather than given to ungetc. The end of
+// file is kept here too, because C's indicator is also cleared by the calls made
+// only to change direction.
+//
+// The position is that of the next character read or written (LRM 21.3.5). Output
+// moves it, and so is a repositioning, which drops pushed back characters. $ungetc
+// is part of reading, so the change to output is the one place where a write drops
+// them. An operation the file's type does not allow changes nothing. A pipe has no
+// position, so its pushed back characters stay for the next read.
 struct Stream {
     std::FILE* file  = nullptr;
     int        error = 0;
     // Whether an operation failed since the last read, which may have left the stream's
     // error indicator set.
-    bool stale = false;
+    bool stale    = false;
+    bool readable = true;
+    bool writable = true;
+    bool append   = false; // all output goes to the end of the file (LRM 21.3.5)
+    bool eof      = false; // $feof: a read reached the end (LRM 21.3.8)
+    enum class Access : uint8_t { Positioned, Read, Wrote } last = Access::Positioned;
+    std::string pushed; // by $ungetc, the last one to be read first
 
     void record(int code) {
         error = code;
         stale = stale || code != 0;
     }
+
+    // The next character, or EOF.
+    int get() {
+        if (!readable) {
+            return std::fgetc(file); // fails
+        }
+        enter(Access::Read);
+        if (!pushed.empty()) {
+            const auto c = static_cast<unsigned char>(pushed.back());
+            pushed.pop_back();
+            return c;
+        }
+        const int c = std::fgetc(file);
+        eof         = eof || (c == EOF && std::feof(file) != 0);
+        return c;
+    }
+
+    // Changes between input and output, with the call C needs in between (C23
+    // 7.23.5.3). Output after input, or to an append file, first moves to where it
+    // goes; any other output is already there, and a move would take stdout, which
+    // two Streams and child processes write, back to where the library last saw it.
+    void enter(Access next) {
+        if (last == next) {
+            return;
+        }
+        if (next == Access::Wrote && (append || last == Access::Read)) {
+            reposition(0, append ? SEEK_END : SEEK_CUR); // fails on a pipe
+        } else if (next == Access::Read && last == Access::Wrote) {
+            std::fflush(file);
+        }
+        last = next;
+    }
+
+    void unget(int c) {
+        enter(Access::Read);
+        pushed.push_back(static_cast<char>(c));
+        std::clearerr(file); // no longer at the end of the file
+        eof = false;
+    }
+
+    // The offset of the next character: one less for each pushed back, and not below 0.
+    // Negative, with errno set, where the file has no position.
+    long tell() const {
+        const long pos = std::ftell(file);
+        return pos < 0 ? pos : std::max(pos - static_cast<long>(pushed.size()), 0L);
+    }
+
+    // As fseek, from the position tell() gives: $fseek and $rewind.
+    bool seek(long offset, int whence) {
+        if (!reposition(offset, whence)) {
+            return false;
+        }
+        eof = false;
+        return true;
+    }
+
+    // Moves the position. A success drops the pushed back characters.
+    bool reposition(long offset, int whence) {
+        if (whence == SEEK_CUR && !pushed.empty()) {
+            const long pos = tell();
+            if (pos < 0) {
+                return false;
+            }
+            offset += pos;
+            whence = SEEK_SET;
+        }
+        if (std::fseek(file, offset, whence) != 0) {
+            return false;
+        }
+        pushed.clear();
+        last = Access::Positioned;
+        return true;
+    }
+
+    // Writes at tell(), or at the end of a file opened for append; -> 0, or the errno.
+    int write(std::string_view out) {
+        if (out.empty()) {
+            return 0;
+        }
+        if (writable) {
+            enter(Access::Wrote);
+        }
+        return std::fwrite(out.data(), 1, out.size(), file) != out.size() ? errno : 0;
+    }
+
+    // -> 0, or the errno. There is nothing to write out on a stream that cannot be
+    // written or was last read, and C leaves flushing those undefined.
+    int flush() {
+        return writable && last != Access::Read && std::fflush(file) != 0 ? errno : 0;
+    }
 };
 
 // MCD channels indexed by bit position; [0] is the preopened standard output. A
 // one-argument $fopen claims the lowest free channel in [1, 30].
-inline std::array<Stream, 31> mcd_channels{};
+extern std::array<Stream, 31> mcd_channels;
 
 // FD streams indexed by (descriptor & ~kFdBit); [0]/[1]/[2] are stdin/stdout/
 // stderr. A closed slot is reused before the vector grows.
@@ -214,6 +341,7 @@ inline int zero_fd_error = 0;
 void io_ensure_init();
 
 std::string unpack_ascii(const char* buf, uint32_t len);
+std::string unpack_string(const char* buf, uint32_t len);
 
 // -- SystemVerilog string representation --
 //
@@ -233,8 +361,8 @@ std::string unpack_ascii(const char* buf, uint32_t len);
 //
 // The length is explicit (O(1) str_len) and authoritative; a NUL terminator is
 // ALSO maintained at byte[len] so str_data() is a valid C string (C interop /
-// DPI). A string variable holds no NUL (LRM 6.16, store_string_value), but the
-// temporary that carries text to an array of byte may — only a C-string *view*
+// DPI). A string variable holds no NUL (LRM 6.16, store_string_value), but a
+// temporary that carries text to or from an array of byte may — only a C-string *view*
 // truncates at the first; every clotho op uses the length. A heap buffer never
 // shrinks back to inline —
 // the capacity is kept for reuse so reassignment in a loop stops allocating.
@@ -348,16 +476,20 @@ inline uint64_t xoshiro_next(uint64_t* s) {
 }
 
 // The single active $monitor (LRM 21.2.2): its body's ramp function pointer and
-// the record of the instance the body belongs to (its first argument), the enable
-// flag, and the image of the argument values at the last emit, for change
-// detection (monitor_key_image). `primed` is false until the first emit (or after
-// a re-arm), forcing that first print.
+// the record of the instance the body belongs to (its first argument), the monitor
+// flag (LRM 21.2.3, on at the beginning of simulation), and the image of the
+// argument values at the last display, for change detection (monitor_key_image).
+// `primed` is false until the first display of a list, forcing that first print.
+// `immediate` marks the display of the body $monitoron runs; `rebase` says that
+// display turned the flag on from off and so sets the baseline (rt_monitor_emit).
 struct MonitorState {
-    void*       ramp    = nullptr;
-    void*       record  = nullptr;
-    bool        enabled = false;
-    bool        has     = false;
-    bool        primed  = false;
+    void*       ramp      = nullptr;
+    void*       record    = nullptr;
+    bool        enabled   = true;
+    bool        has       = false;
+    bool        primed    = false;
+    bool        immediate = false;
+    bool        rebase    = false;
     std::string last;
 };
 extern MonitorState g_monitor;
@@ -369,8 +501,17 @@ extern MonitorState g_monitor;
 extern std::vector<void*> g_strobe_queue;
 inline size_t             g_strobe_read = 0;
 
+double text_to_real(const char* first, const char* last);
+
+void real_to_words(double v, uint64_t* out, uint32_t words);
+
+double wide_to_double(const uint64_t* val, uint32_t width, bool is_signed);
+float  wide_to_float(const uint64_t* val, uint32_t width, bool is_signed);
+
+// LRM 21.3.4.3 a): blanks, tabs, newlines and formfeeds. A carriage return is part of a newline, and a
+// vertical tab is no white space (docs/LRM_NOTES.md, note 69).
 inline bool scan_ws(int c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
 }
 
 void append_finish_time(std::string& out, uint64_t now);
@@ -514,33 +655,65 @@ extern std::vector<std::string> g_plusargs;
 
 size_t shortest_double(char* out, double d);
 
+// ---- The nonblocking updates (Scheduler.cpp) ----
+//
+// Calls `visit` on every record that is a root: those in the log, oldest first, and those that
+// wait for a delay or for an edge of a variable.
+void nba_visit(void (*visit)(rt_nba_rec* rec));
+
+// ---- randomize() sessions (Randomize.cpp) ----
+
+void rand_reset();
+// The objects of the calls in progress.
+void rand_gc_roots(void (*visit)(void* handle));
+
 // ---- Event objects the runtime keeps alive (Scheduler.cpp) ----
 //
-// Calls `visit` on every event handle held where the collector does not scan: the
-// NBA pending chain, the `->> #d e` timers, the `->> @(x) e` subscriptions on a
-// signal and the events a dump watches. The collector marks each as a root.
+// Calls `visit` on every event handle held where the collector does not scan: the chain of
+// event_pend and the events a dump watches. The collector marks each as a root.
 void event_gc_roots(void (*visit)(void* handle));
 
-// What waits on an event object is reachable only while that event is: the event a
-// `->> @(e) f` would trigger, and the value a `x <= @(e) v` staged. For every
-// control event `reached` accepts, calls `visit` on the first and `scan` on the
-// record of the second. Marking one of them can make another control reachable, so
-// the collector repeats this until it marks nothing.
-void event_gc_waiting(bool (*reached)(void* handle), void (*visit)(void* handle),
-                      void (*scan)(const uint8_t* base, uint64_t bytes));
+// An update that waits for event objects alone is reachable only while one of them is. Calls
+// `visit` on the records that wait for an event `reached` accepts. Marking what they hold can make
+// another event reachable, so the collector repeats this until it marks nothing.
+void event_gc_waiting(bool (*reached)(void* handle), void (*visit)(rt_nba_rec* rec));
 
 // Called once marking is complete: drops what waits on a control event `reached`
 // rejects, which nothing can trigger again.
 void event_gc_release_dead(bool (*reached)(void* handle));
 
-// Trigger the event object `handle` as `->> e` does (LRM 15.5.1): link it onto the NBA
-// pending chain, whose drain fires it. The store-for-store twin of what
-// ir/llvm/Events.cpp emits (emit_event_pend), for the one trigger that does not come
-// from generated code: the collector clearing a weak reference a `wait` reads.
+// Links the event object `handle` onto the chain of events that the collection in progress
+// triggers: those a `wait` for a weak reference it clears reads. The generated code of the
+// safepoint triggers them once it is done (ir/llvm/GcEmit.cpp).
 void event_pend(void* handle);
 
 // Keep `e` alive for the rest of the run. The dump points at its trigger tick.
 void event_keep(rt_event* e);
+
+// Queue.cpp. Grow the ring, if it has to, so that it holds `need` elements.
+void queue_reserve(rt_queue* h, uint64_t need, uint64_t stride, const rt_alloc_site* site);
+
+// Containers.cpp. Default-constructs elements [first, count) of `buf`, rooting `buf`
+// while constructing elements that allocate from the collector.
+void elem_init_unpublished(const rt_elem_ops* o, uint8_t* buf, uint64_t first, uint64_t count);
+
+// Hand what `src` owns to `dst`, which gives up what it had, and leave `src` empty. A
+// nonblocking assignment commits this way: its value was deep-copied into `src` in the
+// Active region, so the NBA region makes no second copy. Both containers changed, so both
+// epochs advance, `dst`'s in `clear_handle`, which empties a container and frees its buffer.
+template<typename Handle, typename Clear>
+void move_contents(Handle* dst, Handle* src, Clear clear_handle) {
+    if (dst == src) {
+        return;
+    }
+    clear_handle(dst);
+    const uint64_t dst_epoch = dst->epoch;
+    const uint64_t src_epoch = src->epoch;
+    *dst                     = *src;
+    dst->epoch               = dst_epoch;
+    *src                     = Handle{};
+    src->epoch               = src_epoch + 1;
+}
 
 } // namespace rt_internal
 

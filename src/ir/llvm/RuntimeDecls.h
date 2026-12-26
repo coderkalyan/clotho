@@ -78,9 +78,8 @@ struct RuntimeDecls {
 
     llvm::ArrayType*      program_inst_live_arr_ty = nullptr;
 
-    llvm::GlobalVariable* program_root_gv          = nullptr;
-
-    llvm::ArrayType*      program_root_arr_ty      = nullptr;
+    // Per program instance, the control blocks of its `initial`s.
+    llvm::GlobalVariable* program_initials_gv = nullptr;
 
     // Per-group generation globals of a group that belongs to no instance, created
     // lazily; an instance's groups keep theirs in its record (RecordPart::DeferGeneration).
@@ -119,11 +118,6 @@ struct RuntimeDecls {
     // The shared timer callback, built once per module.
     llvm::Function*                     enqueue_fn        = nullptr;
 
-    // JIT-local forwarders for the two native wheel-expiry callbacks.
-    llvm::Function*                     intra_cb_tramp    = nullptr;
-
-    llvm::Function*                     inertial_cb_tramp = nullptr;
-
     llvm::Function*                     active_next_fn    = nullptr;
 
     EventNetFns event_net_fns;
@@ -135,8 +129,8 @@ struct RuntimeDecls {
     // one slot per process is enough.
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> expect_queue;
 
-    // One thunk for all detached `->> #d e` events (clotho.ev_delay); the timer node carries the handle.
-    llvm::Function*                                    event_delay_thunk = nullptr;
+    // Performs an update that triggers an event (clotho.nba.event).
+    llvm::Function* event_commit = nullptr;
 
     llvm::Function* run_once_fn = nullptr;
 

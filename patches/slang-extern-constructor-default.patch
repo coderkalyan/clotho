@@ -1,0 +1,44 @@
+diff --git a/source/ast/Scope.cpp b/source/ast/Scope.cpp
+index 6545485a1..cdc3eca24 100644
+--- a/source/ast/Scope.cpp
++++ b/source/ast/Scope.cpp
+@@ -453,10 +453,16 @@ void Scope::addMembers(const SyntaxNode& syntax) {
+                 addMember(*subroutine);
+             break;
+         }
+-        case SyntaxKind::ClassMethodPrototype:
+-            addMember(
+-                MethodPrototypeSymbol::fromSyntax(*this, syntax.as<ClassMethodPrototypeSyntax>()));
++        case SyntaxKind::ClassMethodPrototype: {
++            // Constructors need to be deferred because they may need to
++            // inherit arguments from their base class.
++            auto& cmps = syntax.as<ClassMethodPrototypeSyntax>();
++            if (cmps.prototype->name->getLastToken().kind == TokenKind::NewKeyword)
++                addDeferredMembers(syntax);
++            else
++                addMember(MethodPrototypeSymbol::fromSyntax(*this, cmps));
+             break;
++        }
+         case SyntaxKind::ElabSystemTask:
+             addMember(
+                 ElabSystemTaskSymbol::fromSyntax(compilation, syntax.as<ElabSystemTaskSyntax>()));
+@@ -1160,6 +1166,11 @@ void Scope::elaborate() const {
+                     insertMember(subroutine, symbol, true);
+                 break;
+             }
++            case SyntaxKind::ClassMethodPrototype:
++                insertMember(&MethodPrototypeSymbol::fromSyntax(
++                                 *this, member.node.as<ClassMethodPrototypeSyntax>()),
++                             symbol, true);
++                break;
+             case SyntaxKind::EnumType:
+             case SyntaxKind::UserDefinedNetDeclaration:
+             case SyntaxKind::DataDeclaration:
+@@ -1526,6 +1537,7 @@ static size_t countMembers(const SyntaxNode& syntax) {
+         case SyntaxKind::ModuleDeclaration:
+         case SyntaxKind::ProgramDeclaration:
+         case SyntaxKind::ClassMethodDeclaration:
++        case SyntaxKind::ClassMethodPrototype:
+         case SyntaxKind::EnumType:
+         case SyntaxKind::ClockingDeclaration:
+             return 1;

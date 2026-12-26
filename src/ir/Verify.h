@@ -71,6 +71,10 @@ enum class Rule : uint8_t {
     // A Ret's value width / domain differs from the function's return type.
     RetWidth,
     RetDomain,
+    // -- Regions --
+    // A value of the body of an `attempt` is used outside it. A failed check ends the body
+    // before the rest of it runs, so only what it stored is defined afterwards.
+    AttemptEscape,
     // -- Override marks --
     // A mark of a store of a force or a procedural `assign` (Ir::override_mark) is not of a
     // Store, or names an lvalue that is not a Signal an earlier instruction made, or lacks or

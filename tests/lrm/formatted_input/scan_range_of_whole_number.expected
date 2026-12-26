@@ -1,0 +1,5 @@
+1e400 without exponent: 1 7ff0000000000000
+1e395, negative exponent: 1 7ff0000000000000
+1e-396, positive exponent: 1 0000000000000000
+long negative exponent: 1 0000000000000000
+zero, long exponent: 1 0000000000000000

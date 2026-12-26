@@ -1,0 +1,25 @@
+diff --git a/source/ast/Symbol.cpp b/source/ast/Symbol.cpp
+index b116134..3c96fb2 100644
+--- a/source/ast/Symbol.cpp
++++ b/source/ast/Symbol.cpp
+@@ -12,6 +12,7 @@
+ #include "slang/ast/symbols/MemberSymbols.h"
+ #include "slang/ast/types/Type.h"
+ #include "slang/ast/types/TypePrinter.h"
++#include "slang/parsing/LexerFacts.h"
+ #include "slang/text/CharInfo.h"
+ #include "slang/text/FormatBuffer.h"
+ #include "slang/util/SmallMap.h"
+@@ -135,6 +136,12 @@ static void getHierarchicalPathImpl(const Symbol& symbol, FormatBuffer& buffer,
+                 if (!isValidCIdChar(text[i]) && text[i] != '$')
+                     return true;
+             }
++            // LRM 5.6.1, 23.6: an escaped keyword is a user-defined identifier and keeps
++            // its backslash and trailing space in hierarchical names.
++            if (parsing::LexerFacts::getKeywordTable(parsing::KeywordVersion::v1800_2023)
++                    ->contains(text)) {
++                return true;
++            }
+         }
+         return false;
+     };

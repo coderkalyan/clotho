@@ -3,7 +3,7 @@
 // Linking an executable from the design's objects: lld, run in-process, with
 // the files every executable needs embedded in clotho itself, so that `clotho
 // build` needs no compiler, linker or C library development files on the
-// machine (docs/design/executables.md).
+// machine.
 
 #include <cstddef>
 #include <span>

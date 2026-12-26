@@ -1,0 +1,27 @@
+name: libcrv
+
+on:
+  push:
+    paths: ["libcrv/**", ".github/workflows/libcrv.yml"]
+  pull_request:
+    paths: ["libcrv/**", ".github/workflows/libcrv.yml"]
+
+concurrency:
+  group: libcrv-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: libcrv
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the toolchain pinned in libcrv/rust-toolchain.toml.
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      # The C header and the C++ wrapper, with g++ and clang++, with and without ASan.
+      - run: c/tests/run.sh g++ clang++

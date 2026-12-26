@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <string_view>
 
@@ -32,8 +33,7 @@ struct FormatSpec {
     // as the C zero-pad flag (LRM §21.2.1.2 Table 21-2 grants %e/%f/%g the full
     // C formatting specification).
     bool     zero_pad;
-    // C '#' alternative-form flag, honored by the real conversions only (the
-    // frontend emits %#g for a bare real display argument).
+    // C '#' alternative-form flag, honored by the real conversions only.
     bool     alt;
     char     conv;
     uint32_t width;
@@ -91,6 +91,41 @@ inline FormatSpec parse_format_spec(std::string_view s) {
     spec.conv = s[i];
     spec.len  = static_cast<uint32_t>(i + 1);
     spec.ok   = true;
+    return spec;
+}
+
+
+// One conversion of $fscanf, $sscanf or $value$plusargs, for the same two readers: `% [*] [width]
+// conv` (LRM 21.3.4.3, 21.6). `ok` is false when the text ends before a conversion character.
+struct ScanSpec {
+    bool     ok       = false;
+    bool     suppress = false; // a '*': the value is not assigned
+    uint32_t width    = 0;     // the most characters the field has, or 0 for any number
+    char     conv     = 0;     // in lower case, which means the same (docs/LRM_NOTES.md, note 267)
+    size_t   length   = 0;     // characters consumed after the '%'
+
+    // Whether the conversion `conv` reads a real number rather than an integral one or text.
+    static bool is_real(char conv) { return conv == 'e' || conv == 'f' || conv == 'g'; }
+};
+
+// Parse the conversion beginning immediately after a '%'.
+inline ScanSpec parse_scan_spec(std::string_view s) {
+    ScanSpec spec;
+    size_t   i = 0;
+    if (i < s.size() && s[i] == '*') {
+        spec.suppress = true;
+        ++i;
+    }
+    for (; i < s.size() && s[i] >= '0' && s[i] <= '9'; ++i) {
+        // Saturates: no input has that many characters.
+        const uint64_t width = uint64_t{ spec.width } * 10 + static_cast<uint64_t>(s[i] - '0');
+        spec.width           = static_cast<uint32_t>(std::min<uint64_t>(width, UINT32_MAX));
+    }
+    if (i < s.size()) {
+        spec.ok     = true;
+        spec.conv   = s[i] >= 'A' && s[i] <= 'Z' ? static_cast<char>(s[i] - 'A' + 'a') : s[i];
+        spec.length = i + 1;
+    }
     return spec;
 }
 

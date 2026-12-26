@@ -1,0 +1,34 @@
+diff --git a/source/ast/FmtHelpers.cpp b/source/ast/FmtHelpers.cpp
+index 027e65a..8559633 100644
+--- a/source/ast/FmtHelpers.cpp
++++ b/source/ast/FmtHelpers.cpp
+@@ -212,9 +212,27 @@ static bool formatSpecialArg(char spec, const Scope& scope, std::string& result)
+                 result += "$unit";
+             return true;
+         }
+-        case 'm':
+-            scope.asSymbol().appendHierarchicalPath(result);
++        case 'm': {
++            bool inUnit = false;
++            for (auto s = &scope; s != nullptr; s = s->asSymbol().getParentScope()) {
++                auto kind = s->asSymbol().kind;
++                if (kind == SymbolKind::CompilationUnit) {
++                    inUnit = true;
++                    break;
++                }
++                if (kind == SymbolKind::InstanceBody || kind == SymbolKind::Package ||
++                    kind == SymbolKind::Root) {
++                    break;
++                }
++            }
++            std::string path;
++            scope.asSymbol().appendHierarchicalPath(path);
++            // LRM 21.2.1.5, 37.10: items declared in $unit are prefixed with "$unit::".
++            if (inUnit && path != "$unit")
++                result += "$unit::";
++            result += path;
+             return true;
++        }
+         default:
+             return false;
+     }

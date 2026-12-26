@@ -36,11 +36,11 @@ $timescale
 $end
 $scope module tb $end
 $var reg 1 ! clk $end
-$var reg 4 " count $end
+$var reg 4 " count [3:0] $end
 $scope module dut $end
 $var wire 1 # clk $end
-$var reg 4 " n $end
-$var reg 4 $ next $end
+$var reg 4 " n [3:0] $end
+$var reg 4 $ next [3:0] $end
 $upscope $end
 $upscope $end
 $enddefinitions $end
@@ -132,9 +132,12 @@ again by the time the writer reads the record. The writer therefore never reads
 the design's variables, and the only lock is the one around handing over buffers.
 
 `$dumpflush` waits for the writer to catch up. `$finish`, a normal end, Ctrl-C and
-`--stop-time` all close the dump after the last time step that ran, so the file
-ends with a complete step. `$dumplimit` is checked by the writer, which knows the
-length of the text, and it also stops between two steps or two sections.
+`--stop-time` all close the dump after the final blocks have run, so what they
+write is dumped at the end time. `$dumplimit` is checked by the writer before each
+unit of text (a header line, a time marker, a section keyword or a value change),
+since the writer knows the length of the text. The dump stops at the first unit that
+would not fit with the cutoff comment, and an open section is closed before the
+comment, so the file never exceeds the limit.
 
 ## After a crash
 
@@ -210,13 +213,33 @@ runtime, which writes the header from it and sets up the marks and shadows.
   net are not variables of the design, so they are left out.
 
 VCD can only describe values of a fixed size, so a design with a string or a
-queue among its dumped variables is rejected at compile time. A package or
-`$unit` variable is dumped only if it is an integral, real or event variable, or
-a one-dimensional unpacked array of integral or real elements. Others are left
+queue among its dumped variables is rejected at compile time. A chandle, a
+covergroup handle, an unpacked union, a virtual interface and an array of these
+or of events have no VCD type and are left out (21.7.5). A package or `$unit`
+variable is dumped only if it is an integral, real or event variable, or a
+one-dimensional unpacked array of integral or real elements. Others are left
 out, since otherwise importing a package that has one would make a design
 impossible to dump. 21.7.5 gives an unpacked struct a form that Clotho does not
 write yet, so leaving one out is reported in a warning, once per compile. The
 static variables of a package's or `$unit`'s classes are not dumped yet (#978).
+
+## Types and ranges
+
+A `$var` line gives the type and the range of the declaration, which the IR type
+of a signal does not keep: `int` and `bit [31:0]` are one IR type. Lowering
+records them in `SignalInfo::vcd`, and for a port that uses its parent's storage
+in `BoundPort::vcd`, so each name is described by its own declaration.
+
+- A net has its net type, with `uwire` written as `wire`. A variable is
+  `integer` (`int`, `integer`, an enum), `time`, `real`, `realtime`, `event` or
+  else `reg`. An enum with a base type is dumped as that type (Table 21-11).
+- A vector has the range it was declared with, `[3:0]` or `[0:7]`. Other packed
+  types (several dimensions, packed structs, `byte`, `shortint`, `longint`) are
+  `[width-1:0]`. Scalars, `integer`, `time` and reals have none.
+- A value change is written as a scalar (`1!`) or a vector (`b1 !`), and names
+  share a code only if their values are written alike. So where a one-bit
+  variable has both a scalar name and a `[0:0]` name, there are two codes, and
+  the runtime writes each change on both.
 
 ## Performance
 

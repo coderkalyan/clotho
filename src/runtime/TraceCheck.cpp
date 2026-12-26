@@ -11,7 +11,7 @@
 //
 // Built only with CLOTHO_EXTRA_ASSERTS. It includes Trace.h and the standard library and
 // nothing of the code it checks: lists come from the IR facts the backend reports at each
-// park, causes from what fired, never from the buckets or the ready lists, which are the
+// park, causes from what fired, never from the buckets or the log, which are the
 // speedups under test.
 
 #ifdef CLOTHO_EXTRA_ASSERTS
@@ -279,8 +279,8 @@ struct Upd {
     // A `<= #d` record's deadline; a `<= @e` record's count, the occurrences of its control seen since it
     // was armed, and the events it waits for (R11).
     uint64_t                 deadline = 0;
-    uint32_t                 count    = 0;
-    uint32_t                 occ      = 0;
+    uint64_t                 count    = 0;
+    uint64_t                 occ      = 0;
     std::vector<EWait>       waits;
 
     uint32_t        bits(int p) const { return p == 0 ? site->bits0 : site->bits1; }
@@ -305,11 +305,14 @@ struct EWatch {
     uint64_t  arm;
 };
 
-// A `->>` linked onto the pend chain and not yet triggered.
+// A `->>` whose update is created and not yet performed.
 struct Pend {
     uintptr_t obj;
     uint64_t  tick;
     uint32_t  region;
+    // As Upd's.
+    uint64_t moment;
+    uint64_t arm;
 };
 
 // What the last write of a storage did, by the checker's own reading of its bits (R7), and in which
@@ -365,14 +368,12 @@ struct InertSite {
 
 // -- Force, release, assign and deassign (R14) --
 
-// One `force` statement of a net: the bits [lo, lo + n) of the net that its value signal holds while its flag is
-// set.
+// The forced bits of a net: bit i is forced while bit i of the mask at `flag` is set, and is then bit i of the
+// value at `val`.
 struct OvSite {
     uintptr_t             flag      = 0;
     uintptr_t             val       = 0;
     const rt_trace_shape* val_shape = nullptr;
-    uint32_t              lo        = 0;
-    uint32_t              n         = 0;
 };
 
 // A variable or a net that an override owns or has owned, by the storage of the target.
@@ -399,11 +400,9 @@ struct ApplyOwed {
     const rt_trace_control* by;
 };
 
-// A release of the bits [lo, lo + n) of a net, which its resolver has not stored since (R14.3).
+// A store to a net's mask of forced bits, at `flag`, after which its resolver has not stored the net (R14.3).
 struct ResolveOwed {
-    uintptr_t               x;
-    uint32_t                lo;
-    uint32_t                n;
+    uintptr_t               flag;
     const rt_trace_control* by;
 };
 
@@ -431,12 +430,10 @@ struct Checker {
     bool                 in_pass     = false;
     uint32_t             pass_region = 0;
     // The updates created and not applied, in creation order: the first `split` are the ones the
-    // pass in progress began with. `keys` are the planes they write, the first `sorted_keys` of
-    // them sorted by address.
+    // pass in progress began with. `keys` are the planes they write, sorted by address.
     std::vector<Upd>     pending;
     size_t               split = 0;
     std::vector<Key>     keys;
-    size_t               sorted_keys = 0;
     // `<= #d` and `<= @e` records armed and not yet released, by record, and the order they were
     // armed in.
     AddrMap<Upd>         armed;
@@ -445,7 +442,7 @@ struct Checker {
     // last occurrence of whose control has come and that nothing has created yet.
     AddrMap<std::vector<EWatch>> ewatch;
     std::vector<EWatch>          rel_owed;
-    // The `->>` linked and not yet triggered, oldest first.
+    // The `->>` created and not yet triggered, oldest first.
     std::deque<Pend>     pends;
     // The word buffers of retired updates, so that a design that stages an update every cycle
     // allocates none.
@@ -562,10 +559,10 @@ const char* control_name(uint32_t kind) {
         case RT_TRACE_ORG_FINAL: return "final block";
         case RT_TRACE_OVR_FORCE_STATE: return "store of a variable's force state";
         case RT_TRACE_OVR_ASSIGN_STATE: return "store of a variable's assign state";
-        case RT_TRACE_OVR_SITE_STATE: return "store of a net force site's flag";
+        case RT_TRACE_OVR_SITE_STATE:
+            return "store of a net's mask of forced bits";
         case RT_TRACE_OVR_FORCE_APPLY: return "store of a forced value into a variable";
         case RT_TRACE_OVR_ASSIGN_APPLY: return "store of an assigned value into a variable";
-        case RT_TRACE_OVR_SITE_APPLY: return "store of a forced value into a net";
         case RT_TRACE_OVR_RESOLVE: return "store of a forced net by its resolver";
     }
     return "?";
@@ -673,8 +670,8 @@ const char* path_name(uint32_t p) {
     switch (p) {
         case RT_TRACE_NBA_BLOCK: return "plain NBA (block shadow)";
         case RT_TRACE_NBA_ARRAY: return "plain NBA (array element or interface member record)";
-        case RT_TRACE_NBA_AGG: return "plain NBA (aggregate leaf record)";
-        case RT_TRACE_NBA_ZERO: return "`<= #0`";
+        case RT_TRACE_NBA_AGG:
+            return "plain NBA (aggregate leaf record)";
         case RT_TRACE_NBA_TIMER: return "`<= #d` released by its timer";
         case RT_TRACE_NBA_EVENT: return "`<= @e` released by its event";
     }
@@ -891,7 +888,8 @@ std::string rec_text(const Rec& r) {
         case Ev::Join: out += " past the join of the record at " + address_text(r.x); break;
         case Ev::Override:
             out += ": " + control_text(r.c);
-            if (r.cause == RT_TRACE_OVR_FORCE_STATE || r.cause == RT_TRACE_OVR_ASSIGN_STATE || r.cause == RT_TRACE_OVR_SITE_STATE) {
+            if (r.cause == RT_TRACE_OVR_FORCE_STATE || r.cause == RT_TRACE_OVR_ASSIGN_STATE ||
+                r.cause == RT_TRACE_OVR_SITE_STATE) {
                 appendf(out, ", the state at 0x%llx now %llu", static_cast<unsigned long long>(r.a), static_cast<unsigned long long>(r.x));
             } else {
                 out += ", target " + signal_text(reinterpret_cast<const void*>(r.a));
@@ -1255,11 +1253,12 @@ bool skips(const Upd& u) {
     return (u.site->flags & (RT_TRACE_NBA_GATED | RT_TRACE_NBA_OPAQUE)) != 0;
 }
 
-// Within each run of consecutive updates from `from` on that share a release moment, order them by
-// the order their statements armed them: updates created at one moment are performed in the order
-// their statements executed (LRM_NOTES 51). Every other update is a moment of its own.
-void sort_moments(std::vector<Upd>& v, size_t from) {
-    for (size_t i = from; i < v.size();) {
+// Within each run of consecutive updates that share a release moment, order them by the order their
+// statements armed them: updates created at one moment are performed in the order their statements
+// executed (LRM_NOTES 51). Every other update is a moment of its own.
+template<typename List>
+void sort_moments(List& v) {
+    for (size_t i = 0; i < v.size();) {
         size_t j = i + 1;
         if (v[i].moment != 0) {
             while (j < v.size() && v[j].moment == v[i].moment) {
@@ -1277,30 +1276,11 @@ void sort_moments(std::vector<Upd>& v, size_t from) {
     }
 }
 
-// The key of the plane at `dst` in the pass in progress, made (and its bytes read) when no update
-// of the pass has named it yet. A word two updates name with different widths is not compared.
-uint32_t key_index(uintptr_t dst, uint32_t bits, bool skip) {
-    const auto first = g.keys.begin();
-    const auto mid   = first + static_cast<std::ptrdiff_t>(g.sorted_keys);
-    auto       found = std::lower_bound(first, mid, dst, [](const Key& k, uintptr_t d) { return k.dst < d; });
-    if (found == mid || found->dst != dst) {
-        found = std::find_if(mid, g.keys.end(), [dst](const Key& k) { return k.dst == dst; });
-    }
-    if (found != g.keys.end() && found->dst == dst) {
-        if (skip || found->bits != bits) {
-            found->skip = true;
-        }
-        return static_cast<uint32_t>(found - first);
-    }
-    g.keys.push_back(Key{ dst, bits, skip, {} });
-    read_plane(dst, bits, g.keys.back().base);
-    return static_cast<uint32_t>(g.keys.size() - 1);
-}
-
 // The pass begins: the updates created so far are the ones it must apply, in creation order, and
 // the planes they write are read as they are now.
 void begin_pass() {
-    sort_moments(g.pending, 0);
+    sort_moments(g.pending);
+    sort_moments(g.pends);
     g.split = g.pending.size();
     g.keys.clear();
     for (const Upd& u : g.pending) {
@@ -1323,11 +1303,12 @@ void begin_pass() {
     for (Key& k : g.keys) {
         read_plane(k.dst, k.bits, k.base);
     }
-    g.sorted_keys = g.keys.size();
     for (Upd& u : g.pending) {
         for (int p = 0; p < 2; ++p) {
             if (u.dst[p] != 0) {
-                u.key[p] = key_index(u.dst[p], u.bits(p), skips(u));
+                const auto key = std::lower_bound(
+                  g.keys.begin(), g.keys.end(), u.dst[p], [](const Key& k, uintptr_t d) { return k.dst < d; });
+                u.key[p] = static_cast<uint32_t>(key - g.keys.begin());
             }
         }
     }
@@ -1340,145 +1321,67 @@ struct Ent {
     uint8_t  plane;
 };
 
-// The words of one plane that the updates give in creation order: the ones created before the pass
-// began (`ents` from `e` up to `m`), then the ones released during it up to `upto` (to `f`).
-std::vector<uint64_t> expected_plane(const Key& k, const std::vector<Ent>& ents, size_t e, size_t m, size_t upto) {
-    std::vector<uint64_t> cur = k.base;
-    for (size_t t = e; t < upto; ++t) {
-        (void)m;
-        apply_plane(cur, g.pending[ents[t].idx], ents[t].plane);
-    }
-    return cur;
-}
-
-void fail_order(const Key& k, const std::vector<Ent>& ents, size_t e, size_t m, size_t f, const std::vector<uint64_t>& mem) {
+void fail_order(const Key&                   k,
+                const std::vector<Ent>&      ents,
+                size_t                       e,
+                size_t                       f,
+                const std::vector<uint64_t>& want,
+                const std::vector<uint64_t>& mem) {
     const std::string who = signal_text(reinterpret_cast<const void*>(k.dst)) + (ents[e].plane == 0 ? "" : " (z word)");
     std::string what;
     appendf(what, "after the NBA pass at tick %llu, ", static_cast<unsigned long long>(g.now));
     what += who + " does not hold what its updates give in creation order";
     std::string cause = "the pass began with " + hex_text(k.base) + " and ended with " + hex_text(mem) +
-                        "; the updates created before it began give " + hex_text(expected_plane(k, ents, e, m, m));
-    if (m < f) {
-        cause += ", and with the ones released during it " + hex_text(expected_plane(k, ents, e, m, f));
-    }
+                        "; the updates created before it began give " + hex_text(want);
     cause += "\n    its updates, in creation order:";
     for (size_t t = e; t < f; ++t) {
         appendf(cause, "\n      %zu. ", t - e + 1);
         cause += upd_text(g.pending[ents[t].idx]);
-        cause += t >= m ? " (released during the pass)" : "";
     }
     fail("R12.1", what, 0, cause);
 }
 
 // The pass ends: each plane an update writes must hold what the updates that were created before
-// the pass began give, applied in creation order, followed by a prefix of the ones released during
-// it, which the commit of their own site may or may not have reached. The ones it did not reach stay
-// pending for the next pass (B42).
+// the pass began give, applied in creation order. The ones released during it wait for the next (B42).
 void settle_pass() {
     std::vector<Upd>& pend = g.pending;
-    sort_moments(pend, g.split);
-    std::vector<Ent> ents;
-    ents.reserve(pend.size() * 2);
-    for (uint32_t i = 0; i < pend.size(); ++i) {
+    std::vector<Ent>  ents;
+    ents.reserve(g.split * 2);
+    for (uint32_t i = 0; i < g.split; ++i) {
         for (int p = 0; p < 2; ++p) {
             if (pend[i].dst[p] != 0) {
                 ents.push_back(Ent{ pend[i].key[p], i, static_cast<uint8_t>(p) });
             }
         }
     }
-    std::sort(ents.begin(), ents.end(), [](const Ent& a, const Ent& b) { return a.key != b.key ? a.key < b.key : a.idx < b.idx; });
-    // What each plane of each update released during the pass says of whether the pass applied it:
-    // the plane holds what the updates give with it (applied) or without it (not applied), or the
-    // same either way, because the update changed nothing there.
-    std::vector<uint8_t>  forced_applied(pend.size(), 0);
-    std::vector<uint8_t>  forced_not(pend.size(), 0);
-    // The update released during the pass before it on the same plane, or -1.
-    std::vector<int32_t>  before(pend.size() * 2, -1);
+    std::sort(ents.begin(), ents.end(), [](const Ent& a, const Ent& b) {
+        return a.key != b.key ? a.key < b.key : a.idx < b.idx;
+    });
     std::vector<uint64_t> cur;
     std::vector<uint64_t> mem;
     for (size_t e = 0; e < ents.size();) {
-        size_t f = e;
-        while (f < ents.size() && ents[f].key == ents[e].key) {
-            ++f;
-        }
         const Key& k = g.keys[ents[e].key];
-        size_t     m = e;
-        while (m < f && ents[m].idx < g.split) {
-            ++m;
-        }
-        if (k.skip) {
-            e = f;
-            continue;
-        }
-        cur = k.base;
-        for (size_t t = e; t < m; ++t) {
-            apply_plane(cur, pend[ents[t].idx], ents[t].plane);
-        }
-        read_plane(k.dst, k.bits, mem);
-        // The counts of the updates released during the pass that the plane's bytes are consistent
-        // with: the least and the most.
-        long least = -1;
-        long most  = -1;
-        if (cur == mem) {
-            least = most = 0;
-        }
-        for (size_t t = m; t < f; ++t) {
-            apply_plane(cur, pend[ents[t].idx], ents[t].plane);
-            if (cur == mem) {
-                most = static_cast<long>(t - m) + 1;
-                least = least < 0 ? most : least;
+        size_t     f = e;
+        cur          = k.base;
+        for (; f < ents.size() && ents[f].key == ents[e].key; ++f) {
+            if (!k.skip) {
+                apply_plane(cur, pend[ents[f].idx], ents[f].plane);
             }
         }
-        if (least < 0) {
-            fail_order(k, ents, e, m, f, mem);
-            return;
-        }
-        for (size_t t = m; t < f; ++t) {
-            const long     v = static_cast<long>(t - m);
-            const uint32_t i = ents[t].idx;
-            forced_applied[i] = forced_applied[i] != 0 || least > v ? 1 : 0;
-            forced_not[i]     = forced_not[i] != 0 || most <= v ? 1 : 0;
-            if (t > m) {
-                before[static_cast<size_t>(i) * 2 + ents[t].plane] = static_cast<int32_t>(ents[t - 1].idx);
+        if (!k.skip) {
+            read_plane(k.dst, k.bits, mem);
+            if (cur != mem) {
+                fail_order(k, ents, e, f, cur, mem);
+                return;
             }
         }
         e = f;
     }
-    // Decided in creation order: an update was applied unless a plane shows it was not, or an update
-    // before it on a plane it names was not (the commit applies updates in creation order); an update
-    // that no plane tells either way was applied, which only a no-op can be.
-    std::vector<uint8_t> applied(pend.size(), 1);
-    for (size_t i = g.split; i < pend.size(); ++i) {
-        bool can = true;
-        for (int p = 0; p < 2; ++p) {
-            const int32_t b = before[i * 2 + static_cast<size_t>(p)];
-            can             = can && (b < 0 || applied[static_cast<size_t>(b)] != 0);
-        }
-        if (forced_applied[i] != 0 && forced_not[i] != 0) {
-            fail("R12.3", std::string("an update was applied to one plane of its target and not to the other: ") + upd_text(pend[i]), 0,
-                 "");
-            return;
-        }
-        if (forced_applied[i] != 0 && !can) {
-            fail("R12.3",
-                 std::string("an update was applied while an update created before it for the same plane was not: ") + upd_text(pend[i]),
-                 0, "");
-            return;
-        }
-        applied[i] = forced_not[i] == 0 && can ? 1 : 0;
-    }
-    std::vector<Upd> next;
-    for (size_t i = 0; i < pend.size(); ++i) {
-        if (i >= g.split && applied[i] == 0) {
-            next.push_back(std::move(pend[i]));
-        } else {
-            retire(pend[i]);
-        }
-    }
-    pend.swap(next);
+    const auto released = pend.begin() + static_cast<std::ptrdiff_t>(g.split);
+    std::for_each(pend.begin(), released, [](Upd& u) { retire(u); });
+    pend.erase(pend.begin(), released);
     g.split = 0;
     g.keys.clear();
-    g.sorted_keys = 0;
 }
 
 // The first inertial record that fired and waits for its site's commit, for a report.
@@ -1755,7 +1658,9 @@ void settle_releases() {
         const Upd* u = g.armed.find(o.rec);
         if (u != nullptr && u->site != nullptr && u->arm == o.arm) {
             std::string what;
-            appendf(what, "the last of the %u occurrences a `<= @e` update counts came, and the update was not created", u->count);
+            appendf(what,
+                    "the last of the %llu occurrences a `<= @e` update counts came, and the update was not created",
+                    static_cast<unsigned long long>(u->count));
             g.rel_owed.clear();
             fail("R11.2", what, 0, "armed: " + upd_text(*u));
             return;
@@ -1827,15 +1732,8 @@ std::string bits_text(const rt_trace_shape* s, const std::vector<uint8_t>& v, ui
     return n > 64 ? out + "..." : out;
 }
 
-// Whether an active site of the net other than `self` also lays a value over bit `pos`: the later one wins, and which
-// one is later is not in the trace.
-bool overlapped(const Own& o, const OvSite* self, uint32_t pos) {
-    for (const OvSite& s : o.sites) {
-        if (&s != self && load_u32(s.flag) != 0 && pos >= s.lo && pos - s.lo < s.n) {
-            return true;
-        }
-    }
-    return false;
+bool is_forced(const OvSite& s, uint32_t i) {
+    return (reinterpret_cast<const uint8_t*>(s.flag)[i / 8] >> (i % 8)) & 1;
 }
 
 // "w[5:2]": the bits of the net at `x`, by its declared name when the trace has it, else by its address.
@@ -1850,30 +1748,32 @@ std::string net_bits_text(uintptr_t x, uint32_t lo, uint32_t n) {
     return out;
 }
 
-// R14.2: the bits of a net that an active force site lays over hold the site's forced value, as of `when`; `by` is
-// the store being checked, or null at a poll. True when that fails.
+// R14.2: the forced bits of a net hold their forced value, as of `when`; `by` is the store
+// being checked, or null at a poll. True when that fails.
 bool check_site(const Own& o, const OvSite& s, const char* when, const rt_trace_control* by) {
-    if (load_u32(s.flag) == 0 || o.shape == nullptr || s.val_shape == nullptr) {
+    if (o.shape == nullptr || s.val_shape == nullptr) {
         return false;
     }
     std::vector<uint8_t> cur;
     std::vector<uint8_t> want;
     read_value(reinterpret_cast<const void*>(o.x), o.shape, cur);
     read_value(reinterpret_cast<const void*>(s.val), s.val_shape, want);
-    for (uint32_t i = 0; i < s.n; ++i) {
-        const uint32_t pos = s.lo + i;
-        if (overlapped(o, &s, pos)) {
+    const uint32_t n = s.val_shape->width;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!is_forced(s, i)) {
             continue;
         }
         for (int plane = 0; plane < 3; ++plane) {
-            if (value_bit(o.shape, cur, plane, pos) == value_bit(s.val_shape, want, plane, i)) {
+            if (value_bit(o.shape, cur, plane, i) == value_bit(s.val_shape, want, plane, i)) {
                 continue;
             }
             std::string what = "the bits of a forced net do not hold the value their force gives them: ";
-            what += net_bits_text(o.x, s.lo, s.n);
-            appendf(what, " reads %s where its force holds %s", bits_text(o.shape, cur, s.lo, s.n).c_str(),
-                    bits_text(s.val_shape, want, 0, s.n).c_str());
-            std::string cause = std::string("checked when ") + when + "; the force is active (its flag is nonzero)";
+            what += net_bits_text(o.x, 0, n);
+            appendf(what,
+                    " reads %s where its force holds %s",
+                    bits_text(o.shape, cur, 0, n).c_str(),
+                    bits_text(s.val_shape, want, 0, n).c_str());
+            std::string cause = std::string("checked when ") + when + "; the bit is forced";
             if (by != nullptr) {
                 cause += ", and the store that left the net so is " + control_text(by);
             }
@@ -1949,11 +1849,10 @@ void settle_overrides() {
                ", and the next dispatch, park or region came with no store of the value");
         return;
     }
-    const ResolveOwed& r    = resolve.front();
-    std::string        what = "a release of a net did not give it the value of its drivers at once: ";
-    what += net_bits_text(r.x, r.lo, r.n) + " was not resolved";
-    fail("R14.3", what, 0,
-         "released by " + control_text(r.by) +
+    fail("R14.3",
+         "a force or a release of a net did not give it its value at once: the net was not resolved",
+         0,
+         "by " + control_text(resolve.front().by) +
            ", and the next dispatch, park or region came with no store of the net by its resolver");
 }
 
@@ -2172,7 +2071,6 @@ extern "C" void rt_trace_begin(void) {
     g.pending.clear();
     g.split = 0;
     g.keys.clear();
-    g.sorted_keys = 0;
     g.arm_seq     = 0;
     g.pends.clear();
     g.watch.clear();
@@ -3236,7 +3134,7 @@ extern "C" void rt_trace_nba_create(const rt_trace_nba_site* site, void* dst0, v
     if (site->name != nullptr) {
         g.names.at(reinterpret_cast<uintptr_t>(dst0)) = site->name;
     }
-    if (path != RT_TRACE_NBA_BLOCK && path != RT_TRACE_NBA_ARRAY && path != RT_TRACE_NBA_AGG && path != RT_TRACE_NBA_ZERO) {
+    if (path != RT_TRACE_NBA_BLOCK && path != RT_TRACE_NBA_ARRAY && path != RT_TRACE_NBA_AGG) {
         fail("R12.3", "an update that a statement executes carries the path of a timed update", 0, "");
         return;
     }
@@ -3292,7 +3190,7 @@ extern "C" void rt_trace_nba_stage(const void* rec, uint64_t ticks, const rt_tra
     slot = std::move(u);
 }
 
-extern "C" void rt_trace_nba_event(const void* rec_, uint32_t count, const void* x_, uint32_t edge) {
+extern "C" void rt_trace_nba_event(const void* rec_, uint64_t count, const void* x_, uint32_t edge) {
     if (g.halted || g.finished) {
         return;
     }
@@ -3304,7 +3202,7 @@ extern "C" void rt_trace_nba_event(const void* rec_, uint32_t count, const void*
         fail("R11.2", "an event was reported for a record that no `<= @e` statement armed", 0, "the record at " + address_text(rec));
         return;
     }
-    u->count    = count == 0 ? 1 : count;
+    u->count    = count;
     bool listed = false;
     for (const EWait& w : u->waits) {
         listed = listed || (w.x == x && w.edge == edge);
@@ -3362,8 +3260,11 @@ extern "C" void rt_trace_nba_release(const void* rec, uint32_t path, uint32_t mo
         }
         if (path == RT_TRACE_NBA_EVENT && !armed->waits.empty() && armed->occ < armed->count) {
             std::string what;
-            appendf(what, "a `<= @e` update was created before the last occurrence of its control that it counts: %u of the %u occurrences had come",
-                    armed->occ, armed->count);
+            appendf(what,
+                    "a `<= @e` update was created before the last occurrence of its control that it counts: %llu of "
+                    "the %llu occurrences had come",
+                    static_cast<unsigned long long>(armed->occ),
+                    static_cast<unsigned long long>(armed->count));
             fail("R11.2", what, 0, "armed: " + upd_text(*armed));
             return;
         }
@@ -3378,24 +3279,13 @@ extern "C" void rt_trace_nba_release(const void* rec, uint32_t path, uint32_t mo
     record(Ev::Release, u.dst[0], 0, nullptr, static_cast<uint8_t>(path), 0, u.site);
     u.tick   = g.now;
     u.region = g.region;
-    // One wheel tick is one moment; an occurrence of an event is the scheduler's own number.
-    u.moment = path == RT_TRACE_NBA_TIMER ? (uint64_t{ 1 } << 62) | g.slot_no : (uint64_t{ 2 } << 62) | moment;
+    u.moment = moment;
     if (g.finished) {
         fail("R24.1", "an NBA update was created after $finish: code of the finishing thread, or of something it woke, ran on", 0,
              "created: " + upd_text(u));
         return;
     }
     g.pending.push_back(std::move(u));
-    if (g.in_pass) {
-        // Created while the pass applies the others: the planes it names are read before anything of
-        // the pass changes them, which only a word the pass already named could have.
-        Upd& made = g.pending.back();
-        for (int p = 0; p < 2; ++p) {
-            if (made.dst[p] != 0) {
-                made.key[p] = key_index(made.dst[p], made.bits(p), skips(made));
-            }
-        }
-    }
 }
 
 extern "C" void rt_trace_nba_pass(uint32_t begin, uint32_t region) {
@@ -3447,11 +3337,10 @@ extern "C" void rt_trace_nba_pass(uint32_t begin, uint32_t region) {
     begin_pass();
 }
 
-extern "C" void rt_trace_pend(const void* obj) {
-    if (g.halted) {
+extern "C" void rt_trace_pend(const void* obj, uint32_t arm, uint32_t moment) {
+    if (g.halted || !g.counted) {
         return;
     }
-    touch_run();
     ++g.run.pends;
     ++g.total.pends;
     const uintptr_t o = reinterpret_cast<uintptr_t>(obj);
@@ -3461,15 +3350,7 @@ extern "C" void rt_trace_pend(const void* obj) {
              "event " + signal_text(obj));
         return;
     }
-    for (const Pend& p : g.pends) {
-        if (p.obj == o) {
-            std::string cause = "event " + signal_text(obj);
-            appendf(cause, " pended at tick %llu", static_cast<unsigned long long>(p.tick));
-            fail("R20.2", "a `->>` links an event that is already on the pend chain: the chain would loop", 0, cause);
-            return;
-        }
-    }
-    g.pends.push_back(Pend{ o, g.now, g.region });
+    g.pends.push_back(Pend{ .obj = o, .tick = g.now, .region = g.region, .moment = moment, .arm = arm });
 }
 
 extern "C" void rt_trace_trigger(const void* obj, uint32_t kind) {
@@ -3603,17 +3484,8 @@ extern "C" void rt_trace_override_state(const rt_trace_control* site, const void
     const uint32_t  kind = site->kind;
     const uint32_t* at   = g.own_of_state.find(state);
     if (kind == RT_TRACE_OVR_SITE_STATE) {
-        // A force of a net is followed by the net's own store of its value; a release owes the net a resolution.
-        if (now != 0) {
-            g.apply_owed.push_back(ApplyOwed{ state, site });
-        } else if (at != nullptr) {
-            const Own& o = g.owns[*at - 1];
-            for (const OvSite& s : o.sites) {
-                if (s.flag == state) {
-                    g.resolve_owed.push_back(ResolveOwed{ o.x, s.lo, s.n, site });
-                }
-            }
-        }
+        // A force and a release of a net owe it a resolution.
+        g.resolve_owed.push_back(ResolveOwed{ state, site });
         return;
     }
     const bool force = kind == RT_TRACE_OVR_FORCE_STATE;
@@ -3636,9 +3508,13 @@ extern "C" void rt_trace_override_state(const rt_trace_control* site, const void
     }
 }
 
-extern "C" void rt_trace_override_apply(const rt_trace_control* site, const void* state_, const void* x_, const char* name,
-                                        const rt_trace_shape* shape, uint32_t lo, uint32_t n, const void* val_,
-                                        const rt_trace_shape* val_shape) {
+extern "C" void rt_trace_override_apply(const rt_trace_control* site,
+                                        const void*             state_,
+                                        const void*             x_,
+                                        const char*             name,
+                                        const rt_trace_shape*   shape,
+                                        uint32_t                lo,
+                                        uint32_t                n) {
     if (g.halted) {
         return;
     }
@@ -3665,32 +3541,13 @@ extern "C" void rt_trace_override_apply(const rt_trace_control* site, const void
         return;
     }
     const uint32_t kind      = site->kind;
-    const uint32_t idx       = own_index(x, shape, kind == RT_TRACE_OVR_SITE_APPLY);
+    const uint32_t idx       = own_index(x, shape, false);
     g.own_of_state.at(state) = idx;
     Own& o                   = g.owns[idx - 1];
     o.by                     = site;
     if (load_u32(state) == 0) {
         fail("R14.1", "a store applied an override that is not in force: its state is zero", 0,
              "the store is " + control_text(site) + " into " + signal_text(x_));
-        return;
-    }
-    if (kind == RT_TRACE_OVR_SITE_APPLY) {
-        OvSite* of = nullptr;
-        for (OvSite& s : o.sites) {
-            if (s.flag == state) {
-                of = &s;
-            }
-        }
-        if (of == nullptr) {
-            o.sites.emplace_back();
-            of       = &o.sites.back();
-            of->flag = state;
-        }
-        of->val       = reinterpret_cast<uintptr_t>(val_);
-        of->val_shape = val_shape;
-        of->lo        = lo;
-        of->n         = n;
-        check_site(o, *of, "its force statement stored the net", site);
         return;
     }
     if (kind == RT_TRACE_OVR_FORCE_APPLY) {
@@ -3712,15 +3569,21 @@ extern "C" void rt_trace_override_apply(const rt_trace_control* site, const void
     }
 }
 
-extern "C" void rt_trace_override_resolve(const rt_trace_control* site, const void* x_, const char* name,
-                                          const rt_trace_shape* shape) {
+extern "C" void rt_trace_override_resolve(const rt_trace_control* site,
+                                          const void*             x_,
+                                          const char*             name,
+                                          const rt_trace_shape*   shape,
+                                          const void*             mask_,
+                                          const void*             val_,
+                                          const rt_trace_shape*   val_shape) {
     if (g.halted) {
         return;
     }
     touch_run();
     ++g.run.override_resolves;
     ++g.total.override_resolves;
-    const uintptr_t x = reinterpret_cast<uintptr_t>(x_);
+    const uintptr_t x    = reinterpret_cast<uintptr_t>(x_);
+    const uintptr_t mask = reinterpret_cast<uintptr_t>(mask_);
     record(Ev::Override, x, 0, site, static_cast<uint8_t>(site->kind), 0);
     if (name != nullptr && x != 0) {
         g.names.at(x) = name;
@@ -3728,18 +3591,27 @@ extern "C" void rt_trace_override_resolve(const rt_trace_control* site, const vo
     if (g.finished || x == 0) {
         return;
     }
-    // The resolution a release owes the net has come.
+    // The resolution a force or a release owes the net has come.
     for (size_t i = g.resolve_owed.size(); i-- > 0;) {
-        if (g.resolve_owed[i].x == x) {
+        if (g.resolve_owed[i].flag == mask) {
             g.resolve_owed.erase(g.resolve_owed.begin() + static_cast<std::ptrdiff_t>(i));
         }
     }
-    const Own& o = g.owns[own_index(x, shape, true) - 1];
-    for (const OvSite& s : o.sites) {
-        if (check_site(o, s, "its resolver stored the net", site)) {
-            return;
+    Own&    o  = g.owns[own_index(x, shape, true) - 1];
+    OvSite* of = nullptr;
+    for (OvSite& s : o.sites) {
+        if (s.flag == mask) {
+            of = &s;
         }
     }
+    if (of == nullptr) {
+        o.sites.emplace_back();
+        of       = &o.sites.back();
+        of->flag = mask;
+    }
+    of->val       = reinterpret_cast<uintptr_t>(val_);
+    of->val_shape = val_shape;
+    check_site(o, *of, "its resolver stored the net", site);
 }
 
 extern "C" int32_t rt_trace_halted(void) {

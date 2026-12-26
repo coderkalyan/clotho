@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 // The two pieces of the C++ library an executable's runtime still calls, given
-// the C library instead (docs/design/executables.md). Linked into executables
+// the C library instead. Linked into executables
 // only: clotho itself gets both from its C++ library.
 
 #include <cstdarg>

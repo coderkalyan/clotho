@@ -10,7 +10,7 @@ probe = "dpi_mem.o"
 
 [clotho]
 # dpi_mem.o (gcc -O2 -c -fPIC, built by fetch.sh) is JIT-linked by `run` and linked into the
-# executable by `build` (docs/design/dpi-c.md, executables.md).
+# executable by `build` (docs/design/dpi-c.md).
 files = ["src/picorv32.v", "testbench.v"]
 args = ["--dpi-lib", "dpi_mem.o"]
 

@@ -12,7 +12,7 @@
 // uses. They are written against POSIX and Win32 directly rather than through
 // std::thread, std::mutex and aligned operator new because those live in the C++
 // library's compiled part, and an executable's runtime links nothing but the C
-// library and compiler-rt (docs/design/executables.md). Every object here is
+// library and compiler-rt. Every object here is
 // constant-initialized, so a namespace-scope one runs no constructor.
 
 #include <stddef.h>

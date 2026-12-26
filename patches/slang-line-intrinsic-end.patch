@@ -1,0 +1,27 @@
+diff --git a/source/parsing/Preprocessor_macros.cpp b/source/parsing/Preprocessor_macros.cpp
+index 1a486ce..6f6e6b9 100644
+--- a/source/parsing/Preprocessor_macros.cpp
++++ b/source/parsing/Preprocessor_macros.cpp
+@@ -842,7 +842,21 @@ bool Preprocessor::expandIntrinsic(MacroIntrinsic intrinsic, MacroExpansion& exp
+             SourceLocation macroLoc = sourceManager.createExpansionLoc(loc, expansion.getRange(),
+                                                                        macroName);
+ 
+-            size_t lineNum = sourceManager.getLineNumber(loc);
++            // In a macro body, `__LINE__ expands to the line where the macro usage ends
++            // (IEEE 1800-2023 22.13, 22.2).
++            SourceLocation lineLoc = loc;
++            while (sourceManager.isMacroLoc(lineLoc)) {
++                SourceRange range = sourceManager.getExpansionRange(lineLoc);
++                if (range.end() && range.end().buffer() == range.start().buffer() &&
++                    range.end().offset() > range.start().offset()) {
++                    lineLoc = range.end() - 1;
++                }
++                else {
++                    lineLoc = range.start();
++                }
++            }
++
++            size_t lineNum = sourceManager.getLineNumber(lineLoc);
+             uintToStr(text, static_cast<uint64_t>(lineNum));
+ 
+             std::string_view rawText = toStringView(text.copy(alloc));

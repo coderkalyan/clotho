@@ -1525,6 +1525,12 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     // match twice in one attempt, which is exactly the case grouping exists for.
     const std::vector<ir::Index>& hits = mon.cover_matches ? seq_matched : report_pass;
 
+    // LRM 16.17, 9.7. An `expect` runs an action only for a process still waiting on it: one
+    // killed while it waited has taken itself off the queue.
+    const ir::Index acts = mon.kind == ir::AssertionKind::Expect
+                             ? b.binary(hir::Inst::Tag::Band, active, b.expect_waiting(id, l), l)
+                             : active;
+
     if (mon.kind == ir::AssertionKind::Cover) {
         // A cover counts matches and never reports (LRM 16.12.6). More than one
         // attempt can complete in a cycle, so this is a sum and not a flag. Over
@@ -1543,7 +1549,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     } else if (verdicts) {
         emit_action_pends(report_fail,
                           *fail_body,
-                          active,
+                          acts,
                           /*unlikely=*/true,
                           st.ctl != nullptr ? &st.ctl->foff : nullptr,
                           b,
@@ -1556,7 +1562,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         // action block on one.
         emit_action_pends(hits,
                           *pass_body,
-                          active,
+                          acts,
                           /*unlikely=*/false,
                           st.ctl != nullptr ? &st.ctl->poff : nullptr,
                           b,
@@ -1578,7 +1584,8 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
     // previous tick's sample rather than this one's.
     emit_history_shift(hist, edge, b, l);
 
-    add_process(ir::Process{ .activation = ir::Activation::Observed,
+    add_process(ir::Process{ .activation  = ir::Activation::Observed,
+                             .caller_kind = ir::CallerKind::Observed,
                              // Not a subscription: an Observed process is resumed once
                              // per time slot, never woken by a net event. Kept as the
                              // record of which event delimits this monitor's cycle --
@@ -2051,6 +2058,12 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
         }
     }
 
+    // LRM 16.17, 9.7. An `expect` runs an action only for a process still waiting on it: one
+    // killed while it waited has taken itself off the queue.
+    const ir::Index acts = mon.kind == ir::AssertionKind::Expect
+                             ? b.binary(hir::Inst::Tag::Band, active, b.expect_waiting(id, l), l)
+                             : active;
+
     if (mon.kind == ir::AssertionKind::Cover) {
         // A cover counts matches and never reports (LRM 16.12.6). `cover
         // sequence` and `cover property` coincide here: they differ only where
@@ -2063,10 +2076,10 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
         store_gated(st.covered, count, active, edge, counter_bits, b, l);
         emit_cover_attempt(st, active, edge, b, l);
     } else if (verdicts) {
-        emit_counted_pends(failures, *fail_body, active, st.ctl != nullptr ? &st.ctl->foff : nullptr, b, l);
+        emit_counted_pends(failures, *fail_body, acts, st.ctl != nullptr ? &st.ctl->foff : nullptr, b, l);
     }
     if (pass_body.has_value()) {
-        emit_counted_pends(matches, *pass_body, active, st.ctl != nullptr ? &st.ctl->poff : nullptr, b, l);
+        emit_counted_pends(matches, *pass_body, acts, st.ctl != nullptr ? &st.ctl->poff : nullptr, b, l);
     }
     if (mon.kind == ir::AssertionKind::Expect) {
         // A pass and a failure are counts here rather than bits, so "did the one
@@ -2088,6 +2101,7 @@ void Lowerer::emit_counted_step(const ir::AssertionMonitor& mon,
     emit_history_shift(hist, edge, b, l);
 
     add_process(ir::Process{ .activation  = ir::Activation::Observed,
+                             .caller_kind = ir::CallerKind::Observed,
                              .wait_events = { ir::WaitEvent{ .signal = mon.clock, .edge = mon.edge } },
                              .self_start  = false,
                              .span        = mon.span,
@@ -2330,8 +2344,11 @@ void Lowerer::emit_monitor_finish(const ir::AssertionMonitor& mon,
 
     if (mon.tracking == ir::AssertionTracking::Counted) {
         emit_counted_finish(mon, st, act, b, l);
-        add_process(ir::Process{
-          .activation = ir::Activation::Final, .span = mon.span, .ir = b.finish(), .scope = cur_scope_id() });
+        add_process(ir::Process{ .activation  = ir::Activation::Final,
+                                 .caller_kind = ir::CallerKind::Final,
+                                 .span        = mon.span,
+                                 .ir          = b.finish(),
+                                 .scope       = cur_scope_id() });
         return;
     }
 
@@ -2390,8 +2407,11 @@ void Lowerer::emit_monitor_finish(const ir::AssertionMonitor& mon,
         b.cond(held, then_region, else_region, l, /*unlikely=*/true);
     }
 
-    add_process(
-      ir::Process{ .activation = ir::Activation::Final, .span = mon.span, .ir = b.finish(), .scope = cur_scope_id() });
+    add_process(ir::Process{ .activation  = ir::Activation::Final,
+                             .caller_kind = ir::CallerKind::Final,
+                             .span        = mon.span,
+                             .ir          = b.finish(),
+                             .scope       = cur_scope_id() });
 }
 
 } // namespace clotho::lower

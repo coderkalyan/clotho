@@ -1,0 +1,5 @@
+instance 1: 1
+instance 2: 2
+delayed 1, counted 1, event 1
+variable last 1, first element last 1
+handle 0 1, others 0

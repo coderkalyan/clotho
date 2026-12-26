@@ -76,11 +76,12 @@ TEST_CASE("dynamic array return value used inline") {
 // between the `<=` and the `#1` shows the NBA commit overwrites whatever the
 // target held at NBA-region time, not what it held when the RHS was
 // evaluated -- mirrors "nonblocking whole-queue assignment" (queue_test.cpp).
-TEST_CASE("nonblocking dynamic array assignment from a literal or new[n]") {
+TEST_CASE("nonblocking dynamic array assignment from a literal or another dynamic array") {
     constexpr std::string_view src = R"(
         module m;
             int d[];
             int e[];
+            int f[];
             initial begin
                 d = '{9, 8};
                 d <= '{5, 5, 5};
@@ -90,7 +91,8 @@ TEST_CASE("nonblocking dynamic array assignment from a literal or new[n]") {
                 $display("dpost=%0d %0d %0d %0d", d.size(), d[0], d[1], d[2]);
                 e = new[2];
                 e[0] = 1; e[1] = 2;
-                e <= new[4];
+                f = new[4];
+                e <= f;
                 $display("eimm=%0d %0d %0d", e.size(), e[0], e[1]);
                 #1;
                 $display("epost=%0d %0d %0d %0d %0d", e.size(), e[0], e[1], e[2], e[3]);
@@ -102,6 +104,49 @@ TEST_CASE("nonblocking dynamic array assignment from a literal or new[n]") {
           "dpost=3 5 5 5\n"
           "eimm=2 1 2\n"
           "epost=4 0 0 0 0\n");
+}
+
+// LRM 7.5.1, Syntax 10-2, Syntax 10-3: class_new and dynamic_array_new are only valid in
+// variable declaration initializers and untimed blocking procedural assignment statements.
+TEST_CASE("new and new[] are rejected outside declarations and untimed blocking assignments") {
+    for (const char* stmt : { "h <= new;",
+                              "d <= new[2];",
+                              "d <= new[2](src);",
+                              "g = #5 new;",
+                              "d = #5 new[3];",
+                              "h = (new);",
+                              "d = (new[2]);",
+                              "h <= new g;",
+                              "if ((h = new) != null) ;",
+                              "f = (d = new[3]);" }) {
+        CAPTURE(stmt);
+        const LowerResult r = lower_text(std::string(R"(
+            module t;
+                class C; endclass
+                C h, g;
+                int d[], src[], f[];
+                initial begin )") + stmt +
+                                         " end\nendmodule");
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("untimed blocking procedural assignment") != std::string::npos,
+                      r.diagnostic_text());
+    }
+    CHECK_FALSE(lower_text("module t; int d[]; assign d = new[3]; endmodule").ok);
+    CHECK_FALSE(lower_text("module t; class C; endclass C h; assign h = new; endmodule").ok);
+    CHECK(run_capture(R"(
+        module t;
+            class C; int v = 7; endclass
+            C h = new;
+            C g;
+            int d[] = new[2];
+            int e[];
+            initial begin
+                g = new;
+                e = new[3](d);
+                $display("%0d %0d %0d %0d", h.v, g.v, d.size(), e.size());
+            end
+        endmodule
+    )") == "7 7 2 3\n");
 }
 
 // A clocked dynamic-array register `d <= '{...}` samples the pattern literal
@@ -361,4 +406,49 @@ TEST_CASE("a user function taking and returning a dynamic array is a user call")
         endmodule
     )";
     CHECK(run_capture(src) == "3 4 3\n");
+}
+
+// The size operand of new[] is a longint (LRM 7.5.1), so an arithmetic size is computed at 64 bits:
+// a carry past the operands' 4 bits counts. Covers the statement, initializer and new[n](...) forms.
+TEST_CASE("new[] size is computed at longint width (LRM 7.5.1)") {
+    constexpr std::string_view src = R"(
+        module m;
+            logic [3:0] a = 15, b = 2;
+            int d[];
+            initial begin
+                int e[] = new[a + b];
+                d = new[a + b];
+                $display("%0d", d.size());
+                $display("%0d", e.size());
+                d = new[a + b]('{1, 2});
+                $display("%0d %0d", d.size(), d[1]);
+                d = new[a];
+                $display("%0d", d.size());
+                $finish;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "17\n"
+                              "17\n"
+                              "17 2\n"
+                              "15\n");
+}
+
+// The size is a longint, so an unsigned difference below zero is the negative longint -1 (LRM 7.5.1:
+// "It shall be an error if the value of this operand is negative"), not a 4-bit wraparound to 15.
+TEST_CASE("new[] of an unsigned difference below zero is a negative size (LRM 7.5.1)") {
+    constexpr std::string_view src = "module m;\n"
+                                     "    int arr[];\n"
+                                     "    logic [3:0] a = 2, b = 3;\n"
+                                     "    initial begin\n"
+                                     "        arr = new[a - b];\n"
+                                     "        $display(\"unreachable\");\n"
+                                     "    end\n"
+                                     "endmodule\n";
+
+    const test::DesignRun run = test::run_design_captured(src);
+
+    CHECK(run.out.empty());
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.err.find("invalid negative size for this dynamic array: -1") != std::string::npos);
 }

@@ -180,7 +180,7 @@ struct Type {
     // Discriminant for this type.
     Kind kind = Kind::Void;
     // Kind::Queue / DynArray / UnpackedArray: the element is a signed integral. The
-    // runtime sorts and prints (`%p`) a container's elements as signed numbers, and
+    // runtime sorts a container's elements as signed numbers, and
     // an associative array keyed by the container orders them so. Kind::Assoc: the
     // KEY is a signed integral, which fixes the order the map keeps its entries in
     // (LRM 7.8.4). A container's ordering belongs to its type; an integer type

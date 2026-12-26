@@ -12,8 +12,8 @@ disagrees is a bug unless the decision here is changed first.
   leaks the abandoned frames and leaves any runtime global caught mid-update;
   (c) forced the test harness to run `$finish` designs in a child process
   (`tests/Subprocess.h`). glibc/Darwin only worked by not walking handlers.
-- Compensating at the *next* run's start (`rt_run_init`, `nba_arr_reset`,
-  `intra_reset`) repairs the following run rather than leaving a clean one;
+- Compensating at the *next* run's start (`rt_run_init`, `rt_nba_reset`)
+  repairs the following run rather than leaving a clean one;
   both seams now exist, but `$finish` should itself leave a clean state.
 
 ## Protocol
@@ -25,6 +25,13 @@ disagrees is a bug unless the decision here is changed first.
   in that block is dead (LRM 20.2 — simulation ends), so it stays
   `unreachable` and prunes as before. A process/task coroutine body branches
   to its cleanup, returns, runs `coro.end` and frees its own frame.
+- After a `$finish` only `final` procedures run. A thread that ends while the run
+  is finishing therefore wakes nobody who would run user code: not a parent at a
+  `join` or `wait fork`, nor an `await`. Their frames stay parked for teardown. A
+  task still wakes its caller, which tests the flag and leaves. A fork child run
+  inline that finished the run stops its parent the same way. Only a body with a
+  way out for `$finish`, or a design with a program, tests the flag before these
+  wakes: no other thread ends while the run is finishing.
 - Only **may-finish** call sites are tested after the call (branch to the
   caller's epilogue; a function's return value is poison, nothing reads it).
   A function/task is may-finish if its IR contains `Finish` (or `$fatal`, or

@@ -172,10 +172,9 @@ void BodyEmitter::emit_str_init(llvm::Value* slot) {
 
 uint32_t Emitter::handle_epoch_field(Ref type) const {
     if (is_assoc_type(type)) {
-        return 1; // { impl, epoch }
+        return rt_types::field_index<&rt_assoc::epoch>;
     }
-    return is_queue_type(type) ? 4u  // { base, head, len, cap, epoch }
-                               : 2u; // { data, len, epoch }
+    return is_queue_type(type) ? rt_types::field_index<&rt_queue::epoch> : rt_types::field_index<&rt_dynarr::epoch>;
 }
 
 bool Emitter::is_dynarr_type(Ref type) const {
@@ -202,9 +201,6 @@ void DesignEmitter::build_slots() {
         const Type&  ty  = std::get<Type>(mod_.pool.get(sigs[i].type));
 
         SignalSlot& slot = slots_[i];
-        slot.vif_rec     = facts_.vif_nba[i];
-        slot.rec_masked   = nba_.masks_records(Signal{ i });
-        slot.intra_masked = nba_.masks_timed_records(Signal{ i });
         slot.ir_type     = sigs[i].type;
         slot.storage_ty  = agg_storage_ty(sigs[i].type);
         slot.width       = lay.width == 0 ? 1 : lay.width;
@@ -818,7 +814,7 @@ llvm::Value* BodyEmitter::ref_actual_ptr(const Guarded& g, Ref type) {
     if (!g.is_agg) {
         const bool whole = !g.masked() && is_zero_const(g.bit_off) && g.width == g.store_width;
         if (!whole) {
-            refuse("ref actual must be a whole variable, element or member");
+            throw BackendError{ ErrorReason::Unsupported, "ref actual must be a whole variable, element or member" };
         }
     }
     // A plane slot: the whole variable, `&array[idx]`, or a leaf of an aggregate.
@@ -848,46 +844,13 @@ void DesignEmitter::assign_id_fields() {
         a.fill(no_id);
         return a;
     }());
-    const auto note = [&](const std::vector<Signal>& sigs, IdFamily f, uint32_t base) {
-        for (uint32_t k = 0; k < sigs.size(); ++k) {
-            id_val_[static_cast<uint32_t>(sigs[k])][static_cast<uint32_t>(f)] = base + k;
-        }
-    };
-    const auto na = static_cast<uint32_t>(array_nba_sigs_.size());
-    const auto ng = static_cast<uint32_t>(agg_nba_sigs_.size());
-    const auto nh = static_cast<uint32_t>(handle_nba_sigs_.size());
-    note(array_nba_sigs_, IdFamily::Arr, 0);
-    note(agg_nba_sigs_, IdFamily::Agg, na);
-    note(handle_nba_sigs_, IdFamily::Handle, na + ng);
-    note(string_nba_sigs_, IdFamily::Str, na + ng + nh);
-    note(intra_nba_sigs_, IdFamily::Intra, 0);
+    for (uint32_t k = 0; k < inertial_sigs_.size(); ++k) {
+        id_val_[static_cast<uint32_t>(inertial_sigs_[k])][static_cast<uint32_t>(IdFamily::Inertial)] = k;
+    }
     for (uint32_t i = 0; i < n && i < trigger_id_.size(); ++i) {
         for (uint32_t e = 0; e < 3; ++e) {
             if (trigger_id_[i][e] >= 0) {
                 id_val_[i][static_cast<uint32_t>(IdFamily::TrigPos) + e] = static_cast<uint32_t>(trigger_id_[i][e]);
-            }
-        }
-    }
-    // A member a handle writes (SignalSlot::vif_rec) is staged under the ids of the
-    // representative the code names, and the code reads them through the record of
-    // whichever instance the handle named. So the record of every instance the handle
-    // can name has the representative's ids. The instances of another type of handle
-    // have queues of their own: their members can differ in type, and their records in
-    // layout.
-    for (const std::vector<Signal>& member : mod_.vif_members) {
-        for (uint32_t f = 0; f < kIdFamilies; ++f) {
-            uint32_t rep = no_id;
-            for (const Signal sig : member) {
-                const auto si = static_cast<uint32_t>(sig);
-                if (slots_[si].vif_rec && rep == no_id) {
-                    rep = id_val_[si][f];
-                }
-            }
-            for (const Signal sig : member) {
-                const auto si = static_cast<uint32_t>(sig);
-                if (slots_[si].vif_rec && id_val_[si][f] == no_id) {
-                    id_val_[si][f] = rep;
-                }
             }
         }
     }
@@ -1098,8 +1061,7 @@ void DesignEmitter::plan_stability() {
             addresses.push_back(gv);
             stability_.states.push_back(gv->getName().str());
         }
-        const std::string unit =
-          s.anchor != SignalSlot::no_anchor ? unit_symbol(tree_[s.anchor]) : std::string(kRootSymbol);
+        const std::string unit  = tree_.code_symbol(s.anchor);
         const auto        bytes = static_cast<uint32_t>(storage_.extent(s.ir_type).bytes);
         const auto [it, fresh]  = key_of.try_emplace(std::pair(unit, static_cast<uint32_t>(offset)),
                                                      static_cast<uint32_t>(stability_.keys.size()));

@@ -64,18 +64,16 @@ enum {
 // rt_trace_override_state, _apply and _resolve, in the order of ir::OverrideKind (Trace.cpp
 // checks it).
 enum {
-    // A variable's `force_site`, its `assign_site` and the `active` flag of a net's force site
+    // A variable's `force_site`, its `assign_site` and the mask of a net's forced bits
     // written: a force or an assign began, or a release or a deassign ended it.
-    RT_TRACE_OVR_FORCE_STATE = 64,
+    RT_TRACE_OVR_FORCE_STATE  = 64,
     RT_TRACE_OVR_ASSIGN_STATE = 65,
-    RT_TRACE_OVR_SITE_STATE = 66,
-    // A store gave the target the value of the override: a variable's (force or assign layer),
-    // or a net's, by the force statement itself.
-    RT_TRACE_OVR_FORCE_APPLY = 67,
+    RT_TRACE_OVR_SITE_STATE   = 66,
+    // A store gave a variable the value of its force or assign layer.
+    RT_TRACE_OVR_FORCE_APPLY  = 67,
     RT_TRACE_OVR_ASSIGN_APPLY = 68,
-    RT_TRACE_OVR_SITE_APPLY = 69,
     // The net resolver stored a net that has force sites.
-    RT_TRACE_OVR_RESOLVE = 70,
+    RT_TRACE_OVR_RESOLVE = 69,
 };
 
 // The facts of a seed row's processes, ORed into the kind of its origin (RT_TRACE_ORG_PROCESS)
@@ -217,17 +215,15 @@ enum {
     // A block's shadow (lower_store_nb, S22).
     RT_TRACE_NBA_BLOCK = 0,
     // The record of an unpacked-array element or of a member written through a virtual
-    // interface (emit_array_nba).
+    // interface (log_bits).
     RT_TRACE_NBA_ARRAY = 1,
-    // The record of an aggregate leaf (emit_agg_nba).
+    // The record of an aggregate leaf (log_bits).
     RT_TRACE_NBA_AGG = 2,
-    // A `<= #0` record, created when its statement executes.
-    RT_TRACE_NBA_ZERO = 3,
-    // A `<= #d` record, created when its timer fires.
-    RT_TRACE_NBA_TIMER = 4,
+    // A `<= #d` record, created when its timer fires; without a delay, when its statement executes.
+    RT_TRACE_NBA_TIMER = 3,
     // A `<= @e` record, created when its event occurs.
-    RT_TRACE_NBA_EVENT = 5,
-    RT_TRACE_NBA_PATHS = 6,
+    RT_TRACE_NBA_EVENT = 4,
+    RT_TRACE_NBA_PATHS = 5,
     // The target can be forced or procedurally assigned (StoreNbGated): its commit may drop
     // the update, which is R14's to judge, so its bytes are not compared.
     RT_TRACE_NBA_GATED = 0x100,
@@ -252,7 +248,7 @@ enum {
     // write-back ($fgets, $sscanf, $fread, ...), a call's output or `ref` bracket at its return.
     RT_TRACE_CHG_STORE = 0,
     // The commit of an NBA: a block's shadow, an array element or interface member record, a
-    // timed record (emit_block_commit_body, emit_array_commit, emit_intra_commit).
+    // timed record (emit_block_commit_body, emit_log_commit_fn).
     RT_TRACE_CHG_COMMIT = 1,
     // A store through the wide-select path, which compares the words around its offset.
     RT_TRACE_CHG_WINDOW = 2,
@@ -485,7 +481,7 @@ void rt_trace_once(uint32_t kind);
 // Re-NBA regions are the passes of rt_trace_nba_pass.
 void rt_trace_region(uint32_t region);
 
-// A nonblocking update is created when its statement executes: a plain NBA, and a `<= #0`.
+// A nonblocking update is created when its statement executes: a plain NBA.
 // `dst0` and `dst1` are the addresses of the target's planes (`dst1` null: no z word);
 // `val0`, `mask0`, `val1` and `mask1` are the update's bits and the bits it writes, in the
 // planes' own layout and positioned at the target's bit offset, as word buffers of the
@@ -505,19 +501,20 @@ void rt_trace_nba_stage(const void* rec, uint64_t ticks, const rt_trace_nba_site
 // RT_TRACE_POS, _NEG or _ANY) or an event object (RT_TRACE_OBJ), one call for each event the control
 // lists, and `count` the repeat count: how many occurrences release the record. A record the trace is
 // told no event of is not asked.
-void rt_trace_nba_event(const void* rec, uint32_t count, const void* x, uint32_t edge);
+void rt_trace_nba_event(const void* rec, uint64_t count, const void* x, uint32_t edge);
 
 // A timer or an occurrence of an event releases `rec`: `path` is RT_TRACE_NBA_TIMER or
-// RT_TRACE_NBA_EVENT, and `moment` the scheduler's number for the occurrences that released
-// records together (zero for a timer: a wheel tick is one moment).
+// RT_TRACE_NBA_EVENT, and `moment` the scheduler's number for the moment, a wheel tick or an occurrence
+// of an event, that releases records together (zero: one of its own).
 void rt_trace_nba_release(const void* rec, uint32_t path, uint32_t moment);
 
 // The NBA or Re-NBA commit begins (`begin` nonzero) or ends; `region` is RT_TRACE_REG_NBA or
 // RT_TRACE_REG_RE_NBA.
 void rt_trace_nba_pass(uint32_t begin, uint32_t region);
 
-// A `->>` links event object `obj` onto the nonblocking pend chain.
-void rt_trace_pend(const void* obj);
+// A `->>` creates the update that triggers event object `obj`. `moment` is that of a record's
+// release, as for rt_trace_nba_release, and `arm` orders the statements of one moment.
+void rt_trace_pend(const void* obj, uint32_t arm, uint32_t moment);
 
 // Event object `obj` triggers: RT_TRACE_TRIGGER_NOW or RT_TRACE_TRIGGER_NB.
 void rt_trace_trigger(const void* obj, uint32_t kind);
@@ -536,29 +533,39 @@ void rt_trace_inertial_decide(uint32_t idx, uint32_t same_pending, uint32_t same
 // of its site, so that its update will be applied; otherwise it is dropped.
 void rt_trace_inertial_fire(const void* rec, uint32_t current);
 
-// The commit of the record's site applies `rec`, a record the site's ready list held (any record of any
-// intra-assignment site comes through here; the ones that are not inertial are none of this event's).
+// The update of `rec` was performed (any record that waited comes through here; the ones that are not
+// inertial are none of this event's).
 void rt_trace_inertial_applied(const void* rec);
 
 // A store wrote the state signal of an override: a variable's `force_site` or `assign_site`, or the
-// `active` flag of a net's force site (`site->kind` RT_TRACE_OVR_FORCE_STATE, _ASSIGN_STATE or
-// _SITE_STATE). `state` is the storage of that 32-bit signal, which the checker reads: the id of
-// the site now in force, or zero once it is released (a `release`, a `deassign`).
+// mask of a net's forced bits (`site->kind` RT_TRACE_OVR_FORCE_STATE, _ASSIGN_STATE or
+// _SITE_STATE). `state` is the storage of that signal, at least 32 bits: the id of a variable's
+// site now in force, or zero once it is released (a `release`, a `deassign`); or a net's mask,
+// after whose store the resolver stores the net.
 void rt_trace_override_state(const rt_trace_control* site, const void* state);
 
-// A store gave the target at `x` (the address of the signal's storage, `shape` how to read it,
+// A store gave the variable at `x` (the address of the signal's storage, `shape` how to read it,
 // `name` its declared name or null) the value of an override: `site->kind` is RT_TRACE_OVR_FORCE_APPLY
-// or _ASSIGN_APPLY (a variable: its force or assign layer, whose state is at `state`) or _SITE_APPLY (a
-// net: the force statement's own store into bits `lo` to `lo + n - 1`, `state` the site's flag, `val` the
-// signal that holds its forced value and `val_shape` how to read it). It follows the store, and so the
-// target holds the value.
-void rt_trace_override_apply(const rt_trace_control* site, const void* state, const void* x, const char* name,
-                             const rt_trace_shape* shape, uint32_t lo, uint32_t n, const void* val,
-                             const rt_trace_shape* val_shape);
+// or _ASSIGN_APPLY, its force or assign layer, whose state is at `state`. It follows the store, and so
+// the target holds the value in bits `lo` to `lo + n - 1`.
+void rt_trace_override_apply(const rt_trace_control* site,
+                             const void*             state,
+                             const void*             x,
+                             const char*             name,
+                             const rt_trace_shape*   shape,
+                             uint32_t                lo,
+                             uint32_t                n);
 
-// The resolver of a net that has force sites stored the net at `x` (RT_TRACE_OVR_RESOLVE), with every active
-// site laid over the fold of its drivers. It follows the store.
-void rt_trace_override_resolve(const rt_trace_control* site, const void* x, const char* name, const rt_trace_shape* shape);
+// The resolver of a net that has force sites stored the net at `x` (RT_TRACE_OVR_RESOLVE), with the
+// forced bits laid over the fold of its drivers: bit i of the net is forced while bit i of the mask at
+// `mask` is set, and is then bit i of the value at `val`, read by `val_shape`. It follows the store.
+void rt_trace_override_resolve(const rt_trace_control* site,
+                               const void*             x,
+                               const char*             name,
+                               const rt_trace_shape*   shape,
+                               const void*             mask,
+                               const void*             val,
+                               const rt_trace_shape*   val_shape);
 
 // -- Events of the scheduler (runtime/Scheduler.cpp) --
 

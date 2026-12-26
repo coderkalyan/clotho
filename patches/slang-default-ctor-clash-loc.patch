@@ -1,0 +1,21 @@
+diff --git a/source/ast/symbols/SubroutineSymbols.cpp b/source/ast/symbols/SubroutineSymbols.cpp
+index f301bb988..68df7cdcd 100644
+--- a/source/ast/symbols/SubroutineSymbols.cpp
++++ b/source/ast/symbols/SubroutineSymbols.cpp
+@@ -682,6 +685,16 @@ void SubroutineSymbol::inheritDefaultedArgList(Scope& scope, const Scope& parent
+                     }
+ 
+                     auto& cloned = arg->clone(comp);
++                    // IEEE 1800-2023 8.17: report a clash with an earlier derived argument at
++                    // the derived argument rather than at the cloned base argument.
++                    if (!cloned.name.empty()) {
++                        if (auto existing = scope.find(cloned.name)) {
++                            auto& diag = scope.addDiag(diag::Redefinition, existing->location);
++                            diag << cloned.name;
++                            diag.addNote(diag::NotePreviousDefinition, cloned.location);
++                            continue;
++                        }
++                    }
+                     scope.addMember(cloned);
+                     arguments.push_back(&cloned);
+                 }

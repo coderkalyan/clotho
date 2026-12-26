@@ -1,0 +1,59 @@
+diff --git a/source/ast/FmtHelpers.cpp b/source/ast/FmtHelpers.cpp
+index 027e65a..6b5bfd2 100644
+--- a/source/ast/FmtHelpers.cpp
++++ b/source/ast/FmtHelpers.cpp
+@@ -302,7 +302,8 @@ static char getDefaultSpecifier(const Expression& expr, LiteralBase defaultBase)
+     if (type.isFloating())
+         return 'f';
+ 
+-    if (type.isString())
++    // LRM 21.2.1.1: an unpacked array of byte without a format specifier prints as a string.
++    if (type.isString() || type.isByteArray())
+         return 's';
+ 
+     return 'p';
+diff --git a/source/ast/SFormat.cpp b/source/ast/SFormat.cpp
+index 48f8bd1..16956c5 100644
+--- a/source/ast/SFormat.cpp
++++ b/source/ast/SFormat.cpp
+@@ -531,6 +596,29 @@ void formatPattern(std::string& result, const ConstantValue& arg, const Type& ty
+     result += visitor.buffer.str();
+ }
+ 
++// LRM 21.2.1.7: %s accepts an unpacked array of byte (fixed, dynamic, or queue),
++// ordered from left bound to right bound, with leading zero bytes dropped.
++static std::string byteArrayToStr(const ConstantValue& value) {
++    auto append = [](std::string& out, const auto& elems) {
++        out.reserve(elems.size());
++        for (auto& elem : elems) {
++            if (!elem.isInteger())
++                continue;
++            char c = char(elem.integer().getRawPtr()[0] & 0xff);
++            if (c == '\0' && out.empty())
++                continue;
++            out.push_back(c);
++        }
++    };
++
++    std::string result;
++    if (value.isUnpacked())
++        append(result, value.elements());
++    else if (value.isQueue())
++        append(result, *value.queue());
++    return result;
++}
++
+ void formatArg(std::string& result, const ConstantValue& arg, const Type& type, char specifier,
+                const FormatOptions& options, bool isStringLiteral) {
+     switch (charToLower(specifier)) {
+@@ -575,7 +663,9 @@ void formatArg(std::string& result, const ConstantValue& arg, const Type& type,
+             formatPattern(result, arg, type, options, isStringLiteral);
+             return;
+         case 's':
+-            formatString(result, arg.convertToStr().str(), options);
++            formatString(result,
++                         type.isByteArray() ? byteArrayToStr(arg) : arg.convertToStr().str(),
++                         options);
+             return;
+         default:
+             SLANG_UNREACHABLE;

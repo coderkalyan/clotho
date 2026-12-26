@@ -1,0 +1,16 @@
+diff --git a/source/parsing/Preprocessor_macros.cpp b/source/parsing/Preprocessor_macros.cpp
+index f9de578..1a486ce 100644
+--- a/source/parsing/Preprocessor_macros.cpp
++++ b/source/parsing/Preprocessor_macros.cpp
+@@ -830,7 +830,10 @@ bool Preprocessor::expandIntrinsic(MacroIntrinsic intrinsic, MacroExpansion& exp
+             text.push_back('"');
+ 
+             std::string_view rawText = toStringView(text.copy(alloc));
+-            Token token(alloc, TokenKind::StringLiteral, {}, rawText, macroLoc, fileName);
++            // Point the token value at the allocated copy so later `line directives
++            // reallocating SourceManager::lineDirectives do not invalidate it.
++            std::string_view copiedName = rawText.substr(1, fileName.size());
++            Token token(alloc, TokenKind::StringLiteral, {}, rawText, macroLoc, copiedName);
+             expansion.append(token, macroLoc, loc, expansion.getRange());
+             break;
+         }

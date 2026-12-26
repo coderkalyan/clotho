@@ -237,9 +237,58 @@ std::vector<ir::Signal> Builder::force_sites() const {
     return sites;
 }
 
+ir::Index Builder::redirected_write(size_t k) const {
+    ir::Index place;
+    switch (tags_[k]) {
+        case Tag::Assign:
+            place = payloads_[k].binary.l;
+            break;
+        case Tag::AggCopy:
+        case Tag::StoreInertialDelay:
+            place = payloads_[k].op_extra.op;
+            break;
+        default:
+            return ir::kNoIndex;
+    }
+    // A write a `force` or a net resolver marks as its own reaches the net itself.
+    if (override_marks_.contains(static_cast<uint32_t>(k))) {
+        return ir::kNoIndex;
+    }
+    const ir::Index at = root(place_at(place));
+    const auto      r  = static_cast<uint32_t>(at);
+    if (tags_[r] != Tag::Signal || !mod_.net_driver_storage.contains(static_cast<uint32_t>(payloads_[r].signal))) {
+        return ir::kNoIndex;
+    }
+    return at;
+}
+
+std::vector<ir::Signal> Builder::redirected_nets() const {
+    std::vector<ir::Signal> nets;
+    if (mod_.net_driver_storage.empty()) {
+        return nets;
+    }
+    for (size_t k = 0; k < tags_.size(); ++k) {
+        if (const ir::Index at = redirected_write(k); at != ir::kNoIndex) {
+            const ir::Signal net = payloads_[static_cast<uint32_t>(at)].signal;
+            if (!std::ranges::contains(nets, net)) {
+                nets.push_back(net);
+            }
+        }
+    }
+    return nets;
+}
+
 ir::Ir Builder::finish() {
     ir::Builder  mir(mod_);
     const size_t insts = tags_.size();
+    if (!mod_.net_driver_storage.empty()) {
+        for (size_t k = 0; k < insts; ++k) {
+            if (const ir::Index at = redirected_write(k); at != ir::kNoIndex) {
+                ir::Signal& sig = payloads_[static_cast<uint32_t>(at)].signal;
+                sig             = mod_.net_driver_storage.at(static_cast<uint32_t>(sig));
+            }
+        }
+    }
     mir.tags_.reserve(insts);
     mir.payloads_.reserve(insts);
     mir.locs_.reserve(insts);

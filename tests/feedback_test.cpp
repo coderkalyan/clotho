@@ -415,6 +415,55 @@ TEST_CASE("feedback: $finish inside a loop stops the counts where it ran") {
     CHECK(site(report, line_of(src, "// [fin]"), "cond") == Counts{ { "then", 1 }, { "else", 4 } });
 }
 
+TEST_CASE("feedback: instances of a module that call functions of which only one can finish the run") {
+    // The function a leaf calls is found through its interface port and an upward name, so it
+    // differs between the instances: `quiet`'s returns, and `last`'s ends the run at v == 3.
+    const std::string decls = R"(
+        interface ifc(input bit clk);
+          function automatic void g(int v); h(v); endfunction
+        endinterface
+        module leaf(ifc i, input int v);
+          int n, m;
+          always @(posedge i.clk) begin
+            i.g(v);
+            if (v > 2) n++;                           // [after]
+          end
+          always @(posedge i.clk) if (v > 1) m++;     // [second]
+          final $display("%0d %0d", n, m);
+        endmodule
+        module quiet(input bit clk);
+          function automatic void h(int v); endfunction
+          ifc i(clk);
+        endmodule
+        module last(input bit clk);
+          function automatic void h(int v); if (v == 3) $finish; endfunction
+          ifc i(clk);
+        endmodule
+    )";
+    const auto        top   = [&](const char* first, const char* second) {
+        return decls + "module t; bit clk; int v;\n" + first + " x(clk);\n" + second + R"( y(clk);
+          leaf l0(x.i, v);
+          leaf l1(y.i, v);
+          initial for (int k = 0; k < 6; k++) begin v = k; #1 clk = 1; #1 clk = 0; end
+        endmodule
+        )";
+    };
+    // Both see v = 0..2 and take no `then`. At v == 3 `last`'s leaf does not come back from the
+    // call. The other one runs first when it is the first instance.
+    for (const std::string& src : { top("quiet", "last"), top("last", "quiet") }) {
+        const std::string report = report_of(src);
+        const Counts      after  = site(report, line_of(src, "// [after]"), "cond");
+        CHECK(after.at("else") == 6);
+        CHECK(after.at("then") <= 1);
+        // The block after it takes `else` for v = 0 and 1, and `then` for 2. Whether it runs at
+        // v == 3 depends on the order, but a run that did not happen is no `else`.
+        const Counts second = site(report, line_of(src, "// [second]"), "cond");
+        CHECK(second.at("else") == 4);
+        CHECK(second.at("then") >= 2);
+        CHECK(second.at("then") <= 4);
+    }
+}
+
 TEST_CASE("feedback: a timed $finish cuts off a still-running process") {
     const std::string src    = R"(
         module m;

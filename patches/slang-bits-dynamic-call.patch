@@ -1,0 +1,68 @@
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index a55345320..c1ad43bc0 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -1045,6 +1045,7 @@ error ArrayMethodIntegral "array method '{}' can only be called on unpacked arra
+ error ArrayMethodComparable "array method '{}' can only be called on unpacked arrays of comparable values"
+ error SysFuncNotConst "'{}' is not allowed in a constant context"
+ error QueryOnDynamicType "array query function '{}' cannot be called on a dynamically sized type identifier"
++error BitsOfDynamicCall "'{}' cannot enclose a call that returns the dynamically sized type {}"
+ error DynamicDimensionIndex "cannot refer to a dynamically sized dimension with index {} greater than 1"
+ error QueryOnAssociativeNonIntegral "'{}' cannot be called with an associative array with non-integral index type"
+ error QueryOnAssociativeWildcard "'{}' cannot be called with an associative array with non-integral (or wildcard) index type"
+diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs.cpp
+index 3cb23bfe7..45fdcc670 100644
+--- a/source/ast/builtins/QueryFuncs.cpp
++++ b/source/ast/builtins/QueryFuncs.cpp
+@@ -108,6 +108,36 @@ static bool streamsClassHandle(const Type& type) {
+     return false;
+ }
+ 
++// Whether a value of this type has a size that changes as it is assigned: a string, a
++// dynamic array, a queue or an associative array, or an unpacked struct, union or array
++// holding one. This is not the negation of Type::isFixedSize, which calls a class handle
++// fixed or not by the bit-stream width of its class and every other non-bitstream type
++// not fixed: neither is dynamically sized here.
++static bool isDynamicallySized(const Type& type) {
++    auto& ct = type.getCanonicalType();
++    if (ct.isString())
++        return true;
++
++    if (ct.isUnpackedArray()) {
++        return ct.kind != SymbolKind::FixedSizeUnpackedArrayType ||
++               isDynamicallySized(*ct.getArrayElementType());
++    }
++
++    if (ct.isUnpackedStruct()) {
++        for (auto field : ct.as<UnpackedStructType>().fields) {
++            if (isDynamicallySized(field->getType()))
++                return true;
++        }
++    }
++    else if (ct.isUnpackedUnion()) {
++        for (auto field : ct.as<UnpackedUnionType>().fields) {
++            if (isDynamicallySized(field->getType()))
++                return true;
++        }
++    }
++    return false;
++}
++
+ class BitsFunction : public SystemSubroutine {
+ public:
+     BitsFunction() : SystemSubroutine(KnownSystemName::Bits, SubroutineKind::Function) {}
+@@ -136,6 +166,14 @@ public:
+             return comp.getErrorType();
+         }
+ 
++        // IEEE 1800-2023 20.6.2: "It shall be an error to enclose a function that returns
++        // a dynamically sized data type", as its size is that of a result, and the
++        // operand is not evaluated.
++        if (args[0]->kind == ExpressionKind::Call && isDynamicallySized(type)) {
++            context.addDiag(diag::BitsOfDynamicCall, args[0]->sourceRange) << name << type;
++            return comp.getErrorType();
++        }
++
+         // const evalable integer
+         if (type.isPredefinedInteger() && context.tryEval(*args[0])) {
+             context.addDiag(diag::BitsOfIntegerConstant, range) << type << type.getBitWidth();

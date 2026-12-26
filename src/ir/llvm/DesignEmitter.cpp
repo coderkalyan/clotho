@@ -86,7 +86,18 @@ void DesignEmitter::run() {
     build_dpi_scopes(); // before the records are filled: they hold the scope indices
     assign_id_fields();
     ports_.emplace(mod_, tree_, *layout_, port_facts(), design_uses_vcd_, config_.port_wake_needs);
-    records_.emplace(tree_, *layout_, *ports_, sched_state_.n_owned, record_uses());
+    // The instances of one type have the same methods, in the same order.
+    std::vector<uint32_t> methods(tree_.size(), 0);
+    method_fields_.reserve(mod_.vif_methods.size());
+    for (const std::vector<FunctionId>& targets : mod_.vif_methods) {
+        method_fields_.push_back(targets.empty() ? 0 : methods[subroutine_anchor(mod_.function(targets.front()))]);
+        for (const FunctionId f : targets) {
+            const uint32_t a = subroutine_anchor(mod_.function(f));
+            assert(methods[a] == method_fields_.back() && "one field for a method in every record");
+            ++methods[a];
+        }
+    }
+    records_.emplace(tree_, *layout_, *ports_, sched_state_.n_owned, methods, record_uses());
     record_tys_ = record_types(*layout_, state_tys_, *ports_, *records_);
     record_gvs_.resize(tree_.size());
     used_imports_.resize(tree_.size());
@@ -109,11 +120,7 @@ void DesignEmitter::run() {
         env_         = subroutine_env(static_cast<FunctionId>(i));
         fn_decls_[i] = declare_function(static_cast<FunctionId>(i));
     }
-    plan_feedback();
-    // A refused store or profile leaves the design's tables short; the bodies need them whole.
-    if (refusal_) {
-        return;
-    }
+    build_feedback();
     env_ = &root_env_;
     BodyEmitter(*this).make_vtable_entries();
     reserve_export_records();
@@ -264,24 +271,10 @@ llvm::Value* BodyEmitter::id_value(Signal sig, IdFamily family, uint32_t id) {
     return b_.getInt32(id);
 }
 
-llvm::Value* BodyEmitter::arr_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Arr, design_.arr_idx(sig));
-}
-
-llvm::Value* BodyEmitter::agg_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Agg, design_.agg_buf_idx(sig));
-}
-
-llvm::Value* BodyEmitter::handle_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Handle, design_.handle_buf_idx(sig));
-}
-
-llvm::Value* BodyEmitter::str_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Str, design_.str_buf_idx(sig));
-}
-
-llvm::Value* BodyEmitter::intra_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Intra, design_.intra_idx(sig));
+uint32_t DesignEmitter::inertial_idx(Signal sig) const {
+    const auto it = std::ranges::find(inertial_sigs_, sig);
+    assert(it != inertial_sigs_.end() && "the net has a delayed driver");
+    return static_cast<uint32_t>(it - inertial_sigs_.begin());
 }
 
 // LRM 15.5.5.1. Assigned on first use for declared events.
@@ -307,6 +300,7 @@ std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
     for (uint32_t k = 0; k < inst.externs.size(); ++k) {
         const SignalSlot& s = slot_of(inst.externs[k]);
         key.push_back(inst.extern_at.at(static_cast<uint32_t>(inst.externs[k])));
+        nba_.add_staging(inst.externs[k], key);
         if (mod_.signal(inst.externs[k]).is_event) {
             continue;
         }
@@ -321,6 +315,17 @@ std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
         key.push_back(inst.fn_extern_at.at(static_cast<uint32_t>(e)));
     }
     return key;
+}
+
+std::vector<llvm::Function*> DesignEmitter::log_functions(const LoweredBody& body) {
+    std::vector<llvm::Function*> fns;
+    for (const LogCommit& log : body.logged) {
+        fns.push_back(log.fn);
+        if (log.wake != nullptr) {
+            fns.push_back(log.wake);
+        }
+    }
+    return fns;
 }
 
 DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
@@ -340,6 +345,7 @@ DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
         use(used_imports_[body.anchor].signals, body.binds);
         use(used_imports_[body.anchor].functions, body.fbinds);
     }
+    std::vector<llvm::Function*> logged = log_functions(body);
     return SharedBody{ .fn                = body.fn,
                        .anchor            = body.anchor,
                        .taint             = body.taint,
@@ -348,6 +354,7 @@ DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
                        .first_block_field = body.first_block_field,
                        .binds             = std::move(body.binds),
                        .fbinds            = std::move(body.fbinds),
+                       .logged            = std::move(logged),
                        .text              = {} };
 }
 
@@ -418,10 +425,6 @@ ModuleEnv& DesignEmitter::unit_env(uint32_t anchor) {
         it->second = unit_envs_.back().get();
     }
     return *it->second;
-}
-
-std::string Emitter::unit_symbol(const Instance& inst) const {
-    return inst.decl.unit_key.empty() ? "clotho.inst." + inst.path : inst.decl.unit_key;
 }
 
 static_assert(max_integer_bits == static_cast<uint32_t>(llvm::IntegerType::MAX_INT_BITS),
@@ -561,12 +564,6 @@ void report_backend_error(const BackendError& e, const LocResolver& resolve) {
 
 SourceSpan DesignEmitter::current_span() const {
     return lowering_body_ != nullptr ? lowering_body_->current_span() : SourceSpan{};
-}
-
-void Emitter::refuse(std::string msg, ErrorReason reason) {
-    if (!refusal_) {
-        refusal_.emplace(reason, std::move(msg), current_span());
-    }
 }
 
 void Emitter::internal_error(std::string msg, SourceSpan span) const {

@@ -1,0 +1,30 @@
+diff --git a/source/ast/builtins/QueryFuncs.cpp b/source/ast/builtins/QueryFuncs.cpp
+index 45fdcc670..d284823d6 100644
+--- a/source/ast/builtins/QueryFuncs.cpp
++++ b/source/ast/builtins/QueryFuncs.cpp
+@@ -272,18 +272,18 @@ public:
+ 
+     ConstantValue eval(EvalContext& context, const Args& args, SourceRange range,
+                        const CallExpression::SystemCallInfo&) const final {
+-        if (!noHierarchical(context, *args[0]))
++        // IEEE 1800-2023 20.6.3 allows a hierarchical_parameter_identifier.
++        auto sym = ValueExpressionBase::isKind(args[0]->kind) ? args[0]->getSymbolReference()
++                                                              : nullptr;
++        bool isParam = sym && sym->kind == SymbolKind::Parameter;
++        if (!isParam && !noHierarchical(context, *args[0]))
+             return nullptr;
+ 
+         if (args[0]->type->isUnbounded())
+             return SVInt(1, 1, false);
+ 
+-        if (args[0]->kind == ExpressionKind::NamedValue) {
+-            auto sym = args[0]->getSymbolReference();
+-            if (sym && sym->kind == SymbolKind::Parameter &&
+-                sym->as<ParameterSymbol>().getValue(range).isUnbounded())
+-                return SVInt(1, 1, false);
+-        }
++        if (isParam && sym->as<ParameterSymbol>().getValue(range).isUnbounded())
++            return SVInt(1, 1, false);
+ 
+         return SVInt(1, 0, false);
+     }

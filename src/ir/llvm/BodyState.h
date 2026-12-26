@@ -20,6 +20,7 @@
 
 #include "ir/InternPool.h"
 #include "ir/Ir.h"
+#include "ir/Module.h"
 #include "ir/Typing.h"
 #include "ir/llvm/Frame.h"
 #include "ir/llvm/LValue.h"
@@ -97,6 +98,21 @@ struct MemberState {
     // In a thunk, the block its $finish exits share, built by the first of them
     // (emit_finish_exit). It releases this member's temporaries.
     llvm::BasicBlock* finish_bb = nullptr;
+    // LRM 13.4.4: the thread to name around the calls of this body (Allowed: none), and
+    // whether its statements that schedule test the running thread.
+    CallerKind caller          = CallerKind::Allowed;
+    bool       checks_schedule = false;
+};
+
+// A randomize() session open in the body (RandOp::Begin to RandOp::End), which an
+// exit ends. `token` holds 0 where the Begin was not reached.
+struct OpenSession {
+    llvm::AllocaInst* token;
+    struct Landing {
+        llvm::BasicBlock* to;
+        llvm::BasicBlock* landing;
+    };
+    std::vector<Landing> leave = {};
 };
 
 // `remote` is kNoDisableTarget for purely lexical targets.

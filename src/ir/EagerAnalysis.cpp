@@ -278,6 +278,9 @@ private:
                         work.push_back({ ir.region(b.body), f.guard });
                         break;
                     }
+                    case Inst::Tag::Attempt:
+                        work.push_back({ ir.region(ir.extra_data<AttemptInfo>(p.extra).body), f.guard });
+                        break;
                     default:
                         break;
                 }

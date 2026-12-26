@@ -1,0 +1,108 @@
+diff --git a/source/ast/builtins/StringMethods.cpp b/source/ast/builtins/StringMethods.cpp
+index af78906d4..69c8cbcc0 100644
+--- a/source/ast/builtins/StringMethods.cpp
++++ b/source/ast/builtins/StringMethods.cpp
+@@ -6,9 +6,13 @@
+ // SPDX-License-Identifier: MIT
+ //------------------------------------------------------------------------------
+ #include "Builtins.h"
++#include <cerrno>
++#include <cmath>
++#include <cstdlib>
+ 
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/SystemSubroutine.h"
++#include "slang/text/CharInfo.h"
+ #include "slang/util/String.h"
+ 
+ namespace slang::ast::builtins {
+@@ -184,11 +188,18 @@ public:
+         if (!cv)
+             return nullptr;
+ 
+-        std::string str = cv.str();
+-        std::erase(str, '_');
+-
+-        int result = strToInt(str, nullptr, base).value_or(0);
+-        return SVInt(32, uint64_t(result), true);
++        // IEEE 1800-2023 6.16.9: the conversion "scans all leading digits and underscore
++        // characters" and takes no sign, size or base. Only the low 32 bits of the value
++        // are kept.
++        uint32_t result = 0;
++        for (char c : cv.str()) {
++            if (c == '_')
++                continue;
++            if (!isHexDigit(c) || getHexDigitValue(c) >= base)
++                break;
++            result = result * uint32_t(base) + getHexDigitValue(c);
++        }
++        return SVInt(32, result, true);
+     }
+ 
+ private:
+@@ -207,11 +218,61 @@ public:
+         if (!cv)
+             return nullptr;
+ 
+-        std::string str = cv.str();
+-        std::erase(str, '_');
++        return real_t(parse(cv.str()));
++    }
++
++private:
++    // The value of the longest prefix of `str` that is, after any white space,
++    // [+|-]digits[.digits][e[+|-]digits], where the digits on one side of the point may
++    // be missing and an underscore may follow a digit. 0.0 when there is none, or when
++    // its value overflows or underflows to zero. White space, a sign and a missing side
++    // of the point go beyond IEEE 1800-2023 6.16.10, so that a negative number does not
++    // read as 0.
++    static double parse(std::string_view str) {
++        size_t i = 0;
++        std::string number;
++        auto peek = [&](size_t offset) { return i + offset < str.size() ? str[i + offset] : '\0'; };
++        auto take = [&] { number += str[i++]; };
++        auto takeSign = [&] {
++            if (peek(0) == '+' || peek(0) == '-')
++                take();
++        };
++        auto takeDigits = [&] {
++            if (!isDecimalDigit(peek(0)))
++                return false;
++            do {
++                take();
++                while (peek(0) == '_')
++                    i++;
++            } while (isDecimalDigit(peek(0)));
++            return true;
++        };
++
++        while (i < str.size() && isWhitespace(str[i]))
++            i++;
++        takeSign();
++
++        bool digits = takeDigits();
++        if (peek(0) == '.') {
++            take();
++            digits |= takeDigits();
++        }
++        if (!digits)
++            return 0.0;
++
++        // An exponent counts only with a digit in it.
++        const size_t sign = peek(1) == '+' || peek(1) == '-' ? 1 : 0;
++        if ((peek(0) == 'e' || peek(0) == 'E') && isDecimalDigit(peek(1 + sign))) {
++            take();
++            takeSign();
++            takeDigits();
++        }
+ 
+-        double result = strToDouble(str).value_or(0.0);
+-        return real_t(result);
++        errno = 0;
++        const double value = std::strtod(number.c_str(), nullptr);
++        if (errno == ERANGE && (value == 0.0 || std::isinf(value)))
++            return 0.0;
++        return value;
+     }
+ };
+ 

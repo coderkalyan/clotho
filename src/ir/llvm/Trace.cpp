@@ -19,7 +19,6 @@ static_assert(RT_TRACE_OVR_ASSIGN_STATE == RT_TRACE_OVR_FORCE_STATE + static_cas
 static_assert(RT_TRACE_OVR_SITE_STATE == RT_TRACE_OVR_FORCE_STATE + static_cast<uint32_t>(OverrideKind::SiteState));
 static_assert(RT_TRACE_OVR_FORCE_APPLY == RT_TRACE_OVR_FORCE_STATE + static_cast<uint32_t>(OverrideKind::ForceApply));
 static_assert(RT_TRACE_OVR_ASSIGN_APPLY == RT_TRACE_OVR_FORCE_STATE + static_cast<uint32_t>(OverrideKind::AssignApply));
-static_assert(RT_TRACE_OVR_SITE_APPLY == RT_TRACE_OVR_FORCE_STATE + static_cast<uint32_t>(OverrideKind::SiteApply));
 static_assert(RT_TRACE_OVR_RESOLVE == RT_TRACE_OVR_FORCE_STATE + static_cast<uint32_t>(OverrideKind::Resolve));
 
 bool Emitter::trace_on() const {
@@ -41,12 +40,14 @@ std::string BodyEmitter::trace_here() {
     // A commit function, a dispatcher or main is lowered from no instruction.
     const bool from_inst = ir_ != nullptr;
     if (!resolve_ || !from_inst) {
-        // Twin instances lower a function under names that differ by LLVM's ".N" suffix.
-        std::string  name = b_.GetInsertBlock()->getParent()->getName().str();
-        const size_t dot = name.rfind('.');
-        if (dot != std::string::npos && dot + 1 < name.size() &&
-            name.find_first_not_of("0123456789", dot + 1) == std::string::npos) {
-            name.erase(dot);
+        // Twin instances lower a function under names that differ by the ".N" LLVM makes a name
+        // unique with, which a commit function has in the middle: it is named after its body.
+        std::string name;
+        for (const llvm::StringRef part : llvm::split(b_.GetInsertBlock()->getParent()->getName(), '.')) {
+            if (part.empty() || part.find_first_not_of("0123456789") != llvm::StringRef::npos) {
+                name += name.empty() ? "" : ".";
+                name += part;
+            }
         }
         return from_inst ? name + "#" + std::to_string(static_cast<uint32_t>(cur_inst_)) : name;
     }
@@ -613,6 +614,9 @@ BodyEmitter::TraceNba BodyEmitter::trace_nba_of(const LValue& lv, Plane rhs, boo
     }
     t.on    = true;
     t.flags = gated ? RT_TRACE_NBA_GATED : 0;
+    // A write through a handle names the member, whatever the code binds of the instance whose
+    // signal stands for it.
+    const CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
     t.name  = lv.is_signal ? trace_signal_name(lv.sig) : nullptr;
     t.dst0  = lv_mm_ptr(lv);
     constexpr uint32_t max_bits = 1024;
@@ -721,17 +725,6 @@ void BodyEmitter::emit_trace_nba_pass(bool begin, uint32_t region) {
 #endif
 }
 
-void BodyEmitter::emit_trace_pend(llvm::Value* obj) {
-#ifdef CLOTHO_EXTRA_ASSERTS
-    if (!trace_on()) {
-        return;
-    }
-    b_.CreateCall(RUNTIME_FN(rt_trace_pend), { obj });
-#else
-    (void)obj;
-#endif
-}
-
 void BodyEmitter::emit_trace_trigger(llvm::Value* obj, uint32_t kind) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {
@@ -748,8 +741,7 @@ void BodyEmitter::emit_trace_trigger(llvm::Value* obj, uint32_t kind) {
 void BodyEmitter::emit_trace_override(Index store, const OverrideMark& mark, const Guarded& g) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     (void)store;
-    const bool apply = mark.kind == OverrideKind::ForceApply || mark.kind == OverrideKind::AssignApply ||
-                       mark.kind == OverrideKind::SiteApply;
+    const bool apply = mark.kind == OverrideKind::ForceApply || mark.kind == OverrideKind::AssignApply;
     const bool plain = g.valid() == nullptr && !g.never_valid() && g.is_signal && !g.is_agg && !g.is_string &&
                        g.path.empty() && !design_.slot_of(g.sig).is_array;
     if (!trace_on() || (!plain && !apply)) {
@@ -766,7 +758,7 @@ void BodyEmitter::emit_trace_override(Index store, const OverrideMark& mark, con
     if (apply) {
         const LValue state = place(mark.state, Access::Read).unguarded();
         if (!plain) {
-            b_.CreateCall(apply_fn(), { site, slot_ptr(state), none, none, none, b_.getInt32(0), b_.getInt32(0), none, none });
+            b_.CreateCall(apply_fn(), { site, slot_ptr(state), none, none, none, b_.getInt32(0), b_.getInt32(0) });
             return;
         }
     }
@@ -778,25 +770,32 @@ void BodyEmitter::emit_trace_override(Index store, const OverrideMark& mark, con
             b_.CreateCall(RUNTIME_FN(rt_trace_override_state), { site, slot_ptr(lv) });
             return;
         case OverrideKind::ForceApply:
-        case OverrideKind::AssignApply:
-        case OverrideKind::SiteApply: {
-            const LValue    state  = place(mark.state, Access::Read).unguarded();
-            llvm::Value*    val    = none;
-            llvm::Constant* vshape = none;
-            if (mark.kind == OverrideKind::SiteApply) {
-                const LValue forced = place(mark.shadow, Access::Read).unguarded();
-                val                 = slot_ptr(forced);
-                vshape              = design_.trace_shape(m, forced.sig);
-            }
-            b_.CreateCall(apply_fn(), { site, slot_ptr(state), slot_ptr(lv), trace_signal_name(lv.sig),
-                                        design_.trace_shape(m, lv.sig), b_.CreateTrunc(lv.bit_off, i32), b_.getInt32(lv.width),
-                                        val, vshape });
+        case OverrideKind::AssignApply: {
+            const LValue state = place(mark.state, Access::Read).unguarded();
+            b_.CreateCall(apply_fn(),
+                          { site,
+                            slot_ptr(state),
+                            slot_ptr(lv),
+                            trace_signal_name(lv.sig),
+                            design_.trace_shape(m, lv.sig),
+                            b_.CreateTrunc(lv.bit_off, i32),
+                            b_.getInt32(lv.width) });
             return;
         }
-        case OverrideKind::Resolve:
+        case OverrideKind::Resolve: {
+            // The store of a plain net names the mask of its forced bits and their value.
+            const LValue flag   = place(mark.state, Access::Read).unguarded();
+            const LValue forced = place(mark.shadow, Access::Read).unguarded();
             b_.CreateCall(RUNTIME_FN(rt_trace_override_resolve),
-                          { site, slot_ptr(lv), trace_signal_name(lv.sig), design_.trace_shape(m, lv.sig) });
+                          { site,
+                            slot_ptr(lv),
+                            trace_signal_name(lv.sig),
+                            design_.trace_shape(m, lv.sig),
+                            slot_ptr(flag),
+                            slot_ptr(forced),
+                            design_.trace_shape(m, forced.sig) });
             return;
+        }
     }
 #else
     (void)store;

@@ -192,7 +192,7 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   a method's static is named by its class's path first, since two classes of
   one unit can each have a method and a static of one name; an interface
   instance initializes its subroutines' statics even if uncalled,
-  since a virtual interface handle runs one body against any record); and step
+  since the instances a virtual interface handle can name share one layout); and step
   3: one layout per unit with slot facts joined over its instances, groups,
   functions and tasks lowered once from the first instance whose imports match
   (`code_key`, `subroutine_key`, `group_key`; a call-graph cycle is one

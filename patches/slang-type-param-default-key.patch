@@ -1,0 +1,115 @@
+diff --git a/source/ast/symbols/ClassSymbols.cpp b/source/ast/symbols/ClassSymbols.cpp
+index 7caa964..ced8b0a 100644
+--- a/source/ast/symbols/ClassSymbols.cpp
++++ b/source/ast/symbols/ClassSymbols.cpp
+@@ -307,8 +307,11 @@ void ClassType::inheritMembers(function_ref<void(const Symbol&)> insertCB) const
+     checkPrePost("pre_randomize");
+     checkPrePost("post_randomize");
+ 
++    // A generic class evaluates its parameters in a class that is not populated yet, and a default
++    // can look up a label of an earlier enum default there. It has no base classes to inherit from.
+     auto syntax = getSyntax();
+-    SLANG_ASSERT(syntax);
++    if (!syntax)
++        return;
+ 
+     ASTContext context(*this, LookupLocation(this, uint32_t(headerIndex)));
+ 
+@@ -1000,6 +1003,14 @@ const Type* GenericClassDefSymbol::getDefaultSpecialization(const Scope& scope)
+ const Type& GenericClassDefSymbol::getSpecialization(
+     const ASTContext& context, const ParameterValueAssignmentSyntax& syntax) const {
+ 
++    // `C#()` is the default specialization, as an unadorned `C` is (IEEE 1800-2023 8.25). It is made
++    // once, since each evaluation of a default can create a type of its own. If a parameter has no
++    // default there is none, and the code below reports that.
++    if (syntax.parameters.empty()) {
++        if (auto result = getDefaultSpecialization(*context.scope))
++            return *result;
++    }
++
+     auto result = getSpecializationImpl(context, syntax.getFirstToken().location(),
+                                         /* forceInvalidParams */ false, &syntax);
+     if (!result)
+@@ -1059,6 +1070,7 @@ const Type* GenericClassDefSymbol::getSpecializationImpl(
+     SmallVector<const ConstantValue*> paramValues;
+     SmallVector<const Type*> typeParams;
+     SmallVector<const Type*> altTypeParams;
++    SmallVector<const Type*> valueTypes;
+     const Symbol* selfDefaultOwner = nullptr;
+     bool selfDefaultConflict = false;
+     auto isInlineSyntax = [](const SyntaxNode* node) {
+@@ -1083,6 +1095,7 @@ const Type* GenericClassDefSymbol::getSpecializationImpl(
+             if (sym.kind == SymbolKind::Parameter) {
+                 auto& ps = sym.as<ParameterSymbol>();
+                 paramValues.push_back(&ps.getValue(instRange));
++                valueTypes.push_back(&ps.getType().getCanonicalType());
+             }
+             else {
+                 auto& tps = sym.as<TypeParameterSymbol>();
+@@ -1100,11 +1113,25 @@ const Type* GenericClassDefSymbol::getSpecializationImpl(
+                 else {
+                     const Type& rt = tps.targetType.getType().getCanonicalType();
+                     typeParams.push_back(&rt);
++                    // The default can have packed dimensions around the inline type.
++                    const Type* inner = &rt;
++                    while (inner->isPackedArray())
++                        inner = &inner->getArrayElementType()->getCanonicalType();
++                    const Symbol* owner = nullptr;
+                     if (isInlineSyntax(tps.defaultValSyntax) &&
+-                        rt.getSyntax() == tps.defaultValSyntax && rt.getParentScope() &&
+-                        rt.getParentScope()->asSymbol().kind == SymbolKind::ClassType &&
+-                        rt.getParentScope()->asSymbol().as<ClassType>().genericClass == this) {
+-                        const Symbol* owner = &rt.getParentScope()->asSymbol();
++                        inner->getSyntax() == tps.defaultValSyntax && inner->getParentScope() &&
++                        inner->getParentScope()->asSymbol().kind == SymbolKind::ClassType) {
++                        auto& cls = inner->getParentScope()->asSymbol().as<ClassType>();
++                        const size_t index = paramSymbols.size() - 1;
++                        if (cls.genericClass == this && index < cls.genericParameters.size() &&
++                            &cls.genericParameters[index]
++                                    ->as<TypeParameterSymbol>()
++                                    .targetType.getType()
++                                    .getCanonicalType() == &rt) {
++                            owner = &cls;
++                        }
++                    }
++                    if (owner) {
+                         if (!selfDefaultOwner)
+                             selfDefaultOwner = owner;
+                         else if (selfDefaultOwner != owner)
+@@ -1121,6 +1148,15 @@ const Type* GenericClassDefSymbol::getSpecializationImpl(
+ 
+     classType->genericParameters = paramSymbols.copy(comp);
+     if (!forceInvalidParams) {
++        // An inline default can depend on the type of an earlier value parameter, which its value
++        // does not show, so a key that leaves such a default out holds these types.
++        auto addValueTypes = [&](SmallVector<const Type*>& types) {
++            if (std::ranges::find(types, nullptr) != types.end())
++                types.append_range(valueTypes);
++        };
++        addValueTypes(typeParams);
++        addValueTypes(altTypeParams);
++
+         auto& targetMap = classType->isUninstantiated ? uninstantiatedSpecMap : specMap;
+         auto copiedValues = paramValues.copy(comp);
+         // An explicit override naming an existing specialization's own inline default
+diff --git a/source/ast/types/Type.cpp b/source/ast/types/Type.cpp
+index 7cb0822..87f0215 100644
+--- a/source/ast/types/Type.cpp
++++ b/source/ast/types/Type.cpp
+@@ -874,6 +874,16 @@ bool Type::isSameElaboration(const Type& rhs) const {
+     if (&l == &r)
+         return true;
+ 
++    // Each use of an interface or module evaluates its parameter defaults, which makes another type
++    // of an anonymous struct or union written there. These are one declaration and one type.
++    if ((l.isStruct() || l.isUnion()) && l.kind == r.kind && l.getSyntax() &&
++        l.getSyntax() == r.getSyntax()) {
++        return l.isSigned() == r.isSigned() &&
++               haveSameFields(l, r, [](const Type& lf, const Type& rf) {
++                   return lf.isSameElaboration(rf);
++               });
++    }
++
+     // Matching types can differ in how $typename spells them.
+     // Structs and unions declared apart do not match (IEEE 1800-2023 6.22.1 d).
+     return l.isSameSpecialization(r) && l.toString() == r.toString();

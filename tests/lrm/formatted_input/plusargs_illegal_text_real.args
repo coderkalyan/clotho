@@ -1,0 +1,7 @@
++TAIL=1.5abc
++WORD=abc
++EXP=1e
++UNDER=1_000.5
++INF=inf
++BLANK= 1.5
++POINT=1.5

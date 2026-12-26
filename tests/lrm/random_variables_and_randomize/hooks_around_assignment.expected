@@ -1,0 +1,3 @@
+ok=4 changed=4
+pre saw the old values: outer=4 mid=4 leaf=4
+post saw the new values: outer=4 mid=4 leaf=4

@@ -92,7 +92,7 @@ ModuleEnv* DesignEmitter::subroutine_env(FunctionId id) {
 
 std::string DesignEmitter::subroutine_base(const Function& f) {
     if (const uint32_t a = subroutine_anchor(f); a != SignalSlot::no_anchor) {
-        return unit_symbol(tree_[a]);
+        return tree_.code_symbol(a);
     }
     return f.unit_key.empty() ? std::string(kRootSymbol) : f.unit_key;
 }
@@ -122,6 +122,8 @@ std::vector<uint64_t> DesignEmitter::subroutine_key(uint32_t f, const std::vecto
     key.push_back(queries_->is_shared_home_fn(id) ? 1 : 0);
     key.push_back(queries_->fn_owns_rng(static_cast<FunctionId>(f)) ? 1 : 0);
     key.push_back(program_exit_relation(id, home.instance));
+    const Function& fn = mod_.function(id);
+    key.push_back(static_cast<uint64_t>(fn.names_caller) << 1 | (fn.checks_schedule ? 1 : 0));
     std::vector<FunctionId> callees;
     queries_->call_graph().callees(id, kNamedEdges, callees);
     for (const FunctionId c : callees) {
@@ -132,7 +134,8 @@ std::vector<uint64_t> DesignEmitter::subroutine_key(uint32_t f, const std::vecto
         } else {
             key.push_back(c == id ? 0 : reinterpret_cast<uintptr_t>(fn_decls_[static_cast<uint32_t>(c)]));
         }
-        key.push_back(callee_may_finish(c) ? 1 : 0);
+        const DesignQueries::Stops stops = queries_->stops_of(c);
+        key.push_back(uint64_t{ stops.finish } | uint64_t{ stops.kill } << 1);
     }
     return key;
 }
@@ -141,7 +144,9 @@ std::vector<uint64_t> DesignEmitter::group_key(uint32_t g, uint32_t anchor) cons
     std::vector<uint64_t> key = code_key(anchor);
     std::vector<FunctionId> callees;
     for (const uint32_t p : sched_state_.groups[g]) {
-        queries_->call_graph().callees(mod_.processes()[p], kNamedEdges, callees);
+        const Process& proc = mod_.processes()[p];
+        queries_->call_graph().callees(proc, kNamedEdges, callees);
+        key.push_back(static_cast<uint64_t>(proc.names_caller) << 1 | (proc.checks_schedule ? 1 : 0));
     }
     key.push_back(callees.size());
     for (const FunctionId c : callees) {
@@ -160,7 +165,7 @@ Emitter::LoweredBody DesignEmitter::lower_subroutine(FunctionId id) {
     } else {
         BodyEmitter(*this, BodyKind::Function).lower_function(id);
     }
-    emit_block_commits(body);
+    emit_nba_commits(body);
     return body;
 }
 

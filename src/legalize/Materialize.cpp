@@ -880,7 +880,8 @@ Copy as_copy(const ir::Ir& ir) {
         if (const std::optional<Assignment> as = as_assignment(ir, ix)) {
             ++stores;
             store = as;
-        } else if (t == ir::Inst::Tag::Cond || t == ir::Inst::Tag::Switch || t == ir::Inst::Tag::Loop) {
+        } else if (t == ir::Inst::Tag::Cond || t == ir::Inst::Tag::Switch || t == ir::Inst::Tag::Loop ||
+                   t == ir::Inst::Tag::Attempt) {
             return c; // guarded: not a plain connection
         }
     }

@@ -51,9 +51,6 @@ TEST_CASE("a nonblocking update is an event exactly when it changes the value, b
     };
     for (const char* control : { "", "#1", "@e" }) {
         for (const auto& [watch, target] : targets) {
-            if (*control != '\0' && *target == 'v') {
-                continue; // https://github.com/coderkalyan/clotho/issues/510
-            }
             INFO(std::string(target), " <= ", std::string(control));
             CHECK(counts(watch, target, control) == "7 2 3 7\n");
         }
@@ -229,6 +226,12 @@ TEST_CASE("a nonblocking write to a very wide element or member does what one to
                   t + "[4096] <= " + control + R"( 'z;        check(0);
                         v[70:60] <= 'x;       )" +
                   t + "[70:60] <= " + control + R"( 'x;       check(1);
+                        v[k] <= 1;            )" +
+                  t + "[k] <= " + control + R"( 1;            check(0);
+                        v[k] <= 0;            )" +
+                  t + "[k] <= " + control + R"( 0;            check(1);
+                        v[k +: 20] <= 0;      )" +
+                  t + "[k +: 20] <= " + control + R"( 0;      check(1);
                         $display("bad %0d", bad);
                       end
                     endmodule)");
@@ -406,4 +409,62 @@ TEST_CASE("a write to one specialization of an interface wakes only the readers 
           end
         endmodule
     )") == "1 0 0, 1 0 0\n1 0 1, 1 0 1\n");
+}
+
+// LRM 9.4.5, 10.4.2, 25.9. Two instances of one module each write their own interface instance
+// through a handle: the two run one code, and each update reaches the instance its handle names.
+TEST_CASE("timed nonblocking writes through handles from two instances of a module") {
+    CHECK(run_capture(R"(
+        interface bus;
+          logic [7:0] d = 0, q = 0, m [2] = '{0, 0};
+          struct { logic [7:0] f; int g; } s = '{0, 0};
+        endinterface
+        module drv(bus p, input int k);
+          virtual bus v;
+          event e;
+          int n;
+          always @(p.d) n++;
+          initial begin
+            v = p;
+            #1;
+            v.d <= #1 k; v.m[0] <= #1 k + 1; v.s.f <= #1 k + 2; v.q <= @e k + 3;
+            #k -> e;
+          end
+        endmodule
+        module top;
+          bus a(); bus b();
+          drv da(a, 10); drv db(b, 20);
+          virtual bus x = a, y = b;
+          initial begin
+            #1 $display("%0d %0d", x.d, y.d);
+            #2 $display("%0d %0d %0d %0d, %0d %0d %0d %0d",
+                        x.d, x.m[0], x.s.f, x.q, y.d, y.m[0], y.s.f, y.q);
+            #9 $display("%0d %0d", x.q, y.q);
+            #10 $display("%0d %0d", x.q, y.q);
+            $display("%0d %0d", da.n, db.n);
+          end
+        endmodule
+    )") == "0 0\n10 11 12 0, 20 21 22 0\n13 0\n13 23\n1 1\n");
+}
+
+// A delayed update through a handle wakes a process that waits by name, when it is made.
+TEST_CASE("a delayed nonblocking write through a handle wakes a wait on the instance's name") {
+    CHECK(run_capture(R"(
+        interface bus; int x = 0; endinterface
+        module top;
+          bus a(); bus b();
+          virtual bus w = a, v = b;
+          string ta, tb;
+          initial forever @(a.x) ta = {ta, $sformatf(" %0d", $time)};
+          initial forever @(b.x) tb = {tb, $sformatf(" %0d", $time)};
+          initial begin
+            #1 v.x <= #1 7;
+            #1 w.x <= #1 1;
+            #1 w.x <= #1 2;
+            #2;
+            $display("a%s value %0d", ta, a.x);
+            $display("b%s value %0d", tb, b.x);
+          end
+        endmodule
+    )") == "a 3 4 value 2\nb 2 value 7\n");
 }

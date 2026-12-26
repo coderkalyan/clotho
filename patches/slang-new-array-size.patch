@@ -1,0 +1,27 @@
+diff --git a/source/ast/expressions/AssignmentExpressions.cpp b/source/ast/expressions/AssignmentExpressions.cpp
+index c12ad0b..8e4111c 100644
+--- a/source/ast/expressions/AssignmentExpressions.cpp
++++ b/source/ast/expressions/AssignmentExpressions.cpp
+@@ -535,7 +535,21 @@ Expression& NewArrayExpression::fromSyntax(Compilation& compilation,
+             assignmentTarget = &compilation.getErrorType();
+     }
+ 
+-    auto& sizeExpr = selfDetermined(compilation, *syntax.sizeExpr, context);
++    // LRM 7.5.1: the size operand is of type longint, so an arithmetic operand is computed at 64
++    // bits or wider. The operands take the size's own sign and state, so none of them changes
++    // sign on the way, and the conversion to longint is Explicit: the LRM sets that type, and the
++    // user wrote no conversion, so it issues no width or sign warning. A non-integral size is left
++    // unconverted, so the check below rejects it as before.
++    Expression* sizeOperand = &create(compilation, *syntax.sizeExpr, context);
++    if (!sizeOperand->bad() && sizeOperand->type->isIntegral()) {
++        const bitwidth_t width = std::max<bitwidth_t>(64, sizeOperand->type->getBitWidth());
++        const Type& sized = compilation.getType(width, sizeOperand->type->getIntegralFlags());
++        contextDetermined(context, sizeOperand, nullptr, sized, syntax.sourceRange());
++        sizeOperand = &ConversionExpression::makeImplicit(
++            context, compilation.getType(SyntaxKind::LongIntType), ConversionKind::Explicit,
++            *sizeOperand, nullptr, syntax.sourceRange());
++    }
++    Expression& sizeExpr = *sizeOperand;
+     const Expression* initExpr = nullptr;
+     if (syntax.initializer)
+         initExpr = &bindRValue(*assignmentTarget, *syntax.initializer->expression, {}, context);

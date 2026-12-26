@@ -1,11 +1,11 @@
-// 18.12 (Syntax 18-11): an argument is the name of a variable, without a select.
+// 18.12, 6.24.3: an argument is a variable of the scope, or a member of an unpacked
+// structure or an element of an unpacked array, as 6.24.3 passes members. A
+// bit-select is neither.
 module top;
   int a = 5;
-  int arr [2];
-  wire [31:0] w;
   int ok;
   initial begin
-    ok = std::randomize(arr[0]) with { a < 6; };
+    ok = std::randomize(a[0]);
     $display("ok=%0d", ok);
   end
 endmodule

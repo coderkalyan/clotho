@@ -1,0 +1,4 @@
+four off: ok=20 kept: b5 d0 d24 d30
+copy: ok=20 kept: b5 d0 d24 d30
+original on: ok=20 kept:
+only b5 on: ok=20 changed: b5

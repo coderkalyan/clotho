@@ -1,0 +1,301 @@
+diff --git a/include/slang/ast/Compilation.h b/include/slang/ast/Compilation.h
+index 08c61bc..a378eb1 100644
+--- a/include/slang/ast/Compilation.h
++++ b/include/slang/ast/Compilation.h
+@@ -690,6 +690,10 @@ public:
+     /// Gets the default time scale to use when none is specified in the source code.
+     std::optional<TimeScale> getDefaultTimeScale() const { return options.defaultTimeScale; }
+ 
++    /// Gets the smallest time precision declared anywhere in the compilation's syntax trees
++    /// (LRM 3.14.3), cached per Compilation.
++    std::optional<TimeScaleValue> getGlobalTimePrecision() const;
++
+     /// Gets the next system ID to use for identifying enum types.
+     int getNextEnumSystemId() { return nextEnumSystemId++; }
+ 
+@@ -1007,6 +1011,8 @@ private:
+     std::optional<Diagnostics> cachedParseDiagnostics;
+     std::optional<Diagnostics> cachedSemanticDiagnostics;
+     std::optional<Diagnostics> cachedAllDiagnostics;
++    mutable bool globalTimePrecisionComputed = false;
++    mutable std::optional<TimeScaleValue> cachedGlobalTimePrecision;
+ 
+     // A list of compilation units that have been added to the compilation.
+     std::vector<const CompilationUnitSymbol*> compilationUnits;
+diff --git a/include/slang/ast/SFormat.h b/include/slang/ast/SFormat.h
+index 85d252c..94d569f 100644
+--- a/include/slang/ast/SFormat.h
++++ b/include/slang/ast/SFormat.h
+@@ -59,6 +59,11 @@ SLANG_EXPORT void formatInt(std::string& result, const SVInt& value, LiteralBase
+ SLANG_EXPORT void formatArg(std::string& result, const ConstantValue& arg, const Type& type,
+                             char specifier, const FormatOptions& options, bool isStringLiteral);
+ 
++/// Format a %t argument using Table 20-3 defaults (width 20, precision 0, empty suffix),
++/// scaling by 10^scaleExp from the scope's time unit to the global time precision.
++SLANG_EXPORT void formatTime(std::string& result, const ConstantValue& arg, bool isSigned,
++                             const FormatOptions& options, int32_t scaleExp);
++
+ } // namespace SFormat
+ 
+ } // namespace slang::ast
+diff --git a/source/ast/Compilation.cpp b/source/ast/Compilation.cpp
+index c633343..93f94ed 100644
+--- a/source/ast/Compilation.cpp
++++ b/source/ast/Compilation.cpp
+@@ -21,6 +21,7 @@
+ #include "slang/parsing/Preprocessor.h"
+ #include "slang/syntax/AllSyntax.h"
+ #include "slang/syntax/SyntaxTree.h"
++#include "slang/syntax/SyntaxVisitor.h"
+ #include "slang/text/CharInfo.h"
+ #include "slang/text/SourceManager.h"
+ #include "slang/util/TimeTrace.h"
+@@ -171,6 +172,8 @@ void Compilation::addSyntaxTree(std::shared_ptr<SyntaxTree> tree) {
+     if (finalized)
+         SLANG_THROW(std::logic_error("The compilation has already been finalized"));
+ 
++    globalTimePrecisionComputed = false;
++
+     if (&tree->sourceManager() != sourceManager) {
+         if (!sourceManager)
+             sourceManager = &tree->sourceManager();
+@@ -278,6 +281,51 @@ const SourceLibrary* Compilation::getSourceLibrary(std::string_view name) const
+     return nullptr;
+ }
+ 
++std::optional<TimeScaleValue> Compilation::getGlobalTimePrecision() const {
++    if (globalTimePrecisionComputed)
++        return cachedGlobalTimePrecision;
++
++    // LRM 3.14.3: count every time precision directive and declaration in the source, used or not.
++    struct PrecisionVisitor : public syntax::SyntaxVisitor<PrecisionVisitor> {
++        std::optional<TimeScaleValue> minPrec;
++
++        void note(const parsing::Token& token) {
++            if (token.isMissing() || token.kind != parsing::TokenKind::TimeLiteral)
++                return;
++            if (auto value = TimeScaleValue::fromLiteral(token.realValue(),
++                                                         token.numericFlags().unit())) {
++                if (!minPrec || *value < *minPrec)
++                    minPrec = *value;
++            }
++        }
++
++        void handle(const syntax::TimeUnitsDeclarationSyntax& syntax) {
++            if (syntax.keyword.kind == parsing::TokenKind::TimePrecisionKeyword)
++                note(syntax.time);
++            else if (syntax.divider)
++                note(syntax.divider->value);
++            visitDefault(syntax);
++        }
++
++        void visitToken(parsing::Token token) {
++            for (const auto& t : token.trivia()) {
++                if (t.kind == parsing::TriviaKind::Directive &&
++                    t.syntax()->kind == syntax::SyntaxKind::TimeScaleDirective) {
++                    note(t.syntax()->as<syntax::TimeScaleDirectiveSyntax>().timePrecision);
++                }
++            }
++        }
++    };
++
++    PrecisionVisitor visitor;
++    for (const auto& tree : syntaxTrees)
++        tree->root().visit(visitor);
++
++    cachedGlobalTimePrecision = visitor.minPrec;
++    globalTimePrecisionComputed = true;
++    return cachedGlobalTimePrecision;
++}
++
+ const RootSymbol& Compilation::getRoot() {
+     return getRoot(/* skipDefParamsAndBinds */ false);
+ }
+diff --git a/source/ast/FmtHelpers.cpp b/source/ast/FmtHelpers.cpp
+index c3beab2..9a61531 100644
+--- a/source/ast/FmtHelpers.cpp
++++ b/source/ast/FmtHelpers.cpp
+@@ -7,6 +7,7 @@
+ //------------------------------------------------------------------------------
+ #include "FmtHelpers.h"
+ 
++#include "slang/ast/Compilation.h"
+ #include "slang/ast/EvalContext.h"
+ #include "slang/ast/Expression.h"
+ #include "slang/ast/SFormat.h"
+@@ -16,12 +17,43 @@
+ #include "slang/ast/types/AllTypes.h"
+ #include "slang/diagnostics/SysFuncsDiags.h"
+ #include "slang/parsing/Lexer.h"
++#include "slang/text/CharInfo.h"
+ #include "slang/util/String.h"
+ 
+ namespace slang::ast {
+ 
+ using Args = std::span<const Expression* const>;
+ 
++static int32_t timeScaleExp(TimeScaleValue v) {
++    int32_t exp = -3 * int32_t(v.unit);
++    if (v.magnitude == TimeScaleMagnitude::Ten)
++        exp += 1;
++    else if (v.magnitude == TimeScaleMagnitude::Hundred)
++        exp += 2;
++    return exp;
++}
++
++// LRM 3.14.3, Table 20-3: default %t unit is the smallest time precision across the
++// entire compilation (cached per Compilation).
++static int32_t timeScaleExpFor(const Scope& scope) {
++    auto ts = scope.getTimeScale();
++    if (!ts)
++        return 0;
++
++    auto minPrec = scope.getCompilation().getGlobalTimePrecision();
++    if (!minPrec || ts->precision < *minPrec)
++        minPrec = ts->precision;
++    return timeScaleExp(ts->base) - timeScaleExp(*minPrec);
++}
++
++static void formatOneArg(std::string& result, const ConstantValue& value, const Expression& expr,
++                         char spec, const SFormat::FormatOptions& options, const Scope& scope) {
++    if (charToLower(spec) == 't')
++        SFormat::formatTime(result, value, expr.type->isSigned(), options, timeScaleExpFor(scope));
++    else
++        SFormat::formatArg(result, value, *expr.type, spec, options, expr.isImplicitString());
++}
++
+ static bool isValidForRaw(const Type& type) {
+     if (type.isIntegral())
+         return true;
+@@ -278,7 +310,7 @@ std::optional<std::string> FmtHelpers::formatArgs(std::string_view formatString,
+                 return;
+             }
+ 
+-            SFormat::formatArg(result, value, *arg->type, spec, options, arg->isImplicitString());
++            formatOneArg(result, value, *arg, spec, options, scope);
+         },
+         [&](DiagCode code, size_t, size_t, std::optional<char> specifier) {
+             // If this is from a string literal format string we already checked
+@@ -356,8 +388,7 @@ std::optional<std::string> FmtHelpers::formatDisplay(
+                             return;
+                         }
+ 
+-                        SFormat::formatArg(result, value, *currentArg->type, specifier, options,
+-                                           currentArg->isImplicitString());
++                        formatOneArg(result, value, *currentArg, specifier, options, scope);
+                     }
+                 },
+                 [](DiagCode, size_t, size_t, std::optional<char>) {});
+diff --git a/source/ast/SFormat.cpp b/source/ast/SFormat.cpp
+index b9c1e5c..31b49c9 100644
+--- a/source/ast/SFormat.cpp
++++ b/source/ast/SFormat.cpp
+@@ -7,7 +7,9 @@
+ //------------------------------------------------------------------------------
+ #include "slang/ast/SFormat.h"
+ 
++#include <algorithm>
+ #include <cmath>
++#include <cstdint>
+ #include <ieee1800/vpi_user.h>
+ 
+ #include "slang/ast/ASTVisitor.h"
+@@ -122,8 +124,15 @@ bool parse(std::string_view str, function_ref<void(std::string_view)> onText,
+                 floatAllowed = true;
+                 break;
+             case 's':
++                widthAllowed = true;
++                break;
+             case 't':
+                 widthAllowed = true;
++                if (options.zeroPad) {
++                    options.zeroPad = false;
++                    if (!options.width)
++                        options.width = 0;
++                }
+                 break;
+             case 'c':
+             case 'u':
+@@ -644,6 +653,82 @@ static std::string packedToStr(const SVInt& raw) {
+     return result;
+ }
+ 
++void formatTime(std::string& result, const ConstantValue& arg, bool isSigned,
++                const FormatOptions& options, int32_t scaleExp) {
++    auto timeOptions = options;
++    if (!timeOptions.width)
++        timeOptions.width = 20;
++
++    auto emit = [&](std::string_view field) {
++        uint32_t width = *timeOptions.width;
++        if (field.size() < width && !timeOptions.leftJustify)
++            result.append(width - field.size(), ' ');
++        result.append(field);
++        if (field.size() < width && timeOptions.leftJustify)
++            result.append(width - field.size(), ' ');
++    };
++    auto decimal = [](unsigned __int128 v, bool negative) {
++        std::string s;
++        do {
++            s.push_back(char('0' + int(v % 10)));
++            v /= 10;
++        } while (v != 0);
++        if (negative && s != "0")
++            s.push_back('-');
++        std::ranges::reverse(s);
++        return s;
++    };
++
++    // LRM Table 20-3 defaults: unit is global precision, precision 0, width 20, empty suffix.
++    // Reals round once from their exact binary value, ties away from zero; the operand is
++    // saturated at +-INT64_MAX time units before the 128-bit multiply, matching render_time
++    // and render_time_real (LRM 20.4.3, 21.2.1.3; docs/LRM_NOTES.md, notes 40 and 41).
++    using u128 = unsigned __int128;
++    u128 pow10 = 1;
++    for (int32_t i = 0; i < scaleExp; ++i)
++        pow10 *= 10;
++    constexpr u128 limit = uint64_t(INT64_MAX);
++    if (arg.isReal() || arg.isShortReal()) {
++        double d = arg.convertToReal().real();
++        if (std::isnan(d))
++            d = 0.0;
++        bool neg = d < 0.0;
++        double mag = std::fabs(d);
++        u128 rounded = 0;
++        if (std::isinf(mag) || mag >= 9223372036854775808.0) {
++            rounded = limit * pow10;
++        }
++        else if (mag > 0.0) {
++            int exp = 0;
++            auto mant = uint64_t(std::ldexp(std::frexp(mag, &exp), 53));
++            int shift = 53 - exp;
++            u128 prod = u128(mant) * pow10;
++            if (shift <= 0) {
++                rounded = prod << (-shift);
++            }
++            else if (shift < 128) {
++                rounded = (prod >> shift) + ((prod >> (shift - 1)) & 1);
++            }
++        }
++        emit(decimal(rounded, neg && rounded != 0));
++        return;
++    }
++
++    SVInt v = arg.convertToInt().integer();
++    v.setSigned(isSigned);
++    if (v.hasUnknown()) {
++        formatInt(result, v, LiteralBase::Decimal, timeOptions);
++        return;
++    }
++    bool neg = isSigned && v.isNegative();
++    SVInt mag = neg ? -v : v;
++    mag.setSigned(false);
++    auto low = mag.as<uint64_t>();
++    u128 ticks = (!low || *low > uint64_t(INT64_MAX)) ? limit : u128(*low);
++    u128 scaled = ticks * pow10;
++    emit(decimal(scaled, neg && scaled != 0));
++}
++
+ void formatArg(std::string& result, const ConstantValue& arg, const Type& type, char specifier,
+                const FormatOptions& options, bool isStringLiteral) {
+     switch (charToLower(specifier)) {

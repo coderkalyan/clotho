@@ -136,6 +136,30 @@ bool has(const std::string& text, std::string_view needle) {
 
 } // namespace
 
+TEST_CASE("code text: the commits named after a body compare by their number") {
+    llvm::LLVMContext ctx;
+    llvm::Module      a("a", ctx), b("b", ctx), c("c", ctx);
+    // A body that names, through a private constant, the commit `log` of it.
+    const auto body = [&](llvm::Module& m, const std::string& name, const std::string& log) {
+        llvm::IRBuilder<> builder(ctx);
+        auto*             commit = llvm::Function::Create(
+          llvm::FunctionType::get(builder.getVoidTy(), {}, false), llvm::Function::ExternalLinkage, name + log, m);
+        auto* kind = new llvm::GlobalVariable(
+          m, builder.getPtrTy(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, commit, "nba.kind");
+        auto* fn = llvm::Function::Create(llvm::FunctionType::get(builder.getVoidTy(), { builder.getPtrTy() }, false),
+                                          llvm::Function::ExternalLinkage,
+                                          name,
+                                          m);
+        builder.SetInsertPoint(llvm::BasicBlock::Create(ctx, "entry", fn));
+        builder.CreateStore(kind, fn->getArg(0));
+        builder.CreateRetVoid();
+        return fn;
+    };
+    llvm::Function* shared = body(a, "u.p1.34", ".log0");
+    CHECK(same(shared, body(b, "u.p1", ".log0")));
+    CHECK_FALSE(same(shared, body(c, "u.p1", ".log1")));
+}
+
 TEST_CASE("code text: the same group lowered for two instances compares equal") {
     llvm::LLVMContext ctx;
     llvm::Module      a("a", ctx), b("b", ctx);

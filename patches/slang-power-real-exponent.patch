@@ -1,0 +1,35 @@
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index daf3e8ab1..a72a89e09 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -810,13 +810,14 @@ Expression& BinaryExpression::fromComponents(Expression& lhs, Expression& rhs, B
+             good = bothNumeric;
+             if (lt->isFloating() || rt->isFloating()) {
+                 result->type = OpInfo::binaryType(compilation, lt, rt, false);
+-                contextDetermined(context, result->right_, result, *result->type, opRange);
+             }
+             else {
+                 // Result is forced to 4-state because result can be X.
+                 result->type = forceFourState(compilation, lt);
+-                selfDetermined(context, result->right_);
+             }
++            // The second operand is self-determined in every case (LRM 11.4.3). propagateType
++            // converts it to a floating result.
++            selfDetermined(context, result->right_);
+             break;
+         case BinaryOperator::GreaterThanEqual:
+         case BinaryOperator::GreaterThan:
+@@ -1185,9 +1186,12 @@ bool BinaryExpression::propagateType(const ASTContext& context, const Type& newT
+             // Type is already set (always 1 bit) and operands are already folded.
+             return false;
+         case BinaryOperator::Power:
+-            // Only the left hand side gets propagated; the rhs is self determined.
++            // The rhs is self determined, and is converted to a real result only just before
++            // the operator (LRM 11.8.2), from its own type rather than an earlier shortreal.
+             type = &newType;
+             contextDetermined(context, left_, this, newType, propRange);
++            if (newType.isFloating())
++                contextDetermined(context, right_, this, newType, propRange);
+             return true;
+         case BinaryOperator::LogicalShiftLeft:
+         case BinaryOperator::LogicalShiftRight:

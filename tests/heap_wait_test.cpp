@@ -367,3 +367,406 @@ TEST_CASE("wait and @ on a method that reads an event property wake on a trigger
     )";
     CHECK(run_capture(src) == "wait 5\nat 15\nassigned 25\naliased 35\ndone 36\n");
 }
+
+// LRM 11.3.5 and 11.4.7: an operand that short circuiting skips is not evaluated, so a
+// `wait` reads a member only where its condition does, and a null handle beside a guard
+// is no error. 9.4.3: the wait resumes once the handle is assigned and the condition
+// holds, whichever link of a chain of handles was assigned last.
+TEST_CASE("wait reads a member only where its condition does") {
+    constexpr std::string_view src = R"(
+        module m;
+          class N;
+            int p;
+            N n;
+          endclass
+          class C;
+            N n;
+            function bit ok(); if (n == null) return 0; return n.p == 4; endfunction
+          endclass
+          C c = new, deep;
+          N a = new, b = new;
+          bit sel;
+          N h1, h2 = new;
+          int calls;
+          function automatic int get(N x); calls++; return x.p; endfunction
+          int t1, t2, t3, t4, t5, t6, t7, t8;
+          string at;
+          initial begin
+            fork
+              begin wait (c.n != null && c.n.p == 4); t1 = int'($time); end
+              begin wait (!(c.n == null || c.n.p != 4)); t2 = int'($time); end
+              begin wait (!(c.n != null -> c.n.p != 4)); t3 = int'($time); end
+              begin wait (c.n == null ? 0 : c.n.p == 4); t4 = int'($time); end
+              begin wait (c.ok()); t5 = int'($time); end
+              begin wait (c.n != null && get(c.n) == 4); t6 = int'($time); end
+              forever begin @(c.n != null && c.n.p == 4); at = $sformatf("%s %0t", at, $time); end
+              begin wait (deep != null && deep.n != null && deep.n.n != null && deep.n.n.p == 4); t7 = int'($time); end
+              begin wait ((sel ? h1.p : h2.p) == 4); t8 = int'($time); end
+            join_none
+            #1 $display("calls %0d", calls);
+            c.n = a; deep = new; h1 = new;
+            #1 c.n = null; deep.n = new; h1.p = 4;
+            #1 a.p = 4; deep.n.n = new; sel = 1;
+            #1 c.n = b; deep.n.n.p = 4;
+            #1 b.p = 4;
+            #1 c.n = null;
+            #1 $display("%0d %0d %0d %0d %0d %0d,%s, %0d %0d", t1, t2, t3, t4, t5, t6, at, t7, t8);
+            $finish;
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "calls 0\n5 5 5 5 5 5, 5 6, 4 3\n");
+}
+
+// The same over handles held in a queue, a fixed array and an associative array, each
+// empty or null when the wait begins (LRM 7.8.6, 7.10.1), and over an element an index
+// picks, which moves when the index does (9.4.2). Waiting creates no element.
+TEST_CASE("wait through handles in containers that hold none yet") {
+    constexpr std::string_view src = R"(
+        module m;
+          class N; int p; endclass
+          N q[$], arr[3], aa[string], pick[$];
+          N a = new, b = new, x = new, y = new;
+          int i;
+          function automatic bit any();
+            foreach (arr[k]) if (arr[k] != null && arr[k].p == 4) return 1;
+            return 0;
+          endfunction
+          int tq, ta, taa, ti;
+          initial begin
+            pick.push_back(x);
+            pick.push_back(y);
+            fork
+              begin wait (q.size() > 0 && q[0].p == 4); tq = int'($time); end
+              begin wait (any()); ta = int'($time); end
+              begin wait (aa.exists("k") && aa["k"].p == 4); taa = int'($time); end
+              begin wait (pick[i].p == 4); ti = int'($time); end
+            join_none
+            #1 q.push_back(a); arr[2] = a; y.p = 4;
+            #1 q.delete(); i = 1;
+            #1 a.p = 4;
+            #1 q.push_back(b);
+            #1 b.p = 4; $display("num %0d", aa.num());
+            #1 aa["k"] = a;
+            #1 $display("%0d %0d %0d %0d", tq, ta, taa, ti);
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "num 0\n5 3 6 2\n");
+}
+
+// A condition is evaluated as written, its calls included, once when the wait begins and
+// once for each change, and nothing evaluates a call in it again to park. A thread killed
+// while it waits takes its wait with it.
+TEST_CASE("wait evaluates a call that yields a handle once for each test") {
+    constexpr std::string_view src = R"(
+        module m;
+          class N; int p; endclass
+          class C; N n; endclass
+          C c = new;
+          N a = new;
+          int picks;
+          function automatic N pick(); picks++; return a; endfunction
+          initial begin
+            wait (pick().p == 4);
+            $display("picked %0d at %0t", picks, $time);
+          end
+          initial begin
+            fork : waiter
+              begin wait (c.n != null && c.n.p == 4); $display("not killed"); end
+            join_none
+            #2 disable waiter;
+          end
+          initial begin
+            #1 a.p = 1;
+            #2 c.n = new;
+            #1 c.n.p = 4;
+            #1 a.p = 4;
+            #1 $display("done %0d", picks);
+          end
+        endmodule
+    )";
+    for (const bool stress : { false, true }) {
+        ir::SimulationConfig config;
+        config.gc_stress = stress;
+        CHECK(run_capture(src, config) == "picked 3 at 5\ndone 3\n");
+    }
+}
+
+// LRM 9.4.2 and 9.4.3: what a called function reads through a virtual interface is read by
+// the expression that calls it, whether the handle is a variable of the module, a formal of
+// the function, a property of an object or the interface the function itself belongs to.
+// An instance the handles move to later is followed from then on (25.9).
+TEST_CASE("wait and @ on a function that reads through a virtual interface") {
+    constexpr std::string_view src = R"(
+        interface I;
+          int a;
+          function int get(); return a; endfunction
+        endinterface
+        module m;
+          I i0(), i1();
+          virtual I v = i0;
+          virtual I vs[2];
+          class B;
+            virtual function int rd(); return 0; endfunction
+            function int outer(); return rd(); endfunction
+          endclass
+          class D extends B;
+            virtual I v;
+            virtual function int rd(); return v.a; endfunction
+          endclass
+          D d = new;
+          B b;
+          function int f(); return v.a; endfunction
+          function automatic int g(); int t = v.a; return t; endfunction
+          function int nest(); return f(); endfunction
+          function int h(virtual I x); return x.a; endfunction
+          function automatic int sum();
+            int s = 0;
+            foreach (vs[k]) if (vs[k] != null) s += vs[k].a;
+            return s;
+          endfunction
+          int t[9];
+          string at;
+          initial begin
+            d.v = i0; b = d; i1.a = 1;
+            fork
+              begin wait (f() == 3); t[0] = int'($time); end
+              begin wait (g() == 3); t[1] = int'($time); end
+              begin wait (nest() == 3); t[2] = int'($time); end
+              begin wait (h(v) == 3); t[3] = int'($time); end
+              begin wait (v.get() == 3); t[4] = int'($time); end
+              begin wait (b.rd() == 3); t[5] = int'($time); end
+              begin wait (b.outer() == 3); t[6] = int'($time); end
+              begin wait (sum() == 3); t[7] = int'($time); end
+              forever begin @(f()); at = $sformatf("%s %0t", at, $time); end
+              begin @(v.get()); t[8] = int'($time); end
+            join_none
+            #1 i0.a = 1;
+            #1 v = i1; d.v = i1;
+            #1 i1.a = 3;
+            #1 i0.a = 5;
+            #1 vs[1] = i1;
+            #1 $display("%p,%s", t, at);
+            $finish;
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "'{3, 3, 3, 3, 3, 3, 3, 5, 1}, 1 3\n");
+}
+
+// LRM 9.4.2.2: `@*` waits on every variable its statement reads. In a method that is the
+// properties of the object too, named alone, through `this` or through `super`, and what
+// is read through them; a change of a property of another object or of what only a called
+// function reads (9.2.2.2.2) does not wake it. A handle an assignment goes through is
+// waited on, as for a handle in a module variable (docs/LRM_NOTES.md, note 57).
+TEST_CASE("@* in a class method waits on the properties its statement reads") {
+    constexpr std::string_view src = R"(
+        interface I; int a; endinterface
+        module m;
+          I i0(), i1();
+          class N; int p; endclass
+          class Base; N bn = new; endclass
+          class C extends Base;
+            N bn = new;
+            N n = new, z, w = new;
+            virtual I v;
+            int q, r, c1, other;
+            string log;
+            function int lone(); return other; endfunction
+            task run();
+              int y1, y2, y3, y4, y6;
+              fork
+                forever begin @* y1 = q + m.g; log = $sformatf("%s q%0t", log, $time); end
+                forever begin @* begin y2 = this.n.p; end log = $sformatf("%s n%0t", log, $time); end
+                forever begin @* y3 = super.bn.p; log = $sformatf("%s b%0t", log, $time); end
+                forever begin @* y4 = v.a; log = $sformatf("%s v%0t", log, $time); end
+                forever begin @* y6 = lone(); log = $sformatf("%s e%0t", log, $time); end
+                forever begin @* w.p = r; log = $sformatf("%s l%0t", log, $time); end
+                forever begin @* c1 = z == null ? 0 : z.p; log = $sformatf("%s z%0t", log, $time); end
+              join_none
+            endtask
+          endclass
+          int g;
+          C c = new, d = new;
+          N nn = new;
+          Base up;
+          initial begin
+            c.v = i0; i1.a = 1; up = c; nn.p = 5;
+            c.run();
+            #1 c.q = 1;
+            #1 d.q = 1;
+            #1 c.n.p = 1;
+            #1 c.n = nn;
+            #1 nn.p = 6;
+            #1 up.bn.p = 1;
+            #1 i0.a = 1;
+            #1 c.v = i1;
+            #1 i0.a = 2;
+            #1 i1.a = 2;
+            #1 c.other = 1;
+            #1 c.q = 1;
+            #1 c.w = new;
+            #1 c.r = 1;
+            #1 c.z = new;
+            #1 c.z.p = 2;
+            #1 g = 1;
+            #1 c.bn.p = 1;
+            #1 $display("%s", c.log);
+            $finish;
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == " q1 n3 n4 n5 b6 v7 v8 v10 l13 l14 z15 z16 q17\n");
+}
+
+// A function a wait calls keeps its locals while it picks a handle, a member declared in a
+// generate block of an interface is read like any other, and a `wait` in a `randsequence`
+// code block is a wait like any other.
+TEST_CASE("wait on a call through a handle and in a randsequence block") {
+    constexpr std::string_view src = R"(
+        interface I;
+          int a;
+          if (1) begin : g int z; end
+          function int get(); return a; endfunction
+          function int deep(); return g.z; endfunction
+        endinterface
+        module m;
+          I i0();
+          virtual I v = i0;
+          virtual I vs[1];
+          class N; int p; N n; endclass
+          N c = new;
+          function automatic int f();
+            int x = 1, y = 2, r = vs[0].get();
+            return x * 100 + y * 10 + r;
+          endfunction
+          int t1, t2, t3;
+          initial begin
+            vs[0] = i0;
+            fork
+              begin wait (f() == 123); t1 = int'($time); end
+              begin wait (v.deep() == 3); t2 = int'($time); end
+              randsequence (s)
+                s : { wait (c.n != null && c.n.p == 4); t3 = int'($time); };
+              endsequence
+            join_none
+            #1 c.n = new;
+            #1 i0.a = 3; i0.g.z = 3; c.n.p = 4;
+            #1 $display("%0d %0d %0d %0d", f(), t1, t2, t3);
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "123 2 2 2\n");
+}
+
+// LRM 9.2.2.2.1: a call the block skips is no error, what a called function writes is left
+// out of the sensitivity only for the instance it writes, and the call that picks a handle
+// is made once for each run of the block.
+TEST_CASE("always_comb over calls through handles that it may not make") {
+    constexpr std::string_view src = R"(
+        interface I;
+          int a;
+          function int get(); return a; endfunction
+          function void put(int x); a = x; endfunction
+        endinterface
+        interface J;
+          int a;
+          function int get(); return a; endfunction
+        endinterface
+        module m;
+          I i0(), i1();
+          J j0();
+          virtual I v0 = i0, v1 = i1;
+          virtual J vs[1];
+          class C; virtual I v; endclass
+          C c;
+          int x = 7, y, z, w, n, t;
+          function automatic int nx(); n++; return 0; endfunction
+          always_comb if (c != null) y = c.v.get(); else y = -1;
+          always_comb begin v0.put(x); z = v1.get(); end
+          always_comb w = vs[nx()].get() + t;
+          initial begin
+            vs[0] = j0;
+            #1 i1.a = 5;
+            #1 t = 1;
+            #1 $display("%0d %0d %0d %0d", y, z, w, n);
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "-1 5 1 2\n");
+}
+
+// A handle a callee reaches through the object it runs on, or through an argument, is
+// followed where the waiting code can name it: a change in another instance wakes
+// nothing that reads this one. A recursive function still ends.
+TEST_CASE("wait and @ follow the instance a method or a formal reads through") {
+    constexpr std::string_view src = R"(
+        interface I; int a; endinterface
+        module m;
+          I i0(), i1();
+          class Cfg;
+            virtual I v;
+            function int get(); return this.v.a; endfunction
+          endclass
+          class D;
+            Cfg cfg;
+            function int mine(); return cfg.get(); endfunction
+            task run(); wait (this.mine() == 3); m.own = int'($time); endtask
+          endclass
+          D d = new;
+          Cfg c = new;
+          int y, runs, at, own, deep;
+          function int f(virtual I x); return x.a; endfunction
+          function automatic int depth(virtual I x, int n); return n == 0 ? x.a : depth(x, n - 1); endfunction
+          always_comb begin runs++; y = f(i0); end
+          initial begin
+            c.v = i0; d.cfg = c;
+            fork
+              d.run();
+              begin @(c.get()); at = int'($time); end
+              begin wait (depth(c.v, 2) == 3); deep = int'($time); end
+            join_none
+            #1 i1.a = 3;
+            #1 i0.a = 3;
+            #1 $display("%0d %0d %0d %0d %0d", at, own, deep, y, runs);
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "2 2 2 3 2\n");
+}
+
+// The receiver of a call is evaluated as written: once for each test, and not at all where
+// the condition skips it (LRM 11.3.5), though the method reads through it. The iterator
+// of a `with` clause passed to a function holds nothing where the process parks.
+TEST_CASE("wait evaluates the receiver of a method as written") {
+    constexpr std::string_view src = R"(
+        interface I; int a; endinterface
+        module m;
+          I i0(), i1();
+          virtual I vs[$];
+          class C;
+            virtual I v;
+            function int rd(); return v.a; endfunction
+          endclass
+          class H; C arr[1]; endclass
+          H h;
+          C q[$], c = new;
+          function automatic int get(virtual I x); return x.a; endfunction
+          int t1, t2, t3;
+          initial begin
+            c.v = i0; vs.push_back(i0); vs.push_back(i1);
+            q.push_back(c); q.push_back(c);
+            fork
+              begin @(q.pop_front().rd()); t1 = int'($time); end
+              begin wait (h != null && h.arr[0].rd() == 3); t2 = int'($time); end
+              begin wait (vs.sum() with (get(item)) == 3); t3 = int'($time); end
+            join_none
+            #1 h = new; h.arr[0] = c; $display("%0d", q.size());
+            #1 i0.a = 3;
+            #1 $display("%0d %0d %0d", t1, t2, t3);
+          end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1\n2 2 2\n");
+}

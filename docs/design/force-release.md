@@ -75,7 +75,7 @@ scoped to the statically known forceable set.
   NBA staged before it in the same step; one staged while forced lands if a
   `release` comes first. Block commits load the state in
   `emit_block_commit_body`; a member written through a virtual interface
-  replays through the record's instance (`emit_array_commit`, `arr_hold_`).
+  replays through the record's instance (`emit_log_commit_fn`).
   Only a forceable target pays.
 - The same mark (`ir::OverrideMark`) reaches MIR for the scheduler trace checker
   (rule R14); there it changes no generated code and is read only under

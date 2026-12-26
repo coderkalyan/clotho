@@ -35,6 +35,12 @@ int run_jit(Module&                           m,
             std::span<const std::string_view> plusargs = {},
             const LocResolver&                resolve  = {});
 
+// The status a process that made the run exits with: run_jit's `status`, or 1 where
+// setup failed.
+inline int process_status(int status) {
+    return status < 0 ? 1 : status;
+}
+
 #ifdef CLOTHO_EXTRA_ASSERTS
 // What the scheduler trace's checker found in the run that just ended (docs/design/
 // scheduler-trace.md): the rule it broke ("R5.1") and its report.

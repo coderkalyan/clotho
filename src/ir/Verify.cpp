@@ -29,8 +29,13 @@ public:
       , fn_(site.kind == Site::Kind::Function ? &m.function(static_cast<FunctionId>(site.id)) : nullptr) {}
 
     void run() {
+        bool attempts = false;
         for (size_t k = 0; k < ir_.inst_count(); ++k) {
             check_inst(static_cast<Index>(k));
+            attempts = attempts || ir_.tag(static_cast<Index>(k)) == Tag::Attempt;
+        }
+        if (attempts) {
+            check_attempt_scopes();
         }
         // In instruction order, so that a report does not depend on the table's.
         std::vector<uint32_t> marked;
@@ -180,7 +185,7 @@ private:
             case Tag::CallVirtual:
             case Tag::TaskCallVirtual:
                 check_call(
-                  i, ir_.extra_data<VirtualCallInfo>(p.extra).func, ir_.extra_data<VirtualCallInfo>(p.extra).args);
+                  i, ir_.extra_data<VirtualCallInfo>(p.extra).func, ir_.extra_data<VirtualCallInfo>(p.extra).actuals());
                 return;
             case Tag::Arg:
                 check_arg(i);
@@ -471,6 +476,88 @@ private:
         }
     }
 
+    // -- Regions --
+
+    // The innermost `attempt` around each instruction, or kNoIndex.
+    std::vector<Index> enclosing_attempts() const {
+        std::vector<Index>                                    inside(ir_.inst_count(), kNoIndex);
+        std::vector<std::pair<std::span<const Index>, Index>> work{ { ir_.root(), kNoIndex } };
+        while (!work.empty()) {
+            const auto [body, attempt] = work.back();
+            work.pop_back();
+            for (const Index i : body) {
+                inside[static_cast<uint32_t>(i)] = attempt;
+                const Inst::Payload& p           = ir_.payload(i);
+                switch (ir_.tag(i)) {
+                    case Tag::Attempt:
+                        work.emplace_back(ir_.region(ir_.extra_data<AttemptInfo>(p.extra).body), i);
+                        break;
+                    case Tag::Cond: {
+                        const auto r = ir_.extra_data<Regions>(p.op_extra.extra);
+                        work.emplace_back(ir_.region(r.then_), attempt);
+                        work.emplace_back(ir_.region(r.else_), attempt);
+                        break;
+                    }
+                    case Tag::SelectLazy: {
+                        const auto s = ir_.extra_data<SelectLazy>(p.op_extra.extra);
+                        work.emplace_back(ir_.region(s.then_), attempt);
+                        work.emplace_back(ir_.region(s.else_), attempt);
+                        break;
+                    }
+                    case Tag::Switch: {
+                        const auto         info    = ir_.extra_data<SwitchInfo>(p.op_extra.extra);
+                        constexpr uint32_t arm_len = sizeof(SwitchArm) / sizeof(uint32_t);
+                        const auto         words   = static_cast<uint32_t>(ir_.region(info.arms).size());
+                        for (uint32_t a = 0; a < words; a += arm_len) {
+                            const auto at = static_cast<ExtraIndex>(static_cast<uint32_t>(info.arms.start) + a);
+                            work.emplace_back(ir_.region(ir_.extra_data<SwitchArm>(at).body), attempt);
+                        }
+                        work.emplace_back(ir_.region(info.default_), attempt);
+                        break;
+                    }
+                    case Tag::Loop: {
+                        const auto l = ir_.extra_data<LoopInfo>(p.extra);
+                        work.emplace_back(ir_.region(l.cond), attempt);
+                        work.emplace_back(ir_.region(l.body), attempt);
+                        work.emplace_back(ir_.region(l.step), attempt);
+                        break;
+                    }
+                    case Tag::NamedBlock:
+                        work.emplace_back(ir_.region(ir_.extra_data<BlockInfo>(p.extra).body), attempt);
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+        return inside;
+    }
+
+    void check_attempt_scopes() {
+        const std::vector<Index> inside = enclosing_attempts();
+        const auto               at = [&](Index x) { return valid(x) ? inside[static_cast<uint32_t>(x)] : kNoIndex; };
+        // Whether a use in the `attempt` `user` may name a value defined in `value`.
+        const auto reaches = [&](Index value, Index user) {
+            while (user != kNoIndex && user != value) {
+                user = at(user);
+            }
+            return user == value;
+        };
+        for (uint32_t k = 0; k < ir_.inst_count(); ++k) {
+            const auto i       = static_cast<Index>(k);
+            bool       escaped = false;
+            ir_.for_each_operand(i, [&](Index op) { escaped = escaped || !reaches(at(op), at(i)); });
+            // What an arm yields is no operand; it is defined in the arm or before the select.
+            if (ir_.tag(i) == Tag::SelectLazy) {
+                const auto s = ir_.extra_data<SelectLazy>(ir_.payload(i).op_extra.extra);
+                escaped      = escaped || !reaches(at(s.then_val), at(i)) || !reaches(at(s.else_val), at(i));
+            }
+            if (escaped) {
+                report(Rule::AttemptEscape, i);
+            }
+        }
+    }
+
     // -- Override marks --
 
     // The mark of a store of a force or a procedural `assign`: the store is a Store, and the
@@ -485,7 +572,7 @@ private:
         const auto signal_before = [&](Index x) {
             return x != kNoIndex && static_cast<uint32_t>(x) < static_cast<uint32_t>(at) && ir_.tag(x) == Tag::Signal;
         };
-        bool ok = ir_.tag(at) == Tag::Store;
+        bool ok = ir_.tag(at) == Tag::Store || (mark.kind == OverrideKind::Resolve && ir_.tag(at) == Tag::AggCopy);
         switch (mark.kind) {
             case OverrideKind::ForceState:
             case OverrideKind::AssignState:
@@ -497,11 +584,9 @@ private:
             case OverrideKind::AssignApply:
                 ok = ok && signal_before(mark.state) && mark.shadow == kNoIndex;
                 break;
-            case OverrideKind::SiteApply:
-                ok = ok && signal_before(mark.state) && signal_before(mark.shadow);
-                break;
             case OverrideKind::Resolve:
-                ok = ok && mark.state == kNoIndex && mark.shadow == kNoIndex;
+                ok = ok && (ir_.tag(at) == Tag::AggCopy ? mark.state == kNoIndex && mark.shadow == kNoIndex
+                                                        : signal_before(mark.state) && signal_before(mark.shadow));
                 break;
         }
         if (!ok) {
@@ -558,6 +643,8 @@ const char* rule_name(Rule rule) {
             return "ret-domain";
         case Rule::OverrideMark:
             return "override-mark";
+        case Rule::AttemptEscape:
+            return "attempt-escape";
     }
     return "unknown";
 }
@@ -596,6 +683,8 @@ std::string format(const Module& m, const Violation& v, const LocResolver& resol
         types = std::format("{} actuals, {} formals", v.types[0].width, v.types[1].width);
     } else if (v.rule == Rule::OverrideMark) {
         types = "a mark of a force or an assign that does not fit its store and lvalues";
+    } else if (v.rule == Rule::AttemptEscape) {
+        types = "a value of an attempt body used outside it";
     } else {
         types = describe(v.types[0]);
         if (v.types[1] != ValueType{}) {
