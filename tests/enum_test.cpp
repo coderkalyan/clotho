@@ -244,3 +244,39 @@ TEST_CASE("void'($cast(...)) is the function form: a failed cast answers 0 and r
     CHECK(test::design_exit_code(run) == 0);
     CHECK(run.err.find("FATAL") == std::string::npos);
 }
+
+// LRM 6.19.5.3, 6.19.5.4: enum next() and prev() name their formal argument N, so
+// callers may pass it by name; unknown or extra named arguments remain errors.
+TEST_CASE("enum next() and prev() accept named argument N and reject wrong names") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef enum {A, B, C, D} e_t;
+            localparam e_t P = B.next(.N(2));
+            e_t v;
+            initial begin
+                v = B;
+                $display("%0d %0d %0d", v.next(.N(2)), v.prev(.N(2)), P);
+            end
+        endmodule
+    )") == "3 3 3\n");
+
+    const test::DesignRun wrong_name = test::run_design_captured(R"(
+        module m;
+            typedef enum {A, B} e_t;
+            e_t v = A;
+            initial $display("%0d", v.next(.M(1)));
+        endmodule
+    )");
+    CHECK(test::design_exit_code(wrong_name) != 0);
+    CHECK(wrong_name.err.find("does not exist") != std::string::npos);
+
+    const test::DesignRun extra_arg = test::run_design_captured(R"(
+        module m;
+            typedef enum {A, B} e_t;
+            e_t v = A;
+            initial $display("%0d", v.next(.N(1), .N(2)));
+        endmodule
+    )");
+    CHECK(test::design_exit_code(extra_arg) != 0);
+    CHECK(extra_arg.err.find("named argument not allowed") != std::string::npos);
+}
