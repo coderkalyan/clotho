@@ -13,8 +13,9 @@ use crate::request::{Request, Value};
 use crate::settle::{InvalidConstraint, Settled, settle};
 
 /// The [`Work`] after which a call stops: narrowing's rule applications, plus
-/// [`Plan::cost`] for each try. It bounds the time of a call that finds no solution.
-const WORK_LIMIT: u64 = 200_000;
+/// [`Plan::cost`] for each try. It bounds the work of a call that finds no solution. Work
+/// is a count and not a time, so a call stops at the same place on every machine.
+const WORK_LIMIT: u64 = 150_000;
 
 /// Why [`Solver::solve`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
