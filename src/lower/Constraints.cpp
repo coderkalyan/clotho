@@ -154,9 +154,10 @@ public:
         for (size_t k = 0; args != nullptr && k < args->size(); ++k) {
             paths_.push_back(path_of(*(*args)[k].first));
         }
-        // A rand handle is not assigned (LRM 18.4), so reading it is reading state.
+        // A rand handle is not assigned (LRM 18.4), so reading it is reading state. A
+        // structure with handles has values too.
         for (uint32_t k = 0; k < props.size(); ++k) {
-            if (!Lowerer::is_rand_handle(props[k])) {
+            if (Lowerer::has_rand_values(props[k])) {
                 prop_index_.emplace(props[k].sym, k);
             }
         }
@@ -523,8 +524,11 @@ private:
         }
         const auto* prop = member->member.as_if<slang::ast::ClassPropertySymbol>();
         // A handle is not assigned (LRM 18.4), so reading it is reading state.
-        if (prop == nullptr || prop->randMode == slang::ast::RandMode::None ||
-            Lowerer::rand_shape(prop->getType()).leaf->isClass()) {
+        // A property that some call names is random for it (LRM 18.11).
+        if (prop == nullptr ||
+            (prop->randMode == slang::ast::RandMode::None &&
+             (l_.rng_classes_ == nullptr || !l_.rng_classes_->named.contains(prop))) ||
+            !Lowerer::rand_shape(prop->getType()).has_values()) {
             return std::nullopt;
         }
         return Reference{ .read   = &e,
@@ -729,7 +733,7 @@ private:
             const auto chain = [&](auto& v, const auto& n) {
                 // A reference can be below the selects of the chain.
                 for (const Expression* at = &n; at != nullptr;) {
-                    found |= reference_of(*at).has_value();
+                    found |= !through_state_member(*at) && reference_of(*at).has_value();
                     const auto* element = at->template as_if<slang::ast::ElementSelectExpression>();
                     const auto* member  = at->template as_if<slang::ast::MemberAccessExpression>();
                     at = element != nullptr ? &element->value() : member != nullptr ? &member->value() : nullptr;
@@ -753,6 +757,20 @@ private:
               found |= property_of(n).has_value() || reference_of(n).has_value();
           },
           [&](auto& v, const slang::ast::MemberAccessExpression& m) {
+              if (through_state_member(m)) {
+                  // Only the indices on the way can read a random variable.
+                  for (const Expression* at = &m; at != nullptr;) {
+                      if (const auto* element = at->template as_if<slang::ast::ElementSelectExpression>()) {
+                          element->selector().visit(v);
+                          at = &element->value();
+                      } else if (const auto* member = at->template as_if<slang::ast::MemberAccessExpression>()) {
+                          at = &member->value();
+                      } else {
+                          at = nullptr;
+                      }
+                  }
+                  return;
+              }
               found |= property_of(m).has_value() || reference_of(m).has_value();
               v.visitDefault(m);
           });
@@ -760,6 +778,21 @@ private:
         return found;
     }
 
+    // Whether the chain of selects `e` passes a member of a structure that is not rand,
+    // which makes what it names state (LRM 18.4).
+    static bool through_state_member(const Expression& e) {
+        if (const auto* element = e.as_if<slang::ast::ElementSelectExpression>()) {
+            return through_state_member(element->value());
+        }
+        const auto* member = e.as_if<slang::ast::MemberAccessExpression>();
+        if (member == nullptr) {
+            return false;
+        }
+        const auto* field = member->member.as_if<slang::ast::FieldSymbol>();
+        return (field != nullptr && field->randMode == slang::ast::RandMode::None &&
+                member->value().type->getCanonicalType().isUnpackedStruct()) ||
+               through_state_member(member->value());
+    }
     slang::ConstantValue constant_of(const Expression& e) {
         bool selects = false;
         auto scan    = slang::ast::makeVisitor(
@@ -1269,7 +1302,8 @@ private:
         std::vector<Step> steps;
         while (scratch->tag(place) != T::Local) {
             const T tag = scratch->tag(place);
-            if (tag != T::ElemSelect && tag != T::PartSelect && tag != T::DynPartSelect && tag != T::BitSelect) {
+            if (tag != T::ElemSelect && tag != T::MemberSelect && tag != T::PartSelect && tag != T::DynPartSelect &&
+                tag != T::BitSelect) {
                 refuse(at, "this expression is not supported in a constraint");
             }
             steps.push_back({ place, tag });
@@ -1288,7 +1322,8 @@ private:
             value = *what.term;
         } else {
             const slang::ast::Type& ty = what.prop ? type_of_variable(*what.prop) : *what.state->type;
-            value                      = element(what, ty, 0, steps, next, at);
+            std::vector<Chosen> path;
+            value = element(what, ty, path, steps, next, at);
         }
         for (; next < steps.size(); ++next) {
             value = packed_select(value, steps[next], at);
@@ -1296,34 +1331,58 @@ private:
         return value;
     }
 
-    // The element of an array that the selects from `steps[next]` on reach, `ordinal`
-    // the number of the elements before the part of it that has type `ty`. An index that
-    // no element has is an evaluation error (LRM 18.5.12).
+    // A step into an array or a structure that a read takes.
+    struct Chosen {
+        const slang::ast::Type*        type   = nullptr; // of the array or structure
+        const slang::ast::FieldSymbol* member = nullptr; // or an element:
+        int32_t                        index  = 0;
+    };
+
+    // The element of an array or structure that the selects from `steps[next]` on reach,
+    // `path` leading to the part of it that has type `ty`. An index that no element has
+    // is an evaluation error (LRM 18.5.12).
     Term element(const StandIn&           what,
                  const slang::ast::Type&  ty,
-                 uint32_t                 ordinal,
+                 std::vector<Chosen>&     path,
                  const std::vector<Step>& steps,
                  size_t&                  next,
                  const Expression&        at) {
-        const auto* array = fixed_array(ty);
+        const slang::ast::Type& ct = ty.getCanonicalType();
+        if (const auto* st = ct.as_if<slang::ast::UnpackedStructType>()) {
+            if (next >= steps.size() || steps[next].tag != hir::Inst::Tag::MemberSelect) {
+                refuse(at, "a structure as a value in a constraint is not supported");
+            }
+            const auto info =
+              scratch->extra_data<ir::MemberSelect>(scratch->payload(steps[next].instruction).op_extra.extra);
+            const slang::ast::FieldSymbol* field = nullptr;
+            for (const slang::ast::FieldSymbol& f : st->membersOfType<slang::ast::FieldSymbol>()) {
+                if (f.fieldIndex == info.field_index) {
+                    field = &f;
+                }
+            }
+            assert(field != nullptr && "a member of the structure");
+            ++next;
+            path.push_back({ .type = &ct, .member = field });
+            const Term value = element(what, field->getType(), path, steps, next, at);
+            path.pop_back();
+            return value;
+        }
+        const auto* array = fixed_array(ct);
         if (array == nullptr) {
-            return leaf(what, ty, ordinal, at);
+            return leaf(what, ct, path, at);
         }
         if (next >= steps.size() || steps[next].tag != hir::Inst::Tag::ElemSelect) {
             refuse(at, "an array as a value in a constraint is not supported");
         }
         const auto info = scratch->extra_data<ir::ElemSelect>(scratch->payload(steps[next].instruction).op_extra.extra);
         const Term index        = translate(info.index, at);
-        const auto     dim      = Lowerer::rand_shape(ty).dims.front();
-        const size_t   rest     = ++next;
-        const auto     at_coord = [&](int32_t coord) {
+        const size_t rest       = ++next;
+        const auto   at_coord   = [&](int32_t coord) {
             next = rest;
-            return element(what,
-                           array->elementType,
-                           ordinal + static_cast<uint32_t>(dim.elements_before(coord)),
-                           steps,
-                           next,
-                           at);
+            path.push_back({ .type = &ct, .index = coord });
+            const Term value = element(what, array->elementType, path, steps, next, at);
+            path.pop_back();
+            return value;
         };
         if (index.known) {
             const int64_t coord = static_cast<int64_t>(index.width >= 32 ? static_cast<int32_t>(*index.known)
@@ -1355,21 +1414,44 @@ private:
         return { model_.select(in, chain->expr, undefined(in, chain->width)), chain->width };
     }
 
-    Term leaf(const StandIn& what, const slang::ast::Type& ty, uint32_t ordinal, const Expression& at) {
+    // The number of the element of a variable of type `ty` that `path` leads to.
+    uint32_t ordinal_of(const slang::ast::Type& ty, const std::vector<Chosen>& path, const Expression& at) {
+        const Lowerer::RandShape shape = Lowerer::rand_shape(ty);
+        for (const Lowerer::RandShape::Group& group : shape.groups) {
+            if (group.path.size() != path.size()) {
+                continue;
+            }
+            uint64_t number = group.base;
+            bool     same   = true;
+            for (size_t d = 0; same && d < path.size(); ++d) {
+                const Lowerer::RandShape::Step& step = group.path[d];
+                same = step.member == path[d].member;
+                if (same && step.member == nullptr) {
+                    number += step.elements_before(path[d].index);
+                }
+            }
+            if (same) {
+                return static_cast<uint32_t>(number);
+            }
+        }
+        refuse(at, "a random index into a structure with members that are not rand is not supported");
+    }
+
+    Term leaf(const StandIn& what, const slang::ast::Type& ty, const std::vector<Chosen>& path, const Expression& at) {
         if (!ty.isIntegral()) {
             refuse(at, "a constraint over a value that is not integral is not supported");
         }
         const uint32_t width = ty.getBitWidth();
         check_width(width, at);
-        if (what.prop && !what.same) {
-            return variable(*what.prop, ordinal, at);
+        if (!what.prop) {
+            return state_element(what, path, width);
         }
-        if (what.same) {
-            const Term own   = variable(*what.prop, ordinal, at);
-            const Term other = state_element(what, ordinal, width);
-            return { model_.select(what.same->expr, own.expr, other.expr), width };
+        const Term own = variable(*what.prop, ordinal_of(type_of_variable(*what.prop), path, at), at);
+        if (!what.same) {
+            return own;
         }
-        return state_element(what, ordinal, width);
+        const Term other = state_element(what, path, width);
+        return { model_.select(what.same->expr, own.expr, other.expr), width };
     }
 
     // What an input is the value of: an expression, as far as the loop variables in it
@@ -1394,16 +1476,33 @@ private:
         return key;
     }
 
-    // The input that holds element `ordinal` of the value that `what.state` reads.
-    Term state_element(const StandIn& what, uint32_t ordinal, uint32_t width) {
-        const auto [it, fresh] = state_elements_.try_emplace(key_of(*what.state, ordinal));
+    // The input that holds the element `path` leads to of the value that `what.state`
+    // reads.
+    Term state_element(const StandIn& what, const std::vector<Chosen>& path, uint32_t width) {
+        std::vector<int64_t> members;
+        members.reserve(path.size());
+        for (const Chosen& step : path) {
+            members.push_back(step.member != nullptr ? int64_t{ step.member->fieldIndex } : int64_t{ step.index });
+        }
+        const auto [it, fresh] = state_elements_.try_emplace({ key_of(*what.state, 0), std::move(members) });
         if (fresh) {
             const ir::SourceLoc l = l_.loc(*what.state);
             it->second            = new_variable(width);
             const uint32_t number = variables_ - 1;
             out_.open_region();
-            const ir::Place whole = l_.lower_lvalue(*what.state, out_, Access::Read);
-            give(number, out_.load(l_.rand_element(whole, Lowerer::rand_shape(*what.state->type), uint64_t{ ordinal }, out_, l), l), l);
+            ir::Place at = l_.lower_lvalue(*what.state, out_, Access::Read);
+            for (const Chosen& c : path) {
+                at = c.member != nullptr
+                       ? out_.member_select(at, c.member->fieldIndex, l_.lower_type(*c.type), l)
+                       : out_.elem_select(
+                           at,
+                           out_.constant(l_.module_.pool.put_int(l_.make_int_type(32, false),
+                                                                 static_cast<uint64_t>(int64_t{ c.index })),
+                                         l),
+                           l_.lower_type(*c.type),
+                           l);
+            }
+            give(number, out_.load(at, l), l);
             out_.attempt(out_.close_region(), l);
         }
         return it->second;
@@ -1411,10 +1510,7 @@ private:
 
     // The variable of the model of element `ordinal` of the random variable `prop`.
     Term variable(uint32_t prop, uint32_t ordinal, const Expression& at) {
-        const slang::ast::Type* ty = &type_of_variable(prop).getCanonicalType();
-        while (const auto* array = fixed_array(*ty)) {
-            ty = &array->elementType.getCanonicalType();
-        }
+        const slang::ast::Type* ty = Lowerer::rand_shape(type_of_variable(prop)).group_of(ordinal).leaf;
         if (is_cyclic(prop)) {
             refuse(at, "a constraint on a randc variable is not supported");
         }
@@ -1906,7 +2002,12 @@ private:
                       : &whole->as<slang::ast::RangeSelectExpression>().value();
         }
         const Lowerer::RandShape shape = Lowerer::rand_shape(*whole->type);
-        uint32_t                 count = static_cast<uint32_t>(shape.count);
+        if (shape.groups.size() != 1 ||
+            std::ranges::any_of(shape.groups.front().path, [](const auto& step) { return step.member != nullptr; })) {
+            refuse(e, "this member of unique is not supported");
+        }
+        const Lowerer::RandShape::Group& group = shape.groups.front();
+        uint32_t                         count = static_cast<uint32_t>(shape.count);
         std::ranges::reverse(selects);
         const auto coordinate = [&](const Expression& index) {
             const slang::ConstantValue value = fold(index);
@@ -1918,8 +2019,8 @@ private:
         // Each select is of the next dimension of the array.
         for (size_t d = 0; d < selects.size(); ++d) {
             const Expression*              select = selects[d];
-            const Lowerer::RandShape::Dim& dim    = shape.dims[d];
-            const auto*                    array  = fixed_array(*dim.array);
+            const Lowerer::RandShape::Step& dim    = group.path[d];
+            const auto*                     array  = fixed_array(*dim.type);
             if (select->kind == ExpressionKind::ElementSelect) {
                 const int32_t i = coordinate(select->as<slang::ast::ElementSelectExpression>().selector());
                 if (i < array->range.lower() || i > array->range.upper()) {
@@ -1949,7 +2050,14 @@ private:
         }
         const StandIn what = random ? *random : StandIn{ .state = whole };
         for (uint32_t k = 0; k < count; ++k) {
-            out.push_back(leaf(what, *shape.leaf, first + k, e));
+            std::vector<Chosen> path;
+            uint64_t            j = first + k;
+            for (const Lowerer::RandShape::Step& step : group.path) {
+                path.push_back({ .type  = step.type,
+                                 .index = static_cast<int32_t>(step.lower + static_cast<int64_t>(j / step.stride)) });
+                j %= step.stride;
+            }
+            out.push_back(leaf(what, *group.leaf, path, e));
         }
     }
 
@@ -1970,7 +2078,7 @@ private:
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> prop_index_;
     std::vector<StandIn>                                              standins_;
     // The inputs that stand for elements of arrays that are not random.
-    std::map<InputKey, Term> state_elements_;
+    std::map<std::pair<InputKey, std::vector<int64_t>>, Term> state_elements_;
     std::map<InputKey, Term> inputs_;
     // The loop variables of the foreach constraints being unrolled.
     std::map<const slang::ast::ValueSymbol*, int32_t> loops_;
@@ -2147,6 +2255,16 @@ Lowerer::ScopeSolve Lowerer::emit_scope_constraints(const slang::ast::Constraint
     b.rand_ctl(ir::RandOp::CrvBegin, object, l);
     const std::vector<RandProp> none;
     ConstraintBuilder           model(*this, none, b, session, nullptr, nullptr, &args);
+    for (const auto& [target, bound] : args) {
+        const slang::ast::Type* ty = &target->type->getCanonicalType();
+        while (const auto* array = fixed_array(*ty)) {
+            ty = &array->elementType.getCanonicalType();
+        }
+        if (ty->isUnpackedStruct()) {
+            cur_range_ = target->sourceRange;
+            unsupported("constraints of std::randomize over a structure argument are not supported yet");
+        }
+    }
     {
         const Restore<ConstraintScope*> scope(constraint_scope_, &model);
         model.block("with", constraints);
@@ -2205,7 +2323,7 @@ void Lowerer::emit_ref_stores(std::span<const RefStore> stores,
         const ir::Place place = rand_places(*prop, rd, body, ref, b, l).value;
         const ir::Index solved = b.rand_query(value, what, u64, l);
         b.assign(rand_element(place, shape, uint64_t{ store.element }, b, l),
-                 b.convert(solved, lower_type(*shape.leaf), false, l),
+                 b.convert(solved, lower_type(*shape.group_of(store.element).leaf), false, l),
                  l);
         const ir::ExtraSlice then_region = b.close_region();
         b.open_region();

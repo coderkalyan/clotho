@@ -298,6 +298,24 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             // time zero (init_static_class_props) and on first access. A `rand`
             // one is still a random variable of every instance (LRM 18.6.3).
             const bool shared = prop.lifetime == slang::ast::VariableLifetime::Static;
+            // A property that is not rand is a variable of the block too if some call
+            // names it, and can be one (LRM 18.11).
+            const bool named = prop.randMode == slang::ast::RandMode::None && rng_classes_ != nullptr &&
+                               rng_classes_->named.contains(&prop) && rand_type_unsupported(prop.getType()) == nullptr;
+            if (named) {
+                uint32_t& ordinal = shared ? static_rands : object_rands;
+                if (!shared && !rand_shape(prop.getType()).plain()) {
+                    mode_bits = (mode_bits + 63) / 64 * 64;
+                }
+                rand.props.push_back(admit_rand_prop(prop,
+                                                     shared ? std::nullopt : std::optional(idx),
+                                                     ordinal++,
+                                                     shared ? 0 : static_cast<uint32_t>(mode_bits)));
+                rand.props.back().state = true;
+                if (!shared) {
+                    mode_bits += rand_mode_bits(prop.getType());
+                }
+            }
             // Object and static variables are numbered apart: a static one keeps its
             // rand_mode in a flag of its own. A static one that cannot be randomized
             // is left an ordinary variable.
@@ -314,7 +332,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
                                       to_source_span(
                                         slang::SourceRange{ prop.location, prop.location + prop.name.size() }) };
                 }
-                if (prop.getType().getCanonicalType().isUnpackedArray()) {
+                if (!rand_shape(prop.getType()).plain()) {
                     mode_bits = (mode_bits + 63) / 64 * 64;
                 }
                 rand.props.push_back(admit_rand_prop(prop, idx, object_rands++, static_cast<uint32_t>(mode_bits)));

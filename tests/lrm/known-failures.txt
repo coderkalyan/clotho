@@ -1080,11 +1080,6 @@ refused "programs/top_level_references" TODO: One signal map across top-level mo
 refused "class_objects/object_kept_by_nonblocking" TODO: Deferred record with an owned payload or a target that is not a signal
 refused "class_objects/object_kept_pending_value" #557 a timed nonblocking assignment to a class handle
 refused "class_inheritance/super_new_initialized_local" #668 a local before `super.new` is refused
-refused "random_variables_and_randomize/args_array" TODO: randomize(x) naming a non-rand property
-refused "random_variables_and_randomize/args_enum" TODO: randomize(x) naming a non-rand property, and TODO: Inline constraints
-refused "random_variables_and_randomize/args_object" TODO: randomize(x) naming a non-rand property
-refused "random_variables_and_randomize/args_set" TODO: randomize(x) naming a non-rand property
-refused "random_variables_and_randomize/args_scope" TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/array_associative" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/array_resize" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_variables_and_randomize/array_elements" #182 `rand` property of an unsupported type
@@ -1092,18 +1087,12 @@ refused "random_variables_and_randomize/array_resize_handles" #182 `rand` proper
 refused "random_variables_and_randomize/array_resize_rand_mode" #182 `rand` property of an unsupported type, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/array_size_inactive" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/array_size_discarded_soft" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_variables_and_randomize/enum_domain_struct_constrained" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_variables_and_randomize/enum_domain_struct" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/failure_retains" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_variables_and_randomize/hooks_build_members" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/hooks_resized_array" #182 `rand` property of an unsupported type
-refused "random_variables_and_randomize/illegal_rand_mode_query_struct" #182 `rand` property of an unsupported type
-refused "random_variables_and_randomize/rand_mode_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints, and TODO: rand_mode() on a subelement
-refused "random_variables_and_randomize/rand_mode_struct_in_constraint" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/rand_range" TODO: Inline constraints
 refused "random_variables_and_randomize/rand_real" TODO: rand real, and TODO: Constraint blocks
 refused "random_variables_and_randomize/rand_spread_dynamic" #182 `rand` property of an unsupported type
-refused "random_variables_and_randomize/rand_spread_struct" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/rand_uniform_real" TODO: rand real
 refused "random_variables_and_randomize/randc_array" #139 `randc` on an array property
 bug "random_variables_and_randomize/randc_constrained_cycle" TODO: Constraint blocks
@@ -1112,7 +1101,6 @@ bug "random_variables_and_randomize/randc_failure" TODO: Constraint blocks
 bug "random_variables_and_randomize/randc_solved_first" TODO: Constraint blocks
 refused "random_variables_and_randomize/state_string" TODO: Constraint blocks
 refused "random_variables_and_randomize/unpacked_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_generation_and_stability/object_without_rand" TODO: randomize(x) naming a non-rand property
 refused "random_generation_and_stability/scope_array_size" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 bug "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted
@@ -1901,5 +1889,3 @@ refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
 refused "formatted_input/plusargs_string_variable" #87 the search string has to be a literal
 refused "formatted_input/scan_format_variable" #87 the format has to be a literal
-refused "constraint_blocks/arguments" TODO: randomize(x) naming a non-rand property
-refused "inline_constraints/arguments_with" TODO: randomize(x) naming a non-rand property

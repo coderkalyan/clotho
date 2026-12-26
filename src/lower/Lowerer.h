@@ -675,6 +675,9 @@ struct RngClasses {
     bool constraints = false;
     // Some call of randomize() on an object has them.
     bool inline_constraints = false;
+    // The properties that are not rand and are an argument of some randomize() call,
+    // which makes them random for it (LRM 18.11).
+    ankerl::unordered_dense::set<const slang::ast::Symbol*> named;
 };
 
 struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::AllGood> {
@@ -1998,6 +2001,8 @@ private:
             uint32_t history = 0;
         };
         std::optional<Fields> fields;
+        // Not declared rand: random only in a call that names it (LRM 18.11).
+        bool state = false;
         // `randc` (LRM 18.4.2): cyclic over `randc_vals` values.
         bool     cyclic     = false;
         uint32_t randc_vals = 0;
@@ -6744,7 +6749,8 @@ private:
 
     void build_randomize_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id);
 
-    static bool is_rand_handle(const RandProp& p);
+    static bool has_rand_handles(const RandProp& p);
+    static bool has_rand_values(const RandProp& p);
 
     // Whether randomize() of this design has constraints to solve.
     bool design_solves() const {
@@ -6793,35 +6799,54 @@ private:
 
     void record_glue_function(ir::FunctionId id, std::string name);
 
-    // What a random variable is made of: the type of its singular elements, how many
-    // there are and, for an array, its dimensions, outermost first.
-    //
-    // Its elements are numbered from each dimension's lowest index to its highest, the
-    // last dimension fastest. rand_element gives the element of a number; the number of
-    // an element is the sum of elements_before of its index in each dimension.
+    // What a random variable is made of: its singular elements, numbered through. They
+    // come in groups that have one path through the type: the dimensions of fixed
+    // unpacked arrays and the rand members of unpacked structures, outermost first
+    // (LRM 18.4). The groups come in the order of the members' declarations, and within
+    // a group the elements are numbered from each dimension's lowest index to its
+    // highest, the last dimension fastest.
     struct RandShape {
-        struct Dim {
-            const slang::ast::Type* array  = nullptr;
-            int32_t                 lower  = 0;
-            uint32_t                width  = 0;
-            uint64_t                stride = 1; // Elements in each element of the dimension.
+        struct Step {
+            // The array or structure that the step is into.
+            const slang::ast::Type*        type   = nullptr;
+            const slang::ast::FieldSymbol* member = nullptr; // or a dimension:
+            int32_t                        lower  = 0;
+            uint32_t                       width  = 0;
+            uint64_t                       stride = 1; // Elements of the group in each of its elements.
 
             // The elements of the lower indices: the number of the first element at
-            // `index`, counted within what the dimensions before this one select.
-            uint64_t elements_before(int64_t index) const {
-                return static_cast<uint64_t>(index - lower) * stride;
-            }
+            // `index`, counted within what the steps before this one select.
+            uint64_t elements_before(int64_t index) const { return static_cast<uint64_t>(index - lower) * stride; }
         };
-        const slang::ast::Type* leaf  = nullptr;
-        uint64_t                count = 1;
-        std::vector<Dim>        dims;
+        struct Group {
+            const slang::ast::Type* leaf  = nullptr;
+            uint64_t                base  = 0; // The number of its first element.
+            uint64_t                count = 1;
+            std::vector<Step>       path;
+        };
+        uint64_t           count = 0;
+        std::vector<Group> groups;
+
+        // Whether the variable is its one element.
+        bool         plain() const { return groups.size() == 1 && groups.front().path.empty(); }
+        bool         has_handles() const;
+        bool         has_values() const;
+        const Group& group_of(uint64_t k) const;
+        // Add the groups of a value of type `ty` that `path` leads to.
+        void add(const slang::ast::Type& ty, std::vector<Step>& path);
     };
+
+    // The elements that for_each_rand_element is asked for: class handles lead to
+    // objects, the others are values (LRM 18.4).
+    enum class RandLeaves : uint8_t { Values, Handles };
 
     static RandShape rand_shape(const slang::ast::Type& ty);
 
+    ir::Place rand_element(ir::Place lv, const RandShape::Group& group, uint64_t j, hir::Builder& b, ir::SourceLoc l);
+
     ir::Place rand_element(ir::Place lv, const RandShape& shape, uint64_t k, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l);
+    ir::Place rand_element(ir::Place lv, const RandShape::Group& group, ir::Index j, hir::Builder& b, ir::SourceLoc l);
 
     static uint32_t rand_key(uint32_t ordinal, bool shared);
 
@@ -6840,13 +6865,25 @@ private:
                           hir::Builder&                    b,
                           ir::SourceLoc                    l);
 
-    using RandElementAction = slang::function_ref<void(ir::Place, ir::Index)>;
+    // The place of an element, its number and its type.
+    using RandElementAction = slang::function_ref<void(ir::Place, ir::Index, const slang::ast::Type&)>;
 
     void for_each_rand_element(ir::Place         lv,
                                const RandShape&  shape,
+                               RandLeaves        which,
                                RandElementAction act,
                                hir::Builder&     b,
                                ir::SourceLoc     l);
+
+    // `act` for the element numbered `k`, a run-time number of one of the elements
+    // `which` names.
+    void for_rand_element_at(ir::Place         lv,
+                             const RandShape&  shape,
+                             ir::Index         k,
+                             RandLeaves        which,
+                             RandElementAction act,
+                             hir::Builder&     b,
+                             ir::SourceLoc     l);
 
     void emit_rand_value(ir::Place                        lv,
                          const slang::ast::Type&          ty,

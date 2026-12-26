@@ -357,17 +357,16 @@ milestones its shapes fall in:
 ### Randomization
 
 - [~] **Constraint solver and the random-variable model** (18; M4) — a random variable is
-  an integral property or a fixed array of them, each element with its own mode.
+  an integral property, a fixed array or an unpacked structure of them, each element and
+  member with its own mode.
   - [ ] **Constraint blocks** — array
     reductions, function calls, and `randc`, dynamic-array or over-64-bit variables.
   - [ ] **Constraints across objects** — a handle that a random variable selects in a
     constraint.
-  - [ ] **`rand` dynamic arrays, queues, associative arrays and unpacked structs** — not
-    accepted as random variables.
+  - [ ] **`rand` dynamic arrays, queues and associative arrays** — not accepted as random
+    variables, nor as members of a `rand` unpacked structure. `randc` members, and
+    `std::randomize` constraints over a structure argument, are refused too.
   - [ ] **`rand real`** — a real-typed random variable.
-  - [ ] **`randomize(x)` naming a non-`rand` property** — in-line random variable control over
-    a state variable.
-  - [ ] **`rand_mode()` on a member of an unpacked structure** — no member has a mode.
   - [ ] **`randomize()` of a class in a property-type cycle** (18.6) — a call reached while
     that class is still being laid out is refused.
 
