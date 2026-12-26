@@ -216,6 +216,28 @@ fn every_solution_of_a_group_is_equally_likely() {
     assert!(with_checks > 0 && computed > 0 && direct > 0);
 }
 
+/// A set cannot hold these declared values exactly, so a try has to check them.
+#[test]
+fn declared_values_in_many_ranges_are_equally_likely() {
+    let mut ranges: Vec<_> = (0..100).map(|half| 2 * half..=2 * half).collect();
+    ranges.extend([201..=201, 231..=231, 255..=255]);
+    let mut m = ModelBuilder::new();
+    m.variable_in(Width::new(8).unwrap(), &ranges);
+    let model = m.finish();
+    let request = Request {
+        values: &[Value::Random],
+        enabled: &[],
+    };
+    let narrowed = narrow(&model, request).expect("there are solutions");
+    let groups = narrowed.groups(&model);
+    assert_eq!(groups.len(), 1);
+    // `check_group` compares with the solutions of the group, so those have to be the
+    // listed values.
+    let listed: Vec<Vec<u64>> = ranges.iter().map(|range| vec![*range.start()]).collect();
+    assert_eq!(group_solutions(&model, &narrowed, &groups[0]), listed);
+    assert!(check_group(&model, &narrowed, &groups[0], "declared values").is_some());
+}
+
 /// Ascending values spread over 32 bits, more than a set holds as ranges of their own.
 fn labels(count: u64) -> Vec<u64> {
     (0..count)
@@ -260,12 +282,12 @@ fn long_lists_of_declared_values_never_miss() {
         .collect();
     let mut m = ModelBuilder::new();
     m.variable_in(Width::new(8).unwrap(), &singles(&bytes));
-    check_listed(&m.finish().unwrap(), 0, &bytes);
+    check_listed(&m.finish(), 0, &bytes);
     for count in [70, 100, 200] {
         let values = labels(count);
         let mut m = ModelBuilder::new();
         m.variable_in(Width::new(32).unwrap(), &singles(&values));
-        check_listed(&m.finish().unwrap(), 0, &values);
+        check_listed(&m.finish(), 0, &values);
     }
 }
 
@@ -285,7 +307,7 @@ fn several_lists_on_one_variable_never_miss() {
     let second = m.inside(x, &third);
     m.constraint(second);
     let expected: Vec<u64> = values.iter().copied().step_by(6).collect();
-    check_listed(&m.finish().unwrap(), 2, &expected);
+    check_listed(&m.finish(), 2, &expected);
 }
 
 /// The list is restricted to what else narrowing knows about the variable: here its
@@ -301,7 +323,7 @@ fn a_long_list_is_restricted_to_the_narrowed_values() {
     let odd = m.equal(low, one);
     m.constraint(odd);
     let expected: Vec<u64> = values.iter().copied().filter(|v| v % 2 == 1).collect();
-    check_listed(&m.finish().unwrap(), 1, &expected);
+    check_listed(&m.finish(), 1, &expected);
 }
 
 /// The bytes of the long lists below: more than a set holds as ranges of their own.
@@ -331,7 +353,7 @@ fn check_bytes(listed: usize, variables: usize, constrain: Constrain, solutions:
     for &constraint in &constraints {
         m.constraint(constraint);
     }
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let values = vec![Value::Random; variables];
     let enabled = vec![true; constraints.len()];
     let request = Request {
@@ -435,7 +457,7 @@ fn check_small(width: u32, variables: usize, constrain: Constrain) -> (usize, us
     for &constraint in &constraints {
         m.constraint(constraint);
     }
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let values = vec![Value::Random; variables];
     let enabled = vec![true; constraints.len()];
     let request = Request {
@@ -745,7 +767,7 @@ fn a_sum_over_the_table_limit_is_not_drawn_directly() {
     let k = number(&mut m, sum, 1 << 20);
     let equal = m.equal(sum, k);
     m.constraint(equal);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let request = Request {
         values: &[Value::Random; 3],
         enabled: &[true],
@@ -767,7 +789,7 @@ fn sum_counts_near_the_largest_are_exact() {
     let k = number(&mut m, sum, 1000);
     let equal = m.equal(sum, k);
     m.constraint(equal);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let request = Request {
         values: &[Value::Random; 18],
         enabled: &[true],
@@ -821,7 +843,7 @@ fn a_sum_with_too_many_ways_is_not_drawn_directly() {
     let k = number(&mut m, sum, 1000);
     let equal = m.equal(sum, k);
     m.constraint(equal);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let request = Request {
         values: &[Value::Random; 20],
         enabled: &[true],
@@ -842,7 +864,7 @@ fn two_states_share_a_buffer() {
     let sum = m.add(x, a);
     let equal = m.equal(sum, b);
     m.constraint(equal);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let request = Request {
         values: &[Value::Random; 3],
         enabled: &[true],
@@ -912,7 +934,7 @@ fn the_exact_check_finds_faults() {
     let second = m.less(b, c);
     m.constraint(first);
     m.constraint(second);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let request = Request {
         values: &[Value::Random; 3],
         enabled: &[true, true],
