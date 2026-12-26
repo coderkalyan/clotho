@@ -1428,9 +1428,21 @@ fn a_window_is_looked_for_where_narrowing_has_stopped_early() {
             false => m.less(k, sum),
         };
         m.constraint(block, below);
+        // The state value between two bounds, which a try does not draw.
+        let two = m.constant(wide, 2);
+        let end = m.add(a, two);
+        let (above, under) = (m.less_equal(a, k), m.less_equal(k, end));
+        let either = m.logical_and(above, under);
+        let unused = m.variable(width).expr();
+        let zero = m.constant(width, 0);
+        let flag = m.not_equal(unused, zero);
+        let held = m.logical_or(either, flag);
+        m.constraint(block, held);
+        m.constraint(block, above);
+        m.constraint(block, under);
         let model = m.finish();
         let request = Request {
-            values: &[Value::Random, Value::Random, Value::Known(3)],
+            values: &[Value::Random, Value::Random, Value::Known(3), Value::Random],
             enabled: &[true],
         };
         let Ok(Some((values, Open { constraints, .. }))) = settle(&model, request) else {
