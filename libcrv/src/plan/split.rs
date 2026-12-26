@@ -33,6 +33,7 @@
 //! Splitting can stop at any point, as every tree is a sampler with these properties.
 
 use std::cmp::Reverse;
+use std::sync::Arc;
 
 use smallvec::SmallVec;
 
@@ -96,8 +97,9 @@ struct Branch {
 enum Kind {
     Leaf {
         plan: Box<Plan>,
-        /// The box, while splitting.
-        open: Option<Box<(Narrowed, Group)>>,
+        /// The box, which the groups of one box share, and the leaf's group, while
+        /// splitting.
+        open: Option<Box<(Arc<Narrowed>, Group)>>,
     },
     Or {
         children: SmallVec<[usize; 2]>,
@@ -270,7 +272,7 @@ impl<'a> Splitter<'a> {
             parents: Vec::new(),
             groups_of: groups_of_box,
         };
-        let open = Some(Box::new((narrowed.clone(), group.clone())));
+        let open = Some(Box::new((Arc::new(narrowed.clone()), group.clone())));
         let plan = Box::new(plan);
         splitter.add(0, Kind::Leaf { plan, open });
         splitter.weigh(0);
@@ -364,14 +366,14 @@ impl<'a> Splitter<'a> {
             // Copying the box and finding its groups take time in proportion to it,
             // whatever the rules that run.
             work.spend(narrowed.len() as u64);
-            let mut next = narrowed.clone();
+            let mut next = Narrowed::clone(narrowed);
             next.require(model, variable, &half, work)?;
             Some(next)
         });
         let parent = group.clone();
         let mut children = SmallVec::new();
         for next in boxes.into_iter().flatten() {
-            children.extend(self.part_of_box(at, &next, &parent, work));
+            children.extend(self.part_of_box(at, next, &parent, work));
         }
         self.split.parts[at].kind = Kind::Or {
             children,
@@ -394,12 +396,13 @@ impl<'a> Splitter<'a> {
     fn part_of_box(
         &mut self,
         parent: usize,
-        next: &Narrowed,
+        next: Narrowed,
         of: &Group,
         work: &mut Budget,
     ) -> Option<usize> {
         let model = self.model;
-        let groups = (self.groups_of)(model, next, of);
+        let next = Arc::new(next);
+        let groups = (self.groups_of)(model, &next, of);
         let fixed: Vec<(usize, u64)> = (of.variables.iter())
             .filter_map(|&v| Some((number(model, v), next.decided(v)??)))
             .collect();
@@ -412,9 +415,9 @@ impl<'a> Splitter<'a> {
         );
         let mut plans = Vec::with_capacity(groups.len());
         for group in groups {
-            let plan = Plan::new(model, next, &group)?;
+            let plan = Plan::new(model, &next, &group)?;
             work.spend(1 + group.evaluated.len() as u64);
-            let open = Some(Box::new((next.clone(), group)));
+            let open = Some(Box::new((Arc::clone(&next), group)));
             let plan = Box::new(plan);
             plans.push(Kind::Leaf { plan, open });
         }
