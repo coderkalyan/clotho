@@ -1367,6 +1367,8 @@ private:
 
     Guarded entry_place(const Guarded& map, std::optional<Index> key, Access access);
 
+    llvm::Constant* crv_model_global(const RandInfo& info);
+
     // A constant `rt_loc` of its own for every call: a report's repeat cap may be
     // keyed by its address.
     llvm::Constant* loc_global(const SourceText& at);
@@ -2258,7 +2260,7 @@ private:
 
     size_t block_index(uint32_t label) const;
 
-    llvm::BasicBlock* leave_blocks(size_t floor, llvm::BasicBlock* to);
+    llvm::BasicBlock* leave_blocks(size_t floor, llvm::BasicBlock* to, size_t session_floor = 0);
 
     llvm::BasicBlock* leave_from(size_t top, size_t floor, llvm::BasicBlock* to);
 
@@ -2365,6 +2367,7 @@ private:
         llvm::BasicBlock* end;
         llvm::PHINode*    kind;        // the instruction's value, in `end`
         size_t            block_depth; // block_targets_.size() at entry
+        size_t            sessions;    // open_sessions_.size() at entry
     };
     std::optional<AttemptExit> attempt_;
     // The instruction lower_region is lowering and how many GenSites it has added
