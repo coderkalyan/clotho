@@ -148,10 +148,7 @@ impl Distribution {
     /// The condition, the expression and every weight and bound. If one of them is
     /// undefined, so is the distribution (18.5.3, 18.5.12).
     pub(crate) fn parts(&self) -> impl Iterator<Item = Expr> {
-        let items = self.items.iter().flat_map(|item| {
-            let (low, high) = item.bounds.unzip();
-            [Some(item.weight), low, high].into_iter().flatten()
-        });
+        let items = self.items.iter().flat_map(Weighted::parts);
         self.guard.into_iter().chain([self.expr]).chain(items)
     }
 }
@@ -162,6 +159,14 @@ pub(crate) struct Weighted {
     pub(crate) bounds: Option<(Expr, Expr)>,
     pub(crate) weight: Expr,
     pub(crate) per_value: bool,
+}
+
+impl Weighted {
+    /// The weight and the bounds.
+    pub(crate) fn parts(&self) -> impl Iterator<Item = Expr> {
+        let (low, high) = self.bounds.unzip();
+        [Some(self.weight), low, high].into_iter().flatten()
+    }
 }
 
 /// A constraint of a model.
@@ -1146,11 +1151,8 @@ impl ModelBuilder {
         let mut member = any.unwrap_or_else(|| self.constant(Width::BOOLEAN, 0));
         // An undefined operand makes the distribution undefined, whichever item
         // holds the value, so it is not 1 then (18.5.12).
-        let bounds = items.iter().flat_map(|item| {
-            let (low, high) = item.bounds.unzip();
-            [Some(item.weight), low, high].into_iter().flatten()
-        });
-        for part in std::iter::once(expr).chain(bounds) {
+        let parts = items.iter().flat_map(Weighted::parts);
+        for part in std::iter::once(expr).chain(parts) {
             member = self.and_defined(member, part);
         }
         match guard {

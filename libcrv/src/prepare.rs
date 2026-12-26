@@ -215,14 +215,7 @@ impl Layout {
         // those that settling and drawing look at.
         let dists: Vec<(usize, ConstraintId, Vec<Expr>)> = (model.dists().iter().enumerate())
             .filter(|(_, dist)| request.enabled[model.block(dist.constraint).index()])
-            .map(|(at, dist)| {
-                let items = dist.items.iter().flat_map(|item| {
-                    let (low, high) = item.bounds.unzip();
-                    [Some(item.weight), low, high].into_iter().flatten()
-                });
-                let exprs = [Some(dist.expr), dist.guard].into_iter().flatten();
-                (at, dist.constraint, exprs.chain(items).collect())
-            })
+            .map(|(at, dist)| (at, dist.constraint, dist.parts().collect()))
             .collect();
 
         // The `disable soft` items in force, each with the soft constraints that it

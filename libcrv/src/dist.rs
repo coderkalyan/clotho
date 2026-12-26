@@ -17,7 +17,7 @@
 //! them solved after the expression, the distribution only says which values are
 //! legal, unless the value of the expression fixes them.
 
-use crate::model::{ConstraintId, Expr, Model, Node};
+use crate::model::{ConstraintId, Expr, Model, Node, Weighted};
 use crate::request::{Request, Value};
 use crate::set::{Range, gaps};
 use crate::width::Width;
@@ -85,12 +85,8 @@ pub(crate) fn choices(
         if values[dist.expr.index()] != Value::Random {
             continue;
         }
-        let parts = dist.items.iter().flat_map(|item| {
-            let (low, high) = item.bounds.unzip();
-            [Some(item.weight), low, high].into_iter().flatten()
-        });
         let mut random = Vec::new();
-        for part in parts {
+        for part in dist.items.iter().flat_map(Weighted::parts) {
             match values[part.index()] {
                 Value::Error => unreachable!("settling finds it"),
                 Value::Random => random.push(part),

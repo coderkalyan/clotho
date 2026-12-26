@@ -14,7 +14,7 @@
 
 use crate::budget::{Budget, PREPARE_LIMIT, SEARCH_SHARE};
 use crate::dist::variables_below;
-use crate::model::{ConstraintId, Disable, Expr, Model};
+use crate::model::{ConstraintId, Disable, Expr, Model, Weighted};
 use crate::narrow::Narrowed;
 use crate::request::{Request, Value};
 use crate::search::{Found, search};
@@ -37,10 +37,7 @@ pub(crate) fn mentioned(model: &Model, disable: &Disable, mut visit: impl FnMut(
         let items = model
             .find_dist(soft.constraint)
             .map_or(&[][..], |dist| &dist.items);
-        let parts = items.iter().flat_map(|item| {
-            let (low, high) = item.bounds.unzip();
-            [Some(item.weight), low, high].into_iter().flatten()
-        });
+        let parts = items.iter().flat_map(Weighted::parts);
         let exprs: Vec<Expr> = std::iter::once(soft.mentions).chain(parts).collect();
         let variables = variables_below(model, &exprs);
         let found = disable
