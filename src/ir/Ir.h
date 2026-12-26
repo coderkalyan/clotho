@@ -1078,6 +1078,9 @@ enum class FaultKind : uint32_t {
     BadSize,
     // A `ref` to an element whose container has since been restructured (LRM 13.5.2).
     StaleRef,
+    // A constraint input that reads an x or z bit, or divides by zero (LRM 18.5.12, 11.4.3). The
+    // input is given no value, so the randomize call that makes it fails.
+    ConstraintInput,
 };
 
 // Extra payload for `attempt`: the body.
