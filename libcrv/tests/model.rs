@@ -666,7 +666,7 @@ fn panic_message(action: impl FnOnce()) -> Option<String> {
 #[rustfmt::skip]
 fn wrong_operands_panic() {
     // The message, the widths of the variables given, and the call.
-    let cases: [Case; 26] = [
+    let cases: [Case; 28] = [
         ("`logical_and`, operand 0: width 13 where 1 is required", &[13, 1],
             |m, x, _| m.logical_and(x[0], x[1])),
         ("`logical_and`, operand 1: width 13 where 1 is required", &[1, 13],
@@ -700,6 +700,10 @@ fn wrong_operands_panic() {
             |m, x, to| m.table(x[0], to, &[])),
         ("`table`, operand 1: 8192 does not fit width 13", &[13],
             |m, x, to| m.table(x[0], to, &[0, 1 << 13])),
+        ("`variable_in`, operand 0: the list of values is empty", &[],
+            |m, _, to| m.variable_in(to, &[RangeInclusive::new(1, 0)]).expr()),
+        ("`variable_in`, operand 1: 8192 does not fit width 13", &[],
+            |m, _, to| m.variable_in(to, &[1..=2, 0..=1 << 13]).expr()),
         ("`constant`, operand 0: 8192 does not fit width 13", &[],
             |m, _, to| m.constant(to, 1 << 13)),
         ("`inside`, operand 1: 8192 does not fit width 13", &[13],

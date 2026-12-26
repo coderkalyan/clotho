@@ -1,0 +1,627 @@
+// SPDX-License-Identifier: MIT
+
+//! The exact answer to a call, by enumeration, to check the solver against, and
+//! random problems to check it on.
+//!
+//! Only what the operators mean is shared with the solver, through
+//! [`evaluate`](mod@crate::evaluate). The rules for errors and for disabled
+//! constraints are stated again here.
+
+use std::fmt::Write as _;
+
+use crate::evaluate::evaluate;
+use crate::model::{BinaryOperator, ConstraintId, Expr, Model, ModelBuilder, Node};
+use crate::narrow::{Group, Narrowed};
+use crate::request::{Request, Value};
+use crate::width::Width;
+
+/// The most bits the random variables may have together.
+const MAX_RANDOM_BITS: u32 = 20;
+
+/// What a call has to give.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// Evaluating this constraint, the first such one in force, fails whatever the
+    /// random variables are (18.5.12).
+    Invalid(ConstraintId),
+    /// All solutions in ascending order, each with one value per variable, the known
+    /// ones included.
+    Solutions(Vec<Vec<u64>>),
+}
+
+/// What 18.5.12 makes of `expr` before the random variables have values: `Known` is
+/// FALSE, TRUE or, beyond Booleans, any other value, and `Random` and `Error` are
+/// RANDOM and ERROR.
+pub(crate) fn state_value(model: &Model, values: &[Value], expr: Expr) -> Value {
+    use Value::{Error, Known, Random};
+    let value_of = |expr: Expr| state_value(model, values, expr);
+    let (node, width) = &model.nodes()[expr.index()];
+    match node {
+        Node::Variable(number) => values[*number],
+        // Figure 18-3, Conjunction.
+        Node::Binary {
+            operator: BinaryOperator::LogicalAnd,
+            left,
+            right,
+        } => match (value_of(*left), value_of(*right)) {
+            (Known(0), _) | (_, Known(0)) => Known(0),
+            (Error, _) | (_, Error) => Error,
+            (Random, _) | (_, Random) => Random,
+            _ => Known(1),
+        },
+        // Figure 18-3, Disjunction.
+        Node::Binary {
+            operator: BinaryOperator::LogicalOr,
+            left,
+            right,
+        } => match (value_of(*left), value_of(*right)) {
+            (Known(1), _) | (_, Known(1)) => Known(1),
+            (Error, _) | (_, Error) => Error,
+            (Random, _) | (_, Random) => Random,
+            _ => Known(0),
+        },
+        // Only the selected operand counts (11.4.11). A random condition may select
+        // either, so an error in one of them does not depend on random variables
+        // alone, and it is an error as ERROR takes precedence over RANDOM.
+        Node::Select {
+            condition,
+            then,
+            otherwise,
+        } => match value_of(*condition) {
+            Known(1) => value_of(*then),
+            Known(_) => value_of(*otherwise),
+            Error => Error,
+            Random if value_of(*then) == Error || value_of(*otherwise) == Error => Error,
+            Random => Random,
+        },
+        node => {
+            // A divisor of 0 that does not depend on random variables is an error
+            // (11.4.3) whatever the dividend is.
+            let divides_by_zero = matches!(
+                node,
+                Node::Binary {
+                    operator: BinaryOperator::DivideUnsigned
+                        | BinaryOperator::RemainderUnsigned
+                        | BinaryOperator::DivideSigned
+                        | BinaryOperator::RemainderSigned,
+                    right,
+                    ..
+                } if value_of(*right) == Known(0)
+            );
+            let operands: Vec<Value> = operands(node).into_iter().map(value_of).collect();
+            if divides_by_zero || operands.contains(&Error) {
+                Error
+            } else if operands.contains(&Random) {
+                Random
+            } else {
+                // Every operand is known, so no variable is read.
+                let operand = |expr: Expr| match value_of(expr) {
+                    Known(value) => (model.width(expr), Some(value)),
+                    _ => unreachable!("the operands are known"),
+                };
+                evaluate(node, *width, &[], operand).map_or(Error, Known)
+            }
+        }
+    }
+}
+
+/// The expressions a node uses.
+pub(crate) fn operands(node: &Node) -> Vec<Expr> {
+    match node {
+        Node::Variable(_) | Node::Constant(_) => vec![],
+        Node::Unary { operand, .. } => vec![*operand],
+        Node::Binary { left, right, .. } => vec![*left, *right],
+        Node::Select {
+            condition,
+            then,
+            otherwise,
+        } => vec![*condition, *then, *otherwise],
+        Node::Inside { value, .. } => vec![*value],
+        Node::Table { index, .. } => vec![*index],
+        Node::Unique(operands) | Node::Sum(operands) => operands.to_vec(),
+    }
+}
+
+/// The value of every expression of the model, in the order they were made, for one
+/// value per variable. `None` is undefined.
+pub(crate) fn evaluate_all(model: &Model, values: &[u64]) -> Vec<Option<u64>> {
+    let mut results: Vec<Option<u64>> = Vec::new();
+    for (node, width) in model.nodes() {
+        let operand = |expr: Expr| (model.width(expr), results[expr.index()]);
+        let result = evaluate(node, *width, values, operand);
+        results.push(result);
+    }
+    results
+}
+
+/// Every combination of values of the variables that a request allows, in ascending
+/// order: known variables have their value and random ones every value, or every
+/// one that they were declared to take while random (18.3).
+///
+/// A variable in error has the value 0. This is only meaningful if no constraint in
+/// force is invalid, because then none of them depends on such a variable.
+///
+/// Panics if the random variables have more than [`MAX_RANDOM_BITS`] bits.
+pub(crate) fn combinations(model: &Model, values: &[Value]) -> impl Iterator<Item = Vec<u64>> {
+    assert_eq!(
+        values.len(),
+        model.variables().len(),
+        "wrong number of values"
+    );
+    let mut fixed = vec![0; values.len()];
+    let mut random = Vec::new();
+    for (number, (&value, &variable)) in values.iter().zip(model.variables()).enumerate() {
+        match value {
+            Value::Random => random.push((number, model.width(variable))),
+            Value::Known(known) => fixed[number] = known,
+            Value::Error => {}
+        }
+    }
+    let bits: u32 = random.iter().map(|(_, width)| width.bits()).sum();
+    assert!(bits <= MAX_RANDOM_BITS, "{bits} random bits are too many");
+    // The expressions that say a random variable has one of its declared values.
+    let declared: Vec<Expr> = random
+        .iter()
+        .filter_map(|&(number, _)| model.declared(number))
+        .collect();
+    let combinations = (0..1u64 << bits).map(move |code| {
+        let mut combination = fixed.clone();
+        // The first random variable takes the highest bits of the code.
+        let mut below = bits;
+        for &(number, width) in &random {
+            below -= width.bits();
+            combination[number] = (code >> below) & width.max_value();
+        }
+        combination
+    });
+    combinations.filter(move |combination| {
+        declared.is_empty() || {
+            let results = evaluate_all(model, combination);
+            declared.iter().all(|expr| results[expr.index()] == Some(1))
+        }
+    })
+}
+
+/// The answer to `request`.
+pub(crate) fn answer(model: &Model, request: Request) -> Answer {
+    let flags = request.enabled.len();
+    assert_eq!(flags, model.constraints().count(), "wrong number of flags");
+    // A disabled constraint is not considered at all (18.9).
+    let in_force: Vec<(ConstraintId, Expr)> = model
+        .constraints()
+        .filter(|(id, _)| request.enabled[id.index()])
+        .collect();
+    let invalid = in_force
+        .iter()
+        .find(|&&(_, expr)| state_value(model, request.values, expr) == Value::Error);
+    if let Some(&(id, _)) = invalid {
+        return Answer::Invalid(id);
+    }
+    let holds = |combination: &Vec<u64>| {
+        let results = evaluate_all(model, combination);
+        in_force
+            .iter()
+            .all(|&(_, expr)| results[expr.index()] == Some(1))
+    };
+    Answer::Solutions(combinations(model, request.values).filter(holds).collect())
+}
+
+/// The only value of an expression, if its domain has one and it is defined.
+fn single(narrowed: &Narrowed, expr: Expr) -> Option<u64> {
+    let domain = narrowed.domain(expr);
+    if domain.may_be_undefined {
+        None
+    } else {
+        domain.values.as_single()
+    }
+}
+
+/// The number of the variable that `expr` is.
+pub(crate) fn variable_number(model: &Model, expr: Expr) -> usize {
+    match model.nodes()[expr.index()].0 {
+        Node::Variable(number) => number,
+        ref node => panic!("{node:?} is not a variable"),
+    }
+}
+
+/// The value of `expr` when the variables of `group` have the values `assignment`
+/// gives them, one per variable of the model. An operand with a single value is that
+/// value, so that no variable outside the group is read.
+fn value_in_group(
+    model: &Model,
+    narrowed: &Narrowed,
+    group: &Group,
+    assignment: &[u64],
+    expr: Expr,
+) -> Option<u64> {
+    let (node, width) = &model.nodes()[expr.index()];
+    if let Node::Variable(_) = node {
+        assert!(
+            group.variables.contains(&expr),
+            "{expr:?} is read by another group than its own"
+        );
+    }
+    let operand = |operand: Expr| {
+        let value = single(narrowed, operand)
+            .or_else(|| value_in_group(model, narrowed, group, assignment, operand));
+        (model.width(operand), value)
+    };
+    evaluate(node, *width, assignment, operand)
+}
+
+/// The solutions of a group: the combinations of its variables' domain values for
+/// which every unsettled node has a value that its domain contains. Each has one value
+/// per variable of the group, in that order, and they are ascending.
+///
+/// Panics if the variables have more than [`MAX_RANDOM_BITS`] bits together.
+pub(crate) fn group_solutions(model: &Model, narrowed: &Narrowed, group: &Group) -> Vec<Vec<u64>> {
+    let mut combinations = vec![Vec::new()];
+    let mut size = 1;
+    for &variable in &group.variables {
+        let values = &narrowed.domain(variable).values;
+        size *= values.count();
+        assert!(size <= 1 << MAX_RANDOM_BITS, "too many combinations");
+        let count = u64::try_from(values.count()).expect("few values");
+        combinations = combinations
+            .iter()
+            .flat_map(|combination: &Vec<u64>| {
+                (0..count).map(move |index| {
+                    let mut combination = combination.clone();
+                    combination.push(values.nth(index));
+                    combination
+                })
+            })
+            .collect();
+    }
+    let mut assignment = vec![0; model.variables().len()];
+    combinations.retain(|combination| {
+        for (&variable, &value) in group.variables.iter().zip(combination) {
+            assignment[variable_number(model, variable)] = value;
+        }
+        group.unsettled.iter().all(|&expr| {
+            let value = value_in_group(model, narrowed, group, &assignment, expr);
+            narrowed.domain(expr).contains(value)
+        })
+    });
+    combinations
+}
+
+/// The splitmix64 generator, which gives the same problems and random words on every
+/// run.
+pub(crate) struct SplitMix64(pub(crate) u64);
+
+impl SplitMix64 {
+    pub(crate) fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^ (mixed >> 31)
+    }
+
+    /// A value from 0 to `count - 1`. The bias of the remainder does not matter here.
+    fn below(&mut self, count: u64) -> u64 {
+        self.next() % count
+    }
+}
+
+/// A random problem: a model and one call's values for it.
+pub(crate) struct Problem {
+    pub(crate) model: Model,
+    pub(crate) values: Vec<Value>,
+    pub(crate) enabled: Vec<bool>,
+    /// Everything about the problem, for failure messages.
+    pub(crate) description: String,
+}
+
+impl Problem {
+    /// The problem with this number.
+    pub(crate) fn generate(seed: u64) -> Problem {
+        let mut generator = Generator {
+            random: SplitMix64(seed),
+            builder: ModelBuilder::new(),
+            variables: Vec::new(),
+            made: Vec::new(),
+        };
+        for _ in 0..3 + generator.random.below(3) {
+            let variable = generator.variable();
+            generator.variables.push(variable);
+        }
+        let constraints = 1 + generator.random.below(3);
+        for _ in 0..constraints {
+            let constraint = generator.constraint();
+            generator.builder.constraint(constraint);
+        }
+        let Generator {
+            mut random,
+            builder,
+            variables,
+            ..
+        } = generator;
+        let model = builder.finish();
+        let values: Vec<Value> = variables
+            .iter()
+            .map(|&variable| match random.below(20) {
+                0 => Value::Error,
+                1..=5 => Value::Known(random.below(model.width(variable).max_value() + 1)),
+                _ => Value::Random,
+            })
+            .collect();
+        let enabled: Vec<bool> = (0..constraints).map(|_| random.below(10) != 0).collect();
+        let mut description = format!("problem {seed}\n");
+        for (number, (node, width)) in model.nodes().iter().enumerate() {
+            let bits = width.bits();
+            writeln!(description, "  {number}, {bits} bits: {node:?}").unwrap();
+        }
+        let constraints: Vec<_> = model.constraints().map(|(_, expr)| expr).collect();
+        writeln!(description, "  constraints: {constraints:?}").unwrap();
+        let declared: Vec<_> = (0..variables.len()).map(|n| model.declared(n)).collect();
+        writeln!(description, "  declared: {declared:?}").unwrap();
+        writeln!(description, "  values: {values:?}").unwrap();
+        writeln!(description, "  enabled: {enabled:?}").unwrap();
+        Problem {
+            model,
+            values,
+            enabled,
+            description,
+        }
+    }
+
+    /// The call's values.
+    pub(crate) fn request(&self) -> Request<'_> {
+        Request {
+            values: &self.values,
+            enabled: &self.enabled,
+        }
+    }
+}
+
+/// Makes the expressions of a [`Problem`].
+struct Generator {
+    random: SplitMix64,
+    builder: ModelBuilder,
+    variables: Vec<Expr>,
+    /// The operators made so far, to be used again.
+    made: Vec<Expr>,
+}
+
+impl Generator {
+    /// A width from 1 to 4 bits.
+    fn width(&mut self) -> Width {
+        width(1 + self.random.below(4))
+    }
+
+    /// A new variable, in about one case in five with declared values.
+    fn variable(&mut self) -> Expr {
+        let width = self.width();
+        let variable = if self.random.below(5) == 0 {
+            let ranges: Vec<_> = (0..1 + self.random.below(3))
+                .map(|_| {
+                    let start = self.random.below(width.max_value() + 1);
+                    let length = self.random.below(width.max_value() + 1 - start);
+                    start..=start + length
+                })
+                .collect();
+            self.builder.variable_in(width, &ranges)
+        } else {
+            self.builder.variable(width)
+        };
+        variable.expr()
+    }
+
+    /// A Boolean to require: a comparison, an implication or a connective.
+    fn constraint(&mut self) -> Expr {
+        match self.random.below(6) {
+            0..=2 => self.comparison(2),
+            3 => {
+                let (left, right) = (self.boolean(2), self.boolean(2));
+                self.builder.implies(left, right)
+            }
+            _ => self.connective(2),
+        }
+    }
+
+    /// A comparison of two expressions of depth up to `depth`.
+    fn comparison(&mut self, depth: u32) -> Expr {
+        let width = self.width();
+        let (left, right) = (self.expression(width, depth), self.expression(width, depth));
+        let builder = &mut self.builder;
+        let comparison = match self.random.below(6) {
+            0 => builder.equal(left, right),
+            1 => builder.not_equal(left, right),
+            2 => builder.less(left, right),
+            3 => builder.less_equal(left, right),
+            4 => builder.less_signed(left, right),
+            _ => builder.less_equal_signed(left, right),
+        };
+        self.made.push(comparison);
+        comparison
+    }
+
+    /// An operator on Booleans of depth up to `depth`.
+    fn connective(&mut self, depth: u32) -> Expr {
+        let (left, right) = (self.boolean(depth), self.boolean(depth));
+        match self.random.below(5) {
+            0 => self.builder.logical_and(left, right),
+            1 => self.builder.logical_or(left, right),
+            2 => self.builder.implies(left, right),
+            3 => self.builder.equivalent(left, right),
+            _ => self.builder.logical_not(left),
+        }
+    }
+
+    /// A Boolean of depth up to `depth`.
+    fn boolean(&mut self, depth: u32) -> Expr {
+        if depth == 0 {
+            return self.leaf(Width::BOOLEAN);
+        }
+        match self.random.below(8) {
+            0..=2 => self.comparison(depth - 1),
+            3 => self.connective(depth - 1),
+            4 => {
+                let width = self.width();
+                let value = self.expression(width, depth - 1);
+                let ranges: Vec<_> = (0..1 + self.random.below(3))
+                    .map(|_| {
+                        // A start above the end makes an empty range.
+                        let start = self.random.below(width.max_value() + 1);
+                        start..=self.random.below(width.max_value() + 1)
+                    })
+                    .collect();
+                self.builder.inside(value, &ranges)
+            }
+            5 => {
+                let width = self.width();
+                let operands = self.expressions(width, depth - 1, 1);
+                self.builder.unique(&operands)
+            }
+            _ => self.expression(Width::BOOLEAN, depth),
+        }
+    }
+
+    /// From `least` to 4 expressions of width `width`.
+    fn expressions(&mut self, width: Width, depth: u32, least: u64) -> Vec<Expr> {
+        let count = least + self.random.below(5 - least);
+        (0..count).map(|_| self.expression(width, depth)).collect()
+    }
+
+    /// A variable brought to `width`, or a constant.
+    fn leaf(&mut self, width: Width) -> Expr {
+        if self.random.below(4) == 0 {
+            let value = self.random.below(width.max_value() + 1);
+            return self.builder.constant(width, value);
+        }
+        let number = self.random.below(self.variables.len() as u64) as usize;
+        let variable = self.variables[number];
+        if self.builder.width(variable) >= width {
+            self.builder.truncate(variable, width)
+        } else if self.random.below(2) == 0 {
+            self.builder.zero_extend(variable, width)
+        } else {
+            self.builder.sign_extend(variable, width)
+        }
+    }
+
+    /// In about one case in eight, an expression of width `width` made before, so
+    /// that problems share subexpressions within and between constraints.
+    fn earlier(&mut self, width: Width) -> Option<Expr> {
+        if self.random.below(8) != 0 {
+            return None;
+        }
+        let builder = &self.builder;
+        let fitting: Vec<Expr> = self
+            .made
+            .iter()
+            .copied()
+            .filter(|&expr| builder.width(expr) == width)
+            .collect();
+        let count = fitting.len() as u64;
+        (count > 0).then(|| fitting[self.random.below(count) as usize])
+    }
+
+    /// An expression of width `width` and depth up to `depth`, which may have been
+    /// made before and then can be deeper.
+    fn expression(&mut self, width: Width, depth: u32) -> Expr {
+        if let Some(expr) = self.earlier(width) {
+            return expr;
+        }
+        let expr = self.new_expression(width, depth);
+        self.made.push(expr);
+        expr
+    }
+
+    /// An [`expression`](Self::expression) with a new operator or leaf at the top.
+    fn new_expression(&mut self, width: Width, depth: u32) -> Expr {
+        if depth == 0 || self.random.below(3) == 0 {
+            return self.leaf(width);
+        }
+        let depth = depth - 1;
+        let bits = u64::from(width.bits());
+        match self.random.below(20) {
+            operator @ 0..=9 => {
+                let (left, right) = (self.expression(width, depth), self.expression(width, depth));
+                let builder = &mut self.builder;
+                match operator {
+                    0 => builder.add(left, right),
+                    1 => builder.subtract(left, right),
+                    2 => builder.multiply(left, right),
+                    3 => builder.divide_unsigned(left, right),
+                    4 => builder.remainder_unsigned(left, right),
+                    5 => builder.divide_signed(left, right),
+                    6 => builder.remainder_signed(left, right),
+                    7 => builder.and(left, right),
+                    8 => builder.or(left, right),
+                    _ => builder.xor(left, right),
+                }
+            }
+            10 => {
+                let value = self.expression(width, depth);
+                self.builder.not(value)
+            }
+            11 => {
+                let value = self.expression(width, depth);
+                let amount_width = self.width();
+                let amount = self.expression(amount_width, depth);
+                match self.random.below(3) {
+                    0 => self.builder.shift_left(value, amount),
+                    1 => self.builder.shift_right(value, amount),
+                    _ => self.builder.shift_right_signed(value, amount),
+                }
+            }
+            12 if bits > 1 => {
+                let low = 1 + self.random.below(bits - 1);
+                let high = self.expression(self::width(bits - low), depth);
+                let low = self.expression(self::width(low), depth);
+                self.builder.concat(high, low)
+            }
+            13 => {
+                let narrow = self::width(1 + self.random.below(bits));
+                let value = self.expression(narrow, depth);
+                if self.random.below(2) == 0 {
+                    self.builder.zero_extend(value, width)
+                } else {
+                    self.builder.sign_extend(value, width)
+                }
+            }
+            14 => {
+                let wide = self::width(bits + self.random.below(3));
+                let value = self.expression(wide, depth);
+                self.builder.truncate(value, width)
+            }
+            15 => {
+                let condition = self.boolean(depth);
+                let then = self.expression(width, depth);
+                let otherwise = self.expression(width, depth);
+                self.builder.select(condition, then, otherwise)
+            }
+            16 => {
+                let index_width = self.width();
+                let index = self.expression(index_width, depth);
+                // Often fewer entries than the index has values.
+                let entries: Vec<u64> = (0..1 + self.random.below(index_width.max_value() + 1))
+                    .map(|_| self.random.below(width.max_value() + 1))
+                    .collect();
+                self.builder.table(index, width, &entries)
+            }
+            17 => {
+                let value_width = self.width();
+                let value = self.expression(value_width, depth);
+                self.builder.count_ones(value, width)
+            }
+            18 => {
+                let operands = self.expressions(width, depth, 0);
+                self.builder.sum(width, &operands)
+            }
+            _ if width == Width::BOOLEAN => self.boolean(depth + 1),
+            _ => self.leaf(width),
+        }
+    }
+}
+
+/// The width of `bits` bits, from 1 to 64.
+fn width(bits: u64) -> Width {
+    u32::try_from(bits)
+        .ok()
+        .and_then(Width::new)
+        .expect("a width from 1 to 64 bits")
+}

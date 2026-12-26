@@ -216,6 +216,30 @@ impl Node {
     }
 }
 
+impl Node {
+    /// The operands that the value depends on, where `known` gives those whose value
+    /// is certain: with a known condition, only the selected operand of `?:` counts
+    /// (11.4.11), so the other one is left out.
+    pub(crate) fn relevant_operands(
+        &self,
+        known: impl Fn(Expr) -> Option<u64>,
+    ) -> impl Iterator<Item = Expr> {
+        let ignored = match *self {
+            Node::Select {
+                condition,
+                then,
+                otherwise,
+            } if then != otherwise => known(condition)
+                .map(|value| if value == 1 { otherwise } else { then })
+                // The condition counts even if it is also that operand.
+                .filter(|&ignored| ignored != condition),
+            _ => None,
+        };
+        self.operands()
+            .filter(move |&operand| Some(operand) != ignored)
+    }
+}
+
 /// The variables and constraints of a problem. It does not change and says nothing
 /// about how values are drawn.
 #[derive(Clone, Debug, Default)]
@@ -223,12 +247,14 @@ pub struct Model {
     /// Each node with its width, operands before the nodes that use them.
     nodes: Vec<(Node, Width)>,
     variables: Vec<Expr>,
+    /// For each variable made with [`ModelBuilder::variable_in`], the Boolean that
+    /// says whether it has one of its values.
+    declared: Vec<Option<Expr>>,
     constraints: Vec<Expr>,
 }
 
 impl Model {
     /// What `expr` is. Panics if the model has no such expression.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by narrowing"))]
     pub(crate) fn node(&self, expr: Expr) -> &Node {
         &self.nodes[expr.index()].0
     }
@@ -238,11 +264,43 @@ impl Model {
         self.nodes[expr.index()].1
     }
 
+    /// Every expression's node and width, at its [`Expr::index`], so operands come
+    /// before the expressions that use them.
+    pub(crate) fn nodes(&self) -> &[(Node, Width)] {
+        &self.nodes
+    }
+
+    /// The variables, in the order they were made.
+    pub(crate) fn variables(&self) -> &[Expr] {
+        &self.variables
+    }
+
+    /// The constraint that the variable with this number is subject to while it is
+    /// random, if it was made with [`ModelBuilder::variable_in`]. It is not among the
+    /// [`constraints`](Self::constraints).
+    pub(crate) fn declared(&self, number: usize) -> Option<Expr> {
+        self.declared[number]
+    }
+
+    /// The expression with this [`Expr::index`], which the model has to have.
+    pub(crate) fn expression(&self, index: usize) -> Expr {
+        debug_assert!(index < self.nodes.len());
+        // Every index of a model fits, as `ModelBuilder::push` checks.
+        Expr(index as u32)
+    }
+
+    /// The constraints, in the order they were made.
+    pub(crate) fn constraints(&self) -> impl Iterator<Item = (ConstraintId, Expr)> {
+        let constraints = self.constraints.iter().enumerate();
+        constraints.map(|(number, &expr)| (ConstraintId(number), expr))
+    }
+
     /// Whether every constraint holds, that is, is defined and 1, for these values of
     /// the variables, given in the order they were made.
     ///
     /// This is the answer of a call in which no variable is random, such as
-    /// `randomize(null)` (18.11.1).
+    /// `randomize(null)` (18.11.1), so the values declared with
+    /// [`variable_in`](ModelBuilder::variable_in) do not matter.
     ///
     /// Panics if there is not one value per variable or a value does not fit its
     /// width.
@@ -307,7 +365,30 @@ impl ModelBuilder {
         let number = self.model.variables.len();
         let expr = self.push(Node::Variable(number), width);
         self.model.variables.push(expr);
+        self.model.declared.push(None);
         Variable { number, expr }
+    }
+
+    /// A [`variable`](Self::variable) that takes only the values of `ranges` while it
+    /// is random, as an active random variable of an enumerated type takes only its
+    /// named constants (18.3). In a call where it is not random it can hold any value
+    /// of its width.
+    ///
+    /// The ranges may be in any order, and one whose start is above its end is empty.
+    ///
+    /// Panics if there is no value or one does not fit `width`.
+    #[track_caller]
+    pub fn variable_in(&mut self, width: Width, ranges: &[RangeInclusive<u64>]) -> Variable {
+        let ranges = join_fitting("variable_in", width, ranges);
+        assert!(
+            !ranges.is_empty(),
+            "`variable_in`, operand 0: the list of values is empty"
+        );
+        let variable = self.variable(width);
+        let value = variable.expr;
+        let inside = self.push(Node::Inside { value, ranges }, Width::BOOLEAN);
+        self.model.declared[variable.number] = Some(inside);
+        variable
     }
 
     /// The constant `value`, which has to fit `width`.
@@ -583,15 +664,7 @@ impl ModelBuilder {
     #[track_caller]
     pub fn inside(&mut self, value: Expr, ranges: &[RangeInclusive<u64>]) -> Expr {
         let width = self.width(value);
-        for (position, range) in ranges.iter().enumerate() {
-            let end = *range.end();
-            assert!(
-                range.is_empty() || end <= width.max_value(),
-                "`inside`, operand {position}: {end} does not fit width {}",
-                width.bits()
-            );
-        }
-        let ranges = join(ranges.iter().cloned());
+        let ranges = join_fitting("inside", width, ranges);
         self.push(Node::Inside { value, ranges }, Width::BOOLEAN)
     }
 
@@ -813,6 +886,21 @@ fn sorted(operands: &[Expr]) -> Box<[Expr]> {
     let mut sorted = Box::<[Expr]>::from(operands);
     sorted.sort_unstable_by_key(|operand| operand.index());
     sorted
+}
+
+/// `ranges` joined, once each nonempty one of them is asserted to fit `width`, as
+/// operands of the method `name`.
+#[track_caller]
+fn join_fitting(name: &str, width: Width, ranges: &[RangeInclusive<u64>]) -> Box<[Range]> {
+    for (position, range) in ranges.iter().enumerate() {
+        let end = *range.end();
+        assert!(
+            range.is_empty() || end <= width.max_value(),
+            "`{name}`, operand {position}: {end} does not fit width {}",
+            width.bits()
+        );
+    }
+    join(ranges.iter().cloned())
 }
 
 /// The values of `ranges` as nonempty ascending ranges that neither overlap nor

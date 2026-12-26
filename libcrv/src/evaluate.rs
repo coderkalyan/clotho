@@ -3,7 +3,64 @@
 //! What the operators of a model mean.
 
 use crate::model::{BinaryOperator, Expr, Node, UnaryOperator};
+use crate::request::Value;
 use crate::width::Width;
+
+/// [`evaluate`] when operands can depend on random variables: the [`Value`] of an
+/// operator, given those of its operands.
+///
+/// The errors follow the guard rules of 18.5.12 and Figure 18-3, in which ERROR
+/// takes precedence over RANDOM: `random || error` is an error, although some values
+/// of the random variables would make the left side true. In Examples 1 and 2 of
+/// that clause, Case 2, a null handle in one term of a disjunction is an error
+/// "irrespective of the other conditions", including the terms on random variables.
+/// Only a known operand that decides the result (0 for `&&`, 1 for `||`) hides an
+/// error, and with a known condition so does `?:` for the operand it does not select
+/// (11.4.11).
+///
+/// A division or remainder by a known 0 is an error even if the dividend is random,
+/// because the error follows from the values of the call alone (18.3, 18.5.12).
+pub(crate) fn evaluate_state(
+    node: &Node,
+    width: Width,
+    operand: impl Fn(Expr) -> (Width, Value),
+) -> Value {
+    let known = |expr: Expr| match operand(expr) {
+        (width, Value::Known(value)) => (width, Some(value)),
+        (width, Value::Random | Value::Error) => (width, None),
+    };
+    // `evaluate` has a result without all operands only where the known ones decide
+    // it. The caller gives the values of variables, so it needs none here.
+    if let Some(value) = evaluate(node, width, &[], known) {
+        return Value::Known(value);
+    }
+    if let Node::Binary {
+        operator, right, ..
+    } = node
+        && matches!(
+            operator,
+            BinaryOperator::DivideUnsigned
+                | BinaryOperator::RemainderUnsigned
+                | BinaryOperator::DivideSigned
+                | BinaryOperator::RemainderSigned
+        )
+        && known(*right).1 == Some(0)
+    {
+        return Value::Error;
+    }
+    let mut result = None;
+    for expr in node.relevant_operands(|expr| known(expr).1) {
+        match operand(expr).1 {
+            // An error wins over a random operand (Figure 18-3).
+            Value::Error => return Value::Error,
+            Value::Random => result = Some(Value::Random),
+            Value::Known(_) => {}
+        }
+    }
+    // If all operands that count are known, the operator is undefined for them, which
+    // is an error too (11.4.3, 18.5.12).
+    result.unwrap_or(Value::Error)
+}
 
 /// The value of an expression of width `width` that is `node`, or `None` if it is
 /// undefined.
