@@ -221,12 +221,20 @@ pub(crate) struct Layout {
 
 impl Layout {
     pub(crate) fn new(model: &Model, request: Request) -> Layout {
-        let connections = Connections::find(model, request);
+        let components = Connections::find(model, request).components(model, request);
+        let mut component_of = vec![0; model.variables().len()];
+        for (number, component) in components.iter().enumerate() {
+            for &expr in &component.within {
+                if let Node::Variable(variable) = *model.node(expr) {
+                    component_of[variable] = number;
+                }
+            }
+        }
         Layout {
             enabled: request.enabled.into(),
             kinds: request.values.iter().map(|&value| kind(value)).collect(),
-            heights: steps::heights(model, request),
-            components: connections.components(model, request),
+            heights: steps::heights(model, request, &component_of),
+            components,
         }
     }
 

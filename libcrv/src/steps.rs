@@ -56,6 +56,7 @@ use crate::rules::{Domain, Possibility};
 use crate::search::{Found, keep_of, search, search_random};
 use crate::set::Range;
 use crate::solver::Approximation;
+use smallvec::SmallVec;
 
 /// The orderings that count in a call, as pairs of variable numbers with the block
 /// that says so: those of the enabled blocks in which both variables are random
@@ -76,9 +77,18 @@ fn edges(model: &Model, request: Request) -> Vec<(usize, usize, BlockId)> {
 }
 
 /// For each variable, the length of the longest chain of variables that are to be
-/// solved after it; empty if the call has no ordering. The error is the block of an
-/// ordering on a cycle.
-pub(crate) fn heights(model: &Model, request: Request) -> Result<Vec<usize>, BlockId> {
+/// solved after it, counting those of its component only; empty if the call has no
+/// ordering. The error is the block of an ordering on a cycle.
+///
+/// `component` has the component of each variable by its number, and is taken as 0
+/// past its end. Variables of different components share no constraint, so an order
+/// between them changes no probability, and drawing in steps for it could only make
+/// a call fail. An order that passes through another component still counts.
+pub(crate) fn heights(
+    model: &Model,
+    request: Request,
+    component: &[usize],
+) -> Result<Vec<usize>, BlockId> {
     if model.orderings().is_empty() {
         return Ok(Vec::new());
     }
@@ -87,6 +97,10 @@ pub(crate) fn heights(model: &Model, request: Request) -> Result<Vec<usize>, Blo
         return Ok(Vec::new());
     }
     let count = model.variables().len();
+    let of = |variable: usize| component.get(variable).copied().unwrap_or(0);
+    // For each variable and each component that has variables after it, the length of
+    // the longest chain of those.
+    let mut after: Vec<SmallVec<[(usize, usize); 1]>> = vec![SmallVec::new(); count];
     let mut heights = vec![0; count];
     // The variables that wait for no height are those whose successors all have one.
     let mut waiting = vec![0; count];
@@ -97,8 +111,24 @@ pub(crate) fn heights(model: &Model, request: Request) -> Result<Vec<usize>, Blo
     }
     let mut ready: Vec<usize> = (0..count).filter(|&v| waiting[v] == 0).collect();
     while let Some(then) = ready.pop() {
+        let mut chains = after[then].clone();
+        match chains
+            .iter_mut()
+            .find(|(of_chain, _)| *of_chain == of(then))
+        {
+            Some((_, length)) => *length += 1,
+            None => chains.push((of(then), 1)),
+        }
         for &first in &before[then] {
-            heights[first] = heights[first].max(heights[then] + 1);
+            for &(of_chain, length) in &chains {
+                match after[first].iter_mut().find(|(c, _)| *c == of_chain) {
+                    Some((_, longest)) => *longest = length.max(*longest),
+                    None => after[first].push((of_chain, length)),
+                }
+                if of_chain == of(first) {
+                    heights[first] = heights[first].max(length);
+                }
+            }
             waiting[first] -= 1;
             if waiting[first] == 0 {
                 ready.push(first);

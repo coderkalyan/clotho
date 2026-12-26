@@ -329,8 +329,8 @@ fn split_problems_have_the_solutions_of_the_whole() {
 
             // The orderings of the parts are those of the whole: each variable is
             // solved in the same step.
-            let whole_heights = heights(whole, problem.request());
-            let joined_heights = heights(&joined.model, request);
+            let whole_heights = heights(whole, problem.request(), &[]);
+            let joined_heights = heights(&joined.model, request, &[]);
             assert_eq!(
                 whole_heights.is_ok(),
                 joined_heights.is_ok(),
@@ -348,7 +348,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
                 ordered.fetch_add(usize::from(!whole_heights.is_empty()), Relaxed);
             }
         }
-        let circular = expected.is_some() && heights(whole, problem.request()).is_err();
+        let circular = expected.is_some() && heights(whole, problem.request(), &[]).is_err();
 
         for draw in 0..3 {
             let result = call(&mut solver, &call_parts, draw);
