@@ -706,6 +706,133 @@ fn every_cut_of_a_sum_is_equally_likely() {
     );
 }
 
+/// One link of a chain: `x[i] < x[j]` or `<=`, signed or not.
+#[derive(Clone, Copy)]
+enum Link {
+    Below,
+    AtMost,
+    BelowSigned,
+    AtMostSigned,
+}
+
+fn link(m: &mut ModelBuilder, link: Link, left: Expr, right: Expr) -> Expr {
+    match link {
+        Link::Below => m.less(left, right),
+        Link::AtMost => m.less_equal(left, right),
+        Link::BelowSigned => m.less_signed(left, right),
+        Link::AtMostSigned => m.less_equal_signed(left, right),
+    }
+}
+
+/// Every chain of 2 to 4 variables of 3 bits with every mix of `<` and `<=`, unsigned
+/// and signed, is drawn by one step that never misses: `U` is the number of solutions,
+/// each of which comes out equally often.
+#[test]
+fn a_chain_over_one_range_is_drawn_exactly_without_a_miss() {
+    for [strict, loose] in [
+        [Link::Below, Link::AtMost],
+        [Link::BelowSigned, Link::AtMostSigned],
+    ] {
+        for count in 2..=4usize {
+            for mix in 0..1u32 << (count - 1) {
+                let mut m = ModelBuilder::new();
+                let x: Vec<Expr> = (0..count)
+                    .map(|_| m.variable(Width::new(3).unwrap()).expr())
+                    .collect();
+                for (at, pair) in x.windows(2).enumerate() {
+                    let kind = if mix >> at & 1 == 0 { strict } else { loose };
+                    // Every other link is written from the larger side.
+                    let constraint = link(&mut m, kind, pair[0], pair[1]);
+                    require(&mut m, constraint);
+                }
+                let model = m.finish().unwrap();
+                let values = vec![Value::Random; count];
+                let enabled = vec![true; model.blocks()];
+                let request = Request {
+                    values: &values,
+                    enabled: &enabled,
+                };
+                let narrowed = narrow(&model, request).expect("there are solutions");
+                let [group] = &narrowed.groups(&model)[..] else {
+                    panic!("one group");
+                };
+                let description = format!("{count} variables, mix {mix}");
+                assert!(check_group(&model, &narrowed, group, &description).is_some());
+                let plan = Plan::new(&model, &narrowed, group).expect("values to draw");
+                assert_eq!(plan.direct(), 1, "{description}");
+                let solutions = group_solutions(&model, &narrowed, group);
+                assert_eq!(plan.bound(), Some(solutions.len() as u128), "{description}");
+            }
+        }
+    }
+}
+
+/// Chains whose variables have different ranges or further constraints, parts of
+/// chains, and branches: every solution still comes out equally often.
+#[test]
+fn chains_with_more_constraints_are_drawn_exactly() {
+    // Bounds that leave the variables ranges of different sizes.
+    let (direct, ..) = check_small(3, 3, |m, x| {
+        let two = number(m, x[0], 2);
+        let five = number(m, x[0], 5);
+        let low = m.less(x[0], two);
+        let high = m.less(five, x[2]);
+        vec![m.less(x[0], x[1]), m.less_equal(x[1], x[2]), low, high]
+    });
+    assert!(direct <= 1);
+    // A check on every variable.
+    check_small(3, 3, |m, x| {
+        let one = number(m, x[0], 1);
+        let odd: Vec<Expr> = x
+            .iter()
+            .map(|&x| {
+                let bit = m.and(x, one);
+                m.equal(bit, one)
+            })
+            .collect();
+        let mut all = vec![m.less(x[0], x[1]), m.less(x[1], x[2])];
+        all.extend(odd);
+        all
+    });
+    // Two branches below one variable, one chain through it, and a variable beside.
+    let (direct, ..) = check_small(3, 4, |m, x| {
+        vec![
+            m.less(x[0], x[1]),
+            m.less(x[0], x[2]),
+            m.less_equal(x[1], x[3]),
+        ]
+    });
+    assert_eq!(direct, 1);
+    // A circle of `<=`, whose variables are equal, and a signed link after an
+    // unsigned one.
+    check_small(3, 3, |m, x| {
+        vec![
+            m.less_equal(x[0], x[1]),
+            m.less_equal(x[1], x[2]),
+            m.less_equal(x[2], x[0]),
+        ]
+    });
+    check_small(3, 3, |m, x| {
+        vec![m.less(x[0], x[1]), m.less_signed(x[1], x[2])]
+    });
+    // An equality computes its variable also where a chain runs through it, so
+    // that only the comparisons can miss.
+    let (_, computed, bound) = check_small(3, 3, |m, x| {
+        let two = number(m, x[0], 2);
+        let after = m.add(x[0], two);
+        vec![m.less(x[0], x[1]), m.less(x[1], x[2]), m.equal(x[2], after)]
+    });
+    assert_eq!(computed, 1);
+    assert!(bound <= 7 * 7, "{bound}");
+    // A comparison that need not hold is no link.
+    let (direct, ..) = check_small(3, 3, |m, x| {
+        let first = m.less(x[0], x[1]);
+        let second = m.less(x[1], x[2]);
+        vec![m.logical_or(first, second)]
+    });
+    assert_eq!(direct, 0);
+}
+
 /// An equality that does not have to hold determines nothing.
 #[test]
 fn an_undecided_equality_computes_nothing() {
@@ -1057,8 +1184,8 @@ fn the_exact_check_finds_faults() {
     let width = Width::new(3).unwrap();
     let mut m = ModelBuilder::new();
     let [a, b, c] = [(); 3].map(|()| m.variable(width).expr());
-    let first = m.less(a, b);
-    let second = m.less(b, c);
+    let first = m.not_equal(a, b);
+    let second = m.not_equal(b, c);
     require(&mut m, first);
     require(&mut m, second);
     let model = m.finish().unwrap();

@@ -489,9 +489,9 @@ impl<'a> Splitter<'a> {
         // A variable with few values first: it is often a flag or an index that says
         // which constraints hold, and halving it decides them, where halving a wide
         // variable leaves them all open. Otherwise the widest. Both among those that
-        // are not computed, as `U` has no factor for a computed one and halving it can
-        // double `U`; if every one is computed, among all.
-        let computed: SmallVec<[Expr; 8]> = plan.computed_variables().collect();
+        // have a factor of their own in `U`, as halving one without can double `U`; if
+        // none has one, among all.
+        let computed: SmallVec<[Expr; 8]> = plan.variables_without_factor().collect();
         let preference = |variable: Expr| {
             let count = narrowed.domain(variable).values.count();
             let chosen = !computed.contains(&variable);

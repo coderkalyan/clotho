@@ -244,6 +244,49 @@ fn a_split_group_is_drawn_exactly_and_the_same_from_a_kept_split() {
     }
 }
 
+/// Sorted arrays of 32-bit values: tries of values drawn one by one hit once in the
+/// factorial of the length, but the chain is drawn in one.
+#[test]
+fn sorted_arrays_are_exact_at_any_length() {
+    for length in [8, 16, 32] {
+        for strict in [false, true] {
+            let mut m = ModelBuilder::new();
+            let x: Vec<Expr> = (0..length).map(|_| m.variable(width(32)).expr()).collect();
+            for pair in x.windows(2) {
+                let ordered = if strict {
+                    m.less(pair[0], pair[1])
+                } else {
+                    m.less_equal(pair[0], pair[1])
+                };
+                require(&mut m, ordered);
+            }
+            let values = vec![Value::Random; length];
+            let enabled = vec![true; length - 1];
+            let request = Request {
+                values: &values,
+                enabled: &enabled,
+            };
+            let mut solver = One::new(m.finish().unwrap());
+            let mut random = seeded(1);
+            let mut sum = 0.0;
+            for _ in 0..200 {
+                let drawn = solver
+                    .solve(request, &mut random)
+                    .expect("within the limit");
+                let drawn = drawn.expect("there are solutions");
+                assert!(!drawn.approximate);
+                let drawn = drawn.to_vec();
+                assert!(solver.model().accepts(&drawn), "{drawn:?}");
+                sum += drawn[length / 2] as f64;
+            }
+            // The value in the middle of sorted uniform values is near the middle of
+            // the range.
+            let mean = sum / 200.0 / f64::from(u32::MAX);
+            assert!((0.45..0.65).contains(&mean), "{length}: {mean}");
+        }
+    }
+}
+
 #[test]
 fn solutions_of_two_groups_are_equally_likely() {
     let mut m = ModelBuilder::new();
