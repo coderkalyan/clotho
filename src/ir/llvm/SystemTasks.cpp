@@ -717,7 +717,7 @@ void BodyEmitter::lower_rand(Index i) {
             call(RUNTIME_FN(rt_rand_swap), { word(0), addr(1) });
             return;
         case RandOp::CrvBegin:
-            call(RUNTIME_FN(rt_crv_begin), {});
+            call(RUNTIME_FN(rt_crv_begin), { word(0) });
             return;
         case RandOp::CrvEnable:
             call(RUNTIME_FN(rt_crv_enable), { u32(0), u32(1) });
@@ -731,25 +731,12 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::CrvSolve:
             call(RUNTIME_FN(rt_crv_solve), { crv_model_global(info), word(0), addr(1) });
             return;
-        case RandOp::CrvClaim:
-            call(RUNTIME_FN(rt_crv_claim),
-                 { word(0), addr(1), b_.CreateGlobalString(ir_->extra_bytes(info.model, info.model_len), "crv.var") });
+        case RandOp::CrvRef:
+            call(RUNTIME_FN(rt_crv_ref), { u32(0), word(1), u32(2), word(3) });
             return;
-        case RandOp::CrvOther: {
-            const std::string desc = ir_->extra_bytes(info.model, info.model_len);
-            uint64_t          at[2]{};
-            for (int k = 0; k < 16; ++k) {
-                at[k / 8] |= static_cast<uint64_t>(static_cast<uint8_t>(desc.at(k))) << (8 * (k % 8));
-            }
-            const SourceSpan span{ SourceLoc{ at[0] }, SourceLoc{ at[1] } };
-            call(RUNTIME_FN(rt_crv_other),
-                 { word(0),
-                   word(1),
-                   word(2),
-                   b_.CreateGlobalString(desc.substr(16), "crv.var"),
-                   loc_global(resolve_ ? resolve_(span) : SourceText{ .where = "<unknown>" }) });
+        case RandOp::CrvStatic:
+            call(RUNTIME_FN(rt_crv_static), { u32(0), addr(1), word(2), word(3), u32(4) });
             return;
-        }
         case RandOp::SameAddress: {
             // 0 for an element that does not exist, which is no place.
             const auto address = [&](size_t k) -> llvm::Value* {
@@ -765,14 +752,14 @@ void BodyEmitter::lower_rand(Index i) {
             set_value(i, two_val(b_.CreateZExt(same, b_.getInt64Ty())));
             return;
         }
-        case RandOp::InCall:
-            call(RUNTIME_FN(rt_rand_in_call), { word(0), word(1) });
-            return;
         case RandOp::CrvDescribe:
             call(RUNTIME_FN(rt_crv_describe), { word(0) });
             return;
         case RandOp::CrvSolveAll:
             call(RUNTIME_FN(rt_crv_solve_all), { word(0) });
+            return;
+        case RandOp::CrvTarget:
+            call(RUNTIME_FN(rt_crv_target), { word(0), u32(1) });
             return;
         case RandOp::UseNames:
             call(RUNTIME_FN(rt_rand_set_names), { word(0), b_.CreateIntToPtr(word(1), raw_ptr_ty()) });
@@ -783,11 +770,8 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::CrvStash:
             call(RUNTIME_FN(rt_crv_stash), { word(0), crv_model_global(info) });
             return;
-        case RandOp::CrvVar:
-            call(RUNTIME_FN(rt_crv_var), { word(0), u32(1), u32(2), word(3), word(4) });
-            return;
         case RandOp::CrvActive:
-            call(RUNTIME_FN(rt_crv_active), { word(0), u32(1), word(2) });
+            call(RUNTIME_FN(rt_crv_active), { word(0), u32(1), word(2), word(3) });
             return;
         case RandOp::CrvRest:
             call(RUNTIME_FN(rt_crv_rest), { word(0) });

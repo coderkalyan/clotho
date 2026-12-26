@@ -2018,10 +2018,25 @@ private:
     };
     // A solve of a class's constraints as emitted: whether it succeeded, and for each of
     // ClassRand::props that a constraint reads, its variable of the model.
+    // An element of a `rand` property of an object that a model names through a handle,
+    // which the model's part of the solve stores if no other part declares it.
+    struct RefStore {
+        uint32_t                               variable = 0; // of the model
+        const slang::ast::ClassType*           cls      = nullptr; // the handle's
+        const slang::ast::ClassPropertySymbol* prop     = nullptr;
+        uint32_t                               element  = 0;
+    };
+    void emit_ref_stores(std::span<const RefStore> stores,
+                         ir::Index                 session,
+                         ir::RandOp                has,
+                         ir::RandOp                value,
+                         hir::Builder&             b,
+                         ir::SourceLoc             l);
     struct ConstraintSolve {
         ir::Index ok{};
         // By property and then by element; empty for a property no constraint reads.
         std::vector<std::vector<std::optional<uint32_t>>> variables;
+        std::vector<RefStore>                             refs;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
     // The body of a solve of constraints that hold a construct that is not supported,
@@ -5501,15 +5516,8 @@ private:
     // arguments, by argument and element the variable of the model, and elements of `rand`
     // properties read through handles.
     struct ScopeSolve {
-        struct Member {
-            TempCell                     handle; // as the constraints read it, or null
-            const slang::ast::ClassType* cls      = nullptr;
-            uint32_t                     prop     = 0; // in ClassRand::props of `cls`
-            uint32_t                     element  = 0;
-            uint32_t                     variable = 0;
-        };
         std::vector<std::vector<std::optional<uint32_t>>> args;
-        std::vector<Member>                               members;
+        std::vector<RefStore>                             refs;
     };
     // Gives the inputs of the block and stashes it with the session (LRM 18.12.1).
     ScopeSolve emit_scope_constraints(const slang::ast::Constraint& constraints,
@@ -7645,8 +7653,10 @@ private:
     static constexpr uint64_t                                             kRandStepHolds      = 5;
     static constexpr uint64_t                                             kRandStepSolve      = 6;
     // Take part in a call with inline constraints as the object it is made on.
-    static constexpr uint64_t                                             kRandStepBind       = 7;
-    static constexpr uint64_t                                             kRandStepBindNamed  = 8;
+    static constexpr uint64_t                                             kRandStepBind       = 8;
+    static constexpr uint64_t                                             kRandStepBindNamed  = 9;
+    // Store what only an object's part of the solve declared (emit_ref_stores).
+    static constexpr uint64_t                                             kRandStepRefs       = 7;
     std::optional<ir::FunctionId>                                         rand_driver_;
     std::optional<ir::FunctionId>                                         rand_gather_;
     std::optional<ir::FunctionId>                                         rand_finish_;

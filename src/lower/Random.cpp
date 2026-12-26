@@ -1812,6 +1812,9 @@ ir::FunctionId Lowerer::rand_finish(ir::Ref any_ref) {
     const ir::Ref u64 = make_int_type(64, false);
     hir::Builder  b(module_);
     emit_rand_all(any_ref, kRandStepAssign, b);
+    if (design_solves()) {
+        emit_rand_all(any_ref, kRandStepRefs, b);
+    }
     emit_rand_all(any_ref, kRandStepPost, b);
     rand_finish_ = add_rand_glue("$rand.finish", { u64, any_ref, u64 }, b);
     return *rand_finish_;
@@ -1822,6 +1825,7 @@ ir::FunctionId Lowerer::rand_assign_all(ir::Ref any_ref) {
         const ir::Ref u64 = make_int_type(64, false);
         hir::Builder  b(module_);
         emit_rand_all(any_ref, kRandStepAssign, b);
+        emit_rand_all(any_ref, kRandStepRefs, b);
         rand_assign_all_ = add_rand_glue("$rand.assign", { u64, any_ref, u64 }, b);
     }
     return *rand_assign_all_;
@@ -2205,10 +2209,11 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // the call has no session of its own to drive. A call that cannot satisfy the
     // constraints ends, with nothing stored and no post_randomize (LRM 18.6.3).
     std::vector<std::vector<std::optional<uint32_t>>> solved(rd.props.size());
+    std::vector<RefStore>                             refs;
     if (design_solves()) {
         // Inline constraints leave a variable that only they read to be chosen or not as
         // this object says.
-        const bool actives = design_inlines() && !std::ranges::all_of(rd.props, is_handle);
+        const bool actives = !std::ranges::all_of(rd.props, is_handle);
         if (!rd.blocks.empty() || actives) {
             const ir::Index in_turn = step_is(hir::Inst::Tag::Eq, kRandStepSolve);
             const ir::Index here =
@@ -2218,19 +2223,18 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
             when(here, [&] {
                 const Random random = random_variables(is_value);
                 if (actives) {
-                    when(step_is(hir::Inst::Tag::Eq, kRandStepSolve), [&] {
-                        for (const RandProp& p : rd.props) {
-                            if (is_rand_handle(p)) {
-                                continue;
-                            }
-                            const std::array<ir::Operand, 3> args{
-                                session(),
-                                b.constant(module_.pool.put_int(i32, rand_key(p.ordinal, !p.fields)), l),
-                                active(p, random)
-                            };
-                            b.rand_ctl(ir::RandOp::CrvActive, args, l);
+                    for (const RandProp& p : rd.props) {
+                        if (is_rand_handle(p)) {
+                            continue;
                         }
-                    });
+                        const std::array<ir::Operand, 4> args{
+                            session(),
+                            b.constant(module_.pool.put_int(i32, rand_key(p.ordinal, !p.fields)), l),
+                            active(p, random),
+                            self
+                        };
+                        b.rand_ctl(ir::RandOp::CrvActive, args, l);
+                    }
                 }
                 if (rd.blocks.empty()) {
                     return;
@@ -2238,6 +2242,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 ConstraintSolve solve = emit_constraint_solve(
                   clt, rd, *block, class_ref, session(), [&](const RandProp& p) { return active(p, random); }, b);
                 solved = std::move(solve.variables);
+                refs   = std::move(solve.refs);
                 when(b.binary(hir::Inst::Tag::Eq, solve.ok, word(0), l),
                      [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
             });
@@ -2285,8 +2290,8 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 }
             };
             when(is_nonzero(on), [&] {
-                // A static variable that this object solved was claimed by it
-                // (CrvClaim), so it is this object that stores it.
+                // A static variable of the solve is claimed for it, so that an object
+                // whose constraints read it is the one that stores it.
                 if (p->fields || !variables.empty()) {
                     assign();
                     return;
@@ -2301,10 +2306,22 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         swap_rng();
     };
     when(step_is(hir::Inst::Tag::Ne, kRandStepPost), [&] {
-        if (!std::ranges::all_of(rd.props, [&](const RandProp& p) { return is_rand_handle(p); })) {
-            assign_step();
-        }
+        when(step_is(hir::Inst::Tag::Ne, kRandStepRefs), [&] {
+            if (!std::ranges::all_of(rd.props, [&](const RandProp& p) { return is_rand_handle(p); })) {
+                assign_step();
+            }
+        });
     });
+    // What only this object's part declared, after every object has its draws: its
+    // own turn of a session, or here if the call has none.
+    if (!refs.empty()) {
+        const ir::Index in_turn = step_is(hir::Inst::Tag::Eq, kRandStepRefs);
+        const ir::Index here =
+          has_handles ? in_turn
+                      : b.binary(hir::Inst::Tag::Bor, in_turn, step_is(hir::Inst::Tag::ULe, kRandStepStartNamed), l);
+        when(here, [&] { emit_ref_stores(refs, session(), ir::RandOp::CrvTarget, ir::RandOp::CrvResult, b, l); });
+    }
+    when(step_is(hir::Inst::Tag::Eq, kRandStepRefs), one_result);
 
     // Post.
     when(step_is(hir::Inst::Tag::Ne, kRandStepAssign), [&] { emit_rand_hook(clt, "post_randomize", self, b, l); });
@@ -2752,6 +2769,7 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
                     });
                 }
             }
+            emit_ref_stores(block.refs, session, ir::RandOp::CrvHas, ir::RandOp::CrvInline, b, l);
             b.call(rand_post_all(class_ref), token, l);
             b.assign(result.lv(b, l), b.constant(module_.pool.put_int(i32, 1), l), l);
         });
@@ -2940,20 +2958,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
             }
             if (objects) {
                 b.call(rand_assign_all(any_ref), token, l);
-                // The variables of objects that only the inline block constrains.
-                for (const ScopeSolve::Member& member : scope->members) {
-                    when(about(ir::RandOp::CrvHas, member.variable), u64, [&] {
-                        const ir::Ref     ref   = lower_class_type(*member.cls);
-                        const ClassRand   rd    = class_rand_.at(member.cls); // a copy
-                        const RandProp&   p     = rd.props[member.prop];
-                        const RandShape   shape = rand_shape(p.sym->getType());
-                        const ir::Place   body  = b.handle_deref(b.load(member.handle.lv(b, l), l), ref, l);
-                        const ir::Place   place = rand_places(p, rd, body, ref, b, l).value;
-                        const ir::Index   value =
-                          b.convert(about(ir::RandOp::CrvInline, member.variable), lower_type(*shape.leaf), false, l);
-                        b.assign(rand_element(place, shape, uint64_t{ member.element }, b, l), value, l);
-                    });
-                }
+                emit_ref_stores(scope->refs, session, ir::RandOp::CrvHas, ir::RandOp::CrvInline, b, l);
                 b.call(rand_post_all(any_ref), token, l);
             }
             b.assign(done.lv(b, l), number(1), l);

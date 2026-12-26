@@ -57,8 +57,8 @@ struct Session {
     uint32_t                                  current    = 0;       // the link of the object being visited
     uint32_t                                  at         = 0;       // the last index rt_rand_at was asked for
     bool                                      has_inline = false;   // inline constraints are stashed
-    // Static variables that a constraint solve gives a value, and the object that does.
-    ankerl::unordered_dense::map<const void*, uint32_t> claimed;
+    // Static variables that a constraint solve gives a value.
+    ankerl::unordered_dense::set<const void*> claimed;
     uint32_t                                  asked      = kNoLink; // the link being checked, if a path is
     bool                                      reached    = true;    // no handle of that path has changed
     bool                                      walk_again = false;
@@ -148,10 +148,6 @@ extern "C" uint64_t rt_rand_begin_scope(uint64_t seed) {
 
 extern "C" void rt_rand_set_names(uint64_t token, const uint64_t* names) {
     session(token).names = names;
-}
-
-extern "C" uint64_t rt_rand_in_call(uint64_t token, uint64_t object) {
-    return session(token).visited.contains(object) ? 1 : 0;
 }
 
 extern "C" void rt_rand_bind(uint64_t token, uint64_t* rng) {
@@ -322,11 +318,6 @@ extern "C" void rt_rand_end(uint64_t token) {
 
 namespace rt_internal {
 
-uint64_t rand_current(uint64_t token) {
-    const Session& s = session(token);
-    return s.at < s.order.size() ? s.links[s.order[s.at]].object : 0;
-}
-
 bool rand_in_call(uint64_t token, uint64_t object) {
     return session(token).visited.contains(object);
 }
@@ -337,14 +328,14 @@ uint32_t rand_object_index(uint64_t token) {
 
 bool rand_claim(uint64_t token, const void* variable) {
     Session& s = session(token);
-    if (const auto it = s.claimed.find(variable); it != s.claimed.end()) {
-        return it->second == s.at;
+    if (s.claimed.contains(variable)) {
+        return true;
     }
     // Assigned already: an argument of std::randomize.
     if (!s.assigned.insert(variable).second) {
         return false;
     }
-    s.claimed.emplace(variable, s.at);
+    s.claimed.insert(variable);
     return true;
 }
 

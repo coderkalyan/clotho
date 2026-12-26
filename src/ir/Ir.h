@@ -1319,31 +1319,27 @@ enum class RandOp : uint32_t {
     // The constraint solve of one object (runtime/Constraints.cpp). The calls from
     // CrvBegin to CrvSolve describe it; a variable that none of them names has no value
     // (LRM 18.5.12). RandCtl.
-    CrvBegin,  // ()
+    CrvBegin,  // (the object, or 0)
     CrvEnable, // (block, 1 if its constraints are in force)
     CrvRandom, // (variable): the solver chooses it
     CrvPut,    // (variable, value): it has this value in the call
     // RandQuery.
     CrvSolve,  // (session, generator's lvalue) -> 1 if solved. RandInfo::model has the model
     CrvResult, // (session, variable) -> its value
-    // RandCtl. A static variable that this object's constraints solve. RandInfo::model
-    // has its name.
-    CrvClaim, // (session, the variable's lvalue)
-    // RandCtl. Before an input that reads a random variable through a handle: fatal if
-    // the handle refers to another object of the call. RandInfo::model has the location
-    // and name.
-    CrvOther, // (session, handle, the object whose constraint it is or null)
+    // RandCtl. The variables that other models may have too.
+    CrvRef,    // (variable, object, key, element): an element of an object's rand property
+    CrvStatic, // (variable, its lvalue, element, object or 0, key): of a static variable
+    CrvTarget, // (session, variable) -> the object to store it to, or null. RandQuery.
     // The inline constraints of a call (LRM 18.7), solved with those of the called
     // object. Their inputs are given as above, then CrvStash keeps them for the session.
     // RandCtl.
     UseNames,  // (session, names): what the arguments of the call name
     Bind,      // (session, generator's lvalue): the called object's
     CrvStash,  // (session). RandInfo::model has the model of the inline block
-    CrvVar,    // (session, variable, key, element, object): a random variable of an object
-    CrvActive, // (session, key, on): whether a variable of the object in turn is random
+    CrvActive, // (session, key, on, object): whether a variable of the object is random
     // RandQuery.
     CrvRest,   // (session) -> solve the block alone if no object's solve took it; 1 if solved
-    CrvHas,    // (session, variable) -> whether only the block's solve gave it a value
+    CrvHas,    // (session, variable) -> CrvTarget of the block
     CrvInline, // (session, variable) -> that value
     // RandQuery. Whether two places are one, for an element named by an index that only
     // the call knows.
@@ -1352,8 +1348,6 @@ enum class RandOp : uint32_t {
     // what there is to solve, and CrvSolveAll solves it.
     CrvDescribe, // (session). RandCtl.
     CrvSolveAll, // (session) -> 1 if solved. RandQuery.
-    // RandQuery. Whether an object is one that the call randomizes.
-    InCall, // (session, object) -> 1 or 0
 };
 
 // Extra payload for the two randomization session tags.

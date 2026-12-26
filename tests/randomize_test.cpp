@@ -134,7 +134,6 @@ TEST_CASE("unimplemented constraint forms are warned of, each by its own message
     refusal("a.sum() == 1;", "an array reduction in a constraint is not supported");
     refusal("$clog2(x) == 2;", "$clog2 of a random variable in a constraint is not supported");
     refusal("r < 3;", "a constraint on a randc variable is not supported");
-    refusal("h.v == x;", "a constraint that reads a random variable through a rand handle is not supported");
     refusal("x inside {q};", "a queue, dynamic array or associative array in an inside set");
 
 }
@@ -168,36 +167,40 @@ TEST_CASE("an invalid constraint is reported with its block and item") {
     CHECK(run.err.find("block 'none'") == std::string::npos);
 }
 
-// TODO's "constraints across objects": the second object must not be solved as if the
-// static variable were free.
-TEST_CASE("a static variable constrained by two objects of one call is a run-time fatal") {
-    const test::DesignRun run = test::run_design_captured(R"(
+// A static variable is one variable however many objects of the call constrain it
+// (LRM 18.4.2), so one solution satisfies them all.
+TEST_CASE("a static variable constrained by two objects of one call takes one value") {
+    CHECK(run_capture(R"(
         module m;
             class N;
-                static rand bit [3:0] shared;
-                constraint k { shared < 3; }
+                static rand bit [3:0] s;
+                constraint k { s < 3; }
+            endclass
+            class M;
+                rand bit [3:0] x;
+                rand N n;
+                constraint k { n.s > 1; x == n.s; }
             endclass
             class C;
                 rand N a, b;
+                rand M m;
             endclass
             initial begin
                 automatic C c = new();
                 c.a = new();
                 c.b = new();
-                void'(c.randomize());
-                $display("after");
+                c.m = new();
+                c.m.n = c.a;
+                repeat (3) $display("%0d %0d %0d", c.randomize(), c.a.s, c.m.x);
             end
         endmodule
-    )");
-    CHECK(test::design_exit_code(run) != 0);
-    CHECK(run.out.empty());
-    CHECK(run.err.find("static variable 'shared'") != std::string::npos);
+    )") == "1 2 2\n1 2 2\n1 2 2\n");
 }
 
-// Until constraints across the objects of a call are solved, reading a random variable of
-// another of them must not give the value it had before the call.
-TEST_CASE("a constraint that reads another object of the call is a run-time fatal") {
-    const test::DesignRun run = test::run_design_captured(R"(
+// A rand variable read through a handle is random if its object is one of the call, and
+// state if it is not (LRM 18.5.8).
+TEST_CASE("a constraint reads an object of the call as random and another as state") {
+    CHECK(run_capture(R"(
         module m;
             class N;
                 rand bit [3:0] v;
@@ -210,14 +213,14 @@ TEST_CASE("a constraint that reads another object of the call is a run-time fata
                 automatic C c = new();
                 automatic N other = new();
                 c.n = new();
-                $display("%0d", c.randomize() with { x == local::other.v; });
-                $display("%0d", c.randomize() with { x == local::c.n.v; });
+                other.v = 9;
+                repeat (3) begin
+                    $display("%0d %0d %0d", c.randomize() with { x == local::other.v; }, c.x, other.v);
+                    $display("%0d %0d", c.randomize() with { x == local::c.n.v; x > 3; }, c.x == c.n.v && c.x > 3);
+                end
             end
         endmodule
-    )");
-    CHECK(test::design_exit_code(run) != 0);
-    CHECK(run.out == "1\n");
-    CHECK(run.err.find("reads the random variable 'v' of another object") != std::string::npos);
+    )") == "1 9 9\n1 1\n1 9 9\n1 1\n1 9 9\n1 1\n");
 }
 
 // A static variable that the class's constraints and the inline block both name is one

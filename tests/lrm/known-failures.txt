@@ -1099,18 +1099,13 @@ refused "random_variables_and_randomize/array_resize_handles" #182 `rand` proper
 refused "random_variables_and_randomize/array_resize_rand_mode" #182 `rand` property of an unsupported type, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/array_size_inactive" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/array_size_discarded_soft" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_variables_and_randomize/constraint_mode_object" TODO: Inline constraints
-refused "random_variables_and_randomize/enum_domain_nested_constrained" TODO: Inline constraints
 refused "random_variables_and_randomize/enum_domain_struct_constrained" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_variables_and_randomize/enum_domain_struct" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/failure_retains" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-bug "random_variables_and_randomize/hooks_around_solve" TODO: Constraints across objects
 refused "random_variables_and_randomize/hooks_build_members" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/hooks_resized_array" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/illegal_rand_mode_query_struct" #182 `rand` property of an unsupported type, and #566 a query of a whole array is accepted
 refused "random_variables_and_randomize/many_elements" TODO: rand_mode() on a subelement
-bug "random_variables_and_randomize/object_handle" TODO: Constraints across objects
-refused "random_variables_and_randomize/object_ring" TODO: Constraints across objects
 refused "random_variables_and_randomize/rand_mode_array" TODO: Inline constraints, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: rand_mode() on a subelement, and TODO: Inline constraints
 refused "random_variables_and_randomize/rand_mode_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints, and TODO: rand_mode() on a subelement
@@ -1920,5 +1915,4 @@ refused "formatted_input/plusargs_string_variable" #87 the search string has to 
 refused "formatted_input/scan_format_variable" #87 the format has to be a literal
 refused "constraint_blocks/arguments" TODO: randomize(x) naming a non-rand property
 refused "constraint_blocks/inactive_element" TODO: rand_mode() on a subelement
-bug "constraint_blocks/handle_to_object_of_call" TODO: Constraints across objects
 refused "inline_constraints/arguments_with" TODO: randomize(x) naming a non-rand property

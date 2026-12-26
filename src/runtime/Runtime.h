@@ -1302,37 +1302,40 @@ typedef struct rt_crv_model {
     uint32_t                 slot_count;
 } rt_crv_model;
 
-// One solve: rt_crv_begin, then every block's enable flag and every variable that has a
-// value or is chosen, then rt_crv_solve, then rt_crv_result. `session` is that of the
-// randomize() call, or 0; in one, the values are kept for each of its objects. Returns 1
-// if solved; 0 leaves no values and reports an invalid constraint.
-void     rt_crv_begin(void);
+// One solve: rt_crv_begin with the object's handle (0 for std::randomize), then every
+// block's enable flag and every variable that has a value or is chosen, rt_crv_ref or
+// rt_crv_static for each variable that other models may have too, and rt_crv_solve;
+// then rt_crv_result. rt_crv_active says which variables of an object are random.
+// `session` is that of the randomize() call, or 0; in one, the values are kept for each
+// of its objects. Returns 1 if solved; 0 leaves no values and reports why, if it is more
+// than that there is no solution.
+void     rt_crv_begin(uint64_t object);
 void     rt_crv_enable(uint32_t block, uint32_t on);
 void     rt_crv_random(uint32_t variable);
 void     rt_crv_put(uint32_t variable, uint64_t value);
+void     rt_crv_active(uint64_t session, uint32_t key, uint64_t on, uint64_t object);
+// The variable is element `element` of the `rand` property `key` of `object`: one with the
+// same element of another model if the object is one of the call, else state.
+void     rt_crv_ref(uint32_t variable, uint64_t object, uint32_t key, uint64_t element);
+// The variable is an element of the static variable at `shared`, read through `object`,
+// or 0 for one of the object's own.
+void     rt_crv_static(uint32_t variable, const void* shared, uint64_t element, uint64_t object, uint32_t key);
 uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, uint64_t* rng);
+uint64_t rt_crv_result(uint64_t session, uint32_t variable);
+// The object to store the variable to, if only a model that names it through a handle
+// declares it (nonzero), else 0.
+uint64_t rt_crv_target(uint64_t session, uint32_t variable);
 // Between these two, rt_crv_solve of the session only keeps what it is given about the
-// object whose turn it is; rt_crv_solve_all solves what was kept and returns 1 if all of
-// it is solved.
+// object whose turn it is; rt_crv_solve_all links what the objects share, solves it all
+// and returns 1 if it is solved.
 void     rt_crv_describe(uint64_t session);
 uint64_t rt_crv_solve_all(uint64_t session);
-uint64_t rt_crv_result(uint64_t session, uint32_t variable);
-// The object whose turn it is solves the static variable `name` at `variable`: fatal if
-// the call assigns it for another object or as an argument too.
-void     rt_crv_claim(uint64_t session, const void* variable, const char* name);
-// An input of a constraint of `self`, null for std::randomize, is about to read the random
-// variable `name` through `handle`: fatal if that is another object of the call.
-void rt_crv_other(uint64_t session, uint64_t handle, uint64_t self, const char* name, const rt_loc* at);
 
 // A call with inline constraints (LRM 18.7, 18.12.1) gives their inputs as for a solve,
-// then rt_crv_stash keeps them with the session and rt_crv_var says which variables of
-// the model are random variables of an object. That object's solve takes the block along
-// with its class's constraints, linked where both read a variable; rt_crv_rest solves it
-// alone if there was no such solve. rt_crv_has is 1 for a random variable of an object
-// that only the block constrains, whose value the caller then stores.
+// then rt_crv_stash keeps them with the session. They are solved with the objects'
+// constraints, or by rt_crv_rest if the call has no object. rt_crv_has and rt_crv_inline
+// are rt_crv_target and rt_crv_result of the block.
 void     rt_crv_stash(uint64_t session, const rt_crv_model* model);
-void     rt_crv_var(uint64_t session, uint32_t variable, uint32_t key, uint64_t element, uint64_t object);
-void     rt_crv_active(uint64_t session, uint32_t key, uint64_t on);
 uint64_t rt_crv_rest(uint64_t session);
 uint64_t rt_crv_has(uint64_t session, uint32_t variable);
 uint64_t rt_crv_inline(uint64_t session, uint32_t variable);
@@ -1366,7 +1369,6 @@ void     rt_rand_end(uint64_t session);
 // root: what the call's arguments name, and that object's generator.
 void     rt_rand_set_names(uint64_t session, const uint64_t* names);
 void     rt_rand_bind(uint64_t session, uint64_t* rng);
-uint64_t rt_rand_in_call(uint64_t session, uint64_t object);
 
 // -- Plusargs (LRM §21.6) --
 //
