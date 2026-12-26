@@ -1621,7 +1621,7 @@ ir::Place Lowerer::result_slot(const RsProdItem&      item,
 }
 
 // Reserve the FunctionId of one of class `clt`'s two synthesized randomization
-// bodies, recording the class for drain_rand_bodies. The id has to exist now
+// bodies, recording the class for drain_class_bodies. The id has to exist now
 // (compute_vtable is filling the slot with it) and the body cannot be built now
 // (see rand_pending_).
 ir::FunctionId Lowerer::rand_body_id(const slang::ast::ClassType& clt,
@@ -1641,12 +1641,18 @@ ir::FunctionId Lowerer::rand_body_id(const slang::ast::ClassType& clt,
     return id;
 }
 
-// Build every deferred randomization body. Runs from the outermost
-// lower_class_type frame, where every class this lowering reached has its vtable
-// numbering; a body built here can reach a further class, whose own bodies join
-// the list and are drained by the same loop.
-void Lowerer::drain_rand_bodies() {
-    while (!rand_pending_.empty()) {
+// Build the copy thunks and randomization bodies that compute_vtable deferred. Runs from
+// the outermost lower_class_type frame, where every class this lowering reached has its
+// fields and its vtable numbering; a body built here can reach a further class, whose own
+// bodies join the lists and are drained by the same loop.
+void Lowerer::drain_class_bodies() {
+    while (!copy_pending_.empty() || !rand_pending_.empty()) {
+        if (!copy_pending_.empty()) {
+            const auto [clt, class_ref] = copy_pending_.back();
+            copy_pending_.pop_back();
+            build_copy_thunk(*clt, class_ref, copy_thunk_.at(clt));
+            continue;
+        }
         const auto [clt, class_ref] = rand_pending_.back();
         rand_pending_.pop_back();
         build_randomize_body(*clt, class_ref, randomize_fn_.at(clt));
