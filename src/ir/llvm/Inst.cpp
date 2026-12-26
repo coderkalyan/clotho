@@ -1885,7 +1885,7 @@ void BodyEmitter::lower_attempt(Index i) {
     llvm::PHINode* const kind = b_.CreatePHI(b_.getInt32Ty(), 2, "attempt.kind");
     b_.SetInsertPoint(from);
 
-    const std::optional<AttemptExit> outer = std::exchange(attempt_, AttemptExit{ end, kind, block_targets_.size() });
+    const std::optional<AttemptExit> outer = std::exchange(attempt_, AttemptExit{ end, kind, block_targets_.size(), open_sessions_.size() });
     lower_region(ir_->region(info.body));
     attempt_ = outer;
     if (!b_.GetInsertBlock()->hasTerminator()) {
@@ -2111,16 +2111,33 @@ size_t BodyEmitter::block_index(uint32_t label) const {
     internal_error("internal: disable of a block that does not enclose it");
 }
 
-// Unlink open remote-block nodes, and end open randomize() sessions, innermost first on
-// exits that skip the block's end block. Otherwise the reused or freed frame leaves a
-// dangling pointer or cycle, and a session keeps its objects alive.
-llvm::BasicBlock* BodyEmitter::leave_blocks(size_t floor, llvm::BasicBlock* to) {
-    return leave_from(block_targets_.size(), floor, to);
+// End open randomize() sessions, or a session keeps its objects alive, and unlink open
+// remote-block nodes, or the reused or freed frame leaves a dangling pointer or cycle:
+// innermost first, on exits that skip the code that would.
+llvm::BasicBlock* BodyEmitter::leave_blocks(size_t floor, llvm::BasicBlock* to, size_t session_floor) {
+    llvm::BasicBlock* const next = leave_from(block_targets_.size(), floor, to);
+    if (open_sessions_.size() <= session_floor) {
+        return next;
+    }
+    OpenSession& innermost = open_sessions_.back();
+    for (const OpenSession::Landing& l : innermost.leave) {
+        if (l.to == next) {
+            return l.landing;
+        }
+    }
+    auto* landing = llvm::BasicBlock::Create(ctx_, "rand.leave", b_.GetInsertBlock()->getParent());
+    innermost.leave.push_back({ next, landing });
+    llvm::IRBuilderBase::InsertPointGuard guard(b_);
+    b_.SetInsertPoint(landing);
+    for (size_t n = open_sessions_.size(); n > session_floor; --n) {
+        emit_rand_end(b_.CreateLoad(b_.getInt64Ty(), open_sessions_[n - 1].token));
+    }
+    b_.CreateBr(next);
+    return landing;
 }
 
 llvm::BasicBlock* BodyEmitter::leave_from(size_t top, size_t floor, llvm::BasicBlock* to) {
-    while (top > floor && block_targets_[top - 1].remote == kNoDisableTarget &&
-           block_targets_[top - 1].session == nullptr) {
+    while (top > floor && block_targets_[top - 1].remote == kNoDisableTarget) {
         --top;
     }
     if (top <= floor) {
@@ -2137,12 +2154,8 @@ llvm::BasicBlock* BodyEmitter::leave_from(size_t top, size_t floor, llvm::BasicB
     llvm::BasicBlock*                     next = leave_from(top - 1, floor, to);
     llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(landing);
-    if (blk.session != nullptr) {
-        emit_rand_end(b_.CreateLoad(b_.getInt64Ty(), blk.session));
-    } else {
-        emit_disable_unlink(blk.remote, blk.node);
-        b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(design_.disable_node_ty(), blk.node, 5));
-    }
+    emit_disable_unlink(blk.remote, blk.node);
+    b_.CreateStore(b_.getInt32(0), b_.CreateStructGEP(design_.disable_node_ty(), blk.node, 5));
     b_.CreateBr(next);
     return landing;
 }

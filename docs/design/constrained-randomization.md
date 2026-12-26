@@ -140,6 +140,26 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   each class's model from its first solve. Nothing else in the runtime refers to
   it, so only a design with constraints links libcrv.
 
+## Inline constraints
+
+`obj.randomize() with { ... }` (18.7) makes one model per call site. A name of
+the object is a member access on a variable that slang binds for the call, so it
+is told from a name of the caller's. Its variables are the object's `rand`
+elements that the block reads; everything else is an input, evaluated in the
+caller's scope.
+
+Such a call always has a session, which the call site runs step by step: the
+object's `$randomize` binds its generator and names, `$rand.gather` runs, the
+inputs are computed, `$rand.solve`, `$rand.assign`, `$rand.post`. The object's
+solve takes two parts, its class's model and the block's, linked where both
+read an element; a class's model carries the table that the links are made
+from, so the call site needs nothing about the object's own class. A variable
+that only the block reads is stored by the call site, if the object says it is
+random in the call.
+
+Until constraints across objects are solved, an input that reads a random
+variable of another object of the call is a run-time fatal.
+
 ## Random stability (18.14.2)
 
 - At `new` of a rand-owning class, exactly one draw of the *creating* thread

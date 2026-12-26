@@ -1,0 +1,3 @@
+variable: 1, 50 50
+property: 1, 70 70
+false constraint: 0, 70 50

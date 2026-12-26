@@ -104,9 +104,18 @@ struct MemberState {
     bool       checks_schedule = false;
 };
 
-// A scope that an exit has to leave: a targeted block, or an open randomize() session
-// (RandOp::Begin to RandOp::End). `remote` is kNoDisableTarget for purely lexical
-// targets and for a session.
+// A randomize() session open in the body (RandOp::Begin to RandOp::End), which an
+// exit ends. `token` holds 0 where the Begin was not reached.
+struct OpenSession {
+    llvm::AllocaInst* token;
+    struct Landing {
+        llvm::BasicBlock* to;
+        llvm::BasicBlock* landing;
+    };
+    std::vector<Landing> leave = {};
+};
+
+// `remote` is kNoDisableTarget for purely lexical targets.
 struct OpenNamedBlock {
     uint32_t          label;
     uint32_t          remote;
@@ -121,8 +130,6 @@ struct OpenNamedBlock {
     // LRM 9.7.
     bool              ends_thread = false;
     llvm::BasicBlock* kill        = nullptr;
-    // A session's token, 0 when it was not begun; null for a block.
-    llvm::AllocaInst* session = nullptr;
 };
 
 // The dump-var touch of the store being serviced, while service_wait_queue

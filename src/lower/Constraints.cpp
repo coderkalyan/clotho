@@ -88,10 +88,21 @@ public:
         std::optional<uint64_t> known{};
     };
 
-    ConstraintBuilder(Lowerer& lowerer, const std::vector<Lowerer::RandProp>& props, hir::Builder& out)
+    // The class blocks of an object, or, with `object`, the inline block of a call: then
+    // the names of the object are members of `object`, a variable that `self` reads, and
+    // every other name is the caller's. `session` is the call's, or 0.
+    ConstraintBuilder(Lowerer&                               lowerer,
+                      const std::vector<Lowerer::RandProp>& props,
+                      hir::Builder&                          out,
+                      ir::Index                              session,
+                      const slang::ast::Symbol*              object = nullptr,
+                      const Lowerer::TempCell*               self   = nullptr)
       : l_(lowerer)
       , props_(props)
       , out_(out)
+      , session_(session)
+      , object_(object)
+      , self_(self)
       , scratch_builder_(lowerer.module_) {
         scratch = &scratch_builder_;
         vars.resize(props.size());
@@ -107,16 +118,36 @@ public:
     // each of its elements that one does.
     std::vector<std::vector<std::optional<crv::Variable>>> vars;
 
-    void block(const slang::ast::ConstraintBlockSymbol& block) {
+    void block(std::string_view name, const slang::ast::Constraint& body) {
         block_      = model_.block();
-        block_name_ = block.name;
+        block_name_ = name;
         ++blocks_;
-        const slang::ast::Constraint& body = block.getConstraints();
         // A block without a body, a `pure` one or an unfinished prototype, is empty
         // (LRM 18.5.1).
         if (!body.bad()) {
             top(body);
         }
+    }
+
+    // if (v has no x or z bit) put(number, v)
+    void give(uint32_t number, ir::Index v, ir::SourceLoc l) {
+        const ir::ValueType t    = out_.type_of(v);
+        const auto          put_ = [&](ir::Index value) {
+            const std::array<ir::Operand, 2> args{ word(number, l),
+                                                   out_.convert(value, l_.make_int_type(64, false), false, l) };
+            out_.rand_ctl(ir::RandOp::CrvPut, args, l);
+        };
+        if (!t.four_state) {
+            put_(v);
+            return;
+        }
+        const ir::Index unknown = out_.unary(hir::Inst::Tag::IsUnknown, v, l);
+        out_.open_region();
+        put_(out_.to_two(v, l_.make_int_type(t.width, false), l));
+        const ir::ExtraSlice known = out_.close_region();
+        out_.open_region();
+        const ir::ExtraSlice none = out_.close_region();
+        out_.cond(out_.unary(hir::Inst::Tag::Lnot, unknown, l), known, none, l);
     }
 
     // The bytes that the CrvSolve instruction holds (crv_model_global reads them).
@@ -137,10 +168,33 @@ public:
             put_u64(out, static_cast<uint64_t>(span.end));
             put_name(out, name);
         }
-        return out;
+        // For a class, which of its variables are random variables, for an inline block
+        // to link to.
+        std::string slots;
+        uint32_t    count = 0;
+        for (size_t k = 0; object_ == nullptr && k < vars.size(); ++k) {
+            const Lowerer::RandProp& p = props_[k];
+            for (uint32_t e = 0; e < vars[k].size(); ++e) {
+                if (!vars[k][e]) {
+                    continue;
+                }
+                put_u32(slots, Lowerer::rand_key(p.ordinal, !p.fields));
+                put_u32(slots, e);
+                put_u32(slots, vars[k][e]->index);
+                ++count;
+            }
+        }
+        put_u32(out, count);
+        return out + slots;
     }
 
     std::optional<ir::Index> input(const Expression& e, hir::Builder& b) override {
+        if (object_ != nullptr) {
+            const auto* named = e.as_if<slang::ast::NamedValueExpression>();
+            if (named != nullptr && &named->symbol == object_) {
+                return b.load(self_->lv(b, l_.loc(e)), l_.loc(e));
+            }
+        }
         // A loop variable of an unrolled foreach is a constant, in either builder.
         if (!loops_.empty() && e.type->isIntegral()) {
             if (const slang::ConstantValue value = fold(e); value.isInteger()) {
@@ -170,8 +224,11 @@ public:
     }
 
     std::optional<ir::Place> variable_place(const slang::ast::ValueSymbol& vs, hir::Builder& b) override {
+        if (&vs == object_) {
+            return self_->lv(b, to_source_loc(vs.location));
+        }
         const auto it = prop_index_.find(&vs);
-        if (&b != scratch || it == prop_index_.end()) {
+        if (&b != scratch || it == prop_index_.end() || (object_ != nullptr && props_[it->second].fields)) {
             return std::nullopt;
         }
         return array_stand_in(StandIn{ .prop = it->second }, vs.getType(), to_source_loc(vs.location));
@@ -252,34 +309,14 @@ private:
         const uint32_t      number = variables_ - 1;
         const ir::SourceLoc l      = l_.loc(e);
         out_.open_region();
-        put(number, l_.lower_expr(e, out_), l);
+        check_foreign(e);
+        give(number, l_.lower_expr(e, out_), l);
         out_.attempt(out_.close_region(), l);
         return t;
     }
 
     ir::Index word(uint64_t v, ir::SourceLoc l) {
         return out_.constant(l_.module_.pool.put_int(l_.make_int_type(64, false), v), l);
-    }
-
-    // if (v has no x or z bit) put(number, v)
-    void put(uint32_t number, ir::Index v, ir::SourceLoc l) {
-        const ir::ValueType t = out_.type_of(v);
-        const auto          give = [&](ir::Index value) {
-            const std::array<ir::Operand, 2> args{ word(number, l),
-                                                   out_.convert(value, l_.make_int_type(64, false), false, l) };
-            out_.rand_ctl(ir::RandOp::CrvPut, args, l);
-        };
-        if (!t.four_state) {
-            give(v);
-            return;
-        }
-        const ir::Index unknown = out_.unary(hir::Inst::Tag::IsUnknown, v, l);
-        out_.open_region();
-        give(out_.to_two(v, l_.make_int_type(t.width, false), l));
-        const ir::ExtraSlice known = out_.close_region();
-        out_.open_region();
-        const ir::ExtraSlice none = out_.close_region();
-        out_.cond(out_.unary(hir::Inst::Tag::Lnot, unknown, l), known, none, l);
     }
 
     ir::Index stand_in(Term term, ir::Ref type, ir::SourceLoc l) {
@@ -294,19 +331,69 @@ private:
         return scratch->local(local, l_.lower_type(ty), l);
     }
 
-    // The random variable that `e` names, if it names a whole one of this object.
-    std::optional<uint32_t> property_of(const Expression& e) {
-        const slang::ast::Symbol* symbol = nullptr;
+    // Whether `e` is the object itself.
+    bool is_self(const Expression& e) const {
+        const auto* named = e.as_if<slang::ast::NamedValueExpression>();
+        return named != nullptr && (object_ != nullptr ? &named->symbol == object_ : named->symbol.name == "this");
+    }
+
+    // The random variable that `e` names, if it names a whole one of this object. In an
+    // inline block a bare name of the caller's is the object's only if it is static.
+    std::optional<uint32_t> property_of(const Expression& e) const {
         if (const auto* named = e.as_if<slang::ast::NamedValueExpression>()) {
-            symbol = &named->symbol;
-        } else if (const auto* member = e.as_if<slang::ast::MemberAccessExpression>()) {
-            if (const auto* base = member->value().as_if<slang::ast::NamedValueExpression>();
-                base != nullptr && base->symbol.name == "this") {
-                symbol = &member->member;
+            const auto it = prop_index_.find(&named->symbol);
+            if (it == prop_index_.end() || (object_ != nullptr && props_[it->second].fields)) {
+                return std::nullopt;
             }
+            return it->second;
         }
-        const auto it = symbol != nullptr ? prop_index_.find(symbol) : prop_index_.end();
+        const auto* member = e.as_if<slang::ast::MemberAccessExpression>();
+        if (member == nullptr || !is_self(member->value())) {
+            return std::nullopt;
+        }
+        const auto it = prop_index_.find(&member->member);
         return it == prop_index_.end() ? std::nullopt : std::optional(it->second);
+    }
+
+    // A fatal report, when the call runs, of a read by `e` of a random variable through a
+    // handle that then refers to another object of the call.
+    void check_foreign(const Expression& e) {
+        // `read` reads the random variable `prop` of the object that `handle` gives.
+        const auto check = [&](const Expression& read, const slang::ast::Symbol& prop, ir::Index handle) {
+            const ir::SourceSpan span = to_source_span(read.sourceRange);
+            std::string          at;
+            put_u64(at, static_cast<uint64_t>(span.start));
+            put_u64(at, static_cast<uint64_t>(span.end));
+            at += prop.name;
+            const std::array<ir::Operand, 2> args{ session_, handle };
+            out_.rand_named(ir::RandOp::CrvOther, args, at, ir::Ref::Invalid, l_.loc(read));
+        };
+        auto scan = slang::ast::makeVisitor(
+          [&](auto&, const slang::ast::NamedValueExpression& n) {
+              if (callers_property(n) != nullptr) {
+                  check(n, n.symbol, l_.implicit_this(out_, l_.loc(n)).first);
+              }
+          },
+          [&](auto& v, const slang::ast::MemberAccessExpression& m) {
+              const auto* prop = m.member.template as_if<slang::ast::ClassPropertySymbol>();
+              if (prop != nullptr && prop->randMode != slang::ast::RandMode::None && m.value().type->isClass() &&
+                  !is_self(m.value()) && !Lowerer::rand_shape(prop->getType()).leaf->isClass()) {
+                  check(m, *prop, l_.lower_expr(m.value(), out_));
+              }
+              v.visitDefault(m);
+          });
+        e.visit(scan);
+    }
+
+    // The random variable of the class that `e`, a bare name of the caller's in an inline
+    // block, is a member of the caller's object for.
+    const uint32_t* callers_property(const Expression& e) const {
+        const auto* named = object_ != nullptr ? e.as_if<slang::ast::NamedValueExpression>() : nullptr;
+        if (named == nullptr) {
+            return nullptr;
+        }
+        const auto it = prop_index_.find(&named->symbol);
+        return it != prop_index_.end() && props_[it->second].fields ? &it->second : nullptr;
     }
 
     // `e` as a member access that names a random variable of the class through a handle,
@@ -323,6 +410,10 @@ private:
     std::optional<StandIn> random_variable(const Expression& e) {
         if (const std::optional<uint32_t> prop = property_of(e)) {
             return StandIn{ .prop = *prop };
+        }
+        // `local::x` in a method of the class is the object's if the method's object is.
+        if (const uint32_t* prop = callers_property(e)) {
+            return StandIn{ .prop = *prop, .state = &e, .same = is_object(e) };
         }
         const slang::ast::MemberAccessExpression* member = through_handle(e);
         if (member == nullptr) {
@@ -342,9 +433,11 @@ private:
         const uint32_t      number = variables_ - 1;
         const ir::SourceLoc l      = l_.loc(handle);
         out_.open_region();
-        const ir::Index held = l_.lower_expr(handle, out_);
-        const ir::Index self = l_.implicit_this(out_, l).first;
-        put(number, out_.binary(hir::Inst::Tag::Eq, held, self, l), l);
+        // A bare property is one of the caller's object.
+        const ir::Index held = callers_property(handle) != nullptr ? l_.implicit_this(out_, l).first
+                                                                    : l_.lower_expr(handle, out_);
+        const ir::Index self = self_ != nullptr ? out_.load(self_->lv(out_, l), l) : l_.implicit_this(out_, l).first;
+        give(number, out_.binary(hir::Inst::Tag::Eq, held, self, l), l);
         out_.attempt(out_.close_region(), l);
         return t;
     }
@@ -353,14 +446,19 @@ private:
     bool reads_random(const Expression& e) {
         bool found = false;
         auto scan  = slang::ast::makeVisitor(
-          [&](auto&, const slang::ast::NamedValueExpression& n) { found |= prop_index_.contains(&n.symbol); },
+          [&](auto&, const slang::ast::NamedValueExpression& n) {
+              found |= property_of(n).has_value() || callers_property(n) != nullptr;
+          },
           [&](auto& v, const slang::ast::MemberAccessExpression& m) {
               found |= property_of(m).has_value() || through_handle(m) != nullptr;
               const slang::ast::Symbol* base = m.value().getSymbolReference();
               const auto* handle = base != nullptr ? base->template as_if<slang::ast::ClassPropertySymbol>() : nullptr;
               const auto* prop   = m.member.template as_if<slang::ast::ClassPropertySymbol>();
+              // In an inline block, a handle of the caller's is no handle of the object.
+              const auto* own = m.value().template as_if<slang::ast::MemberAccessExpression>();
               if (handle != nullptr && handle->randMode != slang::ast::RandMode::None && m.value().type->isClass() &&
-                  prop != nullptr && prop->randMode != slang::ast::RandMode::None) {
+                  prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
+                  (object_ == nullptr || (own != nullptr && is_self(own->value())))) {
                   refuse(m, "a constraint that reads a random variable through a rand handle is not supported");
               }
               v.visitDefault(m);
@@ -950,8 +1048,9 @@ private:
             it->second            = new_variable(width);
             const uint32_t number = variables_ - 1;
             out_.open_region();
+            check_foreign(*what.state);
             const ir::Place whole = l_.lower_lvalue(*what.state, out_, Access::Read);
-            put(number, out_.load(l_.rand_element(whole, Lowerer::rand_shape(*what.state->type), uint64_t{ ordinal }, out_, l), l), l);
+            give(number, out_.load(l_.rand_element(whole, Lowerer::rand_shape(*what.state->type), uint64_t{ ordinal }, out_, l), l), l);
             out_.attempt(out_.close_region(), l);
         }
         return it->second;
@@ -1240,6 +1339,9 @@ private:
     Lowerer&                                                          l_;
     const std::vector<Lowerer::RandProp>&                             props_;
     hir::Builder&                                                     out_;
+    ir::Index                                                         session_;
+    const slang::ast::Symbol*                                         object_;
+    const Lowerer::TempCell*                                          self_;
     hir::Builder                                                      scratch_builder_;
     crv::Builder                                                      model_;
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> prop_index_;
@@ -1277,13 +1379,13 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         }
     }
     b.rand_ctl(ir::RandOp::CrvBegin, {}, l);
-    ConstraintBuilder model(*this, rd.props, b);
+    ConstraintBuilder model(*this, rd.props, b, session);
     {
         const Restore<ConstraintScope*> scope(constraint_scope_, &model);
         const Restore<bool>             input(lowering_constraint_input_, true);
         for (const slang::ast::ConstraintBlockSymbol* block : rd.blocks) {
             const DeclScope decl(*this, static_cast<const slang::ast::Scope*>(block));
-            model.block(*block);
+            model.block(block->name, block->getConstraints());
         }
     }
     ConstraintSolve solve;
@@ -1318,23 +1420,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             b.rand_ctl(ir::RandOp::CrvRandom, random, l);
             const ir::ExtraSlice chosen = b.close_region();
             b.open_region();
-            const ir::Index     value = b.load(rand_element(places.value, rand_shape(p.sym->getType()), uint64_t{ e }, b, l), l);
-            const ir::ValueType t     = b.type_of(value);
-            const auto          put   = [&](ir::Index v) {
-                const std::array<ir::Operand, 2> args{ word(number), b.convert(v, u64, false, l) };
-                b.rand_ctl(ir::RandOp::CrvPut, args, l);
-            };
-            if (t.four_state) {
-                const ir::Index unknown = b.unary(hir::Inst::Tag::IsUnknown, value, l);
-                b.open_region();
-                put(b.to_two(value, make_int_type(t.width, false), l));
-                const ir::ExtraSlice known = b.close_region();
-                b.open_region();
-                const ir::ExtraSlice none = b.close_region();
-                b.cond(b.unary(hir::Inst::Tag::Lnot, unknown, l), known, none, l);
-            } else {
-                put(value);
-            }
+            model.give(number, b.load(rand_element(places.value, rand_shape(p.sym->getType()), uint64_t{ e }, b, l), l), l);
             const ir::ExtraSlice given = b.close_region();
             b.cond(b.binary(hir::Inst::Tag::Ne, on, word(0), l), chosen, given, l);
         }
@@ -1346,6 +1432,69 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     }
     const std::array<ir::Operand, 2> args{ session, b.member_select(body, rd.rng_field, class_ref, l) };
     solve.ok = b.rand_named(ir::RandOp::CrvSolve, args, model.finish(clt.name), u64, l);
+    return solve;
+}
+
+Lowerer::ConstraintSolve
+Lowerer::emit_inline_constraints(const slang::ast::CallExpression::RandomizeCallInfo& info,
+                                 const slang::ast::ClassType&                         clt,
+                                 const TempCell&                                      self,
+                                 ir::Index                                            session,
+                                 hir::Builder&                                        b) {
+    const ir::Ref       class_ref = lower_class_type(clt);
+    const auto          found     = class_rand_.find(&clt); // none for an interface class
+    const ClassRand     rd        = found != class_rand_.end() ? found->second : ClassRand{}; // a copy
+    const ir::SourceLoc l         = to_source_loc(clt.location);
+    const ir::Ref       u64       = make_int_type(64, false);
+    const ir::Ref       i32       = make_int_type(32, false);
+    const auto          word      = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    b.rand_ctl(ir::RandOp::CrvBegin, {}, l);
+    ConstraintBuilder model(*this, rd.props, b, session, info.objectVar, &self);
+    {
+        const Restore<ConstraintScope*> scope(constraint_scope_, &model);
+        const Restore<bool>             input(lowering_constraint_input_, true);
+        model.block("with", *info.inlineConstraints);
+    }
+    ConstraintSolve solve;
+    solve.variables.resize(rd.props.size());
+    for (size_t k = 0; k < rd.props.size(); ++k) {
+        if (model.vars[k].empty()) {
+            continue;
+        }
+        const RandProp&  p      = rd.props[k];
+        const ir::Place  body   = b.handle_deref(b.load(self.lv(b, l), l), class_ref, l);
+        const RandPlaces places = rand_places(p, rd, body, class_ref, b, l);
+        if (!p.fields) {
+            const std::array<ir::Operand, 2> claim{ session, places.value };
+            b.rand_named(ir::RandOp::CrvClaim, claim, p.sym->name, ir::Ref::Invalid, l);
+        }
+        solve.variables[k].resize(model.vars[k].size());
+        for (uint32_t e = 0; e < model.vars[k].size(); ++e) {
+            if (!model.vars[k][e]) {
+                continue;
+            }
+            const uint32_t number = model.vars[k][e]->index;
+            solve.variables[k][e] = number;
+            // Its value if it turns out not to be random in the call.
+            model.give(number, b.load(rand_element(places.value, rand_shape(p.sym->getType()), uint64_t{ e }, b, l), l), l);
+        }
+    }
+    const std::array<ir::Operand, 1> stash{ session };
+    b.rand_named(ir::RandOp::CrvStash, stash, model.finish(clt.name), ir::Ref::Invalid, l);
+    for (size_t k = 0; k < rd.props.size(); ++k) {
+        for (uint32_t e = 0; e < solve.variables[k].size(); ++e) {
+            if (!solve.variables[k][e]) {
+                continue;
+            }
+            const std::array<ir::Operand, 4> args{
+                session,
+                word(*solve.variables[k][e]),
+                b.constant(module_.pool.put_int(i32, rand_key(rd.props[k].ordinal, !rd.props[k].fields)), l),
+                word(e)
+            };
+            b.rand_ctl(ir::RandOp::CrvVar, args, l);
+        }
+    }
     return solve;
 }
 

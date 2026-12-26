@@ -2791,6 +2791,12 @@ Ruled by the LRM judges (Inferred).
   after all have theirs (18.6.2).
 - The indices and objects that select an argument are evaluated at the call too, and every
   argument is identified by them after the hooks.
+- An element of an unpacked array, or a member of an unpacked structure, is a legal argument:
+  6.24.3 passes members, and 18.8 has each as a random variable of its own. A part of a packed
+  value is not. Against it, Syntax 18-11 has identifiers only.
+- An argument is drawn as a plain variable, also if it is a `randc` property of an object in the
+  same call: the function assigns variables of the scope, and a property's `randc` belongs to
+  its class's `randomize()`. Against it, 18.4.2 speaks of `randomize()` without saying which.
 - Handle arguments are evaluated once, at the call: a `pre_randomize()` that assigns a variable
   passed to `std::randomize` does not change which object takes part. 18.12 gives the arguments as
   "the variables that are to be assigned random values", and they are identified when the call is

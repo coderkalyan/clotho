@@ -1,0 +1,4 @@
+condition: 100
+sum: 16, 200
+argument: 1
+both: 400 500

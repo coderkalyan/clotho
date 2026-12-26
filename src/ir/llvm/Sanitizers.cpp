@@ -252,7 +252,7 @@ void BodyEmitter::leave_attempt(FaultKind kind) {
         b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, *caller_outer_ });
     }
     attempt_->kind->addIncoming(b_.getInt32(static_cast<uint32_t>(kind)), b_.GetInsertBlock());
-    b_.CreateBr(leave_blocks(attempt_->block_depth, attempt_->end));
+    b_.CreateBr(leave_blocks(attempt_->block_depth, attempt_->end, attempt_->sessions));
     // The rest of the body may not run, so its NBAs from here on need a block of their own.
     ++cur_seg_epoch_;
 }

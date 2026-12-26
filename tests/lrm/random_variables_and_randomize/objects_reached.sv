@@ -21,12 +21,12 @@ endclass
 class Root;
   rand Mid mid;
   rand Mid off = new;
-  rand Leaf arr [2];
+  rand Leaf arr [3];
   rand Leaf none;
   static rand Leaf common = new;
   Mid plain = new;
   function new();
-    foreach (arr[i]) arr[i] = new;
+    for (int i = 0; i < 2; i++) arr[i] = new;
   endfunction
 endclass
 
@@ -70,6 +70,6 @@ module top;
     phase("from the root", 1);
     phase("from mid", 0);
     $display("same handles %b, still null %b",
-             r.mid == w && r.arr[0] == arr_0 && r.arr[1] == arr_1, r.none == null);
+             r.mid == w && r.arr[0] == arr_0 && r.arr[1] == arr_1, r.none == null && r.arr[2] == null);
   end
 endmodule

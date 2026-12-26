@@ -362,8 +362,7 @@ milestones its shapes fall in:
     reductions, function calls, and `randc`, dynamic-array or over-64-bit variables.
   - [ ] **Constraints across objects** — random variables of other objects of the call, through a
     `rand` handle or back to one (read as state), and a `static rand` constrained by several.
-  - [ ] **Inline constraints** — `randomize() with { … }`, on an object and on
-    `std::randomize`.
+  - [ ] **Inline constraints of `std::randomize`** (18.12.1).
   - [ ] **`rand` dynamic arrays, queues, associative arrays and unpacked structs** — not
     accepted as random variables.
   - [ ] **`rand real`** — a real-typed random variable.

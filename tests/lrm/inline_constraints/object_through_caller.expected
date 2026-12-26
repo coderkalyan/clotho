@@ -1,0 +1,3 @@
+local::c.x: 1, 100
+same.x: 1, 200
+local::x: 1, 300

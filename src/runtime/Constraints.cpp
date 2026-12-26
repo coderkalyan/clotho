@@ -30,6 +30,26 @@ Pending g_pending;
 // [object of the session]; token 0 is a call without a session.
 std::vector<std::vector<std::vector<uint64_t>>> g_results;
 
+// A variable of an inline block's model that is a random variable of the called object.
+struct InlineVar {
+    uint32_t variable;
+    uint32_t key;
+    uint64_t element;
+};
+
+// The inline block of a live call (rt_crv_stash), by session token.
+struct Inline {
+    const rt_crv_model*                    model = nullptr;
+    std::vector<crv::Value>                values;
+    std::vector<InlineVar>                 vars;
+    ankerl::unordered_dense::set<uint32_t> active; // keys that are random in the call
+    std::vector<uint8_t>                   alone;  // by variable: the caller stores it
+    std::vector<uint64_t>                  results;
+    bool                                   solved = false;
+};
+std::vector<Inline> g_inline;
+std::vector<crv::Link> g_links;
+
 // The run's one solver and the models it has been given.
 std::optional<crv::Solver>                                        g_solver;
 ankerl::unordered_dense::map<const rt_crv_model*, crv::ModelId> g_models;
@@ -100,29 +120,33 @@ extern "C" void rt_crv_put(uint32_t variable, uint64_t value) {
     set_value(variable, crv::known(value));
 }
 
-extern "C" uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, uint64_t* rng) {
-    const crv::ModelId id = model_of(model);
-    g_pending.values.resize(model->variable_count, crv::error_value);
-    g_pending.enabled.resize(model->block_count, 0);
-    const crv::Part        part   = crv::part(id, g_pending.values, g_pending.enabled);
-    const crv::SolveResult result = g_solver->solve({ &part, 1 }, [rng] { return xoshiro_next(rng); });
+namespace {
+
+Inline& inline_of(uint64_t session) {
+    assert(session != 0 && rand_has_inline(session) && "a stashed inline block");
+    return g_inline[session];
+}
+
+// Report what a solve of `models`, one per part, came to; true if it has values.
+bool solved(const crv::SolveResult& result, std::span<const rt_crv_model* const> models) {
+    const rt_crv_model* const model = models.front();
     switch (result.status) {
         case crv::Status::Solved:
-            results_of(session).assign(result.values.begin(), result.values.end());
-            return 1;
+            return true;
         case crv::Status::NoSolution:
-            return 0;
+            return false;
         case crv::Status::InvalidConstraint: {
-            assert(result.constraint.index < model->constraint_count);
-            const rt_crv_constraint& c = model->constraints[result.constraint.index];
+            const rt_crv_model& at = *models[result.part];
+            assert(result.constraint.index < at.constraint_count);
+            const rt_crv_constraint& c = at.constraints[result.constraint.index];
             print_report({ .kind     = ReportKind::Error,
                            .headline = fmt::format("a constraint of block '{}' of class {} cannot be evaluated",
                                                    c.block,
-                                                   model->class_name),
+                                                   at.class_name),
                            .loc      = c.at,
                            .notes    = { "a null handle, an invalid index, a division by zero or an x or z value "
                                          "(LRM 18.5.12, 18.3); randomize() returns 0" } });
-            return 0;
+            return false;
         }
         case crv::Status::LimitReached:
             fatal_report({ .kind     = ReportKind::Fatal,
@@ -138,6 +162,130 @@ extern "C" uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, ui
                    .headline = fmt::format("the constraint solver failed in randomize() of class {}: {}",
                                            model->class_name,
                                            g_solver->error() != nullptr ? g_solver->error() : "") });
+}
+
+const rt_crv_slot* slot_of(const rt_crv_model& model, const InlineVar& var) {
+    for (uint32_t k = 0; k < model.slot_count; ++k) {
+        if (model.slots[k].key == var.key && model.slots[k].element == var.element) {
+            return &model.slots[k];
+        }
+    }
+    return nullptr;
+}
+
+// Solve the inline block, after the constraints of the called object if `object` is its
+// class's model, whose values are pending.
+bool solve_inline(Inline& block, const rt_crv_model* object, uint64_t session, uint64_t* rng) {
+    // The block's variables that the class's constraints read are the class's; the
+    // others are random or keep the values the caller gave.
+    g_links.clear();
+    block.alone.assign(block.model->variable_count, 0);
+    block.values.resize(block.model->variable_count, crv::error_value);
+    for (const InlineVar& var : block.vars) {
+        if (const rt_crv_slot* slot = object != nullptr ? slot_of(*object, var) : nullptr) {
+            g_links.push_back({ .variable = var.variable, .part = 0, .other = slot->variable });
+        } else if (block.active.contains(var.key)) {
+            block.values[var.variable] = crv::random_value;
+            block.alone[var.variable]  = 1;
+        }
+    }
+    std::ranges::sort(g_links, {}, &crv::Link::variable);
+    static constexpr uint8_t on[] = { 1 };
+    const crv::Part          own  = crv::part(model_of(block.model), block.values, on, g_links);
+    block.solved                  = true;
+    const auto draw               = [rng] { return xoshiro_next(rng); };
+    if (object == nullptr) {
+        const crv::SolveResult result = g_solver->solve({ &own, 1 }, draw);
+        if (!solved(result, { &block.model, 1 })) {
+            return false;
+        }
+        block.results.assign(result.values.begin(), result.values.end());
+        return true;
+    }
+    const crv::Part        parts[]  = { crv::part(model_of(object), g_pending.values, g_pending.enabled), own };
+    const rt_crv_model*    models[] = { object, block.model };
+    const crv::SolveResult result   = g_solver->solve(parts, draw);
+    if (!solved(result, models)) {
+        return false;
+    }
+    const auto first = result.values.begin() + object->variable_count;
+    results_of(session).assign(result.values.begin(), first);
+    block.results.assign(first, result.values.end());
+    return true;
+}
+
+} // namespace
+
+extern "C" uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, uint64_t* rng) {
+    // The models are given to the solver before a part refers to their ids.
+    const crv::ModelId id = model_of(model);
+    g_pending.values.resize(model->variable_count, crv::error_value);
+    g_pending.enabled.resize(model->block_count, 0);
+    if (session != 0) {
+        rng = rand_rng(session);
+        // The first object of a call is the one it is made on.
+        if (rand_has_inline(session) && rand_object_index(session) == 0 && !g_inline[session].solved) {
+            return solve_inline(g_inline[session], model, session, rng) ? 1 : 0;
+        }
+    }
+    const crv::Part        part   = crv::part(id, g_pending.values, g_pending.enabled);
+    const crv::SolveResult result = g_solver->solve({ &part, 1 }, [rng] { return xoshiro_next(rng); });
+    if (!solved(result, { &model, 1 })) {
+        return 0;
+    }
+    results_of(session).assign(result.values.begin(), result.values.end());
+    return 1;
+}
+
+extern "C" void rt_crv_stash(uint64_t session, const rt_crv_model* model) {
+    if (g_inline.size() <= session) {
+        g_inline.resize(session + 1);
+    }
+    Inline& block = g_inline[session];
+    block.model   = model;
+    block.values.assign(g_pending.values.begin(), g_pending.values.end());
+    block.vars.clear();
+    block.active.clear();
+    block.solved             = false;
+    rand_has_inline(session) = true;
+}
+
+extern "C" void rt_crv_var(uint64_t session, uint32_t variable, uint32_t key, uint64_t element) {
+    inline_of(session).vars.push_back({ variable, key, element });
+}
+
+// Of the object whose turn it is: only the called one's variables are the block's.
+extern "C" void rt_crv_active(uint64_t session, uint32_t key, uint64_t on) {
+    if (on != 0 && session != 0 && rand_has_inline(session) && rand_object_index(session) == 0) {
+        g_inline[session].active.insert(key);
+    }
+}
+
+extern "C" uint64_t rt_crv_rest(uint64_t session) {
+    Inline& block = inline_of(session);
+    if (block.solved) {
+        return 1; // with the called object's constraints
+    }
+    return solve_inline(block, nullptr, session, rand_rng(session)) ? 1 : 0;
+}
+
+extern "C" uint64_t rt_crv_has(uint64_t session, uint32_t variable) {
+    return inline_of(session).alone[variable];
+}
+
+extern "C" uint64_t rt_crv_inline(uint64_t session, uint32_t variable) {
+    return inline_of(session).results[variable];
+}
+
+extern "C" void rt_crv_other(uint64_t session, uint64_t handle, const char* name, const rt_loc* at) {
+    if (session != 0 && handle != 0 && handle != rand_current(session) && rand_in_call(session, handle)) {
+        // TODO: constraints across the objects of a call (LRM 18.5.8).
+        fatal_report({ .kind     = ReportKind::Fatal,
+                       .headline = fmt::format("a constraint that reads the random variable '{}' of another object "
+                                               "of the randomize() call is not supported yet",
+                                               name),
+                       .loc      = at });
+    }
 }
 
 extern "C" void rt_crv_claim(uint64_t session, const void* variable, const char* name) {

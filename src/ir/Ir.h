@@ -1329,6 +1329,22 @@ enum class RandOp : uint32_t {
     // RandCtl. A static variable that this object's constraints solve. RandInfo::model
     // has its name.
     CrvClaim, // (session, the variable's lvalue)
+    // RandCtl. Before an input that reads a random variable through a handle: fatal if
+    // the handle refers to another object of the call. RandInfo::model has the location
+    // and name.
+    CrvOther, // (session, handle)
+    // The inline constraints of a call (LRM 18.7), solved with those of the called
+    // object. Their inputs are given as above, then CrvStash keeps them for the session.
+    // RandCtl.
+    UseNames,  // (session, names): what the arguments of the call name
+    Bind,      // (session, generator's lvalue): the called object's
+    CrvStash,  // (session). RandInfo::model has the model of the inline block
+    CrvVar,    // (session, variable, key, element): a random variable of the called object
+    CrvActive, // (session, key, on): whether a variable of the called object is random
+    // RandQuery.
+    CrvRest,   // (session) -> solve the block alone if no object's solve took it; 1 if solved
+    CrvHas,    // (session, variable) -> whether only the block's solve gave it a value
+    CrvInline, // (session, variable) -> that value
 };
 
 // Extra payload for the two randomization session tags.
@@ -1337,7 +1353,7 @@ struct RandInfo {
     // Result type, for RandQuery only.
     Ref    type = Ref::Invalid;
     RandOp op   = RandOp::Begin;
-    // CrvSolve only: the bytes that describe the model (lower/Constraints.cpp).
+    // The bytes that an op's description says it has (lower/Constraints.cpp).
     ExtraIndex model     = {};
     uint32_t   model_len = 0;
 

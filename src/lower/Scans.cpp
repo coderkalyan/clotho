@@ -1060,6 +1060,14 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         scope_randomize = is_scope_randomize(call);
     }
     if (!scope_randomize) {
+        if (call.subroutine.index() == 1) {
+            const auto& extra = std::get<1>(call.subroutine).extraInfo;
+            if (const auto* info = std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&extra);
+                info != nullptr && info->inlineConstraints != nullptr) {
+                out->constraints        = true;
+                out->inline_constraints = true;
+            }
+        }
         const ClassType* cls = nullptr;
         if (const Expression* t = call.thisClass()) {
             cls = t->type->getCanonicalType().as_if<ClassType>();

@@ -53,8 +53,8 @@ TEST_CASE("the per-object stream is reproducible run to run (LRM 18.14.2)") {
 
 // -- std::randomize with class handles (LRM 18.12) ----------------------------
 
-// slang takes an element as an argument, beyond the identifiers of 18.12's syntax.
-// Its index is that of the call, also when a hook changes the variable that gave it,
+// An element of an unpacked array is an argument (LRM 6.24.3, 18.12; LRM_NOTES
+// 162). Its index is that of the call, also when a hook changes the variable that gave it,
 // and an element of a static array leaves the array's other elements to the object.
 TEST_CASE("std::randomize selects an element argument at the call") {
     constexpr std::string_view src = R"(
@@ -67,6 +67,10 @@ TEST_CASE("std::randomize selects an element argument at the call") {
             endclass
             initial begin
                 automatic C c = new();
+                void'(std::randomize(i, a[i])); // the i of the call, without a handle too
+                $display("%0d %0d", a[0] != 0, a[1] != 0);
+                a = '{0, 0};
+                i = 0;
                 void'(std::randomize(a[i], c));
                 $display("%0d %0d", a[0] != 0, a[1] != 0);
                 C::s = '{0, 0, 0};
@@ -79,7 +83,7 @@ TEST_CASE("std::randomize selects an element argument at the call") {
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "1 0\n1 1 1\n1 1 1\n");
+    CHECK(run_capture(src) == "1 0\n1 0\n1 1 1\n1 1 1\n");
 }
 
 // The index of an argument can make a call of its own, which is separate from the
@@ -137,13 +141,10 @@ TEST_CASE("unimplemented constraint forms are refused, each by its own message")
 
     CHECK(reject(R"(
         module m;
-            class C;
-                rand bit [3:0] x;
-            endclass
-            initial begin automatic C c = new(); void'(c.randomize() with { x > 4; }); end
+            initial begin bit [3:0] x; void'(std::randomize(x) with { x > 4; }); end
         endmodule
     )")
-            .find("inline constraints on randomize() are not supported") != std::string::npos);
+            .find("inline constraints on std::randomize() are not supported") != std::string::npos);
 }
 
 #if !defined(_WIN32)
@@ -199,6 +200,63 @@ TEST_CASE("a static variable constrained by two objects of one call is a run-tim
     CHECK(test::design_exit_code(run) != 0);
     CHECK(run.out.empty());
     CHECK(run.err.find("static variable 'shared'") != std::string::npos);
+}
+
+// Until constraints across the objects of a call are solved, reading a random variable of
+// another of them must not give the value it had before the call.
+TEST_CASE("a constraint that reads another object of the call is a run-time fatal") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class N;
+                rand bit [3:0] v;
+            endclass
+            class C;
+                rand N n;
+                rand bit [3:0] x;
+            endclass
+            initial begin
+                automatic C c = new();
+                automatic N other = new();
+                c.n = new();
+                $display("%0d", c.randomize() with { x == local::other.v; });
+                $display("%0d", c.randomize() with { x == local::c.n.v; });
+            end
+        endmodule
+    )");
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.out == "1\n");
+    CHECK(run.err.find("reads the random variable 'v' of another object") != std::string::npos);
+}
+
+// A static variable that the class's constraints and the inline block both name is one
+// variable of the call, and is stored once.
+TEST_CASE("inline constraints on static random variables") {
+    CHECK(run_capture(R"(
+        module m;
+            class N;
+                rand bit [3:0] a;
+                static rand bit [3:0] s, t;
+                constraint k { s < 3; a > 10; }
+            endclass
+            class C;
+                rand N n;
+                static rand bit [3:0] u;
+            endclass
+            initial begin
+                automatic N h = new();
+                automatic C c = new();
+                c.n = new();
+                for (int i = 0; i < 4; i++) begin
+                    N::s = 9;
+                    N::t = 0;
+                    C::u = 0;
+                    $display("%0d %0d %0d", h.randomize() with { s == 2; t == a; }, N::s, N::t == h.a);
+                    N::s = 9;
+                    $display("%0d %0d %0d", c.randomize() with { u == 7; }, C::u, N::s < 3);
+                end
+            end
+        endmodule
+    )") == "1 2 1\n1 7 1\n1 2 1\n1 7 1\n1 2 1\n1 7 1\n1 2 1\n1 7 1\n");
 }
 
 TEST_CASE("constraint_mode() through a class scope on a replaced constraint is a run-time fatal") {

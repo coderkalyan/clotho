@@ -56,6 +56,9 @@ struct Session {
     uint32_t                                  next_root  = 0;       // the first root the walk has not followed
     uint32_t                                  current    = 0;       // the link of the object being visited
     uint32_t                                  at         = 0;       // the last index rt_rand_at was asked for
+    bool                                      has_inline = false;   // inline constraints are stashed
+    // Static variables that a constraint solve gives a value, and the object that does.
+    ankerl::unordered_dense::map<const void*, uint32_t> claimed;
     uint32_t                                  asked      = kNoLink; // the link being checked, if a path is
     bool                                      reached    = true;    // no handle of that path has changed
     bool                                      walk_again = false;
@@ -107,7 +110,9 @@ Session& open_session() {
     s.links.clear();
     s.roots = 0;
     start_walk(s);
-    s.at = 0;
+    s.at         = 0;
+    s.has_inline = false;
+    reset(s.claimed);
     reset(s.hooked);
     reset(s.left_out);
     reset(s.assigned);
@@ -139,6 +144,14 @@ extern "C" uint64_t rt_rand_begin_scope(uint64_t seed) {
     Session& s = open_session();
     rt_urandom_seed(s.own_rng.data(), seed);
     return g_depth;
+}
+
+extern "C" void rt_rand_set_names(uint64_t token, const uint64_t* names) {
+    session(token).names = names;
+}
+
+extern "C" void rt_rand_bind(uint64_t token, uint64_t* rng) {
+    session(token).rng = rng;
 }
 
 extern "C" void rt_rand_root(uint64_t token, uint64_t object) {
@@ -314,7 +327,30 @@ uint32_t rand_object_index(uint64_t token) {
 }
 
 bool rand_claim(uint64_t token, const void* variable) {
-    return session(token).assigned.insert(variable).second;
+    Session& s = session(token);
+    if (const auto it = s.claimed.find(variable); it != s.claimed.end()) {
+        return it->second == s.at;
+    }
+    // Assigned already: an argument of std::randomize.
+    if (!s.assigned.insert(variable).second) {
+        return false;
+    }
+    s.claimed.emplace(variable, s.at);
+    return true;
+}
+
+uint64_t rand_current(uint64_t token) {
+    const Session& s = session(token);
+    return s.at < s.order.size() ? s.links[s.order[s.at]].object : 0;
+}
+
+uint64_t* rand_rng(uint64_t token) {
+    Session& s = session(token);
+    return s.rng.value_or(s.own_rng.data());
+}
+
+bool& rand_has_inline(uint64_t token) {
+    return session(token).has_inline;
 }
 
 void rand_reset() {

@@ -670,8 +670,11 @@ struct SharedNotifiers {
 // class keeps no generator and draws nothing at `new`. docs/LRM_NOTES.md note 63.
 struct RngClasses {
     ankerl::unordered_dense::set<const ClassType*> marked;
-    // Some class of the design declares a constraint block.
+    // Some class of the design declares a constraint block, or some call of randomize()
+    // has inline constraints.
     bool constraints = false;
+    // Some call of randomize() on an object has them.
+    bool inline_constraints = false;
 };
 
 struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::AllGood> {
@@ -2028,6 +2031,15 @@ private:
                                           ir::Index                                        session,
                                           const std::function<ir::Index(const RandProp&)>& active,
                                           hir::Builder&                                    b);
+    struct TempCell;
+    // The inline constraints of a call, emitted by the caller once the objects of the
+    // session are gathered: their inputs, and the variables of the object in `self` that
+    // they read. `ok` is unused.
+    ConstraintSolve emit_inline_constraints(const slang::ast::CallExpression::RandomizeCallInfo& info,
+                                            const slang::ast::ClassType&                         clt,
+                                            const TempCell&                                      self,
+                                            ir::Index                                            session,
+                                            hir::Builder&                                        b);
     ConstraintScope* constraint_scope_ = nullptr;
     // Set while the inputs of a model are lowered: they run inside an `attempt` region,
     // where an arm or operand that is not selected must not be evaluated, since its
@@ -6685,6 +6697,11 @@ private:
     bool design_solves() const {
         return rng_classes_ != nullptr && rng_classes_->constraints;
     }
+    // Whether some call of randomize() on an object has inline constraints, so that
+    // every class takes part in such a call.
+    bool design_inlines() const {
+        return rng_classes_ != nullptr && rng_classes_->inline_constraints;
+    }
     ir::FunctionId rand_driver(ir::Ref any_ref);
 
     ir::FunctionId rand_gather(ir::Ref any_ref);
@@ -6693,6 +6710,19 @@ private:
     // `$rand.solve(session) -> int`: between the two, the constraints of the objects
     // gathered. Only in a design that has constraints.
     ir::FunctionId rand_solve(ir::Ref any_ref);
+    // `$rand.assign(session)` and `$rand.post(session)`: the two halves of `$rand.finish`,
+    // for a call that stores values between them.
+    ir::FunctionId rand_assign_all(ir::Ref any_ref);
+    ir::FunctionId rand_post_all(ir::Ref any_ref);
+    // `for (o of the call) o.step;` in the body of one of these, whose Local 2 is free.
+    void emit_rand_all(ir::Ref any_ref, uint64_t step, hir::Builder& b);
+    ir::Index lower_inline_randomize(const slang::ast::CallExpression&                      call,
+                                     const slang::ast::CallExpression::RandomizeCallInfo&   info,
+                                     const slang::ast::ClassType&                           clt,
+                                     ir::Index                                              self,
+                                     std::optional<ir::Index>                               names,
+                                     hir::Builder&                                          b,
+                                     ir::SourceLoc                                          l);
 
     ir::FunctionId rand_check(ir::Ref any_ref);
 
@@ -7586,11 +7616,16 @@ private:
     static constexpr uint64_t                                             kRandStepPost       = 4;
     static constexpr uint64_t                                             kRandStepHolds      = 5;
     static constexpr uint64_t                                             kRandStepSolve      = 6;
+    // Take part in a call with inline constraints as the object it is made on.
+    static constexpr uint64_t                                             kRandStepBind       = 7;
+    static constexpr uint64_t                                             kRandStepBindNamed  = 8;
     std::optional<ir::FunctionId>                                         rand_driver_;
     std::optional<ir::FunctionId>                                         rand_gather_;
     std::optional<ir::FunctionId>                                         rand_finish_;
     std::optional<ir::FunctionId>                                         rand_check_;
     std::optional<ir::FunctionId>                                         rand_solve_;
+    std::optional<ir::FunctionId>                                         rand_assign_all_;
+    std::optional<ir::FunctionId>                                         rand_post_all_;
     ankerl::unordered_dense::map<const slang::ast::ClassType*, ClassRand> class_rand_;
     // A rand property -> its rand ordinal. Design-wide like class_prop_index_ and
     // stable for the same reason: prefix layout gives an inherited property the same

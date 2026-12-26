@@ -675,6 +675,12 @@ uint32_t rand_object_index(uint64_t token);
 bool rand_claim(uint64_t token, const void* variable);
 // Whether `object` is one of those the call `token` randomizes.
 bool rand_in_call(uint64_t token, uint64_t object);
+// The object whose turn it is (rt_rand_at; the first one before that).
+uint64_t rand_current(uint64_t token);
+// The generator every value of the call comes from (LRM 18.14.3).
+uint64_t* rand_rng(uint64_t token);
+// Whether the session has a stashed inline block (rt_crv_stash).
+bool& rand_has_inline(uint64_t token);
 // Set by Constraints.cpp, so that nothing else refers to it and libcrv is linked only
 // into designs that have constraints: drops the solvers when a run starts.
 inline void (*g_crv_reset)() = nullptr;
