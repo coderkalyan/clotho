@@ -104,6 +104,10 @@ impl First {
         if buffer.len() < model.nodes().len() {
             buffer.resize(model.nodes().len(), None);
         }
+        // A component of many has its values copied only if it has a use for them.
+        if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Stepped(_))) {
+            return First::default();
+        }
         let mut solution = call.known_values();
         let mut drawing = Drawing {
             model,
@@ -735,6 +739,10 @@ fn probe(
     groups: &mut [GroupPlan],
     buffer: &mut [Option<u64>],
 ) {
+    // A component of many has its values copied only if it has a use for them.
+    if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Split(..))) {
+        return;
+    }
     let model = call.model;
     let mut solution = call.known_values();
     let mut stream = SplitMix64(PROBE_SEED);
