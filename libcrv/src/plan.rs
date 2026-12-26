@@ -29,20 +29,17 @@ mod build;
 
 use smallvec::{SmallVec, smallvec};
 
-use self::build::Builder;
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model};
-use crate::narrow::{Group, Narrowed};
 use crate::random::Choose;
 use crate::rules::Domain;
 use crate::set::{Range, Set};
 
 /// Disjoint nonempty sets, each with the number of members in it and in those before
 /// it.
-pub(crate) type Parts = SmallVec<[(Set, u128); 1]>;
+type Parts = SmallVec<[(Set, u128); 1]>;
 
 /// One step of a try. It writes the values of expressions into the buffer.
-#[derive(Clone, Debug)]
 enum Step {
     /// Writes a variable: one of the members of `parts`, all equally likely.
     Draw { variable: Expr, parts: Parts },
@@ -54,14 +51,12 @@ enum Step {
 /// What one try of a group does.
 ///
 /// A try works in a buffer with one value for each expression of the model, at its
-/// [`Expr::index`], `None` if undefined. All plans of a model can share it, also
-/// plans for different narrowings whose tries alternate: a try reads only what it has
-/// written itself.
-#[derive(Clone, Debug)]
+/// [`Expr::index`], `None` if undefined. All plans of a model can share a buffer,
+/// because a try reads only what it has written itself.
 pub(crate) struct Plan {
     variables: Vec<Expr>,
-    /// The operands with one possibility, which every try writes first, as they are
-    /// the same in every solution but no step writes them.
+    /// The operands with one possibility, written at the start of every try. A step
+    /// that also evaluates one of them misses unless it gets the same value.
     constants: Vec<(usize, Option<u64>)>,
     /// In the order they run.
     steps: Vec<Step>,
@@ -69,20 +64,14 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
-    /// The plan for `group`, one of `narrowed.groups(model)`. `None`: a variable has
-    /// no value left, so there is no solution.
-    pub(crate) fn new(model: &Model, narrowed: &Narrowed, group: &Group) -> Option<Plan> {
-        let builder = Builder::new(model, narrowed, group)?;
-        Some(builder.order())
-    }
-
     /// The variables of the group, in the order of [`values`](Self::values).
     pub(crate) fn variables(&self) -> &[Expr] {
         &self.variables
     }
 
-    /// One try. `true`: [`values`](Self::values) is a solution of the group, until
-    /// another try uses `buffer`. The `model` is the one the plan was made for.
+    /// One try. `true`: [`values`](Self::values) gives a solution of the group; the
+    /// next try that uses `buffer` overwrites it. The `model` is the one the plan was
+    /// made for.
     pub(crate) fn attempt(
         &self,
         model: &Model,
@@ -139,12 +128,12 @@ impl Plan {
 }
 
 /// The number of members of all `parts`, which are not empty.
-pub(crate) fn count_of(parts: &Parts) -> u128 {
+fn count_of(parts: &Parts) -> u128 {
     parts.last().expect("a value").1
 }
 
 /// The member of `parts` with `index` smaller ones.
-pub(crate) fn member(parts: &Parts, index: u64) -> u64 {
+fn member(parts: &Parts, index: u64) -> u64 {
     let at = parts.partition_point(|&(_, end)| end <= u128::from(index));
     // The members before this part are fewer than `index`.
     let before = at.checked_sub(1).map_or(0, |last| parts[last].1 as u64);
@@ -152,7 +141,7 @@ pub(crate) fn member(parts: &Parts, index: u64) -> u64 {
 }
 
 /// The members of `values`, restricted to the ranges of `list` if there is one.
-pub(crate) fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
+fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
     let Some(list) = list else {
         return smallvec![(values.clone(), values.count())];
     };
