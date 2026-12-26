@@ -2128,12 +2128,19 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     const auto named = [&](const RandProp& p, const Random& r) {
         return bit_of(*(p.fields ? r.object : r.shared)[p.ordinal / 64], p.ordinal);
     };
-    // `modes`, the rand_mode of an element or of a variable, as the call has it.
-    const auto in_call = [&](const RandProp& p, const Random& r, ir::Index modes) {
-        if (!p.fields) {
+    // `modes`, the rand_mode bits of a variable, as a call whose arguments do not apply
+    // to the object has them.
+    const auto in_call_modes = [&](const RandProp& p, const Random& r, ir::Index modes) {
+        if (p.state) {
+            modes = word(0);
+        } else if (!p.fields) {
             modes = b.select(is_nonzero(*r.left_out[static_cast<size_t>(&p - rd.props.data())]), word(0), modes, l);
         }
-        return b.select(is_nonzero(r.applies), named(p, r), modes, l);
+        return modes;
+    };
+    // The rand_mode of an element or of a variable as the call has it.
+    const auto in_call = [&](const RandProp& p, const Random& r, ir::Index modes) {
+        return b.select(is_nonzero(r.applies), named(p, r), in_call_modes(p, r, modes), l);
     };
     // Whether element `k` of `p` is random, as a 64-bit 1 or 0.
     const auto element_random = [&](const RandProp& p, const Random& r, ir::Index k) {
@@ -2388,12 +2395,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                                 const ir::Index bits = b.select(
                                   is_nonzero(random.applies),
                                   b.select(is_nonzero(named(p, random)), word(~uint64_t{ 0 }), word(0), l),
-                                  p.fields ? modes
-                                           : b.select(is_nonzero(*random.left_out[static_cast<size_t>(
-                                                        &p - rd.props.data())]),
-                                                      word(0),
-                                                      modes,
-                                                      l),
+                                  in_call_modes(p, random, modes),
                                   l);
                                 report(word(w), bits);
                             }
@@ -2974,9 +2976,7 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
                     }
                     internal_error("internal: a static rand property without a rand ordinal");
                 }
-                // TODO: LRM 18.11 lets randomize(x) name a non-rand property,
-                // making it random for that call only; it has no ordinal to name it by.
-                unsupported("randomize() argument naming a non-rand property is not supported");
+                unsupported("a randomize() argument of this type is not supported");
             }
             std::vector<uint64_t>& words = names[shared ? 1 : 0];
             const uint32_t ordinal = it->second.ordinal;

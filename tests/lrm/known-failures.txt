@@ -1080,11 +1080,6 @@ refused "programs/top_level_references" TODO: One signal map across top-level mo
 refused "class_objects/object_kept_by_nonblocking" TODO: Deferred record with an owned payload or a target that is not a signal
 refused "class_objects/object_kept_pending_value" #557 a timed nonblocking assignment to a class handle
 refused "class_inheritance/super_new_initialized_local" #668 a local before `super.new` is refused
-refused "random_variables_and_randomize/args_array" TODO: randomize(x) naming a non-rand property
-refused "random_variables_and_randomize/args_enum" TODO: randomize(x) naming a non-rand property, and TODO: Inline constraints
-refused "random_variables_and_randomize/args_object" TODO: randomize(x) naming a non-rand property
-refused "random_variables_and_randomize/args_set" TODO: randomize(x) naming a non-rand property
-refused "random_variables_and_randomize/args_scope" TODO: Inline constraints, and TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/array_associative" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/array_resize" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_variables_and_randomize/array_elements" #182 `rand` property of an unsupported type
@@ -1114,7 +1109,6 @@ refused "random_variables_and_randomize/randc_failure" TODO: Constraint blocks
 refused "random_variables_and_randomize/randc_solved_first" TODO: Constraint blocks
 refused "random_variables_and_randomize/state_string" TODO: Constraint blocks
 refused "random_variables_and_randomize/unpacked_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_generation_and_stability/object_without_rand" TODO: randomize(x) naming a non-rand property
 refused "random_generation_and_stability/scope_array_size" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_constraint_forms" TODO: Inline constraints
 bug "random_generation_and_stability/scope_failure_keeps_values" TODO: Constraint solver and the random-variable model, libcrv reaches its limit on a < b, b < a
@@ -1907,6 +1901,4 @@ refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
 refused "formatted_input/plusargs_string_variable" #87 the search string has to be a literal
 refused "formatted_input/scan_format_variable" #87 the format has to be a literal
-refused "constraint_blocks/arguments" TODO: randomize(x) naming a non-rand property
 bug "constraint_blocks/handle_to_object_of_call" TODO: Constraints across objects
-refused "inline_constraints/arguments_with" TODO: randomize(x) naming a non-rand property

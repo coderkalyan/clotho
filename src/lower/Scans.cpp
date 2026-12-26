@@ -1067,6 +1067,16 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
             out->inline_constraints = true;
         }
     }
+    if (!scope_randomize && call.getSubroutineName() == "randomize") {
+        const auto args = call.arguments();
+        for (size_t k = !args.empty() && args[0]->type->getCanonicalType().isClass() ? 1 : 0; k < args.size(); ++k) {
+            const slang::ast::Symbol* sym  = args[k]->getSymbolReference();
+            const auto*               prop = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
+            if (prop != nullptr && prop->randMode == slang::ast::RandMode::None) {
+                out->named.insert(prop);
+            }
+        }
+    }
     if (!scope_randomize) {
         const ClassType* cls = nullptr;
         if (const Expression* t = call.thisClass()) {

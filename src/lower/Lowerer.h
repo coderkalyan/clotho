@@ -675,6 +675,9 @@ struct RngClasses {
     bool constraints = false;
     // Some call of randomize() on an object has them.
     bool inline_constraints = false;
+    // The properties that are not rand and are an argument of some randomize() call,
+    // which makes them random for it (LRM 18.11).
+    ankerl::unordered_dense::set<const slang::ast::Symbol*> named;
 };
 
 struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::AllGood> {
@@ -1998,6 +2001,8 @@ private:
             uint32_t history = 0;
         };
         std::optional<Fields> fields;
+        // Not declared rand: random only in a call that names it (LRM 18.11).
+        bool state = false;
         // `randc` (LRM 18.4.2): cyclic over `randc_vals` values.
         bool     cyclic     = false;
         uint32_t randc_vals = 0;

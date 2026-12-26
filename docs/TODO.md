@@ -368,8 +368,6 @@ milestones its shapes fall in:
     variables, nor as members of a `rand` unpacked structure. `randc` members, and
     `std::randomize` constraints over a structure argument, are refused too.
   - [ ] **`rand real`** — a real-typed random variable.
-  - [ ] **`randomize(x)` naming a non-`rand` property** — in-line random variable control over
-    a state variable.
   - [ ] **`randomize()` of a class in a property-type cycle** (18.6) — a call reached while
     that class is still being laid out is refused.
 
