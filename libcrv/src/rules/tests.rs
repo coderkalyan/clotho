@@ -488,7 +488,7 @@ impl Subject {
             .map(|&w| m.variable(w).expr())
             .collect();
         let expr = (row.2)(&mut m, &operands, width(result_bits));
-        let model = m.finish().unwrap();
+        let model = m.finish();
         assert!(model.node(expr).operands().eq(operands.iter().copied()));
         assert_eq!(model.width(expr), width(result_bits), "{}", row.0);
         Subject {
@@ -926,7 +926,7 @@ fn inverses_at_width_64() {
     let [a, b, c] = [(); 3].map(|()| m.variable(width).expr());
     let product = m.multiply(a, b);
     let sum = m.sum(width, &[a, b, c]);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let mut random = Random(64);
     for _ in 0..1000 {
         let [x, y, z] = [(); 3].map(|()| random.below(u64::MAX));

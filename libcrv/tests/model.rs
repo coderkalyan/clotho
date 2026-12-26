@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use crv::{Expr, Model, ModelBuilder, OperandError, Width};
+use crv::{Expr, Model, ModelBuilder, Width};
 
 type Binary = fn(&mut ModelBuilder, Expr, Expr) -> Expr;
 type Resize = fn(&mut ModelBuilder, Expr, Width) -> Expr;
@@ -21,7 +21,7 @@ type Shape = fn(u32, u32) -> Option<(Vec<u32>, u32)>;
 type Definition = fn(&Args) -> Option<u128>;
 type Foreign = fn(&mut ModelBuilder, Expr, Expr);
 type Build = Box<dyn Fn(&mut ModelBuilder) -> Expr>;
-type Case = (&'static str, usize, OperandError, &'static [u32], General);
+type Case = (&'static str, &'static [u32], General);
 
 #[derive(Clone, Copy)]
 enum Call {
@@ -178,7 +178,6 @@ impl Probe {
             }
             m.constraint(constraint);
             m.finish()
-                .unwrap_or_else(|error| panic!("{label}: {error}"))
         });
         Self { label, models }
     }
@@ -618,7 +617,7 @@ fn creation_order_is_kept() {
     let (first, second) = (m.equal(wide, two), m.equal(x.expr(), one));
     let ids = [first, second, first].map(|constraint| m.constraint(constraint));
     assert_eq!(ids.map(|id| id.index()), [0, 1, 2]);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     assert!(model.accepts(&[1, 2]));
     assert!(!model.accepts(&[2, 2]) && !model.accepts(&[1, 1]));
 }
@@ -632,7 +631,7 @@ fn deep_graphs_evaluate() {
     let total = m.constant(width(32), 100_000);
     let constraint = m.equal(chain, total);
     m.constraint(constraint);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     assert!(model.accepts(&[0]) && !model.accepts(&[1]));
 }
 
@@ -642,111 +641,109 @@ fn deep_graphs_evaluate() {
 fn a_model_without_constraints_accepts_everything() {
     assert!((1..=64).all(|bits| Width::new(bits).is_some()));
     assert!(Width::new(0).or(Width::new(65)).is_none());
-    let empty = ModelBuilder::new().finish().unwrap();
+    let empty = ModelBuilder::new().finish();
     assert!(empty.accepts(&[]));
     let mut m = ModelBuilder::new();
     let (long, zero) = (m.variable(width(64)).expr(), m.constant(width(64), 0));
     m.variable(width(1));
     m.divide_unsigned(long, zero);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     assert!(model.accepts(&[u64::MAX, 0]) && model.accepts(&[0, 1]));
 }
 
-/// A wrong operand is reported by operator, position and problem, with its widths in the
-/// message; `error` shows it at once, the first one wins and building can continue.
+/// The message `action` panics with, or `None` if it returns.
+fn panic_message(action: impl FnOnce()) -> Option<String> {
+    let payload = catch_unwind(AssertUnwindSafe(action)).err()?;
+    Some(match payload.downcast::<String>() {
+        Ok(message) => *message,
+        Err(payload) => payload.downcast_ref::<&str>()?.to_string(),
+    })
+}
+
+/// A wrong operand panics, with the method, the position of the operand and the widths or
+/// values in the message.
 #[test]
 #[rustfmt::skip]
-fn wrong_operands_are_reported() {
-    use OperandError::{ConcatTooWide, DoesNotFit, DoesNotFitSigned, Empty, Mismatch, Resize};
-    let [w1, w13, w29, w40, w64] = [1, 13, 29, 40, 64].map(width);
-    let (differ, narrow, wide, big, long, longer, grow, shrink) = (
-        Mismatch { expected: w13, found: w29 },
-        Mismatch { expected: w29, found: w13 },
-        Mismatch { expected: w1, found: w13 },
-        DoesNotFit { value: 1 << 13, width: w13 },
-        ConcatTooWide { high: w40, low: w29 },
-        ConcatTooWide { high: w64, low: w1 },
-        Resize { from: w13, to: w29 },
-        Resize { from: w29, to: w13 },
-    );
-    let [above, below] = [4096, -4097].map(|value| DoesNotFitSigned { value, width: w13 });
-    // Operator, position, problem, the widths of the variables given, and the call.
-    let cases: [Case; 26] = [
-        ("logical_and", 0, wide, &[13, 1], |m, x, _| m.logical_and(x[0], x[1])),
-        ("logical_and", 1, wide, &[1, 13], |m, x, _| m.logical_and(x[0], x[1])),
-        ("logical_or", 0, wide, &[13, 13], |m, x, _| m.logical_or(x[0], x[1])),
-        ("implies", 0, wide, &[13, 13], |m, x, _| m.implies(x[0], x[1])),
-        ("equivalent", 0, wide, &[13, 13], |m, x, _| m.equivalent(x[0], x[1])),
-        ("logical_not", 0, wide, &[13], |m, x, _| m.logical_not(x[0])),
-        ("select", 0, wide, &[13], |m, x, _| m.select(x[0], x[0], x[0])),
-        ("select", 2, differ, &[1, 13, 29], |m, x, _| m.select(x[0], x[1], x[2])),
-        ("constraint", 0, wide, &[13], |m, x, _| { m.constraint(x[0]); x[0] }),
-        ("sum", 0, differ, &[29], |m, x, to| m.sum(to, x)),
-        ("sum", 0, differ, &[29], |m, x, to| m.sum(to, &[x[0], x[0]])),
-        ("unique", 2, differ, &[13, 29], |m, x, _| m.unique(&[x[0], x[0], x[1]])),
-        ("sum", 1, differ, &[13, 29], |m, x, to| m.sum(to, x)),
+fn wrong_operands_panic() {
+    // The message, the widths of the variables given, and the call.
+    let cases: [Case; 28] = [
+        ("`logical_and`, operand 0: width 13 where 1 is required", &[13, 1],
+            |m, x, _| m.logical_and(x[0], x[1])),
+        ("`logical_and`, operand 1: width 13 where 1 is required", &[1, 13],
+            |m, x, _| m.logical_and(x[0], x[1])),
+        ("`logical_or`, operand 0: width 13 where 1 is required", &[13, 13],
+            |m, x, _| m.logical_or(x[0], x[1])),
+        ("`implies`, operand 0: width 13 where 1 is required", &[13, 13],
+            |m, x, _| m.implies(x[0], x[1])),
+        ("`equivalent`, operand 0: width 13 where 1 is required", &[13, 13],
+            |m, x, _| m.equivalent(x[0], x[1])),
+        ("`logical_not`, operand 0: width 13 where 1 is required", &[13],
+            |m, x, _| m.logical_not(x[0])),
+        ("`select`, operand 0: width 13 where 1 is required", &[13],
+            |m, x, _| m.select(x[0], x[0], x[0])),
+        ("`select`, operand 2: width 29 where 13 is required", &[1, 13, 29],
+            |m, x, _| m.select(x[0], x[1], x[2])),
+        ("`constraint`, operand 0: width 13 where 1 is required", &[13],
+            |m, x, _| { m.constraint(x[0]); x[0] }),
+        ("`sum`, operand 0: width 29 where 13 is required", &[29], |m, x, to| m.sum(to, x)),
+        ("`sum`, operand 0: width 29 where 13 is required", &[29],
+            |m, x, to| m.sum(to, &[x[0], x[0]])),
+        ("`unique`, operand 2: width 29 where 13 is required", &[13, 29],
+            |m, x, _| m.unique(&[x[0], x[0], x[1]])),
+        ("`sum`, operand 1: width 29 where 13 is required", &[13, 29], |m, x, to| m.sum(to, x)),
         // Positions are those of the call, not of the order the operands were made.
-        ("add", 1, narrow, &[13, 29], |m, x, _| m.add(x[1], x[0])),
-        ("sum", 1, narrow, &[13, 29], |m, x, _| m.sum(width(29), &[x[1], x[0]])),
-        ("table", 1, Empty, &[13], |m, x, to| m.table(x[0], to, &[])),
-        ("table", 1, big, &[13], |m, x, to| m.table(x[0], to, &[0, 1 << 13])),
-        ("constant", 0, big, &[], |m, _, to| m.constant(to, 1 << 13)),
-        ("inside", 1, big, &[13], |m, x, _| m.inside(x[0], &[1..=2, 0..=1 << 13])),
-        ("inside_signed", 1, above, &[13], |m, x, _| m.inside_signed(x[0], &[-2..=1, 0..=4096])),
-        ("inside_signed", 0, below, &[13], |m, x, _| m.inside_signed(x[0], &[-4097..=0])),
-        ("zero_extend", 0, shrink, &[29], |m, x, to| m.zero_extend(x[0], to)),
-        ("sign_extend", 0, shrink, &[29], |m, x, to| m.sign_extend(x[0], to)),
-        ("truncate", 0, grow, &[13], |m, x, _| m.truncate(x[0], width(29))),
-        ("concat", 1, long, &[40, 29], |m, x, _| m.concat(x[0], x[1])),
-        ("concat", 1, longer, &[64, 1], |m, x, _| m.concat(x[0], x[1])),
+        ("`add`, operand 1: width 13 where 29 is required", &[13, 29],
+            |m, x, _| m.add(x[1], x[0])),
+        ("`sum`, operand 1: width 13 where 29 is required", &[13, 29],
+            |m, x, _| m.sum(width(29), &[x[1], x[0]])),
+        ("`table`, operand 1: the table has no entries", &[13],
+            |m, x, to| m.table(x[0], to, &[])),
+        ("`table`, operand 1: 8192 does not fit width 13", &[13],
+            |m, x, to| m.table(x[0], to, &[0, 1 << 13])),
+        ("`variable_in`, operand 0: the list of values is empty", &[],
+            |m, _, to| m.variable_in(to, &[RangeInclusive::new(1, 0)]).expr()),
+        ("`variable_in`, operand 1: 8192 does not fit width 13", &[],
+            |m, _, to| m.variable_in(to, &[1..=2, 0..=1 << 13]).expr()),
+        ("`constant`, operand 0: 8192 does not fit width 13", &[],
+            |m, _, to| m.constant(to, 1 << 13)),
+        ("`inside`, operand 1: 8192 does not fit width 13", &[13],
+            |m, x, _| m.inside(x[0], &[1..=2, 0..=1 << 13])),
+        ("`inside_signed`, operand 1: 4096 does not fit signed width 13", &[13],
+            |m, x, _| m.inside_signed(x[0], &[-2..=1, 0..=4096])),
+        ("`inside_signed`, operand 0: -4097 does not fit signed width 13", &[13],
+            |m, x, _| m.inside_signed(x[0], &[-4097..=0])),
+        ("`zero_extend`, operand 0: width 29 cannot be changed to 13 by this operator", &[29],
+            |m, x, to| m.zero_extend(x[0], to)),
+        ("`sign_extend`, operand 0: width 29 cannot be changed to 13 by this operator", &[29],
+            |m, x, to| m.sign_extend(x[0], to)),
+        ("`truncate`, operand 0: width 13 cannot be changed to 29 by this operator", &[13],
+            |m, x, _| m.truncate(x[0], width(29))),
+        ("`concat`, operand 1: widths 40 and 29 give more than 64 bits", &[40, 29],
+            |m, x, _| m.concat(x[0], x[1])),
+        ("`concat`, operand 1: widths 64 and 1 give more than 64 bits", &[64, 1],
+            |m, x, _| m.concat(x[0], x[1])),
     ];
     // Every operator that requires equal widths.
     let binary = OPERATORS.iter().filter_map(|&(name, call, shape, _)| {
         let Two(method) = call else { return None };
+        let message = format!("`{name}`, operand 1: width 29 where 13 is required");
         let build = move |m: &mut ModelBuilder| {
-            let (a, b) = (m.variable(w13).expr(), m.variable(w29).expr());
+            let [a, b] = [13, 29].map(|bits| m.variable(width(bits)).expr());
             method(m, a, b)
         };
-        (shape(2, 3)?.0 == [2, 2]).then(|| (name, 1, differ, Box::new(build) as Build))
+        (shape(2, 3)?.0 == [2, 2]).then(|| (message, Box::new(build) as Build))
     });
-    let cases = cases.into_iter().map(|(operator, position, problem, bits, call)| {
+    let cases = cases.into_iter().map(|(message, bits, call)| {
         let build = move |m: &mut ModelBuilder| {
             let x = variables(m, bits);
-            call(m, &x, w13)
+            call(m, &x, width(13))
         };
-        (operator, position, problem, Box::new(build) as Build)
+        (message.to_string(), Box::new(build) as Build)
     });
-    for (operator, position, problem, build) in binary.chain(cases) {
+    for (message, build) in binary.chain(cases) {
         let mut m = ModelBuilder::new();
-        assert!(m.error().is_none());
-        let broken = build(&mut m);
-        let reported = m.error().map(|e| (e.operator, e.operand, e.problem));
-        assert_eq!(reported, Some((operator, position, problem)));
-        // The placeholder can be used, and a later error does not replace the first.
-        let other = m.variable(m.width(broken)).expr();
-        m.add(broken, other);
-        m.constant(width(2), 4);
-        assert_eq!(m.error().map(|e| (e.operator, e.operand, e.problem)), reported);
-        let error = m.finish().expect_err(operator);
-        assert_eq!((error.operator, error.operand, error.problem), (operator, position, problem));
-        let widths = match problem {
-            Mismatch { expected, found } => vec![expected, found],
-            DoesNotFit { width, .. } => vec![width],
-            DoesNotFitSigned { value, width } => {
-                let message = error.to_string();
-                assert!(message.contains(&value.to_string()), "{message:?} lacks {value}");
-                vec![width]
-            }
-            Resize { from, to } => vec![from, to],
-            ConcatTooWide { high, low } => vec![high, low],
-            Empty => vec![],
-            other => panic!("unexpected problem {other:?}"),
-        };
-        let message = (&error as &dyn std::error::Error).to_string();
-        assert!(message.contains(operator), "{message:?} lacks {operator}");
-        for bits in widths.iter().map(|w| w.bits().to_string()) {
-            assert!(message.contains(&bits), "{message:?} lacks width {bits}");
-        }
+        let got = panic_message(|| _ = build(&mut m));
+        assert_eq!(got.as_ref(), Some(&message));
     }
 }
 
@@ -770,15 +767,14 @@ fn misuse_panics() {
         ("count_ones", |m, _, x| _ = m.count_ones(x, width(1))),
         ("constraint", |m, _, x| _ = m.constraint(x)),
     ];
-    let panics = |action: &mut dyn FnMut()| catch_unwind(AssertUnwindSafe(action)).is_err();
     for (name, use_foreign) in uses {
-        let mut action = || {
+        let action = || {
             let mut m = ModelBuilder::new();
             let own = m.variable(width(1)).expr();
             use_foreign(&mut m, own, foreign);
         };
         assert!(
-            panics(&mut action),
+            panic_message(action).is_some(),
             "ModelBuilder::{name} takes a foreign expression"
         );
     }
@@ -787,10 +783,13 @@ fn misuse_panics() {
     m.variable(width(8));
     let never = m.constant(width(1), 0);
     m.constraint(never);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let wrong: [&[u64]; 6] = [&[], &[0], &[0, 0, 0], &[16, 0], &[0, 256], &[0, u64::MAX]];
     for values in wrong {
-        let mut action = || _ = model.accepts(values);
-        assert!(panics(&mut action), "accepts({values:?}) does not panic");
+        let action = || _ = model.accepts(values);
+        assert!(
+            panic_message(action).is_some(),
+            "accepts({values:?}) does not panic"
+        );
     }
 }

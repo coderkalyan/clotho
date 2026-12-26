@@ -218,7 +218,7 @@ fn declared_values_in_many_ranges_are_equally_likely() {
     ranges.extend([201..=201, 231..=231, 255..=255]);
     let mut m = ModelBuilder::new();
     m.variable_in(Width::new(8).unwrap(), &ranges);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let request = Request {
         values: &[Value::Random],
         enabled: &[],
@@ -274,7 +274,7 @@ fn long_lists_of_declared_values_never_miss() {
         let values = labels(count);
         let mut m = ModelBuilder::new();
         m.variable_in(Width::new(32).unwrap(), &singles(&values));
-        check_listed(&m.finish().unwrap(), 0, &values);
+        check_listed(&m.finish(), 0, &values);
     }
 }
 
@@ -294,7 +294,7 @@ fn several_lists_on_one_variable_never_miss() {
     let second = m.inside(x, &third);
     m.constraint(second);
     let expected: Vec<u64> = values.iter().copied().step_by(6).collect();
-    check_listed(&m.finish().unwrap(), 2, &expected);
+    check_listed(&m.finish(), 2, &expected);
 }
 
 /// The list is restricted to what else narrowing knows about the variable: here its
@@ -310,7 +310,7 @@ fn a_long_list_is_restricted_to_the_narrowed_values() {
     let odd = m.equal(low, one);
     m.constraint(odd);
     let expected: Vec<u64> = values.iter().copied().filter(|v| v % 2 == 1).collect();
-    check_listed(&m.finish().unwrap(), 1, &expected);
+    check_listed(&m.finish(), 1, &expected);
 }
 
 /// Checks every try of the one group of a model whose variables are all random, and
@@ -323,7 +323,7 @@ fn check_computed(width: u32, variables: usize, constrain: Constrain) -> (usize,
     for &constraint in &constraints {
         m.constraint(constraint);
     }
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let values = vec![Value::Random; variables];
     let enabled = vec![true; constraints.len()];
     let request = Request {
@@ -502,7 +502,7 @@ fn the_exact_check_finds_faults() {
     let second = m.less(b, c);
     m.constraint(first);
     m.constraint(second);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let request = Request {
         values: &[Value::Random; 3],
         enabled: &[true, true],
