@@ -284,6 +284,12 @@ OPCODE(TaskCallVirtual,       "task_call_virtual",        CallVirtual, fx::enabl
 OPCODE(Loop,                  "loop",                     Extra,       fx::synth,   ty::none,      LoopInfo)
 OPCODE(Break,                 "break",                    None,        fx::synth,   ty::none)
 OPCODE(Continue,              "continue",                 None,        fx::synth,   ty::none)
+// A body in which a failed check (a null handle, an invalid index; FaultKind lists them) reports
+// nothing and ends nothing: control goes to the end of the region and the rest of the body does
+// not run. The value is the FaultKind, None when the body ran to its end. It catches nothing in a
+// function the body calls. Nothing defined in the body is used outside it; results leave through
+// stores, which may not happen, like a store in one arm of a `cond`.
+OPCODE(Attempt,               "attempt",                  Extra,       fx::none,    ty::i32,       AttemptInfo)
 // A block some `disable` targets. Neither it nor the disable ops are synthesizable: the
 // legalizer's guard narrowing models only Break and Continue, so claiming it would under-guard the
 // stores after a disable.
@@ -494,6 +500,10 @@ OPCODE(ObjRandSeed,           "obj_rand_seed",            Binary,      fx::none,
 // op is the property's used-this-cycle bitmap: picks a clear bit and sets it, clearing the bitmap
 // when full, so each cycle is a permutation (LRM 18.6).
 OPCODE(RandcNext,             "randc_next",               OpExtra,     fx::none,    ty::i32,       RandcInfo)
+// The session of a randomize() call over the objects its rand handles reach (RandOp). The
+// state is the runtime's, not the frame's.
+OPCODE(RandQuery,             "rand_query",               Extra,       fx::none,    ty::custom,    RandInfo)
+OPCODE(RandCtl,               "rand_ctl",                 Extra,       fx::none,    ty::none,      RandInfo)
 
 // -- The `process` class (LRM 9.7) --
 // All block thunk elision: each needs the calling thread's control block, which a thunk group does

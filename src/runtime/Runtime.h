@@ -572,6 +572,10 @@ typedef struct rt_ref_witness {
 // stamps.
 void rt_ref_check(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel);
 
+// 1 if a level of the chain is no longer current. Reports nothing of it: an `attempt` body is
+// left instead. An epoch that ran backwards ends the run, as in rt_ref_check.
+int rt_ref_moved(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel);
+
 // -- Tagged-union member access inconsistent with the current tag (LRM 11.9) --
 
 // The site of one guarded tagged-union member access, emitted by the backend as
@@ -1265,6 +1269,32 @@ void rt_urandom_seed(uint64_t* state, uint64_t seed);
 // randc site.
 uint32_t rt_randc_next(uint64_t* seen, uint32_t nvals, uint64_t* rng);
 
+// -- randomize() sessions (LRM 18.5.8, Randomize.cpp) --
+//
+// One per call of randomize() that reaches objects through handles or has arguments, and
+// per std::randomize of class handles; the token is its depth among the calls in
+// progress. `key` identifies a random variable of an object: twice its ordinal, plus 1
+// for a static one. The code that begins a session ends it.
+uint64_t rt_rand_begin(const uint64_t* names, uint64_t object, uint64_t* rng);
+uint64_t rt_rand_begin_scope(uint64_t seed);
+void     rt_rand_root(uint64_t session, uint64_t object);
+uint64_t rt_rand_next(uint64_t session);
+uint64_t rt_rand_ask(uint64_t session);
+uint64_t rt_rand_key(uint64_t session);
+uint64_t rt_rand_index(uint64_t session);
+void     rt_rand_answer(uint64_t session, uint64_t object);
+uint64_t rt_rand_hook(uint64_t session);
+uint64_t rt_rand_rewalk(uint64_t session);
+uint64_t rt_rand_at(uint64_t session, uint64_t index);
+void     rt_rand_link(uint64_t session, uint64_t object, uint32_t key, uint64_t index);
+uint64_t rt_rand_named(uint64_t session, uint64_t object);
+uint64_t rt_rand_names(uint64_t session, uint32_t shared, uint32_t index);
+void     rt_rand_leave_out(uint64_t session, const void* variable);
+uint64_t rt_rand_left_out(uint64_t session, const void* variable);
+uint64_t rt_rand_take(uint64_t session, const void* variable);
+void     rt_rand_swap(uint64_t session, uint64_t* rng);
+void     rt_rand_end(uint64_t session);
+
 // -- Plusargs (LRM §21.6) --
 //
 // Command-line arguments prefixed with `+` (everything after the leading `+`
@@ -1875,6 +1905,10 @@ void* rt_assoc_default_ptr(rt_assoc* h, const rt_elem_ops* ops, int given, const
 
 // a.exists(key) -> 0/1 (LRM 7.9.1).
 int rt_assoc_exists(rt_assoc* h, const uint8_t* kptr, uint32_t klen);
+
+// 1 if the array has a default a literal gave it (LRM 7.9.11). The default rt_assoc_default_ptr
+// makes for reads of absent event entries is not one.
+int rt_assoc_default_given(const rt_assoc* h);
 
 // a.delete(key): remove one entry if present (LRM 7.9.2). Idempotent.
 void rt_assoc_delete_key(rt_assoc* h, const rt_elem_ops* ops, const uint8_t* kptr, uint32_t klen);

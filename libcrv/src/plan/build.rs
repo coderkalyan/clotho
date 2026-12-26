@@ -11,14 +11,11 @@ use smallvec::SmallVec;
 
 use super::computed::{self, Computation, Needs};
 use super::direct::{Cuts, Unique};
+use super::weight::Weight;
 use super::{Parts, Plan, Step, count_of, parts};
 use crate::model::{Expr, Model, Node, UnaryOperator};
 use crate::narrow::{Group, Narrowed};
 use crate::set::{Range, overlaps};
-
-/// The most variables of a `unique` whose step costs little enough to be used
-/// whatever it saves.
-const CHEAP_UNIQUE: usize = 16;
 
 /// A plan being built.
 pub(super) struct Builder<'a> {
@@ -204,6 +201,8 @@ impl<'a> Builder<'a> {
         uniques: Vec<Vec<usize>>,
         computations: &[Option<Computation>],
     ) -> Option<()> {
+        // What drawing apart costs for the steps that are left out.
+        let mut left_out = (Weight::ONE, Weight::ONE);
         for mut at in uniques {
             at.retain(|&at| !self.claimed[at] && computations[at].is_none());
             at.sort_unstable();
@@ -218,10 +217,10 @@ impl<'a> Builder<'a> {
                 )
             });
             let unique = Unique::new(members.collect())?;
-            // A try of the step costs the square of the number of variables, so for
-            // many it has to save tries: plain draws that hardly ever collide are
-            // cheaper, and the check finds the rest.
-            if at.len() > CHEAP_UNIQUE && !unique.narrows() {
+            // A try of the step costs the square of the number of variables, so it
+            // has to save tries: otherwise plain draws are cheaper, and the check
+            // finds the collisions.
+            if !unique.narrows(&mut left_out) {
                 continue;
             }
             at.iter().for_each(|&at| self.claimed[at] = true);
