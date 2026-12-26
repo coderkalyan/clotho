@@ -490,11 +490,13 @@ std::optional<VifClockVar> Lowerer::vif_clockvar(const slang::ast::ClockVarSymbo
 ir::Place Lowerer::vif_null_place(const slang::ast::Type& type, hir::Builder& b, ir::SourceLoc l) {
     const std::string banner = banner_at(cur_range_.start());
     emit_report(b,
-               static_cast<uint32_t>(ir::Severity::Fatal),
-               banner_at(cur_range_.start()),
-               "use of a null virtual interface",
-               {},
-               l);
+                static_cast<uint32_t>(ir::Severity::Fatal),
+                banner_at(cur_range_.start()),
+                "use of a null virtual interface",
+                {},
+                l,
+                /*defer=*/0,
+                ir::FaultKind::NullHandle);
     b.finish(banner + "virtual interface", 1, l);
     return b.signal(declare_temp(lower_type(type), "vif_null"), l);
 }

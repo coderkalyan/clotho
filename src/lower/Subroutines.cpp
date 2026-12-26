@@ -1150,6 +1150,9 @@ void Lowerer::collect_dpi_exports(const slang::ast::Compilation& comp, bool coll
         module_.dpi_exports.push_back(ir::DpiExport{ id, d.cid, std::move(arg_cts), std::move(arg_dirs), ret_ct,
                                                      is_task, dpi_scope_text(*sub.getParentScope()) });
     }
+    // An exported body built above can lay out a class first, and this runs after
+    // the top's own drain.
+    drain_pending_bodies();
 }
 
 // Point the delay / $time multipliers at `scope`'s effective timescale
@@ -1343,14 +1346,7 @@ ir::FunctionId Lowerer::function_id(const SubroutineSymbol& sub) {
 // delegation sets it: a constant fold inside the body resolves against it, and at
 // drain time the scope we were lowering when the body was reserved is long gone.
 void Lowerer::build_reserved_body(const SubroutineSymbol& sub, ir::FunctionId id) {
-    const Restore<const Scope*> scope(scope_, sub.getParentScope());
-    const Restore<uint64_t>     mul(time_mul_);
-    const Restore<uint64_t>     prec(prec_over_tick_);
-    if (tick_fs_ != 0) {
-        if (const Scope* decl = sub.getParentScope()) {
-            apply_time_scale(*decl);
-        }
-    }
+    const DeclScope decl(*this, sub.getParentScope());
     if (sub.subroutineKind == SubroutineKind::Task) {
         build_task(sub, id);
     } else {

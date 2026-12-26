@@ -74,6 +74,11 @@ inline constexpr std::string_view encoding_violation_flag = "--clotho-encoding-v
 // source file's text as the offending line (xz_audit_test.cpp).
 inline constexpr std::string_view xz_audit_violation_flag = "--clotho-xz-audit-violation";
 
+// The argument that makes the test binary run run_attempt_callee (attempt_test.cpp), a design
+// built by hand whose run a fatal error ends. The file that follows is not read.
+inline constexpr std::string_view attempt_callee_flag = "--clotho-attempt-callee";
+int                               run_attempt_callee();
+
 // The argument that puts the test binary into config-matrix child mode: lower one
 // design and simulate it under the configuration variant its next argument names
 // (ConfigMatrix.h spawns it, test_main.cpp implements it).

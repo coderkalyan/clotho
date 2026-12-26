@@ -59,15 +59,21 @@ impl Unique {
         Some(Unique { members })
     }
 
-    /// Whether taking the values from what is left has at most half the `U` of
-    /// drawing each variable from its set.
-    pub(super) fn narrows(&self) -> bool {
-        let (mut left, mut apart) = (Weight::ONE, Weight::ONE);
+    /// Whether leaving this step out, as well as those of `left_out`, would at least
+    /// double `U`. If not, this step is added to them: `left_out` holds the `U` of
+    /// the steps left out and that of drawing their variables from their sets. So
+    /// all steps that are left out together less than double the tries.
+    pub(super) fn narrows(&self, left_out: &mut (Weight, Weight)) -> bool {
+        let (mut left, mut apart) = *left_out;
         for member in &self.members {
             left = left.times(member.choices);
             apart = apart.times(count_of(&member.parts));
         }
-        left.times(2) <= apart
+        if left.times(2) <= apart {
+            return true;
+        }
+        *left_out = (left, apart);
+        false
     }
 
     /// The number of choices of each member.

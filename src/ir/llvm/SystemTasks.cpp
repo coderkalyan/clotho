@@ -334,7 +334,7 @@ void BodyEmitter::emit_finish_exit() {
                 deinit_body_strings();
                 b_.CreateRetVoid();
             }
-            b_.CreateBr(member_.finish_bb);
+            b_.CreateBr(leave_blocks(0, member_.finish_bb));
         }
         return;
     }
@@ -414,6 +414,11 @@ static_assert(static_cast<int>(Severity::Info) == RT_SEVERITY_INFO &&
 // Banner pieces are joined by the runtime only when the report fires.
 void BodyEmitter::lower_severity(Index i) {
     const auto        info   = ir_->extra_data<SeverityInfo>(ir_->payload(i).extra);
+    // A check written out as a report: in an `attempt` body it always fails. The report is still
+    // lowered, in code that does not run, for what follows it uses its values.
+    if (info.fault != FaultKind::None) {
+        check_attempt(info.fault, [&] { return b_.getFalse(); });
+    }
     const std::string banner = ir_->extra_bytes(info.banner, info.banner_len);
     const std::string tail   = ir_->extra_bytes(info.tail, info.tail_len);
     const std::string fmt    = ir_->extra_bytes(info.fmt, info.fmt_len);
@@ -526,6 +531,112 @@ llvm::Value* BodyEmitter::cover_type_value(uint32_t t) {
     }
     design_.taint("names a covergroup type of another instance");
     return b_.getInt32(t);
+}
+
+// A step of a randomize() session: a call into runtime/Randomize.cpp.
+void BodyEmitter::lower_rand(Index i) {
+    const auto                   info = ir_->extra_data<RandInfo>(ir_->payload(i).extra);
+    const std::span<const Index> args = ir_->region(info.args);
+    const auto                   word = [&](size_t k) { return cast(must_of(args[k]), 64, false); };
+    const auto                   u32  = [&](size_t k) { return cast(must_of(args[k]), 32, false); };
+    const auto                   addr = [&](size_t k) { return slot_ptr(place(args[k], Access::Create).unguarded()); };
+    const auto                   call = [&](llvm::FunctionCallee f, llvm::ArrayRef<llvm::Value*> a) {
+        llvm::Value* const result = b_.CreateCall(f, a);
+        if (ir_->tag(i) == Inst::Tag::RandQuery) {
+            set_value(i, two_val(result));
+        }
+        return result;
+    };
+    // Every exit ends the session until its End (leave_blocks).
+    const auto begin = [&](llvm::FunctionCallee f, llvm::ArrayRef<llvm::Value*> a) {
+        llvm::AllocaInst* const token = entry_alloca(b_.getInt64Ty(), "rand.session");
+        LlvmBuilder             ab(token->getParent(), std::next(token->getIterator()));
+        ab.CreateStore(ab.getInt64(0), token);
+        b_.CreateStore(call(f, a), token);
+        open_sessions_.push_back({ .token = token });
+    };
+    switch (info.op) {
+        case RandOp::Names: {
+            std::vector<llvm::Constant*> words;
+            words.reserve(args.size());
+            for (size_t k = 0; k < args.size(); ++k) {
+                words.push_back(llvm::cast<llvm::Constant>(word(k)));
+            }
+            auto* const type  = llvm::ArrayType::get(b_.getInt64Ty(), words.size());
+            auto* const table = new llvm::GlobalVariable(env_->llmod,
+                                                         type,
+                                                         /*isConstant=*/true,
+                                                         llvm::GlobalValue::PrivateLinkage,
+                                                         llvm::ConstantArray::get(type, words),
+                                                         "rand.names");
+            set_value(i, two_val(b_.CreatePtrToInt(table, b_.getInt64Ty())));
+            return;
+        }
+        case RandOp::Begin:
+            begin(RUNTIME_FN(rt_rand_begin), { b_.CreateIntToPtr(word(0), raw_ptr_ty()), word(1), addr(2) });
+            return;
+        case RandOp::BeginScope:
+            begin(RUNTIME_FN(rt_rand_begin_scope), { word(0) });
+            return;
+        case RandOp::End:
+            assert(!open_sessions_.empty() && "a session is open");
+            emit_rand_end(word(0));
+            b_.CreateStore(b_.getInt64(0), open_sessions_.back().token);
+            open_sessions_.pop_back();
+            return;
+        case RandOp::Next:
+            call(RUNTIME_FN(rt_rand_next), { word(0) });
+            return;
+        case RandOp::Ask:
+            call(RUNTIME_FN(rt_rand_ask), { word(0) });
+            return;
+        case RandOp::Key:
+            call(RUNTIME_FN(rt_rand_key), { word(0) });
+            return;
+        case RandOp::Index:
+            call(RUNTIME_FN(rt_rand_index), { word(0) });
+            return;
+        case RandOp::Hook:
+            call(RUNTIME_FN(rt_rand_hook), { word(0) });
+            return;
+        case RandOp::Rewalk:
+            call(RUNTIME_FN(rt_rand_rewalk), { word(0) });
+            return;
+        case RandOp::At:
+            call(RUNTIME_FN(rt_rand_at), { word(0), word(1) });
+            return;
+        case RandOp::Named:
+            call(RUNTIME_FN(rt_rand_named), { word(0), word(1) });
+            return;
+        case RandOp::NameWord:
+            call(RUNTIME_FN(rt_rand_names), { word(0), u32(1), u32(2) });
+            return;
+        case RandOp::LeftOut:
+            call(RUNTIME_FN(rt_rand_left_out), { word(0), addr(1) });
+            return;
+        case RandOp::Take:
+            call(RUNTIME_FN(rt_rand_take), { word(0), addr(1) });
+            return;
+        case RandOp::Root:
+            call(RUNTIME_FN(rt_rand_root), { word(0), word(1) });
+            return;
+        case RandOp::Link:
+            call(RUNTIME_FN(rt_rand_link), { word(0), word(1), u32(2), word(3) });
+            return;
+        case RandOp::Answer:
+            call(RUNTIME_FN(rt_rand_answer), { word(0), word(1) });
+            return;
+        case RandOp::LeaveOut:
+            call(RUNTIME_FN(rt_rand_leave_out), { word(0), addr(1) });
+            return;
+        case RandOp::SwapRng:
+            call(RUNTIME_FN(rt_rand_swap), { word(0), addr(1) });
+            return;
+    }
+}
+
+void BodyEmitter::emit_rand_end(llvm::Value* session) {
+    b_.CreateCall(RUNTIME_FN(rt_rand_end), { session });
 }
 
 void BodyEmitter::lower_cover_query(Index i) {
