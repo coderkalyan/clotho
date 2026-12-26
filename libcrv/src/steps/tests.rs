@@ -1471,3 +1471,36 @@ fn a_random_weight_over_a_factor_does_not_fail_the_call() {
         assert!(solver.model().accepts(&values), "{values:?}");
     }
 }
+
+/// A condition that is drawn true with the expression stays true, also where a bound
+/// is solved after the expression: `if (g) x dist {[1:b] := 6}; solve g, x before v`
+/// gives each pair of `g` and `x` the same share.
+#[test]
+fn a_condition_drawn_before_a_late_bound_is_kept() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let g = m.variable(width(1));
+    let x = m.variable(width(2));
+    let b = m.variable(width(2)).expr();
+    let v = m.variable(width(1));
+    let one = number(&mut m, 2, 1);
+    let weight = number(&mut m, 4, 6);
+    let items = [DistItem {
+        range: DistRange::Values { low: one, high: b },
+        weight,
+        per: Per::Value,
+    }];
+    m.dist(block, Some(g.expr()), x.expr(), &items);
+    m.solve_before(block, &[g, x], &[v]);
+    let share = 1.0 / 7.0;
+    let expected: [(&[u64], f64); 7] = [
+        (&[0, 0], share),
+        (&[0, 1], share),
+        (&[0, 2], share),
+        (&[0, 3], share),
+        (&[1, 1], share),
+        (&[1, 2], share),
+        (&[1, 3], share),
+    ];
+    check_probabilities(m, &[0, 1], &expected);
+}

@@ -338,9 +338,21 @@ impl<'a, C: Choose> Drawing<'a, C> {
         }
         let expr = value(self.solution, choice.expr);
         let only = Domain::only(model.width(choice.expr), expr);
-        let Some(fixed) = self.required(state, choice.expr, &only) else {
+        let Some(mut fixed) = self.required(state, choice.expr, &only) else {
             return Drawn::NoSolution;
         };
+        // A condition that was drawn with the expression stays as drawn, or drawing
+        // it again would take some of the cases in which it holds for others.
+        let drawn = early
+            .iter()
+            .find(|&&(part, _)| Some(part) == choice.guard());
+        if let Some(&(guard, value)) = drawn {
+            let only = Domain::only(model.width(guard), value);
+            let Some(required) = self.required(&fixed, guard, &only) else {
+                return Drawn::NoSolution;
+            };
+            fixed = required;
+        }
         // Under a condition that the value drawn has as false, there is nothing to
         // weigh.
         let holds = choice
