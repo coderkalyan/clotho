@@ -64,7 +64,26 @@ pub(crate) fn gaps(ranges: &[Range], max: u64) -> impl Iterator<Item = Range> {
         .map(|(low, high)| Range { low, high })
 }
 
-type Ranges = SmallVec<[Range; 2]>;
+/// The values that are in both lists, each sorted and disjoint.
+pub(crate) fn overlaps(first: &[Range], second: &[Range]) -> Ranges {
+    let (mut i, mut j) = (0, 0);
+    let mut overlaps = Ranges::new();
+    while let (Some(a), Some(b)) = (first.get(i), second.get(j)) {
+        let (low, high) = (a.low.max(b.low), a.high.min(b.high));
+        if low <= high {
+            overlaps.push(Range { low, high });
+        }
+        // The range that ends first overlaps no later range of the other list.
+        if a.high < b.high {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    overlaps
+}
+
+pub(crate) type Ranges = SmallVec<[Range; 2]>;
 
 /// A set of values of one width. Sets with the same members can differ in their ranges and known
 /// bits, and `==` compares those.
@@ -363,22 +382,7 @@ impl Set {
 
     /// The members that lie in one of `theirs_ranges` and have the known bits.
     fn intersect_sorted(&self, theirs_ranges: &[Range], zeros: u64, ones: u64) -> Set {
-        let mut overlaps = Ranges::new();
-        let (mut mine, mut theirs) = (0, 0);
-        while mine < self.ranges.len() && theirs < theirs_ranges.len() {
-            let (first, second) = (self.ranges[mine], theirs_ranges[theirs]);
-            let low = first.low.max(second.low);
-            let high = first.high.min(second.high);
-            if low <= high {
-                overlaps.push(Range { low, high });
-            }
-            // The range that ends first overlaps no later range of the other set.
-            if first.high < second.high {
-                mine += 1;
-            } else {
-                theirs += 1;
-            }
-        }
+        let overlaps = overlaps(&self.ranges, theirs_ranges);
         let max = self.width.max_value();
         let (zeros, ones) = (self.zeros | zeros, self.ones | ones);
         let mut ranges = matching_ranges(max, zeros, ones, overlaps);
