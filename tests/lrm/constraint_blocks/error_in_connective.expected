@@ -1,0 +1,8 @@
+equal 1 y=3
+plain 1 y=3
+guarded 1 y=3
+in set 1 y=3
+concatenation 1 y=3
+arm 1 y=3
+no condition 0
+no condition, random arms 0

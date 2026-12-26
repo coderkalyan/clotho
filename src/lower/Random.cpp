@@ -1881,6 +1881,9 @@ ir::FunctionId Lowerer::rand_finish(ir::Ref any_ref) {
     const ir::Ref u64 = make_int_type(64, false);
     hir::Builder  b(module_);
     emit_rand_all(any_ref, kRandStepAssign, b);
+    if (design_solves()) {
+        emit_rand_all(any_ref, kRandStepRefs, b);
+    }
     emit_rand_all(any_ref, kRandStepPost, b);
     rand_finish_ = add_rand_glue("$rand.finish", { u64, any_ref, u64 }, b);
     return *rand_finish_;
@@ -1891,6 +1894,7 @@ ir::FunctionId Lowerer::rand_assign_all(ir::Ref any_ref) {
         const ir::Ref u64 = make_int_type(64, false);
         hir::Builder  b(module_);
         emit_rand_all(any_ref, kRandStepAssign, b);
+        emit_rand_all(any_ref, kRandStepRefs, b);
         rand_assign_all_ = add_rand_glue("$rand.assign", { u64, any_ref, u64 }, b);
     }
     return *rand_assign_all_;
@@ -1926,44 +1930,20 @@ void Lowerer::emit_rand_all(ir::Ref any_ref, uint64_t step, hir::Builder& b) {
 // `$rand.solve(session) -> int`: between the two, the constraints of every object
 // gathered, before any value is stored:
 //
-//   for (o of the call) if (!o.solve) return 0;
-//   return 1;
+//   for (o of the call) o.describe;
+//   return solve();
 ir::FunctionId Lowerer::rand_solve(ir::Ref any_ref) {
     if (rand_solve_) {
         return *rand_solve_;
     }
-    const ir::Ref       u64 = make_int_type(64, false);
-    const ir::Ref       i32 = make_int_type(32, false);
-    const ir::SourceLoc l{};
-    const ir::FunctionId sig = iface_rand_sig(any_ref, /*ops=*/false);
-    hir::Builder        b(module_);
-    const auto          word    = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
-    const auto          result  = [&](uint64_t v) { return b.constant(module_.pool.put_int(i32, v), l); };
-    const auto          session = [&] { return b.load(b.local(0, u64, l), l); };
-    const auto          object  = [&] { return b.local(1, any_ref, l); };
-    const auto          index   = [&] { return b.local(2, u64, l); };
-    b.assign(index(), word(0), l);
-    b.open_region();
-    const std::array<ir::Operand, 2> at{ session(), b.load(index(), l) };
-    b.assign(object(), b.rand_query(ir::RandOp::At, at, any_ref, l), l);
-    const ir::Index more =
-      b.binary(hir::Inst::Tag::Ne, b.load(object(), l), b.constant(module_.pool.put_int(any_ref, 0), l), l);
-    const ir::ExtraSlice cond = b.close_region();
-    b.open_region();
-    const std::array<ir::Operand, 3> args{ b.load(object(), l), session(), word(kRandStepSolve) };
-    const ir::Index ok = ir::as_value(b.call_virtual(sig, /*slot=*/0, any_ref, args, l, ir::kAnyClass));
-    b.open_region();
-    b.ret(result(0), l);
-    const ir::ExtraSlice failed = b.close_region();
-    b.open_region();
-    const ir::ExtraSlice solved = b.close_region();
-    b.cond(b.binary(hir::Inst::Tag::Eq, ok, result(0), l), failed, solved, l);
-    const ir::ExtraSlice body = b.close_region();
-    b.open_region();
-    b.assign(index(), b.binary(hir::Inst::Tag::Add, b.load(index(), l), word(1), l), l);
-    const ir::ExtraSlice step = b.close_region();
-    b.loop(cond, more, body, step, /*bottom_test=*/false, l);
-    b.ret(result(1), l);
+    const ir::Ref                    u64 = make_int_type(64, false);
+    const ir::Ref                    i32 = make_int_type(32, false);
+    const ir::SourceLoc              l{};
+    hir::Builder                     b(module_);
+    const std::array<ir::Operand, 1> session{ b.load(b.local(0, u64, l), l) };
+    b.rand_ctl(ir::RandOp::CrvDescribe, session, l);
+    emit_rand_all(any_ref, kRandStepSolve, b);
+    b.ret(b.convert(b.rand_query(ir::RandOp::CrvSolveAll, session, u64, l), i32, false, l), l);
     rand_solve_ = add_rand_glue("$rand.solve", { u64, any_ref, u64 }, b, i32);
     return *rand_solve_;
 }
@@ -1983,10 +1963,9 @@ ir::FunctionId Lowerer::rand_driver(ir::Ref any_ref) {
         return b.call(id, session, l);
     };
     half(gather);
-    ir::Ref result = ir::Ref::Invalid;
+    const ir::Ref result = make_int_type(32, false);
     if (design_solves()) {
         // A call whose constraints cannot be satisfied stores nothing (LRM 18.6.3).
-        result                 = make_int_type(32, false);
         const ir::Index solved = ir::as_value(half(rand_solve(any_ref)));
         const ir::Index none   = b.constant(module_.pool.put_int(result, 0), l);
         b.open_region();
@@ -1997,9 +1976,7 @@ ir::FunctionId Lowerer::rand_driver(ir::Ref any_ref) {
         b.cond(b.binary(hir::Inst::Tag::Eq, solved, none, l), failed, go_on, l);
     }
     half(finish);
-    if (design_solves()) {
-        b.ret(b.constant(module_.pool.put_int(result, 1), l), l);
-    }
+    b.ret(b.constant(module_.pool.put_int(result, 1), l), l);
     rand_driver_ = add_rand_glue("$rand.drive", { u64 }, b, result);
     return *rand_driver_;
 }
@@ -2267,16 +2244,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         if (has_handles) {
             begin();
             const std::array<ir::Operand, 1> drive{ session() };
-            // In a design with constraints the call can fail, and the driver says.
-            if (design_solves()) {
-                const ir::Index result = ir::as_value(b.call(rand_driver(class_ref), drive, l));
-                end();
-                b.ret(result, l);
-                return;
-            }
-            b.call(rand_driver(class_ref), drive, l);
+            const ir::Index result = ir::as_value(b.call(rand_driver(class_ref), drive, l));
             end();
-            one_result();
+            b.ret(result, l);
             return;
         }
         when(step_is(hir::Inst::Tag::Eq, kRandStepStartNamed), [&] {
@@ -2387,10 +2357,14 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // the call has no session of its own to drive. A call that cannot satisfy the
     // constraints ends, with nothing stored and no post_randomize (LRM 18.6.3).
     std::vector<std::vector<std::optional<uint32_t>>> solved(rd.props.size());
+    std::vector<RefStore>                             refs;
+    if (!rd.blocks.empty() && !design_solves()) {
+        internal_error("internal: a class with constraint blocks in a design found to have none");
+    }
     if (design_solves()) {
         // Inline constraints leave a variable that only they read to be chosen or not as
         // this object says.
-        const bool actives = design_inlines() && !std::ranges::all_of(rd.props, is_handle);
+        const bool actives = std::ranges::any_of(rd.props, [&](const RandProp& p) { return has_rand_values(p); });
         if (!rd.blocks.empty() || actives) {
             const ir::Index in_turn = step_is(hir::Inst::Tag::Eq, kRandStepSolve);
             const ir::Index here =
@@ -2400,38 +2374,37 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
             when(here, [&] {
                 const Random random = random_variables(is_value);
                 if (actives) {
-                    when(step_is(hir::Inst::Tag::Eq, kRandStepSolve), [&] {
-                        for (const RandProp& p : rd.props) {
-                            if (!has_rand_values(p)) {
-                                continue;
-                            }
-                            const RandShape shape  = rand_shape(p.sym->getType());
-                            const auto      report = [&](ir::Index first, ir::Index bits) {
-                                const std::array<ir::Operand, 4> args{
-                                    session(),
-                                    b.constant(module_.pool.put_int(i32, rand_key(p.ordinal, !p.fields)), l),
-                                    first,
-                                    bits
-                                };
-                                b.rand_ctl(ir::RandOp::CrvActive, args, l);
-                            };
-                            if (shape.count == 1) {
-                                report(word(0), element_random(p, random, word(0)));
-                                continue;
-                            }
-                            for (uint64_t w = 0; w < (shape.count + 63) / 64; ++w) {
-                                const RandPlaces places = rand_places(p, rd, *block, class_ref, b, l);
-                                const ir::Index  modes  = get_modes(
-                                  mode_at(places.modes, places.mode_words, word(places.mode_bit + w * 64), b, l), b, l);
-                                const ir::Index bits = b.select(
-                                  is_nonzero(random.applies),
-                                  b.select(is_nonzero(named(p, random)), word(~uint64_t{ 0 }), word(0), l),
-                                  in_call_modes(p, random, modes),
-                                  l);
-                                report(word(w), bits);
-                            }
+                    for (const RandProp& p : rd.props) {
+                        if (!has_rand_values(p)) {
+                            continue;
                         }
-                    });
+                        const RandShape shape  = rand_shape(p.sym->getType());
+                        const auto      report = [&](ir::Index first, ir::Index bits) {
+                            const std::array<ir::Operand, 5> args{
+                                session(),
+                                b.constant(module_.pool.put_int(i32, rand_key(p.ordinal, !p.fields)), l),
+                                first,
+                                bits,
+                                self
+                            };
+                            b.rand_ctl(ir::RandOp::CrvActive, args, l);
+                        };
+                        if (shape.count == 1) {
+                            report(word(0), element_random(p, random, word(0)));
+                            continue;
+                        }
+                        for (uint64_t w = 0; w < (shape.count + 63) / 64; ++w) {
+                            const RandPlaces places = rand_places(p, rd, *block, class_ref, b, l);
+                            const ir::Index  modes  = get_modes(
+                              mode_at(places.modes, places.mode_words, word(places.mode_bit + w * 64), b, l), b, l);
+                            const ir::Index bits = b.select(
+                              is_nonzero(random.applies),
+                              b.select(is_nonzero(named(p, random)), word(~uint64_t{ 0 }), word(0), l),
+                              in_call_modes(p, random, modes),
+                              l);
+                            report(word(w), bits);
+                        }
+                    }
                 }
                 if (rd.blocks.empty()) {
                     return;
@@ -2447,6 +2420,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                   },
                   b);
                 solved = std::move(solve.variables);
+                refs   = std::move(solve.refs);
                 when(b.binary(hir::Inst::Tag::Eq, solve.ok, word(0), l),
                      [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
             });
@@ -2505,8 +2479,8 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 }
             };
             when(is_nonzero(on), [&] {
-                // A static variable that this object solved was claimed by it
-                // (CrvClaim), so it is this object that stores it.
+                // A static variable of the solve is claimed for it, so that an object
+                // whose constraints read it is the one that stores it.
                 if (p->fields || !variables.empty()) {
                     assign();
                     return;
@@ -2521,10 +2495,22 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         swap_rng();
     };
     when(step_is(hir::Inst::Tag::Ne, kRandStepPost), [&] {
-        if (std::ranges::any_of(rd.props, [&](const RandProp& p) { return has_rand_values(p); })) {
-            assign_step();
-        }
+        when(step_is(hir::Inst::Tag::Ne, kRandStepRefs), [&] {
+            if (std::ranges::any_of(rd.props, [&](const RandProp& p) { return has_rand_values(p); })) {
+                assign_step();
+            }
+        });
     });
+    // What only this object's part declared, after every object has its draws: its
+    // own turn of a session, or here if the call has none.
+    if (!refs.empty()) {
+        const ir::Index in_turn = step_is(hir::Inst::Tag::Eq, kRandStepRefs);
+        const ir::Index here =
+          has_handles ? in_turn
+                      : b.binary(hir::Inst::Tag::Bor, in_turn, step_is(hir::Inst::Tag::ULe, kRandStepStartNamed), l);
+        when(here, [&] { emit_ref_stores(refs, session(), ir::RandOp::CrvTarget, ir::RandOp::CrvResult, b, l); });
+    }
+    when(step_is(hir::Inst::Tag::Eq, kRandStepRefs), one_result);
 
     // Post.
     when(step_is(hir::Inst::Tag::Ne, kRandStepAssign), [&] { emit_rand_hook(clt, "post_randomize", self, b, l); });
@@ -3233,6 +3219,7 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
                     });
                 }
             }
+            emit_ref_stores(block.refs, session, ir::RandOp::CrvHas, ir::RandOp::CrvInline, b, l);
             b.call(rand_post_all(class_ref), token, l);
             b.assign(result.lv(b, l), b.constant(module_.pool.put_int(i32, 1), l), l);
         });
@@ -3419,22 +3406,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
             }
             if (objects) {
                 b.call(rand_assign_all(any_ref), token, l);
-                // The variables of objects that only the inline block constrains.
-                for (const ScopeSolve::Member& member : scope->members) {
-                    when(about(ir::RandOp::CrvHas, member.variable), u64, [&] {
-                        const ir::Ref     ref   = lower_class_type(*member.cls);
-                        const ClassRand   rd    = class_rand_.at(member.cls); // a copy
-                        const RandProp&   p     = rd.props[member.prop];
-                        const RandShape   shape = rand_shape(p.sym->getType());
-                        const ir::Place   body  = b.handle_deref(b.load(member.handle.lv(b, l), l), ref, l);
-                        const ir::Place   place = rand_places(p, rd, body, ref, b, l).value;
-                        const ir::Index   value = b.convert(about(ir::RandOp::CrvInline, member.variable),
-                                                          lower_type(*shape.group_of(member.element).leaf),
-                                                          false,
-                                                          l);
-                        b.assign(rand_element(place, shape, uint64_t{ member.element }, b, l), value, l);
-                    });
-                }
+                emit_ref_stores(scope->refs, session, ir::RandOp::CrvHas, ir::RandOp::CrvInline, b, l);
                 b.call(rand_post_all(any_ref), token, l);
             }
             b.assign(done.lv(b, l), number(1), l);

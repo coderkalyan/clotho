@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::thread;
 
-use super::{Domain, backward, cost, forward, inverse, is_invertible};
+use super::{Domain, backward, cost, factor_of, forward, inverse, is_invertible};
 use crate::evaluate::evaluate;
 use crate::model::{BinaryOperator, Expr, ModelBuilder, Node};
 use crate::set::{MAX_RANGES, Range, Set};
@@ -488,7 +488,7 @@ impl Subject {
             .map(|&w| m.variable(w).expr())
             .collect();
         let expr = (row.2)(&mut m, &operands, width(result_bits));
-        let model = m.finish().unwrap();
+        let model = m.finish();
         assert!(model.node(expr).operands().eq(operands.iter().copied()));
         assert_eq!(model.width(expr), width(result_bits), "{}", row.0);
         Subject {
@@ -1028,6 +1028,37 @@ fn inverses_of_every_row_at_width_64() {
     }
 }
 
+/// The choices give exactly the values that the factor can have, each once.
+#[test]
+fn the_choices_of_a_factor_give_every_value_once() {
+    for bits in 1..=5 {
+        let width = Width::new(bits).unwrap();
+        let values = 0..=width.max_value();
+        for product in values.clone() {
+            for factor in values.clone() {
+                let mut found: Vec<u64> = values
+                    .clone()
+                    .filter_map(|choice| factor_of(product, factor, choice, width))
+                    .collect();
+                found.sort_unstable();
+                let times = |&y: &u64| factor.wrapping_mul(y) & width.max_value() == product;
+                let expected: Vec<u64> = values.clone().filter(times).collect();
+                assert_eq!(found, expected, "{factor} * y == {product} at width {bits}");
+            }
+        }
+    }
+    // At width 64 with no bit free, 1, 63 and all 64.
+    let width = Width::new(64).unwrap();
+    let top = 1 << 63;
+    assert_eq!(factor_of(15, 3, 0, width), Some(5));
+    assert_eq!(factor_of(15, 3, 1, width), None);
+    assert_eq!(factor_of(top, top, 5, width), Some(11));
+    assert_eq!(factor_of(top, top, top - 1, width), Some(u64::MAX));
+    assert_eq!(factor_of(top, top, top, width), None);
+    assert_eq!(factor_of(0, 0, u64::MAX, width), Some(u64::MAX));
+    assert_eq!(factor_of(1, 0, 0, width), None);
+}
+
 /// A product by an odd constant at width 64, and a sum.
 #[test]
 fn inverses_at_width_64() {
@@ -1036,7 +1067,7 @@ fn inverses_at_width_64() {
     let [a, b, c] = [(); 3].map(|()| m.variable(width).expr());
     let product = m.multiply(a, b);
     let sum = m.sum(width, &[a, b, c]);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let mut random = Random(64);
     for _ in 0..1000 {
         let [x, y, z] = [(); 3].map(|()| random.below(u64::MAX));

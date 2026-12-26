@@ -36,6 +36,19 @@ struct ConstraintId {
   std::uint32_t index;
 };
 
+// One item of a distribution: `[low:high] := weight`, `[low:high] :/ weight` or
+// `default :/ weight`. A single value is a range with `low` equal to `high`.
+using DistItem = CrvDistItem;
+inline DistItem per_value(Expr low, Expr high, Expr weight) {
+  return {CRV_DIST_KIND_PER_VALUE, low, high, weight};
+}
+inline DistItem per_range(Expr low, Expr high, Expr weight) {
+  return {CRV_DIST_KIND_PER_RANGE, low, high, weight};
+}
+inline DistItem default_item(Expr weight) {
+  return {CRV_DIST_KIND_DEFAULT, {}, {}, weight};
+}
+
 using Range = CrvRange;
 using SignedRange = CrvSignedRange;
 
@@ -52,6 +65,7 @@ enum class Status : std::uint32_t {
   LimitReached = CRV_STATUS_LIMIT_REACHED,
   InternalError = CRV_STATUS_INTERNAL_ERROR,
   CircularOrder = CRV_STATUS_CIRCULAR_ORDER,
+  InvalidDisable = CRV_STATUS_INVALID_DISABLE,
 };
 
 // A model that a Solver has been given.
@@ -64,6 +78,8 @@ using Link = CrvLink;
 // One of the models that a call solves together, with the call's values for it. It
 // refers to the arrays, which have to be there during the call.
 using Part = CrvPart;
+// A randc variable with what it keeps between calls: {part, variable} at first.
+using Cycle = CrvCycle;
 
 // `values` has one element per variable of the model and `enabled` one per block.
 inline Part part(ModelId model, std::span<const Value> values,
@@ -75,21 +91,23 @@ inline Part part(ModelId model, std::span<const Value> values,
 
 struct SolveResult {
   Status status;
-  // The part with the invalid constraint or the circular order, for those statuses.
+  // The part with the invalid constraint, the circular order or the invalid
+  // `disable soft`, for those statuses.
   std::uint32_t part;
   // The invalid constraint of that part, for that status.
   ConstraintId constraint;
   // If solved, one value per variable of each part, those of the first part first,
   // valid until the next call on the solver.
   std::span<const std::uint64_t> values;
-  // For a circular order, a block of that part with an ordering on the cycle.
+  // For a circular order, a block of that part with an ordering on the cycle; for an
+  // invalid `disable soft`, the block that has it.
   BlockId block;
   // If solved, whether the values may be drawn with other probabilities than the
   // variable orderings ask for. They are legal in any case.
   bool approximate;
 };
 
-// The bytes of a model, or the message of the first error.
+// The bytes of a model, or why the builder cannot be used.
 struct Finished {
   std::optional<std::vector<std::uint8_t>> model;
   std::string error;
@@ -115,6 +133,8 @@ inline Status status(CrvStatus status) {
     return Status::LimitReached;
   case CRV_STATUS_CIRCULAR_ORDER:
     return Status::CircularOrder;
+  case CRV_STATUS_INVALID_DISABLE:
+    return Status::InvalidDisable;
   case CRV_STATUS_INTERNAL_ERROR:
     break;
   }
@@ -123,8 +143,8 @@ inline Status status(CrvStatus status) {
 
 } // namespace detail
 
-// Makes a model. A wrong operand does not stop it: finish reports the first error,
-// and error() tells after which call it arose.
+// Makes a model. A wrong argument breaks the builder: later calls do nothing, finish
+// gives the message, and error() tells after which call it arose.
 class Builder {
 public:
   Builder() : handle_(crv_builder_new()) {}
@@ -227,7 +247,44 @@ public:
                              after.data(), after.size());
   }
 
-  // The first error, or null. The text is valid until finish.
+  // `expr dist { items }`, under `guard` if there is one.
+  ConstraintId dist(BlockId block, Expr expr, std::span<const DistItem> items,
+                    std::optional<Expr> guard = std::nullopt) {
+    return {crv_builder_dist(get(), block.index, guard ? &*guard : nullptr, expr,
+                             items.data(), items.size())};
+  }
+  ConstraintId dist_signed(BlockId block, Expr expr, std::span<const DistItem> items,
+                           std::optional<Expr> guard = std::nullopt) {
+    return {crv_builder_dist_signed(get(), block.index, guard ? &*guard : nullptr, expr,
+                                    items.data(), items.size())};
+  }
+
+  // `soft guard -> condition`; a constraint made later has a higher priority.
+  ConstraintId soft(BlockId block, Expr condition,
+                    std::optional<Expr> guard = std::nullopt) {
+    return {crv_builder_soft(get(), block.index, guard ? &*guard : nullptr, condition)};
+  }
+  ConstraintId soft_dist(BlockId block, Expr expr, std::span<const DistItem> items,
+                         std::optional<Expr> guard = std::nullopt) {
+    return {crv_builder_soft_dist(get(), block.index, guard ? &*guard : nullptr, expr,
+                                  items.data(), items.size())};
+  }
+  ConstraintId soft_dist_signed(BlockId block, Expr expr,
+                                std::span<const DistItem> items,
+                                std::optional<Expr> guard = std::nullopt) {
+    return {crv_builder_soft_dist_signed(get(), block.index,
+                                         guard ? &*guard : nullptr, expr,
+                                         items.data(), items.size())};
+  }
+  // `disable soft` of each of `variables`.
+  void disable_soft(BlockId block, std::span<const Variable> variables,
+                    std::optional<Expr> guard = std::nullopt) {
+    crv_builder_disable_soft(get(), block.index, guard ? &*guard : nullptr,
+                             variables.data(), variables.size());
+  }
+
+  // Why the builder cannot be used, or null if it can. The text is valid while the
+  // builder lives.
   const char *error() const { return crv_builder_error(handle_.get()); }
 
   // Leaves the builder empty.
@@ -262,7 +319,8 @@ class Solver {
 public:
   Solver() : handle_(crv_solver_new()) {}
 
-  // Empty if the bytes are not those of a model.
+  // Empty if the solver cannot be used; error() says why. Bytes that are not those of
+  // a model make it so.
   std::optional<ModelId> add(std::span<const std::uint8_t> model) {
     ModelId id{};
     if (!crv_solver_add(handle_.get(), model.data(), model.size(), &id.index)) {
@@ -275,14 +333,39 @@ public:
   // use the solver, and an exception from it ends the program.
   template <class Random>
   SolveResult solve(std::span<const Part> parts, Random &&random) {
-    using Source = std::remove_reference_t<Random>;
-    // `noexcept`: an exception must not unwind through the library.
-    auto next = [](void *state) noexcept -> std::uint64_t {
-      return (*static_cast<Source *>(state))();
-    };
-    void *state = const_cast<void *>(static_cast<const void *>(std::addressof(random)));
     CrvResult result;
-    crv_solver_solve(handle_.get(), parts.data(), parts.size(), next, state, &result);
+    crv_solver_solve(handle_.get(), parts.data(), parts.size(), next<Random>, state(random),
+                     &result);
+    return of(result);
+  }
+
+  // Draws the next values of the cycles of randc variables, which are solved before the
+  // others, and updates them (crv_solver_cycle). `random` as for `solve`.
+  template <class Random>
+  SolveResult cycle(std::span<const Part> parts, std::span<Cycle> cycles, Random &&random) {
+    CrvResult result;
+    crv_solver_cycle(handle_.get(), parts.data(), parts.size(), cycles.data(), cycles.size(),
+                     next<Random>, state(random), &result);
+    return of(result);
+  }
+
+  // Why the solver cannot be used, or null if it can.
+  const char *error() const { return crv_solver_error(handle_.get()); }
+
+  // Why the values of the last solve are approximate (crv_solver_approximate_cause).
+  std::uint32_t approximate_cause() const {
+    return crv_solver_approximate_cause(handle_.get());
+  }
+
+private:
+  // `noexcept`: an exception must not unwind through the library.
+  template <class Random> static std::uint64_t next(void *state) noexcept {
+    return (*static_cast<std::remove_reference_t<Random> *>(state))();
+  }
+  template <class Random> static void *state(Random &random) {
+    return const_cast<void *>(static_cast<const void *>(std::addressof(random)));
+  }
+  static SolveResult of(const CrvResult &result) {
     return {detail::status(result.status),
             result.part,
             {result.constraint},
@@ -291,10 +374,6 @@ public:
             result.approximate};
   }
 
-  // Why the solver cannot be used, or null if it can.
-  const char *error() const { return crv_solver_error(handle_.get()); }
-
-private:
   std::unique_ptr<CrvSolver, detail::Free> handle_;
 };
 

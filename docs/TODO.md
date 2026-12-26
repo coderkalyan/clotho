@@ -359,11 +359,10 @@ milestones its shapes fall in:
 - [~] **Constraint solver and the random-variable model** (18; M4) — a random variable is
   an integral property, a fixed array or an unpacked structure of them, each element and
   member with its own mode.
-  - [ ] **Constraint blocks** — `solve … before`, `dist`, `soft`, `disable soft`, array
+  - [ ] **Constraint blocks** — array
     reductions, function calls, and `randc`, dynamic-array or over-64-bit variables.
-  - [ ] **Constraints across objects** — random variables of other objects of the call, through a
-    `rand` handle or back to one (read as state), a `static rand` constrained by several, and
-    inline constraints of `std::randomize` over two objects or one variable through two handles.
+  - [ ] **Constraints across objects** — a handle that a random variable selects in a
+    constraint.
   - [ ] **`rand` dynamic arrays and queues** — their sizes are left as they are: no
     constraint reads a size, a `foreach` or an element of one, and neither they nor their
     elements have modes of their own.

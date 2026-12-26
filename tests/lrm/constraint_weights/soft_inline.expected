@@ -1,0 +1,4 @@
+inline soft: returned 1 x=2
+inline hard: returned 1 x=3
+inline soft against hard: returned 1 x=1
+plain: returned 1 x=1

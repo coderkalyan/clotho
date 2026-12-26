@@ -820,12 +820,6 @@ private:
                 text  = true;
                 start = field;
             } else {
-                // A session or solve step without bytes (RandInfo::model) prints none.
-                if constexpr (std::is_same_v<R, RandInfo> && std::is_same_v<T, uint32_t>) {
-                    if (text && field == 0) {
-                        return;
-                    }
-                }
                 os_ << sep;
                 sep = ", ";
                 if constexpr (std::is_same_v<T, uint32_t>) {
@@ -838,6 +832,14 @@ private:
                 render_field(field);
             }
         });
+        // Units that print alike are merged, so a model is printed whole.
+        if constexpr (std::is_same_v<R, RandInfo>) {
+            if (record.op == RandOp::CrvSolve || record.op == RandOp::CrvStash) {
+                os_ << sep << '{';
+                render_members(ir_.extra_data<CrvModelInfo>(record.model));
+                os_ << '}';
+            }
+        }
     }
 
     void render_bytes(std::string_view bytes) {

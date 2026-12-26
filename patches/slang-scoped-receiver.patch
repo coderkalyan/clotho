@@ -1,0 +1,33 @@
+A call records whether its receiver is named through `super` or a class scope
+(CallExpression::namesClassReceiver), which `constraint_mode` needs to tell the
+block of a class from the block an object has (LRM 18.9, 18.5.2, 8.23).
+
+--- a/include/slang/ast/expressions/CallExpression.h
++++ b/include/slang/ast/expressions/CallExpression.h
+@@ -64,6 +64,10 @@
+     /// The subroutine that is being called.
+     Subroutine subroutine;
+ 
++    /// Set if the name of the call reaches its receiver through `super` or a class scope,
++    /// which for a constraint block means the block of that class.
++    bool namesClassReceiver = false;
++
+     CallExpression(const Subroutine& subroutine, const Type& returnType,
+                    const Expression* thisClass, std::span<const Expression*> arguments,
+                    LookupLocation lookupLocation, SourceRange sourceRange) :
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -1154,7 +1154,12 @@
+         return badExpr(comp, nullptr);
+     }
+ 
+-    return bindLookupResult(comp, result, invocation, withClause, context);
++    auto& bound = bindLookupResult(comp, result, invocation, withClause, context);
++    if (bound.kind == ExpressionKind::Call && syntax.kind == SyntaxKind::ScopedName &&
++        namesClassVersion(*syntax.as<ScopedNameSyntax>().left)) {
++        bound.as<CallExpression>().namesClassReceiver = true;
++    }
++    return bound;
+ }
+ 
+ static bool isSelectOfHandle(const Symbol& symbol,

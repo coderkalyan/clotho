@@ -1081,39 +1081,28 @@ refused "class_objects/object_kept_by_nonblocking" TODO: Deferred record with an
 refused "class_objects/object_kept_pending_value" #557 a timed nonblocking assignment to a class handle
 refused "class_inheritance/super_new_initialized_local" #668 a local before `super.new` is refused
 refused "random_variables_and_randomize/array_associative" #182 `rand` property of an unsupported type
-refused "random_variables_and_randomize/array_resize" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_variables_and_randomize/array_elements" #182 `rand` property of an unsupported type
-refused "random_variables_and_randomize/array_resize_handles" #182 `rand` property of an unsupported type
+bug "random_variables_and_randomize/array_resize" TODO: `rand` dynamic arrays and queues
+bug "random_variables_and_randomize/array_elements" TODO: `rand` dynamic arrays and queues
+bug "random_variables_and_randomize/array_resize_handles" TODO: `rand` dynamic arrays and queues
 refused "random_variables_and_randomize/array_resize_rand_mode" #182 `rand` property of an unsupported type, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/array_size_inactive" #182 `rand` property of an unsupported type
-refused "random_variables_and_randomize/array_size_discarded_soft" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_variables_and_randomize/constraint_mode_object" TODO: Inline constraints
-refused "random_variables_and_randomize/dynamic_constraints" TODO: Constraint blocks
-refused "random_variables_and_randomize/enum_domain_nested_constrained" TODO: Inline constraints
+bug "random_variables_and_randomize/array_size_discarded_soft" TODO: `rand` dynamic arrays and queues
 refused "random_variables_and_randomize/failure_retains" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_variables_and_randomize/hooks_around_solve" TODO: Constraints across objects
-refused "random_variables_and_randomize/hooks_build_members" #182 `rand` property of an unsupported type
-refused "random_variables_and_randomize/hooks_resized_array" #182 `rand` property of an unsupported type
-refused "random_variables_and_randomize/inline_forms" TODO: Inline constraints
-refused "random_variables_and_randomize/object_handle" TODO: Constraints across objects
-refused "random_variables_and_randomize/object_handle_inactive" TODO: Constraints across objects
-refused "random_variables_and_randomize/object_ring" TODO: Constraints across objects
+bug "random_variables_and_randomize/hooks_build_members" TODO: `rand` dynamic arrays and queues
+bug "random_variables_and_randomize/hooks_resized_array" TODO: `rand` dynamic arrays and queues
 refused "random_variables_and_randomize/rand_range" TODO: Inline constraints
 refused "random_variables_and_randomize/rand_real" TODO: rand real, and TODO: Constraint blocks
 refused "random_variables_and_randomize/rand_uniform_real" TODO: rand real
 refused "random_variables_and_randomize/randc_array" #139 `randc` on an array property
-refused "random_variables_and_randomize/randc_constrained_cycle" TODO: Constraint blocks
+bug "random_variables_and_randomize/randc_constrained_cycle" TODO: Constraint blocks
 refused "random_variables_and_randomize/randc_constraint_change" TODO: Inline constraints
-refused "random_variables_and_randomize/randc_failure" TODO: Constraint blocks
-refused "random_variables_and_randomize/randc_solved_first" TODO: Constraint blocks
+bug "random_variables_and_randomize/randc_failure" TODO: Constraint blocks
+bug "random_variables_and_randomize/randc_solved_first" TODO: Constraint blocks
 refused "random_variables_and_randomize/state_string" TODO: Constraint blocks
 refused "random_variables_and_randomize/unpacked_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_array_size" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_generation_and_stability/scope_constraint_forms" TODO: Inline constraints
-bug "random_generation_and_stability/scope_failure_keeps_values" TODO: Constraint solver and the random-variable model, libcrv reaches its limit on a < b, b < a
 refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 bug "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted
-refused "random_generation_and_stability/scope_soft_no_arguments" TODO: Inline constraints
 refused "randcase_and_randsequence/rs_rand_join_nested" #68 nested `rand join`
 refused "concurrent_statements/action_nonblocking_assignment" #110 intra-assignment timing in an action block
 refused "concurrent_statements/assert_dist_ignores_weight" #651 `dist` in a concurrent assertion is refused
@@ -1881,7 +1870,6 @@ refused "query_functions/bits_local_property_illegal" TODO: Non-integral leaf or
 refused "query_functions/bits_null_handle" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_this" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "compiler_directives/default_nettype_trireg" TODO: trireg nets
-refused "compiler_directives/keywords_current" TODO: Constraint blocks
 refused "compiler_directives/unconnected_drive_port_types" #75 an undriven input of another kind
 refused "compiler_directives/unconnected_drive_real" #75 an undriven input of another kind
 refused "compiler_directives/unconnected_drive" #75 an undriven input of another kind
@@ -1900,4 +1888,3 @@ refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
 refused "formatted_input/plusargs_string_variable" #87 the search string has to be a literal
 refused "formatted_input/scan_format_variable" #87 the format has to be a literal
-bug "constraint_blocks/handle_to_object_of_call" TODO: Constraints across objects

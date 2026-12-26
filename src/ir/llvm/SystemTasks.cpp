@@ -534,70 +534,50 @@ llvm::Value* BodyEmitter::cover_type_value(uint32_t t) {
 }
 
 // A step of a randomize() session: a call into runtime/Randomize.cpp.
-// The rt_crv_model of a CrvSolve, from the bytes its instruction holds: the length of the
-// model and the model, the numbers of variables and blocks, the class name, then the number
-// of constraints and, for each, its source extent and the name of its block
-// (lower/Constraints.cpp writes them).
+// The rt_crv_model of a CrvSolve or CrvStash.
 llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
-    const std::string desc = ir_->extra_bytes(info.model, info.model_len);
-    size_t            at   = 0;
-    const auto        u32  = [&] {
-        uint32_t v = 0;
-        for (int k = 0; k < 4; ++k) {
-            v |= static_cast<uint32_t>(static_cast<uint8_t>(desc.at(at++))) << (8 * k);
-        }
-        return v;
-    };
-    const auto u64 = [&] {
-        const uint64_t low = u32();
-        return low | (static_cast<uint64_t>(u32()) << 32);
-    };
-    const auto name = [&] {
-        const size_t      end = desc.find('\0', at);
-        const std::string text = desc.substr(at, end - at);
-        at = end + 1;
-        return text;
-    };
-    auto* const ptr = llvm::PointerType::getUnqual(ctx_);
-    auto* const i32 = b_.getInt32Ty();
-    auto* const i64 = b_.getInt64Ty();
-    const auto  global = [&](llvm::Constant* init, const char* label) {
+    const CrvModelInfo model = ir_->extra_data<CrvModelInfo>(info.model);
+    const auto         extra = ir_->view().extra;
+    auto* const        ptr   = llvm::PointerType::getUnqual(ctx_);
+    auto* const        i32   = b_.getInt32Ty();
+    auto* const        i64   = b_.getInt64Ty();
+    const auto         global = [&](llvm::Constant* init, const char* label) {
         return new llvm::GlobalVariable(
           env_->llmod, init->getType(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, label);
     };
 
-    const uint32_t length = u32();
-    auto* const    bytes  = llvm::ConstantDataArray::get(
-      ctx_, llvm::ArrayRef(reinterpret_cast<const uint8_t*>(desc.data()) + at, length));
-    at += length;
-    const uint32_t                variables  = u32();
-    const uint32_t                blocks     = u32();
-    const std::string             class_name = name();
-    const uint32_t                count      = u32();
-    auto* const                   entry      = llvm::StructType::get(ctx_, { ptr, ptr });
-    std::vector<llvm::Constant*>  entries;
-    entries.reserve(count);
-    for (uint32_t k = 0; k < count; ++k) {
-        const SourceSpan  span{ SourceLoc{ u64() }, SourceLoc{ u64() } };
-        const std::string block = name();
-        const SourceText  text  = resolve_ ? resolve_(span) : SourceText{ .where = "<unknown>" };
-        entries.push_back(llvm::ConstantStruct::get(
-          entry, { b_.CreateGlobalString(block, "crv.block"), loc_global(text) }));
+    const std::string serialized = ir_->extra_bytes(model.model, model.model_size);
+    auto* const       bytes      = llvm::ConstantDataArray::get(
+      ctx_, llvm::ArrayRef(reinterpret_cast<const uint8_t*>(serialized.data()), serialized.size()));
+    std::vector<llvm::Constant*> block_names;
+    for (const CrvText& name : decode_run(extra, model.blocks)) {
+        block_names.push_back(b_.CreateGlobalString(ir_->extra_bytes(name.at, name.size), "crv.block"));
     }
+    auto* const                  entry = llvm::StructType::get(ctx_, { ptr, ptr });
+    std::vector<llvm::Constant*> entries;
+    for (const CrvConstraintInfo& c : decode_run(extra, model.constraints)) {
+        const auto       word = [](uint32_t low, uint32_t high) { return low | (static_cast<uint64_t>(high) << 32); };
+        const SourceSpan span{ SourceLoc{ word(c.start_low, c.start_high) }, SourceLoc{ word(c.end_low, c.end_high) } };
+        const SourceText text = resolve_ ? resolve_(span) : SourceText{ .where = "<unknown>" };
+        entries.push_back(llvm::ConstantStruct::get(
+          entry,
+          { b_.CreateGlobalString(ir_->extra_bytes(c.block, c.block_size), "crv.block"), loc_global(text) }));
+    }
+    const uint32_t               length    = model.model_size;
+    const uint32_t               variables = model.variables;
+    const auto                   blocks    = static_cast<uint32_t>(block_names.size());
+    const auto                   count     = static_cast<uint32_t>(entries.size());
+    const std::string            class_name = ir_->extra_bytes(model.class_name, model.class_size);
     auto* const                  table      = llvm::ConstantArray::get(llvm::ArrayType::get(entry, entries.size()), entries);
     auto* const                  slot       = llvm::StructType::get(ctx_, { i32, i32, i32 });
-    const uint32_t               slot_count = u32();
     std::vector<llvm::Constant*> slots;
-    slots.reserve(slot_count);
-    for (uint32_t k = 0; k < slot_count; ++k) {
-        const uint32_t key      = u32();
-        const uint32_t element  = u32();
-        const uint32_t variable = u32();
+    for (const CrvSlotInfo& k : decode_run(extra, model.slots)) {
         slots.push_back(llvm::ConstantStruct::get(slot,
-                                                  { llvm::ConstantInt::get(i32, key),
-                                                    llvm::ConstantInt::get(i32, element),
-                                                    llvm::ConstantInt::get(i32, variable) }));
+                                                  { llvm::ConstantInt::get(i32, k.key),
+                                                    llvm::ConstantInt::get(i32, k.element),
+                                                    llvm::ConstantInt::get(i32, k.variable) }));
     }
+    const auto slot_count = static_cast<uint32_t>(slots.size());
     return global(llvm::ConstantStruct::getAnon(
                     { global(bytes, "crv.bytes"),
                       llvm::ConstantInt::get(i64, length),
@@ -606,6 +586,8 @@ llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
                       llvm::ConstantInt::get(i32, count),
                       llvm::ConstantInt::get(i32, variables),
                       llvm::ConstantInt::get(i32, blocks),
+                      global(llvm::ConstantArray::get(llvm::ArrayType::get(ptr, block_names.size()), block_names),
+                             "crv.blocks"),
                       global(llvm::ConstantArray::get(llvm::ArrayType::get(slot, slots.size()), slots), "crv.slots"),
                       llvm::ConstantInt::get(i32, slot_count) }),
                   "crv.model");
@@ -716,7 +698,7 @@ void BodyEmitter::lower_rand(Index i) {
             call(RUNTIME_FN(rt_rand_swap), { word(0), addr(1) });
             return;
         case RandOp::CrvBegin:
-            call(RUNTIME_FN(rt_crv_begin), {});
+            call(RUNTIME_FN(rt_crv_begin), { word(0) });
             return;
         case RandOp::CrvEnable:
             call(RUNTIME_FN(rt_crv_enable), { u32(0), u32(1) });
@@ -730,25 +712,12 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::CrvSolve:
             call(RUNTIME_FN(rt_crv_solve), { crv_model_global(info), word(0), addr(1) });
             return;
-        case RandOp::CrvClaim:
-            call(RUNTIME_FN(rt_crv_claim),
-                 { word(0), addr(1), b_.CreateGlobalString(ir_->extra_bytes(info.model, info.model_len), "crv.var") });
+        case RandOp::CrvRef:
+            call(RUNTIME_FN(rt_crv_ref), { u32(0), word(1), u32(2), word(3) });
             return;
-        case RandOp::CrvOther: {
-            const std::string desc = ir_->extra_bytes(info.model, info.model_len);
-            uint64_t          at[2]{};
-            for (int k = 0; k < 16; ++k) {
-                at[k / 8] |= static_cast<uint64_t>(static_cast<uint8_t>(desc.at(k))) << (8 * (k % 8));
-            }
-            const SourceSpan span{ SourceLoc{ at[0] }, SourceLoc{ at[1] } };
-            call(RUNTIME_FN(rt_crv_other),
-                 { word(0),
-                   word(1),
-                   word(2),
-                   b_.CreateGlobalString(desc.substr(16), "crv.var"),
-                   loc_global(resolve_ ? resolve_(span) : SourceText{ .where = "<unknown>" }) });
+        case RandOp::CrvStatic:
+            call(RUNTIME_FN(rt_crv_static), { u32(0), addr(1), word(2), word(3), u32(4) });
             return;
-        }
         case RandOp::SameAddress: {
             // 0 for an element that does not exist, which is no place.
             const auto address = [&](size_t k) -> llvm::Value* {
@@ -764,8 +733,14 @@ void BodyEmitter::lower_rand(Index i) {
             set_value(i, two_val(b_.CreateZExt(same, b_.getInt64Ty())));
             return;
         }
-        case RandOp::InCall:
-            call(RUNTIME_FN(rt_rand_in_call), { word(0), word(1) });
+        case RandOp::CrvDescribe:
+            call(RUNTIME_FN(rt_crv_describe), { word(0) });
+            return;
+        case RandOp::CrvSolveAll:
+            call(RUNTIME_FN(rt_crv_solve_all), { word(0) });
+            return;
+        case RandOp::CrvTarget:
+            call(RUNTIME_FN(rt_crv_target), { word(0), u32(1) });
             return;
         case RandOp::UseNames:
             call(RUNTIME_FN(rt_rand_set_names), { word(0), b_.CreateIntToPtr(word(1), raw_ptr_ty()) });
@@ -776,11 +751,8 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::CrvStash:
             call(RUNTIME_FN(rt_crv_stash), { word(0), crv_model_global(info) });
             return;
-        case RandOp::CrvVar:
-            call(RUNTIME_FN(rt_crv_var), { word(0), u32(1), u32(2), word(3), word(4) });
-            return;
         case RandOp::CrvActive:
-            call(RUNTIME_FN(rt_crv_active), { word(0), u32(1), word(2), word(3) });
+            call(RUNTIME_FN(rt_crv_active), { word(0), u32(1), word(2), word(3), word(4) });
             return;
         case RandOp::CrvRest:
             call(RUNTIME_FN(rt_crv_rest), { word(0) });

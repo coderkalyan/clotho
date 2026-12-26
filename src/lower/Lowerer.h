@@ -2025,15 +2025,36 @@ private:
     };
     // A solve of a class's constraints as emitted: whether it succeeded, and for each of
     // ClassRand::props that a constraint reads, its variable of the model.
+    // An element of a `rand` property of an object that a model names through a handle,
+    // which the model's part of the solve stores if no other part declares it.
+    struct RefStore {
+        uint32_t                               variable = 0; // of the model
+        const slang::ast::ClassType*           cls      = nullptr; // the handle's
+        const slang::ast::ClassPropertySymbol* prop     = nullptr;
+        uint32_t                               element  = 0;
+    };
+    void emit_ref_stores(std::span<const RefStore> stores,
+                         ir::Index                 session,
+                         ir::RandOp                has,
+                         ir::RandOp                value,
+                         hir::Builder&             b,
+                         ir::SourceLoc             l);
     struct ConstraintSolve {
         ir::Index ok{};
         // By property and then by element; empty for a property no constraint reads.
         std::vector<std::vector<std::optional<uint32_t>>> variables;
+        std::vector<RefStore>                             refs;
     };
     // Whether element `element` of a random variable is random in the call, or, with
     // none, any of its elements: a 64-bit 1 or 0.
     using RandActive = std::function<ir::Index(const RandProp&, std::optional<uint32_t> element)>;
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
+    // The body of a solve of constraints that hold a construct that is not supported,
+    // `e`, with `cur_range_` on it: a warning now, and a fatal when it runs.
+    void stop_at_refused_constraint(const slang::ast::ClassType& clt, const LowerError& e, hir::Builder& b);
+    static std::vector<uint32_t>
+    constraint_priority(const slang::ast::ClassType&                              clt,
+                        std::span<const slang::ast::ConstraintBlockSymbol* const> blocks);
     ConstraintSolve emit_constraint_solve(const slang::ast::ClassType&                      clt,
                                           const ClassRand&                                 rd,
                                           ir::Place                                        body,
@@ -2051,10 +2072,6 @@ private:
                                             ir::Index                                            session,
                                             hir::Builder&                                        b);
     ConstraintScope* constraint_scope_ = nullptr;
-    // Set while the inputs of a model are lowered: they run inside an `attempt` region,
-    // where an arm or operand that is not selected must not be evaluated, since its
-    // out-of-range index would fault there.
-    bool lowering_constraint_input_ = false;
     friend class ConstraintBuilder;
     // The bit rand_mode keeps for one variable (get_mode, set_mode).
     struct ModeBit {
@@ -5524,15 +5541,8 @@ private:
     // arguments, by argument and element the variable of the model, and elements of `rand`
     // properties read through handles.
     struct ScopeSolve {
-        struct Member {
-            TempCell                     handle; // as the constraints read it, or null
-            const slang::ast::ClassType* cls      = nullptr;
-            uint32_t                     prop     = 0; // in ClassRand::props of `cls`
-            uint32_t                     element  = 0;
-            uint32_t                     variable = 0;
-        };
         std::vector<std::vector<std::optional<uint32_t>>> args;
-        std::vector<Member>                               members;
+        std::vector<RefStore>                             refs;
     };
     // Gives the inputs of the block and stashes it with the session (LRM 18.12.1).
     ScopeSolve emit_scope_constraints(const slang::ast::Constraint& constraints,
@@ -7737,8 +7747,10 @@ private:
     static constexpr uint64_t                                             kRandStepHolds      = 5;
     static constexpr uint64_t                                             kRandStepSolve      = 6;
     // Take part in a call with inline constraints as the object it is made on.
-    static constexpr uint64_t                                             kRandStepBind       = 7;
-    static constexpr uint64_t                                             kRandStepBindNamed  = 8;
+    static constexpr uint64_t                                             kRandStepBind       = 8;
+    static constexpr uint64_t                                             kRandStepBindNamed  = 9;
+    // Store what only an object's part of the solve declared (emit_ref_stores).
+    static constexpr uint64_t                                             kRandStepRefs       = 7;
     std::optional<ir::FunctionId>                                         rand_driver_;
     std::optional<ir::FunctionId>                                         rand_gather_;
     std::optional<ir::FunctionId>                                         rand_finish_;

@@ -670,13 +670,16 @@ void event_gc_roots(void (*visit)(void* handle));
 void rand_reset();
 // Which object of the call `token` its driver is at (rt_rand_at).
 uint32_t rand_object_index(uint64_t token);
-// Take a static variable of the call `token`, so that no object assigns it from a draw;
-// false if it was taken already.
+// Take a static variable of the call `token` for its constraint solve, so that no object
+// assigns it from a draw; false if something else has taken it.
 bool rand_claim(uint64_t token, const void* variable);
-// The object whose turn it is (rt_rand_at; the first one before that), or 0.
-uint64_t rand_current(uint64_t token);
 // Whether `object` is one of those the call `token` randomizes.
 bool rand_in_call(uint64_t token, uint64_t object);
+// The objects of the call, those whose soft constraints have the lowest priority first
+// (LRM 18.5.13.1): what an object's rand handles lead to below the object, a handle
+// declared later above an earlier one, and an object with several handles at its highest
+// place.
+void rand_soft_order(uint64_t token, std::vector<uint64_t>& objects);
 // The generator every value of the call comes from (LRM 18.14.3).
 uint64_t* rand_rng(uint64_t token);
 // Whether the session has a stashed inline block (rt_crv_stash).

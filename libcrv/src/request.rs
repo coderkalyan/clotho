@@ -43,22 +43,26 @@ pub struct Part<'a> {
     /// One per block, in the order of [`BlockId::index`](crate::BlockId::index):
     /// whether its constraints are in force (18.9).
     pub enabled: &'a [bool],
-    /// The variables that are variables of earlier parts, at most one link for each,
-    /// in ascending order of [`Link::variable`].
+    /// The variables that are the same as variables of earlier parts, or as earlier
+    /// variables of this one, at most one link for each, in ascending order of
+    /// [`Link::variable`].
     pub links: &'a [Link],
 }
 
-/// Makes a variable of a part the same as one of an earlier part, as an inline
-/// constraint refers to a variable of the object (18.7). Both have the same width.
+/// Makes a variable of a part the same as one before it in the call: of an earlier
+/// part, as an inline constraint refers to a variable of the object (18.7), or of the
+/// same part, as two handles can turn out to refer to one object (18.5.8). Both have
+/// the same width.
 ///
-/// The two are one variable: the constraints and the declared values of both parts
-/// apply to it, its value in the call is that of the earlier part, and what the later
-/// part's values say about it is ignored.
+/// The two are one variable: the constraints and the declared values of both apply to
+/// it, its value in the call is that of the one before, and what the values say about
+/// the linked one is ignored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Link {
     /// The number of the variable in the part that has the link.
     pub variable: usize,
-    /// The number of the earlier part in the call, from 0.
+    /// The number of the part in the call, from 0: an earlier one, or that of the link
+    /// itself, with `other` below `variable`.
     pub part: usize,
     /// The number of the variable in that part.
     pub other: usize,

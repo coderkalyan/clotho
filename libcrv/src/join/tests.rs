@@ -7,10 +7,14 @@
 #![allow(clippy::single_range_in_vec_init)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use super::*;
-use crate::model::{ConstraintId, Expr, Node};
-use crate::reference::{Answer, Problem, SplitMix64, answer, operands, state_value};
+use crate::model::{ConstraintId, DistItem, DistRange, Expr, Node, Per};
+use crate::reference::{
+    Answer, Problem, SplitMix64, answer, has_distribution_error, operands, state_value,
+};
+use crate::reference::{for_seeds, require};
 use crate::request::{ModelId, Request, Value};
 use crate::solver::{SolveError, Solver};
 use crate::steps::heights;
@@ -28,10 +32,10 @@ struct Side {
 }
 
 /// `model` with up to two orderings between random variables, circles among them.
-fn with_orderings(model: &Model, seed: u64) -> Model {
+pub(crate) fn with_orderings(model: &Model, seed: u64) -> Model {
     let mut random = SplitMix64(seed.wrapping_add(0x5eed));
     let mut builder = ModelBuilder::new();
-    builder.append(model, |_| None);
+    builder.append(model, |_, _| None);
     for _ in 0..random.next() % 3 {
         let block = builder.block_id((random.next() % model.blocks() as u64) as u32);
         let count = model.variables().len() as u64;
@@ -45,7 +49,7 @@ fn with_orderings(model: &Model, seed: u64) -> Model {
         let (before, after) = (some(), some());
         builder.solve_before(block.expect("a block of the model"), &before, &after);
     }
-    builder.finish().expect("a model with orderings")
+    builder.finish()
 }
 
 /// A problem in two parts: each constraint and ordering goes to one, a variable that
@@ -61,6 +65,22 @@ fn split(problem: &Problem, seed: u64) -> [Side; 2] {
         let mut used = vec![false; model.nodes().len()];
         for (id, expr) in model.constraints() {
             used[expr.index()] |= side_of[id.index()] == side;
+        }
+        // A distribution also needs what its constraint does not read.
+        for dist in model.dists() {
+            if side_of[dist.constraint.index()] == side {
+                let items = dist.items.iter().flat_map(|item| {
+                    let (low, high) = item.bounds.unzip();
+                    [Some(item.weight), low, high].into_iter().flatten()
+                });
+                for expr in [Some(dist.expr), dist.guard]
+                    .into_iter()
+                    .flatten()
+                    .chain(items)
+                {
+                    used[expr.index()] = true;
+                }
+            }
         }
         for at in (0..used.len()).rev() {
             if used[at] {
@@ -137,11 +157,37 @@ fn split(problem: &Problem, seed: u64) -> [Side; 2] {
         }
         let mut constraints = Vec::new();
         for (id, expr) in model.constraints() {
-            if side_of[id.index()] == side as u64 {
-                let expr = exprs[expr.index()].expect("used");
-                builder.constraint(blocks[model.block(id).index()], expr);
-                constraints.push(id);
+            if side_of[id.index()] != side as u64 {
+                continue;
             }
+            let at = |expr: Expr| exprs[expr.index()].expect("used");
+            let block = blocks[model.block(id).index()];
+            let Some(dist) = model.dists().iter().find(|dist| dist.constraint == id) else {
+                builder.constraint(block, at(expr));
+                constraints.push(id);
+                continue;
+            };
+            let items: Vec<DistItem> = (dist.items.iter())
+                .map(|item| DistItem {
+                    range: item.bounds.map_or(DistRange::Default, |(low, high)| {
+                        let (low, high) = (at(low), at(high));
+                        DistRange::Values { low, high }
+                    }),
+                    weight: at(item.weight),
+                    per: if item.per_value {
+                        Per::Value
+                    } else {
+                        Per::Range
+                    },
+                })
+                .collect();
+            let (guard, expr) = (dist.guard.map(at), at(dist.expr));
+            if dist.signed {
+                builder.dist_signed(block, guard, expr, &items);
+            } else {
+                builder.dist(block, guard, expr, &items);
+            }
+            constraints.push(id);
         }
         for (ordering, &at) in model.orderings().iter().zip(&ordered) {
             if at != side as u64 {
@@ -160,7 +206,7 @@ fn split(problem: &Problem, seed: u64) -> [Side; 2] {
         let values = variables.iter().map(|&number| problem.values[number]);
         Side {
             values: values.collect(),
-            model: builder.finish().expect("a part of a model"),
+            model: builder.finish(),
             variables,
             constraints,
             links: Vec::new(),
@@ -213,18 +259,20 @@ fn flat(joined: &Joined, solution: &[u64]) -> Vec<u64> {
 
 #[test]
 fn split_problems_have_the_solutions_of_the_whole() {
-    let (mut invalid, mut links, mut disabled, mut without) = ([0, 0], 0, [0, 0], 0);
-    let (mut ordered, mut circles) = (0, 0);
-    for seed in 0..1000 {
+    let count = || AtomicUsize::new(0);
+    let [invalid, disabled] = [(); 2].map(|()| [count(), count()]);
+    let [links, without, ordered, circles] = [(); 4].map(|()| count());
+    for_seeds(0..1000, |seed| {
         let mut problem = Problem::generate(seed);
         problem.model = with_orderings(&problem.model, seed);
         let sides = split(&problem, seed);
         let description = &problem.description;
         let whole = &problem.model;
-        links += sides[1].links.len();
-        for (side, count) in sides.iter().zip(&mut disabled) {
+        links.fetch_add(sides[1].links.len(), Relaxed);
+        for (side, count) in sides.iter().zip(&disabled) {
             let mut blocks = side.constraints.iter().map(|&id| whole.block(id));
-            *count += u32::from(blocks.any(|block| !problem.enabled[block.index()]));
+            let any = blocks.any(|block| !problem.enabled[block.index()]);
+            count.fetch_add(usize::from(any), Relaxed);
         }
 
         // The first invalid constraint in the order of the parts.
@@ -232,7 +280,8 @@ fn split_problems_have_the_solutions_of_the_whole() {
             let at = side.constraints.iter().position(|&id| {
                 let (_, expr) = whole.constraints().nth(id.index()).expect("a constraint");
                 problem.enabled[whole.block(id).index()]
-                    && state_value(whole, &problem.values, expr) == Value::Error
+                    && (state_value(whole, &problem.values, expr) == Value::Error
+                        || has_distribution_error(whole, &problem.values, id))
             });
             at.map(|constraint| (part, constraint))
         });
@@ -258,7 +307,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
             // The joined model has exactly these solutions.
             let models = sides.each_ref().map(|side| side.model.clone());
             let call_parts = parts(&sides, [ModelId(0), ModelId(1)], &problem.enabled);
-            let joined = join(&models, &call_parts);
+            let joined = join(|id: ModelId| &models[id.index()], &call_parts);
             let mut values = Vec::new();
             let all = sides.iter().flat_map(|side| &side.values);
             for (&number, &value) in joined.variables.iter().zip(all) {
@@ -276,7 +325,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
             let mut solutions: Vec<_> = solutions.iter().map(|s| flat(&joined, s)).collect();
             solutions.sort();
             assert_eq!(&solutions, expected, "{description}");
-            without += u32::from(expected.is_empty());
+            without.fetch_add(usize::from(expected.is_empty()), Relaxed);
 
             // The orderings of the parts are those of the whole: each variable is
             // solved in the same step.
@@ -296,7 +345,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
                         "{description}"
                     );
                 }
-                ordered += u32::from(!whole_heights.is_empty());
+                ordered.fetch_add(usize::from(!whole_heights.is_empty()), Relaxed);
             }
         }
         let circular = expected.is_some() && heights(whole, problem.request()).is_err();
@@ -307,7 +356,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
                 (Err(SolveError::InvalidConstraint { part, constraint }), None) => {
                     let found = (*part, constraint.index());
                     assert_eq!(Some(found), error, "{description}");
-                    invalid[*part] += 1;
+                    invalid[*part].fetch_add(1, Relaxed);
                 }
                 (Err(SolveError::CircularOrder { part, block }), Some(_)) if circular => {
                     let orderings = sides[*part].model.orderings();
@@ -316,7 +365,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
                         "{description}"
                     );
                     assert!(problem.enabled[block.index()], "{description}");
-                    circles += 1;
+                    circles.fetch_add(1, Relaxed);
                 }
                 (Ok(None), Some(solutions)) if !circular => {
                     assert!(solutions.is_empty(), "there are solutions\n{description}");
@@ -338,7 +387,10 @@ fn split_problems_have_the_solutions_of_the_whole() {
             assert_eq!(call(&mut fresh, &call_parts, draw), result, "{description}");
             assert_eq!(call(&mut fresh, &call_parts, draw), result, "{description}");
         }
-    }
+    });
+    let [invalid, disabled] = [invalid, disabled].map(|sides| sides.map(AtomicUsize::into_inner));
+    let [links, without, ordered, circles] =
+        [links, without, ordered, circles].map(AtomicUsize::into_inner);
     // Otherwise the problems would say little about parts.
     assert!(links > 500, "{links} links");
     assert!(invalid.iter().all(|&count| count > 50), "{invalid:?}");
@@ -367,7 +419,7 @@ fn several_parts_share_variables() {
     let above = m.less(shared, own);
     let block = m.block();
     m.constraint(block, above);
-    let class = m.finish().unwrap();
+    let class = m.finish();
     // shared in 15..=30; first + 1 == second
     let mut m = ModelBuilder::new();
     m.variable_in(byte, &[15..=30]);
@@ -377,7 +429,7 @@ fn several_parts_share_variables() {
     let equal = m.equal(next, second);
     let block = m.block();
     m.constraint(block, equal);
-    let inline = m.finish().unwrap();
+    let inline = m.finish();
 
     let mut solver = Solver::new();
     let class = solver.add(class);
@@ -412,6 +464,95 @@ fn several_parts_share_variables() {
     }
 }
 
+/// Two handles of one part that refer to one object, the second also to an object of
+/// an earlier part: the three are one variable, with the constraints of each.
+#[test]
+fn variables_of_one_part_can_be_the_same() {
+    let byte = width(8);
+    let mut m = ModelBuilder::new();
+    let own = m.variable_in(byte, &[10..=30]).expr();
+    let twenty = m.constant(byte, 20);
+    let below = m.less(own, twenty);
+    let block = m.block();
+    m.constraint(block, below);
+    let object = m.finish();
+    // p.x, q.x, y: p.x + q.x == y, q.x > 17
+    let mut m = ModelBuilder::new();
+    let [p, q, y] = [(); 3].map(|()| m.variable(byte).expr());
+    let sum = m.add(p, q);
+    let equal = m.equal(sum, y);
+    let low = m.constant(byte, 17);
+    let above = m.less(low, q);
+    let block = m.block();
+    m.constraint(block, equal);
+    m.constraint(block, above);
+    let container = m.finish();
+
+    let mut solver = Solver::new();
+    let object = solver.add(object);
+    let container = solver.add(container);
+    let link = |variable, part, other| Link {
+        variable,
+        part,
+        other,
+    };
+    // Alone, q.x is p.x; with the object, p.x is its variable and q.x is p.x.
+    let alone = [link(1, 0, 0)];
+    let with_object = [link(0, 0, 0), link(1, 1, 0)];
+    let values = [Value::Random; 3];
+    let part = |model, count, links| Part {
+        model,
+        values: &values[..count],
+        enabled: &[true],
+        links,
+    };
+    for seed in 0..100 {
+        let values = call(&mut solver, &[part(container, 3, &alone)], seed);
+        let values = values.unwrap().unwrap();
+        let [p, q, y] = values[..] else {
+            panic!("three values, not {values:?}");
+        };
+        assert!(
+            p == q && q > 17 && y == p.wrapping_add(q) & 0xff,
+            "{values:?}"
+        );
+
+        let parts = [part(object, 1, &[][..]), part(container, 3, &with_object)];
+        let values = call(&mut solver, &parts, seed).unwrap().unwrap();
+        let [x, p, q, y] = values[..] else {
+            panic!("four values, not {values:?}");
+        };
+        assert!(
+            x == p && p == q && (18..20).contains(&q) && y == 2 * q,
+            "{values:?}"
+        );
+    }
+}
+
+/// A link to a later variable of its own part has no meaning.
+#[test]
+fn a_link_to_a_later_variable_of_the_same_part_panics() {
+    let mut m = ModelBuilder::new();
+    m.variable(width(8));
+    m.variable(width(8));
+    let mut solver = Solver::new();
+    let id = solver.add(m.finish());
+    let part = Part {
+        model: id,
+        values: &[Value::Random; 2],
+        enabled: &[],
+        links: &[Link {
+            variable: 0,
+            part: 0,
+            other: 1,
+        }],
+    };
+    let called = catch_unwind(AssertUnwindSafe(|| {
+        call(&mut solver, &[part], 0).unwrap();
+    }));
+    assert!(called.is_err());
+}
+
 /// The joins of the same models and links are one, and those that the limit drops are
 /// made again.
 #[test]
@@ -423,7 +564,7 @@ fn joins_are_kept_within_the_limit() {
     let block = m.block();
     m.constraint(block, below);
     let mut solver = Solver::new();
-    let id = solver.add(m.finish().unwrap());
+    let id = solver.add(m.finish());
     let values = [Value::Random; 2];
     let links = [0, 1].map(|variable| {
         [Link {
@@ -464,7 +605,7 @@ fn wrong_parts_panic() {
     m.variable(width(8));
     m.block();
     let mut solver = Solver::new();
-    let id = solver.add(m.finish().unwrap());
+    let id = solver.add(m.finish());
     let link = |variable, part, other| Link {
         variable,
         part,
@@ -543,7 +684,7 @@ impl Objects {
                 Some(false) => m.solve_before(block, &[d], &[s]),
                 None => {}
             }
-            solver.add(m.finish().unwrap())
+            solver.add(m.finish())
         });
         Objects { solver, ids }
     }
@@ -603,4 +744,115 @@ fn a_circle_across_parts_is_an_error() {
     for enabled in [[true, false], [false, true]] {
         assert!(objects.call(enabled, 0).unwrap().is_some());
     }
+}
+
+/// A distribution of a part weighs a variable that is linked to one of an earlier
+/// part: the constraints of `randomize() with { x dist {...}; }`.
+#[test]
+fn a_distribution_of_a_part_weighs_a_linked_variable() {
+    let byte = width(8);
+    let mut m = ModelBuilder::new();
+    let x = m.variable(byte).expr();
+    let limit = m.constant(byte, 16);
+    let below = m.less(x, limit);
+    require(&mut m, below);
+    let class = m.finish();
+    let mut m = ModelBuilder::new();
+    let x = m.variable(byte).expr();
+    let block = m.block();
+    let [zero, three, four, top] = [0, 3, 4, 255].map(|value| m.constant(byte, value));
+    let [one, nine] = [1, 9].map(|value| m.constant(byte, value));
+    let item = |low, high, weight| DistItem {
+        range: DistRange::Values { low, high },
+        weight,
+        per: Per::Range,
+    };
+    m.dist(
+        block,
+        None,
+        x,
+        &[item(zero, three, nine), item(four, top, one)],
+    );
+    let site = m.finish();
+
+    let mut solver = Solver::new();
+    let [class, site] = [class, site].map(|model| solver.add(model));
+    let links = [Link {
+        variable: 0,
+        part: 0,
+        other: 0,
+    }];
+    let values = [Value::Random];
+    let part = |model, links| Part {
+        model,
+        values: &values,
+        enabled: &[true],
+        links,
+    };
+    let call_parts = [part(class, &[]), part(site, &links[..])];
+    let low = (0..4000)
+        .filter(|&seed| call(&mut solver, &call_parts, seed).unwrap().unwrap()[0] < 4)
+        .count();
+    assert!((3500..3700).contains(&low), "{low} of 4000");
+}
+
+/// The soft constraints of a later part have priority over those of an earlier one,
+/// and its `disable soft` discards them, also through a link.
+#[test]
+fn a_later_part_has_priority_over_an_earlier_one() {
+    let byte = width(8);
+    // `soft x == 3; soft y == 5;`
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(byte).expr());
+    let block = m.block();
+    for (variable, value) in [(x, 3), (y, 5)] {
+        let value = m.constant(byte, value);
+        let equal = m.equal(variable, value);
+        m.soft(block, None, equal);
+    }
+    let class = m.finish();
+    // `soft x == 4; disable soft y;`
+    let mut m = ModelBuilder::new();
+    let x = m.variable(byte).expr();
+    let y = m.variable(byte);
+    let block = m.block();
+    let four = m.constant(byte, 4);
+    let equal = m.equal(x, four);
+    m.soft(block, None, equal);
+    let disabling = m.block();
+    m.disable_soft(disabling, None, &[y]);
+    let site = m.finish();
+
+    let mut solver = Solver::new();
+    let [class, site] = [class, site].map(|model| solver.add(model));
+    let links = [0, 1].map(|variable| Link {
+        variable,
+        part: 0,
+        other: variable,
+    });
+    let values = [Value::Random; 2];
+    let mut call_with = |first, second, links: &[Link], enabled: [bool; 2]| {
+        let flags = |model| {
+            if model == class {
+                &[true][..]
+            } else {
+                &enabled[..]
+            }
+        };
+        let part = |model, links| Part {
+            model,
+            values: &values,
+            enabled: flags(model),
+            links,
+        };
+        let values = call(&mut solver, &[part(first, &[]), part(second, links)], 0);
+        values.unwrap().unwrap()[..2].to_vec()
+    };
+    let both = call_with(class, site, &links, [true, true]);
+    assert!(both[0] == 4 && both[1] != 5, "{both:?}");
+    assert_eq!(call_with(class, site, &links, [true, false]), [4, 5]);
+    assert_eq!(call_with(class, site, &links, [false, false]), [3, 5]);
+    // With the parts the other way round, the class is above and what it has is not
+    // discarded.
+    assert_eq!(call_with(site, class, &links, [true, true]), [3, 5]);
 }

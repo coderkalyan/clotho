@@ -1,0 +1,29 @@
+// An object with several handles has the priority of the handle that is declared last, here third,
+// which is above second (18.5.13.1).
+module t;
+  class Item;
+    int preferred;
+    rand bit [3:0] v;
+    constraint c { soft v == preferred; }
+    function new(int preferred);
+      this.preferred = preferred;
+    endfunction
+  endclass
+
+  class Outer;
+    rand Item first, second, third;
+    constraint equal { first.v == second.v; }
+  endclass
+
+  Outer o;
+  int ret;
+
+  initial begin
+    o = new;
+    o.first = new(1);
+    o.second = new(2);
+    o.third = o.first;
+    ret = o.randomize();
+    $display("returned %0d: %0d %0d", ret, o.first.v, o.second.v);
+  end
+endmodule

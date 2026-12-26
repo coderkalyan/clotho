@@ -7,23 +7,16 @@ use std::error::Error;
 use std::fmt;
 use std::ops::Deref;
 
+use crate::budget::{Budget, DRAW_LIMIT};
+use crate::cache::{Cache, Found, KEEP_LIMIT, Store};
+use crate::cycle::{self, Cycle};
 use crate::join::{Joined, join};
 use crate::model::{BlockId, ConstraintId, Model};
-use crate::narrow::{Narrowed, Work};
-use crate::random::{Choose, RandomSource, Uniform};
+use crate::prepare::{Prepared, Scratch};
+use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
-use crate::settle::{InvalidConstraint, Settled, settle};
-use crate::steps::{self, Drawing, Drawn};
-
-/// The [`Work`] after which a call stops: narrowing's rule applications, the tables
-/// of sum steps and [`Plan::cost`] for each try. The rest of planning is not charged.
-/// It bounds the time of a call that finds no solution.
-const WORK_LIMIT: u64 = 200_000;
-
-/// The most that the joined models a [`Solver`] keeps may have in expressions, plus
-/// the numbers that say which parts each is of. A join that goes beyond it first drops
-/// all that are kept. A single join that is larger is kept until the next one.
-const KEPT_LIMIT: usize = 1 << 20;
+use crate::settle::check;
+use crate::steps::{Drawing, Drawn, Inexact};
 
 /// Why [`Solver::solve`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +34,13 @@ pub enum SolveError {
         /// The number of the part in the call, from 0.
         part: usize,
         /// The block of that part's model with an ordering on the cycle.
+        block: BlockId,
+    },
+    /// The condition of a `disable soft` is an error.
+    InvalidDisable {
+        /// The number of the part in the call, from 0.
+        part: usize,
+        /// The block of that part's model that has the `disable soft`.
         block: BlockId,
     },
     /// No solution was found within the limit of work, and none was ruled out.
@@ -61,6 +61,11 @@ impl fmt::Display for SolveError {
                 "the variable ordering of block {} of part {part} is circular",
                 block.index()
             ),
+            SolveError::InvalidDisable { part, block } => write!(
+                f,
+                "the condition of a disable soft in block {} of part {part} is an error",
+                block.index()
+            ),
             SolveError::LimitReached => {
                 f.write_str("no solution was found within the limit of work")
             }
@@ -77,7 +82,13 @@ pub struct Solution<'a> {
     /// The values.
     pub values: &'a [u64],
     /// Whether the values may be drawn with other probabilities than the variable
-    /// orderings ask for. They are legal in any case.
+    /// orderings and distributions ask for, or a soft constraint was dropped without
+    /// a proof that it cannot be kept. They are legal in any case.
+    ///
+    /// Distributions that are taken one after the other, being too large to fit
+    /// together, set it only if an item of a later one that was possible by itself was
+    /// excluded by the earlier choices. Within an item, values can then be uneven
+    /// without it.
     pub approximate: bool,
 }
 
@@ -90,11 +101,16 @@ impl Deref for Solution<'_> {
 }
 
 /// Draws values that satisfy the constraints of models.
+///
+/// It keeps what calls work out, within a fixed bound, to solve later ones faster.
+/// What is kept never changes what a call does.
 #[derive(Clone, Debug)]
 pub struct Solver {
-    /// Each at its [`ModelId::index`].
-    models: Vec<Model>,
+    /// Each at its [`ModelId::index`], with what is kept of its calls.
+    models: Vec<(Model, Cache)>,
     joins: Joins,
+    store: Store,
+    scratch: Scratch,
     /// What [`solve`](Self::solve) returns, kept to reuse its allocation, as are the
     /// following.
     solution: Vec<u64>,
@@ -102,8 +118,11 @@ pub struct Solver {
     values: Vec<Value>,
     enabled: Vec<bool>,
     joint: Vec<u64>,
-    /// What the plans work in.
-    buffer: Vec<Option<u64>>,
+    /// Why the values of the last call of [`solve`](Self::solve) are approximate.
+    inexact: Inexact,
+    cycles: cycle::Scratch,
+    /// The variable of each cycle of a call.
+    numbers: Vec<usize>,
 }
 
 impl Default for Solver {
@@ -117,24 +136,36 @@ impl Solver {
     pub fn new() -> Solver {
         Solver {
             models: Vec::new(),
-            joins: Joins::new(KEPT_LIMIT),
+            joins: Joins::default(),
+            store: Store::new(KEEP_LIMIT),
+            scratch: Scratch::default(),
             solution: Vec::new(),
             values: Vec::new(),
             enabled: Vec::new(),
             joint: Vec::new(),
-            buffer: Vec::new(),
+            inexact: Inexact::default(),
+            cycles: cycle::Scratch::default(),
+            numbers: Vec::new(),
         }
+    }
+
+    /// Why the values of the last call of [`solve`](Self::solve) that found some are
+    /// approximate: bit 0 drawing gave up and took a solution that a search found, bit 1
+    /// a distribution may not have its weights, bit 2 a soft constraint was dropped
+    /// without a proof that it cannot be kept. 0 if they are exact.
+    pub fn approximate_causes(&self) -> u8 {
+        self.inexact.bits()
     }
 
     /// Takes `model`, to be solved in later calls.
     pub fn add(&mut self, model: Model) -> ModelId {
-        self.models.push(model);
+        self.models.push((model, Cache::default()));
         ModelId(self.models.len() - 1)
     }
 
     /// The model with this id. Panics if the id is of another solver and out of range.
     pub fn model(&self, id: ModelId) -> &Model {
-        &self.models[id.0]
+        &self.models[id.0].0
     }
 
     /// The id with this [`ModelId::index`], or `None` if the solver has no such model.
@@ -154,8 +185,7 @@ impl Solver {
     /// parts and what the source returns.
     ///
     /// A call of several parts solves the model that they make together. It is made
-    /// once for the same models and links and then kept, within a limit on the size of
-    /// all that are kept.
+    /// once for the same models and links and then kept like the rest.
     ///
     /// Panics if a part is not as described at [`Part`].
     pub fn solve(
@@ -163,50 +193,42 @@ impl Solver {
         parts: &[Part<'_>],
         random: &mut impl RandomSource,
     ) -> Result<Option<Solution<'_>>, SolveError> {
-        for part in parts {
-            check_lengths(&self.models[part.model.0], part);
-        }
+        self.begin(parts);
         // One part without links is its model as it is.
         if let [part] = parts
             && part.links.is_empty()
         {
+            let (model, cache) = &mut self.models[part.model.0];
             let request = Request {
                 values: part.values,
                 enabled: part.enabled,
             };
-            let approximate = solve_model(
-                &self.models[part.model.0],
+            let found = cache.find(model, request, &mut self.store, &mut self.scratch);
+            let approximate = draw(
+                &found,
                 request,
                 random,
-                &mut self.buffer,
+                &mut self.scratch.buffer,
                 &mut self.solution,
             )?;
-            return Ok(approximate.map(|approximate| Solution {
+            self.inexact = approximate.unwrap_or_default();
+            return Ok(approximate.map(|inexact| Solution {
                 values: &self.solution,
-                approximate,
+                approximate: inexact.any(),
             }));
         }
-        let joined = self.joins.get(&self.models, parts);
-        self.values.clear();
-        let values = parts.iter().flat_map(|part| part.values);
-        for (&number, &value) in joined.variables.iter().zip(values) {
-            // The first of the linked variables gives the value.
-            if number == self.values.len() {
-                self.values.push(value);
-            }
-        }
-        self.enabled.clear();
-        let enabled = parts.iter().flat_map(|part| part.enabled);
-        self.enabled.extend(enabled);
+        let (joined, cache) = self.joins.get(&self.models, parts, &mut self.store);
+        merge(joined, parts, &mut self.values, &mut self.enabled);
         let request = Request {
             values: &self.values,
             enabled: &self.enabled,
         };
-        let approximate = solve_model(
-            &joined.model,
+        let found = cache.find(&joined.model, request, &mut self.store, &mut self.scratch);
+        let approximate = draw(
+            &found,
             request,
             random,
-            &mut self.buffer,
+            &mut self.scratch.buffer,
             &mut self.joint,
         )
         .map_err(|error| in_parts(error, &self.models, parts))?;
@@ -215,51 +237,170 @@ impl Solver {
             let joint = joined.variables.iter().map(|&number| self.joint[number]);
             self.solution.extend(joint);
         }
-        Ok(approximate.map(|approximate| Solution {
+        self.inexact = approximate.unwrap_or_default();
+        Ok(approximate.map(|inexact| Solution {
             values: &self.solution,
-            approximate,
+            approximate: inexact.any(),
         }))
     }
+
+    /// Values for the `randc` variables of the parts, those listed in `cycles`, each
+    /// the next of its cycle (18.4.2). They are solved before the other variables: the
+    /// enabled constraints may read no other random variable, and none may be soft or
+    /// have a distribution. The caller solves the rest in a later call of
+    /// [`solve`](Self::solve) with these as known values.
+    ///
+    /// The values are as those of [`solve`](Self::solve), with 0 for every random
+    /// variable without a cycle. `None` if there is no solution. A cycle starts over
+    /// if the constraints permit other combinations than in the last call, and when no
+    /// value of it that is not used yet is part of a solution; of the linked variables
+    /// as few start over as have to. The caller keeps `cycles` from one call to the
+    /// next, also if it gets no solution or the other variables have none: a value
+    /// counts as used once it is drawn.
+    ///
+    /// The cycle of a variable that is not random in the call is left as it is.
+    ///
+    /// [`SolveError::LimitReached`] if the linked variables have more than 2^16
+    /// combinations, without a change to `cycles`.
+    ///
+    /// Panics if a part is not as described at [`Part`], a cycle's variable does not
+    /// exist, is over 8 bits or has a second cycle, or a constraint is not as above.
+    pub fn cycle(
+        &mut self,
+        parts: &[Part<'_>],
+        cycles: &mut [Cycle],
+        random: &mut impl RandomSource,
+    ) -> Result<Option<Solution<'_>>, SolveError> {
+        self.begin(parts);
+        let single = matches!(parts, [part] if part.links.is_empty());
+        let (model, request, joined) = if single {
+            let request = Request {
+                values: parts[0].values,
+                enabled: parts[0].enabled,
+            };
+            (&self.models[parts[0].model.0].0, request, None)
+        } else {
+            let (joined, _) = self.joins.get(&self.models, parts, &mut self.store);
+            merge(joined, parts, &mut self.values, &mut self.enabled);
+            let request = Request {
+                values: &self.values,
+                enabled: &self.enabled,
+            };
+            (&joined.model, request, Some(&joined.variables))
+        };
+        check(model, request);
+        self.numbers.clear();
+        for cycle in cycles.iter() {
+            let count = self.models[parts[cycle.part].model.0].0.variables().len();
+            assert!(cycle.variable < count, "a cycle of no variable");
+            let before = parts[..cycle.part].iter();
+            let start: usize = before
+                .map(|part| self.models[part.model.0].0.variables().len())
+                .sum();
+            let number = start + cycle.variable;
+            self.numbers
+                .push(joined.map_or(number, |variables| variables[number]));
+        }
+        let satisfiable = cycle::draw(
+            model,
+            request,
+            &self.numbers,
+            cycles,
+            &mut Uniform::new(random),
+            &mut self.cycles,
+            &mut self.joint,
+        )
+        .map_err(|failure| {
+            let error = match failure {
+                cycle::Failure::Invalid(constraint) => SolveError::InvalidConstraint {
+                    part: 0,
+                    constraint,
+                },
+                cycle::Failure::TooMany => SolveError::LimitReached,
+            };
+            match joined {
+                Some(_) => in_parts(error, &self.models, parts),
+                None => error,
+            }
+        })?;
+        self.solution.clear();
+        match joined {
+            Some(variables) => {
+                let joint = variables.iter().map(|&number| self.joint[number]);
+                self.solution.extend(joint);
+            }
+            None => self.solution.extend_from_slice(&self.joint),
+        }
+        Ok(satisfiable.then_some(Solution {
+            values: &self.solution,
+            approximate: false,
+        }))
+    }
+
+    /// Checks the lengths of the parts, and drops what is kept if it is too much.
+    fn begin(&mut self, parts: &[Part]) {
+        for part in parts {
+            check_lengths(&self.models[part.model.0].0, part);
+        }
+        // Between calls, as a call works with what is kept.
+        if self.store.size > self.store.limit {
+            self.joins.kept.clear();
+            self.models.iter_mut().for_each(|(_, cache)| cache.clear());
+            self.store.size = 0;
+        }
+    }
+}
+
+/// The values and flags of a call of the model that `joined` the parts make.
+fn merge(joined: &Joined, parts: &[Part], values: &mut Vec<Value>, enabled: &mut Vec<bool>) {
+    values.clear();
+    let given = parts.iter().flat_map(|part| part.values);
+    for (&number, &value) in joined.variables.iter().zip(given) {
+        // The first of the linked variables gives the value.
+        if number == values.len() {
+            values.push(value);
+        }
+    }
+    enabled.clear();
+    enabled.extend(parts.iter().flat_map(|part| part.enabled));
 }
 
 #[cfg(test)]
 impl Solver {
-    /// Replaces [`KEPT_LIMIT`].
+    /// Replaces [`KEEP_LIMIT`].
     pub(crate) fn keep_at_most(&mut self, limit: usize) {
-        self.joins.limit = limit;
+        self.store.limit = limit;
     }
 
     /// The number of joins kept.
     pub(crate) fn kept(&self) -> usize {
         self.joins.kept.len()
     }
+
+    /// The size of all that is kept, as [`KEEP_LIMIT`] counts it.
+    pub(crate) fn kept_size(&self) -> usize {
+        self.store.size
+    }
 }
 
 /// The joined models that are kept.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct Joins {
     /// By the key that [`Joins::get`] makes. It is only looked up and never iterated,
     /// so nothing depends on hash order.
-    kept: HashMap<Box<[usize]>, Joined>,
-    /// The size of all that are kept, as [`KEPT_LIMIT`] counts it, and the limit.
-    size: usize,
-    limit: usize,
+    kept: HashMap<Box<[usize]>, (Joined, Cache)>,
     /// The key of the call, kept to reuse its allocation.
     key: Vec<usize>,
 }
 
 impl Joins {
-    fn new(limit: usize) -> Joins {
-        Joins {
-            kept: HashMap::new(),
-            size: 0,
-            limit,
-            key: Vec::new(),
-        }
-    }
-
-    /// The join of `parts`, made now unless it is kept.
-    fn get(&mut self, models: &[Model], parts: &[Part]) -> &Joined {
+    /// The join of `parts`, made now unless it is kept, and what is kept of its calls.
+    fn get(
+        &mut self,
+        models: &[(Model, Cache)],
+        parts: &[Part],
+        store: &mut Store,
+    ) -> (&Joined, &mut Cache) {
         // The models and links, which are all that a join depends on.
         self.key.clear();
         for part in parts {
@@ -269,16 +410,13 @@ impl Joins {
                 .extend(links.flat_map(|link| [link.variable, link.part, link.other]));
         }
         if !self.kept.contains_key(self.key.as_slice()) {
-            let joined = join(models, parts);
-            let size = joined.model.nodes().len() + self.key.len();
-            if self.size + size > self.limit {
-                self.kept.clear();
-                self.size = 0;
-            }
-            self.size += size;
-            self.kept.insert(self.key.as_slice().into(), joined);
+            let joined = join(|id: ModelId| &models[id.0].0, parts);
+            store.size += joined.model.nodes().len() + self.key.len();
+            let made = (joined, Cache::default());
+            self.kept.insert(self.key.as_slice().into(), made);
         }
-        &self.kept[self.key.as_slice()]
+        let (joined, cache) = self.kept.get_mut(self.key.as_slice()).expect("inserted");
+        (joined, cache)
     }
 }
 
@@ -299,12 +437,12 @@ fn check_lengths(model: &Model, part: &Part) {
 }
 
 /// The error of the joined model in the numbers of the parts.
-fn in_parts(error: SolveError, models: &[Model], parts: &[Part]) -> SolveError {
+fn in_parts(error: SolveError, models: &[(Model, Cache)], parts: &[Part]) -> SolveError {
     // The part that has the thing with this number in the joined model, where each
     // part has `count` of them, and its number there.
     let find = |mut number: usize, count: fn(&Model) -> usize| {
         for (part, each) in parts.iter().enumerate() {
-            let count = count(&models[each.model.0]);
+            let count = count(&models[each.model.0].0);
             if number < count {
                 return (part, number);
             }
@@ -323,98 +461,115 @@ fn in_parts(error: SolveError, models: &[Model], parts: &[Part]) -> SolveError {
             let block = BlockId(number);
             SolveError::CircularOrder { part, block }
         }
+        SolveError::InvalidDisable { block, .. } => {
+            let (part, number) = find(block.index(), Model::blocks);
+            let block = BlockId(number);
+            SolveError::InvalidDisable { part, block }
+        }
         SolveError::LimitReached => error,
     }
 }
 
-/// Writes a solution of `model` into `solution` and returns whether the orderings were
-/// given up; `None` if there is no solution. The part that an error names is 0.
-fn solve_model(
-    model: &Model,
-    request: Request<'_>,
+/// Writes a solution of a prepared call into `solution` and returns whether the
+/// probabilities are approximate; `None` if there is no solution. The part that an
+/// error names is 0.
+fn draw(
+    found: &Found,
+    request: Request,
     random: &mut impl RandomSource,
     buffer: &mut Vec<Option<u64>>,
     solution: &mut Vec<u64>,
-) -> Result<Option<bool>, SolveError> {
-    let settled = settle(model, request).map_err(|InvalidConstraint(constraint)| {
-        SolveError::InvalidConstraint {
+) -> Result<Option<Inexact>, SolveError> {
+    let model = found.model;
+    let outcomes = found.prepared();
+    // Of the errors and the proofs that there is no solution, the first in this order
+    // counts, whichever component it is from: a `disable soft` with an error, an
+    // invalid constraint, a circular order, a constraint that is false, an invalid
+    // weight or bound, narrowing.
+    let disable = outcomes.clone().filter_map(|prepared| match prepared {
+        Prepared::InvalidDisable(at) => Some(*at),
+        _ => None,
+    });
+    if let Some(at) = disable.min() {
+        let block = model.disables()[at].block;
+        return Err(SolveError::InvalidDisable { part: 0, block });
+    }
+    let first = |of: fn(&Prepared) -> Option<ConstraintId>| {
+        let invalid = outcomes.clone().filter_map(of);
+        let constraint = invalid.min_by_key(|constraint| constraint.index())?;
+        Some(SolveError::InvalidConstraint {
             part: 0,
             constraint,
+        })
+    };
+    if let Some(error) = first(|prepared| match prepared {
+        Prepared::Invalid(constraint) => Some(*constraint),
+        _ => None,
+    }) {
+        return Err(error);
+    }
+    let heights = match found.heights {
+        Ok(heights) => heights,
+        Err(block) => {
+            let block = *block;
+            return Err(SolveError::CircularOrder { part: 0, block });
         }
-    })?;
-    // A circular order is an error of the call, whatever else is wrong with it.
-    let heights = steps::heights(model, request)
-        .map_err(|block| SolveError::CircularOrder { part: 0, block })?;
-    let Settled::Open {
-        values,
-        constraints,
-    } = settled
-    else {
-        return Ok(None);
     };
-    let mut work = Work::new(WORK_LIMIT);
-    let Some(narrowed) = Narrowed::new(model, &values, &constraints, &mut work) else {
+    if outcomes
+        .clone()
+        .any(|prepared| matches!(prepared, Prepared::False))
+    {
         return Ok(None);
-    };
+    }
+    if let Some(error) = first(|prepared| match prepared {
+        Prepared::InvalidWeight(constraint) => Some(*constraint),
+        _ => None,
+    }) {
+        return Err(error);
+    }
+    let mut inexact = Inexact::default();
+    for prepared in outcomes.clone() {
+        let Prepared::Open(open) = prepared else {
+            return Ok(None);
+        };
+        inexact.mark(open.inexact);
+    }
 
     solution.clear();
     let given = request.values.iter().map(|&value| match value {
         Value::Known(value) => value,
-        // `draw` writes the random ones.
+        // Drawing writes the random ones.
         Value::Random | Value::Error => 0,
     });
     solution.extend(given);
-    // A try reads only what it has written, so models can share the buffer.
     if buffer.len() < model.nodes().len() {
         buffer.resize(model.nodes().len(), None);
     }
-    let drawing = Drawing {
+    let mut drawing = Drawing {
         model,
-        heights: &heights,
+        heights,
+        inexact,
+        first: None,
         choose: Uniform::new(random),
-        work,
+        work: Budget::new(DRAW_LIMIT),
         buffer,
         solution,
     };
-    draw(drawing, &narrowed, request.values)
-}
-
-/// Writes into the solution a value for every variable that is random in `values`,
-/// all solutions of `narrowed` equally likely unless orderings say otherwise. `None`:
-/// there is no solution. Otherwise whether the orderings were given up.
-fn draw(
-    mut drawing: Drawing<impl Choose>,
-    narrowed: &Narrowed,
-    values: &[Value],
-) -> Result<Option<bool>, SolveError> {
-    let model = drawing.model;
-    for (number, (&variable, &value)) in model.variables().iter().zip(values).enumerate() {
-        // A variable with one possible value is in no group.
-        if value == Value::Random
-            && let Some(Some(only)) = narrowed.decided(variable)
-        {
-            drawing.solution[number] = only;
-        }
-    }
-    let mut approximate = false;
-    // The solutions are the combinations of one solution of each group, so drawing
-    // each group on its own keeps the distribution.
-    for group in narrowed.groups(model) {
-        let mut drawn = drawing.steps(narrowed, &group);
-        if drawn == Drawn::OutOfWork && drawing.is_ordered(&group) {
-            // An ordering never makes a call fail: draw the group without it, with
-            // the work a call without orderings has.
-            approximate = true;
-            drawing.work = Work::new(WORK_LIMIT);
-            drawn = drawing.plain(narrowed, &group);
-        }
-        match drawn {
+    for prepared in outcomes {
+        let Prepared::Open(open) = prepared else {
+            unreachable!("every component has a problem to draw");
+        };
+        // Each component has the whole limit, so that a call does not run out of work
+        // for having many of them. What preparing it took is part of it.
+        drawing.work = Budget::new(DRAW_LIMIT);
+        drawing.work.spend(open.work);
+        match drawing.component(open) {
             Drawn::Done => {}
             Drawn::NoSolution => return Ok(None),
             Drawn::OutOfWork => return Err(SolveError::LimitReached),
         }
     }
-    Ok(Some(approximate))
+    Ok(Some(drawing.inexact))
 }
 
 #[cfg(test)]

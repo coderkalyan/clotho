@@ -60,12 +60,22 @@ struct Session {
     uint32_t                                  current    = 0;       // the link of the object being visited
     uint32_t                                  at         = 0;       // the last index rt_rand_at was asked for
     bool                                      has_inline = false;   // inline constraints are stashed
-    // Static variables that a constraint solve gives a value, and the object that does.
-    ankerl::unordered_dense::map<const void*, uint32_t> claimed;
+    // Static variables that a constraint solve gives a value.
+    ankerl::unordered_dense::set<const void*> claimed;
     uint32_t                                  asked      = kNoLink; // the link being checked, if a path is
     bool                                      reached    = true;    // no handle of that path has changed
     bool                                      walk_again = false;
 };
+
+// Buffers of rand_soft_order, kept for their memory.
+struct SoftOrder {
+    // The links of each visited object are one run of `links`: [first, end) by its own.
+    ankerl::unordered_dense::map<uint32_t, std::pair<uint32_t, uint32_t>> handles;
+    ankerl::unordered_dense::map<uint64_t, uint32_t>                      reached_by; // a link, by object
+    ankerl::unordered_dense::set<uint64_t>                                placed;
+    std::vector<uint32_t>                                                 stack;
+};
+SoftOrder g_order;
 
 // Sessions nest as calls do. Those past `g_depth` are kept for their memory.
 std::vector<Session> g_sessions;
@@ -153,10 +163,6 @@ extern "C" uint64_t rt_rand_begin_scope(uint64_t seed) {
 
 extern "C" void rt_rand_set_names(uint64_t token, const uint64_t* names) {
     session(token).names = names;
-}
-
-extern "C" uint64_t rt_rand_in_call(uint64_t token, uint64_t object) {
-    return session(token).visited.contains(object) ? 1 : 0;
 }
 
 extern "C" void rt_rand_bind(uint64_t token, uint64_t* rng) {
@@ -338,9 +344,41 @@ extern "C" void rt_rand_end(uint64_t token) {
 
 namespace rt_internal {
 
-uint64_t rand_current(uint64_t token) {
+void rand_soft_order(uint64_t token, std::vector<uint64_t>& objects) {
     const Session& s = session(token);
-    return s.at < s.order.size() ? s.links[s.order[s.at]].object : 0;
+    auto& [handles, reached_by, placed, stack] = g_order;
+    handles.clear();
+    reached_by.clear();
+    placed.clear();
+    for (uint32_t k = s.roots; k < s.links.size(); ++k) {
+        const auto [it, fresh] = handles.try_emplace(s.links[k].parent, k, k);
+        it->second.second      = k + 1;
+    }
+    for (const uint32_t k : s.order) {
+        reached_by.emplace(s.links[k].object, k);
+    }
+    // Highest first: an object, then what its handles lead to from the last to the
+    // first. An object has the place where it is first seen, which is its highest.
+    objects.clear();
+    stack.clear();
+    for (uint32_t k = 0; k < s.roots; ++k) {
+        stack.push_back(k);
+    }
+    while (!stack.empty()) {
+        const uint64_t object = s.links[stack.back()].object;
+        stack.pop_back();
+        const auto visit = reached_by.find(object);
+        if (visit == reached_by.end() || !placed.insert(object).second) {
+            continue;
+        }
+        objects.push_back(object);
+        if (const auto it = handles.find(visit->second); it != handles.end()) {
+            for (uint32_t k = it->second.first; k < it->second.second; ++k) {
+                stack.push_back(k);
+            }
+        }
+    }
+    std::ranges::reverse(objects);
 }
 
 bool rand_in_call(uint64_t token, uint64_t object) {
@@ -353,14 +391,14 @@ uint32_t rand_object_index(uint64_t token) {
 
 bool rand_claim(uint64_t token, const void* variable) {
     Session& s = session(token);
-    if (const auto it = s.claimed.find(variable); it != s.claimed.end()) {
-        return it->second == s.at;
+    if (s.claimed.contains(variable)) {
+        return true;
     }
     // Assigned already: an argument of std::randomize.
     if (!s.assigned.insert(variable).second) {
         return false;
     }
-    s.claimed.emplace(variable, s.at);
+    s.claimed.insert(variable);
     return true;
 }
 

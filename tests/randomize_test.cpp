@@ -113,30 +113,27 @@ TEST_CASE("std::randomize inside an argument of std::randomize") {
 
 // -- 7. The refusal surface --------------------------------------------------
 
-// Every constraint form Clotho does not solve is refused by its own name, at the
-// construct (PRINCIPLES.md: never silently accept), whether or not anything randomizes
-// the class.
-TEST_CASE("unimplemented constraint forms are refused, each by its own message") {
+// Every constraint form Clotho does not solve is named at the construct (PRINCIPLES.md:
+// never silently accept). Whether a call reaches the class is known when it runs, so the
+// design compiles with a warning, and such a call stops the run.
+TEST_CASE("unimplemented constraint forms are warned of, each by its own message") {
     const auto refusal = [](std::string_view item, std::string_view message) {
-        const std::string err = reject(std::string("module m;\n  class N; rand int v; endclass\n  class C;\n"
+        const LowerResult r = lower_text(std::string("module m;\n  class N; rand int v; endclass\n  class C;\n"
                                                    "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r;\n"
                                                    "    rand int a[2];\n    constraint k { ") +
                                        std::string(item) +
                                        " }\n    function bit f(); return 1; endfunction\n  endclass\n"
-                                       "  initial begin automatic C c = new(); end\nendmodule\n");
+                                       "  initial begin automatic C c = new(); $display(c.randomize()); end\nendmodule\n");
         CAPTURE(item);
+        REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+        const std::string err = r.diagnostic_text();
         CHECK(err.find(message) != std::string::npos);
         CHECK(err.find(":6:") != std::string::npos);
     };
-    refusal("soft x == 1;", "soft constraints are not supported");
-    refusal("x dist {1 := 1, 2 := 2};", "dist constraints are not supported");
-    refusal("solve x before y; x < y;", "solve ... before is not supported");
-    refusal("disable soft x;", "disable soft is not supported");
     refusal("x == f();", "a function call in a constraint is not supported");
     refusal("a.sum() == 1;", "an array reduction in a constraint is not supported");
     refusal("$clog2(x) == 2;", "$clog2 of a random variable in a constraint is not supported");
     refusal("r < 3;", "a constraint on a randc variable is not supported");
-    refusal("h.v == x;", "a constraint that reads a random variable through a rand handle is not supported");
     refusal("x inside {q};", "a queue, dynamic array or associative array in an inside set");
 
 }
@@ -170,36 +167,179 @@ TEST_CASE("an invalid constraint is reported with its block and item") {
     CHECK(run.err.find("block 'none'") == std::string::npos);
 }
 
-// TODO's "constraints across objects": the second object must not be solved as if the
-// static variable were free.
-TEST_CASE("a static variable constrained by two objects of one call is a run-time fatal") {
-    const test::DesignRun run = test::run_design_captured(R"(
+// Clotho's choice (the LRM does not say): a combination of the random variables for which
+// a constraint has an evaluation error is not a solution. Elsewhere such a read gives 0.
+TEST_CASE("a combination with a random index outside its array is not a solution") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit [2:0] i;
+            rand bit [1:0] a[4];
+            constraint c { a[i] == 0; }
+          endclass
+
+          C c;
+          bit seen[8];
+          bit failed;
+
+          initial begin
+            c = new;
+            repeat (1000) begin
+              if (c.randomize() != 1) failed = 1;
+              else if (c.i < 4 && c.a[c.i] != 0) failed = 1;
+              seen[c.i] = 1;
+            end
+            $display("failed: %0d", failed);
+            $write("i:");
+            foreach (seen[k]) if (seen[k]) $write(" %0d", k);
+            $write("\n");
+          end
+        endmodule
+    )") == "failed: 0\ni: 0 1 2 3\n");
+}
+
+// A division by a random 0 that &&, ||, -> or an unselected ?: arm masks does not exclude
+// the combination (LRM 11.4.7, 11.4.11).
+TEST_CASE("a division by a random zero that a connective masks excludes nothing") {
+    CHECK(run_capture(R"(
+        module t;
+          class P;
+            rand bit [1:0] a, b;
+
+            function void show(string name);
+              bit seen[4][4];
+              repeat (1000) if (this.randomize() == 1) seen[a][b] = 1;
+              $write("%s:", name);
+              foreach (seen[i, j]) if (seen[i][j]) $write(" %0d%0d", i, j);
+              $write("\n");
+            endfunction
+          endclass
+
+          class And extends P;
+            constraint c { !(b != 0 && a / b == 1); }
+          endclass
+
+          class Or extends P;
+            constraint c { b == 0 || a / b == 1; }
+          endclass
+
+          class Implies extends P;
+            constraint c { b != 0 -> a / b == 1; }
+          endclass
+
+          class Conditional extends P;
+            constraint c { b == 0 ? a == 3 : a / b == 1; }
+          endclass
+
+          And n;
+          Or o;
+          Implies m;
+          Conditional q;
+
+          initial begin
+            n = new;
+            o = new;
+            m = new;
+            q = new;
+            n.show("&&");
+            o.show("||");
+            m.show("->");
+            q.show("?:");
+          end
+        endmodule
+    )") == "&&: 00 01 02 03 10 12 13 20 21 23 30 31\n||: 00 10 11 20 22 30 32 33\n->: 00 10 11 20 22 30 32 33\n?:: 11 22 30 32 33\n");
+}
+
+// The same choice: !E is an error, so b is never 0.
+TEST_CASE("negation does not turn an evaluation error into a solution") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit [1:0] a, b;
+            constraint c { !(a / b == 0); }
+          endclass
+
+          C c;
+          bit seen[4][4];
+          bit failed;
+
+          initial begin
+            c = new;
+            repeat (1000) begin
+              if (c.randomize() != 1) failed = 1;
+              seen[c.a][c.b] = 1;
+            end
+            $display("failed: %0d", failed);
+            $write("ab:");
+            foreach (seen[i, j]) if (seen[i][j]) $write(" %0d%0d", i, j);
+            $write("\n");
+          end
+        endmodule
+    )") == "failed: 0\nab: 11 21 22 31 32 33\n");
+}
+
+// The same choice, of a remainder (LRM 11.4.3).
+TEST_CASE("a remainder by a random zero is not a solution and does not fail the call") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit [1:0] a, b;
+            constraint c { a % b == a; }
+          endclass
+
+          C c;
+          bit seen[4][4];
+          bit failed;
+
+          initial begin
+            c = new;
+            repeat (1000) begin
+              if (c.randomize() != 1) failed = 1;
+              seen[c.a][c.b] = 1;
+            end
+            $display("failed: %0d", failed);
+            $write("ab:");
+            foreach (seen[i, j]) if (seen[i][j]) $write(" %0d%0d", i, j);
+            $write("\n");
+          end
+        endmodule
+    )") == "failed: 0\nab: 01 02 03 12 13 23\n");
+}
+
+// A static variable is one variable however many objects of the call constrain it
+// (LRM 18.4.2), so one solution satisfies them all.
+TEST_CASE("a static variable constrained by two objects of one call takes one value") {
+    CHECK(run_capture(R"(
         module m;
             class N;
-                static rand bit [3:0] shared;
-                constraint k { shared < 3; }
+                static rand bit [3:0] s;
+                constraint k { s < 3; }
+            endclass
+            class M;
+                rand bit [3:0] x;
+                rand N n;
+                constraint k { n.s > 1; x == n.s; }
             endclass
             class C;
                 rand N a, b;
+                rand M m;
             endclass
             initial begin
                 automatic C c = new();
                 c.a = new();
                 c.b = new();
-                void'(c.randomize());
-                $display("after");
+                c.m = new();
+                c.m.n = c.a;
+                repeat (3) $display("%0d %0d %0d", c.randomize(), c.a.s, c.m.x);
             end
         endmodule
-    )");
-    CHECK(test::design_exit_code(run) != 0);
-    CHECK(run.out.empty());
-    CHECK(run.err.find("static variable 'shared'") != std::string::npos);
+    )") == "1 2 2\n1 2 2\n1 2 2\n");
 }
 
-// Until constraints across the objects of a call are solved, reading a random variable of
-// another of them must not give the value it had before the call.
-TEST_CASE("a constraint that reads another object of the call is a run-time fatal") {
-    const test::DesignRun run = test::run_design_captured(R"(
+// A rand variable read through a handle is random if its object is one of the call, and
+// state if it is not (LRM 18.5.8).
+TEST_CASE("a constraint reads an object of the call as random and another as state") {
+    CHECK(run_capture(R"(
         module m;
             class N;
                 rand bit [3:0] v;
@@ -212,14 +352,14 @@ TEST_CASE("a constraint that reads another object of the call is a run-time fata
                 automatic C c = new();
                 automatic N other = new();
                 c.n = new();
-                $display("%0d", c.randomize() with { x == local::other.v; });
-                $display("%0d", c.randomize() with { x == local::c.n.v; });
+                other.v = 9;
+                repeat (3) begin
+                    $display("%0d %0d %0d", c.randomize() with { x == local::other.v; }, c.x, other.v);
+                    $display("%0d %0d", c.randomize() with { x == local::c.n.v; x > 3; }, c.x == c.n.v && c.x > 3);
+                end
             end
         endmodule
-    )");
-    CHECK(test::design_exit_code(run) != 0);
-    CHECK(run.out == "1\n");
-    CHECK(run.err.find("reads the random variable 'v' of another object") != std::string::npos);
+    )") == "1 9 9\n1 1\n1 9 9\n1 1\n1 9 9\n1 1\n");
 }
 
 // A static variable that the class's constraints and the inline block both name is one
@@ -273,6 +413,100 @@ TEST_CASE("inline constraints of std::randomize on an element named by a variabl
             end
         endmodule
     )") == "1\n1 2 6 4\n1\n9\n0 9\n");
+}
+
+TEST_CASE("a disable soft whose condition cannot be evaluated is reported with its block") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class N; bit on; endclass
+            class C;
+                rand bit [3:0] x;
+                N n;
+                constraint d { soft x == 1; if (n.on) disable soft x; }
+            endclass
+            initial begin
+                automatic C c = new();
+                $display("%0d", c.randomize());
+            end
+        endmodule
+    )");
+    CHECK(test::design_exit_code(run) == 0);
+    CHECK(run.out == "0\n");
+    CHECK(run.err.find("'disable soft' in block 'd' of randomize() of class C") != std::string::npos);
+}
+
+TEST_CASE("circular orderings are reported with a block of the circle") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand bit x, y;
+                constraint a { solve x before y; }
+                constraint b { solve y before x; }
+            endclass
+            initial begin
+                automatic C c = new();
+                $display("%0d", c.randomize());
+            end
+        endmodule
+    )");
+    CHECK(test::design_exit_code(run) == 0);
+    CHECK(run.out == "0\n");
+    CHECK(run.err.find("orderings of randomize() of class C are circular, through block") != std::string::npos);
+}
+
+// Factoring the product of two 32-bit primes is past the work of an exact draw, and
+// ruling out other factors of it is past all the work of a call.
+TEST_CASE("approximate values are warned of once, and a call that cannot be decided is fatal") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand bit [63:0] a, b;
+                constraint k { a * b == 64'd9223372021822390277; a > 1; b > 1;
+                               a < 64'h1_0000_0000; b < 64'h1_0000_0000; }
+            endclass
+            initial begin
+                automatic C c = new();
+                $display("%0d", c.randomize());
+                $display("%0d", c.randomize());
+                $display("%0d", c.randomize() with { a != 64'd2147483647; a != 64'd4294967291;
+                                                      b != 64'd2147483647; b != 64'd4294967291; });
+                $display("after");
+            end
+        endmodule
+    )");
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.out == "1\n1\n");
+    const size_t warned = run.err.find("class C: the solver gave up drawing");
+    CHECK(warned != std::string::npos);
+    CHECK(run.err.find("class C: the solver gave up drawing", warned + 1) == std::string::npos);
+    CHECK(run.err.find("reached its limit") != std::string::npos);
+    CHECK(run.err.find("a constraint of block 'k' at ") != std::string::npos);
+}
+
+TEST_CASE("an unsupported constraint stops only a call on an object of its class") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class Unused;
+                rand bit [3:0] x;
+                rand int q[$];
+                constraint k { foreach (q[i]) q[i] < x; }
+            endclass
+            class C;
+                rand bit [3:0] x;
+                function bit f(); return 1; endfunction
+                constraint k { x == f(); }
+            endclass
+            initial begin
+                automatic C c = new();
+                $display("before");
+                $display("%0d", c.randomize());
+                $display("after");
+            end
+        endmodule
+    )");
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.out == "before\n");
+    CHECK(run.err.find("a function call in a constraint is not supported") != std::string::npos);
 }
 
 TEST_CASE("constraint_mode() through a class scope on a replaced constraint is a run-time fatal") {
@@ -555,8 +789,8 @@ TEST_CASE("a refused constraint reached inside a stubbed method is a warning and
     const LowerResult r = lower_text(R"(
         module m;
             class C;
-                rand bit [3:0] x;
-                constraint k { soft x > 4; }
+                randc bit [3:0] x;
+                constraint k { x > 4; }
             endclass
             class A;
                 virtual function void f();
@@ -568,7 +802,7 @@ TEST_CASE("a refused constraint reached inside a stubbed method is a warning and
         endmodule
     )");
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    CHECK(r.diagnostic_text().find("soft constraints are not supported") != std::string::npos);
+    CHECK(r.diagnostic_text().find("a constraint on a randc variable is not supported") != std::string::npos);
 }
 
 // The remaining legal-but-unimplemented rand surface, each loud and each carrying
