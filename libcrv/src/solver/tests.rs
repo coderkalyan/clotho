@@ -135,6 +135,32 @@ fn width(bits: u32) -> Width {
     Width::new(bits).expect("a width from 1 to 64 bits")
 }
 
+/// Planning proves that five 2-bit values cannot all differ. A call returns that
+/// proof although another component, which was made first, reaches the limit of work.
+#[test]
+fn a_proof_from_planning_comes_before_drawing() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| {
+        let factor = m.variable(width(32)).expr();
+        m.zero_extend(factor, width(64))
+    });
+    let product = m.multiply(x, y);
+    let target = m.constant(width(64), 1_073_741_789 * 1_073_741_827);
+    let equal = m.equal(product, target);
+    require(&mut m, equal);
+    let few: Vec<_> = (0..5).map(|_| m.variable(width(2)).expr()).collect();
+    let unique = m.unique(&few);
+    require(&mut m, unique);
+    let model = m.finish();
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let result = solve(&mut Solver::new(model), request, 1);
+    assert_eq!(result, Ok(None));
+}
+
 #[test]
 fn solutions_of_two_groups_are_equally_likely() {
     let mut m = ModelBuilder::new();
@@ -494,7 +520,7 @@ fn blocks_switch_their_constraints_together() {
 }
 
 /// A thousand groups that share nothing, each of which needs little work: together
-/// they need more than one group may spend, and none gives up its exact tries.
+/// they need more than one group may spend.
 #[test]
 fn a_call_does_not_run_out_of_work_for_having_many_groups() {
     let mut builder = ModelBuilder::new();
