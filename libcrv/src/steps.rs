@@ -255,6 +255,18 @@ impl<'a, C: Choose> Drawing<'a, C> {
             if !waiting.is_empty() && chosen.iter().any(unrelated) {
                 self.inexact.mark(Approximation::WEIGHTS);
             }
+            // One whose condition or weights are computed from its own expression
+            // cannot act once another has chosen that.
+            let reads_itself = |to: &&Choice| {
+                let own = |v: &usize| to.input_variables.binary_search(v).is_ok();
+                let chosen_here = |from: &&Choice| {
+                    (from.variables.iter()).any(|v| to.variables.binary_search(v).is_ok())
+                };
+                to.variables.iter().any(own) && chosen.iter().any(chosen_here)
+            };
+            if waiting.iter().any(reads_itself) {
+                self.inexact.mark(Approximation::WEIGHTS);
+            }
             // Those on what the condition or weights of another are computed from act
             // before it, also where narrowing has decided these already.
             let fed = |to: &&Choice| chosen.iter().any(|from| feeds(from, to));
