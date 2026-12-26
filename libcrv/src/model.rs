@@ -365,6 +365,23 @@ pub struct Model {
 }
 
 impl Model {
+    /// The size of a copy as [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it: one
+    /// for each expression, and one for every 8 elements of the lists that it holds.
+    pub(crate) fn size(&self) -> usize {
+        let nodes = self.nodes.iter().map(|(node, _)| match node {
+            Node::Inside { ranges, .. } => ranges.len(),
+            Node::Table { entries, .. } => entries.len(),
+            Node::Unique(operands) | Node::Sum(operands) => operands.len(),
+            _ => 0,
+        });
+        let dists = self.dists.iter().map(|dist| dist.items.len());
+        let orderings = self.orderings.iter();
+        let orderings = orderings.map(|each| each.before.len() + each.after.len());
+        let disables = self.disables.iter().map(|each| each.variables.len());
+        let lists = nodes.chain(dists).chain(orderings).chain(disables);
+        self.nodes.len() + lists.sum::<usize>() / 8
+    }
+
     /// What `expr` is. Panics if the model has no such expression.
     pub(crate) fn node(&self, expr: Expr) -> &Node {
         &self.nodes[expr.index()].0
