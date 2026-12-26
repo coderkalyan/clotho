@@ -2,6 +2,7 @@
 
 //! The models of the parts of a call as one model.
 
+use crate::fields::Fields;
 use crate::model::{Model, ModelBuilder};
 use crate::request::{Link, ModelId, Part};
 
@@ -15,6 +16,8 @@ pub(crate) struct Joined {
     /// For each variable of each part, in order, its number in [`model`](Self::model).
     /// New numbers come in ascending order.
     pub(crate) variables: Vec<usize>,
+    /// [`model`](Self::model) with its variables split, if any can be.
+    pub(crate) fields: Option<Fields>,
 }
 
 /// Joins the `models` of the `parts`. Panics if a link is not as [`Link`] requires.
@@ -40,7 +43,12 @@ pub(crate) fn join<'a>(model_of: impl Fn(ModelId) -> &'a Model, parts: &[Part]) 
         variables.extend(appended);
     }
     let model = builder.finish();
-    Joined { model, variables }
+    let fields = Fields::of(&model);
+    Joined {
+        model,
+        variables,
+        fields,
+    }
 }
 
 /// Panics unless the `links` of a part with `model` after the parts `earlier` are as

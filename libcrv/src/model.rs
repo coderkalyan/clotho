@@ -774,14 +774,41 @@ impl ModelBuilder {
     pub(crate) fn append(
         &mut self,
         model: &Model,
+        same: impl FnMut(usize, &[usize]) -> Option<usize>,
+    ) -> Vec<usize> {
+        self.append_with(model, same, |_, _| None)
+    }
+
+    /// [`append`](Self::append) to an empty builder, but where `replace` has an
+    /// expression for the node at an [`Expr::index`] of `model`, that one is used in
+    /// its place. A variable that is replaced must be named by no ordering,
+    /// `disable soft` or declared set of values.
+    pub(crate) fn append_replacing(
+        &mut self,
+        model: &Model,
+        replace: impl FnMut(&mut ModelBuilder, usize) -> Option<Expr>,
+    ) {
+        // What became of a replaced variable is not named.
+        self.append_with(model, |_, _| None, replace);
+    }
+
+    fn append_with(
+        &mut self,
+        model: &Model,
         mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
+        mut replace: impl FnMut(&mut ModelBuilder, usize) -> Option<Expr>,
     ) -> Vec<usize> {
         let first_block = self.model.blocks;
         self.model.blocks += model.blocks;
         let mut variables = Vec::with_capacity(model.variables.len());
         let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes.len());
         for (node, width) in &model.nodes {
-            let expr = if let Node::Variable(number) = *node {
+            let expr = if let Some(replaced) = replace(self, exprs.len()) {
+                if matches!(node, Node::Variable(_)) {
+                    variables.push(usize::MAX);
+                }
+                replaced
+            } else if let Node::Variable(number) = *node {
                 let (number, expr) = match same(number, &variables) {
                     Some(there) => (there, self.model.variables[there]),
                     None => {
