@@ -11,10 +11,11 @@
 
 use smallvec::SmallVec;
 
-use super::{Parts, count_of, index_of, member};
+use super::{Parts, count_of, holds, index_of, member};
 use crate::model::Expr;
 use crate::plan::weight::Weight;
 use crate::random::Choose;
+use crate::set::Set;
 
 /// Distinct values for several variables, taken one after the other from what is
 /// left of each variable's set.
@@ -282,4 +283,120 @@ fn choose_sorted(points: u128, count: usize, choose: &mut impl Choose) -> SmallV
         }
     }
     chosen
+}
+
+/// Values for the variables of a chain of `<` and `<=`, each at most as large as the
+/// next, or below it, as their links require.
+///
+/// With `o_i` the number of strict links before the `i`-th variable and `a_i` its
+/// value, the chain says that `b_i = a_i - o_i` does not decrease. Take `b_i` from
+/// one range of `M` values for all, from the least to the greatest that any variable's
+/// set allows. Non-decreasing `b_1 ... b_n` over that range correspond to the sets of
+/// `n` of the numbers below `M + n - 1`, by `c_i = b_i - least + i`. So with each set
+/// equally likely, every such sequence, and with it every solution, has the
+/// probability `1 / C(M + n - 1, n)`, and that is `U`. A try misses where a value is
+/// not in its variable's set.
+///
+/// Signed values are ordered as their bits with the sign bit flipped are, so the
+/// step works on those *keys*.
+#[derive(Clone, Debug)]
+pub(super) struct Chain {
+    /// Each variable with its set and `o_i`, in the order of the chain.
+    terms: Vec<(Expr, Parts, u64)>,
+    /// The bits that turn a value into its key and back.
+    flip: u64,
+    /// The least `b_i`, and the number `M + n - 1` of numbers to choose from.
+    least: i128,
+    points: u128,
+}
+
+impl Chain {
+    /// The step for the `variables` of a chain, each with its set and whether the link
+    /// to the next one is strict, for values of at most `max` that are keys after
+    /// `flip`. `None`: drawing each variable from its set has a smaller `U`, or there
+    /// are too many numbers to choose from.
+    pub(super) fn new(
+        variables: impl Iterator<Item = (Expr, Parts, bool)>,
+        flip: u64,
+        max: u64,
+    ) -> Option<Chain> {
+        let (mut least, mut greatest) = (i128::MAX, i128::MIN);
+        let mut strict_before = 0u64;
+        let mut terms = Vec::new();
+        for (variable, parts, strict) in variables {
+            let (low, high) = key_bounds(&parts, flip, max);
+            least = least.min(i128::from(low) - i128::from(strict_before));
+            greatest = greatest.max(i128::from(high) - i128::from(strict_before));
+            terms.push((variable, parts, strict_before));
+            strict_before += u64::from(strict);
+        }
+        // `M + n - 1`; `M` is at least 1, as every set has a value.
+        let points = (greatest - least) as u128 + terms.len() as u128;
+        if points > 1 << 64 {
+            return None;
+        }
+        let chain = Chain {
+            terms,
+            flip,
+            least,
+            points,
+        };
+        let product =
+            |factors: &mut dyn Iterator<Item = u128>| factors.fold(Weight::ONE, Weight::times);
+        let apart = product(&mut chain.terms.iter().map(|(_, parts, _)| count_of(parts)));
+        let together = product(&mut chain.factors().into_iter());
+        (together < apart).then_some(chain)
+    }
+
+    /// Numbers whose product is `U`.
+    pub(super) fn factors(&self) -> Vec<u128> {
+        let count = self.terms.len() as u128;
+        // `C(M + n - 1, n)` is the number of ways to choose `n` of `M - 1 + n`.
+        binomial_factors((self.points - count) as u64, count as u64)
+    }
+
+    /// Writes the values into `buffer`; `false` is a miss.
+    pub(super) fn attempt(&self, buffer: &mut [Option<u64>], choose: &mut impl Choose) -> bool {
+        let chosen = choose_sorted(self.points, self.terms.len(), choose);
+        for (number, ((variable, parts, strict_before), &at)) in
+            self.terms.iter().zip(&chosen).enumerate()
+        {
+            let key = self.least + i128::from(at) - number as i128 + i128::from(*strict_before);
+            let Ok(key) = u64::try_from(key) else {
+                return false;
+            };
+            let value = key ^ self.flip;
+            if !holds(parts, value) {
+                return false;
+            }
+            buffer[variable.index()] = Some(value);
+        }
+        true
+    }
+}
+
+/// The least and the greatest of the values of `parts`, each at most `max`, as keys:
+/// with the bits of `flip`, which is 0 or the highest bit of `max`, turned over.
+fn key_bounds(parts: &Parts, flip: u64, max: u64) -> (u64, u64) {
+    let sets = || parts.iter().map(|(set, _)| set);
+    let (first, last) = (&parts[0].0, &parts.last().expect("a value").0);
+    let width = first.width();
+    let mut low = first.min().expect("a value");
+    let mut high = last.max().expect("a value");
+    if flip != 0 {
+        // The keys below `flip` are those of the values with that bit.
+        let negative = Set::range(width, flip, max);
+        let positive = Set::range(width, 0, flip - 1);
+        if let Some(value) = sets().find_map(|set| set.intersect(&negative).min()) {
+            low = value;
+        }
+        if let Some(value) = parts
+            .iter()
+            .rev()
+            .find_map(|(set, _)| set.intersect(&positive).max())
+        {
+            high = value;
+        }
+    }
+    (low ^ flip, high ^ flip)
 }

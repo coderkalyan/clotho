@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, VecDeque};
 use smallvec::SmallVec;
 
 use super::computed::{self, Computation, Needs};
-use super::direct::{Cuts, Unique};
+use super::direct::{Chain, Cuts, Unique};
 use super::{Parts, Plan, Step, count_of, parts};
 use crate::model::{Expr, Model, Node, UnaryOperator};
-use crate::narrow::{Group, Narrowed};
+use crate::narrow::{DisjointSets, Group, Narrowed, comparison};
 use crate::set::{Range, overlaps};
 
 /// A plan being built.
@@ -189,6 +189,37 @@ impl<'a> Builder<'a> {
         )
     }
 
+    /// Takes the variables of each chain of comparisons.
+    pub(super) fn chains(&mut self, uniques: &[Vec<usize>], computations: &[Option<Computation>]) {
+        // A computed variable stays computed: an equality that determines it holds
+        // by chance only if both its sides are drawn.
+        let taken: Vec<bool> = (self.claimed.iter().zip(computations))
+            .map(|(&claimed, computation)| claimed || computation.is_some())
+            .collect();
+        for (at, flip) in paths(self.model, self.narrowed, self.group, &self.items, &taken) {
+            // A `unique` that reaches beyond the chain draws its variables better
+            // together, and the comparisons are then checks.
+            let in_chain = |variable: &usize| at.iter().any(|&(each, _)| each == *variable);
+            let beyond =
+                |unique: &Vec<usize>| unique.iter().any(in_chain) && !unique.iter().all(in_chain);
+            if uniques.iter().any(beyond) {
+                continue;
+            }
+            let max = self.model.width(self.items[at[0].0]).max_value();
+            let members = at.iter().map(|&(at, strict)| {
+                let parts = self.choices[at].clone().expect("a variable");
+                (self.items[at], parts, strict)
+            });
+            let Some(chain) = Chain::new(members, flip, max) else {
+                continue;
+            };
+            self.operands += 2 * at.len();
+            at.iter().for_each(|&(at, _)| self.claimed[at] = true);
+            self.direct
+                .push((at.iter().map(|&(at, _)| at).collect(), Step::Chain(chain)));
+        }
+    }
+
     /// Takes what is left of the variables of each `unique`. `None`: they cannot all
     /// differ.
     pub(super) fn uniques(
@@ -345,4 +376,80 @@ fn sum_terms(model: &Model, narrowed: &Narrowed, expr: Expr) -> Option<(Vec<Expr
     let high = u128::from(high).checked_sub(constant)?;
     let low = u128::from(low).saturating_sub(constant);
     Some((variables, low, high))
+}
+
+/// The chains among the variables of a group that no step has claimed, as paths of
+/// disjoint variables: each variable with its position in `items` and whether the link
+/// to the next one is strict, and the bits that turn a value into its key, the sign
+/// bit for signed comparisons. A link is a comparison of two of the variables that
+/// every solution of the group has to satisfy, one way or the other.
+fn paths(
+    model: &Model,
+    narrowed: &Narrowed,
+    group: &Group,
+    items: &[Expr],
+    claimed: &[bool],
+) -> Vec<(Vec<(usize, bool)>, u64)> {
+    let item = |expr: Expr| {
+        let found = items.binary_search_by_key(&expr.index(), |each| each.index());
+        found.ok().filter(|&at| !claimed[at])
+    };
+    // Collected first, as most groups have none and then nothing has to be set up.
+    let mut links = SmallVec::<[(usize, usize, bool, u64); 8]>::new();
+    for &expr in &group.evaluated {
+        let Some(found) = comparison(model, narrowed, expr) else {
+            continue;
+        };
+        let (from, to, strict) = (found.from, found.to, found.strict);
+        let (Some(from), Some(to)) = (item(from), item(to)) else {
+            continue;
+        };
+        if !matches!(model.node(items[from]), Node::Variable(_))
+            || !matches!(model.node(items[to]), Node::Variable(_))
+        {
+            continue;
+        }
+        let flip = match found.signed {
+            true => 1 << (model.width(found.from).bits() - 1),
+            false => 0,
+        };
+        links.push((from, to, strict, flip));
+    }
+    if links.is_empty() {
+        return Vec::new();
+    }
+    // The next variable of each, whether the link to it is strict, and its flip.
+    let mut next: Vec<Option<(usize, bool, u64)>> = vec![None; items.len()];
+    // The flip of the link to each variable from the one before.
+    let mut before: Vec<Option<u64>> = vec![None; items.len()];
+    let mut joined = DisjointSets::new(items.len());
+    for (from, to, strict, flip) in links {
+        // A path has one order, and no variable twice.
+        let same_order = |other: Option<u64>| other.is_none_or(|other| other == flip);
+        if next[from].is_some()
+            || before[to].is_some()
+            || !same_order(before[from])
+            || !same_order(next[to].map(|(.., flip)| flip))
+            || joined.find(from) == joined.find(to)
+        {
+            continue;
+        }
+        joined.join(from, to);
+        next[from] = Some((to, strict, flip));
+        before[to] = Some(flip);
+    }
+    let heads = (0..items.len()).filter(|&at| before[at].is_none());
+    heads
+        .filter_map(|head| {
+            let (.., flip) = next[head]?;
+            let mut path = Vec::new();
+            let mut at = head;
+            while let Some((to, strict, _)) = next[at] {
+                path.push((at, strict));
+                at = to;
+            }
+            path.push((at, false));
+            Some((path, flip))
+        })
+        .collect()
 }

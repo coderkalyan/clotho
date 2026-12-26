@@ -109,6 +109,29 @@ pub(crate) fn inverse(
     Some(found & width.max_value())
 }
 
+/// The `choice`-th of the values `y` with `factor * y` equal to `product` modulo
+/// 2^width, or `None` if there are not that many.
+///
+/// Write `factor` as `2^k` times an odd number, with `k` the width for a `factor` of
+/// 0. There is no such `y` unless `2^k` divides `product`, and else there are `2^k`:
+/// the odd number fixes the low `width - k` bits of `y`, and its top `k` bits are
+/// free. So different choices give different values, and every such `y` has one.
+pub(crate) fn factor_of(product: u64, factor: u64, choice: u64, width: Width) -> Option<u64> {
+    let bits = width.bits();
+    let k = factor.trailing_zeros().min(bits);
+    if product.trailing_zeros().min(bits) < k || u128::from(choice) >= 1 << k {
+        return None;
+    }
+    let low = if k == bits {
+        0
+    } else {
+        let odd = odd_inverse(factor >> k);
+        (product >> k).wrapping_mul(odd) & (width.max_value() >> k)
+    };
+    // With all 64 bits low there is no free one, and `choice` is 0.
+    Some(low | choice.checked_shl(bits - k).unwrap_or(0))
+}
+
 /// The number that the odd `factor` times is 1 modulo 2^64, and so modulo every
 /// smaller power of two.
 fn odd_inverse(factor: u64) -> u64 {
