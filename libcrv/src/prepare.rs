@@ -38,90 +38,65 @@ pub(crate) struct Scratch {
 /// tuples of their values and the weight of each.
 pub(crate) type Table = (Vec<Vec<u64>>, Vec<u64>);
 
-/// What the first step of the groups that are solved in steps takes, worked out
-/// ahead. It holds only for the narrowed component itself, before anything is chosen.
+/// What the first step of a group that is solved in steps takes, worked out ahead.
+/// It holds for the narrowed component itself, before anything is chosen, so it is
+/// passed only along the draw of that state.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct First {
-    /// For the distribution of a constraint that is taken first and alone: for each
-    /// item, whether it has a value that may be taken, and the work that told.
-    items: Vec<(ConstraintId, Vec<(bool, u64)>)>,
-    /// For linked distributions, the first of them: their table, `None` if they are
-    /// taken one after the other, and the work it took.
-    tables: Vec<(ConstraintId, Option<Table>, u64)>,
-    /// For a step without distributions whose plan hits too rarely: the first
-    /// variable of its group and the split.
-    splits: Vec<(Expr, Split)>,
-    /// For a group of which no distribution acts in the first step, by its first
-    /// variable: the plan of that step.
-    plans: Vec<(Expr, Plan)>,
+pub(crate) enum FirstStep {
+    #[default]
+    None,
+    /// The distribution of a constraint that is taken first and alone: for each item,
+    /// whether it has a value that may be taken, and the work that told.
+    Items(ConstraintId, Vec<(bool, u64)>),
+    /// Linked distributions, the first of them of a constraint: their table, `None`
+    /// if they are taken one after the other, and the work it took.
+    Table(ConstraintId, Option<Table>, u64),
+    /// A step without distributions: its plan, and the split if the plan hits too
+    /// rarely.
+    Plan(Box<Plan>, Option<Box<Split>>),
 }
 
-impl First {
-    /// Whether the item of the distribution has a value, and the work to charge.
-    pub(crate) fn item(&self, constraint: ConstraintId, item: usize) -> Option<(bool, u64)> {
-        let found = self.items.iter().find(|(of, _)| *of == constraint);
-        found.map(|(_, items)| items[item])
-    }
-
-    /// The table of the linked distributions of which this is the first, and the work
-    /// to charge.
-    pub(crate) fn table(&self, constraint: ConstraintId) -> Option<(Option<&Table>, u64)> {
-        let found = self.tables.iter().find(|table| table.0 == constraint);
-        found.map(|(_, table, work)| (table.as_ref(), *work))
-    }
-
-    /// The split of the first step of the group whose first variable this is.
-    pub(crate) fn split(&self, variable: Expr) -> Option<&Split> {
-        let found = self.splits.iter().find(|(of, _)| *of == variable);
-        found.map(|(_, split)| split)
-    }
-
-    /// The plan of the first step of the group that begins with `variable`.
-    pub(crate) fn plan(&self, variable: Expr) -> Option<&Plan> {
-        let found = self.plans.iter().find(|(of, _)| *of == variable);
-        found.map(|(_, plan)| plan)
-    }
-
+impl FirstStep {
     fn size(&self) -> usize {
-        let splits = self.splits.iter().map(|(_, split)| split.size());
-        let plans = self.plans.iter().map(|(_, plan)| plan.size());
-        let items = self.items.iter().map(|(_, items)| items.len());
-        let tables = self.tables.iter().flat_map(|table| &table.1);
-        let tuples = tables.map(|(tuples, _)| tuples.len());
-        let plans = plans.sum::<usize>() + splits.sum::<usize>();
-        plans + items.sum::<usize>() / 4 + tuples.sum::<usize>()
+        match self {
+            FirstStep::None => 0,
+            FirstStep::Items(_, items) => items.len() / 4,
+            FirstStep::Table(_, table, _) => table.as_ref().map_or(0, |(tuples, _)| tuples.len()),
+            FirstStep::Plan(plan, split) => {
+                plan.size() + split.as_ref().map_or(0, |split| split.size())
+            }
+        }
     }
 
-    fn new(
+    /// Fills in the first step of each group that is solved in steps.
+    fn prepare(
         call: &Call,
         choices: &[Choice],
         narrowed: &Narrowed,
-        groups: &[GroupPlan],
+        groups: &mut [GroupPlan],
         buffer: &mut Vec<Option<u64>>,
         splitting: &mut Budget,
-    ) -> First {
+    ) {
         let model = call.model;
         if buffer.len() < model.nodes().len() {
             buffer.resize(model.nodes().len(), None);
         }
         // A component of many has its values copied only if it has a use for them.
-        if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Stepped(_))) {
-            return First::default();
+        if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Stepped(..))) {
+            return;
         }
         let mut solution = call.known_values();
         let mut drawing = Drawing {
             model,
             heights: call.heights,
             inexact: Inexact::default(),
-            first: None,
             choose: (),
             work: Budget::new(DRAW_LIMIT),
             buffer,
             solution: &mut solution,
         };
-        let mut first = First::default();
-        for group in groups {
-            let GroupPlan::Stepped(group) = group else {
+        for plan in groups {
+            let GroupPlan::Stepped(group, first) = plan else {
                 continue;
             };
             let dists = drawing.due(narrowed, group, choices);
@@ -129,13 +104,10 @@ impl First {
                 let (checks, rest) = drawing.split_step(narrowed, group);
                 if let Some(plan) = Plan::new(model, narrowed, &checks) {
                     // A step with no later one is drawn as a group of one step.
-                    if !rest.is_empty()
-                        && let Some(split) =
-                            steps::split_first(model, narrowed, &checks, &plan, splitting)
-                    {
-                        first.splits.push((group.variables[0], split));
-                    }
-                    first.plans.push((group.variables[0], plan));
+                    let split = (!rest.is_empty())
+                        .then(|| steps::split_first(model, narrowed, &checks, &plan, splitting))
+                        .flatten();
+                    *first = FirstStep::Plan(Box::new(plan), split.map(Box::new));
                 }
                 continue;
             };
@@ -147,8 +119,7 @@ impl First {
             drawing.work = Budget::new(DRAW_LIMIT);
             if dists.len() > 1 {
                 let table = drawing.table(narrowed, group, &dists);
-                let work = drawing.work.used();
-                first.tables.push((choice.constraint, table, work));
+                *first = FirstStep::Table(choice.constraint, table, drawing.work.used());
                 continue;
             }
             let weighted = drawing.items_of(narrowed, choice);
@@ -164,10 +135,8 @@ impl First {
                 };
                 (possible, drawing.work.used())
             });
-            let items = items.collect();
-            first.items.push((choice.constraint, items));
+            *first = FirstStep::Items(choice.constraint, items.collect());
         }
-        first
     }
 }
 
@@ -529,8 +498,6 @@ pub(crate) struct Open {
     /// Which drawing in steps narrows further, and the search of a group that
     /// drawing gives up on starts from.
     pub(crate) narrowed: Narrowed,
-    /// Of the first step of each group that distributions weigh.
-    pub(crate) first: First,
 }
 
 /// How a group is drawn.
@@ -544,7 +511,7 @@ pub(crate) enum GroupPlan {
     /// and every value left to it is a solution: each item's weight and values.
     Weighted(usize, Vec<(u128, Parts)>),
     /// A group that orderings or distributions solve in steps.
-    Stepped(Group),
+    Stepped(Group, FirstStep),
     /// A group drawn in one step for which the exact tries of preparing did not
     /// succeed, so that calls make none, and whether guided descents end for it.
     Approximate(Group, bool),
@@ -596,15 +563,16 @@ impl Prepared {
             }
             GroupPlan::Split(split, group) => split.size() + group.evaluated.len() / 8,
             GroupPlan::Weighted(_, items) => items.iter().map(|(_, parts)| parts.len()).sum(),
-            GroupPlan::Stepped(group) | GroupPlan::Approximate(group, _) => {
-                group.variables.len() + group.evaluated.len()
+            GroupPlan::Stepped(group, first) => {
+                group.variables.len() + group.evaluated.len() + first.size()
             }
+            GroupPlan::Approximate(group, _) => group.variables.len() + group.evaluated.len(),
         });
         let items = open.choices.iter().flat_map(|choice| &choice.items);
         let ranges = items.flatten().map(|item| 1 + item.ranges.len() / 8);
         let narrowed = open.narrowed.len();
         let choices = 2 * open.choices.len() + ranges.sum::<usize>();
-        let sizes = groups.sum::<usize>() + narrowed + choices + open.first.size();
+        let sizes = groups.sum::<usize>() + narrowed + choices;
         2 + sizes + open.decided.len() / 8
     }
 }
@@ -697,23 +665,29 @@ impl Open {
         let groups = narrowed.groups(model);
         // The groups share the work of splitting, in their order.
         let mut splitting = Budget::new(SPLIT_LIMIT);
-        let groups: Vec<GroupPlan> = (groups.into_iter())
+        let mut groups: Vec<GroupPlan> = (groups.into_iter())
             .map(|group| {
                 if let Some(kept) = weighted_alone(model, &narrowed, &choices, &group) {
                     kept
                 } else if is_ordered(model, call.heights, &group)
                     || is_weighted(model, &choices, &group)
                 {
-                    GroupPlan::Stepped(group)
+                    GroupPlan::Stepped(group, FirstStep::None)
                 } else {
                     plain(model, &narrowed, group, &mut splitting)
                 }
             })
             .collect();
         let buffer = &mut scratch.buffer;
-        let first = First::new(call, &choices, &narrowed, &groups, buffer, &mut splitting);
-        let mut groups = groups;
-        probe(call, &choices, &narrowed, &first, &mut groups, buffer);
+        FirstStep::prepare(
+            call,
+            &choices,
+            &narrowed,
+            &mut groups,
+            buffer,
+            &mut splitting,
+        );
+        probe(call, &choices, &narrowed, &mut groups, buffer);
         Prepared::Open(Box::new(Open {
             work: work.used() + splitting.used(),
             decided,
@@ -721,7 +695,6 @@ impl Open {
             inexact,
             groups,
             narrowed,
-            first,
         }))
     }
 }
@@ -735,7 +708,6 @@ fn probe(
     call: &Call,
     choices: &[Choice],
     narrowed: &Narrowed,
-    first: &First,
     groups: &mut [GroupPlan],
     buffer: &mut [Option<u64>],
 ) {
@@ -755,7 +727,6 @@ fn probe(
             model,
             heights: call.heights,
             inexact: Inexact::default(),
-            first: Some((narrowed, first)),
             choose: Uniform::new(&mut stream),
             work: Budget::probe(PROBE_LIMIT),
             buffer,

@@ -9,6 +9,7 @@ use super::*;
 use crate::budget::Budget;
 use crate::draw::tests::{Decisions, check_tree, walk};
 use crate::model::{DistItem, DistRange, ModelBuilder, Per, Variable};
+use crate::prepare::FirstStep;
 use crate::random::Uniform;
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, group_solutions};
 use crate::search::{Found, groups_of, search};
@@ -69,7 +70,6 @@ fn check_step(
         let mut drawing = Drawing {
             model,
             heights: &[],
-            first: None,
             inexact: Inexact::default(),
             choose: decisions,
             work: Budget::default(),
@@ -575,13 +575,15 @@ fn a_small_limit_keeps_the_earlier_values() {
                 model: &model,
                 heights: &heights,
                 inexact: Inexact::default(),
-                first: None,
                 choose: Uniform::new(&mut random),
                 work: Budget::new(limit),
                 buffer: &mut buffer,
                 solution: &mut solution,
             };
-            assert_eq!(drawing.group(&narrowed, &group, &[]), Drawn::Done);
+            assert_eq!(
+                drawing.group(&narrowed, &group, &[], &FirstStep::None),
+                Drawn::Done
+            );
             assert!(model.accepts(&solution));
             ones += solution[0];
         }
@@ -1015,13 +1017,15 @@ fn a_candidate_that_is_rarely_completable_is_kept_only_if_it_is() {
                 model: &model,
                 heights: &heights,
                 inexact: Inexact::default(),
-                first: None,
                 choose: Uniform::new(&mut random),
                 work: Budget::new(limit),
                 buffer: &mut buffer,
                 solution: &mut solution,
             };
-            assert_eq!(drawing.group(&narrowed, &group, &[]), Drawn::Done);
+            assert_eq!(
+                drawing.group(&narrowed, &group, &[], &FirstStep::None),
+                Drawn::Done
+            );
             let exact = !drawing.inexact.any();
             assert!(model.accepts(&solution), "{limit}: {solution:?}");
             if exact {

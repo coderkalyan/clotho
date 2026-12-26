@@ -21,6 +21,7 @@ use std::borrow::Cow;
 use crate::dist::{Choice, Item};
 use crate::model::Expr;
 use crate::narrow::{Group, Narrowed};
+use crate::prepare::FirstStep;
 use crate::prepare::Table;
 use crate::random::Choose;
 use crate::rules::Domain;
@@ -43,17 +44,14 @@ impl<C: Choose> Drawing<'_, C> {
         group: &Group,
         choices: &[Choice],
         dists: &[&Choice],
+        first: &FirstStep,
     ) -> Option<Drawn> {
-        let prepared = self
-            .first
-            .filter(|&(state, _)| std::ptr::eq(state, narrowed))
-            .and_then(|(_, first)| first.table(dists[0].constraint));
-        let table = match prepared {
-            Some((table, work)) => {
-                self.work.spend(work);
-                Cow::Borrowed(table?)
+        let table = match first {
+            FirstStep::Table(of, table, work) if *of == dists[0].constraint => {
+                self.work.spend(*work);
+                Cow::Borrowed(table.as_ref()?)
             }
-            None => Cow::Owned(self.table(narrowed, group, dists)?),
+            _ => Cow::Owned(self.table(narrowed, group, dists)?),
         };
         let (tuples, table): (&Vec<Vec<u64>>, &Vec<u64>) = (&table.0, &table.1);
         let exprs: Vec<Expr> = dists.iter().map(|choice| choice.expr).collect();

@@ -549,7 +549,6 @@ fn draw(
         model,
         heights,
         inexact,
-        first: None,
         choose: Uniform::new(random),
         work: Budget::new(DRAW_LIMIT),
         buffer,
