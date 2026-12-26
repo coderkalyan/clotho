@@ -11,6 +11,8 @@ pattern 9 8
 concatenation 9 6
 no delay 9
 no delay, released 3 8
+static 9 4
+static, released 5
 bits 1010
 bits, released 1011
 no edge 0

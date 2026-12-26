@@ -305,7 +305,8 @@ struct Select {
 // The state signals of the variable a nonblocking store writes, if a `force` or a procedural
 // `assign` can hold it (LRM 10.6): the NBA region drops the update while one of them is nonzero.
 // Each is a Signal lvalue, or for a write through a virtual interface handle
-// IfaceSignal(handle, the representative's state). hir::Builder::finish fills them in.
+// IfaceSignal(handle, the representative's state). hir::Builder::finish fills them in:
+// HIR leaves them empty.
 struct StoreNbHold {
     // kNoIndex if nothing can hold the variable.
     Index force_site = kNoIndex;

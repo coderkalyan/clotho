@@ -211,8 +211,7 @@ ir::Index Builder::assign(ir::Place place, ir::Index value, ir::SourceLoc loc, W
 
 const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
     handle = ir::kNoIndex;
-    // A write a `force`, a procedural `assign` or a net resolver marks as its own passes.
-    if (mod_.force_states.empty() || override_marks_.contains(static_cast<uint32_t>(k))) {
+    if (mod_.force_states.empty()) {
         return nullptr;
     }
     ir::Index place;
@@ -227,6 +226,10 @@ const ir::ForceState* Builder::gate_of(size_t k, ir::Index& handle) const {
             break;
         default:
             return nullptr;
+    }
+    // A write a `force`, a procedural `assign` or a net resolver marks as its own passes.
+    if (override_marks_.contains(static_cast<uint32_t>(k))) {
+        return nullptr;
     }
     const auto at = static_cast<uint32_t>(root(place_at(place)));
     if (tags_[at] == Tag::Signal) {

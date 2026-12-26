@@ -2,6 +2,10 @@
 // nonblocking assignment with intra-assignment timing if it is active when the update is
 // performed, whatever it was when the statement executed. Each target of one assignment is
 // overridden on its own.
+class C;
+  static int s = 1;
+endclass
+
 module top;
   typedef struct { int a; int b; } pair;
   int x = 1, y = 1, z = 1, w = 1, u = 1, r = 0, d = 0;
@@ -9,6 +13,7 @@ module top;
   logic q = 0;
   event e;
   pair p = '{7, 8};
+  C c = new;
 
   initial begin
     force x = 9;
@@ -56,9 +61,18 @@ module top;
     z <= 2;
     #1 $display("no delay %0d", z);
     release z;
+    w = 0;
     '{z, w} <= #(d) p;
     z <= 3;
     #1 $display("no delay, released %0d %0d", z, w);
+
+    // A static property is one variable, however it is named.
+    force C::s = 9;
+    {c.s, u} <= #1 64'h00000007_00000004;
+    #2 $display("static %0d %0d", C::s, u);
+    release C::s;
+    C::s <= #1 5;
+    #2 $display("static, released %0d", C::s);
 
     force v = 4'b1010;
     v[0] <= #1 1;
