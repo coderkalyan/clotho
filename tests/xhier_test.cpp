@@ -431,3 +431,59 @@ TEST_CASE("xhier: a call into a top-level module from `$unit` code is refused") 
     CHECK_FALSE(r.ok);
     CHECK(r.diagnostic_text().find("from outside that module is not supported") != std::string::npos);
 }
+
+// LRM 23.10.1: a module may override a program's parameter with defparam.
+// Other references from a module into a program stay illegal (LRM 24.3, 24.6, note 150).
+TEST_CASE("defparam: a module may override a program parameter but not reference other items") {
+    CHECK(run_capture(R"(
+        program p #(parameter int N = 1);
+          initial $display("N=%0d", N);
+        endprogram
+        program q;
+          parameter int W = 4;
+          initial $display("W=%0d", W);
+        endprogram
+        module top;
+          p u();
+          q v();
+          defparam u.N = 7;
+          defparam v.W = 8;
+        endmodule
+    )") == "N=7\nW=8\n");
+
+    const LowerResult read_param = lower_text(R"(
+        program p;
+          parameter int W = 4;
+        endprogram
+        module top;
+          p u();
+          initial $display("%0d", u.W);
+        endmodule
+    )");
+    CHECK_FALSE(read_param.ok);
+    CHECK(read_param.diagnostic_text().find("program item") != std::string::npos);
+
+    const LowerResult write_var = lower_text(R"(
+        program p;
+          int v = 1;
+        endprogram
+        module top;
+          p u();
+          initial u.v = 2;
+        endmodule
+    )");
+    CHECK_FALSE(write_var.ok);
+    CHECK(write_var.diagnostic_text().find("program item") != std::string::npos);
+
+    const LowerResult defparam_var = lower_text(R"(
+        program p;
+          int v = 1;
+        endprogram
+        module top;
+          p u();
+          defparam u.v = 2;
+        endmodule
+    )");
+    CHECK_FALSE(defparam_var.ok);
+    CHECK(defparam_var.diagnostic_text().find("defparam") != std::string::npos);
+}

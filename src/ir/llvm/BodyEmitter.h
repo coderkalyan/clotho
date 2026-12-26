@@ -1654,6 +1654,7 @@ private:
         bool              is_logic;
         bool              reverse;
         bool              scalar;
+        llvm::Value*      queue_handle = nullptr;
     };
 
     // An `output` / `inout` open-array actual, finished when C returns.
@@ -1697,11 +1698,12 @@ private:
                              llvm::Value* is_logic);
 
     llvm::Value* build_dpi_dynarray_desc(const LValue& lv, DpiCType elem_ct, ArgDir dir,
-                                         std::vector<OaWriteBack>& backs);
+                                         std::vector<OaWriteBack>& backs, std::vector<llvm::Value*>& heap);
 
     llvm::Value* build_dpi_open_array_desc(Index                      a,
                                            DpiCType                   elem_ct,
                                            ArgDir                     dir,
+                                           bool                       allow_zero_copy,
                                            std::vector<OaWriteBack>&  backs,
                                            std::vector<llvm::Value*>& heap);
 

@@ -593,7 +593,7 @@ void Lowerer::build_production(const RsProd& p, const RandSeqCtx& rs, ir::Functi
     ctx.fork_refs      = rs.fork_refs;
     // As build_function / build_task: an enclosing construction's or default
     // argument's `this` is another builder's Index and stops at this boundary.
-    const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
+    const Restore<DefaultScope>            no_default(default_scope_, {});
     const FnScope                          fn_scope(*this, &ctx);
     hir::Builder                           b(module_);
     std::vector<ir::Ref>                   param_types;
@@ -683,7 +683,7 @@ void Lowerer::build_production_plan(const RsProd& p, const RandSeqCtx& rs, ir::F
     ctx.invoking_scope = hier_name();
     ctx.is_task     = rs.is_task;
     ctx.in_randseq  = true;
-    const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
+    const Restore<DefaultScope>            no_default(default_scope_, {});
     const FnScope                          fn_scope(*this, &ctx);
     hir::Builder                           b(module_);
     std::vector<ir::Ref>                   param_types;
@@ -769,7 +769,7 @@ void Lowerer::build_production_step(const RsProd& p, const RandSeqCtx& rs, ir::F
     ctx.is_task     = rs.is_task;
     ctx.in_randseq  = true;
     ctx.fork_refs      = rs.fork_refs;
-    const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
+    const Restore<DefaultScope>            no_default(default_scope_, {});
     const FnScope                          fn_scope(*this, &ctx);
     hir::Builder                           b(module_);
     std::vector<ir::Ref>                   param_types;
@@ -1214,7 +1214,7 @@ ir::Place Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
         b.assign(cell, coerce(lower_expr(*actual, b), *actual->type, pty, b, l), l);
     }
     if (dir != slang::ast::ArgumentDirection::In) {
-        outs.push_back(CopyOutArg{ cell, actual, &fa.getType(), this_object_ });
+        outs.push_back(CopyOutArg{ cell, actual, &fa.getType(), default_scope_ });
     }
     if (!boxed) {
         return cell;

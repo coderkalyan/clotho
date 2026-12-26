@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 
@@ -8,6 +9,7 @@
 #include "Subprocess.h"
 
 using namespace clotho;
+using test::check_rejected;
 using test::reject;
 using test::run_capture;
 
@@ -527,6 +529,755 @@ TEST_CASE("ref static accepts members of static structs and unions") {
             initial begin s.d = new[1]; tk(s.d[0]); end
         endmodule
     )");
+}
+
+// Stock UVM gives `uvm_report`'s `verbosity` a default computed from `severity`. LRM 13.5.3
+// makes that illegal, since a default is evaluated in the scope containing the subroutine
+// declaration. Clotho takes a name that does not resolve there as the earlier formal of that
+// name, warns, and reads the value of that argument in the call.
+namespace {
+
+// The warnings of `src`, which must lower, that are about a default reading an earlier formal.
+size_t earlier_formal_warnings(const LowerResult& r) {
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    return static_cast<size_t>(std::ranges::count_if(r.diagnostics, [](const Diagnostic& d) {
+        return d.severity == Severity::Warning && d.message.find("13.5.3") != std::string::npos;
+    }));
+}
+
+} // namespace
+
+TEST_CASE("a default that reads an earlier formal is accepted with a warning") {
+    constexpr std::string_view src = R"(
+        module t;
+            function automatic int f(int severity, int verbosity = (severity == 1) ? 10 : 20);
+                return verbosity;
+            endfunction
+            initial $display("%0d %0d %0d %0d", f(1), f(2), f(2, 7), f(.severity(1)));
+        endmodule
+    )";
+    CHECK(earlier_formal_warnings(lower_text(src)) == 1);
+    CHECK(run_capture(src) == "10 20 7 10\n");
+}
+
+TEST_CASE("a name that resolves outside the subroutine is not taken as the earlier formal") {
+    // LRM 23.7: the first part of a dotted name may name a scope, here an instance and the top
+    // module, under the name of a formal.
+    constexpr std::string_view dotted = R"(
+        module leaf;
+            int x = 7;
+        endmodule
+        module t;
+            typedef struct { int x; int w; } s_t;
+            int w = 8;
+            leaf s();
+            function automatic int inst(s_t s, int b = s.x);
+                return b;
+            endfunction
+            function automatic int top(s_t t, int b = t.w);
+                return b;
+            endfunction
+            s_t v;
+            initial begin
+                v.x = 1;
+                v.w = 2;
+                $display("%0d %0d", inst(v), top(v));
+            end
+        endmodule
+    )";
+    CHECK(earlier_formal_warnings(lower_text(dotted)) == 0);
+    CHECK(run_capture(dotted) == "7 8\n");
+
+    constexpr std::string_view src = R"(
+        package p;
+            int w = 7;
+        endpackage
+        int u = 7;
+        module t;
+            import p::*;
+            int a = 7;
+            function automatic int f(int a, int b = a);
+                return b;
+            endfunction
+            function automatic int imported(int w, int b = w);
+                return b;
+            endfunction
+            function automatic int unit(int u, int b = u);
+                return b;
+            endfunction
+            class Base;
+                int z = 7;
+            endclass
+            class Derived extends Base;
+                function int m(int z, int b = z);
+                    return b;
+                endfunction
+            endclass
+            Derived d = new;
+            class C;
+                function int m(int x, int y = x);
+                    return y;
+                endfunction
+                int x = 9;
+            endclass
+            C c = new;
+            initial $display("%0d %0d %0d %0d %0d", f(1), c.m(1), imported(1), unit(1), d.m(1));
+        endmodule
+    )";
+    CHECK(earlier_formal_warnings(lower_text(src)) == 0);
+    CHECK(run_capture(src) == "7 9 7 7 7\n");
+}
+
+TEST_CASE("an earlier formal in a default: named arguments out of order") {
+    CHECK(run_capture(R"(
+        module t;
+            function automatic int f(int a, int b = a + 1, int c = 0);
+                return a * 100 + b * 10 + c;
+            endfunction
+            initial $display("%0d", f(.c(5), .a(2)));
+        endmodule
+    )") == "235\n");
+}
+
+TEST_CASE("an earlier formal in a default: static and automatic subroutines, and chains") {
+    CHECK(run_capture(R"(
+        module t;
+            function int stat(int a, int b = a * 2);
+                return b;
+            endfunction
+            task show(int a, int b = a + 1, int c = b * 10 + a);
+                $display("task %0d %0d %0d", a, b, c);
+            endtask
+            task automatic later(int a, int b = a);
+                #a $display("later %0d %0d", a, b);
+            endtask
+            initial begin
+                $display("static %0d %0d %0d", stat(3), stat(5), stat(1) * 100 + stat(2));
+                show(1);
+                show(2);
+                show(1, 5);
+                fork
+                    later(1);
+                    later(2);
+                join
+            end
+        endmodule
+    )") == "static 6 10 204\ntask 1 2 21\ntask 2 3 32\ntask 1 5 51\nlater 1 1\nlater 2 2\n");
+}
+
+TEST_CASE("an earlier formal in a default has the formal's type and its actual is evaluated once") {
+    CHECK(run_capture(R"(
+        module t;
+            typedef int two_t[$:1];
+            int n, got;
+            int x = 5;
+            int q[$] = '{1, 2, 3};
+            string word = "ab";
+            function string clear();
+                word = "zz";
+                return "";
+            endfunction
+            function automatic int bounded(two_t a, int n = a.size());
+                return n;
+            endfunction
+            function automatic int kept(string s, string u = {clear(), s});
+                return s == u;
+            endfunction
+            function int next();
+                n++;
+                return n;
+            endfunction
+            function int bump();
+                x = 99;
+                return 0;
+            endfunction
+            function automatic int narrow(byte a, int b = a);
+                return b;
+            endfunction
+            function automatic int two_state(bit [3:0] a, int b = a);
+                return b;
+            endfunction
+            function automatic int rounded(int a, int b = a);
+                return b;
+            endfunction
+            function automatic int thrice(int a, int b = a, int c = a);
+                return a * 100 + b * 10 + c;
+            endfunction
+            function automatic int held(int a, int b = bump() + a);
+                return a == b; // the actual is read once, whatever bump() does to it
+            endfunction
+            initial begin
+                $display("%0d %0d %0d", narrow(511), two_state(4'bx1x1), rounded(2.5));
+                got = thrice(next());
+                $display("%0d %0d", got, n);
+                got = held(x);
+                $display("%0d %0d", got, x);
+                got = kept(word);
+                $display("%0d %s %0d", got, word, bounded(q));
+            end
+        endmodule
+    )") == "-1 5 3\n111 1\n1 99\n1 zz 2\n");
+}
+
+TEST_CASE("an earlier inout, ref or const ref formal in a default") {
+    CHECK(run_capture(R"(
+        module t;
+            int x = 5;
+            int arr[3] = '{10, 20, 30};
+            int i;
+            task automatic io(inout int a, input int b = a);
+                a = a + 1;
+                $display("io %0d %0d", a, b);
+            endtask
+            function automatic void by_ref(ref int a, input int b = a * 2);
+                a = a + 1;
+                $display("ref %0d %0d", a, b);
+            endfunction
+            function automatic int elem(const ref int a[3], input int k, input int b = a[k]);
+                return b;
+            endfunction
+            function automatic int alias_of(int a, const ref int b = a);
+                return b;
+            endfunction
+            function int bump();
+                x = 99;
+                return 0;
+            endfunction
+            function automatic int seen(ref int a, input int b = bump() ? a : a);
+                return b;
+            endfunction
+            initial begin
+                io(x);
+                $display("x %0d", x);
+                by_ref(arr[i++]);
+                $display("arr %0d i %0d", arr[0], i);
+                $display("elem %0d", elem(arr, 2));
+                $display("alias %0d", alias_of(x + 1));
+                $display("seen %0d", seen(x));
+            end
+        endmodule
+    )") == "io 6 5\nx 6\nref 11 20\narr 11 i 1\nelem 30\nalias 7\nseen 99\n");
+}
+
+TEST_CASE("a default reads members, elements and methods of an earlier formal") {
+    CHECK(run_capture(R"(
+        module t;
+            typedef struct { int x; int y; } pair_t;
+            typedef int ints_t[3];
+            typedef int queue_t[$];
+            class Item;
+                int val = 4;
+                function int twice();
+                    return val * 2;
+                endfunction
+            endclass
+            function automatic int bits(logic [7:0] v, int hi = v[7:4], int b0 = v[0]);
+                return hi * 10 + b0;
+            endfunction
+            function automatic int fields(pair_t p, int s = p.x + p.y);
+                return s;
+            endfunction
+            function automatic int arrays(ints_t a, int first = a[0], int total = a.sum());
+                return first * 100 + total;
+            endfunction
+            function automatic int queues(queue_t q, int k = 1, int n = q.size(),
+                                          int s = q.sum with (item + k));
+                return n * 100 + s;
+            endfunction
+            function automatic int strings(string s, int len = s.len(), string u = s.toupper());
+                $display("%s", u);
+                return len;
+            endfunction
+            function automatic int handles(Item h, int a = h.val, int b = h.twice());
+                return a * 10 + b;
+            endfunction
+            function automatic real reals(real r, real h = r / 2.0);
+                return h;
+            endfunction
+            initial begin
+                pair_t p = '{x: 3, y: 4};
+                Item   it = new;
+                queue_t q = '{1, 2, 3};
+                $display("%0d %0d", bits(8'hA5), fields(p));
+                $display("%0d %0d", arrays('{5, 6, 7}), queues(q));
+                $display("%0d", strings("abc"));
+                $display("%0d %.2f", handles(it), reals(5.0));
+            end
+        endmodule
+    )") == "101 7\n518 309\nABC\n3\n48 2.50\n");
+}
+
+TEST_CASE("an earlier formal in the default of a method or constructor argument") {
+    CHECK(run_capture(R"(
+        module t;
+            class Base;
+                int v;
+                function new(int a = 3, int b = a * 2);
+                    v = a * 100 + b;
+                endfunction
+                virtual function int m(int x, int y = x + 1);
+                    return x * 10 + y;
+                endfunction
+                static function int s(int x, int y = x);
+                    return x + y;
+                endfunction
+                extern function int e(int x, int y = x * 3);
+                virtual task tk(int x, int y = x + 2);
+                    $display("base task %0d %0d", x, y);
+                endtask
+            endclass
+            function int Base::e(int x, int y);
+                return y;
+            endfunction
+            class Derived extends Base;
+                function int m(int x, int y = x + 5);
+                    return x * 1000 + y;
+                endfunction
+                task tk(int x, int y = x + 7);
+                    $display("derived task %0d %0d", x, y);
+                endtask
+            endclass
+            class Plain extends Base;
+            endclass
+            class Forward extends Base;
+                function new(int a);
+                    super.new(a);
+                endfunction
+            endclass
+            class Extends extends Base(7);
+            endclass
+            class Expanded extends Base;
+                function new(default);
+                    super.new(default);
+                endfunction
+            endclass
+            initial begin
+                Base     b = new(1);
+                Base     c = new(1, 5);
+                Derived  d = new;
+                Plain    p = new;
+                Forward  f = new(4);
+                Extends  g = new;
+                Expanded h = new(2);
+                $display("%0d %0d %0d %0d %0d %0d %0d", b.v, c.v, p.v, f.v, g.v, h.v, d.v);
+                b.tk(1);
+                $display("%0d %0d %0d", b.m(1), Base::s(4), b.e(2));
+                b = d;
+                // LRM 8.20: the default is that of the handle's class; the body is the override's.
+                $display("%0d %0d", b.m(1), d.m(1));
+                b.tk(1);
+                d.tk(1);
+            end
+        endmodule
+    )") == "102 105 306 408 714 204 306\nbase task 1 3\n12 8 6\n1002 1006\nderived task 1 3\nderived task 1 8\n");
+}
+
+TEST_CASE("an earlier formal in a default: recursion and calls nested in a default") {
+    CHECK(run_capture(R"(
+        module t;
+            function automatic int rec(int n, int own = n);
+                if (n == 0) return own;
+                return rec(n - 1) * 10 + own;
+            endfunction
+            function automatic int inner(int a, int c = a * 2);
+                return c;
+            endfunction
+            function automatic int outer(int a, int b = inner(a + 1), int c = inner(a, a + b));
+                return a * 10000 + b * 100 + c;
+            endfunction
+            initial $display("%0d %0d", rec(3), outer(1));
+        endmodule
+    )") == "123 10405\n");
+}
+
+TEST_CASE("an earlier formal in a default of a constant function call") {
+    constexpr std::string_view src = R"(
+        module t;
+            function automatic int f(int a, int b = a + 1, int c = b * 10);
+                return a * 1000 + b * 100 + c;
+            endfunction
+            function automatic int g(int a);
+                return f(a + 1) + a;
+            endfunction
+            function int stat(int a, int b = a);
+                return a + b;
+            endfunction
+            localparam int P = f(1);
+            localparam int Q = g(1);
+            localparam int R = stat(4);
+            logic [f(0, 0):0] v;
+            initial $display("%0d %0d %0d %0d", P, Q, R, $bits(v));
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1220 2331 8 1\n");
+}
+
+TEST_CASE("an earlier formal in a default of a DPI import") {
+    CHECK(run_capture(R"(
+        module t;
+            import "DPI-C" function real ldexp(input real x, input int e = x);
+            initial $display("%.1f %.1f", ldexp(3.0), ldexp(3.0, 1));
+        endmodule
+    )") == "24.0 6.0\n");
+}
+
+// A call is evaluated from many contexts, each of which finds the variables it reads.
+TEST_CASE("calls that take a default reading an earlier formal, in the contexts of a call") {
+    CHECK(run_capture(R"(
+        module t;
+            int a = 1;
+            int comb, star;
+            wire [31:0] net_y;
+            function automatic int f(int x, int y = x + 1);
+                return x * 10 + y;
+            endfunction
+            function int g(int x, int y = x + 1);
+                return x * 10 + y;
+            endfunction
+            assign net_y = f(a) + g(a);
+            always_comb comb = f(a) + g(a);
+            always @* star = f(a) + g(a);
+            initial begin
+                #1 $display("%0d %0d", net_y, comb);
+                a = 2;
+                #1 $display("%0d %0d %0d", net_y, comb, star);
+                a = 3;
+                #1 fork
+                    $display("fork %0d", g(a));
+                join
+            end
+            initial wait (f(a) > 30) $display("woke %0d", a);
+            initial @(g(a)) $display("changed %0d", g(a));
+        endmodule
+    )") == "24 24\nchanged 23\n46 46 46\nwoke 3\nfork 34\n");
+}
+
+TEST_CASE("an output or ref default that reads an earlier formal to select its target") {
+    CHECK(run_capture(R"(
+        module t;
+            class C;
+                int val;
+            endclass
+            C c = new;
+            int arr[3] = '{10, 20, 30};
+            task automatic put(int i, output int o = arr[i]);
+                i = 0;
+                o = 7;
+            endtask
+            task automatic add(int i, inout int io = arr[i]);
+                i = 0;
+                io += 100;
+            endtask
+            task automatic by_ref(int i, ref int r = arr[i]);
+                r = 8;
+            endtask
+            task automatic member(C h, output int o = h.val);
+                o = 9;
+            endtask
+            initial begin
+                put(1);
+                by_ref(2);
+                member(c);
+                $display("%0d %0d %0d %0d", arr[0], arr[1], arr[2], c.val);
+                add(1);
+                $display("%0d %0d", arr[0], arr[1]);
+            end
+        endmodule
+    )") == "10 7 8 9\n10 107\n");
+}
+
+// The formals of a nested call are that call's, also where the outer call has formals of the
+// same names.
+TEST_CASE("a default that calls a subroutine whose default reads a formal of the same name") {
+    CHECK(run_capture(R"(
+        module t;
+            int g = 5, z = 7, k = 5;
+            class H;
+                int v;
+                static function int lvl(int sev, int v = sev * 100);
+                    return sev + v;
+                endfunction
+                task report(int sev, int v = lvl(sev));
+                    $display("task %0d %0d", sev, v);
+                endtask
+            endclass
+            function automatic int by_ref(ref int a, input int c = a * 2);
+                int other = 11;
+                return a * 1000 + c;
+            endfunction
+            function automatic int outer(ref int a, input int b = by_ref(g));
+                return b;
+            endfunction
+            function automatic int io(inout int a, input int c = a * 2);
+                a++;
+                return a * 1000 + c;
+            endfunction
+            function automatic int outer_io(inout int a, input int b = io(k));
+                return b;
+            endfunction
+            function automatic int inner(int a, int c = a * 2);
+                return a + c;
+            endfunction
+            function automatic int twice(int a, int b = inner(a + 1));
+                return b;
+            endfunction
+            function automatic int len(string a, int c = a.len());
+                $display("[%s]", a);
+                return c;
+            endfunction
+            function automatic int outer_len(string a, int b = len({a, "xy"}));
+                return b;
+            endfunction
+            function automatic int self(int a, int b = a, int c = a > 0 ? self(a - 1, , 0) : 0);
+                return c * 10 + b;
+            endfunction
+            localparam int P = twice(1);
+            H h = new;
+            int r;
+            initial begin
+                $display("%0d %0d %0d", outer(z), twice(1), P);
+                r = outer_io(z);
+                $display("%0d k=%0d z=%0d", r, k, z);
+                r = outer_len("ab");
+                $display("%0d", r);
+                h.report(1);
+                $display("%0d", self(3));
+            end
+        endmodule
+    )") == "5010 6 6\n6010 k=6 z=7\n[abxy]\n4\ntask 1 101\n23\n");
+}
+
+TEST_CASE("a fork child calls with a default that reads an earlier formal") {
+    CHECK(run_capture(R"(
+        module t;
+            int g = 5, h = 6;
+            task automatic by_value(int a, int n, int b = a + n);
+                $display("v %0d %0d %0d", a, n, b);
+                if (n > 0) fork
+                    by_value(7, n - 1);
+                join
+            endtask
+            task automatic by_ref(ref int a, input int n, input int b = a);
+                $display("r %0d %0d %0d", a, n, b);
+                if (n > 0) fork
+                    by_ref(h, n - 1);
+                join
+            endtask
+            initial begin
+                by_value(1, 2);
+                by_ref(g, 1);
+            end
+        endmodule
+    )") == "v 1 2 3\nv 7 1 8\nv 7 0 7\nr 5 1 5\nr 6 0 6\n");
+}
+
+// Several calls that take one default, where each is waited on and watched.
+TEST_CASE("waits and sensitivities over calls whose defaults read earlier formals and plain variables") {
+    CHECK(run_capture(R"(
+        module t;
+            int arr[3] = '{1, 2, 3};
+            int k = 1;
+            int o1, o2;
+            wire [31:0] w;
+            function automatic int f(int i, int y = arr[i]);
+                return y;
+            endfunction
+            function int g(int a, int b = a * 2);
+                return b;
+            endfunction
+            always @* o1 = f(0) + f(1) + f(2);
+            always_comb o2 = g(k) + g(k + 1);
+            assign w = f(k) + g(k);
+            initial @(f(0) + f(1)) $display("at %0d", $time);
+            initial wait (f(0) + f(1) + f(2) == 51) $display("wait %0d", $time);
+            initial $monitor("monitor %0d %0d", f(0) + f(1), g(k) + g(k + 1));
+            initial begin
+                #1 arr[1] = 20;
+                #1 arr[2] = 30;
+                #1 k = 2;
+                #1 $strobe("strobe %0d", g(k) + g(k + 1));
+                $display("%0d %0d %0d", o1, o2, w);
+                #1 $finish;
+            end
+        endmodule
+    )") == "monitor 3 6\nat 1\nmonitor 21 6\nwait 2\nmonitor 21 10\n51 10 34\nstrobe 10\n");
+}
+
+// A handle that a default passes on, and a call with such a default inside a function, leave
+// nothing to find by the default's expression.
+TEST_CASE("waits on a handle that a default passes on, and on a body that takes such a default") {
+    CHECK(run_capture(R"(
+        interface bus;
+            int width = 0;
+        endinterface
+        module t;
+            class C;
+                int val;
+            endclass
+            C c = new, d = new;
+            bus b1(), b2();
+            virtual bus x = b1, y = b2;
+            function automatic int passed(C h, C j = h);
+                return j.val;
+            endfunction
+            function automatic int width(virtual bus h, virtual bus v = h);
+                return v.width;
+            endfunction
+            function automatic int read(C h, int v = h.val);
+                return v;
+            endfunction
+            function automatic int helper(C h);
+                return read(h);
+            endfunction
+            int t1, t2, t3;
+            initial begin wait (passed(c) + passed(d) == 7) t1 = $time; end
+            initial begin wait (width(x) + width(y) == 7) t2 = $time; end
+            initial begin wait (helper(c) + helper(d) == 7) t3 = $time; end
+            initial begin
+                #1 c.val = 3;
+                #1 d.val = 4;
+                #1 b1.width = 3;
+                #1 b2.width = 4;
+                #1 $display("%0d %0d %0d", t1, t2, t3);
+                $finish;
+            end
+        endmodule
+    )") == "2 4 2\n");
+}
+
+// A wait finds what a default reads by the default's expression, which the calls that take it
+// share, so a default that reads an earlier formal and an object's state is refused there.
+TEST_CASE("a call whose default reads an earlier formal and a property or interface member is not watched") {
+    constexpr std::string_view decls   = R"(
+        interface bus;
+            int width;
+        endinterface
+        module t;
+            class C;
+                int val;
+                event ev;
+                function C me();
+                    return this;
+                endfunction
+                function int get();
+                    return val;
+                endfunction
+                function int own(int k, int y = val + k);
+                    return y;
+                endfunction
+            endclass
+            C c = new;
+            C objs[2];
+            bus b();
+            virtual bus v = b;
+            virtual bus vs[2];
+            int o;
+            wire [31:0] w;
+            function automatic int handle(C h, int y = h.val); return y; endfunction
+            function automatic int element(int i, int y = objs[i].val); return y; endfunction
+            function automatic int cast(C h, int y = C'(h).val); return y; endfunction
+            function automatic int result(C h, int y = h.me().val); return y; endfunction
+            function automatic int method(C h, int y = h.get()); return y; endfunction
+            function automatic int vif(virtual bus h, int y = h.width); return y; endfunction
+            function automatic int vifs(int i, int y = vs[i].width); return y; endfunction
+            function automatic bit trig(event e, bit y = e.triggered); return y; endfunction
+            event evs[2];
+            function automatic bit nth(int i, bit y = evs[i].triggered); return y; endfunction
+            function automatic int picked(int i, virtual bus x = vs[i]); return x.width; endfunction
+            function automatic int chosen(int i, virtual bus x = i == 0 ? vs[0] : vs[1]); return x.width; endfunction
+            function automatic int passed(virtual bus h, virtual bus x = h); return x.width; endfunction
+    )";
+    const auto                 refused = [&](std::string_view use) {
+        const std::string src  = std::string(decls) + std::string(use) + "\nendmodule\n";
+        const std::string text = reject(src);
+        CHECK_MESSAGE(text.find("has to be written out") != std::string::npos, use, text);
+    };
+    for (const std::string_view use : {
+           // each context
+           "initial wait (handle(c) == 1);",
+           "initial @(handle(c));",
+           "always @* o = handle(c);",
+           "always_comb o = handle(c);",
+           "assign w = handle(c);",
+           "initial $monitor(handle(c));",
+           "initial $strobe(handle(c));",
+           // each way to the object, and several calls in one expression
+           "initial wait (element(0) == 1 || element(1) == 1);",
+           "initial @(element(0) + element(1));",
+           "initial wait (vif(v) == 1 || vif(v) == 2);",
+           "always @* o = element(0);",
+           "always @* o = vifs(0);",
+           "always_comb o = vifs(0);",
+           "initial wait (c.own(1) == 1);",
+           "initial wait (c.own(1) + c.own(2) == 1);",
+           "initial wait (cast(c) == 1);",
+           "initial wait (method(c) == 1);",
+           "initial wait (trig(c.ev));",
+           "initial $monitor(result(c));",
+           "initial $monitor(cast(c));",
+           "initial $monitor(element(0));",
+           "initial $strobe(vifs(0));",
+           "initial wait (nth(0));",
+           "initial wait (picked(0) + picked(1) == 3);",
+           "initial @(picked(0) + picked(1));",
+           "initial wait (chosen(0) + chosen(1) == 3);",
+         }) {
+        refused(use);
+    }
+    // A virtual interface that is passed on as it is picks nothing.
+    const std::string control = std::string(decls) + "initial wait (passed(v) == 1);\nendmodule\n";
+    CHECK_MESSAGE(lower_text(control).ok, lower_text(control).diagnostic_text());
+    // Outside a wait or a watch it is an ordinary call.
+    CHECK(lower_text(std::string(decls) + "initial o = handle(c) + element(0) + vifs(0) + c.own(1);\nendmodule\n").ok);
+}
+
+TEST_CASE("what a default still cannot name of its own subroutine") {
+    const auto refused = [](std::string_view decl, std::string_view what) {
+        const std::string src  = "module t;\n  " + std::string(decl) + "\nendmodule\n";
+        const std::string text = reject(src);
+        CHECK_MESSAGE(text.find(what) != std::string::npos, src, text);
+    };
+    // Later formals, the formal itself and locals are in tests/lrm/tasks_and_arguments.
+    // Nor does a method call find them, which may otherwise name what is declared later.
+    refused("function int f(int b = q.size(), int q[$]); return b; endfunction", "used before its declaration");
+    refused("function automatic int f(int b = l.len()); string l; return b; endfunction",
+            "used before its declaration");
+    // An output formal has no value while the arguments are evaluated.
+    refused("task k(output int o, input int b = o); o = b; endtask", "cannot read the output formal");
+    // A default reads an earlier formal; it cannot write one.
+    // LRM 8.26.8: the default of an interface class method is a constant expression.
+    refused("interface class I; pure virtual function int m(int x, int y = x); endclass",
+            "used before its declaration");
+    // Nor is a name that the containing scope declares only later the formal (LRM 6.21).
+    refused("function int f(int a, int b = a); return b; endfunction\n  int a;", "used before its declaration");
+    refused("typedef int q_t[$];\n"
+            "  function int f(q_t q, int n = q.size(), int m = q[0]); return n + m; endfunction\n"
+            "  q_t q;",
+            "used before its declaration");
+    refused("function int f(int a, int b = a++); return b; endfunction", "cannot write");
+    refused("typedef struct { int x; } p_t;\n"
+            "  function int f(p_t p, int b = (p.x = 1)); return b; endfunction",
+            "cannot write");
+    refused("function int f(int a[2], int b = a[0]++); return b; endfunction", "cannot write");
+    refused("function int f(bit a, bit c, bit [1:0] b = ({a, c} = 0)); return b; endfunction", "cannot write");
+    refused("function int f(int a, int b = $sscanf(\"3\", \"%d\", a)); return b; endfunction", "cannot write");
+    refused("typedef int aa_t[int];\n"
+            "  function int f(aa_t aa, int k, int b = aa.first(k)); return b; endfunction",
+            "cannot write");
+    refused("task k(int a, output int o = a); o = 1; endtask", "cannot write");
+    refused("function automatic int f(ref int a, input int b = a++); return b; endfunction", "cannot write");
+    refused("function int f(inout int a, input int b = (a = 1)); return b; endfunction", "cannot write");
+    refused("function int f(int a, int b = (a = 3)); return b; endfunction", "cannot write");
+    refused("function int g(output int o); o = 1; return 1; endfunction\n"
+            "  function int f(int a, int b = g(a)); return b; endfunction",
+            "cannot write");
+    refused("typedef int q_t[$];\n  function int f(q_t q, int b = q.pop_front()); return b; endfunction",
+            "cannot write");
+    refused("task k(int a, inout int o = a); o++; endtask", "cannot write");
+    refused("task automatic k(int a, ref int r = a); r++; endtask", "cannot write");
+    refused("function automatic int g(ref int o); o = 1; return 1; endfunction\n"
+            "  function automatic int f(int a, int b = g(a)); return b; endfunction",
+            "cannot write");
 }
 
 // LRM 13.5.3: a default argument is evaluated in the scope containing the
