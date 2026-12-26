@@ -664,6 +664,11 @@ void nba_visit(void (*visit)(rt_nba_rec* rec));
 // ---- randomize() sessions (Randomize.cpp) ----
 
 void rand_reset();
+// Which object of the call `token` its driver is at (rt_rand_at).
+uint32_t rand_object_index(uint64_t token);
+// Set by Constraints.cpp: drops the solver and its models when a run starts, since a
+// model is keyed by the address of its global, which another design may reuse.
+inline void (*g_crv_reset)() = nullptr;
 // The objects of the calls in progress.
 void rand_gc_roots(void (*visit)(void* handle));
 

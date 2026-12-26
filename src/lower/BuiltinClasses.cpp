@@ -861,8 +861,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
             // LRM 8.26.9, as for rand_mode above.
             illegal("constraint_mode through an interface class handle is not legal (LRM 8.26.9)");
         }
-        // TODO: constraint_mode (LRM 18.9) — nothing to enable until constraints
-        // are solved at all.
+        // TODO: constraint_mode (LRM 18.9).
         unsupported("constraint_mode is not supported");
     }
     if (sub.name == "get_randstate" || sub.name == "set_randstate") {

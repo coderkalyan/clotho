@@ -1290,6 +1290,41 @@ Index BasicBuilder<I>::rand_ctl(RandOp op, std::span<const Operand> args, Source
 }
 
 template<class I>
+Index BasicBuilder<I>::rand_model(RandOp                   op,
+                                  std::span<const Operand> args,
+                                  const CrvModel&          model,
+                                  Ref                      type,
+                                  SourceLoc                loc) {
+    const ExtraRun<Index> run = add_slice(args);
+    // The constraints are one run of records. Each block name is added to the buffer first.
+    constexpr size_t      kWords = sizeof(CrvConstraintInfo) / sizeof(uint32_t);
+    std::vector<uint32_t> words;
+    for (const auto& [span, block] : model.constraints) {
+        const auto              start = static_cast<uint64_t>(span.start);
+        const auto              end   = static_cast<uint64_t>(span.end);
+        const CrvConstraintInfo c{ add_bytes(block),
+                                   static_cast<uint32_t>(block.size()),
+                                   static_cast<uint32_t>(start),
+                                   static_cast<uint32_t>(start >> 32),
+                                   static_cast<uint32_t>(end),
+                                   static_cast<uint32_t>(end >> 32) };
+        const auto              w = std::bit_cast<std::array<uint32_t, kWords>>(c);
+        words.insert(words.end(), w.begin(), w.end());
+    }
+    const ExtraSlice   constraints = add_u32_slice(words);
+    const CrvModelInfo info{ .model       = add_bytes(model.model),
+                             .model_size  = static_cast<uint32_t>(model.model.size()),
+                             .class_name  = add_bytes(model.class_name),
+                             .class_size  = static_cast<uint32_t>(model.class_name.size()),
+                             .variables   = model.variables,
+                             .constraints = ExtraRun<CrvConstraintInfo>{ constraints } };
+    const ExtraIndex   extra = add_extra(RandInfo{ run, type, op, add_extra(info) });
+    const Tag          tag   = type == Ref::Invalid ? Tag::RandCtl : Tag::RandQuery;
+
+    return emit({ tag, InstPayload{ .extra = extra } }, loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::randc_next(Place seen_lv, Place rng_lv, uint32_t nvals, SourceLoc loc) {
     const ExtraIndex extra = add_extra(RandcInfo{ rng_lv.i_, nvals });
     return emit({ Tag::RandcNext, InstPayload{ .op_extra = { seen_lv.i_, extra } } }, loc);

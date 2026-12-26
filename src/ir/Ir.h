@@ -1316,6 +1316,51 @@ enum class RandOp : uint32_t {
     LeaveOut, // (session, static variable's lvalue): no argument names it
     SwapRng,  // (session, generator's lvalue): exchange with the call's
     End,      // (session): end the session the body began last
+    // The constraint solve of one object (runtime/Constraints.cpp). The calls from
+    // CrvBegin to CrvSolve describe it; a variable that none of them names has no value
+    // (LRM 18.5.12). RandCtl.
+    CrvBegin,  // ()
+    CrvRandom, // (variable): the solver chooses it
+    CrvPut,    // (variable, value): it has this value in the call
+    // RandQuery.
+    CrvSolve,  // (session, generator's lvalue) -> 1 if solved, of the model at RandInfo::model
+    CrvResult, // (session, variable) -> its value
+};
+
+// Where a constraint of a model is: the words of its SourceSpan, and its block's name.
+struct CrvConstraintInfo {
+    ExtraIndex block      = {};
+    uint32_t   block_size = 0;
+    uint32_t   start_low  = 0;
+    uint32_t   start_high = 0;
+    uint32_t   end_low    = 0;
+    uint32_t   end_high   = 0;
+
+    static constexpr auto fields =
+      std::tuple{ &CrvConstraintInfo::block,      &CrvConstraintInfo::block_size, &CrvConstraintInfo::start_low,
+                  &CrvConstraintInfo::start_high, &CrvConstraintInfo::end_low,    &CrvConstraintInfo::end_high };
+};
+
+// The model of the constraints of a class, that a CrvSolve gives to the runtime.
+struct CrvModelInfo {
+    ExtraIndex                  model      = {}; // libcrv's serialized model
+    uint32_t                    model_size = 0;
+    ExtraIndex                  class_name = {};
+    uint32_t                    class_size = 0;
+    uint32_t                    variables  = 0;
+    ExtraRun<CrvConstraintInfo> constraints;
+
+    static constexpr auto fields =
+      std::tuple{ &CrvModelInfo::model,      &CrvModelInfo::model_size, &CrvModelInfo::class_name,
+                  &CrvModelInfo::class_size, &CrvModelInfo::variables,  &CrvModelInfo::constraints };
+};
+
+// What lowering gives Builder::rand_model to make a CrvModelInfo of.
+struct CrvModel {
+    std::string                                          model;
+    std::string                                          class_name;
+    uint32_t                                             variables = 0;
+    std::vector<std::pair<SourceSpan, std::string_view>> constraints;
 };
 
 // Extra payload for the two randomization session tags.
@@ -1324,8 +1369,10 @@ struct RandInfo {
     // Result type, for RandQuery only.
     Ref    type = Ref::Invalid;
     RandOp op   = RandOp::Begin;
+    // CrvSolve only: the CrvModelInfo of the model.
+    ExtraIndex model = {};
 
-    static constexpr auto fields = std::tuple{ &RandInfo::args, &RandInfo::type, &RandInfo::op };
+    static constexpr auto fields = std::tuple{ &RandInfo::args, &RandInfo::type, &RandInfo::op, &RandInfo::model };
 };
 
 // Extra payload for `randc_next`: the state of one `randc` property's cycle (LRM

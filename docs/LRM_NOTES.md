@@ -42,7 +42,8 @@ Code: `src/lower/Types.cpp` (`lower_type`), `src/lower/SystemTasks.cpp` (`append
 
 An out-of-range or x/z-indexed array read, and `pop_front` or `pop_back` on an
 empty queue, yield the value Table 7-1 gives the element type: 0 for a 2-state
-element and x for a 4-state one. A 2-state element never reads as x.
+element and x for a 4-state one. A 2-state element never reads as x. In a constraint such a read
+is an evaluation error instead (note 268).
 
 Code: `src/ir/llvm/StateLayout.cpp` (`store_slot_default`). Tests: `tests/lrm/packed_and_unpacked_arrays/invalid_constant_index`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_out_of_bounds`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_unknown_index`, `tests/lrm/queues/pop_empty_types`, `tests/lrm/queues/read_invalid_index`.
 
@@ -4699,3 +4700,19 @@ neither a property nor an antecedent").
 Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReader`),
 `src/runtime/Io.cpp` (`read_number`, `store_field`), `src/lower/SystemTasks.cpp`
 (`check_scan_target`). Tests: `tests/lrm/formatted_input`.
+
+## 268. Errors and names in constraint blocks (18.3, 18.5.12, 11.4.7, 11.4.13)
+
+- An operator that gives x, an index or handle that has no element or object, and an x or z
+  value make an evaluation error in a constraint. A constant with x bits or a division by zero
+  is one too. Only `&&`, `||`, a false left side of `->`, and the unselected arm of `?:` discard
+  it. An error that follows from state alone fails `randomize()` with a run-time error; one that
+  depends on random values only excludes those values (18.3, 18.5.12, 11.3.5, 11.4.3, 7.4.5).
+- The condition of `->` or `?:` must have a value: an error in it is an error of the whole
+  construct, whatever the body is (18.5.12, 11.4.7). So `a -> b` differs from `!a || b` when `a`
+  is an error.
+- A constraint holds no x or z: `==?`, `!=?`, `===` and `!==` are illegal, and so is an x or z
+  literal. The mask form `(x & 4'b1010) == 4'b1000` says the same (18.3, 11.4.13).
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Constraints.cpp`. Tests:
+`tests/lrm/constraint_blocks`, `tests/randomize_test.cpp`.

@@ -354,11 +354,13 @@ milestones its shapes fall in:
 
 ### Randomization
 
-- [~] **Constraint solver and the random-variable model** (18; M4) — there is no solver, and a
-  random variable is a whole integral property with one mode bit.
-  - [ ] **Constraint blocks** — relational, `inside`, `->`, `if`/`else`, `foreach`,
-    `solve … before`, `dist`, `soft` and `unique` constraints, array reduction methods,
-    function calls, `disable soft` and constraint inheritance.
+- [~] **Constraint solver and the random-variable model** (18; M4) — a random variable is a
+  whole integral property with one mode bit.
+  - [ ] **Constraint blocks** — `inside`, `->`, `if`/`else`, `foreach`, `unique`, `dist`, `soft`,
+    `disable soft`, `solve … before`, `**`, tolerance ranges and function calls.
+  - [ ] **Random variables in constraints** — array reductions, random array elements and random
+    indexes, `randc` and `static rand` variables, variables wider than 64 bits, and reads of a
+    `rand` variable through a handle.
   - [ ] **Inline constraints** — `randomize() with { … }`, on an object and on
     `std::randomize`.
   - [ ] **`constraint_mode()`** — enabling and disabling constraint blocks.

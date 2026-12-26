@@ -533,6 +533,40 @@ llvm::Value* BodyEmitter::cover_type_value(uint32_t t) {
     return b_.getInt32(t);
 }
 
+// The rt_crv_model of a CrvSolve, from the CrvModelInfo its instruction holds.
+llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
+    const CrvModelInfo model  = ir_->extra_data<CrvModelInfo>(info.model);
+    auto* const        ptr    = llvm::PointerType::getUnqual(ctx_);
+    auto* const        i32    = b_.getInt32Ty();
+    auto* const        i64    = b_.getInt64Ty();
+    const auto         global = [&](llvm::Constant* init, const char* label) {
+        return new llvm::GlobalVariable(
+          env_->llmod, init->getType(), /*isConstant=*/true, llvm::GlobalValue::PrivateLinkage, init, label);
+    };
+
+    const std::string serialized = ir_->extra_bytes(model.model, model.model_size);
+    auto* const       bytes      = llvm::ConstantDataArray::get(
+      ctx_, llvm::ArrayRef(reinterpret_cast<const uint8_t*>(serialized.data()), serialized.size()));
+    auto* const                  entry = llvm::StructType::get(ctx_, { ptr, ptr });
+    std::vector<llvm::Constant*> entries;
+    for (const CrvConstraintInfo& c : decode_run(ir_->extra_raw(), model.constraints)) {
+        const auto       word = [](uint32_t low, uint32_t high) { return low | (static_cast<uint64_t>(high) << 32); };
+        const SourceSpan span{ SourceLoc{ word(c.start_low, c.start_high) }, SourceLoc{ word(c.end_low, c.end_high) } };
+        const SourceText text = resolve_ ? resolve_(span) : SourceText{ .where = "<unknown>" };
+        entries.push_back(llvm::ConstantStruct::get(
+          entry, { b_.CreateGlobalString(ir_->extra_bytes(c.block, c.block_size), "crv.block"), loc_global(text) }));
+    }
+    auto* const table = llvm::ConstantArray::get(llvm::ArrayType::get(entry, entries.size()), entries);
+    return global(llvm::ConstantStruct::getAnon(
+                    { global(bytes, "crv.bytes"),
+                      llvm::ConstantInt::get(i64, model.model_size),
+                      b_.CreateGlobalString(ir_->extra_bytes(model.class_name, model.class_size), "crv.class"),
+                      global(table, "crv.constraints"),
+                      llvm::ConstantInt::get(i32, entries.size()),
+                      llvm::ConstantInt::get(i32, model.variables) }),
+                  "crv.model");
+}
+
 // A step of a randomize() session: a call into runtime/Randomize.cpp.
 void BodyEmitter::lower_rand(Index i) {
     const auto                   info = ir_->extra_data<RandInfo>(ir_->payload(i).extra);
@@ -631,6 +665,21 @@ void BodyEmitter::lower_rand(Index i) {
             return;
         case RandOp::SwapRng:
             call(RUNTIME_FN(rt_rand_swap), { word(0), addr(1) });
+            return;
+        case RandOp::CrvBegin:
+            call(RUNTIME_FN(rt_crv_begin), {});
+            return;
+        case RandOp::CrvRandom:
+            call(RUNTIME_FN(rt_crv_random), { u32(0) });
+            return;
+        case RandOp::CrvPut:
+            call(RUNTIME_FN(rt_crv_put), { u32(0), word(1) });
+            return;
+        case RandOp::CrvSolve:
+            call(RUNTIME_FN(rt_crv_solve), { crv_model_global(info), word(0), addr(1) });
+            return;
+        case RandOp::CrvResult:
+            call(RUNTIME_FN(rt_crv_result), { word(0), u32(1) });
             return;
     }
 }
