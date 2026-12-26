@@ -744,7 +744,9 @@ impl Ready {
             })
             .collect();
         let groups = narrowed.groups(model);
-        // The groups share the work of splitting, in their order.
+        // Each group has an equal share of the work of splitting that is left when its
+        // turn comes, so that the first ones cannot leave the others none.
+        let mut waiting = groups.iter().filter(|g| !g.unsettled.is_empty()).count() as u64;
         let mut splitting = Budget::new(SPLIT_LIMIT);
         if scratch.buffer.len() < model.nodes().len() {
             scratch.buffer.resize(model.nodes().len(), None);
@@ -762,7 +764,11 @@ impl Ready {
                     Some(GroupPlan::Stepped(group, FirstStep::None))
                 } else {
                     let buffers = (&mut scratch.buffer[..], &mut scratch.solution[..]);
-                    plain(model, &narrowed, group, &mut splitting, buffers)
+                    let share = SPLIT_LIMIT.saturating_sub(splitting.used()) / waiting.max(1);
+                    waiting = waiting.saturating_sub(u64::from(!group.unsettled.is_empty()));
+                    splitting.share(share, |budget| {
+                        plain(model, &narrowed, group, budget, buffers)
+                    })
                 }
             })
             .collect();
