@@ -4,24 +4,26 @@
 //!
 //! The bytes are [`FORMAT`], the number of expressions, the expressions in the order
 //! they were made, the declarations of variables, the number of blocks, the
-//! constraints with their blocks, and the variable orderings. Integers are little-endian, and a list is its
+//! constraints with their blocks, the variable orderings, the distributions, the soft constraints and the
+//! `disable soft` items. Integers are little-endian, and a list is its
 //! length followed by its elements.
 //!
 //! Reading makes the model again with a [`ModelBuilder`] and requires each call to
 //! give exactly the expression that was read. So the builder is the only place that
 //! says what a model may hold, and a model has one byte string.
-
-use std::error::Error;
-use std::fmt;
+//!
+//! The bytes are only passed from the library to itself, so wrong ones are a mistake
+//! of the caller and reading them panics.
 
 use crate::model::{
-    BinaryOperator, Expr, Model, ModelBuilder, Node, UnaryOperator, VariableOrdering,
+    BinaryOperator, Disable, Distribution, Expr, Model, ModelBuilder, Node, Soft, UnaryOperator,
+    VariableOrdering, Weighted,
 };
 use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 4;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
@@ -34,18 +36,8 @@ const TABLE: u8 = 6;
 const UNIQUE: u8 = 7;
 const SUM: u8 = 8;
 
-/// The bytes given to [`Model::from_bytes`] are not those of a model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct InvalidBytes;
-
-impl fmt::Display for InvalidBytes {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("not a model written by this version of the library")
-    }
-}
-
-impl Error for InvalidBytes {}
+/// The message of the panic for bytes that are not those of a model.
+const NOT_A_MODEL: &str = "not a model written by this version of the library";
 
 impl Model {
     /// The model as bytes, the same for the same model on every platform. Only the
@@ -135,40 +127,107 @@ impl Model {
                 }
             }
         }
+        put_length(&mut out, self.dists().len());
+        for dist in self.dists() {
+            // There are fewer than 2^32 constraints.
+            put_u32(&mut out, dist.constraint.index() as u32);
+            out.push(u8::from(dist.guard.is_some()));
+            if let Some(guard) = dist.guard {
+                put_expr(&mut out, guard);
+            }
+            put_expr(&mut out, dist.expr);
+            out.push(u8::from(dist.signed));
+            put_length(&mut out, dist.items.len());
+            for item in &dist.items {
+                out.push(u8::from(item.bounds.is_some()));
+                if let Some((low, high)) = item.bounds {
+                    put_expr(&mut out, low);
+                    put_expr(&mut out, high);
+                }
+                put_expr(&mut out, item.weight);
+                out.push(u8::from(item.per_value));
+            }
+        }
+        put_length(&mut out, self.softs().len());
+        for soft in self.softs() {
+            // There are fewer than 2^32 constraints.
+            put_u32(&mut out, soft.constraint.index() as u32);
+            put_expr(&mut out, soft.mentions);
+        }
+        put_length(&mut out, self.disables().len());
+        for disable in self.disables() {
+            put_u32(&mut out, disable.position as u32);
+            put_u32(&mut out, disable.block.index() as u32);
+            out.push(u8::from(disable.guard.is_some()));
+            if let Some(guard) = disable.guard {
+                put_expr(&mut out, guard);
+            }
+            put_length(&mut out, disable.variables.len());
+            for &variable in &disable.variables {
+                put_u32(&mut out, variable);
+            }
+        }
         out
     }
 
-    /// The model that [`to_bytes`](Self::to_bytes) gave these bytes for, or an error
-    /// if there is none.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Model, InvalidBytes> {
+    /// The model that [`to_bytes`](Self::to_bytes) gave these bytes for.
+    ///
+    /// Panics if there is none.
+    pub fn from_bytes(bytes: &[u8]) -> Model {
         let mut input = Reader(bytes);
-        require(input.u32()? == FORMAT)?;
-        let count = input.u32()?;
+        let format = input.u32();
+        assert!(
+            format == FORMAT,
+            "a model in format {format}, where this version of the library reads format {FORMAT}"
+        );
+        let count = input.u32();
         let mut builder = ModelBuilder::new();
         for _ in 0..count {
-            input.expression(&mut builder)?;
+            input.expression(&mut builder);
         }
-        for _ in 0..input.u32()? {
-            let number = input.u32()? as usize;
-            let inside = input.operand(&builder)?;
-            require(builder.declare(number, inside))?;
+        for _ in 0..input.u32() {
+            let number = input.u32() as usize;
+            let inside = input.operand(&builder);
+            require(builder.declare(number, inside));
         }
-        builder.add_blocks(input.u32()? as usize);
-        for _ in 0..input.u32()? {
-            let block = builder.block_id(input.u32()?).ok_or(InvalidBytes)?;
-            let expr = input.operand(&builder)?;
+        builder.add_blocks(input.u32() as usize);
+        for _ in 0..input.u32() {
+            let block = builder.block_id(input.u32()).expect(NOT_A_MODEL);
+            let expr = input.operand(&builder);
             builder.constraint(block, expr);
         }
-        for _ in 0..input.u32()? {
+        for _ in 0..input.u32() {
             let ordering = VariableOrdering {
-                block: builder.block_id(input.u32()?).ok_or(InvalidBytes)?,
-                before: input.list(Reader::u32)?,
-                after: input.list(Reader::u32)?,
+                block: builder.block_id(input.u32()).expect(NOT_A_MODEL),
+                before: input.list(Reader::u32),
+                after: input.list(Reader::u32),
             };
-            require(builder.order(ordering))?;
+            require(builder.order(ordering));
         }
-        require(input.0.is_empty())?;
-        builder.finish().map_err(|_| InvalidBytes)
+        for _ in 0..input.u32() {
+            let dist = input.distribution(&builder);
+            require(builder.add_distribution(dist));
+        }
+        for _ in 0..input.u32() {
+            let soft = Soft {
+                constraint: builder.constraint_id(input.u32()).expect(NOT_A_MODEL),
+                mentions: input.operand(&builder),
+            };
+            require(builder.add_soft(soft));
+        }
+        for _ in 0..input.u32() {
+            let position = input.u32() as usize;
+            let block = builder.block_id(input.u32()).expect(NOT_A_MODEL);
+            let disable = Disable {
+                position,
+                block,
+                guard: input.flag().then(|| input.operand(&builder)),
+                variables: input.list(Reader::u32),
+            };
+            require(builder.add_disable(disable));
+        }
+        require(input.0.is_empty());
+        builder.finish()
     }
 }
 
@@ -199,76 +258,111 @@ fn put_ranges(out: &mut Vec<u8>, ranges: &[Range]) {
     }
 }
 
-/// An error unless `holds`.
-fn require(holds: bool) -> Result<(), InvalidBytes> {
-    if holds { Ok(()) } else { Err(InvalidBytes) }
+/// Panics unless the bytes are still those of a model.
+fn require(holds: bool) {
+    assert!(holds, "{NOT_A_MODEL}");
 }
 
-/// The bytes not yet read. Every method fails if they are too few.
+/// The bytes not yet read. Every method panics if they are too few.
 struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], InvalidBytes> {
-        let (head, rest) = self.0.split_first_chunk().ok_or(InvalidBytes)?;
+    fn array<const N: usize>(&mut self) -> [u8; N] {
+        let (head, rest) = self.0.split_first_chunk().expect(NOT_A_MODEL);
         self.0 = rest;
-        Ok(*head)
+        *head
     }
 
-    fn u8(&mut self) -> Result<u8, InvalidBytes> {
-        self.array().map(|[byte]| byte)
+    fn u8(&mut self) -> u8 {
+        let [byte] = self.array();
+        byte
     }
 
-    fn u32(&mut self) -> Result<u32, InvalidBytes> {
-        self.array().map(u32::from_le_bytes)
+    fn u32(&mut self) -> u32 {
+        u32::from_le_bytes(self.array())
     }
 
-    fn u64(&mut self) -> Result<u64, InvalidBytes> {
-        self.array().map(u64::from_le_bytes)
+    fn u64(&mut self) -> u64 {
+        u64::from_le_bytes(self.array())
     }
 
     /// A list. Its length is not trusted for an allocation: the elements are
     /// collected as they are read.
-    fn list<T, C: FromIterator<T>>(
-        &mut self,
-        mut element: impl FnMut(&mut Self) -> Result<T, InvalidBytes>,
-    ) -> Result<C, InvalidBytes> {
-        let length = self.u32()?;
-        (0..length).map(|_| element(self)).collect()
+    fn list<T, C: FromIterator<T>>(&mut self, mut element: impl FnMut(&mut Self) -> T) -> C {
+        let mut left = self.u32();
+        // `from_fn` gives no size hint, so nothing is reserved for the length.
+        std::iter::from_fn(|| {
+            left = left.checked_sub(1)?;
+            Some(element(self))
+        })
+        .collect()
     }
 
-    fn ranges(&mut self) -> Result<Box<[Range]>, InvalidBytes> {
+    fn ranges(&mut self) -> Box<[Range]> {
         self.list(|input| {
-            let (low, high) = (input.u64()?, input.u64()?);
-            Ok(Range { low, high })
+            let (low, high) = (input.u64(), input.u64());
+            Range { low, high }
         })
     }
 
+    fn flag(&mut self) -> bool {
+        match self.u8() {
+            0 => false,
+            1 => true,
+            _ => panic!("{NOT_A_MODEL}"),
+        }
+    }
+
+    fn distribution(&mut self, builder: &ModelBuilder) -> Distribution {
+        let constraint = builder.constraint_id(self.u32()).expect(NOT_A_MODEL);
+        let guard = self.flag().then(|| self.operand(builder));
+        let expr = self.operand(builder);
+        let signed = self.flag();
+        let items = self.list(|input| {
+            let bounds = input
+                .flag()
+                .then(|| (input.operand(builder), input.operand(builder)));
+            Weighted {
+                bounds,
+                weight: input.operand(builder),
+                per_value: input.flag(),
+            }
+        });
+        Distribution {
+            constraint,
+            guard,
+            expr,
+            signed,
+            items,
+        }
+    }
+
     /// An expression that the builder already has.
-    fn operand(&mut self, builder: &ModelBuilder) -> Result<Expr, InvalidBytes> {
-        builder.expression(self.u32()?).ok_or(InvalidBytes)
+    fn operand(&mut self, builder: &ModelBuilder) -> Expr {
+        builder.expression(self.u32()).expect(NOT_A_MODEL)
     }
 
     /// Reads one expression and makes it with `builder`.
-    fn expression(&mut self, builder: &mut ModelBuilder) -> Result<(), InvalidBytes> {
-        let tag = self.u8()?;
-        let width = Width::new(self.u8()?.into()).ok_or(InvalidBytes)?;
+    fn expression(&mut self, builder: &mut ModelBuilder) {
+        let tag = self.u8();
+        let width = Width::new(self.u8().into()).expect(NOT_A_MODEL);
         let start = builder.model().nodes().len();
         let node = match tag {
             VARIABLE => Node::Variable(builder.model().variables().len()),
-            CONSTANT => Node::Constant(self.u64()?),
+            CONSTANT => Node::Constant(self.u64()),
             UNARY => {
                 let operator = *UnaryOperator::ALL
-                    .get(usize::from(self.u8()?))
-                    .ok_or(InvalidBytes)?;
-                let operand = self.operand(builder)?;
+                    .get(usize::from(self.u8()))
+                    .expect(NOT_A_MODEL);
+                let operand = self.operand(builder);
                 Node::Unary { operator, operand }
             }
             BINARY => {
                 let operator = *BinaryOperator::ALL
-                    .get(usize::from(self.u8()?))
-                    .ok_or(InvalidBytes)?;
-                let left = self.operand(builder)?;
-                let right = self.operand(builder)?;
+                    .get(usize::from(self.u8()))
+                    .expect(NOT_A_MODEL);
+                let left = self.operand(builder);
+                let right = self.operand(builder);
                 Node::Binary {
                     operator,
                     left,
@@ -276,24 +370,24 @@ impl Reader<'_> {
                 }
             }
             SELECT => Node::Select {
-                condition: self.operand(builder)?,
-                then: self.operand(builder)?,
-                otherwise: self.operand(builder)?,
+                condition: self.operand(builder),
+                then: self.operand(builder),
+                otherwise: self.operand(builder),
             },
             INSIDE => Node::Inside {
-                value: self.operand(builder)?,
-                ranges: self.ranges()?,
+                value: self.operand(builder),
+                ranges: self.ranges(),
             },
             TABLE => Node::Table {
-                index: self.operand(builder)?,
-                entries: self.list(Self::u64)?,
+                index: self.operand(builder),
+                entries: self.list(Self::u64),
             },
-            UNIQUE => Node::Unique(self.list(|input| input.operand(builder))?),
-            SUM => Node::Sum(self.list(|input| input.operand(builder))?),
-            _ => return Err(InvalidBytes),
+            UNIQUE => Node::Unique(self.list(|input| input.operand(builder))),
+            SUM => Node::Sum(self.list(|input| input.operand(builder))),
+            _ => panic!("{NOT_A_MODEL}"),
         };
         let expr = builder.rebuild(&node, width);
-        require(expr.index() == start && builder.model().nodes()[start..] == [(node, width)])
+        require(expr.index() == start && builder.model().nodes()[start..] == [(node, width)]);
     }
 }
 

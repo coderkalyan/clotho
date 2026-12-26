@@ -161,8 +161,9 @@ bool solved(const crv::SolveResult& result, std::span<const rt_crv_model* const>
                            .headline = fmt::format("{}: the solver reached its limit without finding or "
                                                    "ruling out a solution",
                                                    call_of(*model)) });
-        // No model has a `solve before`, which lowering refuses.
+        // No model has a `solve before` or `disable soft`, which lowering refuses.
         case crv::Status::CircularOrder:
+        case crv::Status::InvalidDisable:
         case crv::Status::InternalError:
             break;
     }

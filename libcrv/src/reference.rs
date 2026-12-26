@@ -8,9 +8,13 @@
 //! constraints are stated again here.
 
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use crate::evaluate::evaluate;
-use crate::model::{BinaryOperator, ConstraintId, Expr, Model, ModelBuilder, Node};
+use crate::model::{
+    BinaryOperator, BlockId, ConstraintId, DistItem, DistRange, Expr, Model, ModelBuilder, Node,
+    Per, Variable,
+};
 use crate::narrow::{Group, Narrowed};
 use crate::random::RandomSource;
 use crate::request::{ModelId, Part, Request, Value};
@@ -184,28 +188,153 @@ pub(crate) fn combinations(model: &Model, values: &[Value]) -> impl Iterator<Ite
     })
 }
 
+/// The numbers of the variables that `expr` is computed from.
+fn mentioned(model: &Model, expr: Expr) -> Vec<usize> {
+    let (node, _) = &model.nodes()[expr.index()];
+    match node {
+        Node::Variable(number) => vec![*number],
+        node => operands(node)
+            .into_iter()
+            .flat_map(|operand| mentioned(model, operand))
+            .collect(),
+    }
+}
+
+/// The variables that a `disable soft` looks for in a soft constraint (18.5.13.2):
+/// those of what follows `soft`, the bounds and weights of a `dist` included, and
+/// not those of a condition in front of it.
+fn referenced(model: &Model, soft: ConstraintId, mentions: Expr) -> Vec<usize> {
+    let mut variables = mentioned(model, mentions);
+    if let Some(dist) = model.dists().iter().find(|dist| dist.constraint == soft) {
+        for item in &dist.items {
+            let bounds = item.bounds.map(|(low, high)| [low, high]);
+            for expr in bounds.into_iter().flatten().chain([item.weight]) {
+                variables.extend(mentioned(model, expr));
+            }
+        }
+    }
+    variables
+}
+
+/// What the `disable soft` items in force leave of a soft constraint: `None` if one
+/// of them discards it, and otherwise the conditions of those that discard it only in
+/// the solutions where the condition is 1, because it depends on random variables.
+/// The constraint then is `condition || constraint`.
+///
+/// A `disable soft` discards a soft constraint made before it that references a
+/// variable it lists (18.5.13.2).
+fn disable_conditions(model: &Model, request: Request, soft: ConstraintId) -> Option<Vec<Expr>> {
+    let Some(found) = model.softs().iter().find(|each| each.constraint == soft) else {
+        return Some(Vec::new());
+    };
+    let referenced = referenced(model, soft, found.mentions);
+    let applying = model.disables().iter().filter(|disable| {
+        request.enabled[disable.block.index()]
+            && soft.index() < disable.position
+            && (disable.variables.iter()).any(|&v| referenced.contains(&(v as usize)))
+    });
+    let mut conditions = Vec::new();
+    for disable in applying {
+        let guard = disable.guard?;
+        match state_value(model, request.values, guard) {
+            Value::Known(0) => {}
+            Value::Known(_) => return None,
+            Value::Random => conditions.push(guard),
+            Value::Error => panic!("this reference has no answer for an error in a condition"),
+        }
+    }
+    Some(conditions)
+}
+
+/// Whether the constraint has a `dist` of which the condition, the expression, a
+/// weight or a bound is an error (18.5.3), which the constraint itself can hide. A
+/// condition that is known to be false eliminates the `dist`, so that nothing in it
+/// is evaluated (18.5.12).
+pub(crate) fn has_distribution_error(
+    model: &Model,
+    values: &[Value],
+    constraint: ConstraintId,
+) -> bool {
+    let Some(dist) = model
+        .dists()
+        .iter()
+        .find(|dist| dist.constraint == constraint)
+    else {
+        return false;
+    };
+    let state = |expr: Expr| state_value(model, values, expr);
+    if dist
+        .guard
+        .is_some_and(|guard| state(guard) == Value::Known(0))
+    {
+        return false;
+    }
+    let mut parts: Vec<Expr> = dist.guard.into_iter().chain([dist.expr]).collect();
+    for item in &dist.items {
+        parts.push(item.weight);
+        parts.extend(item.bounds.into_iter().flat_map(|(low, high)| [low, high]));
+    }
+    parts.into_iter().any(|part| state(part) == Value::Error)
+}
+
 /// The answer to `request`.
+///
+/// Its solutions satisfy the hard constraints and the soft ones that are kept: from
+/// the highest priority down, a soft constraint is kept if there is a solution of the
+/// hard ones, those kept before and it (18.5.13).
 pub(crate) fn answer(model: &Model, request: Request) -> Answer {
     let flags = request.enabled.len();
     assert_eq!(flags, model.blocks(), "wrong number of flags");
-    // The constraints of a disabled block are not considered at all (18.9).
-    let in_force: Vec<(ConstraintId, Expr)> = model
-        .constraints()
-        .filter(|&(id, _)| request.enabled[model.block(id).index()])
-        .collect();
-    let invalid = in_force
-        .iter()
-        .find(|&&(_, expr)| state_value(model, request.values, expr) == Value::Error);
-    if let Some(&(id, _)) = invalid {
-        return Answer::Invalid(id);
-    }
-    let holds = |combination: &Vec<u64>| {
-        let results = evaluate_all(model, combination);
-        in_force
+    let is_soft = |id| model.softs().iter().any(|soft| soft.constraint == id);
+    // Each constraint in force is the disjunction of its expressions, in ascending
+    // priority. The constraints of a disabled block are not considered at all (18.9),
+    // and a discarded soft constraint is not evaluated (18.5.13).
+    let mut hard = Vec::new();
+    let mut soft = Vec::new();
+    for (id, expr) in model.constraints() {
+        if !request.enabled[model.block(id).index()] {
+            continue;
+        }
+        let Some(mut any_of) = disable_conditions(model, request, id) else {
+            continue;
+        };
+        if has_distribution_error(model, request.values, id) {
+            return Answer::Invalid(id);
+        }
+        any_of.push(expr);
+        // Figure 18-3, Disjunction.
+        let states: Vec<Value> = any_of
             .iter()
-            .all(|&(_, expr)| results[expr.index()] == Some(1))
+            .map(|&expr| state_value(model, request.values, expr))
+            .collect();
+        if !states.contains(&Value::Known(1)) && states.contains(&Value::Error) {
+            return Answer::Invalid(id);
+        }
+        if is_soft(id) {
+            soft.push(any_of);
+        } else {
+            hard.push(any_of);
+        }
+    }
+    let holds = |combination: &Vec<u64>, any_of: &[Expr]| {
+        let results = evaluate_all(model, combination);
+        any_of.iter().any(|expr| results[expr.index()] == Some(1))
     };
-    Answer::Solutions(combinations(model, request.values).filter(holds).collect())
+    let mut solutions: Vec<Vec<u64>> = combinations(model, request.values)
+        .filter(|combination| hard.iter().all(|any_of| holds(combination, any_of)))
+        .collect();
+    // A later constraint has a higher priority.
+    for any_of in soft.iter().rev() {
+        let kept: Vec<Vec<u64>> = solutions
+            .iter()
+            .filter(|combination| holds(combination, any_of))
+            .cloned()
+            .collect();
+        if !kept.is_empty() {
+            solutions = kept;
+        }
+    }
+    Answer::Solutions(solutions)
 }
 
 /// The only value of an expression, if its domain has one and it is defined.
@@ -288,21 +417,31 @@ pub(crate) fn group_solutions(model: &Model, narrowed: &Narrowed, group: &Group)
     combinations
 }
 
-/// The splitmix64 generator, which gives the same problems and random words on every
-/// run.
-pub(crate) struct SplitMix64(pub(crate) u64);
+/// Runs `each` for every seed, on all cores. A test over many random problems takes a
+/// fraction of the time that way.
+pub(crate) fn for_seeds(seeds: std::ops::Range<u64>, each: impl Fn(u64) + Sync) {
+    let next = std::sync::atomic::AtomicU64::new(seeds.start);
+    let work = || loop {
+        let seed = next.fetch_add(1, Relaxed);
+        if seed >= seeds.end {
+            break;
+        }
+        each(seed);
+    };
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(work);
+        }
+    });
+}
+
+/// Gives the same problems and random words on every run.
+pub(crate) use crate::random::SplitMix64;
 
 impl SplitMix64 {
-    pub(crate) fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut mixed = self.0;
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        mixed ^ (mixed >> 31)
-    }
-
     /// A value from 0 to `count - 1`. The bias of the remainder does not matter here.
-    fn below(&mut self, count: u64) -> u64 {
+    pub(crate) fn below(&mut self, count: u64) -> u64 {
         self.next() % count
     }
 }
@@ -319,11 +458,23 @@ pub(crate) struct Problem {
 impl Problem {
     /// The problem with this number.
     pub(crate) fn generate(seed: u64) -> Problem {
+        Problem::build(seed, false)
+    }
+
+    /// [`generate`](Self::generate) with soft constraints and `disable soft` added.
+    pub(crate) fn generate_soft(seed: u64) -> Problem {
+        Problem::build(seed, true)
+    }
+
+    fn build(seed: u64, with_soft: bool) -> Problem {
         let mut generator = Generator {
             random: SplitMix64(seed),
             builder: ModelBuilder::new(),
             variables: Vec::new(),
             made: Vec::new(),
+            state: None,
+            state_handle: None,
+            handles: Vec::new(),
         };
         // In one problem of three the variables have one width, so that `unique` can
         // take many of them.
@@ -347,14 +498,34 @@ impl Problem {
                 .builder
                 .constraint(blocks[block as usize], constraint);
         }
+        // Distributions, in one problem of three, from their own stream for the same
+        // reason as the blocks.
+        let mut weighting = SplitMix64(seed ^ 0x5555_5555_5555_5555);
+        if weighting.below(3) == 0 {
+            for _ in 0..1 + weighting.below(3) {
+                let block = blocks[weighting.below(3) as usize];
+                generator.distribution(&mut weighting, block, false);
+            }
+        }
+        // The variables in the conditions of `disable soft`, which the reference
+        // needs to be free of errors.
+        let mut in_conditions = Vec::new();
+        if with_soft {
+            let mut softening = SplitMix64(seed ^ 0xaaaa_aaaa_aaaa_aaaa);
+            for _ in 0..2 + softening.below(5) {
+                let block = blocks[softening.below(3) as usize];
+                in_conditions.extend(generator.soften(&mut softening, block));
+            }
+        }
         let Generator {
             mut random,
             builder,
             variables,
+            state,
             ..
         } = generator;
-        let model = builder.finish().expect("the generator respects widths");
-        let values: Vec<Value> = variables
+        let model = builder.finish();
+        let mut values: Vec<Value> = variables
             .iter()
             .map(|&variable| match random.below(20) {
                 0 => Value::Error,
@@ -362,6 +533,15 @@ impl Problem {
                 _ => Value::Random,
             })
             .collect();
+        // Made after all the others, so it is the last one.
+        if state.is_some() {
+            values.push(Value::Known(weighting.below(16)));
+        }
+        for number in in_conditions {
+            if values[number] == Value::Error {
+                values[number] = Value::Random;
+            }
+        }
         let enabled: Vec<bool> = (0..model.blocks()).map(|_| random.below(10) != 0).collect();
         let mut description = format!("problem {seed}\n");
         for (number, (node, width)) in model.nodes().iter().enumerate() {
@@ -373,6 +553,9 @@ impl Problem {
             .map(|(id, expr)| (expr, model.block(id)))
             .collect();
         writeln!(description, "  constraints: {constraints:?}").unwrap();
+        writeln!(description, "  distributions: {:?}", model.dists()).unwrap();
+        writeln!(description, "  soft: {:?}", model.softs()).unwrap();
+        writeln!(description, "  disable soft: {:?}", model.disables()).unwrap();
         let declared = model.declared();
         writeln!(description, "  declared: {declared:?}").unwrap();
         writeln!(description, "  values: {values:?}").unwrap();
@@ -441,6 +624,13 @@ struct Generator {
     variables: Vec<Expr>,
     /// The operators made so far, to be used again.
     made: Vec<Expr>,
+    /// The variable that weights and bounds are computed from, if one was made. No
+    /// call makes it random.
+    state: Option<Expr>,
+    /// The state variable as `disable soft` takes it.
+    state_handle: Option<Variable>,
+    /// The variables as `disable soft` takes them.
+    handles: Vec<Variable>,
 }
 
 impl Generator {
@@ -465,7 +655,147 @@ impl Generator {
         } else {
             self.builder.variable(width)
         };
+        self.handles.push(variable);
         variable.expr()
+    }
+
+    /// Adds a soft constraint, often one of a variable against a constant so that
+    /// some contradict each other, a soft `dist`, or a `disable soft`. Returns the
+    /// number of the variable in the condition of the `disable soft`, if it has one.
+    fn soften(&mut self, random: &mut SplitMix64, block: BlockId) -> Option<usize> {
+        match random.below(8) {
+            0 | 1 => {
+                let mut in_condition = None;
+                let guard = match random.below(6) {
+                    // Known for the whole call.
+                    0 => Some(self.fixed(random, Width::BOOLEAN)),
+                    // Random if the variable is.
+                    1 | 2 => {
+                        let number = random.below(self.variables.len() as u64) as usize;
+                        in_condition = Some(number);
+                        Some(self.against_constant(random, self.variables[number]))
+                    }
+                    _ => None,
+                };
+                let mut variables = Vec::new();
+                for _ in 0..1 + random.below(2) {
+                    let number = random.below(self.handles.len() as u64);
+                    variables.push(self.handles[number as usize]);
+                }
+                // Only bounds and weights of a `dist` reference the state variable.
+                if let Some(state) = self.state_handle
+                    && random.below(4) == 0
+                {
+                    variables.push(state);
+                }
+                self.builder.disable_soft(block, guard, &variables);
+                return in_condition;
+            }
+            2 => self.distribution(random, block, true),
+            kind => {
+                let guard = (random.below(4) == 0).then(|| self.boolean(1));
+                let expr = if kind < 6 {
+                    let number = random.below(self.variables.len() as u64);
+                    self.against_constant(random, self.variables[number as usize])
+                } else {
+                    self.constraint()
+                };
+                self.builder.soft(block, guard, expr);
+            }
+        }
+        None
+    }
+
+    /// `variable` compared with a constant of its width.
+    fn against_constant(&mut self, random: &mut SplitMix64, variable: Expr) -> Expr {
+        let width = self.builder.width(variable);
+        let value = random.below(width.max_value() + 1);
+        let value = self.builder.constant(width, value);
+        match random.below(3) {
+            0 => self.builder.equal(variable, value),
+            1 => self.builder.less(variable, value),
+            _ => self.builder.less(value, variable),
+        }
+    }
+
+    /// The state variable brought to `width`.
+    fn state(&mut self, width: Width) -> Expr {
+        let four = self::width(4);
+        let state = *self.state.get_or_insert_with(|| {
+            let variable = self.builder.variable(four);
+            self.state_handle = Some(variable);
+            variable.expr()
+        });
+        if width < four {
+            self.builder.truncate(state, width)
+        } else {
+            self.builder.zero_extend(state, width)
+        }
+    }
+
+    /// A weight or a bound of width `width` that does not depend on random variables:
+    /// mostly a constant, and else computed from the state variable.
+    fn fixed(&mut self, random: &mut SplitMix64, width: Width) -> Expr {
+        let value = random.below(width.max_value() + 1);
+        let constant = self.builder.constant(width, value);
+        match random.below(6) {
+            0 => self.state(width),
+            1 => {
+                let state = self.state(width);
+                self.builder.add(state, constant)
+            }
+            _ => constant,
+        }
+    }
+
+    /// Adds a `dist` over a variable or an expression, sometimes signed, under a
+    /// guard or with a default. Ranges can be empty, weights 0. With `soft`, its
+    /// values are a soft constraint.
+    fn distribution(&mut self, random: &mut SplitMix64, block: BlockId, soft: bool) {
+        let expr = if random.below(4) == 0 {
+            let width = self.width();
+            self.expression(width, 1)
+        } else {
+            self.variables[random.below(self.variables.len() as u64) as usize]
+        };
+        let width = self.builder.width(expr);
+        let guard = (random.below(4) == 0).then(|| self.boolean(1));
+        let mut items = Vec::new();
+        for _ in 0..1 + random.below(3) {
+            let low = self.fixed(random, width);
+            let high = if random.below(2) == 0 {
+                low
+            } else {
+                self.fixed(random, width)
+            };
+            let weight_width = self::width(1 + random.below(3));
+            let per = if random.below(2) == 0 {
+                Per::Value
+            } else {
+                Per::Range
+            };
+            items.push(DistItem {
+                range: DistRange::Values { low, high },
+                weight: self.fixed(random, weight_width),
+                per,
+            });
+        }
+        // With a default the distribution rarely leaves values out.
+        if random.below(4) != 0 {
+            let weight_width = self::width(1 + random.below(3));
+            items.push(DistItem {
+                range: DistRange::Default,
+                weight: self.fixed(random, weight_width),
+                per: Per::Range,
+            });
+        }
+        let builder = &mut self.builder;
+        match (random.below(4) == 0, soft) {
+            (false, false) => builder.dist(block, guard, expr, &items),
+            (true, false) => builder.dist_signed(block, guard, expr, &items),
+            (false, true) => builder.soft_dist(block, guard, expr, &items),
+            (true, true) => builder.soft_dist_signed(block, guard, expr, &items),
+        };
     }
 
     /// A Boolean to require: in one case of four a `unique` or a bound on a sum of
@@ -927,4 +1257,52 @@ fn width(bits: u64) -> Width {
         .ok()
         .and_then(Width::new)
         .expect("a width from 1 to 64 bits")
+}
+
+/// The solver gives solutions of the hard constraints and the soft ones that the
+/// reference keeps, and says the same about calls without any.
+#[test]
+fn soft_problems_give_solutions_of_the_reference() {
+    let [restricted, unproven] = [(); 2].map(|()| AtomicU32::new(0));
+    for_seeds(0..1000, |seed| {
+        let problem = Problem::generate_soft(seed);
+        let description = &problem.description;
+        let expected = answer(&problem.model, problem.request());
+        let hard = Problem::generate(seed);
+        let without = answer(&hard.model, hard.request());
+        restricted.fetch_add(u32::from(expected != without), Relaxed);
+        let mut solver = One::new(problem.model.clone());
+        let mut words = SplitMix64(seed);
+        let mut random = move || words.next();
+        for _ in 0..3 {
+            match (solver.solve(problem.request(), &mut random), &expected) {
+                (Err(SolveError::InvalidConstraint { constraint, .. }), Answer::Invalid(id)) => {
+                    assert_eq!(constraint, *id, "{description}");
+                }
+                (Ok(None), Answer::Solutions(solutions)) => {
+                    assert!(solutions.is_empty(), "there are solutions\n{description}");
+                }
+                (Ok(Some(found)), Answer::Solutions(solutions)) => {
+                    let found = found.values.to_vec();
+                    assert!(
+                        solutions.contains(&found),
+                        "{found:?} is not among {solutions:?}\n{description}"
+                    );
+                }
+                (Err(SolveError::LimitReached), Answer::Solutions(solutions))
+                    if solutions.is_empty() =>
+                {
+                    unproven.fetch_add(1, Relaxed);
+                    break;
+                }
+                (result, _) => panic!("{result:?} where {expected:?}\n{description}"),
+            }
+        }
+    });
+    let [restricted, unproven] = [restricted, unproven].map(AtomicU32::into_inner);
+    println!(
+        "{restricted} problems answered differently with soft constraints, \
+         {unproven} without a solution ended at the limit of work"
+    );
+    assert!(restricted > 0);
 }

@@ -11,7 +11,7 @@
 //! may keep more than that.
 //!
 //! The same expression may be the operand at two positions, which are then narrowed
-//! independently.
+//! independently. Only [`same_operands`] uses that they have one value.
 
 mod arithmetic;
 mod bits;
@@ -20,9 +20,9 @@ mod logic;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use inverse::{inverse, is_invertible};
+pub(crate) use inverse::{factor_of, inverse, is_invertible};
 
-use crate::model::{BinaryOperator, Node, UnaryOperator};
+use crate::model::{BinaryOperator, Node};
 use crate::set::{MAX_RANGES, Range, Set};
 use crate::width::Width;
 
@@ -109,9 +109,41 @@ pub(crate) fn forward(node: &Node, width: Width, operands: &[Domain]) -> Domain 
             may_be_undefined: may_be_undefined && possible,
         };
     }
-    let mut result = forward_defined(node, width, operands);
+    let mut result = match same_operands(node) {
+        Some(value) => Domain::only(width, Some(value)),
+        None => forward_defined(node, width, operands),
+    };
     result.may_be_undefined |= may_be_undefined;
     result
+}
+
+/// The value that `node` has whenever it is defined because two of its operands are
+/// one expression, which has one value in a solution: `x == x` is 1, `x < x` is 0,
+/// and a `unique` that lists an expression twice is 0. The builder makes equal
+/// expressions one, so this also covers `a + b != a + b`.
+///
+/// The sets of the operands cannot say this, as each position is narrowed on its own.
+/// Without it, only trying every value of `x` would show that `x != x` has no
+/// solution.
+fn same_operands(node: &Node) -> Option<u64> {
+    match node {
+        Node::Binary {
+            operator,
+            left,
+            right,
+        } if left == right => match operator {
+            BinaryOperator::Equal => Some(1),
+            BinaryOperator::Less | BinaryOperator::LessSigned => Some(0),
+            _ => None,
+        },
+        // The operands are in the order of their expressions, so a repeat is a pair
+        // of neighbors.
+        Node::Unique(operands) => operands
+            .windows(2)
+            .any(|pair| pair[0] == pair[1])
+            .then_some(0),
+        _ => None,
+    }
 }
 
 /// Removes possibilities of the operands that cannot give a possibility of `result`.
@@ -224,62 +256,41 @@ fn backward_defined(node: &Node, result: &Set, operands: &mut [Domain]) {
     }
 }
 
-/// What one application of the rule of `node` to `operands`, forward or backward, costs: about
-/// 1 for every 100 ns, and at least 1. It follows how the time of each rule grows.
+/// What one application of the rule of `node` to `operands`, forward or backward, costs, at least
+/// 1: the ranges it reads, or the steps of its loop where that grows with something else. It is a
+/// count and not a time, so a limit on the sum of costs stops a call at the same place on every
+/// machine. Constant factors between the rules are left out.
 pub(crate) fn cost(node: &Node, operands: &[Domain]) -> u64 {
     use BinaryOperator::*;
     let ranges = |operand: &Domain| operand.values.ranges().len() as u64;
-    let all: u64 = operands.iter().map(ranges).sum();
-    let count = operands.len() as u64;
-    let usual = 2 + all / 3;
-    match node {
-        Node::Binary { operator, .. } => match operator {
-            // Only the ends of the factors and of the result matter much.
-            Multiply => 1 + all / 64,
-            // Only a single divisor narrows, and only it makes the remainders more than a range.
-            RemainderUnsigned if operands[1].values.as_single().is_some() => 2 + 2 * all / 3,
-            RemainderUnsigned => 1 + all / 32,
-            // Up to four unsigned divisions, one for each pair of signs.
-            DivideSigned | RemainderSigned => 12 + 2 * all,
-            LessSigned => 8 + all,
-            // One shift for each amount; with more amounts the rule gives up at once.
-            ShiftLeft | ShiftRight | ShiftRightSigned => {
-                let amounts = operands[1].values.count();
-                if amounts > u128::from(bits::MAX_AMOUNTS) {
-                    1
-                } else {
-                    1 + amounts as u64 * (6 + ranges(&operands[0]))
-                }
-            }
-            _ => usual,
-        },
-        Node::Unary {
-            operator: UnaryOperator::SignExtend,
+    let read: u64 = operands.iter().map(ranges).sum();
+    let steps = match node {
+        // One shift of the value for each amount; with more amounts the rule gives up at once.
+        Node::Binary {
+            operator: ShiftLeft | ShiftRight | ShiftRightSigned,
             ..
-        } => 4 + all,
-        // One look-up for each position, or a pass over the entries.
-        Node::Table { entries, .. } => {
-            let positions = operands[0].values.count();
-            if positions <= u128::from(logic::MAX_INDICES) {
-                1 + positions as u64 / 3 + all / 4
-            } else {
-                1 + entries.len() as u64 / 256
+        } => match operands[1].values.count() {
+            amounts if amounts <= u128::from(bits::MAX_AMOUNTS) => {
+                amounts as u64 * ranges(&operands[0])
             }
-        }
-        // One pass over the listed ranges and the gaps.
-        Node::Inside { ranges, .. } => 2 + all / 3 + ranges.len() as u64 / 8,
-        // A sort, and each single value is taken out of the sets that are not single, which get
-        // one more range for each, up to their limit.
+            _ => 0,
+        },
+        // One look-up for each position, or a pass over the entries if there are too many.
+        Node::Table { entries, .. } => match operands[0].values.count() {
+            positions if positions <= u128::from(logic::MAX_INDICES) => positions as u64,
+            _ => entries.len() as u64,
+        },
+        // The listed ranges beside those of the value.
+        Node::Inside { ranges: listed, .. } => read + listed.len() as u64,
+        // Each single value is taken out of every set that is not single.
         Node::Unique(_) => {
             let is_single = |operand: &&Domain| operand.values.as_single().is_some();
             let singles = operands.iter().filter(is_single).count() as u64;
-            let removed = singles * (count - singles);
-            1 + count / 4 + all / 32 + removed * (1 + singles.min(64) / 12)
+            read + singles * (operands.len() as u64 - singles)
         }
-        // The sums of the terms before and after each one.
-        Node::Sum(_) => 5 * count + all / 2,
-        _ => usual,
-    }
+        _ => read,
+    };
+    steps.max(1)
 }
 
 /// The members of `set` whose remainder by `period`, which is not 0, is in one of `residues`,

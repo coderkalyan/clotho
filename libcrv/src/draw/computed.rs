@@ -7,14 +7,22 @@
 //! of its own, and so on down to a variable. Each such node determines at most one
 //! variable, and no variable is needed, directly or through other computed ones, to
 //! compute itself.
+//!
+//! A product that has to have one value also gives a factor when it is not invertible
+//! in it, because the other factor may be even: there are then up to `2^k` values,
+//! and a try chooses one of `2^k` numbers ([`factor_of`](crate::rules::factor_of)).
+//! `k` is the most that any value of the other factor allows, so it is the same in
+//! every try.
 
 use std::cmp::Reverse;
 
 use smallvec::SmallVec;
 
-use crate::model::{Expr, Model, Node};
+use crate::model::{BinaryOperator, Expr, Model, Node};
 use crate::narrow::Narrowed;
 use crate::rules::is_invertible;
+use crate::set::Set;
+use crate::width::Width;
 
 /// What has to have a value before an item of a plan can get its own, as positions of
 /// items.
@@ -27,12 +35,16 @@ pub(super) type Needs = SmallVec<[usize; 3]>;
 pub(super) type Rank = (bool, Reverse<u128>);
 
 /// How to get from the value of a node to that of a variable below it.
+#[derive(Clone, Debug)]
 pub(super) struct Computation {
     /// The value of the first node of the path.
     pub(super) value: u64,
     /// Each node with the position of the operand to follow, from the node that has to
     /// be `value` down to the one that the variable is an operand of.
     pub(super) path: SmallVec<[(Expr, usize); 2]>,
+    /// `Some(k)`: the first node is a product from which a try chooses the followed
+    /// factor among `2^k` numbers. The other nodes are inverted.
+    pub(super) factor: Option<u32>,
 }
 
 /// One step down from a node to an operand, after the steps before it.
@@ -40,15 +52,38 @@ struct Link {
     previous: Option<usize>,
     expr: Expr,
     position: usize,
+    /// [`Computation::factor`] of the paths that start here.
+    factor: Option<u32>,
+}
+
+/// The `k` for choosing a factor of a product of this width that has to be `product`,
+/// when the other factor has one of `values`: the most trailing zeros that such a
+/// value can have and still divide `product` into a multiple.
+fn factor_bits(product: u64, values: &Set, width: Width) -> u32 {
+    // A number from `low` to `high` is a multiple of `2^k` for a `k` up to the
+    // highest bit in which `low - 1` and `high` differ; 0 is one for every `k`.
+    let most = values
+        .ranges()
+        .iter()
+        .map(|range| match range.low.checked_sub(1) {
+            Some(below) => 63 - (below ^ range.high).leading_zeros(),
+            None => width.bits(),
+        });
+    let most = most.max().unwrap_or(0);
+    // Nor does a value have more than the lowest bit that all values have set.
+    let zeros = product.trailing_zeros().min(values.ones().trailing_zeros());
+    zeros.min(most).min(width.bits())
 }
 
 /// Chooses the variables to compute. `items` are the variables and the evaluated nodes
-/// of a group, ascending, `starts` those of its nodes that have to have one value, and
-/// `count` the number of values of the variable at a position of `items`.
+/// of a group, ascending, and `starts` those of its nodes that have to have one value.
 ///
 /// Gives the computation of each item, and puts into `needs` what a computed variable
 /// has to wait for. A variable that `rank` gives no rank is drawn by another step.
-/// The others are chosen in order of their ranks.
+/// The others are chosen in order of their ranks, which hold the number of values that
+/// computing the variable saves a try from choosing among: all of them, or for a
+/// factor chosen among `2^k` numbers, that many times fewer. A factor is not chosen
+/// this way unless that saves something.
 pub(super) fn choose(
     model: &Model,
     narrowed: &Narrowed,
@@ -73,11 +108,28 @@ pub(super) fn choose(
             let node = model.node(expr);
             let operand = |operand: Expr| (model.width(operand), value_of(operand));
             for (position, followed) in node.operands().enumerate() {
-                if !is_invertible(node, position, value_of(expr), operand)
-                    || narrowed.decided(followed).is_some()
-                {
+                let invertible = is_invertible(node, position, value_of(expr), operand);
+                // A factor of a product that has one value by itself. Reached from
+                // above, its value is not one, and `k` would be the width.
+                let other = match node {
+                    Node::Binary {
+                        operator: BinaryOperator::Multiply,
+                        left,
+                        right,
+                    } if !invertible && previous.is_none() => {
+                        Some(if position == 0 { *right } else { *left })
+                    }
+                    _ => None,
+                };
+                // An operand of another node may not be part of what is narrowed.
+                if !(invertible || other.is_some()) || narrowed.decided(followed).is_some() {
                     continue;
                 }
+                let factor = other.map(|other| {
+                    let product = value_of(expr).expect("a start has one value");
+                    let values = &narrowed.domain(other).values;
+                    factor_bits(product, values, model.width(expr))
+                });
                 let at = item(followed);
                 // A node that is reached twice from one start has two paths down to
                 // it, and neither is usable: where they part, the other operand
@@ -85,14 +137,24 @@ pub(super) fn choose(
                 if std::mem::replace(&mut seen[at], number) == number {
                     continue;
                 }
+                let factor = previous.map_or(factor, |link: usize| links[link].factor);
                 links.push(Link {
                     previous,
                     expr,
                     position,
+                    factor,
                 });
                 let link = links.len() - 1;
                 if let Node::Variable(_) = model.node(followed) {
-                    candidates.extend(rank(at).map(|rank| (rank, at, number, link)));
+                    let rank = rank(at).and_then(|(distinct, Reverse(count))| {
+                        let saved = match factor {
+                            Some(k) if count <= 1 << k => return None,
+                            Some(k) => count >> k,
+                            None => count,
+                        };
+                        Some((distinct, Reverse(saved)))
+                    });
+                    candidates.extend(rank.map(|rank| (rank, at, number, link)));
                 } else {
                     pending.push((followed, Some(link)));
                 }
@@ -133,7 +195,11 @@ pub(super) fn choose(
         }
         used[start] = true;
         let value = value_of(starts[start]).expect("a start has one value");
-        computations[variable] = Some(Computation { value, path });
+        computations[variable] = Some(Computation {
+            value,
+            path,
+            factor: links[last].factor,
+        });
     }
     computations
 }

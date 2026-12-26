@@ -27,10 +27,9 @@
 //! let c2 = m.less_equal(len, max_len);
 //! m.constraint(c, c2);
 //!
-//! let model = m.finish()?;
+//! let model = m.finish();
 //! assert!(model.accepts(&[/* len */ 3, /* kind */ 0, /* max_len */ 10]));
 //! assert!(!model.accepts(&[5, 0, 10]));
-//! # Ok::<(), crv::ModelError>(())
 //! ```
 //!
 //! A [`Solver`] owns models and draws the values of one call, all solutions equally
@@ -54,7 +53,7 @@
 //! # m.constraint(c, c1);
 //! # let c2 = m.less_equal(len, max_len);
 //! # m.constraint(c, c2);
-//! # let model = m.finish()?;
+//! # let model = m.finish();
 //! // The model of the first example.
 //! let mut solver = Solver::new();
 //! let id = solver.add(model);
@@ -85,26 +84,35 @@
 //! can be one of an earlier part ([`Link`]): the constraints of `randomize() with`
 //! are a model of their own.
 
+mod budget;
 mod bytes;
+mod cache;
+mod cycle;
+mod dist;
 mod draw;
 mod evaluate;
+mod guided;
 mod join;
+mod linked;
 mod model;
 mod narrow;
+mod prepare;
 mod random;
 #[cfg(test)]
 mod reference;
 mod request;
 mod rules;
+mod search;
 mod set;
 mod settle;
+mod soft;
 mod solver;
 mod steps;
 mod width;
 
-pub use bytes::InvalidBytes;
+pub use cycle::Cycle;
 pub use model::{
-    BlockId, ConstraintId, Expr, Model, ModelBuilder, ModelError, OperandError, Variable,
+    BlockId, ConstraintId, DistItem, DistRange, Expr, Model, ModelBuilder, Per, Variable,
 };
 pub use random::RandomSource;
 pub use request::{Link, ModelId, Part, Value};
