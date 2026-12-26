@@ -791,3 +791,30 @@ int run_attempt_callee() {
 }
 
 } // namespace clotho::test
+
+TEST_CASE("attempt: a fault ends the randomize() sessions opened in the body and no other") {
+    Body         t;
+    const Ref    at = t.array(t.i32, 4);
+    const Signal a = t.var(at), x = t.var();
+    // A session's token is its depth among the open ones, so the token of the next
+    // session tells how many are open.
+    const auto begin = [&] {
+        const std::array<Operand, 1> seed{ t.b.constant(t.m.pool.put_int(t.i64, 1), kLoc) };
+        return t.b.rand_query(RandOp::BeginScope, seed, t.i64, kLoc);
+    };
+    const auto end = [&](Index session) {
+        const std::array<Operand, 1> args{ session };
+        t.b.rand_ctl(RandOp::End, args, kLoc);
+    };
+    const Index outer = begin();
+    const Index got   = t.attempt([&] {
+        const Index inner = begin();
+        t.set(x, t.b.load(t.elem(a, at, t.num(9)), kLoc));
+        end(inner);
+    });
+    const Index again = begin();
+    t.print({ got, outer, again });
+    end(again);
+    end(outer);
+    CHECK(t.run() == lines({ kind(kIndex) + " 1 2" }));
+}

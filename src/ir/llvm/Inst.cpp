@@ -1885,7 +1885,8 @@ void BodyEmitter::lower_attempt(Index i) {
     llvm::PHINode* const kind = b_.CreatePHI(b_.getInt32Ty(), 2, "attempt.kind");
     b_.SetInsertPoint(from);
 
-    const std::optional<AttemptExit> outer = std::exchange(attempt_, AttemptExit{ end, kind, block_targets_.size() });
+    const std::optional<AttemptExit> outer =
+      std::exchange(attempt_, AttemptExit{ end, kind, block_targets_.size(), open_sessions_.size() });
     lower_region(ir_->region(info.body));
     attempt_ = outer;
     if (!b_.GetInsertBlock()->hasTerminator()) {
@@ -2114,9 +2115,9 @@ size_t BodyEmitter::block_index(uint32_t label) const {
 // End open randomize() sessions, or a session keeps its objects alive, and unlink open
 // remote-block nodes, or the reused or freed frame leaves a dangling pointer or cycle:
 // innermost first, on exits that skip the code that would.
-llvm::BasicBlock* BodyEmitter::leave_blocks(size_t floor, llvm::BasicBlock* to) {
+llvm::BasicBlock* BodyEmitter::leave_blocks(size_t floor, llvm::BasicBlock* to, size_t session_floor) {
     llvm::BasicBlock* const next = leave_from(block_targets_.size(), floor, to);
-    if (open_sessions_.empty()) {
+    if (open_sessions_.size() <= session_floor) {
         return next;
     }
     OpenSession& innermost = open_sessions_.back();
@@ -2129,7 +2130,7 @@ llvm::BasicBlock* BodyEmitter::leave_blocks(size_t floor, llvm::BasicBlock* to) 
     innermost.leave.push_back({ next, landing });
     llvm::IRBuilderBase::InsertPointGuard guard(b_);
     b_.SetInsertPoint(landing);
-    for (size_t n = open_sessions_.size(); n > 0; --n) {
+    for (size_t n = open_sessions_.size(); n > session_floor; --n) {
         emit_rand_end(b_.CreateLoad(b_.getInt64Ty(), open_sessions_[n - 1].token));
     }
     b_.CreateBr(next);
