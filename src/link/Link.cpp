@@ -434,6 +434,7 @@ bool link_host(std::span<const std::string> objects,
                               "libuserenv.a",
                               "libws2_32.a",
                               "libdbghelp.a",
+                              "libsynchronization.a",
                               "crtend.o" }) {
         args.push_back(kit_path(scratch, name));
     }

@@ -1364,7 +1364,7 @@ endif()
 if(WIN32)
   foreach(file crt2.o crtbegin.o crtend.o libmingw32.a libmingwex.a libmoldname.a libmsvcrt.a libadvapi32.a
                libshell32.a libuser32.a libkernel32.a libpsapi.a libntdll.a libuserenv.a libws2_32.a
-               libdbghelp.a)
+               libdbghelp.a libsynchronization.a)
     clotho_kit_file(entry ${file})
     list(APPEND clotho_kit "${entry}")
   endforeach()

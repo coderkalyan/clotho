@@ -113,7 +113,7 @@ target_include_directories(clotho_crv INTERFACE "${clotho_crv_source_dir}/c/incl
 target_link_libraries(clotho_crv INTERFACE "${clotho_crv_library}")
 # What Rust's standard library uses of the system's.
 if(WIN32)
-  target_link_libraries(clotho_crv INTERFACE ntdll userenv ws2_32 dbghelp)
+  target_link_libraries(clotho_crv INTERFACE ntdll userenv ws2_32 dbghelp synchronization)
 elseif(NOT APPLE)
   find_package(Threads REQUIRED)
   target_link_libraries(clotho_crv INTERFACE Threads::Threads ${CMAKE_DL_LIBS} m)
