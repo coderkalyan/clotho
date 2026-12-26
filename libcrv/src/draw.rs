@@ -51,7 +51,7 @@ use std::collections::{BTreeMap, VecDeque};
 use smallvec::{SmallVec, smallvec};
 
 use self::computed::{Computation, Needs};
-use self::direct::{Chain, Cuts, Sum, Unfit, Unique};
+use self::direct::{Chain, Cuts, Unique};
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model, Node, UnaryOperator};
 use crate::narrow::{DisjointSets, Group, Narrowed, comparison};
@@ -63,9 +63,6 @@ use crate::set::{Range, Set, overlaps};
 /// it.
 pub(crate) type Parts = SmallVec<[(Set, u128); 1]>;
 
-/// The most entries the tables of the sum steps of one plan may have together, 1 MiB.
-const TABLE_ENTRIES: usize = 1 << 16;
-
 /// One step of a try. It writes the values of expressions into the buffer.
 #[derive(Clone, Debug)]
 enum Step {
@@ -73,9 +70,7 @@ enum Step {
     Draw { variable: Expr, parts: Parts },
     /// Writes distinct values for several variables.
     Unique(Unique),
-    /// Writes values for several variables that have a wanted sum.
-    Sum(Sum),
-    /// As [`Step::Sum`], for a sum whose table would be too large.
+    /// Values for the variables of a sum.
     Cuts(Cuts),
     /// Writes values for the variables of a chain of `<` and `<=`.
     Chain(Chain),
@@ -107,7 +102,6 @@ pub(crate) struct Plan {
     /// In the order they run.
     steps: Vec<Step>,
     cost: u64,
-    build_cost: u64,
 }
 
 impl Plan {
@@ -176,7 +170,6 @@ impl Plan {
         // where distinct values give it only by chance.
         let mut claimed = vec![false; items.len()];
         let mut direct = Vec::new();
-        let mut entries = TABLE_ENTRIES;
         for &expr in &group.unsettled {
             let Some((variables, low, high)) = sum_terms(model, narrowed, expr) else {
                 continue;
@@ -189,20 +182,12 @@ impl Plan {
                 let parts = choices[at].clone().expect("a variable");
                 (items[at], parts)
             });
-            let step = match Sum::new(terms.clone(), low, high, entries) {
-                Ok(sum) => {
-                    entries -= sum.entries();
-                    Step::Sum(sum)
-                }
-                Err(Unfit::NoSolution) => return None,
-                Err(Unfit::TooLarge) => match Cuts::new(terms, low, high) {
-                    Some(cuts) => Step::Cuts(cuts),
-                    None => continue,
-                },
+            let Some(cuts) = Cuts::new(terms, low, high) else {
+                continue;
             };
             operands += at.len();
             at.iter().for_each(|&at| claimed[at] = true);
-            direct.push((at, step));
+            direct.push((at, Step::Cuts(cuts)));
         }
 
         let uniques: Vec<Vec<usize>> = group
@@ -351,22 +336,16 @@ impl Plan {
         constants.sort_unstable_by_key(|&(at, _)| at);
         constants.dedup();
         let operands = operands + constants.len();
-        let sums = steps.iter().filter_map(|step| match step {
-            Step::Sum(sum) => Some(sum),
-            _ => None,
-        });
-        let build_cost = sums.clone().map(Sum::build_cost).sum();
-        let cuts = steps.iter().filter_map(|step| match step {
+        let picks = steps.iter().filter_map(|step| match step {
             Step::Cuts(cuts) => Some(cuts.try_cost()),
             Step::Chain(chain) => Some(chain.try_cost()),
             _ => None,
         });
-        let pick_cost = sums.map(Sum::try_cost).sum::<u64>() + cuts.sum::<u64>();
+        let pick_cost = picks.sum::<u64>();
         Some(Plan {
             variables: group.variables.clone(),
             constants,
             cost: 1 + (steps.len() + operands) as u64 / 16 + pick_cost / 16,
-            build_cost,
             steps,
         })
     }
@@ -395,11 +374,6 @@ impl Plan {
                 }
                 Step::Unique(unique) => {
                     if !unique.attempt(buffer, choose) {
-                        return false;
-                    }
-                }
-                Step::Sum(sum) => {
-                    if !sum.attempt(buffer, choose) {
                         return false;
                     }
                 }
@@ -476,7 +450,6 @@ impl Plan {
     /// The memory the plan keeps, in units of about one step.
     pub(crate) fn size(&self) -> usize {
         let tables = self.steps.iter().map(|step| match step {
-            Step::Sum(sum) => sum.entries() / 8,
             Step::Cuts(cuts) => cuts.size(),
             Step::Chain(chain) => chain.size(),
             _ => 0,
@@ -484,20 +457,11 @@ impl Plan {
         self.steps.len() + self.constants.len() + tables.sum::<usize>()
     }
 
-    /// What building the plan counts as work, on top of what planning does.
-    pub(crate) fn build_cost(&self) -> u64 {
-        self.build_cost
-    }
-
     /// The number of steps that write several variables.
     #[cfg(test)]
     pub(crate) fn direct(&self) -> usize {
-        let direct = |step: &&Step| {
-            matches!(
-                step,
-                Step::Unique(_) | Step::Sum(_) | Step::Cuts(_) | Step::Chain(_)
-            )
-        };
+        let direct =
+            |step: &&Step| matches!(step, Step::Unique(_) | Step::Cuts(_) | Step::Chain(_));
         self.steps.iter().filter(direct).count()
     }
 
@@ -516,7 +480,6 @@ impl Plan {
             match step {
                 Step::Draw { parts, .. } => factors.push(count_of(parts)),
                 Step::Unique(unique) => factors.extend(unique.bounds()),
-                Step::Sum(sum) => factors.push(sum.count()),
                 Step::Cuts(cuts) => factors.extend(cuts.factors()),
                 Step::Chain(chain) => factors.extend(chain.factors()),
                 Step::Compute { computation, .. } => {
@@ -655,7 +618,7 @@ fn index_of(parts: &Parts, value: u64) -> Option<u64> {
     Some(before + index)
 }
 
-/// The variables of a sum node that a [`Sum`] step can draw, and the range that their
+/// The variables of a sum node that a [`Cuts`] step can draw, and the range that their
 /// values have to add up to. That is so if each operand with more than one value is a
 /// variable or the zero extension of one, no two the same, and the sum cannot wrap.
 fn sum_terms(model: &Model, narrowed: &Narrowed, expr: Expr) -> Option<(Vec<Expr>, u128, u128)> {
@@ -692,7 +655,7 @@ fn sum_terms(model: &Model, narrowed: &Narrowed, expr: Expr) -> Option<(Vec<Expr
     if variables.len() < 2 || sorted.len() < variables.len() || wraps {
         return None;
     }
-    // Totals below 0 are none, which [`Sum`] sees from `low > high`.
+    // Totals below 0 are none, which [`Cuts`] sees from `low > high`.
     let high = u128::from(high).checked_sub(constant)?;
     let low = u128::from(low).saturating_sub(constant);
     Some((variables, low, high))

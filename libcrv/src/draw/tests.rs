@@ -951,19 +951,16 @@ fn unique_beside_other_constraints() {
     assert_eq!(expression, (1, 0, 8 * 7 * 8));
 }
 
+/// Cutting 20 into three parts has `C(22, 2)` ways, fewer than the `16 * 16` draws of
+/// two terms.
 #[test]
-fn a_sum_with_a_total_never_misses() {
+fn a_sum_with_a_total_is_cut() {
     let (direct, computed, bound) = check_small(4, 3, |m, x| {
         let sum = total(m, x, 8);
         let twenty = number(m, sum, 20);
         vec![m.equal(sum, twenty)]
     });
-    // The triples of values up to 15 with sum 20.
-    let count = (0..16u32)
-        .flat_map(|a| (0..16).map(move |b| (a, b)))
-        .filter(|&(a, b)| (5..=20).contains(&(a + b)))
-        .count();
-    assert_eq!((direct, computed, bound), (1, 0, count as u128));
+    assert_eq!((direct, computed, bound), (1, 0, 22 * 21 / 2));
 }
 
 #[test]
@@ -975,13 +972,12 @@ fn sums_in_ranges_are_equally_likely() {
     });
     // The triples with sum at most 9.
     assert_eq!(below, (1, 0, 220));
-    let gaps = check_small(3, 3, |m, x| {
+    check_small(3, 3, |m, x| {
         let sum = total(m, x, 6);
         vec![m.inside(sum, &[3..=3, 9..=10])]
     });
-    assert_eq!(gaps.0, 1);
     // A constant term, and terms with known bits, which are left to checks.
-    let bits = check_small(3, 4, |m, x| {
+    check_small(3, 4, |m, x| {
         let mut terms = x.to_vec();
         terms.push(number(m, x[0], 3));
         let sum = total(m, &terms, 8);
@@ -990,7 +986,6 @@ fn sums_in_ranges_are_equally_likely() {
         let low = m.and(x[0], one);
         vec![m.equal(sum, eleven), m.equal(low, one)]
     });
-    assert_eq!(bits.0, 1);
 }
 
 #[test]
@@ -1013,86 +1008,22 @@ fn a_sum_that_can_wrap_is_drawn_exactly() {
     });
 }
 
-/// The table of a large total would have too many entries, so a variable is computed
-/// instead.
+/// A total in the middle of the values has more ways to cut than there are draws of
+/// all terms but one, which is then computed.
 #[test]
-fn a_sum_over_the_table_limit_is_not_drawn_directly() {
-    let width = Width::new(32).unwrap();
-    let mut m = ModelBuilder::new();
-    let x: Vec<Expr> = (0..3).map(|_| m.variable(width).expr()).collect();
-    let sum = total(&mut m, &x, 40);
-    let k = number(&mut m, sum, 1 << 20);
-    let equal = m.equal(sum, k);
-    require(&mut m, equal);
-    let model = m.finish();
-    let request = Request {
-        values: &[Value::Random; 3],
-        enabled: &[true],
-    };
-    let narrowed = narrow(&model, request).expect("there are solutions");
-    let groups = narrowed.groups(&model);
-    let plan = Plan::new(&model, &narrowed, &groups[0]).expect("values to draw");
-    assert_eq!((plan.direct(), plan.computed()), (0, 1));
+fn a_sum_that_cutting_would_not_narrow_is_computed() {
+    let (direct, computed, bound) = check_small(4, 3, |m, x| {
+        let sum = total(m, x, 8);
+        let k = number(m, sum, 22);
+        vec![m.equal(sum, k)]
+    });
+    assert_eq!((direct, computed, bound), (0, 1, 16 * 16));
 }
 
-/// Eighteen terms with a total of 1000: the combinations with at most that total are
-/// just below 2^128 in number, and the running sums of the table wrap around it.
+/// Twenty terms of 32 bits with a total of 1000: 1019 choose 19 ways, about 2^133,
+/// which no integer type holds.
 #[test]
-fn sum_counts_near_the_largest_are_exact() {
-    let width = Width::new(32).unwrap();
-    let mut m = ModelBuilder::new();
-    let x: Vec<Expr> = (0..18).map(|_| m.variable(width).expr()).collect();
-    let sum = total(&mut m, &x, 40);
-    let k = number(&mut m, sum, 1000);
-    let equal = m.equal(sum, k);
-    require(&mut m, equal);
-    let model = m.finish();
-    let request = Request {
-        values: &[Value::Random; 18],
-        enabled: &[true],
-    };
-    let narrowed = narrow(&model, request).expect("there are solutions");
-    let groups = narrowed.groups(&model);
-    let mut buffer = vec![None; model.nodes().len()];
-    let plan = Plan::new(&model, &narrowed, &groups[0]).expect("values to draw");
-    // The ways to write 1000 as 18 terms: 1017 choose 17.
-    // Row by row of Pascal's triangle, as the product formula overflows on the way.
-    let mut row = [0u128; 18];
-    row[0] = 1;
-    for _ in 0..1017 {
-        for chosen in (1..18).rev() {
-            row[chosen] += row[chosen - 1];
-        }
-    }
-    let count = row[17];
-    assert_eq!((plan.direct(), plan.bound()), (1, Some(count)));
-    let mut state = 1u64;
-    let mut source = move || {
-        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mixed = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb)
-    };
-    let mut choose = Uniform::new(&mut source);
-    let mut sums = [0u64; 18];
-    for _ in 0..200 {
-        assert!(plan.attempt(&model, &mut buffer, &mut choose));
-        assert_eq!(plan.values(&buffer).sum::<u64>(), 1000);
-        for (sum, value) in sums.iter_mut().zip(plan.values(&buffer)) {
-            *sum += value;
-        }
-    }
-    // By symmetry each term has the mean 1000 / 18, about 55.6. Its standard
-    // deviation is about 53, so that of the mean of 200 draws is about 3.8.
-    for (term, sum) in sums.into_iter().enumerate() {
-        let mean = sum as f64 / 200.0;
-        assert!((33.0..=78.0).contains(&mean), "term {term} has mean {mean}");
-    }
-}
-
-/// Twenty terms with a total of 1000: 1019 choose 19 ways, about 2^133, so that there
-/// is no table to draw from, and the total is cut into parts.
-#[test]
-fn a_sum_with_too_many_ways_for_a_table_is_cut() {
+fn a_sum_with_more_ways_than_a_number_holds_is_cut() {
     let width = Width::new(32).unwrap();
     let mut m = ModelBuilder::new();
     let x: Vec<Expr> = (0..20).map(|_| m.variable(width).expr()).collect();

@@ -581,7 +581,6 @@ impl<'a, C: Choose> Drawing<'a, C> {
         if rest.is_empty() {
             return self.planned(state, group, plan);
         }
-        self.work.spend(plan.build_cost());
         let prepared = self.first.filter(|&(of, _)| std::ptr::eq(of, state));
         let prepared = prepared.and_then(|(_, first)| first.split(group.variables[0]));
         let (mut failures, mut search_first) = (0, false);
@@ -691,7 +690,6 @@ impl<'a, C: Choose> Drawing<'a, C> {
 
     /// The draw of `group` in one step, with its plan.
     fn planned(&mut self, state: &Narrowed, group: &Group, plan: &Plan) -> Drawn {
-        self.work.spend(plan.build_cost());
         let (mut missed, mut searched) = (0, false);
         loop {
             let found = plan.attempt(self.model, self.buffer, &mut self.choose);

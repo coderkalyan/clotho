@@ -160,7 +160,6 @@ fn drawn(
     let Some(plan) = Plan::new(model, state, group) else {
         return Found::None;
     };
-    budget.spend(plan.build_cost());
     // A private stream, so that the answer is a property of the problem.
     let mut source = SplitMix64(0);
     let mut private = Uniform::new(&mut source);
