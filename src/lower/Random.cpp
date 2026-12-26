@@ -2307,6 +2307,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 }
                 if_followed(p, random, [&](ir::Place value, const slang::ast::Type& ty) {
                     const RandShape shape = rand_shape(ty);
+                    std::vector<ir::Index> path;
                     for_each_rand_element(
                       value,
                       shape,
@@ -2317,6 +2318,12 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                               handle = b.select(is_nonzero(element_random(p, random, bit)), handle, word(0), l);
                           }
                           when(is_nonzero(handle), [&] {
+                              if (shape.dynamic()) {
+                                  for (const ir::Index entry : path) {
+                                      const std::array<ir::Operand, 2> step{ session(), entry };
+                                      b.rand_ctl(ir::RandOp::Step, step, l);
+                                  }
+                              }
                               const std::array<ir::Operand, 4> args{
                                   session(),
                                   handle,
@@ -2327,7 +2334,8 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                           });
                       },
                       b,
-                      l);
+                      l,
+                      &path);
                 });
             }
         }
@@ -2360,6 +2368,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                           value,
                           shape,
                           element,
+                          [&](uint32_t k) { return ask_about(ir::RandOp::Path, word(k)); },
                           RandLeaves::Handles,
                           [&](ir::Place elem, ir::Index, ir::Index bit, const slang::ast::Type&) {
                               when(is_nonzero(element_random(p, random, bit)), [&] { answer(elem); });
@@ -2700,14 +2709,14 @@ ir::Place Lowerer::rand_element(ir::Place               lv,
 // of their declarations, and within a group from each dimension's lowest index, the
 // last dimension fastest: the draw order, which is reproducible (LRM 18.14). `act` is
 // lowered once for each group, in loops, so that compile time does not grow with the
-// number of elements. The number of an element is its place in that order where the
-// shape has a dynamic group, and RandShape's otherwise.
-void Lowerer::for_each_rand_element(ir::Place         lv,
-                                    const RandShape&  shape,
-                                    RandLeaves        which,
-                                    RandElementAction act,
-                                    hir::Builder&     b,
-                                    ir::SourceLoc     l) {
+// number of elements.
+void Lowerer::for_each_rand_element(ir::Place               lv,
+                                    const RandShape&        shape,
+                                    RandLeaves              which,
+                                    RandElementAction       act,
+                                    hir::Builder&           b,
+                                    ir::SourceLoc           l,
+                                    std::vector<ir::Index>* path) {
     const ir::Ref u64  = make_int_type(64, false);
     const auto    word = [&](uint64_t v) { return iconst(u64, v, b, l); };
     const auto    add  = [&](ir::Index a, ir::Index c) { return b.binary(hir::Inst::Tag::Add, a, c, l); };
@@ -2730,39 +2739,36 @@ void Lowerer::for_each_rand_element(ir::Place         lv,
         const ir::ExtraSlice step = b.close_region();
         b.loop(cond, more, inside, step, /*bottom_test=*/false, l);
     };
-    const std::optional<TempCell> counter =
-      shape.dynamic() ? std::optional(make_temp_cell(u64, "rand_count")) : std::nullopt;
-    if (counter) {
-        b.assign(counter->lv(b, l), word(0), l);
-    }
-    const auto visit = [&](ir::Place at, ir::Index number, ir::Index bit, const slang::ast::Type& leaf) {
-        if (!counter) {
-            act(at, number, bit, leaf);
-            return;
-        }
-        act(at, b.load(counter->lv(b, l), l), bit, leaf);
-        const ir::Place next = counter->lv(b, l);
-        b.assign(next, add(b.load(counter->lv(b, l), l), word(1)), l);
-    };
-    for (const RandShape::Group& group : shape.groups) {
+    const bool numbered = !shape.dynamic();
+    for (size_t g = 0; g < shape.groups.size(); ++g) {
+        const RandShape::Group& group = shape.groups[g];
         if (group.leaf->isClass() != (which == RandLeaves::Handles)) {
             continue;
         }
+        if (path != nullptr) {
+            path->clear();
+            path->push_back(word(g));
+        }
         if (!group.dynamic) {
+            const auto element = [&](ir::Place at, ir::Index j) {
+                const ir::Index k = group.base == 0 ? j : add(j, word(group.base));
+                if (path != nullptr) {
+                    path->resize(1);
+                    path->push_back(j);
+                }
+                act(at, numbered ? k : word(0), numbered ? k : add(j, word(group.bit)), *group.leaf);
+            };
             if (std::ranges::all_of(group.path, [](const RandShape::Step& s) { return s.member != nullptr; })) {
-                visit(rand_element(lv, group, uint64_t{ 0 }, b, l), word(group.base), word(group.bit), *group.leaf);
+                element(rand_element(lv, group, uint64_t{ 0 }, b, l), word(0));
                 continue;
             }
-            loop(word(group.count), [&](ir::Index j) {
-                const ir::Index k = group.base == 0 ? j : add(j, word(group.base));
-                visit(rand_element(lv, group, j, b, l), k, k, *group.leaf);
-            });
+            loop(word(group.count), [&](ir::Index j) { element(rand_element(lv, group, j, b, l), j); });
             continue;
         }
         // A group with a dynamic step: a loop for each dimension.
         const auto descend = [&](const auto& self, size_t d, ir::Place at) -> void {
             if (d == group.path.size()) {
-                visit(at, {}, word(group.bit), *group.leaf);
+                act(at, word(0), word(group.bit), *group.leaf);
                 return;
             }
             const RandShape::Step& step = group.path[d];
@@ -2774,26 +2780,32 @@ void Lowerer::for_each_rand_element(ir::Place         lv,
             loop(size, [&](ir::Index i) {
                 const ir::Index index =
                   step.dynamic ? i : add(i, word(static_cast<uint64_t>(static_cast<int64_t>(step.lower))));
+                if (path != nullptr) {
+                    path->push_back(i);
+                }
                 self(self,
                      d + 1,
                      b.elem_select(
                        at, b.convert(index, make_int_type(32, false), false, l), lower_type(*step.type), l));
+                if (path != nullptr) {
+                    path->pop_back();
+                }
             });
         };
         descend(descend, 0, lv);
     }
 }
 
-// Where the numbers are RandShape's, the element is found from `k`; else the walk that
-// numbers them is repeated, which visits every element.
-void Lowerer::for_rand_element_at(ir::Place         lv,
-                                  const RandShape&  shape,
-                                  ir::Index         k,
-                                  RandLeaves        which,
-                                  RandElementAction act,
-                                  hir::Builder&     b,
-                                  ir::SourceLoc     l) {
+void Lowerer::for_rand_element_at(ir::Place                                lv,
+                                  const RandShape&                         shape,
+                                  ir::Index                                k,
+                                  slang::function_ref<ir::Index(uint32_t)> path_at,
+                                  RandLeaves                               which,
+                                  RandElementAction                        act,
+                                  hir::Builder&                            b,
+                                  ir::SourceLoc                            l) {
     const ir::Ref u64  = make_int_type(64, false);
+    const auto    word = [&](uint64_t v) { return iconst(u64, v, b, l); };
     const auto    when = [&](ir::Index cond, auto&& emit) {
         b.open_region();
         emit();
@@ -2802,25 +2814,51 @@ void Lowerer::for_rand_element_at(ir::Place         lv,
         const ir::ExtraSlice else_region = b.close_region();
         b.cond(cond, then_region, else_region, l);
     };
-    if (shape.dynamic()) {
-        for_each_rand_element(
-          lv,
-          shape,
-          which,
-          [&](ir::Place elem, ir::Index number, ir::Index bit, const slang::ast::Type& leaf) {
-              when(b.binary(hir::Inst::Tag::Eq, number, k, l), [&] { act(elem, number, bit, leaf); });
-          },
-          b,
-          l);
-        return;
-    }
-    for (const RandShape::Group& group : shape.groups) {
+    const auto below    = [&](ir::Index at, ir::Index bound) { return b.binary(hir::Inst::Tag::ULt, at, bound, l); };
+    const bool numbered = !shape.dynamic();
+    for (size_t g = 0; g < shape.groups.size(); ++g) {
+        const RandShape::Group& group = shape.groups[g];
         if (group.leaf->isClass() != (which == RandLeaves::Handles)) {
             continue;
         }
-        const ir::Index j = b.binary(hir::Inst::Tag::Sub, k, iconst(u64, group.base, b, l), l);
-        when(b.binary(hir::Inst::Tag::ULt, j, iconst(u64, group.count, b, l), l),
-             [&] { act(rand_element(lv, group, j, b, l), k, k, *group.leaf); });
+        if (numbered) {
+            const ir::Index j = b.binary(hir::Inst::Tag::Sub, k, word(group.base), l);
+            when(below(j, word(group.count)), [&] { act(rand_element(lv, group, j, b, l), k, k, *group.leaf); });
+            continue;
+        }
+        const auto descend = [&](const auto& self, size_t d, uint32_t entry, ir::Place at) -> void {
+            if (d == group.path.size()) {
+                act(at, word(0), word(group.bit), *group.leaf);
+                return;
+            }
+            const RandShape::Step& step = group.path[d];
+            if (step.member != nullptr) {
+                self(self, d + 1, entry, b.member_select(at, step.member->fieldIndex, lower_type(*step.type), l));
+                return;
+            }
+            const ir::Index i     = path_at(entry);
+            const ir::Index bound = step.dynamic ? b.convert(b.container_size(at, l), u64, false, l) : word(step.width);
+            when(below(i, bound), [&] {
+                const ir::Index index =
+                  step.dynamic
+                    ? i
+                    : b.binary(hir::Inst::Tag::Add, i, word(static_cast<uint64_t>(static_cast<int64_t>(step.lower))), l);
+                self(self,
+                     d + 1,
+                     entry + 1,
+                     b.elem_select(
+                       at, b.convert(index, make_int_type(32, false), false, l), lower_type(*step.type), l));
+            });
+        };
+        when(b.binary(hir::Inst::Tag::Eq, path_at(0), word(g), l), [&] {
+            if (group.dynamic) {
+                descend(descend, 0, 1, lv);
+                return;
+            }
+            const ir::Index j = path_at(1);
+            when(below(j, word(group.count)),
+                 [&] { act(rand_element(lv, group, j, b, l), word(0), b.binary(hir::Inst::Tag::Add, j, word(group.bit), l), *group.leaf); });
+        });
     }
 }
 

@@ -1344,6 +1344,8 @@ uint64_t rt_rand_next(uint64_t session);
 uint64_t rt_rand_ask(uint64_t session);
 uint64_t rt_rand_key(uint64_t session);
 uint64_t rt_rand_index(uint64_t session);
+void     rt_rand_step(uint64_t session, uint64_t index);
+uint64_t rt_rand_path(uint64_t session, uint64_t k);
 void     rt_rand_answer(uint64_t session, uint64_t object);
 uint64_t rt_rand_hook(uint64_t session);
 uint64_t rt_rand_rewalk(uint64_t session);

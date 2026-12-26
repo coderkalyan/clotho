@@ -6869,25 +6869,31 @@ private:
                           ir::SourceLoc                    l);
 
     // The place of an element, its number, its mode bit among those of the variable
-    // and its type.
+    // and its type. The number of an element of a shape with a dynamic group is 0, and
+    // for such a shape `path` has, at each call of the action, the number of its group,
+    // then an index for each dimension on the way to it, or for a group without a
+    // dynamic step its number within the group.
     using RandElementAction = slang::function_ref<void(ir::Place, ir::Index, ir::Index, const slang::ast::Type&)>;
 
-    void for_each_rand_element(ir::Place         lv,
-                               const RandShape&  shape,
-                               RandLeaves        which,
-                               RandElementAction act,
-                               hir::Builder&     b,
-                               ir::SourceLoc     l);
+    void for_each_rand_element(ir::Place               lv,
+                               const RandShape&        shape,
+                               RandLeaves              which,
+                               RandElementAction       act,
+                               hir::Builder&           b,
+                               ir::SourceLoc           l,
+                               std::vector<ir::Index>* path = nullptr);
 
-    // `act` for the element numbered `k`, a run-time number of one of the elements
-    // `which` names.
-    void for_rand_element_at(ir::Place         lv,
-                             const RandShape&  shape,
-                             ir::Index         k,
-                             RandLeaves        which,
-                             RandElementAction act,
-                             hir::Builder&     b,
-                             ir::SourceLoc     l);
+    // `act` for one of the elements `which` names, if it is still there: for a shape
+    // with a dynamic group the one that the path leads to, whose entries `path_at`
+    // gives (for_each_rand_element), and else the element numbered `k`.
+    void for_rand_element_at(ir::Place                             lv,
+                             const RandShape&                      shape,
+                             ir::Index                             k,
+                             slang::function_ref<ir::Index(uint32_t)> path_at,
+                             RandLeaves                            which,
+                             RandElementAction                     act,
+                             hir::Builder&                         b,
+                             ir::SourceLoc                         l);
 
     void emit_rand_value(ir::Place                        lv,
                          const slang::ast::Type&          ty,

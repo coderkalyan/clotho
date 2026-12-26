@@ -37,6 +37,7 @@ struct Link {
     uint32_t parent = kNoLink;
     uint32_t key    = 0;
     uint64_t index  = 0;
+    uint32_t path   = 0; // its first entry of Session::paths, if the handle has any
 };
 
 struct Session {
@@ -44,6 +45,8 @@ struct Session {
     std::vector<uint32_t>                     stack;     // links still to follow, the next one last
     std::vector<uint32_t>                     found;     // links of the object being visited, in declaration order
     std::vector<uint32_t>                     order;     // the link that reached each visited object first
+    std::vector<uint64_t>                     paths;     // the indices to the handles of the links
+    uint32_t                                  linked     = 0;       // entries of `paths` that have their link
     ankerl::unordered_dense::set<uint64_t>    visited;   // objects in `order`
     ankerl::unordered_dense::set<uint64_t>    hooked;    // objects whose pre_randomize was called
     ankerl::unordered_dense::set<const void*> left_out;  // static variables no argument names
@@ -88,6 +91,8 @@ void start_walk(Session& s) {
     s.stack.clear();
     s.found.clear();
     s.order.clear();
+    s.paths.clear();
+    s.linked = 0;
     reset(s.visited);
     s.next_root  = 0;
     s.current    = 0;
@@ -219,6 +224,16 @@ extern "C" uint64_t rt_rand_index(uint64_t token) {
     return s.links[s.asked].index;
 }
 
+// One of the indices to the handle that the next rt_rand_link records.
+extern "C" void rt_rand_step(uint64_t token, uint64_t index) {
+    session(token).paths.push_back(index);
+}
+
+extern "C" uint64_t rt_rand_path(uint64_t token, uint64_t k) {
+    const Session& s = session(token);
+    return s.paths[s.links[s.asked].path + k];
+}
+
 extern "C" void rt_rand_answer(uint64_t token, uint64_t object) {
     session(token).answer = object;
 }
@@ -265,7 +280,8 @@ extern "C" void rt_rand_link(uint64_t token, uint64_t object, uint32_t key, uint
     assert(object != 0 && "a null handle is not followed");
     Session& s = session(token);
     s.found.push_back(static_cast<uint32_t>(s.links.size()));
-    s.links.push_back(Link{ object, s.current, key, index });
+    s.links.push_back(Link{ object, s.current, key, index, s.linked });
+    s.linked = static_cast<uint32_t>(s.paths.size());
 }
 
 // Whether the arguments of the call say which variables of `object` are random, as

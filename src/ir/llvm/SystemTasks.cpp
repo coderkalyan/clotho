@@ -673,6 +673,12 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::Index:
             call(RUNTIME_FN(rt_rand_index), { word(0) });
             return;
+        case RandOp::Path:
+            call(RUNTIME_FN(rt_rand_path), { word(0), word(1) });
+            return;
+        case RandOp::Step:
+            call(RUNTIME_FN(rt_rand_step), { word(0), word(1) });
+            return;
         case RandOp::Hook:
             call(RUNTIME_FN(rt_rand_hook), { word(0) });
             return;
