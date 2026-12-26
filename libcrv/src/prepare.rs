@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 //! Everything about a call that can be worked out before anything is drawn: which
-//! parts of the problem are separate, what is settled, the narrowed sets, the groups,
-//! their plans, and what the first step of a distribution needs.
+//! parts of the problem are separate, what is settled, which soft constraints are
+//! kept, the narrowed sets, the groups, their plans, and what the first step of a
+//! distribution needs.
 //!
 //! None of it takes the caller's random words, so that it is the same however often it
 //! is done, and can be kept (see [`cache`](crate::cache)).
@@ -20,6 +21,7 @@ use crate::plan::{Parts, Plan, parts};
 use crate::random::{SplitMix64, Uniform};
 use crate::request::{Request, Value};
 use crate::settle::{self, Unsettled, Within, settle_within};
+use crate::soft;
 use crate::solver::Approximation;
 use crate::steps::{self, Drawing, Drawn, is_ordered, is_weighted};
 
@@ -254,6 +256,9 @@ struct Connections {
     /// The distributions in force: each one's position in [`Model::dists`], its
     /// constraint and the expressions that settling and drawing look at.
     dists: Vec<(usize, ConstraintId, Vec<Expr>)>,
+    /// The `disable soft` items in force, each with the soft constraints that it
+    /// mentions.
+    disables: Vec<(usize, Vec<ConstraintId>)>,
     /// Whether a constraint in force needs each expression.
     reached: Vec<bool>,
     /// Whether each expression depends on a random variable.
@@ -278,12 +283,30 @@ impl Connections {
             .map(|(at, dist)| (at, dist.constraint, dist.parts().collect()))
             .collect();
 
+        let disables: Vec<(usize, Vec<ConstraintId>)> = (model.disables().iter().enumerate())
+            .filter(|(_, disable)| request.enabled[disable.block.index()])
+            .map(|(at, disable)| {
+                let mut mentions = Vec::new();
+                // A constraint of a disabled block is not there to be discarded.
+                soft::mentioned(model, disable, |id| {
+                    if request.enabled[model.block(id).index()] {
+                        mentions.push(id);
+                    }
+                });
+                (at, mentions)
+            })
+            .collect();
+        let guard_of = |at: usize| model.disables()[at].guard;
+
         let nodes = model.nodes().len();
         let mut reached = vec![false; nodes];
         for &(_, expr) in &constraints {
             reached[expr.index()] = true;
         }
         for expr in dists.iter().flat_map(|(_, _, exprs)| exprs) {
+            reached[expr.index()] = true;
+        }
+        for expr in disables.iter().filter_map(|&(at, _)| guard_of(at)) {
             reached[expr.index()] = true;
         }
         for &(_, expr) in &declared {
@@ -328,10 +351,25 @@ impl Connections {
             }
         }
 
+        // A condition of a `disable soft` that depends on random variables, which
+        // known values can still settle, is with what it mentions.
+        for (at, mentions) in &disables {
+            let Some(guard) = guard_of(*at).filter(|guard| random[guard.index()]) else {
+                continue;
+            };
+            for &id in mentions {
+                let (_, member) = model.constraints().nth(id.index()).expect("a constraint");
+                if random[member.index()] {
+                    sets.join(guard.index(), member.index());
+                }
+            }
+        }
+
         Connections {
             constraints,
             declared,
             dists,
+            disables,
             reached,
             random,
             sets,
@@ -345,10 +383,12 @@ impl Connections {
             constraints,
             declared,
             dists,
+            disables,
             reached,
             random,
             mut sets,
         } = self;
+        let guard_of = |at: usize| model.disables()[at].guard;
         let nodes = model.nodes().len();
         // The roots of each component: what its expressions are found from.
         let mut free = Vec::new();
@@ -392,12 +432,37 @@ impl Connections {
             let at = component(expr).expect("a declaration of a random variable");
             own[at].declared.push(expr);
         }
+        // Each item goes where its condition is, and where what it mentions is.
+        for (at, mentions) in &disables {
+            let guard = guard_of(*at);
+            let mut places: Vec<Option<usize>> = (mentions.iter())
+                .map(|id| {
+                    let (_, member) = model.constraints().nth(id.index()).expect("a constraint");
+                    component(member)
+                })
+                .collect();
+            if let Some(place) = guard.and_then(&mut component) {
+                places.push(Some(place));
+            }
+            if places.is_empty() {
+                places.push(None);
+            }
+            places.sort_unstable();
+            places.dedup();
+            for place in places {
+                let into = place.map_or(&mut fixed, |at| &mut own[at]);
+                into.disables.push(*at);
+                into.parts.extend(guard);
+            }
+        }
+
         let mut found = vec![usize::MAX; nodes];
         let mut make = |mut roots: Vec<Expr>, own: Own, number: usize| {
             let Own {
                 constraints,
                 declared,
                 dists,
+                disables,
                 parts,
             } = own;
             roots.extend(constraints.iter().map(|&(_, expr)| expr));
@@ -425,11 +490,12 @@ impl Connections {
                 constraints,
                 declared,
                 dists,
+                disables,
                 reads,
             }
         };
         let mut components = Vec::new();
-        if !fixed.constraints.is_empty() {
+        if !fixed.constraints.is_empty() || !fixed.disables.is_empty() {
             components.push(make(Vec::new(), fixed, 0));
         }
         for (variables, own) in linked.into_iter().zip(own) {
@@ -451,6 +517,8 @@ struct Own {
     declared: Vec<Expr>,
     /// The positions of its distributions in [`Model::dists`], and what they look at.
     dists: Vec<usize>,
+    /// The positions in [`Model::disables`] of the items that count for it.
+    disables: Vec<usize>,
     parts: Vec<Expr>,
 }
 
@@ -466,6 +534,8 @@ pub(crate) struct Component {
     declared: Vec<Expr>,
     /// The positions in [`Model::dists`] of the distributions of those constraints.
     dists: Vec<usize>,
+    /// [`Own::disables`].
+    disables: Vec<usize>,
     /// The numbers of the known variables whose values the component depends on.
     reads: Vec<usize>,
 }
@@ -508,6 +578,8 @@ pub(crate) struct Ready {
     /// The distributions on its variables, with the items of those whose weights and
     /// bounds are known.
     pub(crate) choices: Vec<Choice>,
+    /// Why the values are inexact before anything is drawn.
+    pub(crate) inexact: Approximation,
     pub(crate) groups: Vec<GroupPlan>,
     /// Which drawing in steps narrows further, and the search of a group that
     /// drawing gives up on starts from.
@@ -547,6 +619,7 @@ pub(crate) fn prepare(
         expressions: &component.within,
         constraints: &component.constraints,
         declared: &component.declared,
+        disables: &component.disables,
     };
     match settle_within(model, request.values, &within, &mut scratch.states) {
         Err(failed) => Prepared::Failed(failed),
@@ -616,8 +689,37 @@ impl Ready {
         let model = call.model;
         let states = &scratch.states[..];
         let within = &component.within;
-        let constraints = &open.constraints;
-        let choices = dist::choices(model, call.request, &component.dists, states);
+        let settle::Open {
+            mut constraints,
+            soft,
+            mut dropped,
+        } = open;
+        let mut inexact = Approximation::default();
+        if !soft.is_empty() {
+            let (kept, unproved) = soft::kept(model, states, within, &constraints, &soft);
+            if unproved {
+                inexact.mark(Approximation::SOFT);
+            }
+            for &(id, _) in &soft {
+                dropped[id.index()] = true;
+            }
+            for (id, expr) in kept {
+                dropped[id.index()] = false;
+                constraints.push(expr);
+            }
+        }
+        let constraints = &constraints;
+        let choices = dist::choices(model, call.request, &component.dists, states, &dropped);
+        // Under a `disable soft` whose condition can be undefined, the condition of
+        // a soft distribution cannot say when exactly its weights apply.
+        let unsure = choices.iter().any(|choice| {
+            let guard = model.dist(choice.constraint).guard;
+            model.is_soft(choice.constraint)
+                && guard.is_some_and(|guard| model.can_be_undefined(guard))
+        });
+        if unsure {
+            inexact.mark(Approximation::WEIGHTS);
+        }
         // What drawing asks about, beside what the constraints need.
         let links = steps::links(model, &choices);
         let mut work = Budget::new(DRAW_LIMIT);
@@ -677,6 +779,7 @@ impl Ready {
             work: work.used() + splitting.used(),
             decided,
             choices,
+            inexact,
             groups,
             narrowed,
         }))

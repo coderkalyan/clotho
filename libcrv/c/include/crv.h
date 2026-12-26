@@ -42,6 +42,10 @@ enum CrvStatus
    * The variable orderings in force are circular.
    */
   CRV_STATUS_CIRCULAR_ORDER,
+  /**
+   * The condition of a `disable soft` is an error.
+   */
+  CRV_STATUS_INVALID_DISABLE,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -462,8 +466,8 @@ typedef struct {
    */
   CrvStatus status;
   /**
-   * The number of the part with the invalid constraint or the circular order, for
-   * those statuses.
+   * The number of the part with the invalid constraint, the circular order or the
+   * invalid `disable soft`, for those statuses.
    */
   uint32_t part;
   /**
@@ -483,7 +487,7 @@ typedef struct {
   size_t value_count;
   /**
    * For a circular order, the block of that part's model with an ordering on the
-   * cycle.
+   * cycle; for an invalid `disable soft`, the block that has it.
    */
   uint32_t block;
   /**
@@ -743,6 +747,68 @@ uint32_t crv_builder_dist_signed(CrvBuilder *builder,
                                  size_t count);
 
 /**
+ * `soft guard -> condition`, or `soft condition` if `guard` is null: it holds unless it
+ * contradicts the hard constraints or soft ones of higher priority, which are those
+ * made later. Returns the number of the constraint.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+ * null or points to an expression.
+ */
+uint32_t crv_builder_soft(CrvBuilder *builder,
+                          uint32_t block,
+                          const CrvExpr *guard,
+                          CrvExpr condition);
+
+/**
+ * crv_builder_dist whose values are a soft constraint; the weights apply if it is kept.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+ * null or points to an expression, and `items` points to `count` items.
+ */
+uint32_t crv_builder_soft_dist(CrvBuilder *builder,
+                               uint32_t block,
+                               const CrvExpr *guard,
+                               CrvExpr expr,
+                               const CrvDistItem *items,
+                               size_t count);
+
+/**
+ * crv_builder_soft_dist with the expression and the bounds read as two's complement
+ * numbers.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+ * null or points to an expression, and `items` points to `count` items.
+ */
+uint32_t crv_builder_soft_dist_signed(CrvBuilder *builder,
+                                      uint32_t block,
+                                      const CrvExpr *guard,
+                                      CrvExpr expr,
+                                      const CrvDistItem *items,
+                                      size_t count);
+
+/**
+ * `disable soft` of each variable: while the block is enabled and `*guard`, if `guard` is
+ * not null, is 1, the soft constraints made before that mention one of them are
+ * discarded.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+ * null or points to an expression, and `variables` points to `count` variables.
+ */
+void crv_builder_disable_soft(CrvBuilder *builder,
+                              uint32_t block,
+                              const CrvExpr *guard,
+                              const CrvVariable *variables,
+                              size_t count);
+
+/**
  * Finishes the model and leaves the builder empty. Returns true and the bytes of the
  * model in `out`, or false and why the builder cannot be used. The caller frees `out`
  * with crv_bytes_free in both cases.
@@ -793,8 +859,9 @@ const char *crv_solver_error(const CrvSolver *solver);
 
 /**
  * Why the values of the last crv_solver_solve that found some are approximate, a sum
- * of 1 if drawing gave up and took a solution that a search found and 2 if a
- * distribution may not have its weights. 0 if they are exact, or there is no solver.
+ * of 1 if drawing gave up and took a solution that a search found, 2 if a distribution
+ * may not have its weights, and 4 if a soft constraint was dropped without a proof that
+ * it cannot be kept. 0 if they are exact, or there is no solver.
  *
  * # Safety
  *

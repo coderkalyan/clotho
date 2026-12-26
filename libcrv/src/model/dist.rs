@@ -3,7 +3,7 @@
 //! Distributions (18.5.3): what a model keeps of them, and the constraint that says
 //! which values one allows.
 
-use super::{BlockId, ConstraintId, Expr, ModelBuilder, Node};
+use super::{BlockId, ConstraintId, Expr, ModelBuilder, Node, Soft};
 use crate::set::bit_ranges;
 use crate::width::Width;
 
@@ -81,6 +81,46 @@ impl Weighted {
 }
 
 impl ModelBuilder {
+    /// A [`dist`](Self::dist) whose values are a [`soft`](Self::soft) constraint.
+    /// Its weights apply if it is kept.
+    ///
+    /// Panics where [`dist`](Self::dist) does.
+    #[track_caller]
+    pub fn soft_dist(
+        &mut self,
+        block: BlockId,
+        guard: Option<Expr>,
+        expr: Expr,
+        items: &[DistItem],
+    ) -> ConstraintId {
+        let constraint = self.dist(block, guard, expr, items);
+        self.model.softs.push(Soft {
+            constraint,
+            mentions: expr,
+        });
+        constraint
+    }
+
+    /// [`soft_dist`](Self::soft_dist) with the expression and the bounds read as two's
+    /// complement numbers.
+    ///
+    /// Panics where [`dist`](Self::dist) does.
+    #[track_caller]
+    pub fn soft_dist_signed(
+        &mut self,
+        block: BlockId,
+        guard: Option<Expr>,
+        expr: Expr,
+        items: &[DistItem],
+    ) -> ConstraintId {
+        let constraint = self.dist_signed(block, guard, expr, items);
+        self.model.softs.push(Soft {
+            constraint,
+            mentions: expr,
+        });
+        constraint
+    }
+
     /// Requires, while `block` is enabled and `guard`, if there is one, is 1, that
     /// `expr` has a value of one of the `items` with a weight above 0, and weighs
     /// these values as `expr dist { items }` does (18.5.3). There is at least one

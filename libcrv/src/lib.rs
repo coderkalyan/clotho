@@ -104,6 +104,7 @@ mod rules;
 mod search;
 mod set;
 mod settle;
+mod soft;
 mod solver;
 mod steps;
 mod width;

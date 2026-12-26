@@ -26,6 +26,8 @@ fn assert_round_trip(model: &Model, description: &str) {
     assert!(read.constraints().eq(model.constraints()), "{description}");
     assert_eq!(read.orderings(), model.orderings(), "{description}");
     assert_eq!(read.dists(), model.dists(), "{description}");
+    assert_eq!(read.softs(), model.softs(), "{description}");
+    assert_eq!(read.disables(), model.disables(), "{description}");
     assert_eq!(read.to_bytes(), bytes, "{description}");
 }
 
@@ -124,6 +126,9 @@ fn every_one_byte_change_panics_or_gives_a_model() {
         per: crate::model::Per::Value,
     };
     m.dist(block, None, b, &[item]);
+    let small = m.less(a, b);
+    m.soft(block, None, small);
+    m.disable_soft(block, None, &[first]);
     let sum = m.add(a, b);
     let four = m.constant(width(3), 4);
     let below = m.less(sum, four);

@@ -16,6 +16,10 @@ pub(crate) const DRAW_LIMIT: u64 = 10 * BASE;
 /// The most that one search for a solution spends of the budget it is a part of.
 pub(crate) const SEARCH_SHARE: u64 = BASE;
 
+/// The units that choosing the soft constraints of one part of a call, one that
+/// shares no random variable with the rest, may spend in all.
+pub(crate) const PREPARE_LIMIT: u64 = 50 * BASE;
+
 /// The units that splitting the groups of one component may spend: narrowing,
 /// building plans, tries and the size of what is made. What it took is charged to the
 /// drawing of every call that uses the split.

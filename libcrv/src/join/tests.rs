@@ -833,3 +833,64 @@ fn a_distribution_of_a_part_weighs_a_linked_variable() {
         .count();
     assert!((3500..3700).contains(&low), "{low} of 4000");
 }
+
+/// The soft constraints of a later part have priority over those of an earlier one,
+/// and its `disable soft` discards them, also through a link.
+#[test]
+fn a_later_part_has_priority_over_an_earlier_one() {
+    let byte = width(8);
+    // `soft x == 3; soft y == 5;`
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(byte).expr());
+    let block = m.block();
+    for (variable, value) in [(x, 3), (y, 5)] {
+        let value = m.constant(byte, value);
+        let equal = m.equal(variable, value);
+        m.soft(block, None, equal);
+    }
+    let class = m.finish();
+    // `soft x == 4; disable soft y;`
+    let mut m = ModelBuilder::new();
+    let x = m.variable(byte).expr();
+    let y = m.variable(byte);
+    let block = m.block();
+    let four = m.constant(byte, 4);
+    let equal = m.equal(x, four);
+    m.soft(block, None, equal);
+    let disabling = m.block();
+    m.disable_soft(disabling, None, &[y]);
+    let site = m.finish();
+
+    let mut solver = Solver::new();
+    let [class, site] = [class, site].map(|model| solver.add(model));
+    let links = [0, 1].map(|variable| Link {
+        variable,
+        part: 0,
+        other: variable,
+    });
+    let values = [Value::Random; 2];
+    let mut call_with = |first, second, links: &[Link], enabled: [bool; 2]| {
+        let flags = |model| {
+            if model == class {
+                &[true][..]
+            } else {
+                &enabled[..]
+            }
+        };
+        let part = |model, links| Part {
+            model,
+            values: &values,
+            enabled: flags(model),
+            links,
+        };
+        let values = call(&mut solver, &[part(first, &[]), part(second, links)], 0);
+        values.unwrap().unwrap()[..2].to_vec()
+    };
+    let both = call_with(class, site, &links, [true, true]);
+    assert!(both[0] == 4 && both[1] != 5, "{both:?}");
+    assert_eq!(call_with(class, site, &links, [true, false]), [4, 5]);
+    assert_eq!(call_with(class, site, &links, [false, false]), [3, 5]);
+    // With the parts the other way round, the class is above and what it has is not
+    // discarded.
+    assert_eq!(call_with(site, class, &links, [true, true]), [3, 5]);
+}

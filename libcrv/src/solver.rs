@@ -35,6 +35,13 @@ pub enum SolveError {
         /// The block of that part's model with an ordering on the cycle.
         block: BlockId,
     },
+    /// The condition of a `disable soft` is an error.
+    InvalidDisable {
+        /// The number of the part in the call, from 0.
+        part: usize,
+        /// The block of that part's model that has the `disable soft`.
+        block: BlockId,
+    },
     /// No solution was found within the limit of work, and none was ruled out.
     LimitReached,
 }
@@ -51,6 +58,11 @@ impl fmt::Display for SolveError {
             SolveError::CircularOrder { part, block } => write!(
                 f,
                 "the variable ordering of block {} of part {part} is circular",
+                block.index()
+            ),
+            SolveError::InvalidDisable { part, block } => write!(
+                f,
+                "the condition of a disable soft in block {} of part {part} is an error",
                 block.index()
             ),
             SolveError::LimitReached => {
@@ -88,6 +100,8 @@ impl Approximation {
     /// was excluded by the earlier choices. Within an item, values can then be uneven
     /// without it.
     pub const WEIGHTS: Approximation = Approximation(2);
+    /// A soft constraint was dropped without a proof that it cannot be kept.
+    pub const SOFT: Approximation = Approximation(4);
 
     /// Whether there is any reason.
     pub fn any(self) -> bool {
@@ -99,7 +113,7 @@ impl Approximation {
         self.0 & cause.0 != 0
     }
 
-    /// A bit for each reason: 1 and 2 in the order of the constants.
+    /// A bit for each reason: 1, 2 and 4 in the order of the constants.
     pub fn bits(self) -> u8 {
         self.0
     }
@@ -206,7 +220,6 @@ impl Solver {
             };
             let found = cache.find(model, request, &mut self.store, &mut self.scratch);
             let approximate = draw(
-                model,
                 &found,
                 request,
                 random,
@@ -226,7 +239,6 @@ impl Solver {
         };
         let found = cache.find(&joined.model, request, &mut self.store, &mut self.scratch);
         let approximate = draw(
-            &joined.model,
             &found,
             request,
             random,
@@ -392,6 +404,11 @@ fn in_parts(error: SolveError, models: &[(Model, Cache)], parts: &[Part]) -> Sol
             let block = BlockId(number);
             SolveError::CircularOrder { part, block }
         }
+        SolveError::InvalidDisable { block, .. } => {
+            let (part, number) = find(block.index(), Model::blocks);
+            let block = BlockId(number);
+            SolveError::InvalidDisable { part, block }
+        }
         SolveError::LimitReached => error,
     }
 }
@@ -400,23 +417,23 @@ fn in_parts(error: SolveError, models: &[(Model, Cache)], parts: &[Part]) -> Sol
 /// approximate; `None` if there is no solution. The part that an
 /// error names is 0.
 fn draw(
-    model: &Model,
     found: &PreparedCall,
     request: Request,
     random: &mut impl RandomSource,
     buffer: &mut Vec<Option<u64>>,
     solution: &mut Vec<u64>,
 ) -> Result<Option<Approximation>, SolveError> {
-    let prepared = found.prepared();
+    let model = found.model;
+    let outcomes = found.prepared();
     // Of the errors and the proofs that there is no solution, the first in this order
     // counts, whichever component it is from: an error that settling finds, a
     // circular order, a constraint that is false, narrowing or planning.
-    let failed = prepared.clone().filter_map(|prepared| match prepared {
+    let failed = outcomes.clone().filter_map(|prepared| match prepared {
         Prepared::Failed(failed) => Some(*failed),
         _ => None,
     });
     if let Some(failed) = failed.min_by_key(Unsettled::rank) {
-        return Err(failed.error());
+        return Err(failed.error(model));
     }
     let heights = match found.heights {
         Ok(heights) => heights,
@@ -425,8 +442,12 @@ fn draw(
             return Err(SolveError::CircularOrder { part: 0, block });
         }
     };
-    if !(prepared.clone()).all(|prepared| matches!(prepared, Prepared::Ready(_))) {
-        return Ok(None);
+    let mut inexact = Approximation::default();
+    for prepared in outcomes.clone() {
+        let Prepared::Ready(open) = prepared else {
+            return Ok(None);
+        };
+        inexact.mark(open.inexact);
     }
 
     solution.clear();
@@ -442,13 +463,13 @@ fn draw(
     let mut drawing = Drawing {
         model,
         heights,
-        inexact: Approximation::default(),
+        inexact,
         choose: Uniform::new(random),
         work: Budget::new(DRAW_LIMIT),
         buffer,
         solution,
     };
-    for prepared in prepared {
+    for prepared in outcomes {
         let Prepared::Ready(open) = prepared else {
             unreachable!("every component has a problem to draw");
         };

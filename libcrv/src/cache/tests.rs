@@ -77,6 +77,7 @@ impl Seen {
             Ok(None) => "no solution",
             Err(SolveError::InvalidConstraint { .. }) => "invalid",
             Err(SolveError::CircularOrder { .. }) => "circular",
+            Err(SolveError::InvalidDisable { .. }) => "invalid disable",
             Err(SolveError::LimitReached) => "limit",
         };
         *self.0.entry(kind).or_default() += 1;
@@ -128,7 +129,12 @@ fn keeping_changes_no_call() {
     let total = Mutex::new(Seen::default());
     for_seeds(0..200, |number| {
         let mut seen = Seen::default();
-        let problem = Problem::generate(number);
+        // Half of them with soft constraints and `disable soft`.
+        let problem = if number % 2 == 0 {
+            Problem::generate(number)
+        } else {
+            Problem::generate_soft(number)
+        };
         let model = with_orderings(&problem.model, number);
         let base = Arguments {
             values: problem.values.clone(),

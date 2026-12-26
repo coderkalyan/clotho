@@ -672,7 +672,7 @@ fn panic_message(action: impl FnOnce()) -> Option<String> {
 #[rustfmt::skip]
 fn wrong_operands_panic() {
     // The message, the widths of the variables given, and the call.
-    let cases: [Case; 31] = [
+    let cases: [Case; 32] = [
         ("`logical_and`, operand 0: width 13 where 1 is required", &[13, 1],
             |m, x, _| m.logical_and(x[0], x[1])),
         ("`logical_and`, operand 1: width 13 where 1 is required", &[1, 13],
@@ -691,6 +691,8 @@ fn wrong_operands_panic() {
             |m, x, _| m.select(x[0], x[1], x[2])),
         ("`constraint`, operand 0: width 13 where 1 is required", &[13],
             |m, x, _| { let block = m.block(); m.constraint(block, x[0]); x[0] }),
+        ("`disable_soft`, operand 0: width 13 where 1 is required", &[13],
+            |m, x, _| { let block = m.block(); m.disable_soft(block, Some(x[0]), &[]); x[0] }),
         ("`dist`, operand 0: the list of values is empty", &[13],
             |m, x, _| { let block = m.block(); m.dist(block, None, x[0], &[]); x[0] }),
         ("`dist`, operand 0: there can be one default, which weighs its whole range", &[13],

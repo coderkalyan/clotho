@@ -4,7 +4,8 @@
 //!
 //! The bytes are [`FORMAT`], the number of expressions, the expressions in the order
 //! they were made, the declarations of variables, the number of blocks, the
-//! constraints with their blocks, the variable orderings, and the distributions. Integers are little-endian, and a list is its
+//! constraints with their blocks, the variable orderings, the distributions, the soft constraints and the
+//! `disable soft` items. Integers are little-endian, and a list is its
 //! length followed by its elements.
 //!
 //! Reading makes the model again with a [`ModelBuilder`] and requires each call to
@@ -15,14 +16,14 @@
 //! of the caller and reading them panics.
 
 use crate::model::{
-    BinaryOperator, Distribution, Expr, Model, ModelBuilder, Node, UnaryOperator, VariableOrdering,
-    Weighted,
+    BinaryOperator, Disable, Distribution, Expr, Model, ModelBuilder, Node, Soft, UnaryOperator,
+    VariableOrdering, Weighted,
 };
 use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
@@ -147,6 +148,25 @@ impl Model {
                 out.push(u8::from(item.per_value));
             }
         }
+        put_length(&mut out, self.softs().len());
+        for soft in self.softs() {
+            // There are fewer than 2^32 constraints.
+            put_u32(&mut out, soft.constraint.index() as u32);
+            put_expr(&mut out, soft.mentions);
+        }
+        put_length(&mut out, self.disables().len());
+        for disable in self.disables() {
+            put_u32(&mut out, disable.position as u32);
+            put_u32(&mut out, disable.block.index() as u32);
+            out.push(u8::from(disable.guard.is_some()));
+            if let Some(guard) = disable.guard {
+                put_expr(&mut out, guard);
+            }
+            put_length(&mut out, disable.variables.len());
+            for &variable in &disable.variables {
+                put_u32(&mut out, variable);
+            }
+        }
         out
     }
 
@@ -187,6 +207,24 @@ impl Model {
         for _ in 0..input.u32() {
             let dist = input.distribution(&builder);
             require(builder.add_distribution(dist));
+        }
+        for _ in 0..input.u32() {
+            let soft = Soft {
+                constraint: builder.constraint_id(input.u32()).expect(NOT_A_MODEL),
+                mentions: input.operand(&builder),
+            };
+            require(builder.add_soft(soft));
+        }
+        for _ in 0..input.u32() {
+            let position = input.u32() as usize;
+            let block = builder.block_id(input.u32()).expect(NOT_A_MODEL);
+            let disable = Disable {
+                position,
+                block,
+                guard: input.flag().then(|| input.operand(&builder)),
+                variables: input.list(Reader::u32),
+            };
+            require(builder.add_disable(disable));
         }
         require(input.0.is_empty());
         builder.finish()

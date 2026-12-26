@@ -65,6 +65,7 @@ enum class Status : std::uint32_t {
   LimitReached = CRV_STATUS_LIMIT_REACHED,
   InternalError = CRV_STATUS_INTERNAL_ERROR,
   CircularOrder = CRV_STATUS_CIRCULAR_ORDER,
+  InvalidDisable = CRV_STATUS_INVALID_DISABLE,
 };
 
 // A model that a Solver has been given.
@@ -89,14 +90,16 @@ inline Part part(ModelId model, std::span<const Value> values,
 
 struct SolveResult {
   Status status;
-  // The part with the invalid constraint or the circular order, for those statuses.
+  // The part with the invalid constraint, the circular order or the invalid
+  // `disable soft`, for those statuses.
   std::uint32_t part;
   // The invalid constraint of that part, for that status.
   ConstraintId constraint;
   // If solved, one value per variable of each part, those of the first part first,
   // valid until the next call on the solver.
   std::span<const std::uint64_t> values;
-  // For a circular order, a block of that part with an ordering on the cycle.
+  // For a circular order, a block of that part with an ordering on the cycle; for an
+  // invalid `disable soft`, the block that has it.
   BlockId block;
   // If solved, why the values may be drawn with other probabilities than asked
   // for, as crv_solver_approximate_cause says it: 0 if they are exact. They are legal
@@ -130,6 +133,8 @@ inline Status status(CrvStatus status) {
     return Status::LimitReached;
   case CRV_STATUS_CIRCULAR_ORDER:
     return Status::CircularOrder;
+  case CRV_STATUS_INVALID_DISABLE:
+    return Status::InvalidDisable;
   case CRV_STATUS_INTERNAL_ERROR:
     break;
   }
@@ -252,6 +257,30 @@ public:
                            std::optional<Expr> guard = std::nullopt) {
     return {crv_builder_dist_signed(get(), block.index, guard ? &*guard : nullptr, expr,
                                     items.data(), items.size())};
+  }
+
+  // `soft guard -> condition`; a constraint made later has a higher priority.
+  ConstraintId soft(BlockId block, Expr condition,
+                    std::optional<Expr> guard = std::nullopt) {
+    return {crv_builder_soft(get(), block.index, guard ? &*guard : nullptr, condition)};
+  }
+  ConstraintId soft_dist(BlockId block, Expr expr, std::span<const DistItem> items,
+                         std::optional<Expr> guard = std::nullopt) {
+    return {crv_builder_soft_dist(get(), block.index, guard ? &*guard : nullptr, expr,
+                                  items.data(), items.size())};
+  }
+  ConstraintId soft_dist_signed(BlockId block, Expr expr,
+                                std::span<const DistItem> items,
+                                std::optional<Expr> guard = std::nullopt) {
+    return {crv_builder_soft_dist_signed(get(), block.index,
+                                         guard ? &*guard : nullptr, expr,
+                                         items.data(), items.size())};
+  }
+  // `disable soft` of each of `variables`.
+  void disable_soft(BlockId block, std::span<const Variable> variables,
+                    std::optional<Expr> guard = std::nullopt) {
+    crv_builder_disable_soft(get(), block.index, guard ? &*guard : nullptr,
+                             variables.data(), variables.size());
   }
 
   // Why the builder cannot be used, or null if it can. The text is valid while the

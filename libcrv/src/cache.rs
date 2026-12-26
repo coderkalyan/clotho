@@ -23,9 +23,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::model::{BlockId, Model};
+use crate::model::{BlockId, ConstraintId, Expr, Model};
 use crate::prepare::{Component, Layout, Prepared, Scratch, prepare};
 use crate::request::Request;
+use crate::soft;
 
 /// The most that a solver keeps, in units of about one expression of a narrowed
 /// problem, some 200 bytes. A call that finds more kept drops all of it first, so
@@ -54,6 +55,10 @@ impl Store {
     }
 }
 
+/// A model that `disable soft` items with random conditions make of another
+/// ([`Model::relaxed`]): what it relaxes, the model and what is kept of its calls.
+type Relaxed = (Vec<(ConstraintId, Expr)>, Box<(Model, Cache)>);
+
 /// What is kept of the calls of one model.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Cache {
@@ -62,6 +67,9 @@ pub(crate) struct Cache {
     last: usize,
     /// The layout to be replaced next.
     next: usize,
+    relaxed: Vec<Relaxed>,
+    /// The relaxed model to be replaced next.
+    next_relaxed: usize,
 }
 
 /// A layout with what is kept of each of its components.
@@ -103,6 +111,9 @@ fn seen_size(seen: &HashSet<u64>) -> usize {
 
 /// A call, prepared.
 pub(crate) struct PreparedCall<'a> {
+    /// The model that is solved: that of the call, or one that a `disable soft` with a
+    /// random condition makes of it.
+    pub(crate) model: &'a Model,
     /// [`steps::heights`](crate::steps::heights) of the call.
     pub(crate) heights: &'a Result<Vec<usize>, BlockId>,
     slots: &'a [Slot],
@@ -124,20 +135,73 @@ impl Cache {
     }
 
     /// As [`Store::size`] counts all that is here.
-    #[cfg(test)]
     pub(crate) fn size(&self) -> usize {
         let layouts = self.layouts.iter().map(Kept::size);
-        layouts.sum()
+        let relaxed = self.relaxed.iter();
+        let relaxed = relaxed.map(|(_, made)| made.0.size() + made.1.size());
+        layouts.chain(relaxed).sum()
     }
 
     /// Prepares a call of `model`, which `request` has to fit, using what is kept.
-    pub(crate) fn find(
-        &mut self,
-        model: &Model,
+    pub(crate) fn find<'a>(
+        &'a mut self,
+        model: &'a Model,
         request: Request<'_>,
         store: &mut Store,
         scratch: &mut Scratch,
-    ) -> PreparedCall<'_> {
+    ) -> PreparedCall<'a> {
+        // Which conditions are random depends on values, so this is found for each
+        // call; only a model with such an item pays for it.
+        let guarded = model
+            .disables()
+            .iter()
+            .any(|disable| disable.guard.is_some() && request.enabled[disable.block.index()]);
+        if guarded {
+            let relaxations = soft::relaxations(model, request);
+            if !relaxations.is_empty() {
+                let (model, cache) = self.relaxed(model, relaxations, store);
+                return cache.find_as_is(model, request, store, scratch);
+            }
+        }
+        self.find_as_is(model, request, store, scratch)
+    }
+
+    /// The model with `relaxations`, made unless it is kept.
+    fn relaxed(
+        &mut self,
+        model: &Model,
+        relaxations: Vec<(ConstraintId, Expr)>,
+        store: &mut Store,
+    ) -> (&Model, &mut Cache) {
+        let found = self.relaxed.iter().position(|(of, _)| *of == relaxations);
+        let at = found.unwrap_or_else(|| {
+            let made = model.relaxed(&relaxations);
+            store.size += made.size();
+            let made = (relaxations, Box::new((made, Cache::default())));
+            if self.relaxed.len() < LAYOUTS {
+                self.relaxed.push(made);
+                self.relaxed.len() - 1
+            } else {
+                let at = self.next_relaxed;
+                self.next_relaxed = (at + 1) % LAYOUTS;
+                let (_, old) = std::mem::replace(&mut self.relaxed[at], made);
+                store.size -= old.0.size() + old.1.size();
+                at
+            }
+        });
+        let (model, cache) = &mut *self.relaxed[at].1;
+        (model, cache)
+    }
+
+    /// [`find`](Self::find) for a model whose random conditions of `disable soft`
+    /// items are taken care of.
+    fn find_as_is<'a>(
+        &'a mut self,
+        model: &'a Model,
+        request: Request<'_>,
+        store: &mut Store,
+        scratch: &mut Scratch,
+    ) -> PreparedCall<'a> {
         let at = self.layout(model, request, store);
         let Kept { layout, slots } = &mut self.layouts[at];
         let heights = layout.heights.as_deref().unwrap_or(&[]);
@@ -146,6 +210,7 @@ impl Cache {
             slot.fill(model, request, heights, component, store, scratch);
         }
         PreparedCall {
+            model,
             heights: &layout.heights,
             slots,
         }

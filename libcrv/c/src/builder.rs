@@ -256,13 +256,19 @@ fn exprs(model: &ModelBuilder, operator: &str, operands: &[CrvExpr]) -> Vec<Expr
 /// Makes the distribution of crv_builder_dist.
 fn distribution(
     model: &mut ModelBuilder,
+    soft: bool,
     signed: bool,
     number: u32,
     guard: Option<&CrvExpr>,
     value: CrvExpr,
     items: &[CrvDistItem],
 ) -> u32 {
-    let name = if signed { "dist_signed" } else { "dist" };
+    let name = match (soft, signed) {
+        (false, false) => "dist",
+        (false, true) => "dist_signed",
+        (true, false) => "soft_dist",
+        (true, true) => "soft_dist_signed",
+    };
     let guard = guard.map(|&guard| expr(model, name, 0, guard));
     let value = expr(model, name, 0, value);
     let mut converted = Vec::with_capacity(items.len());
@@ -291,10 +297,11 @@ fn distribution(
         });
     }
     let block = block(model, name, number);
-    let make = if signed {
-        ModelBuilder::dist_signed
-    } else {
-        ModelBuilder::dist
+    let make = match (soft, signed) {
+        (false, false) => ModelBuilder::dist,
+        (false, true) => ModelBuilder::dist_signed,
+        (true, false) => ModelBuilder::soft_dist,
+        (true, true) => ModelBuilder::soft_dist_signed,
     };
     let constraint = make(model, block, guard, value, &converted);
     u32::try_from(constraint.index()).expect("too many constraints")
@@ -763,7 +770,15 @@ pub unsafe extern "C" fn crv_builder_dist(
     // SAFETY: the caller's guarantee about the builder, the guard and the array.
     unsafe {
         build(builder, |m| {
-            distribution(m, false, block, guard.as_ref(), expr, array(items, count))
+            distribution(
+                m,
+                false,
+                false,
+                block,
+                guard.as_ref(),
+                expr,
+                array(items, count),
+            )
         })
     }
 }
@@ -787,7 +802,134 @@ pub unsafe extern "C" fn crv_builder_dist_signed(
     // SAFETY: the caller's guarantee about the builder, the guard and the array.
     unsafe {
         build(builder, |m| {
-            distribution(m, true, block, guard.as_ref(), expr, array(items, count))
+            distribution(
+                m,
+                false,
+                true,
+                block,
+                guard.as_ref(),
+                expr,
+                array(items, count),
+            )
+        })
+    }
+}
+
+/// `soft guard -> condition`, or `soft condition` if `guard` is null: it holds unless it
+/// contradicts the hard constraints or soft ones of higher priority, which are those
+/// made later. Returns the number of the constraint.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+/// null or points to an expression.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_soft(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    condition: CrvExpr,
+) -> u32 {
+    // SAFETY: the caller's guarantee about the builder, the guard and the arrays.
+    unsafe {
+        build(builder, |m| {
+            let guard = guard.as_ref().map(|&guard| self::expr(m, "soft", 0, guard));
+            let condition = self::expr(m, "soft", 0, condition);
+            let block = self::block(m, "soft", block);
+            let constraint = m.soft(block, guard, condition).index();
+            u32::try_from(constraint).expect("too many constraints")
+        })
+    }
+}
+
+/// crv_builder_dist whose values are a soft constraint; the weights apply if it is kept.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+/// null or points to an expression, and `items` points to `count` items.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_soft_dist(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    expr: CrvExpr,
+    items: *const CrvDistItem,
+    count: usize,
+) -> u32 {
+    // SAFETY: the caller's guarantee about the builder, the guard and the arrays.
+    unsafe {
+        build(builder, |m| {
+            distribution(
+                m,
+                true,
+                false,
+                block,
+                guard.as_ref(),
+                expr,
+                array(items, count),
+            )
+        })
+    }
+}
+
+/// crv_builder_soft_dist with the expression and the bounds read as two's complement
+/// numbers.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+/// null or points to an expression, and `items` points to `count` items.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_soft_dist_signed(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    expr: CrvExpr,
+    items: *const CrvDistItem,
+    count: usize,
+) -> u32 {
+    // SAFETY: the caller's guarantee about the builder, the guard and the arrays.
+    unsafe {
+        build(builder, |m| {
+            distribution(
+                m,
+                true,
+                true,
+                block,
+                guard.as_ref(),
+                expr,
+                array(items, count),
+            )
+        })
+    }
+}
+
+/// `disable soft` of each variable: while the block is enabled and `*guard`, if `guard` is
+/// not null, is 1, the soft constraints made before that mention one of them are
+/// discarded.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+/// null or points to an expression, and `variables` points to `count` variables.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_disable_soft(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    variables: *const CrvVariable,
+    count: usize,
+) {
+    // SAFETY: the caller's guarantee about the builder, the guard and the arrays.
+    unsafe {
+        build(builder, |m| {
+            let guard = guard
+                .as_ref()
+                .map(|&guard| expr(m, "disable_soft", 0, guard));
+            let listed = self::variables(m, "disable_soft", array(variables, count));
+            let block = self::block(m, "disable_soft", block);
+            m.disable_soft(block, guard, &listed);
         })
     }
 }

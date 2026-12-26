@@ -3,8 +3,8 @@
 //! The models of the parts of a call as one model.
 
 use crate::model::{
-    BlockId, ConstraintId, Distribution, Expr, Model, ModelBuilder, Node, VariableOrdering,
-    Weighted,
+    BlockId, ConstraintId, Disable, Distribution, Expr, Model, ModelBuilder, Node, Soft,
+    VariableOrdering, Weighted,
 };
 use crate::request::{Link, ModelId, Part};
 
@@ -93,8 +93,8 @@ fn check<'a>(
 }
 
 impl ModelBuilder {
-    /// Adds the blocks, constraints, distributions, orderings and declared values of
-    /// `model` after those here.
+    /// Adds the blocks, constraints, distributions, soft constraints, `disable soft`
+    /// items, orderings and declared values of `model` after those here.
     /// Variable `n` of it becomes variable `same(n, earlier)` here, which has to have
     /// its width, or else a new one; `earlier` is what the variables before `n` became.
     /// Returns the variable that each became.
@@ -143,6 +143,13 @@ impl ModelBuilder {
                 .collect(),
         });
         self.model.dists.extend(dists);
+        // Later models come after, so their soft constraints have the higher priority
+        // and their `disable soft` items discard those of earlier ones.
+        let softs = model.softs.iter().map(|soft| Soft {
+            constraint: ConstraintId(first_constraint + soft.constraint.0),
+            mentions: at(soft.mentions),
+        });
+        self.model.softs.extend(softs);
         for &(expr, BlockId(block)) in &model.constraints {
             self.constraint(BlockId(first_block + block), exprs[expr.index()]);
         }
@@ -159,6 +166,13 @@ impl ModelBuilder {
             after: renumber(&ordering.after),
         });
         self.model.orderings.extend(orderings);
+        let disables = model.disables.iter().map(|disable| Disable {
+            position: first_constraint + disable.position,
+            block: BlockId(first_block + disable.block.0),
+            guard: disable.guard.map(|guard| exprs[guard.index()]),
+            variables: renumber(&disable.variables),
+        });
+        self.model.disables.extend(disables);
         variables
     }
 }

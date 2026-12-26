@@ -67,9 +67,13 @@ pub(crate) fn choices(
     request: Request,
     dists: &[usize],
     values: &[Value],
+    dropped: &[bool],
 ) -> Vec<Choice> {
     let mut choices = Vec::new();
     for dist in dists.iter().map(|&at| &model.dists()[at]) {
+        if dropped[dist.constraint.index()] {
+            continue;
+        }
         let guard = match dist.guard.map(|guard| (guard, values[guard.index()])) {
             Some((_, Value::Known(0))) => continue,
             // An error here is one of the constraint itself.
