@@ -598,6 +598,7 @@ fn draw(
         work: Budget::new(DRAW_LIMIT),
         buffer,
         solution,
+        gave_up: None,
     };
     for prepared in outcomes {
         let Prepared::Ready(open) = prepared else {

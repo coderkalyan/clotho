@@ -8,7 +8,7 @@ use crate::settle::Open;
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::budget::Budget;
+use crate::budget::{Budget, DRAW_LIMIT, FINAL_LIMIT, with_limits_divided};
 use crate::model::{DistItem, DistRange, ModelBuilder, Per, Variable};
 use crate::plan::tests::{Decisions, check_tree, walk};
 use crate::prepare::FirstStep;
@@ -71,6 +71,7 @@ fn check_step(
             work: Budget::default(),
             buffer: &mut buffer,
             solution: &mut solution,
+            gave_up: None,
         };
         let next = drawing.candidate(narrowed, &plan, &rest, true)?;
         let tuple: Vec<u64> = plan.values(drawing.buffer).collect();
@@ -410,6 +411,59 @@ fn a_search_pays_for_its_copies() {
     assert!(budget.used() >= state.len() as u64, "{}", budget.used());
 }
 
+/// Nine different values below 8, which there are not, before one more variable, and
+/// no proof within the limits: the call gives up once, so it spends the last search
+/// once.
+#[test]
+fn a_call_gives_up_once() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let values = [(); 9].map(|()| m.variable(width(4)));
+    let eight = m.constant(width(4), 8);
+    for (at, value) in values.iter().enumerate() {
+        let below = m.less(value.expr(), eight);
+        m.constraint(block, below);
+        for earlier in &values[..at] {
+            let different = m.not_equal(value.expr(), earlier.expr());
+            m.constraint(block, different);
+        }
+    }
+    let after = m.variable(width(4));
+    let related = m.less_equal(values[0].expr(), after.expr());
+    m.constraint(block, related);
+    m.solve_before(block, &values, &[after]);
+    let model = m.finish();
+    let (all, enabled) = call(&model);
+    let request = Request {
+        values: &all,
+        enabled: &enabled,
+    };
+    let state = narrow(&model, request).unwrap();
+    let heights = heights(&model, request).unwrap();
+    let group = state.groups(&model).remove(0);
+    with_limits_divided(10, || {
+        let mut buffer = vec![None; model.nodes().len()];
+        let mut solution = vec![0; all.len()];
+        let mut generator = SplitMix64(1);
+        let mut random = move || generator.next();
+        let mut drawing = Drawing {
+            model: &model,
+            heights: &heights,
+            inexact: Approximation::default(),
+            choose: Uniform::new(&mut random),
+            work: Budget::new(DRAW_LIMIT),
+            buffer: &mut buffer,
+            solution: &mut solution,
+            gave_up: None,
+        };
+        let drawn = drawing.group(&state, &group, &[], &FirstStep::None);
+        assert_eq!(drawn, Drawn::OutOfWork);
+        let used = drawing.work.used();
+        println!("USED {used}");
+        assert!(used < (DRAW_LIMIT + 2 * FINAL_LIMIT) / 10, "{used}");
+    });
+}
+
 /// An ordering of one array before another: one edge for each element, not for each
 /// pair, of which there would be 400 million.
 #[test]
@@ -627,6 +681,7 @@ fn a_small_limit_keeps_the_earlier_values() {
                 work: Budget::new(limit),
                 buffer: &mut buffer,
                 solution: &mut solution,
+                gave_up: None,
             };
             assert_eq!(
                 drawing.group(&narrowed, &group, &[], &FirstStep::None),
@@ -1069,6 +1124,7 @@ fn a_candidate_that_is_rarely_completable_is_kept_only_if_it_is() {
                 work: Budget::new(limit),
                 buffer: &mut buffer,
                 solution: &mut solution,
+                gave_up: None,
             };
             assert_eq!(
                 drawing.group(&narrowed, &group, &[], &FirstStep::None),

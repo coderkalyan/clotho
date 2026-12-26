@@ -132,6 +132,7 @@ impl FirstStep {
             work: Budget::new(DRAW_LIMIT),
             buffer,
             solution: &mut solution,
+            gave_up: None,
         };
         for plan in groups {
             let GroupPlan::Stepped(group, first) = plan else {
@@ -817,6 +818,7 @@ fn probe(
             work: Budget::probe(PROBE_LIMIT),
             buffer,
             solution: &mut solution,
+            gave_up: None,
         };
         if drawing.planned_group(narrowed, plan, choices) != Drawn::OutOfWork {
             continue;

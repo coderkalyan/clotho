@@ -181,6 +181,9 @@ pub(crate) struct Drawing<'a, C> {
     pub(crate) buffer: &'a mut [Option<u64>],
     /// One value per variable of the model, which drawing writes.
     pub(crate) solution: &'a mut [u64],
+    /// The state of the last [`give_up`](Self::give_up), which is only compared: it
+    /// is not made again for the same state.
+    pub(crate) gave_up: Option<*const Narrowed>,
 }
 
 impl<'a, C: Choose> Drawing<'a, C> {
@@ -236,14 +239,24 @@ impl<'a, C: Choose> Drawing<'a, C> {
         choices: &[Choice],
         first: &FirstStep,
     ) -> Drawn {
-        match self.steps(state, group, choices, first) {
-            // A step found neither a solution for the values of the earlier ones nor
-            // a proof that there is none, so as a last resort those are given up.
-            Drawn::OutOfWork => self
-                .all_at_once(state, group)
-                .unwrap_or_else(|| self.give_up(state, group)),
-            drawn => drawn,
+        let drawn = self.steps(state, group, choices, first);
+        if drawn != Drawn::OutOfWork {
+            return drawn;
         }
+        // A step found neither a solution for the values of the earlier ones nor a
+        // proof that there is none, so as a last resort those are given up. For an
+        // ordered group, giving up begins with a draw in one step.
+        let at_once = (!is_ordered(self.model, self.heights, group))
+            .then(|| self.all_at_once(state, group))
+            .flatten();
+        at_once.unwrap_or_else(|| {
+            // The first step has done so already where it ran out of work.
+            if self.gave_up == Some(std::ptr::from_ref(state)) {
+                Drawn::OutOfWork
+            } else {
+                self.give_up(state, group)
+            }
+        })
     }
 
     /// `first` is what preparing has worked out for this `state`.
@@ -868,6 +881,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
         if self.work.is_probe() {
             return Drawn::OutOfWork;
         }
+        self.gave_up = Some(std::ptr::from_ref(state));
         // Where an order makes values hard to complete, drawing without it is by
         // far the cheapest way to a solution.
         if is_ordered(self.model, self.heights, group)
@@ -879,9 +893,12 @@ impl<'a, C: Choose> Drawing<'a, C> {
     }
 
     /// A solution of `group` drawn in one step, without its orderings and weights and
-    /// so marked as approximate; `None` if a few tries find none.
+    /// so marked as approximate, or the proof that there is none that planning is;
+    /// `None` if a few tries find no solution.
     fn all_at_once(&mut self, state: &Narrowed, group: &Group) -> Option<Drawn> {
-        let plan = Plan::new(self.model, state, group)?;
+        let Some(plan) = Plan::new(self.model, state, group) else {
+            return Some(Drawn::NoSolution);
+        };
         let mut budget = Budget::new(SEARCH_SHARE);
         while !budget.is_spent() {
             budget.spend(plan.cost());
