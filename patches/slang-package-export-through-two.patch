@@ -1,34 +1,18 @@
 diff --git a/source/ast/symbols/CompilationUnitSymbols.cpp b/source/ast/symbols/CompilationUnitSymbols.cpp
-index 8330aad..ec127ec 100644
+index 8330aad..1a9dec5 100644
 --- a/source/ast/symbols/CompilationUnitSymbols.cpp
 +++ b/source/ast/symbols/CompilationUnitSymbols.cpp
-@@ -116,6 +116,19 @@ PackageSymbol& PackageSymbol::fromSyntax(const Scope& scope, const ModuleDeclara
- }
- 
- const Symbol* PackageSymbol::findForImport(std::string_view lookupName) const {
-+    thread_local std::vector<const PackageSymbol*> active;
-+    if (std::ranges::find(active, this) != active.end())
-+        return nullptr;
-+
-+    struct ActiveGuard {
-+        std::vector<const PackageSymbol*>& list;
-+        explicit ActiveGuard(std::vector<const PackageSymbol*>& list, const PackageSymbol* pkg) :
-+            list(list) {
-+            list.push_back(pkg);
-+        }
-+        ~ActiveGuard() { list.pop_back(); }
-+    } guard(active, this);
-+
-     auto& scopeNameMap = getNameMap();
-     if (auto it = scopeNameMap.find(lookupName); it != scopeNameMap.end()) {
-         auto symbol = it->second;
-@@ -165,13 +178,23 @@ const Symbol* PackageSymbol::findForImport(std::string_view lookupName) const {
+@@ -165,13 +165,34 @@ const Symbol* PackageSymbol::findForImport(std::string_view lookupName) const {
              targetScope = packageParent->getParentScope();
          }
  
 -        // Now look for a matching export.
-+        // Now look for a matching export. LRM 26.6: export p::* also covers
-+        // declarations that p itself imported and exports.
++        // Now look for a matching export. LRM 26.6: `export p::*` also covers what p itself
++        // imported and exports, so p is asked in turn. Packages can export each other in a
++        // circle, and one that is already being asked for this name has nothing to add.
++        thread_local std::vector<std::pair<const PackageSymbol*, std::string_view>> asked;
++        const std::pair key(this, lookupName);
++        const bool circular = std::ranges::find(asked, key) != asked.end();
          for (auto decl : exportDecls) {
 -            if (decl->package.valueText() != packageParent->name)
 +            if (decl->item.kind != TokenKind::Star && decl->item.valueText() != symbol->name)
@@ -39,11 +23,18 @@ index 8330aad..ec127ec 100644
 +            if (declPkgName == packageParent->name)
                  return symbol;
 +
++            if (circular)
++                continue;
++
 +            for (auto imp : wildcardData->wildcardImports) {
 +                auto impPkg = imp->getPackage();
 +                if (!impPkg || impPkg->name != declPkgName)
 +                    continue;
-+                if (impPkg->findForImport(lookupName) == symbol)
++
++                asked.push_back(key);
++                auto found = impPkg->findForImport(lookupName);
++                asked.pop_back();
++                if (found == symbol)
 +                    return symbol;
 +            }
          }
