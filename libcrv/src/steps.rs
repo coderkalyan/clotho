@@ -556,18 +556,26 @@ impl<'a, C: Choose> Drawing<'a, C> {
 
     /// The variables of the step that no distribution decides, and the later steps.
     fn tuple(&mut self, state: &Narrowed, group: &Group, choices: &[Choice]) -> Drawn {
-        let top = group.variables.iter().map(|&v| self.height(v)).max();
-        let (step, rest): (Vec<Expr>, Vec<Expr>) = group
-            .variables
-            .iter()
-            .partition(|&&v| Some(self.height(v)) == top);
-        if rest.is_empty() {
-            return self.plain(state, group);
-        }
-        let checks = step_group(self.model, state, group, step);
-        let Some(plan) = Plan::new(self.model, state, &checks) else {
-            return Drawn::NoSolution;
+        let (checks, rest) = self.split_step(state, group);
+        // Preparing has made the plan of the first step.
+        let kept = self
+            .first
+            .filter(|&(of, _)| std::ptr::eq(of, state))
+            .and_then(|(_, first)| first.plan(group.variables[0]));
+        let made;
+        let plan = match kept {
+            Some(plan) => plan,
+            None => {
+                let Some(plan) = Plan::new(self.model, state, &checks) else {
+                    return Drawn::NoSolution;
+                };
+                made = plan;
+                &made
+            }
         };
+        if rest.is_empty() {
+            return self.planned(state, group, plan);
+        }
         self.work.spend(plan.build_cost());
         let prepared = self.first.filter(|&(of, _)| std::ptr::eq(of, state));
         let prepared = prepared.and_then(|(_, first)| first.split(group.variables[0]));
@@ -586,7 +594,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
                         self.completion(state, plan.variables(), &rest, search_first)
                     })
                 }
-                None => self.candidate(state, &plan, &rest, search_first),
+                None => self.candidate(state, plan, &rest, search_first),
             };
             if let Some(next) = next {
                 match self.next_steps(&next, &rest, choices) {
@@ -674,14 +682,6 @@ impl<'a, C: Choose> Drawing<'a, C> {
             }
         }
         Drawn::Done
-    }
-
-    /// The draw of a group in one step.
-    fn plain(&mut self, state: &Narrowed, group: &Group) -> Drawn {
-        let Some(plan) = Plan::new(self.model, state, group) else {
-            return Drawn::NoSolution;
-        };
-        self.planned(state, group, &plan)
     }
 
     /// The draw of `group` in one step, with its plan.
@@ -781,6 +781,26 @@ impl<'a, C: Choose> Drawing<'a, C> {
 }
 
 impl<C> Drawing<'_, C> {
+    /// What a draw of the variables of `group` that are solved next checks, and the
+    /// variables of the later steps.
+    pub(crate) fn split_step<'g>(
+        &self,
+        state: &Narrowed,
+        group: &'g Group,
+    ) -> (Cow<'g, Group>, Vec<Expr>) {
+        let top = group.variables.iter().map(|&v| self.height(v)).max();
+        let (step, rest): (Vec<Expr>, Vec<Expr>) = group
+            .variables
+            .iter()
+            .partition(|&&v| Some(self.height(v)) == top);
+        let checks = if rest.is_empty() {
+            Cow::Borrowed(group)
+        } else {
+            Cow::Owned(step_group(self.model, state, group, step))
+        };
+        (checks, rest)
+    }
+
     fn height(&self, variable: Expr) -> usize {
         height(self.model, self.heights, variable)
     }
@@ -1011,29 +1031,20 @@ pub(crate) fn pick(choose: &mut impl Choose, weights: impl Iterator<Item = u128>
     unreachable!("the number is below the sum")
 }
 
-/// The split of the first step of `group`, one that orderings and no distribution
-/// solve in steps, of `state`, if the plan of the step hits too rarely.
+/// The split of the first step of a group that orderings and no distribution solve
+/// in steps, of `state`, if `plan`, the plan of what the step `checks`, hits too
+/// rarely.
 pub(crate) fn split_first(
     model: &Model,
-    heights: &[usize],
     state: &Narrowed,
-    group: &Group,
+    checks: &Group,
+    plan: &Plan,
     budget: &mut Budget,
 ) -> Option<Split> {
-    let top = group
-        .variables
-        .iter()
-        .map(|&v| height(model, heights, v))
-        .max();
-    let step: Vec<Expr> = (group.variables.iter().copied())
-        .filter(|&v| Some(height(model, heights, v)) == top)
-        .collect();
-    let checks = step_group(model, state, group, step);
     if checks.unsettled.is_empty() {
         return None;
     }
-    let plan = Plan::new(model, state, &checks)?;
-    match Split::of(model, state, &checks, &plan, budget, step_box) {
+    match Split::of(model, state, checks, plan, budget, step_box) {
         Outcome::Split(split) => Some(split),
         Outcome::Keep | Outcome::NoSolution => None,
     }

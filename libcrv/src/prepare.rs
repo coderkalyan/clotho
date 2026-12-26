@@ -51,6 +51,9 @@ pub(crate) struct First {
     /// For a step without distributions whose plan hits too rarely: the first
     /// variable of its group and the split.
     splits: Vec<(Expr, Split)>,
+    /// For a group of which no distribution acts in the first step, by its first
+    /// variable: the plan of that step.
+    plans: Vec<(Expr, Plan)>,
 }
 
 impl First {
@@ -73,12 +76,20 @@ impl First {
         found.map(|(_, split)| split)
     }
 
+    /// The plan of the first step of the group that begins with `variable`.
+    pub(crate) fn plan(&self, variable: Expr) -> Option<&Plan> {
+        let found = self.plans.iter().find(|(of, _)| *of == variable);
+        found.map(|(_, plan)| plan)
+    }
+
     fn size(&self) -> usize {
         let splits = self.splits.iter().map(|(_, split)| split.size());
+        let plans = self.plans.iter().map(|(_, plan)| plan.size());
         let items = self.items.iter().map(|(_, items)| items.len());
         let tables = self.tables.iter().flat_map(|table| &table.1);
         let tuples = tables.map(|(tuples, _)| tuples.len());
-        items.sum::<usize>() / 4 + tuples.sum::<usize>() + splits.sum::<usize>()
+        let plans = plans.sum::<usize>() + splits.sum::<usize>();
+        plans + items.sum::<usize>() / 4 + tuples.sum::<usize>()
     }
 
     fn new(
@@ -111,10 +122,17 @@ impl First {
             };
             let dists = drawing.due(narrowed, group, choices);
             let Some(&choice) = dists.first() else {
-                let split = steps::split_first(model, call.heights, narrowed, group, splitting);
-                first
-                    .splits
-                    .extend(split.map(|split| (group.variables[0], split)));
+                let (checks, rest) = drawing.split_step(narrowed, group);
+                if let Some(plan) = Plan::new(model, narrowed, &checks) {
+                    // A step with no later one is drawn as a group of one step.
+                    if !rest.is_empty()
+                        && let Some(split) =
+                            steps::split_first(model, narrowed, &checks, &plan, splitting)
+                    {
+                        first.splits.push((group.variables[0], split));
+                    }
+                    first.plans.push((group.variables[0], plan));
+                }
                 continue;
             };
             // A condition, bound or weight that is not decided is drawn first.

@@ -8,8 +8,8 @@ use std::sync::Mutex;
 use super::*;
 use crate::model::{Expr, Model, ModelBuilder, Node};
 use crate::reference::{
-    Answer, Problem, answer, combinations, evaluate_all, for_seeds, group_solutions, operands,
-    require, variable_number,
+    Answer, Problem, SplitMix64, answer, combinations, evaluate_all, for_seeds, group_solutions,
+    operands, require, variable_number,
 };
 use crate::request::Value;
 use crate::settle::{Settled, settle};
@@ -608,4 +608,75 @@ fn work_limit_ends_slow_narrowing() {
     // There is no solution, so both outcomes are right.
     narrow(&model, &[Value::Random; 2], &mut work);
     assert!(work.used() <= 10_000, "{} rule applications", work.used());
+}
+
+/// The groups are those found without what propagation has recorded.
+fn check_groups(model: &Model, narrowed: &Narrowed, description: &str) {
+    let mut fresh = narrowed.clone();
+    fresh.unsettled.fill(None);
+    assert_eq!(narrowed.groups(model), fresh.groups(model), "{description}");
+}
+
+/// Narrowing by more requirements looks only at what has changed. That is enough: a
+/// pass over every expression afterwards, which the first narrowing makes, changes
+/// nothing, and the groups are those found without what propagation has recorded.
+#[test]
+fn a_narrowing_of_what_changed_is_that_of_everything() {
+    let mut required = 0;
+    for seed in 0..1000 {
+        let problem = Problem::generate(seed);
+        let model = &problem.model;
+        let Ok(Settled::Open {
+            values,
+            constraints,
+            ..
+        }) = settle(model, problem.request())
+        else {
+            continue;
+        };
+        // With little work, propagation stops early, and the pass has more to do.
+        for limit in [1, 100, u64::MAX] {
+            let mut work = Budget::new(limit);
+            let Some(mut narrowed) = Narrowed::new(model, &values, &constraints, &mut work) else {
+                continue;
+            };
+            let mut random = SplitMix64(seed);
+            check_groups(model, &narrowed, &problem.description);
+            for _ in 0..8 {
+                let open: Vec<Expr> = model
+                    .variables()
+                    .iter()
+                    .copied()
+                    .filter(|&v| {
+                        values[v.index()] == Value::Random && narrowed.decided(v).is_none()
+                    })
+                    .collect();
+                if open.is_empty() {
+                    break;
+                }
+                let variable = open[random.next() as usize % open.len()];
+                let domain = narrowed.domain(variable).values.clone();
+                let value = domain.nth(random.next() % domain.count() as u64);
+                let only = Domain::only(model.width(variable), Some(value));
+                let mut work = Budget::new(limit);
+                if narrowed
+                    .require(model, variable, &only, &mut work)
+                    .is_none()
+                {
+                    break;
+                }
+                required += 1;
+                check_groups(model, &narrowed, &problem.description);
+                let mut again = narrowed.clone();
+                let mut queue = Queue::new(again.len());
+                assert!(
+                    again.evaluate_decided(model, &mut queue, true).is_some(),
+                    "{}",
+                    problem.description
+                );
+                assert_eq!(again.domains, narrowed.domains, "{}", problem.description);
+            }
+        }
+    }
+    assert!(required > 1000, "{required}");
 }
