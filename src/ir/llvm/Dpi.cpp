@@ -254,10 +254,14 @@ llvm::Value* BodyEmitter::build_dpi_dynarray_desc(const LValue&             lv,
 llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                      a,
                                                     DpiCType                   elem_ct,
                                                     ArgDir                     dir,
+                                                    bool                       allow_zero_copy,
                                                     std::vector<OaWriteBack>&  backs,
                                                     std::vector<llvm::Value*>& heap) {
     const LValue lv = place(a, arg_access(dir)).unguarded();
-    const Type&  at = std::get<Type>(mod_.pool.get(lv.type));
+    const Ref    arr_ref = ir_->tag(a) == Inst::Tag::ArrSlice
+                             ? ir_->extra_data<ArrSlice>(ir_->payload(a).op_extra.extra).slice_type
+                             : lv.type;
+    const Type&  at = std::get<Type>(mod_.pool.get(arr_ref));
     if (at.kind == Type::Kind::DynArray) {
         // LRM 7.5. Packed dynamic arrays are not yet supported.
         return build_dpi_dynarray_desc(lv, elem_ct, dir, backs);
@@ -291,7 +295,7 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                      a
         case DpiCType::Shortint:
         case DpiCType::Int:
         case DpiCType::Longint: {
-            if (!reverse && !leaf.four_state && stride == ew / 8) {
+            if (allow_zero_copy && !reverse && !leaf.four_state && stride == ew / 8) {
                 data       = storage;
                 elem_bytes = ew / 8;
                 is_logic   = 0;
@@ -301,13 +305,18 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                      a
             if (leaf.four_state || stride != ew / 8) {
                 internal_error("internal: DPI open-array named scalar has a non-C layout");
             }
-            auto* buf = dpi_oa_heap_buf(static_cast<uint64_t>(n) * (ew / 8), heap);
+            const uint64_t bytes = static_cast<uint64_t>(n) * (ew / 8);
+            auto*          buf   = dpi_oa_heap_buf(bytes, heap);
             if (pack_in) {
-                b_.CreateCall(
-                  RUNTIME_FN(rt_dpi_oa_reverse_copy),
-                  { buf, b_.getInt32(ew / 8), storage, b_.getInt32(stride), b_.getInt32(n), b_.getInt32(ew / 8) });
+                if (reverse) {
+                    b_.CreateCall(RUNTIME_FN(rt_dpi_oa_reverse_copy),
+                                  { buf, b_.getInt32(ew / 8), storage, b_.getInt32(stride), b_.getInt32(n),
+                                    b_.getInt32(ew / 8) });
+                } else {
+                    b_.CreateMemCpy(buf, llvm::MaybeAlign(), storage, llvm::MaybeAlign(), b_.getInt64(bytes));
+                }
             }
-            marshal    = OaMarshal{ buf, slot, ew, n, nch, false, false, true, true };
+            marshal    = OaMarshal{ buf, slot, ew, n, nch, false, false, reverse, true };
             data       = buf;
             elem_bytes = ew / 8;
             is_logic   = 0;
@@ -340,7 +349,7 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                      a
     }
 
     if (dir != ArgDir::In) {
-        OaWriteBack back = dpi_oa_written(lv, storage, b_.getInt64(storage_.extent(lv.type).bytes));
+        OaWriteBack back = dpi_oa_written(lv, storage, b_.getInt64(storage_.extent(arr_ref).bytes));
         back.leaves      = n;
         back.marshal     = marshal;
         backs.push_back(back);
@@ -427,7 +436,18 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f,
     std::vector<DpiOut>      outs;
     std::vector<OaWriteBack> oa_backs; // open-array out/inout actuals
     std::vector<llvm::Value*>  oa_heap;  // the C copies of open-array actuals, freed after the call
-    size_t                     k = 0;
+    size_t oa_count       = 0;
+    bool   has_scalar_out = false;
+    for (size_t j = 0; j < f.dpi_arg_ctypes.size(); ++j) {
+        const ArgDir d = f.arg_dirs.empty() ? ArgDir::In : f.arg_dirs[j];
+        if (f.dpi_arg_ctypes[j] == DpiCType::OpenArray) {
+            ++oa_count;
+        } else if (d != ArgDir::In) {
+            has_scalar_out = true;
+        }
+    }
+    const bool allow_zero_copy = !f.dpi_context && oa_count <= 1 && !has_scalar_out;
+    size_t     k               = 0;
     for (Index a : ir_->region(ci.args)) {
         const DpiCType ct  = f.dpi_arg_ctypes[k];
         const ArgDir   dir = f.arg_dirs.empty() ? ArgDir::In : f.arg_dirs[k];
@@ -437,7 +457,8 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f,
             argv.push_back(b_.CreateCall(RUNTIME_FN(rt_string_data), { str_of(a) }));
         } else if (ct == DpiCType::OpenArray) {
             // LRM 35.5.6.2.
-            argv.push_back(build_dpi_open_array_desc(a, f.dpi_arg_elem_ctypes[k], dir, oa_backs, oa_heap));
+            argv.push_back(
+              build_dpi_open_array_desc(a, f.dpi_arg_elem_ctypes[k], dir, allow_zero_copy, oa_backs, oa_heap));
         } else if (is_dpi_vec(ct)) {
             llvm::Value* scratch = dpi_vec_alloca(ct, dpi_nchunks(w));
             if (dir == ArgDir::In) {
@@ -503,13 +524,18 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f,
             const OaMarshal& m = *o.marshal;
             if (m.scalar) {
                 const auto stride = static_cast<uint32_t>(layout_of(m.slot).extent().bytes);
-                b_.CreateCall(RUNTIME_FN(rt_dpi_oa_reverse_copy),
-                              { o.data,
-                                b_.getInt32(stride),
-                                m.buf,
-                                b_.getInt32(m.ew / 8),
-                                b_.getInt32(m.n),
-                                b_.getInt32(m.ew / 8) });
+                if (m.reverse) {
+                    b_.CreateCall(RUNTIME_FN(rt_dpi_oa_reverse_copy),
+                                  { o.data,
+                                    b_.getInt32(stride),
+                                    m.buf,
+                                    b_.getInt32(m.ew / 8),
+                                    b_.getInt32(m.n),
+                                    b_.getInt32(m.ew / 8) });
+                } else {
+                    b_.CreateMemCpy(o.data, llvm::MaybeAlign(), m.buf, llvm::MaybeAlign(),
+                                    b_.getInt64(static_cast<uint64_t>(m.n) * (m.ew / 8)));
+                }
             } else {
                 emit_dpi_oa_unpack_ir(m.buf, o.data, m.slot, m.n, m.ew, m.nch, m.has_z, m.is_logic, m.reverse);
             }

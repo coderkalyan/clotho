@@ -1702,6 +1702,7 @@ private:
     llvm::Value* build_dpi_open_array_desc(Index                      a,
                                            DpiCType                   elem_ct,
                                            ArgDir                     dir,
+                                           bool                       allow_zero_copy,
                                            std::vector<OaWriteBack>&  backs,
                                            std::vector<llvm::Value*>& heap);
 

@@ -1431,3 +1431,33 @@ TEST_CASE("a method whose prototype leaves a formal unnamed takes named argument
         endmodule)";
     CHECK(run_capture(src) == "7 5\n");
 }
+
+// #1121 part 2: a large unpacked array passed to a context import or as a slice must
+// copy on the heap rather than allocating a stack temporary in the caller.
+TEST_CASE("DPI import: large context and slice open arrays do not overflow the stack") {
+    constexpr std::string_view ctx_src = R"(
+        module m;
+          import "DPI-C" context function int dpi_oa_count(input logic [7:0] a[]);
+          import "DPI-C" context function int dpi_oa_sum_int(input int a[]);
+          logic [7:0] big[0:4194303];
+          int nums[0:4] = '{10, 20, 30, 40, 50};
+          function automatic int load_ctx(); return dpi_oa_count(big); endfunction
+          initial $display("%0d %0d", load_ctx(), dpi_oa_sum_int(nums[1:3]));
+        endmodule)";
+    CHECK(run_capture(ctx_src) == "4194304 90\n");
+
+    constexpr std::string_view slice_src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_count(input logic [7:0] a[]);
+          import "DPI-C" function void dpi_oa_raw_bump(inout int a[]);
+          logic [7:0] big[0:4194303];
+          int nums[0:4] = '{10, 20, 30, 40, 50};
+          function automatic int load_slice(); return dpi_oa_count(big[0:4194302]); endfunction
+          function automatic int load_int_slice();
+            dpi_oa_raw_bump(nums[1:3]);
+            return nums[0] + nums[1] + nums[2] + nums[3] + nums[4];
+          endfunction
+          initial $display("%0d %0d", load_slice(), load_int_slice());
+        endmodule)";
+    CHECK(run_capture(slice_src) == "4194303 156\n");
+}
