@@ -42,7 +42,8 @@ Code: `src/lower/Types.cpp` (`lower_type`), `src/lower/SystemTasks.cpp` (`append
 
 An out-of-range or x/z-indexed array read, and `pop_front` or `pop_back` on an
 empty queue, yield the value Table 7-1 gives the element type: 0 for a 2-state
-element and x for a 4-state one. A 2-state element never reads as x.
+element and x for a 4-state one. A 2-state element never reads as x. In a constraint such a read
+is an evaluation error instead (note 1142).
 
 Code: `src/ir/llvm/StateLayout.cpp` (`store_slot_default`). Tests: `tests/lrm/packed_and_unpacked_arrays/invalid_constant_index`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_out_of_bounds`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_unknown_index`, `tests/lrm/queues/pop_empty_types`, `tests/lrm/queues/read_invalid_index`.
 
@@ -1586,7 +1587,8 @@ Ruled by the LRM judges (Inferred).
 
 ## 98. x and z bits in signed operands and against reals (11.4.4, 11.4.5, 11.8.4)
 
-- An x bit in a signed operand spoils only what the operator's own clause says it does. With
+- An x bit in a signed operand spoils only what the operator's own clause says it does (in a
+  constraint it is an evaluation error, note 1142). With
   `logic signed [3:0] s = 4'sb1x00;`, `s & 4'sb1010` is `1000`, `|s` is 1, `s >>> 1` is `11x0`,
   `s == 4'sb0000` is 0 and `s + 4'sb0` is `xxxx`. 7.2.1 names "arithmetic and logical operators" as
   two families, so the "nonlogical operation" of 11.8.4 is an arithmetic one. The rule of 11.8.4
@@ -2829,6 +2831,31 @@ Ruled by the LRM judges (Inferred).
   range".
 
 Ruled by the LRM judges (Inferred).
+
+## 1142. Errors and names in constraint blocks (18.3, 18.5, 18.9, 18.11.1)
+
+- An operator that gives x, an index or handle that has no element or object, and an x or z value
+  make an evaluation error in a constraint. Only `&&`, `||`, a false left side of `->` and the
+  unselected arm of `?:` discard it. An error that follows from state alone fails `randomize()`
+  with a run-time error; one that depends on random values only excludes those values
+  (18.3, 18.5.5, 18.5.12, 11.3.5, 11.4.3, 7.4.5). Against it, 18.3 says x "shall result in an
+  error", which could fail the whole call.
+- The condition of `->`, `if` or `?:` must have a value: an error in it is an error of the whole
+  construct, whatever the body is (18.5.12, 11.4.7). So `a -> b` differs from `!a || b` when `a` is
+  an error. A missing associative array element is an error unless the array has a user-specified
+  default (7.8.6, 7.9.11).
+- A constraint holds no x or z, wildcards included: `==?`, `!=?`, `===`, `!==` and wildcard
+  members of `inside` are illegal (18.3, 11.4.13). The mask form `(x & 4'b1010) == 4'b1000` says
+  the same.
+- `h.c.constraint_mode()` acts on the block that the object has under the name, which a derived
+  class may have replaced. `A::c` is A's block, legal for a static one without an object; for a
+  block that the object replaced it is a run-time error (18.5.2, 18.9, 8.23). A replacement may
+  differ in `static` from what it replaces.
+- `randomize(null)` runs the hooks as any call does (18.11.1, 18.6.2), and an implicit prototype
+  that completes a `pure constraint` is an empty block (18.5.1).
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Constraints.cpp`. Tests:
+`tests/lrm/constraint_blocks`.
 
 ## 164. Weights of `randcase` and `randsequence` (18.16, 18.17.1)
 

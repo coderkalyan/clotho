@@ -55,6 +55,7 @@ struct Session {
     uint32_t                                  roots      = 0;       // links that are roots
     uint32_t                                  next_root  = 0;       // the first root the walk has not followed
     uint32_t                                  current    = 0;       // the link of the object being visited
+    uint32_t                                  at         = 0;       // the last index rt_rand_at was asked for
     uint32_t                                  asked      = kNoLink; // the link being checked, if a path is
     bool                                      reached    = true;    // no handle of that path has changed
     bool                                      walk_again = false;
@@ -106,6 +107,7 @@ Session& open_session() {
     s.links.clear();
     s.roots = 0;
     start_walk(s);
+    s.at = 0;
     reset(s.hooked);
     reset(s.left_out);
     reset(s.assigned);
@@ -236,7 +238,8 @@ extern "C" uint64_t rt_rand_rewalk(uint64_t token) {
 }
 
 extern "C" uint64_t rt_rand_at(uint64_t token, uint64_t index) {
-    const Session& s = session(token);
+    Session& s = session(token);
+    s.at       = static_cast<uint32_t>(index);
     return index < s.order.size() ? s.links[s.order[index]].object : 0;
 }
 
@@ -301,6 +304,18 @@ extern "C" void rt_rand_end(uint64_t token) {
 }
 
 namespace rt_internal {
+
+bool rand_in_call(uint64_t token, uint64_t object) {
+    return session(token).visited.contains(object);
+}
+
+uint32_t rand_object_index(uint64_t token) {
+    return session(token).at;
+}
+
+bool rand_claim(uint64_t token, const void* variable) {
+    return session(token).assigned.insert(variable).second;
+}
 
 void rand_reset() {
     g_depth = 0;

@@ -290,13 +290,6 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     uint32_t                     object_rands = 0;
     uint32_t                     static_rands = 0;
     for (const slang::ast::ClassType* k : chain) {
-        if (const slang::ast::Symbol* block = first_constraint_block(*k)) {
-            // TODO: constraint blocks (LRM 18.5) -- step 2, the solver.
-            throw LowerError{ ErrorReason::Unsupported,
-                              "constraint block '" + std::string(block->name) + "' is not supported",
-                              to_source_span(
-                                slang::SourceRange{ block->location, block->location + block->name.size() }) };
-        }
         for (const auto& prop : k->membersOfType<slang::ast::ClassPropertySymbol>()) {
             // A static property (LRM 8.9) is ONE slot shared across all
             // instances, not part of the per-object body — it gets persistent
@@ -361,7 +354,8 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     // A class owns the generator when it has a rand property, or when something can call
     // randomize / srandom / get_randstate / set_randstate on it or on a base of it (a
     // base-typed handle may hold this class's object); see RngClasses.
-    bool owns_rng = !rand.props.empty();
+    rand.blocks   = constraint_blocks(clt);
+    bool owns_rng = !rand.props.empty() || !rand.blocks.empty();
     if (rng_classes_ != nullptr) {
         for (const slang::ast::ClassType* k : chain) {
             owns_rng = owns_rng || rng_classes_->marked.contains(k);
@@ -373,6 +367,10 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         rand.mode_field = block++;
         // One bit per object variable, and one word when there is none.
         rand.mode_words = object_rands / 64 + 1;
+        if (!rand.blocks.empty()) {
+            rand.con_mode_field = block++;
+            rand.con_mode_words = static_cast<uint32_t>(rand.blocks.size() + 63) / 64;
+        }
         for (RandProp& p : rand.props) {
             if (p.cyclic && p.fields) {
                 p.fields->history = block++;
@@ -400,6 +398,9 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         const ir::Ref state_ty = rng_state_type();
         fields.push_back({ "$rand.rng", state_ty, rand.rng_field });
         fields.push_back({ "$rand.mode", word_array_type(rand.mode_words), rand.mode_field });
+        if (!rand.blocks.empty()) {
+            fields.push_back({ "$rand.constraint_mode", word_array_type(rand.con_mode_words), rand.con_mode_field });
+        }
         for (const RandProp& p : rand.props) {
             if (p.cyclic && p.fields) {
                 fields.push_back({ "$rand.randc", state_ty, p.fields->history });

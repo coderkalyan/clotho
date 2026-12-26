@@ -1271,6 +1271,42 @@ uint32_t rt_randc_next(uint64_t* seen, uint32_t nvals, uint64_t* rng);
 
 // -- randomize() sessions (LRM 18.5.8, Randomize.cpp) --
 //
+// ---- Constraint solving (LRM 18, Constraints.cpp) ----
+
+// A constraint of a model, as an invalid one is reported.
+typedef struct rt_crv_constraint {
+    const char*   block;
+    const rt_loc* at;
+} rt_crv_constraint;
+
+// The model of the constraints of one class, emitted by the backend as a constant global
+// whose address identifies it.
+typedef struct rt_crv_model {
+    const uint8_t*           bytes; // crv::Builder::finish
+    uint64_t                 length;
+    const char*              class_name;
+    const rt_crv_constraint* constraints; // one per constraint of the model
+    uint32_t                 constraint_count;
+    uint32_t                 variable_count;
+    uint32_t                 block_count;
+} rt_crv_model;
+
+// One solve: rt_crv_begin, then every block's enable flag and every variable that has a
+// value or is chosen, then rt_crv_solve, then rt_crv_result. `session` is that of the
+// randomize() call, or 0; in one, the values are kept for each of its objects. Returns 1
+// if solved; 0 leaves no values and reports an invalid constraint.
+void     rt_crv_begin(void);
+void     rt_crv_enable(uint32_t block, uint32_t on);
+void     rt_crv_random(uint32_t variable);
+void     rt_crv_put(uint32_t variable, uint64_t value);
+uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, uint64_t* rng);
+uint64_t rt_crv_result(uint64_t session, uint32_t variable);
+// The object whose turn it is solves the static variable `name` at `variable`: fatal if
+// the call assigns it for another object or as an argument too.
+void     rt_crv_claim(uint64_t session, const void* variable, const char* name);
+
+// ---- The session of a randomize() call (Randomize.cpp) ----
+
 // One per call of randomize() that reaches objects through handles or has arguments, and
 // per std::randomize of class handles; the token is its depth among the calls in
 // progress. `key` identifies a random variable of an object: twice its ordinal, plus 1

@@ -1290,6 +1290,20 @@ Index BasicBuilder<I>::rand_ctl(RandOp op, std::span<const Operand> args, Source
 }
 
 template<class I>
+Index BasicBuilder<I>::rand_named(RandOp                   op,
+                                  std::span<const Operand> args,
+                                  std::string_view         bytes,
+                                  Ref                      type,
+                                  SourceLoc                loc) {
+    const ExtraRun<Index> run = add_slice(args);
+    const ExtraIndex      at    = add_bytes(bytes);
+    const ExtraIndex      extra = add_extra(RandInfo{ run, type, op, at, static_cast<uint32_t>(bytes.size()) });
+    const Tag             tag   = type == Ref::Invalid ? Tag::RandCtl : Tag::RandQuery;
+
+    return emit({ tag, InstPayload{ .extra = extra } }, loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::randc_next(Place seen_lv, Place rng_lv, uint32_t nvals, SourceLoc loc) {
     const ExtraIndex extra = add_extra(RandcInfo{ rng_lv.i_, nvals });
     return emit({ Tag::RandcNext, InstPayload{ .op_extra = { seen_lv.i_, extra } } }, loc);

@@ -61,6 +61,11 @@ ir::Index Lowerer::convert_lowered(ir::Index               v,
 
 // Lower an expression as an rvalue, returning the SSA value index.
 ir::Index Lowerer::lower_expr(const Expression& expr, hir::Builder& b) {
+    if (constraint_scope_ != nullptr) {
+        if (const std::optional<ir::Index> v = constraint_scope_->input(expr, b)) {
+            return *v;
+        }
+    }
     const ir::Index v = lower_expr_value(expr, b);
     if (expr.type == nullptr || !expr.type->isIntegral()) {
         if (park_reads_ != nullptr) {
@@ -221,7 +226,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // ambiguous one evaluates both and blends). A speculation-safe arm
             // keeps the branchless select — evaluating the unchosen arm is then
             // unobservable.
-            if (!is_speculation_safe(c.left()) || !is_speculation_safe(c.right())) {
+            if (lowering_constraint_input_ || !is_speculation_safe(c.left()) || !is_speculation_safe(c.right())) {
                 return lower_lazy_conditional(c, pred, b);
             }
             const ir::Index a  = lower_expr(c.left(), b);
@@ -2213,6 +2218,11 @@ ir::Place Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
 
 // Lower an expression as an lvalue: the place it names (no load).
 ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access access) {
+    if (constraint_scope_ != nullptr) {
+        if (const std::optional<ir::Place> p = constraint_scope_->lvalue(expr, b)) {
+            return *p;
+        }
+    }
     const ir::SourceLoc l = loc(expr);
     switch (expr.kind) {
         case ExpressionKind::Assignment:
@@ -2486,6 +2496,11 @@ ir::Index Lowerer::packed_bit_index(const ElementSelectExpression& es, hir::Buil
 // symbol is one of the current function's locals, else a module Signal (which
 // a function may also reference directly). signal_of fails loudly if unknown.
 ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::SourceLoc l) {
+    if (constraint_scope_ != nullptr) {
+        if (const std::optional<ir::Place> p = constraint_scope_->variable_place(vs, b)) {
+            return *p;
+        }
+    }
     if (sva_sampled_) {
         // Inside a sampled assertion atom (LRM 16.5): an assertion expression
         // reads the value each variable held before this time step's updates,

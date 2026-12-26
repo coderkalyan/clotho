@@ -1,0 +1,3 @@
+group distinct: 1
+a[0] can be the excluded value: 1
+a[1] can equal a[2]: 1
