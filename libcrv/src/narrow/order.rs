@@ -82,69 +82,41 @@ pub(super) fn contradicts(model: &Model, narrowed: &Narrowed) -> bool {
 }
 
 /// Whether a strict one of the `links`, each from, to and whether it is strict, is on
-/// a circle: both of its ends are then in one strongly connected component (R. Tarjan,
-/// "Depth-first search and linear graph algorithms", 1972).
+/// a circle: its start can then be reached from its end.
 fn has_strict_circle(links: &[(Expr, Expr, bool)]) -> bool {
-    let mut ends: Vec<usize> = links
-        .iter()
-        .flat_map(|&(from, to, _)| [from.index(), to.index()])
-        .collect();
-    ends.sort_unstable();
-    ends.dedup();
-    let vertex = |expr: Expr| ends.binary_search(&expr.index()).expect("an end");
     let mut edges: Vec<(usize, usize)> = links
         .iter()
-        .map(|&(from, to, _)| (vertex(from), vertex(to)))
+        .map(|&(from, to, _)| (from.index(), to.index()))
         .collect();
     edges.sort_unstable();
-    // Where the edges of each vertex start.
-    let start: Vec<usize> = (0..=ends.len())
-        .map(|v| edges.partition_point(|&(from, _)| from < v))
-        .collect();
-
-    const NONE: usize = usize::MAX;
-    let (mut order, mut low) = (vec![NONE; ends.len()], vec![0; ends.len()]);
-    let mut component = vec![NONE; ends.len()];
-    let mut open = Vec::new();
-    // The path of the search: each vertex with its next edge.
-    let mut path = Vec::new();
-    let mut visited = 0;
-    for root in 0..ends.len() {
-        if order[root] != NONE {
-            continue;
-        }
-        path.push((root, start[root]));
-        while let Some(&(at, edge)) = path.last() {
-            if order[at] == NONE {
-                (order[at], low[at]) = (visited, visited);
-                visited += 1;
-                open.push(at);
-            }
-            if edge < start[at + 1] {
-                path.last_mut().expect("the vertex at hand").1 += 1;
-                let to = edges[edge].1;
-                if order[to] == NONE {
-                    path.push((to, start[to]));
-                } else if component[to] == NONE {
-                    low[at] = low[at].min(order[to]);
-                }
-                continue;
-            }
-            path.pop();
-            if let Some(&(parent, _)) = path.last() {
-                low[parent] = low[parent].min(low[at]);
-            }
-            if low[at] == order[at] {
-                while let Some(member) = open.pop() {
-                    component[member] = at;
-                    if member == at {
-                        break;
-                    }
-                }
-            }
-        }
+    let ends = edges.iter().map(|&(from, to)| from.max(to) + 1);
+    let ends = ends.max().unwrap_or(0);
+    // Where the edges of each end start.
+    let mut starts = vec![0; ends + 1];
+    for &(from, _) in &edges {
+        starts[from + 1] += 1;
     }
-    links
-        .iter()
-        .any(|&(from, to, strict)| strict && component[vertex(from)] == component[vertex(to)])
+    for at in 0..ends {
+        starts[at + 1] += starts[at];
+    }
+    // For each end, the last search that came to it.
+    let mut seen = vec![usize::MAX; ends];
+    let mut left = Vec::new();
+    let strict = links.iter().filter(|link| link.2);
+    strict.enumerate().any(|(search, &(from, to, _))| {
+        left.clear();
+        left.push(to.index());
+        seen[to.index()] = search;
+        while let Some(at) = left.pop() {
+            if at == from.index() {
+                return true;
+            }
+            for &(_, next) in &edges[starts[at]..starts[at + 1]] {
+                if std::mem::replace(&mut seen[next], search) != search {
+                    left.push(next);
+                }
+            }
+        }
+        false
+    })
 }
