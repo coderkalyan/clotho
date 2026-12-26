@@ -74,11 +74,11 @@ inline std::string backend_error(std::string_view source) {
     return out;
 }
 
-// Checks that `source` lowers, that the backend refuses it, and that what it writes to stderr
-// contains `needle`.
-inline void check_backend_rejected(std::string_view source, std::string_view needle) {
+// Checks that `source` lowers and that the backend refuses it, and that what it writes to stderr
+// starts with `diagnostic`: the location, the message and its code.
+inline void check_backend_rejected(std::string_view source, std::string_view diagnostic) {
     const std::string err = backend_error(source);
-    CHECK_MESSAGE(err.find(needle) != std::string::npos, err);
+    CHECK_MESSAGE(err.starts_with(diagnostic), err);
 }
 
 // Runs `source`, which must compile, and returns its stdout.

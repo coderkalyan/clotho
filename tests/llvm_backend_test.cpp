@@ -38,7 +38,7 @@
 #include "ir/Module.h"
 
 using namespace clotho;
-using test::backend_error;
+using test::check_backend_rejected;
 using test::run_capture;
 
 namespace {
@@ -6073,10 +6073,8 @@ TEST_CASE("a design the backend refuses is reported where it is refused") {
         CAPTURE(d.body);
         std::string body(d.body);
         body.erase(body.find("refused: "), std::string_view("refused: ").size());
-        const std::string source   = "module m;\n" + body + "\nendmodule\n";
-        const std::string err      = backend_error(source);
-        const std::string expected = "source:2:" + std::to_string(body.find(d.at) + 1) +
-                                     ": error: " + std::string(d.message) + " [unsupported-construct]\n";
-        CHECK_MESSAGE(err.starts_with(expected), err, expected);
+        check_backend_rejected("module m;\n" + body + "\nendmodule\n",
+                               "source:2:" + std::to_string(body.find(d.at) + 1) +
+                                 ": error: " + std::string(d.message) + " [unsupported-construct]\n");
     }
 }
