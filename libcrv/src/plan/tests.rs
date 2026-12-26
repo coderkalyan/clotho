@@ -162,7 +162,8 @@ fn check_group(
     group: &Group,
     description: &str,
 ) -> Option<usize> {
-    let mut buffer = vec![None; model.nodes().len()];
+    // What another plan left in the buffer must not matter.
+    let mut buffer = vec![Some(1); model.nodes().len()];
     let Some(plan) = Plan::new(model, narrowed, group) else {
         let solutions = group_solutions(model, narrowed, group);
         assert!(solutions.is_empty(), "{description}");
@@ -1325,4 +1326,48 @@ fn a_window_may_have_a_state_value_in_its_terms() {
         let plan = Plan::new(&model, &narrowed, group).expect("values to draw");
         assert_eq!((plan.computed(), plan.bound()), (1, Some(8 * 3)), "{state}");
     }
+}
+
+/// The quotient has no value, so no step writes it and every try has to: a value left
+/// in the buffer by another plan would satisfy the constraint.
+#[test]
+fn a_try_writes_undefined_constants() {
+    let width = Width::new(3).unwrap();
+    let bit = Width::new(1).unwrap();
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let [a, b, x] = [(); 3].map(|()| m.variable(width).expr());
+    let [s, c] = [(); 2].map(|()| m.variable(bit).expr());
+    let zero = m.constant(width, 0);
+    let divisor_is_zero = m.equal(b, zero);
+    let quotient = m.divide_unsigned(a, b);
+    let chosen = m.select(s, quotient, x);
+    let five = m.constant(width, 5);
+    let is_five = m.equal(chosen, five);
+    let either = m.logical_or(c, is_five);
+    m.constraint(block, divisor_is_zero);
+    m.constraint(block, either);
+    let model = m.finish();
+    let request = Request {
+        values: &[Value::Random; 5],
+        enabled: &[true],
+    };
+    let narrowed = narrow(&model, request).expect("there are solutions");
+    let groups = narrowed.groups(&model);
+    let group = groups.iter().find(|group| group.variables.contains(&x));
+    let group = group.expect("a group of x");
+    assert_eq!(group.variables, [x, s, c]);
+    // `c` holds, or `x` is chosen and is 5.
+    let solutions: Vec<Vec<u64>> = (0..8)
+        .flat_map(|x| (0..2).flat_map(move |s| (0..2).map(move |c| vec![x, s, c])))
+        .filter(|each| each[2] == 1 || (each[1] == 0 && each[0] == 5))
+        .collect();
+    let mut buffer = vec![Some(5); model.nodes().len()];
+    let plan = Plan::new(&model, &narrowed, group).expect("values to draw");
+    let tree = walk(|decisions| {
+        plan.attempt(&model, &mut buffer, decisions)
+            .then(|| plan.values(&buffer).collect::<Vec<_>>())
+    })
+    .expect("a small tree");
+    check_tree(&tree, &solutions, 32).unwrap();
 }

@@ -93,14 +93,13 @@ enum Step {
 /// What one try of a group does.
 ///
 /// A try works in a buffer with one value for each expression of the model, at its
-/// [`Expr::index`], `None` if undefined. All plans of a model can share it, also
-/// plans for different narrowings whose tries alternate: a try reads only what it has
-/// written itself.
+/// [`Expr::index`], `None` if undefined. All plans of a model can share a buffer,
+/// because a try reads only what it has written itself.
 #[derive(Clone, Debug)]
 pub(crate) struct Plan {
     variables: Vec<Expr>,
-    /// The operands with one possibility, which every try writes first, as they are
-    /// the same in every solution but no step writes them.
+    /// The operands with one possibility, written at the start of every try. A step
+    /// that also evaluates one of them misses unless it gets the same value.
     constants: Vec<(usize, Option<u64>)>,
     /// In the order they run.
     steps: Vec<Step>,
@@ -128,8 +127,9 @@ impl Plan {
         &self.variables
     }
 
-    /// One try. `true`: [`values`](Self::values) is a solution of the group, until
-    /// another try uses `buffer`. The `model` is the one the plan was made for.
+    /// One try. `true`: [`values`](Self::values) gives a solution of the group; the
+    /// next try that uses `buffer` overwrites it. The `model` is the one the plan was
+    /// made for.
     pub(crate) fn attempt(
         &self,
         model: &Model,
