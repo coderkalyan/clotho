@@ -12,8 +12,8 @@ disagrees is a bug unless the decision here is changed first.
   leaks the abandoned frames and leaves any runtime global caught mid-update;
   (c) forced the test harness to run `$finish` designs in a child process
   (`tests/Subprocess.h`). glibc/Darwin only worked by not walking handlers.
-- Compensating at the *next* run's start (`rt_run_init`, `nba_arr_reset`,
-  `intra_reset`) repairs the following run rather than leaving a clean one;
+- Compensating at the *next* run's start (`rt_run_init`, `rt_nba_reset`)
+  repairs the following run rather than leaving a clean one;
   both seams now exist, but `$finish` should itself leave a clean state.
 
 ## Protocol

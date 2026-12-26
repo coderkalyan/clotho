@@ -1412,8 +1412,8 @@ bool Lowerer::intra_nb_target_path(const Expression& e) {
                 // SIGNAL and the handle picks which INSTANCE's storage it names,
                 // so the record cannot re-derive the destination at commit from
                 // the representative instance's static address. It carries the
-                // resolved destination pointer and instance context instead
-                // (SignalSlot::intra_ptr), captured when the statement executes
+                // resolved destination pointer and instance context instead,
+                // captured when the statement executes
                 // -- which is not a convenience but the rule, LRM 10.4.2: "If
                 // variable_lvalue requires an evaluation, such as an index
                 // expression, class handle, or virtual interface reference, it
@@ -1476,7 +1476,7 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const Assign
         const RepeatedEventControl& rec = tc.as<RepeatedEventControl>();
         evt = &rec.event;
         // A count that leaves no repeat construct (const_repeat_count) must not reach
-        // the record: its countdown is a uint32_t that rt_intra_event_fire decrements
+        // the record: its countdown is a uint32_t that rt_nba_trigger decrements
         // to zero, so 0 would wait 2**32 occurrences.
         const ir::Ref cty = rec.expr.type->isFloating() ? make_int_type(64, false) : lower_type(*rec.expr.type);
         const std::optional<uint64_t> n = const_repeat_count(rec.expr);

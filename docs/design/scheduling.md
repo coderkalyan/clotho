@@ -135,6 +135,10 @@ in the order they were made. An assignment to a variable that `<= @(...)` or `->
 waits for is stored as a record too: its place among the other updates decides the order
 of what it releases, and shadows are copied in no particular order.
 
+`q <= #5 v` and `q <= @(e) v` also make a record when they run, but it waits for the delay
+or the event before it joins the others. `->> e` makes a record that triggers the event
+instead of changing a variable.
+
 ## Delays
 
 `#5` registers a timer for the current time plus 5 and waits. Timers are kept in a

@@ -164,8 +164,6 @@ milestones its shapes fall in:
     queue or dynamic-array member, and the timed form onto one with any container member.
   - [ ] **Conditional RHS over a whole aggregate in a timed form** (9.4.5) — refused.
   - [ ] **Indexed array-slice target in a timed form** (`a[i +: n] <= #5 x`) — refused.
-  - [ ] **Runtime-offset select of a very wide vector as a timed target** — needs a heap-side
-    record payload; also refused for a plain NBA to a vector that takes a timed one.
   - [ ] **Class property target** — `c.x <= v` and an unqualified `x <= v` inside a method, of
     any type including `string`, are refused; staging is keyed by signal and an object body
     has none.

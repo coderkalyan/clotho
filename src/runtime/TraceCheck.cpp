@@ -11,7 +11,7 @@
 //
 // Built only with CLOTHO_EXTRA_ASSERTS. It includes Trace.h and the standard library and
 // nothing of the code it checks: lists come from the IR facts the backend reports at each
-// park, causes from what fired, never from the buckets or the ready lists, which are the
+// park, causes from what fired, never from the buckets or the log, which are the
 // speedups under test.
 
 #ifdef CLOTHO_EXTRA_ASSERTS
@@ -305,11 +305,14 @@ struct EWatch {
     uint64_t  arm;
 };
 
-// A `->>` linked onto the pend chain and not yet triggered.
+// A `->>` whose update is created and not yet performed.
 struct Pend {
     uintptr_t obj;
     uint64_t  tick;
     uint32_t  region;
+    // As Upd's.
+    uint64_t moment;
+    uint64_t arm;
 };
 
 // What the last write of a storage did, by the checker's own reading of its bits (R7), and in which
@@ -427,12 +430,10 @@ struct Checker {
     bool                 in_pass     = false;
     uint32_t             pass_region = 0;
     // The updates created and not applied, in creation order: the first `split` are the ones the
-    // pass in progress began with. `keys` are the planes they write, the first `sorted_keys` of
-    // them sorted by address.
+    // pass in progress began with. `keys` are the planes they write, sorted by address.
     std::vector<Upd>     pending;
     size_t               split = 0;
     std::vector<Key>     keys;
-    size_t               sorted_keys = 0;
     // `<= #d` and `<= @e` records armed and not yet released, by record, and the order they were
     // armed in.
     AddrMap<Upd>         armed;
@@ -441,7 +442,7 @@ struct Checker {
     // last occurrence of whose control has come and that nothing has created yet.
     AddrMap<std::vector<EWatch>> ewatch;
     std::vector<EWatch>          rel_owed;
-    // The `->>` linked and not yet triggered, oldest first.
+    // The `->>` created and not yet triggered, oldest first.
     std::deque<Pend>     pends;
     // The word buffers of retired updates, so that a design that stages an update every cycle
     // allocates none.
@@ -669,8 +670,8 @@ const char* path_name(uint32_t p) {
     switch (p) {
         case RT_TRACE_NBA_BLOCK: return "plain NBA (block shadow)";
         case RT_TRACE_NBA_ARRAY: return "plain NBA (array element or interface member record)";
-        case RT_TRACE_NBA_AGG: return "plain NBA (aggregate leaf record)";
-        case RT_TRACE_NBA_ZERO: return "`<= #0`";
+        case RT_TRACE_NBA_AGG:
+            return "plain NBA (aggregate leaf record)";
         case RT_TRACE_NBA_TIMER: return "`<= #d` released by its timer";
         case RT_TRACE_NBA_EVENT: return "`<= @e` released by its event";
     }
@@ -1252,11 +1253,12 @@ bool skips(const Upd& u) {
     return (u.site->flags & (RT_TRACE_NBA_GATED | RT_TRACE_NBA_OPAQUE)) != 0;
 }
 
-// Within each run of consecutive updates from `from` on that share a release moment, order them by
-// the order their statements armed them: updates created at one moment are performed in the order
-// their statements executed (LRM_NOTES 51). Every other update is a moment of its own.
-void sort_moments(std::vector<Upd>& v, size_t from) {
-    for (size_t i = from; i < v.size();) {
+// Within each run of consecutive updates that share a release moment, order them by the order their
+// statements armed them: updates created at one moment are performed in the order their statements
+// executed (LRM_NOTES 51). Every other update is a moment of its own.
+template<typename List>
+void sort_moments(List& v) {
+    for (size_t i = 0; i < v.size();) {
         size_t j = i + 1;
         if (v[i].moment != 0) {
             while (j < v.size() && v[j].moment == v[i].moment) {
@@ -1274,30 +1276,11 @@ void sort_moments(std::vector<Upd>& v, size_t from) {
     }
 }
 
-// The key of the plane at `dst` in the pass in progress, made (and its bytes read) when no update
-// of the pass has named it yet. A word two updates name with different widths is not compared.
-uint32_t key_index(uintptr_t dst, uint32_t bits, bool skip) {
-    const auto first = g.keys.begin();
-    const auto mid   = first + static_cast<std::ptrdiff_t>(g.sorted_keys);
-    auto       found = std::lower_bound(first, mid, dst, [](const Key& k, uintptr_t d) { return k.dst < d; });
-    if (found == mid || found->dst != dst) {
-        found = std::find_if(mid, g.keys.end(), [dst](const Key& k) { return k.dst == dst; });
-    }
-    if (found != g.keys.end() && found->dst == dst) {
-        if (skip || found->bits != bits) {
-            found->skip = true;
-        }
-        return static_cast<uint32_t>(found - first);
-    }
-    g.keys.push_back(Key{ dst, bits, skip, {} });
-    read_plane(dst, bits, g.keys.back().base);
-    return static_cast<uint32_t>(g.keys.size() - 1);
-}
-
 // The pass begins: the updates created so far are the ones it must apply, in creation order, and
 // the planes they write are read as they are now.
 void begin_pass() {
-    sort_moments(g.pending, 0);
+    sort_moments(g.pending);
+    sort_moments(g.pends);
     g.split = g.pending.size();
     g.keys.clear();
     for (const Upd& u : g.pending) {
@@ -1320,11 +1303,12 @@ void begin_pass() {
     for (Key& k : g.keys) {
         read_plane(k.dst, k.bits, k.base);
     }
-    g.sorted_keys = g.keys.size();
     for (Upd& u : g.pending) {
         for (int p = 0; p < 2; ++p) {
             if (u.dst[p] != 0) {
-                u.key[p] = key_index(u.dst[p], u.bits(p), skips(u));
+                const auto key = std::lower_bound(
+                  g.keys.begin(), g.keys.end(), u.dst[p], [](const Key& k, uintptr_t d) { return k.dst < d; });
+                u.key[p] = static_cast<uint32_t>(key - g.keys.begin());
             }
         }
     }
@@ -1337,145 +1321,67 @@ struct Ent {
     uint8_t  plane;
 };
 
-// The words of one plane that the updates give in creation order: the ones created before the pass
-// began (`ents` from `e` up to `m`), then the ones released during it up to `upto` (to `f`).
-std::vector<uint64_t> expected_plane(const Key& k, const std::vector<Ent>& ents, size_t e, size_t m, size_t upto) {
-    std::vector<uint64_t> cur = k.base;
-    for (size_t t = e; t < upto; ++t) {
-        (void)m;
-        apply_plane(cur, g.pending[ents[t].idx], ents[t].plane);
-    }
-    return cur;
-}
-
-void fail_order(const Key& k, const std::vector<Ent>& ents, size_t e, size_t m, size_t f, const std::vector<uint64_t>& mem) {
+void fail_order(const Key&                   k,
+                const std::vector<Ent>&      ents,
+                size_t                       e,
+                size_t                       f,
+                const std::vector<uint64_t>& want,
+                const std::vector<uint64_t>& mem) {
     const std::string who = signal_text(reinterpret_cast<const void*>(k.dst)) + (ents[e].plane == 0 ? "" : " (z word)");
     std::string what;
     appendf(what, "after the NBA pass at tick %llu, ", static_cast<unsigned long long>(g.now));
     what += who + " does not hold what its updates give in creation order";
     std::string cause = "the pass began with " + hex_text(k.base) + " and ended with " + hex_text(mem) +
-                        "; the updates created before it began give " + hex_text(expected_plane(k, ents, e, m, m));
-    if (m < f) {
-        cause += ", and with the ones released during it " + hex_text(expected_plane(k, ents, e, m, f));
-    }
+                        "; the updates created before it began give " + hex_text(want);
     cause += "\n    its updates, in creation order:";
     for (size_t t = e; t < f; ++t) {
         appendf(cause, "\n      %zu. ", t - e + 1);
         cause += upd_text(g.pending[ents[t].idx]);
-        cause += t >= m ? " (released during the pass)" : "";
     }
     fail("R12.1", what, 0, cause);
 }
 
 // The pass ends: each plane an update writes must hold what the updates that were created before
-// the pass began give, applied in creation order, followed by a prefix of the ones released during
-// it, which the commit of their own site may or may not have reached. The ones it did not reach stay
-// pending for the next pass (B42).
+// the pass began give, applied in creation order. The ones released during it wait for the next (B42).
 void settle_pass() {
     std::vector<Upd>& pend = g.pending;
-    sort_moments(pend, g.split);
-    std::vector<Ent> ents;
-    ents.reserve(pend.size() * 2);
-    for (uint32_t i = 0; i < pend.size(); ++i) {
+    std::vector<Ent>  ents;
+    ents.reserve(g.split * 2);
+    for (uint32_t i = 0; i < g.split; ++i) {
         for (int p = 0; p < 2; ++p) {
             if (pend[i].dst[p] != 0) {
                 ents.push_back(Ent{ pend[i].key[p], i, static_cast<uint8_t>(p) });
             }
         }
     }
-    std::sort(ents.begin(), ents.end(), [](const Ent& a, const Ent& b) { return a.key != b.key ? a.key < b.key : a.idx < b.idx; });
-    // What each plane of each update released during the pass says of whether the pass applied it:
-    // the plane holds what the updates give with it (applied) or without it (not applied), or the
-    // same either way, because the update changed nothing there.
-    std::vector<uint8_t>  forced_applied(pend.size(), 0);
-    std::vector<uint8_t>  forced_not(pend.size(), 0);
-    // The update released during the pass before it on the same plane, or -1.
-    std::vector<int32_t>  before(pend.size() * 2, -1);
+    std::sort(ents.begin(), ents.end(), [](const Ent& a, const Ent& b) {
+        return a.key != b.key ? a.key < b.key : a.idx < b.idx;
+    });
     std::vector<uint64_t> cur;
     std::vector<uint64_t> mem;
     for (size_t e = 0; e < ents.size();) {
-        size_t f = e;
-        while (f < ents.size() && ents[f].key == ents[e].key) {
-            ++f;
-        }
         const Key& k = g.keys[ents[e].key];
-        size_t     m = e;
-        while (m < f && ents[m].idx < g.split) {
-            ++m;
-        }
-        if (k.skip) {
-            e = f;
-            continue;
-        }
-        cur = k.base;
-        for (size_t t = e; t < m; ++t) {
-            apply_plane(cur, pend[ents[t].idx], ents[t].plane);
-        }
-        read_plane(k.dst, k.bits, mem);
-        // The counts of the updates released during the pass that the plane's bytes are consistent
-        // with: the least and the most.
-        long least = -1;
-        long most  = -1;
-        if (cur == mem) {
-            least = most = 0;
-        }
-        for (size_t t = m; t < f; ++t) {
-            apply_plane(cur, pend[ents[t].idx], ents[t].plane);
-            if (cur == mem) {
-                most = static_cast<long>(t - m) + 1;
-                least = least < 0 ? most : least;
+        size_t     f = e;
+        cur          = k.base;
+        for (; f < ents.size() && ents[f].key == ents[e].key; ++f) {
+            if (!k.skip) {
+                apply_plane(cur, pend[ents[f].idx], ents[f].plane);
             }
         }
-        if (least < 0) {
-            fail_order(k, ents, e, m, f, mem);
-            return;
-        }
-        for (size_t t = m; t < f; ++t) {
-            const long     v = static_cast<long>(t - m);
-            const uint32_t i = ents[t].idx;
-            forced_applied[i] = forced_applied[i] != 0 || least > v ? 1 : 0;
-            forced_not[i]     = forced_not[i] != 0 || most <= v ? 1 : 0;
-            if (t > m) {
-                before[static_cast<size_t>(i) * 2 + ents[t].plane] = static_cast<int32_t>(ents[t - 1].idx);
+        if (!k.skip) {
+            read_plane(k.dst, k.bits, mem);
+            if (cur != mem) {
+                fail_order(k, ents, e, f, cur, mem);
+                return;
             }
         }
         e = f;
     }
-    // Decided in creation order: an update was applied unless a plane shows it was not, or an update
-    // before it on a plane it names was not (the commit applies updates in creation order); an update
-    // that no plane tells either way was applied, which only a no-op can be.
-    std::vector<uint8_t> applied(pend.size(), 1);
-    for (size_t i = g.split; i < pend.size(); ++i) {
-        bool can = true;
-        for (int p = 0; p < 2; ++p) {
-            const int32_t b = before[i * 2 + static_cast<size_t>(p)];
-            can             = can && (b < 0 || applied[static_cast<size_t>(b)] != 0);
-        }
-        if (forced_applied[i] != 0 && forced_not[i] != 0) {
-            fail("R12.3", std::string("an update was applied to one plane of its target and not to the other: ") + upd_text(pend[i]), 0,
-                 "");
-            return;
-        }
-        if (forced_applied[i] != 0 && !can) {
-            fail("R12.3",
-                 std::string("an update was applied while an update created before it for the same plane was not: ") + upd_text(pend[i]),
-                 0, "");
-            return;
-        }
-        applied[i] = forced_not[i] == 0 && can ? 1 : 0;
-    }
-    std::vector<Upd> next;
-    for (size_t i = 0; i < pend.size(); ++i) {
-        if (i >= g.split && applied[i] == 0) {
-            next.push_back(std::move(pend[i]));
-        } else {
-            retire(pend[i]);
-        }
-    }
-    pend.swap(next);
+    const auto released = pend.begin() + static_cast<std::ptrdiff_t>(g.split);
+    std::for_each(pend.begin(), released, [](Upd& u) { retire(u); });
+    pend.erase(pend.begin(), released);
     g.split = 0;
     g.keys.clear();
-    g.sorted_keys = 0;
 }
 
 // The first inertial record that fired and waits for its site's commit, for a report.
@@ -2163,7 +2069,6 @@ extern "C" void rt_trace_begin(void) {
     g.pending.clear();
     g.split = 0;
     g.keys.clear();
-    g.sorted_keys = 0;
     g.arm_seq     = 0;
     g.pends.clear();
     g.watch.clear();
@@ -3227,7 +3132,7 @@ extern "C" void rt_trace_nba_create(const rt_trace_nba_site* site, void* dst0, v
     if (site->name != nullptr) {
         g.names.at(reinterpret_cast<uintptr_t>(dst0)) = site->name;
     }
-    if (path != RT_TRACE_NBA_BLOCK && path != RT_TRACE_NBA_ARRAY && path != RT_TRACE_NBA_AGG && path != RT_TRACE_NBA_ZERO) {
+    if (path != RT_TRACE_NBA_BLOCK && path != RT_TRACE_NBA_ARRAY && path != RT_TRACE_NBA_AGG) {
         fail("R12.3", "an update that a statement executes carries the path of a timed update", 0, "");
         return;
     }
@@ -3369,24 +3274,13 @@ extern "C" void rt_trace_nba_release(const void* rec, uint32_t path, uint32_t mo
     record(Ev::Release, u.dst[0], 0, nullptr, static_cast<uint8_t>(path), 0, u.site);
     u.tick   = g.now;
     u.region = g.region;
-    // One wheel tick is one moment; an occurrence of an event is the scheduler's own number.
-    u.moment = path == RT_TRACE_NBA_TIMER ? (uint64_t{ 1 } << 62) | g.slot_no : (uint64_t{ 2 } << 62) | moment;
+    u.moment = moment;
     if (g.finished) {
         fail("R24.1", "an NBA update was created after $finish: code of the finishing thread, or of something it woke, ran on", 0,
              "created: " + upd_text(u));
         return;
     }
     g.pending.push_back(std::move(u));
-    if (g.in_pass) {
-        // Created while the pass applies the others: the planes it names are read before anything of
-        // the pass changes them, which only a word the pass already named could have.
-        Upd& made = g.pending.back();
-        for (int p = 0; p < 2; ++p) {
-            if (made.dst[p] != 0) {
-                made.key[p] = key_index(made.dst[p], made.bits(p), skips(made));
-            }
-        }
-    }
 }
 
 extern "C" void rt_trace_nba_pass(uint32_t begin, uint32_t region) {
@@ -3438,11 +3332,10 @@ extern "C" void rt_trace_nba_pass(uint32_t begin, uint32_t region) {
     begin_pass();
 }
 
-extern "C" void rt_trace_pend(const void* obj) {
-    if (g.halted) {
+extern "C" void rt_trace_pend(const void* obj, uint32_t arm, uint32_t moment) {
+    if (g.halted || !g.counted) {
         return;
     }
-    touch_run();
     ++g.run.pends;
     ++g.total.pends;
     const uintptr_t o = reinterpret_cast<uintptr_t>(obj);
@@ -3452,15 +3345,7 @@ extern "C" void rt_trace_pend(const void* obj) {
              "event " + signal_text(obj));
         return;
     }
-    for (const Pend& p : g.pends) {
-        if (p.obj == o) {
-            std::string cause = "event " + signal_text(obj);
-            appendf(cause, " pended at tick %llu", static_cast<unsigned long long>(p.tick));
-            fail("R20.2", "a `->>` links an event that is already on the pend chain: the chain would loop", 0, cause);
-            return;
-        }
-    }
-    g.pends.push_back(Pend{ o, g.now, g.region });
+    g.pends.push_back(Pend{ .obj = o, .tick = g.now, .region = g.region, .moment = moment, .arm = arm });
 }
 
 extern "C" void rt_trace_trigger(const void* obj, uint32_t kind) {

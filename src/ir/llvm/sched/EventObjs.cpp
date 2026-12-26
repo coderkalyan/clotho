@@ -39,109 +39,31 @@ llvm::Value* BodyEmitter::event_obj_for(Signal sig) {
     return event_obj_of(load_event_handle(sig));
 }
 
-// The design's one thunk for `->> #d e`. On timer expiry, pends the event for the NBA region
-// (LRM 15.5.1). Defined in root and reached through sym() to avoid cross-module global references.
-llvm::Function* DesignEmitter::event_delay_thunk() {
-    if (decls_.event_delay_thunk == nullptr) {
-        InRoot in_root(*this);
-        BodyEmitter(*this).build_event_delay_thunk();
+llvm::Constant* DesignEmitter::event_commit() {
+    if (!design_uses_nb_events_) {
+        return llvm::ConstantPointerNull::get(raw_ptr_ty());
     }
-    return sym(decls_.event_delay_thunk);
+    if (decls_.event_commit == nullptr) {
+        InRoot in_root(*this);
+        BodyEmitter(*this).build_event_commit();
+    }
+    return sym(decls_.event_commit);
 }
 
-void BodyEmitter::build_event_delay_thunk() {
-    auto* ptr  = raw_ptr_ty();
-    auto* fnty = llvm::FunctionType::get(b_.getVoidTy(), { ptr, ptr }, false);
-    decls_.event_delay_thunk =
-      llvm::Function::Create(fnty, llvm::Function::InternalLinkage, "clotho.ev_delay", env_->llmod);
-    b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", decls_.event_delay_thunk));
-    emit_event_pend_guarded(b_.CreateCall(RUNTIME_FN(rt_event_timer_take), { decls_.event_delay_thunk->getArg(0) }));
-    b_.CreateRetVoid();
-}
-
-// Link an event object onto the NBA pending chain (LRM 15.5.1) unless already on it.
-// `next_pend` doubles as the on-chain marker: linked stores the next pointer, unlinked stores null.
-void BodyEmitter::emit_event_pend_guarded(llvm::Value* handle) {
-    auto* fn   = b_.GetInsertBlock()->getParent();
-    auto* pend = llvm::BasicBlock::Create(ctx_, "evpend.live", fn);
-    auto* skip = llvm::BasicBlock::Create(ctx_, "evpend.null", fn);
-    b_.CreateCondBr(b_.CreateICmpNE(handle, b_.getInt64(0)), pend, skip);
-    b_.SetInsertPoint(pend);
-    emit_event_pend(event_obj_live(handle));
-    b_.CreateBr(skip);
-    b_.SetInsertPoint(skip);
-}
-
-void BodyEmitter::emit_event_pend(llvm::Value* obj) {
-    auto* ptr  = llvm::PointerType::getUnqual(ctx_);
-    auto* null = llvm::ConstantPointerNull::get(ptr);
-    auto* fn   = b_.GetInsertBlock()->getParent();
-    auto* link = llvm::BasicBlock::Create(ctx_, "evpend.link", fn);
-    auto* done = llvm::BasicBlock::Create(ctx_, "evpend.done", fn);
-
-    llvm::Value* pendp = event_field<&rt_event::pending>(obj);
-    b_.CreateCondBr(b_.CreateICmpEQ(b_.CreateLoad(b_.getInt8Ty(), pendp), b_.getInt8(0)), link, done);
-
-    b_.SetInsertPoint(link);
-    b_.CreateStore(b_.getInt8(1), pendp);
-    llvm::Value* headp = design_.sym(design_.sched_state_.event_pend_head_gv);
-    b_.CreateStore(b_.CreateLoad(ptr, headp), event_field<&rt_event::next_pend>(obj));
-    b_.CreateStore(obj, headp);
-    emit_trace_pend(obj);
-    b_.CreateBr(done);
-    b_.SetInsertPoint(done);
-    (void)null;
-}
-
-// Drain the NBA pending chain: fire each `->> e` staged this instant in statement order
-// (LRM 15.5.1). The chain links newest first, so it is reversed before the walk.
-// before the walk. Reads `next` before firing, because a waiter woken by the fire may
-// itself `->>` another event -- that link goes onto the (now empty) head and is drained
-// by the NBA region's next pass, which is the deferral LRM 15.5.1 asks for.
-void BodyEmitter::emit_event_pend_drain(llvm::Value* wheel) {
-    auto* ptr   = llvm::PointerType::getUnqual(ctx_);
-    auto* null  = llvm::ConstantPointerNull::get(ptr);
-    auto* fn    = b_.GetInsertBlock()->getParent();
-    auto* flip  = llvm::BasicBlock::Create(ctx_, "evpend.flip", fn);
-    auto* relnk = llvm::BasicBlock::Create(ctx_, "evpend.relink", fn);
-    auto* head  = llvm::BasicBlock::Create(ctx_, "evpend.walk", fn);
-    auto* body  = llvm::BasicBlock::Create(ctx_, "evpend.fire", fn);
-    auto* done  = llvm::BasicBlock::Create(ctx_, "evpend.drained", fn);
-
-    llvm::Value* headp  = design_.sym(design_.sched_state_.event_pend_head_gv);
-    llvm::Value* newest = b_.CreateLoad(ptr, headp);
-    b_.CreateStore(null, headp);
-    auto* entry = b_.GetInsertBlock();
-    b_.CreateBr(flip);
-
-    b_.SetInsertPoint(flip);
-    llvm::PHINode* cur          = b_.CreatePHI(ptr, 2);
-    llvm::PHINode* oldest_first = b_.CreatePHI(ptr, 2);
-    cur->addIncoming(newest, entry);
-    oldest_first->addIncoming(null, entry);
-    b_.CreateCondBr(b_.CreateICmpNE(cur, null), relnk, head);
-
-    b_.SetInsertPoint(relnk);
-    llvm::Value* older = b_.CreateLoad(ptr, event_field<&rt_event::next_pend>(cur));
-    b_.CreateStore(oldest_first, event_field<&rt_event::next_pend>(cur));
-    cur->addIncoming(older, relnk);
-    oldest_first->addIncoming(cur, relnk);
-    b_.CreateBr(flip);
-
-    b_.SetInsertPoint(head);
-    llvm::PHINode* n = b_.CreatePHI(ptr, 2);
-    n->addIncoming(oldest_first, flip);
-    b_.CreateCondBr(b_.CreateICmpNE(n, null), body, done);
-
-    b_.SetInsertPoint(body);
-    llvm::Value* next = b_.CreateLoad(ptr, event_field<&rt_event::next_pend>(n));
-    b_.CreateStore(null, event_field<&rt_event::next_pend>(n));
-    b_.CreateStore(b_.getInt8(0), event_field<&rt_event::pending>(n));
-    emit_event_fire(n, wheel, RT_TRACE_TRIGGER_NB);
-    n->addIncoming(next, b_.GetInsertBlock());
-    b_.CreateBr(head);
-
-    b_.SetInsertPoint(done);
+// As rt_nba_kind::commit. The runtime fills the records, whose owner is the event.
+void BodyEmitter::build_event_commit() {
+    auto* ptr           = raw_ptr_ty();
+    auto* fn            = llvm::Function::Create(llvm::FunctionType::get(ptr, { ptr, ptr }, false),
+                                                 llvm::Function::InternalLinkage,
+                                                 "clotho.nba.event",
+                                                 env_->llmod);
+    decls_.event_commit = fn;
+    b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn));
+    auto*        rec_ty = rt_mirror_literal<rt_nba_rec>();
+    llvm::Value* rec    = fn->getArg(0);
+    llvm::Value* event = b_.CreateLoad(ptr, b_.CreateStructGEP(rec_ty, rec, rt_types::field_index<&rt_nba_rec::owner>));
+    emit_event_fire(event, design_.sym(design_.sched_state_.wheel_gv), RT_TRACE_TRIGGER_NB);
+    b_.CreateRet(b_.CreateConstInBoundsGEP1_32(rec_ty, rec, 1));
 }
 
 // Stamp the event object's trigger time and wake every waiter on its list.
@@ -167,9 +89,7 @@ void BodyEmitter::emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t
     b_.CreateCondBr(b_.CreateICmpNE(id, b_.getInt32(0)), ctrl, done);
     b_.SetInsertPoint(ctrl);
     // One occurrence of the event is one release moment for the records it matures.
-    if (design_.design_uses_intra_event_objs_) {
-        b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
-    }
+    b_.CreateCall(RUNTIME_FN(rt_nba_moment), {});
     emit_trigger_fire(b_.CreateOr(id, b_.getInt32(RT_TRIG_EVENT)));
     b_.CreateBr(done);
     b_.SetInsertPoint(done);

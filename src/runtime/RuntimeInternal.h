@@ -32,6 +32,7 @@
 #include <new>
 #include <queue>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -653,34 +654,30 @@ extern std::vector<std::string> g_plusargs;
 
 size_t shortest_double(char* out, double d);
 
-// ---- The log of nonblocking updates (Scheduler.cpp) ----
+// ---- The nonblocking updates (Scheduler.cpp) ----
 //
-// Calls `visit` on every record of the log, oldest first.
-void nba_log_visit(void (*visit)(rt_nba_rec* rec));
+// Calls `visit` on every record that is a root: those in the log, oldest first, and those that
+// wait for a delay or for an edge of a variable.
+void nba_visit(void (*visit)(rt_nba_rec* rec));
 
 // ---- Event objects the runtime keeps alive (Scheduler.cpp) ----
 //
-// Calls `visit` on every event handle held where the collector does not scan: the
-// NBA pending chain, the `->> #d e` timers, the `->> @(x) e` subscriptions on a
-// signal and the events a dump watches. The collector marks each as a root.
+// Calls `visit` on every event handle held where the collector does not scan: the chain of
+// event_pend and the events a dump watches. The collector marks each as a root.
 void event_gc_roots(void (*visit)(void* handle));
 
-// What waits on an event object is reachable only while that event is: the event a
-// `->> @(e) f` would trigger, and the value a `x <= @(e) v` staged. For every
-// control event `reached` accepts, calls `visit` on the first and `scan` on the
-// record of the second. Marking one of them can make another control reachable, so
-// the collector repeats this until it marks nothing.
-void event_gc_waiting(bool (*reached)(void* handle), void (*visit)(void* handle),
-                      void (*scan)(const uint8_t* base, uint64_t bytes));
+// An update that waits for event objects alone is reachable only while one of them is. Calls
+// `visit` on the records that wait for an event `reached` accepts. Marking what they hold can make
+// another event reachable, so the collector repeats this until it marks nothing.
+void event_gc_waiting(bool (*reached)(void* handle), void (*visit)(rt_nba_rec* rec));
 
 // Called once marking is complete: drops what waits on a control event `reached`
 // rejects, which nothing can trigger again.
 void event_gc_release_dead(bool (*reached)(void* handle));
 
-// Trigger the event object `handle` as `->> e` does (LRM 15.5.1): link it onto the NBA
-// pending chain, whose drain fires it. The store-for-store twin of what
-// ir/llvm/Events.cpp emits (emit_event_pend), for the one trigger that does not come
-// from generated code: the collector clearing a weak reference a `wait` reads.
+// Links the event object `handle` onto the chain of events that the collection in progress
+// triggers: those a `wait` for a weak reference it clears reads. The generated code of the
+// safepoint triggers them once it is done (ir/llvm/GcEmit.cpp).
 void event_pend(void* handle);
 
 // Keep `e` alive for the rest of the run. The dump points at its trigger tick.

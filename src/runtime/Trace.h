@@ -219,13 +219,11 @@ enum {
     RT_TRACE_NBA_ARRAY = 1,
     // The record of an aggregate leaf (log_bits).
     RT_TRACE_NBA_AGG = 2,
-    // A `<= #0` record, created when its statement executes.
-    RT_TRACE_NBA_ZERO = 3,
-    // A `<= #d` record, created when its timer fires.
-    RT_TRACE_NBA_TIMER = 4,
+    // A `<= #d` record, created when its timer fires; without a delay, when its statement executes.
+    RT_TRACE_NBA_TIMER = 3,
     // A `<= @e` record, created when its event occurs.
-    RT_TRACE_NBA_EVENT = 5,
-    RT_TRACE_NBA_PATHS = 6,
+    RT_TRACE_NBA_EVENT = 4,
+    RT_TRACE_NBA_PATHS = 5,
     // The target can be forced or procedurally assigned (StoreNbGated): its commit may drop
     // the update, which is R14's to judge, so its bytes are not compared.
     RT_TRACE_NBA_GATED = 0x100,
@@ -250,7 +248,7 @@ enum {
     // write-back ($fgets, $sscanf, $fread, ...), a call's output or `ref` bracket at its return.
     RT_TRACE_CHG_STORE = 0,
     // The commit of an NBA: a block's shadow, an array element or interface member record, a
-    // timed record (emit_block_commit_body, emit_log_commit_fn, emit_intra_commit).
+    // timed record (emit_block_commit_body, emit_log_commit_fn).
     RT_TRACE_CHG_COMMIT = 1,
     // A store through the wide-select path, which compares the words around its offset.
     RT_TRACE_CHG_WINDOW = 2,
@@ -483,7 +481,7 @@ void rt_trace_once(uint32_t kind);
 // Re-NBA regions are the passes of rt_trace_nba_pass.
 void rt_trace_region(uint32_t region);
 
-// A nonblocking update is created when its statement executes: a plain NBA, and a `<= #0`.
+// A nonblocking update is created when its statement executes: a plain NBA.
 // `dst0` and `dst1` are the addresses of the target's planes (`dst1` null: no z word);
 // `val0`, `mask0`, `val1` and `mask1` are the update's bits and the bits it writes, in the
 // planes' own layout and positioned at the target's bit offset, as word buffers of the
@@ -506,16 +504,17 @@ void rt_trace_nba_stage(const void* rec, uint64_t ticks, const rt_trace_nba_site
 void rt_trace_nba_event(const void* rec, uint32_t count, const void* x, uint32_t edge);
 
 // A timer or an occurrence of an event releases `rec`: `path` is RT_TRACE_NBA_TIMER or
-// RT_TRACE_NBA_EVENT, and `moment` the scheduler's number for the occurrences that released
-// records together (zero for a timer: a wheel tick is one moment).
+// RT_TRACE_NBA_EVENT, and `moment` the scheduler's number for the moment, a wheel tick or an occurrence
+// of an event, that releases records together (zero: one of its own).
 void rt_trace_nba_release(const void* rec, uint32_t path, uint32_t moment);
 
 // The NBA or Re-NBA commit begins (`begin` nonzero) or ends; `region` is RT_TRACE_REG_NBA or
 // RT_TRACE_REG_RE_NBA.
 void rt_trace_nba_pass(uint32_t begin, uint32_t region);
 
-// A `->>` links event object `obj` onto the nonblocking pend chain.
-void rt_trace_pend(const void* obj);
+// A `->>` creates the update that triggers event object `obj`. `moment` is that of a record's
+// release, as for rt_trace_nba_release, and `arm` orders the statements of one moment.
+void rt_trace_pend(const void* obj, uint32_t arm, uint32_t moment);
 
 // Event object `obj` triggers: RT_TRACE_TRIGGER_NOW or RT_TRACE_TRIGGER_NB.
 void rt_trace_trigger(const void* obj, uint32_t kind);
@@ -534,8 +533,8 @@ void rt_trace_inertial_decide(uint32_t idx, uint32_t same_pending, uint32_t same
 // of its site, so that its update will be applied; otherwise it is dropped.
 void rt_trace_inertial_fire(const void* rec, uint32_t current);
 
-// The commit of the record's site applies `rec`, a record the site's ready list held (any record of any
-// intra-assignment site comes through here; the ones that are not inertial are none of this event's).
+// The update of `rec` was performed (any record that waited comes through here; the ones that are not
+// inertial are none of this event's).
 void rt_trace_inertial_applied(const void* rec);
 
 // A store wrote the state signal of an override: a variable's `force_site` or `assign_site`, or the

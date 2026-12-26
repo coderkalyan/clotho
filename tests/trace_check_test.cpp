@@ -459,9 +459,8 @@ TEST_CASE("trace check: a run starts clean and the counts only grow") {
 
 namespace {
 
-// The statements: a plain NBA, a `<= #0`, a `<= #d` and a `<= @e`, each to a 32-bit 2-state target.
+// The statements: a plain NBA, a `<= #d` and a `<= @e`, each to a 32-bit 2-state target.
 const rt_trace_nba_site kBlock{ "design.sv:5:3", "q", RT_TRACE_NBA_BLOCK, 32, 0 };
-const rt_trace_nba_site kZero{ "design.sv:6:3", "q", RT_TRACE_NBA_ZERO, 32, 0 };
 const rt_trace_nba_site kTimer{ "design.sv:7:3", "q", RT_TRACE_NBA_TIMER, 32, 0 };
 const rt_trace_nba_site kEvent{ "design.sv:8:3", "q", RT_TRACE_NBA_EVENT, 32, 0 };
 // A forced target: the commit may drop its update.
@@ -540,8 +539,16 @@ TEST_CASE("trace check: a zero delay and a plain NBA to one target commit in the
             rt_trace_begin();
             q = 0;
             rt_trace_region(RT_TRACE_REG_ACTIVE);
-            nba_put(zero_first != 0 ? kZero : kBlock, &q, 1);
-            nba_put(zero_first != 0 ? kBlock : kZero, &q, 2);
+            const auto put = [](bool zero, uint32_t value) {
+                if (!zero) {
+                    nba_put(kBlock, &q, value);
+                    return;
+                }
+                nba_arm(&rec1, kTimer, &q, value, 0);
+                rt_trace_nba_release(&rec1, RT_TRACE_NBA_TIMER, 0);
+            };
+            put(zero_first != 0, 1);
+            put(zero_first == 0, 2);
             nba_begin();
             // The later statement wins; a commit in the other order leaves the earlier one's value.
             q = right != 0 ? 2 : 1;
@@ -611,7 +618,7 @@ TEST_CASE("trace check: updates released by different occurrences commit in the 
 
 // B42: `x <= #1 1; x <= @(posedge x) 0;`. The commit of the first update raises the edge the second
 // waits for, and the record that releases is created while the pass applies the first.
-TEST_CASE("trace check: an update released during a pass is applied in it or in the next, and never lost (B42)") {
+TEST_CASE("trace check: an update released during a pass is applied in the next, and never lost (B42)") {
     const auto start = [] {
         rt_trace_begin();
         q = 0;
@@ -625,7 +632,6 @@ TEST_CASE("trace check: an update released during a pass is applied in it or in 
         rt_trace_nba_release(&rec2, RT_TRACE_NBA_EVENT, 3);
     };
 
-    // Released by the commit's own wake, after its site counted its records: the next pass applies it.
     start();
     nba_end();
     CHECK(rt_trace_halted() == 0);
@@ -636,7 +642,7 @@ TEST_CASE("trace check: an update released during a pass is applied in it or in 
     rt_trace_slot_end();
     CHECK(rt_trace_halted() == 0);
 
-    // The fix reverted: the ready list is freed with the record on it, and no second pass comes.
+    // Its record is lost, and no second pass comes.
     start();
     nba_end();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
@@ -646,7 +652,7 @@ TEST_CASE("trace check: an update released during a pass is applied in it or in 
     CHECK(has(rt_trace_report(), "still unapplied when the slot ends"));
     CHECK(has(rt_trace_report(), "design.sv:8:3"));
 
-    // Released before its site counted its records: the same pass applies it.
+    // The pass that released it also applied it.
     rt_trace_begin();
     q = 0;
     nba_arm(&rec1, kTimer, &q, 1);
@@ -658,8 +664,7 @@ TEST_CASE("trace check: an update released during a pass is applied in it or in 
     rt_trace_nba_release(&rec2, RT_TRACE_NBA_EVENT, 3);
     q = 0;
     nba_end();
-    rt_trace_slot_end();
-    CHECK(rt_trace_halted() == 0);
+    CHECK(rule() == "R12.1");
 }
 
 TEST_CASE("trace check: updates to the bits of one word compose, and an update the commit lost is flagged") {
@@ -827,8 +832,8 @@ TEST_CASE("trace check: ->> events trigger in an NBA pass, in the order they wer
     rt_trace_totals(&before);
     rt_trace_begin();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
-    rt_trace_pend(&ev1);
-    rt_trace_pend(&ev2);
+    rt_trace_pend(&ev1, 0, 0);
+    rt_trace_pend(&ev2, 0, 0);
     nba_begin();
     rt_trace_trigger(&ev1, RT_TRACE_TRIGGER_NB);
     rt_trace_trigger(&ev2, RT_TRACE_TRIGGER_NB);
@@ -843,7 +848,7 @@ TEST_CASE("trace check: ->> events trigger in an NBA pass, in the order they wer
     // `->` triggers at once, wherever, and leaves a pend owed.
     rt_trace_begin();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
-    rt_trace_pend(&ev1);
+    rt_trace_pend(&ev1, 0, 0);
     rt_trace_trigger(&ev1, RT_TRACE_TRIGGER_NOW);
     CHECK(rt_trace_halted() == 0);
     rt_trace_slot_end();
@@ -852,7 +857,7 @@ TEST_CASE("trace check: ->> events trigger in an NBA pass, in the order they wer
     // The Reactive set's `->>` trigger in its Re-NBA region.
     rt_trace_begin();
     rt_trace_region(RT_TRACE_REG_REACTIVE);
-    rt_trace_pend(&ev1);
+    rt_trace_pend(&ev1, 0, 0);
     rt_trace_nba_pass(1, RT_TRACE_REG_RE_NBA);
     rt_trace_trigger(&ev1, RT_TRACE_TRIGGER_NB);
     rt_trace_nba_pass(0, RT_TRACE_REG_RE_NBA);
@@ -865,8 +870,8 @@ TEST_CASE("trace check: ->> events trigger in an NBA pass, in the order they wer
 TEST_CASE("trace check: ->> events that trigger out of the order they were pended are flagged (B41)") {
     rt_trace_begin();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
-    rt_trace_pend(&ev1);
-    rt_trace_pend(&ev2);
+    rt_trace_pend(&ev1, 0, 0);
+    rt_trace_pend(&ev2, 0, 0);
     nba_begin();
     rt_trace_trigger(&ev2, RT_TRACE_TRIGGER_NB);
     CHECK(rule() == "R20.2");
@@ -889,7 +894,7 @@ TEST_CASE("trace check: a ->> that triggers outside an NBA pass is flagged (B21)
     CHECK(rule() == "R20.1");
 }
 
-TEST_CASE("trace check: a ->> trigger needs a pend, and a ->> is pended once") {
+TEST_CASE("trace check: a ->> trigger needs a pend, and each ->> triggers once") {
     rt_trace_begin();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
     nba_begin();
@@ -898,14 +903,20 @@ TEST_CASE("trace check: a ->> trigger needs a pend, and a ->> is pended once") {
     CHECK(has(rt_trace_report(), "no statement pended"));
 
     rt_trace_begin();
-    rt_trace_pend(&ev1);
-    rt_trace_pend(&ev1);
-    CHECK(rule() == "R20.2");
+    rt_trace_region(RT_TRACE_REG_ACTIVE);
+    rt_trace_pend(&ev1, 0, 0);
+    rt_trace_pend(&ev1, 0, 0);
+    nba_begin();
+    rt_trace_trigger(&ev1, RT_TRACE_TRIGGER_NB);
+    rt_trace_trigger(&ev1, RT_TRACE_TRIGGER_NB);
+    nba_end();
+    rt_trace_slot_end();
+    CHECK(rt_trace_halted() == 0);
 
     // Pended and never triggered by the end of the slot.
     rt_trace_begin();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
-    rt_trace_pend(&ev1);
+    rt_trace_pend(&ev1, 0, 0);
     rt_trace_slot_end();
     CHECK(rule() == "R20.3");
     CHECK(has(rt_trace_report(), "still untriggered when the slot ends"));
@@ -970,7 +981,7 @@ TEST_CASE("trace check: after $finish nothing stores, stages, triggers or wakes 
     CHECK(rule() == "R24.1");
     after_finish([] { nba_arm(&rec1, kTimer, &q, 1); });
     CHECK(rule() == "R24.1");
-    after_finish([] { rt_trace_pend(&ev1); });
+    after_finish([] { rt_trace_pend(&ev1, 0, 0); });
     CHECK(rule() == "R24.1");
     after_finish([] { rt_trace_trigger(&ev1, RT_TRACE_TRIGGER_NOW); });
     CHECK(rule() == "R24.1");
@@ -988,7 +999,7 @@ TEST_CASE("trace check: the finals run after $finish, and what the finishing slo
     rt_trace_begin();
     rt_trace_region(RT_TRACE_REG_ACTIVE);
     nba_put(kBlock, &q, 1);
-    rt_trace_pend(&ev1);
+    rt_trace_pend(&ev1, 0, 0);
     rt_trace_finish();
     rt_trace_region(RT_TRACE_REG_FINAL);
     rt_trace_spawn(&proc_a, &kProcess, nullptr);

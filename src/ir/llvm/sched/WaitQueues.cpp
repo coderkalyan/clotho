@@ -930,9 +930,9 @@ void BodyEmitter::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm:
         when(has(bit), label, emit);
     };
     if (design_.sched_state_.event_net_triggers) {
-        b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
+        b_.CreateCall(RUNTIME_FN(rt_nba_moment), {});
     } else if (!design_.trigger_id_.empty()) {
-        wake(7u << PortLayout::mask_trig, false, "moment", [&] { b_.CreateCall(RUNTIME_FN(rt_intra_moment), {}); });
+        wake(7u << PortLayout::mask_trig, false, "moment", [&] { b_.CreateCall(RUNTIME_FN(rt_nba_moment), {}); });
     }
     for (const uint32_t e : { static_cast<uint32_t>(Edge::Any), static_cast<uint32_t>(Edge::Positive),
                               static_cast<uint32_t>(Edge::Negative) }) {
@@ -1072,14 +1072,13 @@ void BodyEmitter::service_change_notify(const LValue& lv,
     }
 }
 
-// Start a release moment when a change satisfies an edge that some `<= @(...)` control lists.
-// Records commit in statement execution order, not in the order Any/Pos/Neg buckets are scanned.
+// A change that satisfies an edge with a trigger is one moment: what it releases is performed in the
+// order the statements executed, whatever the order of the triggers below (LRM_NOTES 51).
 void BodyEmitter::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon) {
     // The change of an event net is the change of its operand.
     if (design_.sched_state_.event_net_target[static_cast<uint32_t>(sig)]) {
         return;
     }
-    const auto&  listed = design_.facts_.releases_update[static_cast<uint32_t>(sig)];
     llvm::Value* hit    = nullptr;
     const auto   add    = [&](Edge e, llvm::Value* fact) {
         if (fact == nullptr) {
@@ -1088,7 +1087,7 @@ void BodyEmitter::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon
         if (canon) {
             fact = b_.CreateAnd(
               fact, b_.CreateICmpNE(port_trigger_id(sig, static_cast<uint32_t>(e)), b_.getInt32(no_id)));
-        } else if (!listed[static_cast<uint32_t>(e)]) {
+        } else if (design_.trigger_id(sig, static_cast<uint32_t>(e)) < 0) {
             return;
         }
         hit = hit != nullptr ? b_.CreateOr(hit, fact) : fact;
@@ -1107,7 +1106,7 @@ void BodyEmitter::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon
     auto* cont = llvm::BasicBlock::Create(ctx_, "moment.cont", fn);
     b_.CreateCondBr(hit, body, cont);
     b_.SetInsertPoint(body);
-    b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
+    b_.CreateCall(RUNTIME_FN(rt_nba_moment), {});
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
 }
@@ -1120,28 +1119,7 @@ void BodyEmitter::fire_event_trigger(Signal sig, uint32_t edge) {
 }
 
 void BodyEmitter::emit_trigger_fire(llvm::Value* trig_id) {
-    b_.CreateCall(RUNTIME_FN(rt_intra_event_fire), { trig_id });
-    // Detached `->> @(x) e` subscriptions are pended, not fired (LRM 15.5.1).
-    if (!design_.design_uses_detached_events_) {
-        return;
-    }
-    auto* i32  = b_.getInt32Ty();
-    auto* fn   = b_.GetInsertBlock()->getParent();
-    auto* head = llvm::BasicBlock::Create(ctx_, "evdet.head", fn);
-    auto* body = llvm::BasicBlock::Create(ctx_, "evdet.body", fn);
-    auto* done = llvm::BasicBlock::Create(ctx_, "evdet.done", fn);
-    llvm::Value* n     = b_.CreateCall(RUNTIME_FN(rt_event_detach_fire), { trig_id });
-    auto* entry = b_.GetInsertBlock();
-    b_.CreateBr(head);
-    b_.SetInsertPoint(head);
-    auto* idx = b_.CreatePHI(i32, 2);
-    idx->addIncoming(b_.getInt32(0), entry);
-    b_.CreateCondBr(b_.CreateICmpULT(idx, n), body, done);
-    b_.SetInsertPoint(body);
-    emit_event_pend_guarded(b_.CreateCall(RUNTIME_FN(rt_event_detach_ready), { idx }));
-    idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), b_.GetInsertBlock());
-    b_.CreateBr(head);
-    b_.SetInsertPoint(done);
+    b_.CreateCall(RUNTIME_FN(rt_nba_trigger), { trig_id });
 }
 
 llvm::Value* BodyEmitter::wait_base(WaitPart part, Signal sig, uint32_t edge) {

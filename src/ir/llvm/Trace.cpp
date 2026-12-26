@@ -725,17 +725,6 @@ void BodyEmitter::emit_trace_nba_pass(bool begin, uint32_t region) {
 #endif
 }
 
-void BodyEmitter::emit_trace_pend(llvm::Value* obj) {
-#ifdef CLOTHO_EXTRA_ASSERTS
-    if (!trace_on()) {
-        return;
-    }
-    b_.CreateCall(RUNTIME_FN(rt_trace_pend), { obj });
-#else
-    (void)obj;
-#endif
-}
-
 void BodyEmitter::emit_trace_trigger(llvm::Value* obj, uint32_t kind) {
 #ifdef CLOTHO_EXTRA_ASSERTS
     if (!trace_on()) {

@@ -9,9 +9,10 @@
 // before that must reach the net before that. The scan of an operand's waiters therefore
 // evaluates the net itself, through its thunk entry, where it queues any other waiter.
 //
-// Two kinds of operation tell the waiters before the whole change is made: one on a container
-// tells them first, and the NBA region commits one signal after another. Both hold the
-// evaluation until they are done (event_net_hold); no process runs in between.
+// An operation on a container tells the waiters before the change is made, so it holds the
+// evaluation until it is done. The NBA region holds it as well, since its updates are of one
+// moment for the processes, none of which runs before it is over. But a net that releases an
+// update is evaluated after each update (docs/LRM_NOTES.md, note 51).
 //
 // The wake word of an event net always has kEventNet set, which the scan reads as already
 // queued, so a design's other wakes cost what they cost without event nets.
@@ -22,6 +23,7 @@ namespace {
 
 constexpr uint64_t kEventNet     = uint64_t{ 1 } << 63;
 constexpr uint64_t kEventNetBusy = uint64_t{ 1 } << 62; // held or being evaluated
+constexpr uint64_t kEventNetInPass = uint64_t{ 1 } << 61; // evaluated during a pass
 
 } // namespace
 
@@ -32,6 +34,7 @@ bool DesignEmitter::needs_no_thread(uint32_t k) const {
 void DesignEmitter::classify_event_nets() {
     const auto all = mod_.processes();
     sched_state_.event_net.assign(all.size(), false);
+    sched_state_.event_net_in_pass.assign(all.size(), false);
     sched_state_.event_net_target.assign(mod_.signals().size(), false);
     sched_state_.n_event_nets       = 0;
     sched_state_.event_net_triggers = false;
@@ -50,9 +53,10 @@ void DesignEmitter::classify_event_nets() {
         ++sched_state_.n_event_nets;
         for (const Signal s : facts_.processes[k].body.writes) {
             sched_state_.event_net_target[static_cast<uint32_t>(s)] = true;
-            sched_state_.event_net_triggers =
-              sched_state_.event_net_triggers ||
-              std::ranges::any_of(trigger_id_[static_cast<uint32_t>(s)], [](int32_t id) { return id >= 0; });
+            if (nba_.releases(s)) {
+                sched_state_.event_net_in_pass[k] = true;
+                sched_state_.event_net_triggers   = true;
+            }
         }
     }
 }
@@ -128,8 +132,12 @@ const EventNetFns& BodyEmitter::event_net_fns() {
         // waiting for that change.
         b.CreateCondBr(b.CreateICmpNE(b.CreateAnd(word, b.getInt64(kEventNetBusy)), b.getInt64(0)), done, idle);
         b.SetInsertPoint(idle);
-        b.CreateStore(b.getInt64(kEventNet | kEventNetBusy), wake);
-        b.CreateCondBr(b.CreateICmpNE(b.CreateLoad(i32, hold), b.getInt32(0)), put, now);
+        b.CreateStore(b.CreateOr(word, b.getInt64(kEventNetBusy)), wake);
+        llvm::Value* const by =
+          b.CreateSelect(b.CreateICmpNE(b.CreateAnd(word, b.getInt64(kEventNetInPass)), b.getInt64(0)),
+                         b.getInt32(static_cast<uint32_t>(NetHold::Change)),
+                         b.getInt32(~0u));
+        b.CreateCondBr(b.CreateICmpNE(b.CreateAnd(b.CreateLoad(i32, hold), by), b.getInt32(0)), put, now);
         b.SetInsertPoint(put);
         llvm::Value* const t = b.CreateLoad(i32, tail);
         b.CreateStore(wake, slot_at(b, t));
@@ -137,14 +145,14 @@ const EventNetFns& BodyEmitter::event_net_fns() {
         b.CreateBr(done);
         b.SetInsertPoint(now);
         emit_event_net_call(b, wake);
-        b.CreateStore(b.getInt64(kEventNet), wake);
+        b.CreateStore(word, wake);
         b.CreateBr(done);
         b.SetInsertPoint(done);
         b.CreateRetVoid();
     }
 
-    // release(): the operation that held the nets is done.
-    fns.release = fn({}, "clotho.event_net.release");
+    // release(by): that hold is over.
+    fns.release = fn({ i32 }, "clotho.event_net.release");
     {
         LlvmBuilder b(block(fns.release, "entry"));
         auto* const some = block(fns.release, "some");
@@ -152,12 +160,13 @@ const EventNetFns& BodyEmitter::event_net_fns() {
         auto* const one  = block(fns.release, "one");
         auto* const done = block(fns.release, "done");
         const auto  left = [&] { return b.CreateICmpNE(b.CreateLoad(i32, head), b.CreateLoad(i32, tail)); };
-        b.CreateStore(b.getInt32(0), hold);
-        b.CreateCondBr(left(), some, done);
+        llvm::Value* const still = b.CreateAnd(b.CreateLoad(i32, hold), b.CreateNot(fns.release->getArg(0)));
+        b.CreateStore(still, hold);
+        b.CreateCondBr(b.CreateAnd(b.CreateICmpEQ(still, b.getInt32(0)), left()), some, done);
         b.SetInsertPoint(some);
         if (design_.sched_state_.event_net_triggers) {
             ModuleEnv* const home = std::exchange(env_, &root_env_);
-            b.CreateCall(RUNTIME_FN(rt_intra_moment), {});
+            b.CreateCall(RUNTIME_FN(rt_nba_moment), {});
             env_ = home;
         }
         b.CreateBr(loop);
@@ -168,13 +177,9 @@ const EventNetFns& BodyEmitter::event_net_fns() {
         llvm::Value* const wake = b.CreateLoad(ptr, slot_at(b, h));
         b.CreateStore(b.CreateAdd(h, b.getInt32(1)), head);
         emit_event_net_call(b, wake);
-        b.CreateStore(b.getInt64(kEventNet), wake);
+        b.CreateStore(b.CreateAnd(b.CreateLoad(sched_word_ty(), wake), b.getInt64(~kEventNetBusy)), wake);
         b.CreateBr(loop);
         b.SetInsertPoint(done);
-        // The expression of a net may call a function that holds and releases, which leaves
-        // nothing for the loop above.
-        b.CreateStore(b.getInt32(0), head);
-        b.CreateStore(b.getInt32(0), tail);
         b.CreateRetVoid();
     }
     return fns;
@@ -193,38 +198,47 @@ void BodyEmitter::emit_event_net_visit(llvm::Value* wake, llvm::Value* old, llvm
     b_.SetInsertPoint(no);
 }
 
-// Event nets are not evaluated from here until emit_event_net_release.
-void BodyEmitter::emit_event_net_hold() {
+void BodyEmitter::emit_event_net_hold(NetHold by) {
     if (design_.sched_state_.n_event_nets == 0) {
         return;
     }
     event_net_fns();
-    b_.CreateStore(b_.getInt32(1), design_.sym(design_.sched_state_.event_net_hold_gv));
+    llvm::Value* hold = design_.sym(design_.sched_state_.event_net_hold_gv);
+    b_.CreateStore(b_.CreateOr(b_.CreateLoad(b_.getInt32Ty(), hold), b_.getInt32(static_cast<uint32_t>(by))), hold);
 }
 
-void BodyEmitter::emit_event_net_release() {
+void BodyEmitter::emit_event_net_release(NetHold by) {
     if (design_.sched_state_.n_event_nets == 0) {
         return;
     }
-    b_.CreateCall(event_net_fns().release->getFunctionType(), design_.sym(event_net_fns().release), {});
+    b_.CreateCall(event_net_fns().release->getFunctionType(),
+                  design_.sym(event_net_fns().release),
+                  { b_.getInt32(static_cast<uint32_t>(by)) });
 }
 
 // In the seed, before any process is queued: gives each net the value its expression has after
 // the declaration initializers, which is not an event (LRM 6.8), and marks its wake word.
-void BodyEmitter::emit_event_net_seed(const std::vector<llvm::Constant*>& nets) {
+void BodyEmitter::emit_event_net_seed(const std::vector<std::pair<uint32_t, llvm::Constant*>>& nets) {
     if (nets.empty()) {
         return;
     }
     auto* const        fn     = b_.GetInsertBlock()->getParent();
     auto* const        ptr    = llvm::PointerType::getUnqual(ctx_);
     auto* const        i32    = b_.getInt32Ty();
-    auto* const        net_ty = llvm::ArrayType::get(ptr, nets.size());
+    auto* const                  i64    = b_.getInt64Ty();
+    auto* const                  net_ty = llvm::StructType::get(ctx_, { ptr, i64 });
+    std::vector<llvm::Constant*> rows;
+    for (const auto& [k, wake] : nets) {
+        const uint64_t mark = kEventNet | (design_.sched_state_.event_net_in_pass[k] ? kEventNetInPass : 0);
+        rows.push_back(llvm::ConstantStruct::get(net_ty, { wake, llvm::ConstantInt::get(i64, mark) }));
+    }
+    auto* const        all_ty = llvm::ArrayType::get(net_ty, rows.size());
     auto* const        table  = new llvm::GlobalVariable(root_env_.llmod,
-                                                 net_ty,
-                                                 /*isConstant=*/true,
-                                                 llvm::GlobalValue::PrivateLinkage,
-                                                 llvm::ConstantArray::get(net_ty, nets),
-                                                 "clotho.seed.nets");
+                                                         all_ty,
+                                                         /*isConstant=*/true,
+                                                         llvm::GlobalValue::PrivateLinkage,
+                                                         llvm::ConstantArray::get(all_ty, rows),
+                                                         "clotho.seed.nets");
     const auto         each   = [&](uint32_t n, const char* name, auto&& body) {
         auto* const pre  = b_.GetInsertBlock();
         auto* const loop = llvm::BasicBlock::Create(ctx_, name, fn);
@@ -244,17 +258,18 @@ void BodyEmitter::emit_event_net_seed(const std::vector<llvm::Constant*>& nets) 
                                     design_.sched_state_.wake_gv,
                                     { b_.getInt32(0), i, b_.getInt32(0) });
     };
-    const auto net_at = [&](llvm::Value* i) {
-        return b_.CreateLoad(ptr, b_.CreateInBoundsGEP(net_ty, table, { b_.getInt32(0), i }));
+    const auto net_field = [&](llvm::Value* i, uint32_t f) {
+        return b_.CreateLoad(net_ty->getElementType(f),
+                             b_.CreateInBoundsGEP(all_ty, table, { b_.getInt32(0), i, b_.getInt32(f) }));
     };
     // A nonzero word keeps the waiters of a net from being queued.
     each(design_.sched_state_.n_wake, "nets.mute", [&](llvm::Value* i) { b_.CreateStore(b_.getInt64(1), word_of(i)); });
     const auto n = static_cast<uint32_t>(nets.size());
-    each(n, "nets.first", [&](llvm::Value* i) { emit_event_net_call(b_, net_at(i)); });
+    each(n, "nets.first", [&](llvm::Value* i) { emit_event_net_call(b_, net_field(i, 0)); });
     each(design_.sched_state_.n_wake, "nets.unmute", [&](llvm::Value* i) {
         b_.CreateStore(b_.getInt64(0), word_of(i));
     });
-    each(n, "nets.mark", [&](llvm::Value* i) { b_.CreateStore(b_.getInt64(kEventNet), net_at(i)); });
+    each(n, "nets.mark", [&](llvm::Value* i) { b_.CreateStore(net_field(i, 1), net_field(i, 0)); });
 }
 
 } // namespace clotho::ir::backend
