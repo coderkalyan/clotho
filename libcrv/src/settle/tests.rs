@@ -5,11 +5,13 @@
 
 use super::*;
 use crate::model::{Model, ModelBuilder};
+use crate::reference::settle;
 use crate::reference::{
-    Answer, Problem, answer, combinations, evaluate_all, operands, state_value,
+    Answer, Problem, answer, combinations, evaluate_all, for_seeds, operands, require, state_value,
 };
 use crate::request::{Request, Value};
 use crate::width::Width;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 const E: Value = Value::Error;
 const R: Value = Value::Random;
@@ -26,21 +28,19 @@ fn check(model: &Model, request: Request, description: &str) -> Answer {
     let settled = settle(model, request);
     let solutions = match &expected {
         Answer::Invalid(id) => {
-            assert_eq!(settled, Err(InvalidConstraint(*id)), "{description}");
+            let failed = settled.err();
+            assert_eq!(failed, Some(Unsettled::Constraint(*id)), "{description}");
             return expected;
         }
         Answer::Solutions(solutions) => solutions,
     };
     let (values, constraints) = match settled {
         Err(invalid) => panic!("{invalid:?}, but no constraint is invalid\n{description}"),
-        Ok(Settled::NoSolution) => {
+        Ok(None) => {
             assert!(solutions.is_empty(), "there are solutions\n{description}");
             return expected;
         }
-        Ok(Settled::Open {
-            values,
-            constraints,
-        }) => (values, constraints),
+        Ok(Some((values, open))) => (values, open.constraints),
     };
     assert_eq!(values.len(), model.nodes().len(), "{description}");
     // Every expression under a constraint in force, a declaration included, has the
@@ -48,7 +48,7 @@ fn check(model: &Model, request: Request, description: &str) -> Answer {
     let mut needed = vec![false; values.len()];
     let enabled = model
         .constraints()
-        .filter(|(id, _)| request.enabled[id.index()]);
+        .filter(|&(id, _)| request.enabled[model.block(id).index()]);
     let mut below: Vec<Expr> = enabled.map(|(_, expr)| expr).collect();
     below.extend(&constraints);
     while let Some(expr) = below.pop() {
@@ -90,23 +90,25 @@ fn check(model: &Model, request: Request, description: &str) -> Answer {
 #[test]
 fn random_problems_agree_with_enumeration() {
     const PROBLEMS: u64 = 1000;
-    let (mut invalid, mut none, mut some, mut all) = (0, 0, 0, 0);
-    for seed in 0..PROBLEMS {
+    let tallies = [(); 4].map(|()| AtomicU64::new(0));
+    let [invalid, none, some, all] = &tallies;
+    for_seeds(0..PROBLEMS, |seed| {
         let problem = Problem::generate(seed);
         let description = &problem.description;
         match check(&problem.model, problem.request(), description) {
-            Answer::Invalid(_) => invalid += 1,
-            Answer::Solutions(solutions) if solutions.is_empty() => none += 1,
+            Answer::Invalid(_) => _ = invalid.fetch_add(1, Relaxed),
+            Answer::Solutions(solutions) if solutions.is_empty() => _ = none.fetch_add(1, Relaxed),
             Answer::Solutions(solutions) => {
                 let count = combinations(&problem.model, &problem.values).count();
                 if solutions.len() < count {
-                    some += 1;
+                    some.fetch_add(1, Relaxed);
                 } else {
-                    all += 1;
+                    all.fetch_add(1, Relaxed);
                 }
             }
         }
-    }
+    });
+    let [invalid, none, some, all] = tallies.map(AtomicU64::into_inner);
     println!(
         "{PROBLEMS} problems: {invalid} invalid, {none} without solution, \
          {some} with some combinations as solutions, {all} with all"
@@ -125,14 +127,11 @@ fn settled_value(model: &Model, values: &[Value]) -> Value {
     check(model, request, &format!("{model:?} with {values:?}"));
     match settle(model, request) {
         Err(_) => E,
-        Ok(Settled::NoSolution) => k(0),
-        Ok(Settled::Open {
-            values,
-            constraints,
-        }) => {
+        Ok(None) => k(0),
+        Ok(Some((values, open))) => {
             let (_, expr) = model.constraints().next().expect("one constraint");
             let value = values[expr.index()];
-            assert_eq!(constraints.is_empty(), value == k(1));
+            assert_eq!(open.constraints.is_empty(), value == k(1));
             value
         }
     }
@@ -164,7 +163,7 @@ fn conjunction_and_disjunction_follow_figure_18_3() {
         } else {
             m.logical_or(left, right)
         };
-        m.constraint(expr);
+        require(&mut m, expr);
         let model = m.finish();
         for (row, &left) in operands.iter().enumerate() {
             for (column, &right) in operands.iter().enumerate() {
@@ -191,7 +190,7 @@ fn implication_needs_a_defined_condition() {
     let left = m.variable(Width::BOOLEAN).expr();
     let right = m.variable(Width::BOOLEAN).expr();
     let expr = m.implies(left, right);
-    m.constraint(expr);
+    require(&mut m, expr);
     let model = m.finish();
     for (row, &left) in operands.iter().enumerate() {
         for (column, &right) in operands.iter().enumerate() {
@@ -213,7 +212,7 @@ fn select_follows_the_selected_operand() {
     let then = m.variable(Width::BOOLEAN).expr();
     let otherwise = m.variable(Width::BOOLEAN).expr();
     let expr = m.select(condition, then, otherwise);
-    m.constraint(expr);
+    require(&mut m, expr);
     let model = m.finish();
     for (row, &then) in operands.iter().enumerate() {
         for (column, &otherwise) in operands.iter().enumerate() {
@@ -249,7 +248,7 @@ fn known_zero_divisor_is_an_error_unless_guarded() {
         } else {
             divides
         };
-        let id = m.constraint(constraint);
+        let id = require(&mut m, constraint);
         let model = m.finish();
         let request = Request {
             values: &[R, k(0)],
@@ -302,7 +301,7 @@ fn example(guard: Guard, a_x: Value, b_x: Value, generated: Generated) {
     let sum = m.add(x, y);
     let is_ten = m.equal(sum, ten);
     let constraint = m.implies(guard, is_ten);
-    let id = m.constraint(constraint);
+    let id = require(&mut m, constraint);
     let model = m.finish();
     let values = [R, R, a_x, b_x];
     let request = Request {

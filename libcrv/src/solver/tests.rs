@@ -6,9 +6,10 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::budget::with_limits_divided;
 use crate::model::{Model, ModelBuilder};
 use crate::random::{Choose, Uniform};
-use crate::reference::{Answer, Problem, SplitMix64, answer};
+use crate::reference::{Answer, Problem, SplitMix64, answer, require};
 use crate::request::{Request, Value};
 use crate::width::Width;
 
@@ -95,7 +96,7 @@ fn the_same_seed_gives_the_same_values() {
 /// tests with Pearson's chi-square that the solutions are equally likely.
 fn assert_uniform(model: Model, name: &str) {
     let values = vec![Value::Random; model.variables().len()];
-    let enabled = vec![true; model.constraints().count()];
+    let enabled = vec![true; model.blocks()];
     let request = Request {
         values: &values,
         enabled: &enabled,
@@ -134,14 +135,40 @@ fn width(bits: u32) -> Width {
     Width::new(bits).expect("a width from 1 to 64 bits")
 }
 
+/// Planning proves that five 2-bit values cannot all differ. A call returns that
+/// proof although another component, which was made first, reaches the limit of work.
+#[test]
+fn a_proof_from_planning_comes_before_drawing() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| {
+        let factor = m.variable(width(32)).expr();
+        m.zero_extend(factor, width(64))
+    });
+    let product = m.multiply(x, y);
+    let target = m.constant(width(64), 1_073_741_789 * 1_073_741_827);
+    let equal = m.equal(product, target);
+    require(&mut m, equal);
+    let few: Vec<_> = (0..5).map(|_| m.variable(width(2)).expr()).collect();
+    let unique = m.unique(&few);
+    require(&mut m, unique);
+    let model = m.finish();
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let result = solve(&mut Solver::new(model), request, 1);
+    assert_eq!(result, Ok(None));
+}
+
 #[test]
 fn solutions_of_two_groups_are_equally_likely() {
     let mut m = ModelBuilder::new();
     let [a, b, c, d] = [(); 4].map(|()| m.variable(width(2)).expr());
     let first = m.less(a, b);
     let second = m.not_equal(c, d);
-    m.constraint(first);
-    m.constraint(second);
+    require(&mut m, first);
+    require(&mut m, second);
     assert_uniform(m.finish(), "a < b, c != d");
 }
 
@@ -155,7 +182,7 @@ fn solutions_of_an_implication_are_equally_likely() {
     let is_zero = m.equal(kind, zero);
     let short = m.less(len, two);
     let constraint = m.implies(is_zero, short);
-    m.constraint(constraint);
+    require(&mut m, constraint);
     assert_uniform(m.finish(), "kind == 0 -> len < 2");
 }
 
@@ -204,7 +231,7 @@ fn uniform_values_are_exact() {
 
 fn all_random(model: &Model) -> (Vec<Value>, Vec<bool>) {
     let values = vec![Value::Random; model.variables().len()];
-    (values, vec![true; model.constraints().count()])
+    (values, vec![true; model.blocks()])
 }
 
 /// The results of 64 calls with every variable random.
@@ -243,7 +270,7 @@ fn wide_variables_can_differ() {
     let mut m = ModelBuilder::new();
     let [x, y] = [(); 2].map(|()| m.variable(width(64)).expr());
     let differ = m.not_equal(x, y);
-    m.constraint(differ);
+    require(&mut m, differ);
     for values in draws_of(m.finish()) {
         assert_ne!(values[0], values[1]);
     }
@@ -255,8 +282,8 @@ fn wide_variables_can_be_ordered() {
     let [a, b, c] = [(); 3].map(|()| m.variable(width(64)).expr());
     let first = m.less(a, b);
     let second = m.less(b, c);
-    m.constraint(first);
-    m.constraint(second);
+    require(&mut m, first);
+    require(&mut m, second);
     for values in draws_of(m.finish()) {
         assert!(values[0] < values[1] && values[1] < values[2], "{values:?}");
     }
@@ -272,9 +299,9 @@ fn disjoint_values_cannot_be_equal() {
     let low = m.inside(x, std::slice::from_ref(&(0..=3)));
     let high = m.inside(y, std::slice::from_ref(&(8..=11)));
     let equal = m.equal(x, y);
-    m.constraint(low);
-    m.constraint(high);
-    m.constraint(equal);
+    require(&mut m, low);
+    require(&mut m, high);
+    require(&mut m, equal);
     let model = m.finish();
     let (values, enabled) = all_random(&model);
     let request = Request {
@@ -296,7 +323,7 @@ fn long_lists_without_a_common_value_have_no_solution() {
         .collect();
     let x = m.variable_in(width(32), &even).expr();
     let listed = m.inside(x, &odd);
-    m.constraint(listed);
+    require(&mut m, listed);
     let mut solver = Solver::new(m.finish());
     let request = Request {
         values: &[Value::Random],
@@ -314,7 +341,7 @@ fn an_equation_of_a_sum_never_misses() {
         let [x, y, z] = [(); 3].map(|()| m.variable(width(bits)).expr());
         let sum = m.add(x, y);
         let equal = m.equal(sum, z);
-        m.constraint(equal);
+        require(&mut m, equal);
         let mut solver = Solver::new(m.finish());
         let request = Request {
             values: &[Value::Random; 3],
@@ -344,7 +371,7 @@ fn more_distinct_values_than_there_are_have_no_solution() {
     let mut m = ModelBuilder::new();
     let x: Vec<_> = (0..5).map(|_| m.variable(width(2)).expr()).collect();
     let unique = m.unique(&x);
-    m.constraint(unique);
+    require(&mut m, unique);
     let mut solver = Solver::new(m.finish());
     let request = Request {
         values: &[Value::Random; 5],
@@ -362,7 +389,7 @@ fn a_sum_with_more_ways_than_a_number_holds_is_solved() {
     let sum = m.sum(width(32), &wide);
     let total = m.constant(width(32), 1000);
     let equal = m.equal(sum, total);
-    m.constraint(equal);
+    require(&mut m, equal);
     let mut solver = Solver::new(m.finish());
     let request = Request {
         values: &[Value::Random; 40],
@@ -385,7 +412,7 @@ fn a_wide_sum_that_wraps_takes_large_values() {
     let sum = m.sum(width(64), &x);
     let ten = m.constant(width(64), 10);
     let equal = m.equal(sum, ten);
-    m.constraint(equal);
+    require(&mut m, equal);
     let draws = draws_of(m.finish());
     for values in &draws {
         let total = values.iter().fold(0u64, |total, &v| total.wrapping_add(v));
@@ -399,7 +426,7 @@ fn wide_variables_can_be_unique() {
     let mut m = ModelBuilder::new();
     let x: Vec<_> = (0..3).map(|_| m.variable(width(64)).expr()).collect();
     let unique = m.unique(&x);
-    m.constraint(unique);
+    require(&mut m, unique);
     for values in draws_of(m.finish()) {
         let [a, b, c] = values[..] else {
             panic!("three values, not {values:?}");
@@ -414,7 +441,7 @@ fn sixteen_unique_nibbles_take_every_value() {
     let mut m = ModelBuilder::new();
     let x: Vec<_> = (0..16).map(|_| m.variable(width(4)).expr()).collect();
     let unique = m.unique(&x);
-    m.constraint(unique);
+    require(&mut m, unique);
     for mut values in draws_of(m.finish()) {
         values.sort_unstable();
         assert_eq!(values, (0..16).collect::<Vec<_>>());
@@ -433,7 +460,7 @@ fn problem_beyond_plain_draws_reaches_the_limit() {
     let number = 1_073_741_789 * 1_073_741_827;
     let target = m.constant(width(64), number);
     let equal = m.equal(product, target);
-    m.constraint(equal);
+    require(&mut m, equal);
     let mut solver = Solver::new(m.finish());
     let request = Request {
         values: &[Value::Random; 2],
@@ -445,4 +472,72 @@ fn problem_beyond_plain_draws_reaches_the_limit() {
         Ok(Some(values)) => assert_eq!(values[0].wrapping_mul(values[1]), number),
         other => panic!("{other:?}"),
     }
+}
+
+/// Disabling a block drops all its constraints and no others, and an invalid one is
+/// reported by its own number.
+#[test]
+fn blocks_switch_their_constraints_together() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(4)).expr();
+    let limit = m.variable(width(4)).expr();
+    let (low, high) = (m.block(), m.block());
+    let (three, nine) = (m.constant(width(4), 3), m.constant(width(4), 9));
+    let above = m.less(three, x);
+    m.constraint(high, above);
+    let below = m.less(x, limit);
+    m.constraint(low, below);
+    let small = m.less(x, nine);
+    m.constraint(low, small);
+    let mut solver = Solver::new(m.finish());
+    let call = |solver: &mut Solver, limit: Value, enabled: [bool; 2]| {
+        let request = Request {
+            values: &[Value::Random, limit],
+            enabled: &enabled,
+        };
+        solve(solver, request, 0).map(|values| values.map(|values| values[0]))
+    };
+    let five = Value::Known(5);
+    assert_eq!(call(&mut solver, five, [true, true]), Ok(Some(4)));
+    assert_eq!(call(&mut solver, Value::Known(2), [true, true]), Ok(None));
+    assert!(
+        call(&mut solver, Value::Known(2), [true, false])
+            .unwrap()
+            .unwrap()
+            < 2
+    );
+    let invalid = call(&mut solver, Value::Error, [true, true]).unwrap_err();
+    assert!(matches!(invalid, SolveError::InvalidConstraint(id) if id.index() == 1));
+    assert!(
+        call(&mut solver, Value::Error, [false, true])
+            .unwrap()
+            .unwrap()
+            > 3
+    );
+}
+
+/// A thousand groups that share nothing, each of which needs little work: together
+/// they need more than one group may spend.
+#[test]
+fn a_call_does_not_run_out_of_work_for_having_many_groups() {
+    let mut builder = ModelBuilder::new();
+    let block = builder.block();
+    for _ in 0..1000 {
+        let a = builder.variable(width(8)).expr();
+        let b = builder.variable(width(8)).expr();
+        let below = builder.less(a, b);
+        builder.constraint(block, below);
+    }
+    let model = builder.finish();
+    let (values, enabled) = all_random(&model);
+    let mut solver = Solver::new(model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    with_limits_divided(200, || {
+        let mut random = seeded(0);
+        let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        assert!(solution.chunks(2).all(|pair| pair[0] < pair[1]));
+    });
 }
