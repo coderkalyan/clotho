@@ -3017,7 +3017,7 @@ void ReactiveSafetyChecker::handle(const AssignmentExpression& a) {
     // A DELAYED or event-controlled one is not, and the reason is the commit
     // and not the wake -- none of the three forms suspends the process that
     // issues it, so the parked handle has nothing to say about them. The update
-    // lands in a LATER time slot, where emit_intra_commit runs it in that slot's
+    // lands in a LATER time slot, where the backend performs it in that slot's
     // ordinary NBA region rather than its Re-NBA one, and 4.4.2.8 scopes Re-NBA
     // to updates issued from the reactive region set without saying which
     // slot's region a delayed one belongs to. The LRM does not settle it, so it

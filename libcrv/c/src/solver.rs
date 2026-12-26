@@ -149,15 +149,13 @@ impl Handle for CrvSolver {
 /// A solver without models, or null if the library failed.
 #[unsafe(no_mangle)]
 pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
-    give(|| {
-        Some(CrvSolver {
-            solver: Solver::new(),
-            values: Vec::new(),
-            enabled: Vec::new(),
-            links: Vec::new(),
-            shapes: Vec::new(),
-            panic: None,
-        })
+    give(|| CrvSolver {
+        solver: Solver::new(),
+        values: Vec::new(),
+        enabled: Vec::new(),
+        links: Vec::new(),
+        shapes: Vec::new(),
+        panic: None,
     })
 }
 

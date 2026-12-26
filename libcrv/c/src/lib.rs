@@ -61,7 +61,7 @@ trait Handle {
     fn panic(&mut self) -> &mut Option<CString>;
 }
 
-/// The text as C reads it, up to the first 0, which is replaced by a space.
+/// The text as a C string, with each 0 replaced by a space.
 fn c_string(text: String) -> CString {
     CString::new(text.replace('\0', " ")).expect("no 0 is left")
 }
@@ -83,9 +83,9 @@ unsafe fn enter<H: Handle, T>(handle: *mut H, call: impl FnOnce(&mut H) -> T) ->
         .ok()
 }
 
-/// A pointer for C to what `make` makes, or null if that is nothing or it panics.
-fn give<H>(make: impl FnOnce() -> Option<H>) -> *mut H {
-    let made = guard(|| make().map(Box::new)).ok().flatten();
+/// A pointer for C to what `make` makes, or null if it panics.
+fn give<H>(make: impl FnOnce() -> H) -> *mut H {
+    let made = guard(|| Box::new(make())).ok();
     made.map_or(ptr::null_mut(), Box::into_raw)
 }
 

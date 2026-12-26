@@ -1302,6 +1302,7 @@ enum {
     RT_NBA_NO_ROOTS  = 0,
     RT_NBA_WORDS     = 1, // a class handle may be in any aligned word
     RT_NBA_CONTAINER = 2, // a container is at `offset`
+    RT_NBA_EVENT     = 3, // the owner is an event object
 };
 
 typedef struct rt_nba_kind {
@@ -1333,8 +1334,11 @@ void rt_nba_commit(void* to);
 // Calls `wake(owner)` once when the pass has performed its updates, however often it is asked to.
 void rt_nba_wake_later(void (*wake)(void* owner), void* owner);
 
-// Forgets all updates.
+// Forgets all updates, also those that wait.
 void rt_nba_reset(void);
+
+// Triggers the event object `event` with the updates, as `->> e` does (LRM 15.5.1). None is null.
+void rt_nba_event(uint64_t event);
 
 // -- Container element lifecycle descriptors --
 //
@@ -2199,10 +2203,10 @@ typedef struct rt_event {
     const void* vptr;      // names the collector's trace map, as a class object's does
     uint64_t    last_trig; // tick of the last fire; UINT64_MAX == never triggered
     void*       waiters;   // intrusive waiter-list head
-    void*       next_pend; // next object on the NBA pending chain
+    void*       next_pend; // next event a collection triggers
     int32_t     vcd;       // dump-var index, or -1
     uint32_t    trig;      // dense id as a `<= @e` / `->> @(e)` control; 0 until it is one
-    uint8_t     pending;   // a `->> e` awaiting the NBA region
+    uint8_t     pending;   // on that chain
 } rt_event;
 
 // -- Run start (the process-global reset seam) --
@@ -2212,46 +2216,25 @@ typedef struct rt_event {
 // that runs more than one design per process starts each run from the state the
 // first one saw: ir::run_jit (src/ir/Jit.cpp) builds a fresh LLJIT per design and
 // clotho_test drives thousands of them through a single process. Without it the
-// leftovers are not merely untidy -- a detached `->> @(x) e` record keyed by a
-// dense trigger id the next design reuses hands out a handle minted by the dead
-// module, an unclosed $fopen keeps its channel bit until $fopen runs out of
-// channels, and the unseeded $random stream is only deterministic for the first
-// design in the process.
+// leftovers are not merely untidy -- an update that waits for a trigger id the
+// next design reuses would run the code of the dead module, an unclosed $fopen keeps its channel bit until $fopen runs
+// out of channels, and the unseeded $random stream is only deterministic for the first design in the process.
 //
 // This is rt_gc_init's rule (Gc.cpp:2984-2987) applied to the rest of the
 // runtime: reset at the START of a run, never at shutdown, so a finished run
 // leaves a readable oracle behind for the harness that just ran it.
 //
-// `event_pend_head` is the address of the design's NBA pending-chain head
-// (clotho.event_pend_head), a JIT global, so it is passed anew on every run; the
-// collector reads the chain through it. The seam also owns the process
-// control-block pool, the detached-subscription table and the `->> #d e` timers;
-// rt_run_init's own definition lists what it resets and what it deliberately does
-// not.
-void rt_run_init(void* event_pend_head);
-
-// Detached one-shot event subscriptions (`->> @(x) e`, LRM 15.5.1), keyed by the
-// trigger id of the control: a dense (signal, edge) id, or RT_TRIG_EVENT | the id
-// of the object when the control names an event (see rt_intra_event_register).
-// Growable: a `->> @(x) e` in a loop makes one registration per pass, which no
-// static wait bucket can bound. `count` is the `repeat (n)` countdown; the trigger
-// decrements and only a record reaching zero fires. rt_event_detach_fire moves the
-// matured handles to a ready list the caller reads back with rt_event_detach_ready.
-// A record keeps the event it will trigger alive.
-void     rt_event_detach_register(uint32_t trig_id, uint64_t handle, uint32_t count);
-uint32_t rt_event_detach_fire(uint32_t trig_id);
-uint64_t rt_event_detach_ready(uint32_t i);
+// `event_pend_head` is the address of the head of the chain of events that a collection
+// triggers (clotho.event_pend_head), a JIT global, so it is passed anew on every run; the
+// collector reads the chain through it. `trigger_event` performs a record of rt_nba_event
+// (rt_nba_kind::commit), null if the design has no `->>`. rt_run_init's own definition lists what it resets and what it
+// deliberately does not.
+void rt_run_init(void* event_pend_head, void* (*trigger_event)(void* rec, void* end));
 
 // Allocate a fresh event object; returns its handle. Like any allocation of a
 // collected object it may collect first, so the caller's other handles must be
 // where the collector looks.
 uint64_t rt_event_new(void);
-
-// The detached timer of a `->> #d e`: a wheel node that keeps the event `handle`
-// names alive until it expires. rt_event_timer_take, called by the expiry thunk,
-// returns the handle and frees the node.
-void*    rt_event_timer_new(uint64_t handle);
-uint64_t rt_event_timer_take(void* timer);
 
 // -- Process control blocks (the `process` class, LRM 9.7) --
 //
@@ -2514,99 +2497,60 @@ void rt_wheel_tick(rt_wheel* wheel, void* ctx);
 // wheel; rt_sim_run then tells the ends apart.
 int rt_wheel_advance(rt_wheel* wheel, void* ctx);
 
-// -- Deferred nonblocking intra-assignment stores (LRM 9.4.5) --
+// -- Updates that wait (LRM 9.4.5, 10.3.3, 15.5.1) --
 //
-// `lhs <= #d rhs` samples the RHS now and schedules the LHS update for `now + d`
-// without blocking the process, so any number of updates can be in flight at
-// once (a pipeline `q <= #1 d` firing each cycle). Each is a fixed record the
-// backend fills (its value planes, monomorphized per target width/z-ness) and
-// arms on the timing wheel; on fire the record is queued for the NBA region of
-// that instant, where a backend-emitted commit stores it and wakes readers —
-// same region ordering as a same-instant `<=`. Records are keyed by a dense
-// per-target-signal `idx`.
-//
-// Unlike the array-NBA buffers, a record must keep a STABLE address from arm
-// (the wheel holds a pointer to its embedded timer) until it fires, so records
-// are individually owned and recycled through a per-idx freelist rather than
-// packed in a reallocating buffer. Steady state allocates nothing.
+// The update of `x <= #d v` or `x <= @e v` is created when the delay ends or the event occurs, but
+// its value and target are those of the moment the statement executed. So the statement fills a
+// record of the log at once, in a block of its own, and the release adds it to the log. Updates
+// released at one moment, which is one tick of the wheel or one occurrence of an event, are
+// performed in the order their statements executed (docs/LRM_NOTES.md, note 51).
 
-// Runtime-owned record header the backend places at offset 0 of every record;
-// the backend's value tail follows. `timer` is the wheel node (offset 0, so the
-// record base doubles as the rt_timer*, used by the `#d` delay path); `idx`
-// routes the record to its target site; `seq` is a monotonic arm-order stamp (set
-// by rt_intra_alloc) that orders the records of one release batch -- those created at
-// one moment -- in statement-execution order (LRM 4.6 b), 10.4.2 Examples 4 and 6),
-// which fire order does not preserve; `count`
-// is the event countdown for the `@e` / `repeat(N) @e` path (unused by `#d`).
-typedef struct rt_intra_rec {
-    rt_timer timer;
-    uint32_t idx;
-    uint32_t seq;
-    uint32_t count;
-    // Deschedule epoch for an inertial continuous-assignment delay (LRM 10.3.3):
-    // the record fires only if its stamp still matches the site's current epoch,
-    // else it was cancelled by a later RHS change. Unused by transport (`#d` NBA)
-    // records.
-    uint64_t epoch;
-} rt_intra_rec;
+// Room for a record of `size` bytes (rt_nba_kind::size) that will wait for up to `events` events.
+// The caller fills the record, then hands it to one of the next three.
+void* rt_nba_wait(uint32_t size, uint32_t events);
 
-// Reserve a `stride`-byte record for site `idx` (from its freelist; allocates
-// only to grow the pool). The backend fills the value tail, sets `idx`, and arms
-// the record on the wheel with rt_intra_cb as the expiry callback.
-void* rt_intra_alloc(uint32_t idx, uint32_t stride);
+// Releases `rec` in `ticks` from now, and if that is 0 now.
+void rt_nba_after(rt_wheel* wheel, void* rec, uint64_t ticks);
 
-// Wheel expiry callback: recover the record, link it onto its site's ready list,
-// and bump the global pending count. Shared by every deferred-store site; does
-// not touch design state (commit is the NBA region's job).
-//
-// A site's ready list is in the order its updates were created (LRM 4.6 b), 15.5.1): a
-// `#d` update when the delay elapses, an event-controlled one when its event occurs, a
-// plain NBA's copy and a zero delay when the statement executes. The records released by
-// one moment -- one wheel tick, one occurrence of an event (rt_intra_moment), the leaves
-// of one statement -- are a batch: they were created together and go in the order their
-// statements executed (`seq`). A batch goes behind every earlier one.
-void rt_intra_cb(rt_timer* timer, void* ctx);
+// Releases `rec` at the `count`th occurrence of the trigger `id`, or of any of `ids`, and if the
+// count is 0 now.
+void rt_nba_on(void* rec, uint64_t count, uint32_t id);
+void rt_nba_on_any(void* rec, uint64_t count, const uint32_t* ids, uint32_t n);
 
-// Link a record onto its site's ready list at the moment its update is created by the
-// statement that filled it (a plain NBA copied there, or a zero delay): behind every
-// record already on the list, as a batch of its own, ahead of any that matures later.
-// The commit then applies the records in list order. Does not touch design state.
-void rt_intra_now(void* rec);
+// The same for `->> #d e` and `->> @(x) e`. A null `event` waits for nothing.
+void rt_nba_event_after(rt_wheel* wheel, uint64_t event, uint64_t ticks);
+void rt_nba_event_on(uint64_t event, uint64_t count, uint32_t id);
 
-// Start a new release moment. Generated code calls it once per occurrence that can
-// release `<= @e` records: before the first of a signal change's edge buckets, and before
-// an event object's records are counted down. Records released with no call between
-// them are one batch (rt_intra_cb); the wheel never calls it, a tick being one moment.
-void rt_intra_moment(void);
+// Trigger `id` occurred. An occurrence that fires several triggers is one moment, which the
+// caller starts with rt_nba_moment.
+void rt_nba_trigger(uint32_t id);
+void rt_nba_moment(void);
 
-// Base (a `void**` array of record pointers) and length of site `idx`'s ready
-// list, read once in the NBA region to drive the backend-emitted commit loop.
-void*    rt_intra_ready_base(uint32_t idx);
-uint32_t rt_intra_ready_count(uint32_t idx);
+// Around the evaluation of an event net, whose change is of the moment its operand changed. The
+// evaluation can change other variables, which are moments of their own.
+uint32_t rt_nba_net_enter(void);
+void     rt_nba_net_changed(void);
+void     rt_nba_net_leave(uint32_t outer);
 
-// Total ready records across all sites; nba.check tests this to decide whether a
-// deferred commit is needed.
-uint32_t rt_intra_any(void);
+// A trigger id names one of two things. Without RT_TRIG_EVENT it is the backend's
+// dense (signal, edge) id, fired from both signal wake paths (a blocking store and
+// an NBA commit). With RT_TRIG_EVENT, the low bits are the id of a named event
+// OBJECT (rt_event::trig), fired wherever that object is triggered (`-> e`, and
+// the NBA-region service of `->> e`): an event wakes through its object, not
+// through a value change, and the record waits on the object its variable named
+// when the statement executed (LRM 15.5.5.1). An id is its object's for as long as
+// the object is reachable. The collector drops what waits on an event it did not
+// reach and only then hands the id out again, so the key cannot go stale.
+enum { RT_TRIG_EVENT = 0x80000000u };
 
-// The same total as a variable, so generated code can test it inline: a plain NBA to a
-// signal that also takes timed ones asks whether any record is waiting before it pays
-// for the per-site count.
-extern uint32_t rt_intra_total;
+// The trigger id of the event object at `obj`: RT_TRIG_EVENT | its id, which the
+// first call assigns. A fire reads rt_event::trig directly and skips an object
+// that was never a control. The caller registers on the id before anything
+// allocates a collected object.
+uint32_t rt_event_trig_id(void* obj);
 
-// Return the first `n` records of site `idx`'s ready list -- the ones the backend's commit
-// loop has just applied -- to its freelist (called after the loop). A record released
-// after the loop took its count, by the commit's own wake, stays for the next pass.
-void rt_intra_release(uint32_t idx, uint32_t n);
-
-// The same pair for a site whose records stage a class handle (LRM 9.4.5 on an aggregate
-// or an array with a handle leaf). Between alloc and release the record is a conservative
-// GC root: until the delay elapses it may hold the only reference to the object it carries.
-void* rt_intra_alloc_rooted(uint32_t idx, uint32_t stride);
-void  rt_intra_release_rooted(uint32_t idx, uint32_t n);
-
-// Reclaim every record (including any left scheduled by a $finish mid-flight)
-// into its freelist and clear all ready lists. Called once at simulation start.
-void rt_intra_reset(void);
+// How many event objects hold a trigger id now.
+uint32_t rt_event_control_count(void);
 
 // -- Inertial continuous-assignment delay (`assign #d lhs = rhs`, LRM 10.3.3) --
 //
@@ -2641,61 +2585,11 @@ void* rt_inertial_buf(uint32_t idx, uint32_t nbytes);
 // rt_inertial_buf buffer before arming.
 uint64_t rt_inertial_decide(uint32_t idx, uint32_t same_as_pending, uint32_t same_as_cur);
 
-// Wheel expiry callback for an inertial record: commit it (rt_intra ready list) only
-// if its stamped epoch still matches the site's current epoch, else it was cancelled
-// by a later RHS change — return it to the freelist unfired.
-void rt_inertial_cb(rt_timer* timer, void* ctx);
-
-// -- Event-triggered deferred stores (`x <= @e y` / `x <= repeat(N) @e y`) --
-//
-// Same records and NBA-region commit as the `#d` path, but fired by an event
-// control instead of the wheel. A `<= @e` site registers its record on a trigger
-// id `trig_id`; when that trigger fires, the backend calls rt_intra_event_fire,
-// which counts the record down and, at zero, moves it to its target's ready list
-// for the NBA region. `count` is N for `repeat(N) @e`, 1 for a plain `@e`.
-//
-// A trigger id names one of two things. Without RT_TRIG_EVENT it is the backend's
-// dense (signal, edge) id, fired from both signal wake paths (a blocking store and
-// an NBA commit). With RT_TRIG_EVENT, the low bits are the id of a named event
-// OBJECT (rt_event::trig), fired wherever that object is triggered (`-> e`, and
-// the NBA-region service of `->> e`): an event wakes through its object, not
-// through a value change, and the record waits on the object its variable named
-// when the statement executed (LRM 15.5.5.1). An id is its object's for as long as
-// the object is reachable. The collector drops what waits on an event it did not
-// reach and only then hands the id out again, so the key cannot go stale.
-enum { RT_TRIG_EVENT = 0x80000000u };
-
-// The trigger id of the event object at `obj`: RT_TRIG_EVENT | its id, which the
-// first call assigns. A fire reads rt_event::trig directly and skips an object
-// that was never a control. The caller registers on the id before anything
-// allocates a collected object.
-uint32_t rt_event_trig_id(void* obj);
-
-// How many event objects hold a trigger id now.
-uint32_t rt_event_control_count(void);
-
-// Register `rec` (its idx/seq/count already filled) to fire on trigger `trig_id`.
-void rt_intra_event_register(uint32_t trig_id, void* rec);
-
-// Register `rec` on EVERY trigger in `ids` (`n` of them) -- a multi-signal trigger
-// `@(a or b)`, where the whole list is the event and the first edge to bring the
-// countdown to zero matures the store. `ids` must outlive the record's arming; the
-// backend points it at a private constant global, since the id list is fixed per
-// statement. On maturation the fire path uses it to remove the record from the
-// triggers that did not fire, by pointer identity -- a committed record returns to
-// its site freelist, so leaving a stale pointer on another list would let a later,
-// REUSED record mature early.
-//
-// `ids` points into `rec`'s own tail, which is stable from arm to commit; the
-// backend cannot use a constant global because a trigger id is a per-instance
-// link-time constant and twin instances share the emitted code.
-void rt_intra_event_register_group(const uint32_t* ids, uint32_t n, void* rec);
-
-// Fire trigger `trig_id`: decrement each pending record's count; at zero, move it
-// to its target's ready list (bumping the NBA-pending total) and drop it from its
-// other listed triggers, else keep it pending for the next edge. Called from both
-// wake paths when the trigger edge matches.
-void rt_intra_event_fire(uint32_t trig_id);
+// Performs the update `rec` holds (rt_nba_wait) in `ticks` from now if `epoch` is then still that of
+// the site. An update of a continuous assignment is not a nonblocking one: that of a tick is
+// performed by rt_inertial_commit, before any process runs. One without a delay waits in the log.
+void rt_inertial_after(rt_wheel* wheel, void* rec, uint64_t ticks, uint32_t idx, uint64_t epoch);
+void rt_inertial_commit(void);
 
 // -- DPI-C packed-vector marshalling (LRM 35.5.6) --
 //

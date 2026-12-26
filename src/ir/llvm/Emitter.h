@@ -344,12 +344,6 @@ protected:
 
     bool is_leaf_type(Ref type) const;
 
-    struct NbaTarget {
-        Signal sig;
-        bool   whole;
-    };
-    NbaTarget nba_target(const Ir& ir, Index lv) const;
-
     std::vector<llvm::Value*> path_indices(const LValue& lv);
     LValue slot_lvalue(const LValueInfo& sel, llvm::Value* slot);
 
@@ -487,8 +481,6 @@ protected:
 
     llvm::StructType* assoc_slot_ty();
 
-    llvm::Constant*      intra_total_gv();
-
     llvm::StructType* rt_svopen_ty();
 
     llvm::StructType* gc_map_ty();
@@ -510,20 +502,7 @@ protected:
 
     // -- Safepoints --
 
-    void carry_gc_place(LValueInfo& to, const LValueInfo& from);
-    // The first members of a deferred store's record after its rt_intra_rec header: the value
-    // and its z plane, or an aggregate's destination and the shape of its leaf.
-    static constexpr unsigned kIntraValue    = 1;
-    static constexpr unsigned kIntraZ        = 2;
-    static constexpr unsigned kIntraAggDest  = 1;
-    static constexpr unsigned kIntraAggShape = 2;
-
-    uint32_t intra_rec_mask(const SignalSlot& s) const;
-    uint32_t intra_rec_mm_ptr(const SignalSlot& s) const;
-    uint32_t intra_rec_z_ptr(const SignalSlot& s) const;
-    uint32_t intra_rec_ctx(const SignalSlot& s) const;
-    llvm::ArrayType* leaf_bytes_ty(std::span<const RecordShape> shapes);
-
+    void                 carry_gc_place(LValueInfo& to, const LValueInfo& from);
     llvm::FunctionCallee dist_callee(uint32_t fn);
 
     llvm::Constant* const_leaf(llvm::StructType* slot_ty, uint32_t width, bool four_state,
