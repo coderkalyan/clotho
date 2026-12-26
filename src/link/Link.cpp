@@ -81,12 +81,14 @@ bool run_lld(const std::vector<std::string>& args, const lld::DriverDef& driver)
 // The dynamic linker and C library this process runs with. An executable is
 // linked against the same ones, so it runs wherever clotho itself does. Before
 // glibc 2.34 the runtime's threads (pthread_create, pthread_join) are in
-// libpthread.so.0; from 2.34 on that is an empty stub, so it is optional.
+// libpthread.so.0 and the unwinder's dladdr in libdl.so.2; from 2.34 on those are
+// empty stubs, so they are optional.
 struct SystemLibs {
     std::string interp;
     std::string libc;
     std::string libm;
     std::string libpthread;
+    std::string libdl;
 };
 
 int collect_system_libs(dl_phdr_info* info, size_t, void* data) {
@@ -105,14 +107,16 @@ int collect_system_libs(dl_phdr_info* info, size_t, void* data) {
         libs->libm = name;
     } else if (name.ends_with("/libpthread.so.0")) {
         libs->libpthread = name;
+    } else if (name.ends_with("/libdl.so.2")) {
+        libs->libdl = name;
     }
     return 0;
 }
 
 // For what this process does not have loaded, as a statically linked clotho has
 // none of them: the dynamic linker at the path the architecture's ELF ABI fixes,
-// and libc.so.6, libm.so.6 and libpthread.so.0 from the first standard library
-// directory that has them, multiarch first. A library of the wrong architecture
+// and libc.so.6, libm.so.6, libpthread.so.0 and libdl.so.2 from the first standard
+// library directory that has them, multiarch first. A library of the wrong architecture
 // is lld's to refuse.
 void find_system_libs_on_disk(SystemLibs& libs) {
 #if defined(__x86_64__)
@@ -140,6 +144,9 @@ void find_system_libs_on_disk(SystemLibs& libs) {
         }
         if (libs.libpthread.empty() && llvm::sys::fs::exists(dir + "/libpthread.so.0")) {
             libs.libpthread = dir + "/libpthread.so.0";
+        }
+        if (libs.libdl.empty() && llvm::sys::fs::exists(dir + "/libdl.so.2")) {
+            libs.libdl = dir + "/libdl.so.2";
         }
     }
 }
@@ -172,6 +179,9 @@ bool link_host(std::span<const std::string> objects,
         "--hash-style=gnu",
         "--build-id",
         "--eh-frame-hdr",
+        // libcrv's archive member asks for libdl and libpthread by name, to be searched
+        // for: they are linked by path below.
+        "--no-dependent-libraries",
         "-z",
         "relro",
         "-pie",
@@ -203,11 +213,17 @@ bool link_host(std::span<const std::string> objects,
     if (!libs.libpthread.empty()) {
         args.push_back(libs.libpthread);
     }
+    if (!libs.libdl.empty()) {
+        args.push_back(libs.libdl);
+    }
     args.push_back("--pop-state");
+    // libcrv after the C library and compiler-rt, so that those define whatever both
+    // do. Its archive member, with the unwinder, is linked only where referred to.
     for (const std::string& file : {
            libs.libc,
            kit_path(scratch, "libc_nonshared.a"),
            kit_path(scratch, "builtins.a"),
+           kit_path(scratch, "crv.a"),
            kit_path(scratch, "crtend.o"),
            kit_path(scratch, "crtn.o"),
          }) {
@@ -278,12 +294,19 @@ bool in_libsystem(const std::string& name) {
 // /usr/lib/libSystem.B.dylib, which re-exports them from its parts. A symbol
 // that is in neither the inputs nor libSystem stays undefined, for lld to
 // report.
-bool write_libsystem_stub(const std::string& path, const char* arch, const std::vector<std::string>& inputs) {
+bool write_libsystem_stub(const std::string&              path,
+                          const char*                     arch,
+                          const std::vector<std::string>& inputs,
+                          const std::string&              after) {
     std::set<std::string> defined;
     std::set<std::string> undefined;
     for (const std::string& input : inputs) {
         collect_symbols(input, defined, undefined);
     }
+    // `after` is linked after libSystem, so what it defines comes from libSystem
+    // where that has it too.
+    std::set<std::string> ignored;
+    collect_symbols(after, ignored, undefined);
     std::string symbols = "dyld_stub_binder";
     for (const std::string& name : undefined) {
         if (!defined.contains(name) && in_libsystem(name)) {
@@ -329,7 +352,8 @@ bool link_host(std::span<const std::string> objects,
     inputs.push_back(kit_path(scratch, "runtime.a"));
     inputs.push_back(kit_path(scratch, "builtins.a"));
     const std::string libsystem = kit_path(scratch, "libSystem.tbd");
-    if (!write_libsystem_stub(libsystem, arch, inputs)) {
+    const std::string crv       = kit_path(scratch, "crv.a");
+    if (!write_libsystem_stub(libsystem, arch, inputs, crv)) {
         return false;
     }
 
@@ -346,6 +370,7 @@ bool link_host(std::span<const std::string> objects,
     }
     args.insert(args.end(), inputs.begin(), inputs.end());
     args.push_back(libsystem);
+    args.push_back(crv);
     return run_lld(args, { lld::Darwin, &lld::macho::link });
 }
 
@@ -399,6 +424,13 @@ bool link_host(std::span<const std::string> objects,
                               "libuser32.a",
                               "libkernel32.a",
                               "libpsapi.a",
+                              "crv.a",
+                              "libunwind.a",
+                              "libntdll.a",
+                              "libuserenv.a",
+                              "libws2_32.a",
+                              "libdbghelp.a",
+                              "libsynchronization.a",
                               "crtend.o" }) {
         args.push_back(kit_path(scratch, name));
     }

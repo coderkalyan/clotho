@@ -27,6 +27,15 @@ dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
 
+# The simulator links the library of this profile into itself and into executables.
+[profile.release]
+lto = true
+codegen-units = 1
+# The C interface catches panics and reports them as a status.
+panic = "unwind"
+# The standard library's debug info would make the static library several times larger.
+strip = "debuginfo"
+
 [profile.test]
 # The exhaustive tests of the narrowing rules need it.
 opt-level = 2

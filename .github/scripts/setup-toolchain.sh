@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Sets up what building clotho needs on a CI runner, for ci.yml and release.yml:
-# Ninja, the toolchain release (toolchain/, toolchain.yml), Zig and, with `ccache`,
-# ccache; all but Ninja checked against the hashes pinned here.
+# Ninja, the toolchain release (toolchain/, toolchain.yml), Rust (libcrv's pinned
+# toolchain), Zig and, with `ccache`, ccache; all but Ninja and Rust itself, which
+# rustup verifies, checked against the hashes pinned here.
 #
 #   setup-toolchain.sh <linux-x64|linux-arm64|macos-arm64|windows-x64> [ccache]
 #
@@ -17,6 +18,7 @@ set -euo pipefail
 toolchain=toolchain-llvm-23.1.8-3
 toolchain_url="https://github.com/coderkalyan/clotho/releases/download/$toolchain"
 zig_version=0.16.0
+rustup_version=1.29.1
 ccache_version=4.14.4
 
 platform=$1
@@ -24,11 +26,13 @@ case $platform in
 linux-x64)
     toolchain_sha256=6568b2828b6c0fad348face1785e63e0e6fdd43f1d7e9362befe5fb89f913059
     zig=x86_64-linux zig_sha256=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
+    rustup=x86_64-unknown-linux-gnu rustup_sha256=dda7234360b7f578ca8b0ddcb80145646fa61a67c1720a5abc7051b35c9fcb71
     ccache=linux-x86_64-musl-static.tar.xz
     ccache_sha256=fd8e69ccb112308b60e4d2af96dab4f862f92118d115a10510bd6bfd8f52285b ;;
 linux-arm64)
     toolchain_sha256=7600aee1d01fc0b1785a5206511394158cb2eabb012141b2d0e3db89c18b7992
     zig=aarch64-linux zig_sha256=ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17
+    rustup=aarch64-unknown-linux-gnu rustup_sha256=15f6e4ce9f583b929c996c91562bad6d4454f3281de858b02cdfdef615fac433
     ccache=linux-aarch64-musl-static.tar.xz
     ccache_sha256=d8b20d0a43eba8c22b83c6a22ab5f752493f9daf510fc5c1439231ec622b36fb ;;
 macos-arm64)
@@ -88,6 +92,24 @@ if [ "$RUNNER_OS" = Linux ]; then
         echo "--gcc-install-dir=$gcc_dir" > "$tmp/clotho-llvm/bin/$driver.cfg"
     done
 fi
+
+# Rust, for libcrv. The macOS and Windows runners come with rustup; the manylinux
+# container does not.
+if [ "$RUNNER_OS" = Linux ]; then
+    curl -fsSL --retry 3 -o "$tmp/rustup-init" \
+        "https://static.rust-lang.org/rustup/archive/$rustup_version/$rustup/rustup-init"
+    check "$rustup_sha256" "$tmp/rustup-init"
+    chmod +x "$tmp/rustup-init"
+    "$tmp/rustup-init" -y --no-modify-path --profile minimal --default-toolchain none
+    export PATH="$HOME/.cargo/bin:$PATH"
+    echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+fi
+(
+    cd libcrv
+    rustup toolchain install
+    # Windows' clotho is built with llvm-mingw's clang, not MSVC's compiler.
+    if [ "$RUNNER_OS" = Windows ]; then rustup target add x86_64-pc-windows-gnullvm; fi
+)
 
 zig_name="zig-$zig-$zig_version"
 zig_dir=${ZIG_ARCHIVE_DIR:-$tmp}
