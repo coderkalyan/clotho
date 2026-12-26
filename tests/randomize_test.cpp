@@ -678,6 +678,11 @@ TEST_CASE("an enum with no 2-state constant is left alone by randomize and read 
                 rand e v;
                 constraint c { v == A; }
             endclass
+            class Equal;
+                rand e v;
+                rand bit [1:0] w;
+                constraint c { w == v; }
+            endclass
             class Randc;
                 randc e r;
             endclass
@@ -686,6 +691,7 @@ TEST_CASE("an enum with no 2-state constant is left alone by randomize and read 
                 automatic Masked r = new;
                 automatic Mixed m = new;
                 automatic Unmasked u = new;
+                automatic Equal q = new;
                 automatic Randc c = new;
                 automatic int ok;
                 ok = p.randomize();
@@ -697,11 +703,13 @@ TEST_CASE("an enum with no 2-state constant is left alone by randomize and read 
                 $display("mixed %0d %0d", ok, m.w);
                 ok = u.randomize();
                 $display("unmasked %0d", ok);
+                ok = q.randomize();
+                $display("equal %0d", ok);
                 ok = c.randomize();
                 $display("randc %0d", ok);
             end
         endmodule
-    )") == "plain 1\nmasked 1 3\nmixed 0 0\nunmasked 0\nrandc 1\n");
+    )") == "plain 1\nmasked 1 3\nmixed 0 0\nunmasked 0\nequal 0\nrandc 1\n");
 }
 
 // Clotho's choice (the LRM does not say): a division by a random zero that a connective
