@@ -1951,10 +1951,9 @@ ir::FunctionId Lowerer::rand_driver(ir::Ref any_ref) {
         return b.call(id, session, l);
     };
     half(gather);
-    ir::Ref result = ir::Ref::Invalid;
+    const ir::Ref result = make_int_type(32, false);
     if (design_solves()) {
         // A call whose constraints cannot be satisfied stores nothing (LRM 18.6.3).
-        result                 = make_int_type(32, false);
         const ir::Index solved = ir::as_value(half(rand_solve(any_ref)));
         const ir::Index none   = b.constant(module_.pool.put_int(result, 0), l);
         b.open_region();
@@ -1965,9 +1964,7 @@ ir::FunctionId Lowerer::rand_driver(ir::Ref any_ref) {
         b.cond(b.binary(hir::Inst::Tag::Eq, solved, none, l), failed, go_on, l);
     }
     half(finish);
-    if (design_solves()) {
-        b.ret(b.constant(module_.pool.put_int(result, 1), l), l);
-    }
+    b.ret(b.constant(module_.pool.put_int(result, 1), l), l);
     rand_driver_ = add_rand_glue("$rand.drive", { u64 }, b, result);
     return *rand_driver_;
 }
@@ -2225,16 +2222,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         if (has_handles) {
             begin();
             const std::array<ir::Operand, 1> drive{ session() };
-            // In a design with constraints the call can fail, and the driver says.
-            if (design_solves()) {
-                const ir::Index result = ir::as_value(b.call(rand_driver(class_ref), drive, l));
-                end();
-                b.ret(result, l);
-                return;
-            }
-            b.call(rand_driver(class_ref), drive, l);
+            const ir::Index result = ir::as_value(b.call(rand_driver(class_ref), drive, l));
             end();
-            one_result();
+            b.ret(result, l);
             return;
         }
         when(step_is(hir::Inst::Tag::Eq, kRandStepStartNamed), [&] {
@@ -2337,6 +2327,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // constraints ends, with nothing stored and no post_randomize (LRM 18.6.3).
     std::vector<std::vector<std::optional<uint32_t>>> solved(rd.props.size());
     std::vector<RefStore>                             refs;
+    if (!rd.blocks.empty() && !design_solves()) {
+        internal_error("internal: a class with constraint blocks in a design found to have none");
+    }
     if (design_solves()) {
         // Inline constraints leave a variable that only they read to be chosen or not as
         // this object says.

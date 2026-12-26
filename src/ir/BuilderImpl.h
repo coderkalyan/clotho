@@ -1290,17 +1290,51 @@ Index BasicBuilder<I>::rand_ctl(RandOp op, std::span<const Operand> args, Source
 }
 
 template<class I>
-Index BasicBuilder<I>::rand_named(RandOp                   op,
+Index BasicBuilder<I>::rand_model(RandOp                   op,
                                   std::span<const Operand> args,
-                                  std::string_view         bytes,
+                                  const CrvModel&          model,
                                   Ref                      type,
                                   SourceLoc                loc) {
     const ExtraRun<Index> run = add_slice(args);
-    const ExtraIndex      at    = add_bytes(bytes);
-    const ExtraIndex      extra = add_extra(RandInfo{ run, type, op, at, static_cast<uint32_t>(bytes.size()) });
-    const Tag             tag   = type == Ref::Invalid ? Tag::RandCtl : Tag::RandQuery;
-
-    return emit({ tag, InstPayload{ .extra = extra } }, loc);
+    // The words of `records`, as a run of them.
+    const auto records = [&]<class R>(std::span<const R> items) {
+        std::vector<uint32_t> words;
+        words.reserve(items.size() * (sizeof(R) / sizeof(uint32_t)));
+        for (const R& item : items) {
+            const auto w = std::bit_cast<std::array<uint32_t, sizeof(R) / sizeof(uint32_t)>>(item);
+            words.insert(words.end(), w.begin(), w.end());
+        }
+        return ExtraRun<R>{ add_u32_slice(words) };
+    };
+    const auto size = [](std::string_view s) { return static_cast<uint32_t>(s.size()); };
+    std::vector<CrvText> blocks;
+    blocks.reserve(model.blocks.size());
+    for (const std::string_view name : model.blocks) {
+        blocks.push_back({ add_bytes(name), size(name) });
+    }
+    std::vector<CrvConstraintInfo> constraints;
+    constraints.reserve(model.constraints.size());
+    for (const auto& [span, block] : model.constraints) {
+        const auto start = static_cast<uint64_t>(span.start);
+        const auto end   = static_cast<uint64_t>(span.end);
+        constraints.push_back({ add_bytes(block),
+                                size(block),
+                                static_cast<uint32_t>(start),
+                                static_cast<uint32_t>(start >> 32),
+                                static_cast<uint32_t>(end),
+                                static_cast<uint32_t>(end >> 32) });
+    }
+    const CrvModelInfo info{ add_bytes(model.model),
+                             size(model.model),
+                             add_bytes(model.class_name),
+                             size(model.class_name),
+                             model.variables,
+                             records(std::span<const CrvText>(blocks)),
+                             records(std::span<const CrvConstraintInfo>(constraints)),
+                             records(std::span<const CrvSlotInfo>(model.slots)) };
+    const ExtraIndex extra = add_extra(RandInfo{ run, type, op, add_extra(info) });
+    const Tag        tag   = type == Ref::Invalid ? Tag::RandCtl : Tag::RandQuery;
+    return emit({ tag, builder_detail::pay(&InstPayload::extra, extra) }, loc);
 }
 
 template<class I>

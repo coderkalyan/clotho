@@ -27,22 +27,6 @@ namespace {
 // Local slots from here on are the stand-ins of the scratch builder. Nothing emits them.
 constexpr uint32_t kStandIn = 1u << 30;
 
-void put_u32(std::string& out, uint32_t v) {
-    for (int k = 0; k < 4; ++k) {
-        out.push_back(static_cast<char>((v >> (8 * k)) & 0xff));
-    }
-}
-
-void put_u64(std::string& out, uint64_t v) {
-    put_u32(out, static_cast<uint32_t>(v));
-    put_u32(out, static_cast<uint32_t>(v >> 32));
-}
-
-void put_name(std::string& out, std::string_view name) {
-    out.append(name);
-    out.push_back('\0');
-}
-
 uint64_t mask(uint32_t width) {
     return width >= 64 ? ~uint64_t{ 0 } : (uint64_t{ 1 } << width) - 1;
 }
@@ -145,6 +129,7 @@ public:
       , out_(out)
       , session_(session)
       , object_(object)
+      , this_(object)
       , self_(self)
       , args_(args)
       , scratch_builder_(lowerer.module_) {
@@ -230,7 +215,11 @@ public:
         return model_.block();
     }
 
-    void fill(crv::BlockId block, std::string_view name, const slang::ast::Constraint& body) {
+    void fill(crv::BlockId              block,
+              std::string_view          name,
+              const slang::ast::Symbol* self,
+              const slang::ast::Constraint& body) {
+        this_       = self;
         block_      = block;
         block_name_ = name;
         // A block without a body, a `pure` one or an unfinished prototype, is empty
@@ -241,7 +230,7 @@ public:
     }
 
     // A model of one block, an inline one.
-    void block(std::string_view name, const slang::ast::Constraint& body) { fill(add_block(name), name, body); }
+    void block(std::string_view name, const slang::ast::Constraint& body) { fill(add_block(name), name, object_, body); }
 
     // if (v has no x or z bit) put(number, v)
     void give(uint32_t number, ir::Index v, ir::SourceLoc l) {
@@ -264,45 +253,30 @@ public:
         out_.cond(out_.unary(hir::Inst::Tag::Lnot, unknown, l), known, none, l);
     }
 
-    // The bytes that the CrvSolve instruction holds (crv_model_global reads them).
-    std::string finish(std::string_view class_name) {
+    // What the CrvSolve instruction holds.
+    ir::CrvModel finish(std::string_view class_name) {
         crv::Finished finished = model_.finish();
         if (!finished.model) {
             l_.internal_error("internal: the model of a class's constraints: " + finished.error);
         }
-        std::string out;
-        put_u32(out, static_cast<uint32_t>(finished.model->size()));
-        out.append(reinterpret_cast<const char*>(finished.model->data()), finished.model->size());
-        put_u32(out, variables_);
-        put_u32(out, static_cast<uint32_t>(block_names_.size()));
-        put_name(out, class_name);
-        for (const std::string_view name : block_names_) {
-            put_name(out, name);
-        }
-        put_u32(out, static_cast<uint32_t>(constraints_.size()));
-        for (const auto& [span, name] : constraints_) {
-            put_u64(out, static_cast<uint64_t>(span.start));
-            put_u64(out, static_cast<uint64_t>(span.end));
-            put_name(out, name);
-        }
+        ir::CrvModel out{ .model       = std::string(reinterpret_cast<const char*>(finished.model->data()),
+                                                     finished.model->size()),
+                          .class_name  = std::string(class_name),
+                          .variables   = variables_,
+                          .blocks      = block_names_,
+                          .constraints = constraints_,
+                          .slots       = {} };
         // For a class, which of its variables are random variables, for an inline block
         // to link to.
-        std::string slots;
-        uint32_t    count = 0;
         for (size_t k = 0; object_ == nullptr && args_ == nullptr && k < own_; ++k) {
             const Lowerer::RandProp& p = props_[k];
             for (uint32_t e = 0; e < vars[k].size(); ++e) {
-                if (!vars[k][e]) {
-                    continue;
+                if (vars[k][e]) {
+                    out.slots.push_back({ Lowerer::rand_key(p.ordinal, !p.fields), e, vars[k][e]->index });
                 }
-                put_u32(slots, Lowerer::rand_key(p.ordinal, !p.fields));
-                put_u32(slots, e);
-                put_u32(slots, vars[k][e]->index);
-                ++count;
             }
         }
-        put_u32(out, count);
-        return out + slots;
+        return out;
     }
 
     std::optional<ir::Index> input(const Expression& e, hir::Builder& b) override {
@@ -423,6 +397,21 @@ private:
         return { model_.constant(width, value & mask(width)), width, value & mask(width) };
     }
 
+    // `t` cut or extended to `width` bits.
+    Term resize(const Term& t, uint32_t width, bool is_signed) {
+        if (width == t.width) {
+            return t;
+        }
+        if (t.known) {
+            const bool negative = is_signed && ((*t.known >> (t.width - 1)) & 1) != 0;
+            return constant(width, negative ? *t.known | ~mask(t.width) : *t.known);
+        }
+        if (width < t.width) {
+            return { model_.truncate(t.expr, width), width };
+        }
+        return { is_signed ? model_.sign_extend(t.expr, width) : model_.zero_extend(t.expr, width), width };
+    }
+
     // A variable of the model that the calls give a value, or leave without one.
     Term new_variable(uint32_t width) {
         ++variables_;
@@ -463,7 +452,7 @@ private:
     // Whether `e` is the object itself.
     bool is_self(const Expression& e) const {
         const auto* named = e.as_if<slang::ast::NamedValueExpression>();
-        return named != nullptr && (object_ != nullptr ? &named->symbol == object_ : named->symbol.name == "this");
+        return named != nullptr && &named->symbol == this_;
     }
 
     // The random variable that `e` names, if it names a whole one of this object. In an
@@ -882,8 +871,8 @@ private:
           },
           [&](auto& v, const slang::ast::CallExpression& n) {
               const std::string_view name = n.getSubroutineName();
-              const bool bits  = name == "$countones" || name == "$onehot" || name == "$onehot0" || name == "$signed" ||
-                                 name == "$unsigned";
+              const bool bits  = (Lowerer::is_pure_bitvec_sysfn(name) && name != "$isunknown") || name == "$signed" ||
+                                name == "$unsigned";
               const bool query = name == "$isunknown" || name == "$clog2" || name == "$bits" || name == "$size" ||
                                  name == "$left" || name == "$right" || name == "$low" || name == "$high" ||
                                  name == "$dimensions" || name == "size" || name == "num" || name == "exists" ||
@@ -1155,18 +1144,7 @@ private:
             case T::Trunc:
             case T::ToTwo:
             case T::ToFour: {
-                const Term x = sub(payload.op_type.op);
-                if (width == x.width) {
-                    return x;
-                }
-                if (x.known) {
-                    const bool negative = tag == T::SExt && ((*x.known >> (x.width - 1)) & 1) != 0;
-                    return constant(width, negative ? *x.known | ~mask(x.width) : *x.known);
-                }
-                if (width < x.width) {
-                    return node(model_.truncate(x.expr, width));
-                }
-                return node(tag == T::SExt ? model_.sign_extend(x.expr, width) : model_.zero_extend(x.expr, width));
+                return resize(sub(payload.op_type.op), width, tag == T::SExt);
             }
             default:
                 break;
@@ -1243,18 +1221,7 @@ private:
                     const int64_t n        = static_cast<int64_t>(negative ? *x.known | ~mask(x.width) : *x.known);
                     q = constant(x.width, how == T::SItoF ? static_cast<uint64_t>(n / 100) : *x.known / 100);
                 }
-                if (width == q.width) {
-                    return q;
-                }
-                if (q.known) {
-                    const bool negative = how == T::SItoF && ((*q.known >> (q.width - 1)) & 1) != 0;
-                    return constant(width, negative ? *q.known | ~mask(q.width) : *q.known);
-                }
-                if (width < q.width) {
-                    return { model_.truncate(q.expr, width), width };
-                }
-                return { how == T::SItoF ? model_.sign_extend(q.expr, width) : model_.zero_extend(q.expr, width),
-                         width };
+                return resize(q, width, how == T::SItoF);
             }
         }
         refuse(at, "a real value in a constraint is not supported");
@@ -1265,6 +1232,18 @@ private:
         const uint32_t w      = base.width;
         crv::Expr      result = model_.constant(w, 1);
         crv::Expr      square = base.expr;
+        // A constant exponent that is not negative has only its set bits to multiply.
+        if (exp.known && !(exp_signed && ((*exp.known >> (exp.width - 1)) & 1) != 0)) {
+            for (uint64_t rest = *exp.known; rest != 0; rest >>= 1) {
+                if ((rest & 1) != 0) {
+                    result = model_.multiply(result, square);
+                }
+                if (rest > 1) {
+                    square = model_.multiply(square, square);
+                }
+            }
+            return { result, w };
+        }
         const auto     bit    = [&](uint32_t k) {
             const crv::Expr shifted = model_.shift_right(exp.expr, model_.constant(exp.width, k));
             return exp.width == 1 ? shifted : model_.truncate(shifted, 1);
@@ -2066,6 +2045,8 @@ private:
     hir::Builder&                                                     out_;
     ir::Index                                                         session_;
     const slang::ast::Symbol*                                         object_;
+    // What `this` is in the block being translated: `object_`, or the class block's own.
+    const slang::ast::Symbol*                                         this_;
     const Lowerer::TempCell*                                          self_;
     // For std::randomize, its arguments that are no class handles, and their chains.
     const Lowerer::ScopeArguments*                                    args_;
@@ -2123,7 +2104,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         for (const uint32_t k : constraint_priority(clt, rd.blocks)) {
             const slang::ast::ConstraintBlockSymbol& block = *rd.blocks[k];
             const DeclScope                          decl(*this, static_cast<const slang::ast::Scope*>(&block));
-            model.fill(ids[k], block.name, block.getConstraints());
+            model.fill(ids[k], block.name, block.thisVar, block.getConstraints());
         }
     } catch (const LowerError& e) {
         // Only a call can tell whether these constraints are needed (LRM 18.5): a class
@@ -2178,7 +2159,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         b.rand_ctl(ir::RandOp::CrvEnable, args, l);
     }
     const std::array<ir::Operand, 2> args{ session, b.member_select(body, rd.rng_field, class_ref, l) };
-    solve.ok = b.rand_named(ir::RandOp::CrvSolve, args, model.finish(clt.name), u64, l);
+    solve.ok = b.rand_model(ir::RandOp::CrvSolve, args, model.finish(clt.name), u64, l);
     return solve;
 }
 
@@ -2238,7 +2219,7 @@ Lowerer::emit_inline_constraints(const slang::ast::CallExpression::RandomizeCall
         solve.refs = model.emit_references();
     }
     const std::array<ir::Operand, 1> stash{ session };
-    b.rand_named(ir::RandOp::CrvStash, stash, model.finish(clt.name), ir::Ref::Invalid, l);
+    b.rand_model(ir::RandOp::CrvStash, stash, model.finish(clt.name), ir::Ref::Invalid, l);
     return solve;
 }
 
@@ -2295,7 +2276,7 @@ Lowerer::ScopeSolve Lowerer::emit_scope_constraints(const slang::ast::Constraint
         solve.refs = model.emit_references();
     }
     const std::array<ir::Operand, 1> stash{ session };
-    b.rand_named(ir::RandOp::CrvStash, stash, model.finish(""), ir::Ref::Invalid, l);
+    b.rand_model(ir::RandOp::CrvStash, stash, model.finish(""), ir::Ref::Invalid, l);
     return solve;
 }
 

@@ -167,6 +167,145 @@ TEST_CASE("an invalid constraint is reported with its block and item") {
     CHECK(run.err.find("block 'none'") == std::string::npos);
 }
 
+// Clotho's choice (the LRM does not say): a combination of the random variables for which
+// a constraint has an evaluation error is not a solution. Elsewhere such a read gives 0.
+TEST_CASE("a combination with a random index outside its array is not a solution") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit [2:0] i;
+            rand bit [1:0] a[4];
+            constraint c { a[i] == 0; }
+          endclass
+
+          C c;
+          bit seen[8];
+          bit failed;
+
+          initial begin
+            c = new;
+            repeat (1000) begin
+              if (c.randomize() != 1) failed = 1;
+              else if (c.i < 4 && c.a[c.i] != 0) failed = 1;
+              seen[c.i] = 1;
+            end
+            $display("failed: %0d", failed);
+            $write("i:");
+            foreach (seen[k]) if (seen[k]) $write(" %0d", k);
+            $write("\n");
+          end
+        endmodule
+    )") == "failed: 0\ni: 0 1 2 3\n");
+}
+
+// A division by a random 0 that &&, ||, -> or an unselected ?: arm masks does not exclude
+// the combination (LRM 11.4.7, 11.4.11).
+TEST_CASE("a division by a random zero that a connective masks excludes nothing") {
+    CHECK(run_capture(R"(
+        module t;
+          class P;
+            rand bit [1:0] a, b;
+
+            function void show(string name);
+              bit seen[4][4];
+              repeat (1000) if (this.randomize() == 1) seen[a][b] = 1;
+              $write("%s:", name);
+              foreach (seen[i, j]) if (seen[i][j]) $write(" %0d%0d", i, j);
+              $write("\n");
+            endfunction
+          endclass
+
+          class And extends P;
+            constraint c { !(b != 0 && a / b == 1); }
+          endclass
+
+          class Or extends P;
+            constraint c { b == 0 || a / b == 1; }
+          endclass
+
+          class Implies extends P;
+            constraint c { b != 0 -> a / b == 1; }
+          endclass
+
+          class Conditional extends P;
+            constraint c { b == 0 ? a == 3 : a / b == 1; }
+          endclass
+
+          And n;
+          Or o;
+          Implies m;
+          Conditional q;
+
+          initial begin
+            n = new;
+            o = new;
+            m = new;
+            q = new;
+            n.show("&&");
+            o.show("||");
+            m.show("->");
+            q.show("?:");
+          end
+        endmodule
+    )") == "&&: 00 01 02 03 10 12 13 20 21 23 30 31\n||: 00 10 11 20 22 30 32 33\n->: 00 10 11 20 22 30 32 33\n?:: 11 22 30 32 33\n");
+}
+
+// The same choice: !E is an error, so b is never 0.
+TEST_CASE("negation does not turn an evaluation error into a solution") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit [1:0] a, b;
+            constraint c { !(a / b == 0); }
+          endclass
+
+          C c;
+          bit seen[4][4];
+          bit failed;
+
+          initial begin
+            c = new;
+            repeat (1000) begin
+              if (c.randomize() != 1) failed = 1;
+              seen[c.a][c.b] = 1;
+            end
+            $display("failed: %0d", failed);
+            $write("ab:");
+            foreach (seen[i, j]) if (seen[i][j]) $write(" %0d%0d", i, j);
+            $write("\n");
+          end
+        endmodule
+    )") == "failed: 0\nab: 11 21 22 31 32 33\n");
+}
+
+// The same choice, of a remainder (LRM 11.4.3).
+TEST_CASE("a remainder by a random zero is not a solution and does not fail the call") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit [1:0] a, b;
+            constraint c { a % b == a; }
+          endclass
+
+          C c;
+          bit seen[4][4];
+          bit failed;
+
+          initial begin
+            c = new;
+            repeat (1000) begin
+              if (c.randomize() != 1) failed = 1;
+              seen[c.a][c.b] = 1;
+            end
+            $display("failed: %0d", failed);
+            $write("ab:");
+            foreach (seen[i, j]) if (seen[i][j]) $write(" %0d%0d", i, j);
+            $write("\n");
+          end
+        endmodule
+    )") == "failed: 0\nab: 01 02 03 12 13 23\n");
+}
+
 // A static variable is one variable however many objects of the call constrain it
 // (LRM 18.4.2), so one solution satisfies them all.
 TEST_CASE("a static variable constrained by two objects of one call takes one value") {
