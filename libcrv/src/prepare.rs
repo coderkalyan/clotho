@@ -408,7 +408,7 @@ pub(crate) fn prepare(
 }
 
 impl Prepared {
-    /// As [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it: the expressions kept,
+    /// As [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it: the expressions of the component,
     /// and for what is made from them the work that took.
     pub(crate) fn size(&self) -> usize {
         let Prepared::Ready(open) = self else {
