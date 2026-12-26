@@ -1,0 +1,49 @@
+diff --git a/include/slang/ast/Lookup.h b/include/slang/ast/Lookup.h
+index f62cf75..9d485dc 100644
+--- a/include/slang/ast/Lookup.h
++++ b/include/slang/ast/Lookup.h
+@@ -82,10 +82,13 @@ enum class SLANG_EXPORT LookupFlags {
+     /// Allow unnamed generate blocks to be looked up by their external name.
+     AllowUnnamedGenerate = 1 << 14,
+ 
++    /// Allow descending into a program instance to name a parameter target (LRM 23.10.1).
++    AllowProgramParam = 1 << 15,
++
+     /// Treat this lookup as hierarchical even if it's a simple name.
+     ForceHierarchical = AllowDeclaredAfter | NoUndeclaredErrorIfUninstantiated
+ };
+-SLANG_BITMASK(LookupFlags, AllowUnnamedGenerate)
++SLANG_BITMASK(LookupFlags, AllowProgramParam)
+ 
+ /// Flags that indicate additional details about the result of a lookup operation.
+ enum class SLANG_EXPORT LookupResultFlags : uint8_t {
+diff --git a/source/ast/Lookup.cpp b/source/ast/Lookup.cpp
+index 2c83737..26ee8ff 100644
+--- a/source/ast/Lookup.cpp
++++ b/source/ast/Lookup.cpp
+@@ -477,8 +477,10 @@ bool lookupDownward(std::span<const NamePlusLoc> nameParts, NameComponents name,
+ 
+             // If we're descending into a program instance, verify that
+             // the original scope for the lookup is also within a program.
++            // A defparam may override a parameter of a program instance (LRM 23.10.1).
+             if (body.getDefinition().definitionKind == DefinitionKind::Program &&
+-                !isInProgram(context.scope->asSymbol())) {
++                !isInProgram(context.scope->asSymbol()) &&
++                !flags.has(LookupFlags::AllowProgramParam)) {
+                 SourceRange errorRange{name.range.start(),
+                                        (nameParts.rend() - 1)->name.range.end()};
+                 result.addDiag(*context.scope, diag::IllegalReferenceToProgramItem, errorRange);
+diff --git a/source/ast/symbols/ParameterSymbols.cpp b/source/ast/symbols/ParameterSymbols.cpp
+index 03acd0f..aa746e1 100644
+--- a/source/ast/symbols/ParameterSymbols.cpp
++++ b/source/ast/symbols/ParameterSymbols.cpp
+@@ -397,7 +397,8 @@ void DefParamSymbol::resolve() const {
+ 
+     ASTContext context(*scope, LookupLocation::before(*this));
+     LookupResult result;
+-    Lookup::name(*assignment.name, context, LookupFlags::NoSelectors, result);
++    Lookup::name(*assignment.name, context,
++                 LookupFlags::NoSelectors | LookupFlags::AllowProgramParam, result);
+     result.reportDiags(context);
+ 
+     target = result.found;
