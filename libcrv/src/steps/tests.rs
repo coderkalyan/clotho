@@ -1471,3 +1471,107 @@ fn a_random_weight_over_a_factor_does_not_fail_the_call() {
         assert!(solver.model().accepts(&values), "{values:?}");
     }
 }
+
+/// A condition that is drawn true with the expression stays true, also where a bound
+/// is solved after the expression: `if (g) x dist {[1:b] := 6}; solve g, x before v`
+/// gives each pair of `g` and `x` the same share.
+#[test]
+fn a_condition_drawn_before_a_late_bound_is_kept() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let g = m.variable(width(1));
+    let x = m.variable(width(2));
+    let b = m.variable(width(2)).expr();
+    let v = m.variable(width(1));
+    let one = number(&mut m, 2, 1);
+    let weight = number(&mut m, 4, 6);
+    let items = [DistItem {
+        range: DistRange::Values { low: one, high: b },
+        weight,
+        per: Per::Value,
+    }];
+    m.dist(block, Some(g.expr()), x.expr(), &items);
+    m.solve_before(block, &[g, x], &[v]);
+    let share = 1.0 / 7.0;
+    let expected: [(&[u64], f64); 7] = [
+        (&[0, 0], share),
+        (&[0, 1], share),
+        (&[0, 2], share),
+        (&[0, 3], share),
+        (&[1, 1], share),
+        (&[1, 2], share),
+        (&[1, 3], share),
+    ];
+    check_probabilities(m, &[0, 1], &expected);
+}
+
+/// Two distributions that cannot both have their weights are marked as approximate
+/// in either order: `x dist {0 := 1, 1 := 3}; x dist {[0:1] := 3}`.
+#[test]
+fn weights_that_no_table_meets_are_marked_in_either_order() {
+    for swapped in [false, true] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let x = m.variable(width(1)).expr();
+        let (zero, one) = (number(&mut m, 1, 0), number(&mut m, 1, 1));
+        let three = number(&mut m, 4, 3);
+        let skewed = one_to_three(&mut m);
+        let even = [DistItem {
+            range: DistRange::Values {
+                low: zero,
+                high: one,
+            },
+            weight: three,
+            per: Per::Value,
+        }];
+        let (first, second): (&[DistItem], &[DistItem]) = match swapped {
+            true => (&even, &skewed),
+            false => (&skewed, &even),
+        };
+        m.dist(block, None, x, first);
+        m.dist(block, None, x, second);
+        let model = m.finish();
+        let (values, enabled) = call(&model);
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let mut solver = One::new(model);
+        let mut generator = SplitMix64(3);
+        let mut random = move || generator.next();
+        for _ in 0..50 {
+            let solution = solver.solve(request, &mut random);
+            let solution = solution.expect("no error").expect("a solution");
+            assert!(solution.approximate.any(), "swapped {swapped}");
+        }
+    }
+}
+
+/// A distribution whose condition reads its own expression cannot act once another
+/// has chosen the expression, which marks the call: `x dist A; if (g || x) x dist B`.
+#[test]
+fn a_distribution_that_reads_its_expression_marks_the_call_beside_another() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let x = m.variable(width(1)).expr();
+    let g = m.variable(width(1)).expr();
+    let first = one_to_three(&mut m);
+    m.dist(block, None, x, &first);
+    let either = m.logical_or(g, x);
+    let second = one_to_three(&mut m);
+    m.dist(block, Some(either), x, &second);
+    let model = m.finish();
+    let (values, enabled) = call(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut generator = SplitMix64(3);
+    let mut random = move || generator.next();
+    for _ in 0..50 {
+        let solution = solver.solve(request, &mut random);
+        let solution = solution.expect("no error").expect("a solution");
+        assert!(solution.approximate.any());
+    }
+}

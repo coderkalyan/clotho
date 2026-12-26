@@ -2,11 +2,13 @@
 
 //! [`Solver::cycle`] against the rule applied to the enumeration of all values.
 
+// `variable_in` takes a list of ranges, and a list of one range is meant as written.
+#![allow(clippy::single_range_in_vec_init)]
+
 use std::collections::BTreeMap;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::*;
-use crate::model::{Expr, ModelBuilder};
+use crate::model::{DistItem, DistRange, Expr, ModelBuilder, Per};
 use crate::reference::{SplitMix64, evaluate_all, for_seeds};
 use crate::request::{Link, ModelId, Part};
 use crate::solver::{SolveError, Solver};
@@ -132,8 +134,8 @@ fn calls_follow_the_rule() {
             }
             let Some(found) = found else {
                 for (cycle, old) in kept.iter().zip(&before) {
-                    let same = cycle.permitted == old.permitted;
-                    assert!(cycle.used == if same { old.used } else { [0; 4] });
+                    let same = cycle.state.permitted == old.state.permitted;
+                    assert!(cycle.state.used == if same { old.state.used } else { [0; 4] });
                 }
                 continue;
             };
@@ -164,7 +166,7 @@ fn calls_follow_the_rule() {
                     }
                     used[v].push(found[v]);
                     let bits = used[v].iter().fold(0u64, |bits, value| bits | 1 << value);
-                    assert_eq!(kept[v].used, [bits, 0, 0, 0], "seed {seed}");
+                    assert_eq!(kept[v].state.used, [bits, 0, 0, 0], "seed {seed}");
                 }
             }
         }
@@ -246,7 +248,7 @@ fn eligible_solutions_are_equally_likely() {
     let mut start = cycles(2);
     call(&mut solver, id, &values, &[true], &mut start, &mut random).unwrap();
     for cycle in &mut start {
-        cycle.used = [0b0111, 0, 0, 0];
+        cycle.state.used = [0b0111, 0, 0, 0];
     }
     let mut seen = BTreeMap::new();
     for _ in 0..6000 {
@@ -288,7 +290,7 @@ fn a_cycle_starts_over_when_other_values_are_permitted() {
             .unwrap()
             .map(|values| values[0])
     };
-    let used = |kept: &[Cycle]| kept[0].used[0].count_ones();
+    let used = |kept: &[Cycle]| kept[0].state.used[0].count_ones();
     draw(4, false, true, &mut kept);
     // `x < 8` permits the same as `x < 4` already does.
     draw(4, true, true, &mut kept);
@@ -404,24 +406,351 @@ fn a_linked_variable_has_one_cycle() {
     assert_eq!(seen, [1, 2, 3]);
 }
 
+/// A constraint that reads a `rand` variable, whatever its value, is soft or has a
+/// distribution takes no part; with `rand_mode` 0 the variable is a constant.
 #[test]
-fn what_is_not_a_randc_constraint_panics() {
+fn constraints_that_take_no_part_are_skipped() {
+    let two = width(2);
     let mut builder = ModelBuilder::new();
-    let [x, y] = [(); 2].map(|()| builder.variable(width(2)).expr());
-    let below = builder.less(x, y);
+    let y = builder.variable(two).expr();
+    let x = builder.variable(two).expr();
+    let three = builder.constant(two, 3);
+    let one = builder.constant(two, 1);
+    let below = builder.less(y, three);
+    let above = builder.less(y, x);
+    let both = builder.logical_and(below, above);
     let block = builder.block();
-    builder.constraint(block, below);
+    builder.constraint(block, both);
     let soft = builder.block();
-    builder.soft(soft, None, below);
+    let is_one = builder.equal(y, one);
+    builder.soft(soft, None, is_one);
+    let dist = builder.block();
+    let item = DistItem {
+        range: DistRange::Values {
+            low: one,
+            high: one,
+        },
+        weight: one,
+        per: Per::Value,
+    };
+    builder.dist(dist, None, y, &[item]);
     let mut solver = Solver::new();
     let id = solver.add(builder.finish());
-    let values = [Value::Random; 2];
-    for (enabled, count) in [([true, false], 1), ([true, true], 2)] {
-        let called = catch_unwind(AssertUnwindSafe(|| {
-            let mut kept = cycles(count);
-            let mut random = SplitMix64(0);
-            let _ = call(&mut solver, id, &values, &enabled, &mut kept, &mut random);
-        }));
-        assert!(called.is_err(), "{enabled:?}");
+    let mut random = SplitMix64(9);
+    let mut draw = |x: Value, kept: &mut [Cycle]| {
+        let values = [Value::Random, x];
+        let mut seen: Vec<u64> = (0..4)
+            .filter_map(|_| {
+                let found = call(&mut solver, id, &values, &[true; 3], kept, &mut random);
+                found.unwrap().map(|values| values[0])
+            })
+            .collect();
+        seen.sort_unstable();
+        seen
+    };
+    let mut kept = cycles(1);
+    assert_eq!(draw(Value::Random, &mut kept), [0, 1, 2, 3]);
+    assert_eq!(kept[0].state.permitted, 0);
+    let seen = draw(Value::Known(3), &mut kept);
+    assert!(seen.iter().all(|&y| y < 3), "{seen:?}");
+    assert_ne!(kept[0].state.permitted, 0);
+}
+
+/// No `randc` variable advances if one of them has no permitted value.
+#[test]
+fn a_call_without_solution_advances_no_cycle() {
+    for bits in [2, 16] {
+        let mut builder = ModelBuilder::new();
+        let x = builder.variable(width(bits)).expr();
+        let y = builder.variable(width(bits)).expr();
+        let limit = builder.variable(width(bits)).expr();
+        let below = builder.less(x, limit);
+        let block = builder.block();
+        builder.constraint(block, below);
+        let _ = y;
+        let mut solver = Solver::new();
+        let id = solver.add(builder.finish());
+        let mut random = SplitMix64(2);
+        let mut kept = cycles(2);
+        let mut values = [Value::Random, Value::Random, Value::Known(3)];
+        call(&mut solver, id, &values, &[true], &mut kept, &mut random).unwrap();
+        let before = kept[1];
+        values[2] = Value::Known(0);
+        let found = call(&mut solver, id, &values, &[true], &mut kept, &mut random);
+        assert_eq!(found, Ok(None));
+        assert_eq!(kept[1], before, "{bits} bits");
+        assert_eq!(kept[0].state.used, [0; 4]);
     }
+}
+
+/// A variable without constraints: [`CycleState::next`] does what the call does, from
+/// the same words, and a cycle has every declared value once.
+#[test]
+fn the_seed_fixes_the_order_of_a_cycle() {
+    for (bits, declared) in [
+        (4, None),
+        (9, None),
+        (12, None),
+        (32, Some([3..=4, 100..=100])),
+        (32, Some([0..=200, 1000..=1299])),
+    ] {
+        let mut builder = ModelBuilder::new();
+        let ranges = declared
+            .clone()
+            .map_or(vec![0..=(1 << bits) - 1], Vec::from);
+        match declared {
+            Some(_) => builder.variable_in(width(bits), &ranges),
+            None => builder.variable(width(bits)),
+        };
+        let all: Vec<u64> = ranges.into_iter().flatten().collect();
+        let count = all.len() as u64;
+        let mut solver = Solver::new();
+        let id = solver.add(builder.finish());
+        let (mut one, mut two) = (SplitMix64(17), SplitMix64(17));
+        let mut kept = cycles(1);
+        let mut alone = CycleState::default();
+        for _ in 0..3 {
+            let mut seen = Vec::new();
+            for _ in 0..count {
+                let found = call(&mut solver, id, &[Value::Random], &[], &mut kept, &mut one);
+                let value = found.unwrap().unwrap()[0];
+                let ordinal = alone.next(count, &mut || two.next());
+                assert_eq!(value, all[ordinal as usize]);
+                assert_eq!(kept[0].state, alone);
+                seen.push(value);
+            }
+            seen.sort_unstable();
+            assert_eq!(seen, all);
+        }
+        // One word for each cycle.
+        assert_eq!(one.0, two.0);
+        assert_eq!(
+            one.0,
+            SplitMix64(17).0.wrapping_add(GOLDEN_STEP.wrapping_mul(3))
+        );
+    }
+    // A later seed of the source does not change the order of a cycle.
+    let mut first = CycleState::default();
+    let mut words = SplitMix64(5);
+    first.next(100, &mut || words.next());
+    let mut second = first;
+    let mut other = SplitMix64(6);
+    for _ in 1..100 {
+        assert_eq!(
+            first.next(100, &mut || words.next()),
+            second.next(100, &mut || other.next())
+        );
+    }
+}
+
+/// The step of the state of [`SplitMix64`].
+const GOLDEN_STEP: u64 = 0x9E37_79B9_7F4A_7C15;
+
+#[test]
+fn permute_is_a_permutation() {
+    for count in 1..=600 {
+        for seed in [0, 1, 0x1234_5678_9abc_def0, u64::MAX] {
+            let mut seen: Vec<u64> = (0..count).map(|at| permute(seed, count, at)).collect();
+            seen.sort_unstable();
+            assert_eq!(seen, (0..count).collect::<Vec<_>>(), "{count} {seed}");
+        }
+    }
+}
+
+/// A random constraint on `x` of comparisons with constants, of which some are no list
+/// of ranges.
+fn random_condition(
+    builder: &mut ModelBuilder,
+    random: &mut SplitMix64,
+    x: Expr,
+    depth: u32,
+) -> Expr {
+    let bits = builder.width(x);
+    let constant = |builder: &mut ModelBuilder, random: &mut SplitMix64| {
+        builder.constant(bits, random.below(bits.max_value() + 1))
+    };
+    if depth > 0 && random.below(2) == 0 {
+        let one = random_condition(builder, random, x, depth - 1);
+        let two = random_condition(builder, random, x, depth - 1);
+        return match random.below(5) {
+            0 => builder.logical_and(one, two),
+            1 => builder.logical_or(one, two),
+            2 => builder.logical_not(one),
+            3 => builder.implies(one, two),
+            _ => {
+                let three = random_condition(builder, random, x, 0);
+                builder.select(one, two, three)
+            }
+        };
+    }
+    let k = constant(builder, random);
+    match random.below(13) {
+        0 => builder.equal(x, k),
+        1 => builder.not_equal(k, x),
+        2 => builder.less(x, k),
+        3 => builder.less(k, x),
+        4 => builder.less_equal_signed(x, k),
+        5 => builder.less_signed(k, x),
+        6 => builder.less_signed(x, k),
+        7 => {
+            let low = random.below(bits.max_value());
+            let ranges = [0..=random.below(20), low..=bits.max_value().min(low + 99)];
+            builder.inside(x, &ranges)
+        }
+        // Bits of a slice, a mask and a remainder.
+        10 => {
+            let at = builder.constant(bits, random.below(u64::from(bits.bits())));
+            let high = builder.shift_right(x, at);
+            let narrow = width(1 + random.below(4) as u32);
+            let slice = builder.truncate(high, narrow);
+            if random.below(3) == 0 && narrow.bits() == 1 {
+                return slice;
+            }
+            let wanted = builder.constant(narrow, random.below(narrow.max_value() + 1));
+            builder.equal(slice, wanted)
+        }
+        11 => {
+            let mask = builder.constant(bits, random.below(bits.max_value() + 1));
+            let low = builder.and(x, mask);
+            builder.equal(k, low)
+        }
+        12 => {
+            let by = builder.constant(bits, 1 << random.below(5));
+            let low = builder.remainder_unsigned(x, by);
+            let wanted = builder.constant(bits, random.below(8));
+            builder.equal(low, wanted)
+        }
+        // Alignment, checked value by value.
+        _ => {
+            let mask = builder.constant(bits, random.below(4));
+            let low = builder.and(x, mask);
+            let zero = builder.constant(bits, 0);
+            builder.equal(low, zero)
+        }
+    }
+}
+
+/// A variable of 10 bits: a cycle has exactly the values that the constraints permit.
+#[test]
+fn a_cycle_of_a_wide_variable_has_the_permitted_values() {
+    for_seeds(0..400, |seed| {
+        let mut random = SplitMix64(seed);
+        let mut builder = ModelBuilder::new();
+        let x = builder.variable(width(10)).expr();
+        let block = builder.block();
+        for _ in 0..1 + random.below(2) {
+            let condition = random_condition(&mut builder, &mut random, x, 3);
+            builder.constraint(block, condition);
+        }
+        let model = builder.finish();
+        let permitted: Vec<u64> = (0..1024).filter(|&v| model.accepts(&[v])).collect();
+        let mut solver = Solver::new();
+        let id = solver.add(model);
+        let mut kept = cycles(1);
+        for _ in 0..2 {
+            let mut seen: Vec<u64> = (0..permitted.len().max(1))
+                .filter_map(|_| {
+                    let values = [Value::Random];
+                    let found = call(&mut solver, id, &values, &[true], &mut kept, &mut random);
+                    found.unwrap().map(|values| values[0])
+                })
+                .collect();
+            seen.sort_unstable();
+            assert_eq!(seen, permitted, "seed {seed}");
+        }
+        if permitted.len() < 1024 {
+            assert_ne!(kept[0].state.permitted, 0, "seed {seed}");
+        }
+    });
+}
+
+/// 32 bits: a range is found without a walk, a change of what is permitted starts over
+/// and the same set does not, and values that are too rare end the call.
+#[test]
+fn wide_variables_up_to_the_limit_of_the_walk() {
+    let word = width(32);
+    let mut builder = ModelBuilder::new();
+    let x = builder.variable(word).expr();
+    let limit = builder.variable(word).expr();
+    let below = builder.less(x, limit);
+    let ranges = builder.block();
+    builder.constraint(ranges, below);
+    let five = builder.constant(word, 5);
+    let flipped = builder.xor(x, five);
+    let never = builder.equal(flipped, x);
+    let rare = builder.block();
+    builder.constraint(rare, never);
+    let mut solver = Solver::new();
+    let id = solver.add(builder.finish());
+    let mut random = SplitMix64(4);
+    let mut kept = cycles(1);
+    let mut draw = |limit, rare, kept: &mut [Cycle]| {
+        let values = [Value::Random, Value::Known(limit)];
+        call(&mut solver, id, &values, &[true, rare], kept, &mut random)
+            .map(|found| found.map(|values| values[0]))
+    };
+    let mut seen: Vec<u64> = (0..5)
+        .map(|_| draw(5, false, &mut kept).unwrap().unwrap())
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(seen, [0, 1, 2, 3, 4]);
+    draw(5, false, &mut kept).unwrap();
+    let before = kept[0];
+    assert_eq!(before.state.used[0], 1);
+    assert_eq!(
+        draw(u32::MAX.into(), true, &mut kept),
+        Err(SolveError::LimitReached)
+    );
+    assert_eq!(kept[0], before);
+    assert_eq!(draw(0, false, &mut kept), Ok(None));
+    assert_ne!(kept[0].state.permitted, before.state.permitted);
+    assert_eq!(draw(3, true, &mut kept), Ok(None));
+}
+
+/// Two halves that touch are all values: the cycle is that of a variable without
+/// constraints.
+#[test]
+fn ranges_that_cover_all_values_are_no_restriction() {
+    let word = width(32);
+    let mut builder = ModelBuilder::new();
+    let x = builder.variable(word).expr();
+    let k = builder.variable(word).expr();
+    let below = builder.less(x, k);
+    let rest = builder.less_equal(k, x);
+    let either = builder.logical_or(below, rest);
+    let block = builder.block();
+    builder.constraint(block, either);
+    let mut solver = Solver::new();
+    let id = solver.add(builder.finish());
+    let mut random = SplitMix64(8);
+    let mut kept = cycles(1);
+    let values = [Value::Random, Value::Known(1000)];
+    call(&mut solver, id, &values, &[true], &mut kept, &mut random).unwrap();
+    assert_eq!(kept[0].state.permitted, 0);
+}
+
+/// Few bits are fixed out of 32: the permitted values are found without a walk.
+#[test]
+fn a_cycle_of_a_wide_variable_with_fixed_bits() {
+    let word = width(32);
+    let mut builder = ModelBuilder::new();
+    let x = builder.variable(word).expr();
+    let low = builder.truncate(x, width(16));
+    let wanted = builder.constant(width(16), 0x1234);
+    let equal = builder.equal(low, wanted);
+    let block = builder.block();
+    builder.constraint(block, equal);
+    let mut solver = Solver::new();
+    let id = solver.add(builder.finish());
+    let mut random = SplitMix64(21);
+    let mut kept = cycles(1);
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..2000 {
+        let values = [Value::Random];
+        let found = call(&mut solver, id, &values, &[true], &mut kept, &mut random);
+        let value = found.unwrap().unwrap()[0];
+        assert_eq!(value & 0xffff, 0x1234);
+        assert!(seen.insert(value), "{value} comes again");
+    }
+    assert_eq!(kept[0].state.used[0], 2000);
 }
