@@ -102,6 +102,11 @@ impl Budget {
         self.probe
     }
 
+    /// The units that can still be spent.
+    pub(crate) fn left(&self) -> u64 {
+        self.limit.saturating_sub(self.used)
+    }
+
     /// The units spent so far.
     pub(crate) fn used(&self) -> u64 {
         self.used
