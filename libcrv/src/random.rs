@@ -21,6 +21,23 @@ impl<F: FnMut() -> u64> RandomSource for F {
 pub(crate) trait Choose {
     /// A uniform value from 0 to `count - 1`, for a `count` from 1 to 2^64.
     fn below(&mut self, count: u128) -> u64;
+
+    /// A uniform value from 0 to `count - 1`, for any `count` above 0.
+    fn below_wide(&mut self, count: u128) -> u128 {
+        if count <= 1 << 64 {
+            return u128::from(self.below(count));
+        }
+        // Uniform over the numbers up to the next multiple of 2^64, and rejected
+        // beyond `count`.
+        let high_count = ((count - 1) >> 64) + 1;
+        loop {
+            let high = u128::from(self.below(high_count));
+            let value = high << 64 | u128::from(self.below(1 << 64));
+            if value < count {
+                return value;
+            }
+        }
+    }
 }
 
 /// Decisions made with the bits of a [`RandomSource`], exactly uniform.
