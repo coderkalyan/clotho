@@ -209,7 +209,6 @@ bug "virtual_interfaces/procedural_assign" #494 legal code rejected
 bug "packages/export_original_name" #504 illegal code accepted
 bug "packages/export_star_original_name" #504 illegal code accepted
 bug "packages/export_star_other_package" #504 illegal code accepted
-bug "packages/export_through_two" #383 legal code rejected
 bug "packages/import_before_package" #504 illegal code accepted
 bug "packages/not_exported_qualified" #504 illegal code accepted
 bug "packages/not_exported_explicit" #504 illegal code accepted

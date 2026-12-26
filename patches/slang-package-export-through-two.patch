@@ -1,0 +1,51 @@
+diff --git a/source/ast/symbols/CompilationUnitSymbols.cpp b/source/ast/symbols/CompilationUnitSymbols.cpp
+index 8330aad..ec127ec 100644
+--- a/source/ast/symbols/CompilationUnitSymbols.cpp
++++ b/source/ast/symbols/CompilationUnitSymbols.cpp
+@@ -116,6 +116,19 @@ PackageSymbol& PackageSymbol::fromSyntax(const Scope& scope, const ModuleDeclara
+ }
+ 
+ const Symbol* PackageSymbol::findForImport(std::string_view lookupName) const {
++    thread_local std::vector<const PackageSymbol*> active;
++    if (std::ranges::find(active, this) != active.end())
++        return nullptr;
++
++    struct ActiveGuard {
++        std::vector<const PackageSymbol*>& list;
++        explicit ActiveGuard(std::vector<const PackageSymbol*>& list, const PackageSymbol* pkg) :
++            list(list) {
++            list.push_back(pkg);
++        }
++        ~ActiveGuard() { list.pop_back(); }
++    } guard(active, this);
++
+     auto& scopeNameMap = getNameMap();
+     if (auto it = scopeNameMap.find(lookupName); it != scopeNameMap.end()) {
+         auto symbol = it->second;
+@@ -165,13 +178,23 @@ const Symbol* PackageSymbol::findForImport(std::string_view lookupName) const {
+             targetScope = packageParent->getParentScope();
+         }
+ 
+-        // Now look for a matching export.
++        // Now look for a matching export. LRM 26.6: export p::* also covers
++        // declarations that p itself imported and exports.
+         for (auto decl : exportDecls) {
+-            if (decl->package.valueText() != packageParent->name)
++            if (decl->item.kind != TokenKind::Star && decl->item.valueText() != symbol->name)
+                 continue;
+ 
+-            if (decl->item.kind == TokenKind::Star || decl->item.valueText() == symbol->name)
++            auto declPkgName = decl->package.valueText();
++            if (declPkgName == packageParent->name)
+                 return symbol;
++
++            for (auto imp : wildcardData->wildcardImports) {
++                auto impPkg = imp->getPackage();
++                if (!impPkg || impPkg->name != declPkgName)
++                    continue;
++                if (impPkg->findForImport(lookupName) == symbol)
++                    return symbol;
++            }
+         }
+     }
+ 
