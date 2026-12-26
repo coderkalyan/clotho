@@ -44,7 +44,13 @@ impl Graph {
     /// The graph of the part of `model` in `within`: expressions in ascending order
     /// that include the `constraints` and every operand of one of them.
     fn new(model: &Model, values: &[Value], constraints: &[Expr], within: &[Expr]) -> Graph {
-        let mut needed = vec![false; model.nodes().len()];
+        // Indexed by position in `within`, so that the work does not grow with the rest
+        // of the model, which may have many components.
+        let at = |expr: Expr| {
+            let found = within.binary_search_by_key(&expr.index(), |each| each.index());
+            found.expect("an expression within")
+        };
+        let mut needed = vec![false; within.len()];
         let known = |expr: Expr| match values[expr.index()] {
             Value::Known(value) => Some(value),
             Value::Random | Value::Error => None,
@@ -53,14 +59,14 @@ impl Graph {
             matches!(model.node(**expr), Node::Variable(_)) && values[expr.index()] == Value::Random
         };
         for expr in constraints.iter().chain(within.iter().filter(random)) {
-            needed[expr.index()] = true;
+            needed[at(*expr)] = true;
         }
         // Users come after their operands, so one pass downward reaches everything.
-        for &expr in within.iter().rev() {
+        for (number, &expr) in within.iter().enumerate().rev() {
             let index = expr.index();
-            if needed[index] && values[index] == Value::Random {
+            if needed[number] && values[index] == Value::Random {
                 for operand in model.nodes()[index].0.relevant_operands(known) {
-                    needed[operand.index()] = true;
+                    needed[at(operand)] = true;
                 }
             }
         }
@@ -69,22 +75,23 @@ impl Graph {
             operands: Vec::new(),
             users: Vec::new(),
         };
-        let mut positions = vec![0; needed.len()];
-        for &expr in within {
+        // The position in the graph of each expression of `within` that is needed.
+        let mut positions = vec![0; within.len()];
+        for (number, &expr) in within.iter().enumerate() {
             let (index, node) = (expr.index(), model.node(expr));
-            if !needed[index] {
+            if !needed[number] {
                 continue;
             }
             let position = graph.expressions.len();
-            positions[index] = position;
+            positions[number] = position;
             let mut operands = SmallVec::new();
             if values[index] == Value::Random {
                 for mut operand in node.operands() {
-                    if !needed[operand.index()] {
+                    if !needed[at(operand)] {
                         let selected = node.relevant_operands(known).last();
                         operand = selected.expect("a condition and an arm");
                     }
-                    let operand_position = positions[operand.index()];
+                    let operand_position = positions[at(operand)];
                     operands.push(operand_position);
                     let users: &mut Vec<usize> = &mut graph.users[operand_position];
                     // An expression can use another one twice.
