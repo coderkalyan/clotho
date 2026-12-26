@@ -685,3 +685,22 @@ fn chains_are_drawn_whole_beside_other_constraints() {
         }
     }
 }
+/// 0 shifted by anything is 0, which proves `(0 << s) != 0` without trying the values
+/// of `s`.
+#[test]
+fn zero_shifted_is_zero() {
+    let mut m = ModelBuilder::new();
+    let s = m.variable(width(32)).expr();
+    let zero = m.constant(width(32), 0);
+    let shifted = m.shift_left(zero, s);
+    let set = m.not_equal(shifted, zero);
+    require(&mut m, set);
+    let request = Request {
+        values: &[Value::Random],
+        enabled: &[true],
+    };
+    let mut solver = One::new(m.finish());
+    let mut random = seeded(1);
+    let found = solver.solve(request, &mut random);
+    assert!(matches!(found, Ok(None)));
+}
