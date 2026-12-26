@@ -352,6 +352,11 @@ public:
   // Why the solver cannot be used, or null if it can.
   const char *error() const { return crv_solver_error(handle_.get()); }
 
+  // Why the values of the last solve are approximate (crv_solver_approximate_cause).
+  std::uint32_t approximate_cause() const {
+    return crv_solver_approximate_cause(handle_.get());
+  }
+
 private:
   // `noexcept`: an exception must not unwind through the library.
   template <class Random> static std::uint64_t next(void *state) noexcept {
