@@ -13,7 +13,6 @@ crate-type = ["staticlib"]
 
 [dependencies]
 crv = { package = "libcrv", path = ".." }
-smallvec = "1"
 
 [dev-dependencies]
 # Writes include/crv.h; the test `header` checks it.

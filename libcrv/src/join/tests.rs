@@ -598,6 +598,44 @@ fn joins_are_kept_within_the_limit() {
     }
 }
 
+/// A mistake is reported with the part and the variable of that part. The value of a
+/// linked variable is ignored, so it can be any.
+#[test]
+fn a_value_that_does_not_fit_is_named_by_its_part() {
+    let mut m = ModelBuilder::new();
+    m.variable(width(4));
+    m.variable(width(4));
+    let mut solver = Solver::new();
+    let id = solver.add(m.finish());
+    let link = [Link {
+        variable: 0,
+        part: 0,
+        other: 0,
+    }];
+    let random = [Value::Random; 2];
+    let good = Part {
+        model: id,
+        values: &random,
+        enabled: &[],
+        links: &[],
+    };
+    let ignored = [Value::Known(300), Value::Random];
+    let linked = Part {
+        values: &ignored,
+        links: &link,
+        ..good
+    };
+    assert!(call(&mut solver, &[good, linked], 0).unwrap().is_some());
+    let wrong = Part {
+        values: &[Value::Known(300), Value::Known(300)],
+        ..linked
+    };
+    let action = AssertUnwindSafe(|| call(&mut solver, &[good, wrong], 0));
+    let panic = catch_unwind(action).expect_err("a value that does not fit");
+    let message = panic.downcast_ref::<String>().expect("a message");
+    assert_eq!(message, "value 300 of variable 1 of part 1 does not fit");
+}
+
 #[test]
 fn wrong_parts_panic() {
     let mut m = ModelBuilder::new();

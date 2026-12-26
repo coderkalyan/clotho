@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: MIT
+
+//! Building the [`Plan`] of a group: what its variables and expressions are, which
+//! direct steps and computations take them, and the order of the steps.
+
+use std::borrow::Cow;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, VecDeque};
+
+use smallvec::SmallVec;
+
+use super::computed::{self, Computation, Needs};
+use super::direct::{Chain, Cuts, Unique};
+use super::window;
+use super::{Parts, Plan, Step, count_of, parts};
+use crate::model::{Expr, Model, Node, UnaryOperator};
+use crate::narrow::{DisjointSets, Group, Narrowed, comparison};
+use crate::set::{Range, overlaps};
+
+/// A plan being built.
+pub(super) struct Builder<'a> {
+    model: &'a Model,
+    narrowed: &'a Narrowed,
+    group: &'a Group,
+    /// What a try writes: the variables and the nodes it evaluates, ascending.
+    items: Vec<Expr>,
+    /// The `inside` expressions that drawing from their lists satisfies, ascending.
+    listed: Vec<usize>,
+    /// The values of each item that is a variable.
+    choices: Vec<Option<Parts>>,
+    /// The items that each item is evaluated or computed from.
+    needs: Vec<Needs>,
+    constants: Vec<(usize, Option<u64>)>,
+    /// The values that the steps so far read and write.
+    operands: usize,
+    /// The items that a direct step writes.
+    claimed: Vec<bool>,
+    /// Each direct step with the items it writes.
+    direct: Vec<(Vec<usize>, Step)>,
+}
+
+impl<'a> Builder<'a> {
+    /// `None`: a variable has no value left.
+    pub(super) fn new(
+        model: &'a Model,
+        narrowed: &'a Narrowed,
+        group: &'a Group,
+    ) -> Option<Builder<'a>> {
+        // A set holds a limited number of ranges, so membership in a longer list can
+        // be left to check. Drawing from the list itself makes that check needless.
+        let mut lists: BTreeMap<usize, Cow<[Range]>> = BTreeMap::new();
+        let mut listed = Vec::new();
+        for &expr in &group.unsettled {
+            if let Node::Inside { value, ranges } = model.node(expr)
+                && let Node::Variable(_) = model.node(*value)
+                && narrowed.decided(expr) == Some(Some(1))
+            {
+                lists
+                    .entry(value.index())
+                    .and_modify(|list| *list = Cow::Owned(overlaps(list, ranges).into_vec()))
+                    .or_insert(Cow::Borrowed(ranges));
+                listed.push(expr.index());
+            }
+        }
+        // What a try writes: the variables and the nodes it evaluates, ascending.
+        let mut items: Vec<Expr> = group.variables.clone();
+        let evaluated = group.evaluated.iter().copied();
+        // `group.unsettled` and so `listed` are ascending.
+        items.extend(evaluated.filter(|expr| listed.binary_search(&expr.index()).is_err()));
+        items.sort_unstable_by_key(|expr| expr.index());
+
+        let mut choices = Vec::with_capacity(items.len());
+        let mut needs = vec![Needs::new(); items.len()];
+        let mut constants = Vec::new();
+        let mut operands = 0;
+        for (at, &expr) in items.iter().enumerate() {
+            if let Node::Variable(_) = model.node(expr) {
+                let list = lists.get(&expr.index()).map(|list| &**list);
+                let parts = parts(&narrowed.domain(expr).values, list);
+                if parts.is_empty() {
+                    return None;
+                }
+                choices.push(Some(parts));
+                continue;
+            }
+            choices.push(None);
+            let relevant = model
+                .node(expr)
+                .relevant_operands(|operand| narrowed.decided(operand).flatten());
+            for operand in relevant {
+                operands += 1;
+                match narrowed.decided(operand) {
+                    Some(value) => constants.push((operand.index(), value)),
+                    None => {
+                        let found = items.binary_search_by_key(&operand.index(), |e| e.index());
+                        needs[at].push(found.expect("an item"));
+                    }
+                }
+            }
+        }
+
+        let claimed = vec![false; items.len()];
+        Some(Builder {
+            model,
+            narrowed,
+            group,
+            listed,
+            items,
+            choices,
+            needs,
+            constants,
+            operands,
+            claimed,
+            direct: Vec::new(),
+        })
+    }
+
+    fn item(&self, expr: Expr) -> Option<usize> {
+        let found = (self.items).binary_search_by_key(&expr.index(), |each| each.index());
+        found.ok()
+    }
+
+    /// Takes the variables of each sum that cutting draws with a smaller `U`.
+    pub(super) fn cuts(&mut self) {
+        for &expr in &self.group.unsettled {
+            let Some((variables, low, high)) = sum_terms(self.model, self.narrowed, expr) else {
+                continue;
+            };
+            let at: Vec<usize> = variables.iter().filter_map(|&v| self.item(v)).collect();
+            if at.iter().any(|&at| self.claimed[at]) {
+                continue;
+            }
+            let terms = at.iter().map(|&at| {
+                let parts = self.choices[at].clone().expect("a variable");
+                (self.items[at], parts)
+            });
+            let Some(cuts) = Cuts::new(terms, low, high) else {
+                continue;
+            };
+            // A cut point is drawn and a value written for each.
+            self.operands += 2 * at.len();
+            at.iter().for_each(|&at| self.claimed[at] = true);
+            self.direct.push((at, Step::Cuts(cuts)));
+        }
+    }
+
+    /// The items of the variables of each `unique` that has to hold.
+    pub(super) fn unique_operands(&self) -> Vec<Vec<usize>> {
+        self.group
+            .unsettled
+            .iter()
+            .filter_map(|&expr| match self.model.node(expr) {
+                Node::Unique(operands) if self.narrowed.decided(expr) == Some(Some(1)) => {
+                    let variables = operands
+                        .iter()
+                        .filter(|&&each| matches!(self.model.node(each), Node::Variable(_)));
+                    Some(variables.filter_map(|&each| self.item(each)).collect())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The computation of each item that is computed.
+    pub(super) fn computations(&mut self, uniques: &[Vec<usize>]) -> Vec<Option<Computation>> {
+        let mut distinct = vec![false; self.items.len()];
+        uniques.iter().flatten().for_each(|&at| distinct[at] = true);
+
+        let starts: Vec<Expr> = self
+            .group
+            .unsettled
+            .iter()
+            .copied()
+            .filter(|&expr| {
+                self.listed.binary_search(&expr.index()).is_err()
+                    && self.narrowed.decided(expr).flatten().is_some()
+            })
+            .collect();
+        let rank = |at: usize| {
+            let count = self.choices[at].as_ref().map_or(0, count_of);
+            (!self.claimed[at]).then_some((distinct[at], Reverse(count)))
+        };
+        computed::choose(
+            self.model,
+            self.narrowed,
+            &self.items,
+            &starts,
+            rank,
+            window::find(self.model, self.narrowed, &self.group.evaluated),
+            &mut self.needs,
+        )
+    }
+
+    /// Takes the variables of each chain of comparisons.
+    pub(super) fn chains(&mut self, uniques: &[Vec<usize>], computations: &[Option<Computation>]) {
+        // A computed variable stays computed: an equality that determines it holds
+        // by chance only if both its sides are drawn.
+        let taken: Vec<bool> = (self.claimed.iter().zip(computations))
+            .map(|(&claimed, computation)| claimed || computation.is_some())
+            .collect();
+        for (at, flip) in paths(self.model, self.narrowed, self.group, &self.items, &taken) {
+            // A `unique` that reaches beyond the chain draws its variables better
+            // together, and the comparisons are then checks.
+            let in_chain = |variable: &usize| at.iter().any(|&(each, _)| each == *variable);
+            let beyond =
+                |unique: &Vec<usize>| unique.iter().any(in_chain) && !unique.iter().all(in_chain);
+            if uniques.iter().any(beyond) {
+                continue;
+            }
+            let max = self.model.width(self.items[at[0].0]).max_value();
+            let members = at.iter().map(|&(at, strict)| {
+                let parts = self.choices[at].clone().expect("a variable");
+                (self.items[at], parts, strict)
+            });
+            let Some(chain) = Chain::new(members, flip, max) else {
+                continue;
+            };
+            self.operands += 2 * at.len();
+            at.iter().for_each(|&(at, _)| self.claimed[at] = true);
+            self.direct
+                .push((at.iter().map(|&(at, _)| at).collect(), Step::Chain(chain)));
+        }
+    }
+
+    /// Takes what is left of the variables of each `unique`. `None`: they cannot all
+    /// differ.
+    pub(super) fn uniques(
+        &mut self,
+        uniques: Vec<Vec<usize>>,
+        computations: &[Option<Computation>],
+    ) -> Option<()> {
+        for mut at in uniques {
+            at.retain(|&at| !self.claimed[at] && computations[at].is_none());
+            at.sort_unstable();
+            at.dedup();
+            if at.len() < 2 {
+                continue;
+            }
+            let members = at.iter().map(|&at| {
+                self.claimed[at] = true;
+                (
+                    self.items[at],
+                    self.choices[at].clone().expect("a variable"),
+                )
+            });
+            let unique = Unique::new(members.collect())?;
+            // Each value is written, after reading those taken before it.
+            self.operands += at.len() * (at.len() + 1) / 2;
+            self.direct.push((at, Step::Unique(unique)));
+        }
+        Some(())
+    }
+
+    /// The plan, with its steps in the order they run.
+    pub(super) fn order(mut self, mut computations: Vec<Option<Computation>>) -> Plan {
+        // A step runs as soon as what it needs is there, so that a failed check
+        // spares as much as possible; the next variable is drawn only when no other
+        // step can run.
+        let mut users = vec![Needs::new(); self.items.len()];
+        let mut waiting = Vec::with_capacity(self.items.len());
+        let mut ready = VecDeque::new();
+        // What can be chosen at any time, by the first item written.
+        let mut choosing: Vec<(Vec<usize>, Option<Step>)> = self
+            .direct
+            .into_iter()
+            .map(|(at, step)| (at, Some(step)))
+            .collect();
+        for (at, needed) in self.needs.iter().enumerate() {
+            waiting.push(needed.len());
+            for &operand in needed {
+                users[operand].push(at);
+            }
+            if computations[at].is_none() && self.choices[at].is_some() {
+                if !self.claimed[at] {
+                    choosing.push((vec![at], None));
+                }
+            } else if needed.is_empty() {
+                ready.push_back(at);
+            }
+        }
+        choosing.sort_unstable_by_key(|(at, _)| at.iter().copied().min());
+        let mut choosing = choosing.into_iter();
+        let mut steps = Vec::with_capacity(self.items.len());
+        loop {
+            let mut written = SmallVec::<[usize; 1]>::new();
+            if let Some(at) = ready.pop_front() {
+                let expr = self.items[at];
+                written.push(at);
+                steps.push(match (self.choices[at].take(), computations[at].take()) {
+                    (parts, Some(computation)) => {
+                        self.operands += self.needs[at].len()
+                            + match &computation {
+                                Computation::Inversion(inversion) => inversion.path.len(),
+                                Computation::Window(_) => 1,
+                            };
+                        Step::Compute {
+                            variable: expr,
+                            parts: parts.expect("a variable"),
+                            computation,
+                        }
+                    }
+                    (_, None) => {
+                        let unsettled = &self.group.unsettled;
+                        let unsettled =
+                            unsettled.binary_search_by_key(&expr.index(), |each| each.index());
+                        let check = unsettled
+                            .is_ok()
+                            .then(|| self.narrowed.domain(expr).clone());
+                        Step::Evaluate { expr, check }
+                    }
+                });
+            } else if let Some((at, direct)) = choosing.next() {
+                steps.push(direct.unwrap_or_else(|| Step::Draw {
+                    variable: self.items[at[0]],
+                    parts: self.choices[at[0]].take().expect("a variable"),
+                }));
+                written.extend(at);
+            } else {
+                break;
+            }
+            for &user in written.iter().flat_map(|&at| &users[at]) {
+                waiting[user] -= 1;
+                if waiting[user] == 0 {
+                    ready.push_back(user);
+                }
+            }
+        }
+        debug_assert!(
+            waiting.iter().all(|&left| left == 0),
+            "what steps need has no cycle"
+        );
+        self.constants.sort_unstable_by_key(|&(at, _)| at);
+        self.constants.dedup();
+        let operands = self.operands + self.constants.len();
+        Plan {
+            variables: self.group.variables.clone(),
+            constants: self.constants,
+            cost: 1 + (steps.len() + operands) as u64 / 16,
+            steps,
+        }
+    }
+}
+
+/// The variables of a sum node that a [`Cuts`] step can draw, and the range that their
+/// values have to add up to. That is so if each operand with more than one value is a
+/// variable or the zero extension of one, no two the same, and the sum cannot wrap.
+fn sum_terms(model: &Model, narrowed: &Narrowed, expr: Expr) -> Option<(Vec<Expr>, u128, u128)> {
+    let Node::Sum(operands) = model.node(expr) else {
+        return None;
+    };
+    let domain = narrowed.domain(expr);
+    let (low, high) = (domain.values.min()?, domain.values.max()?);
+    let mut constant = 0u128;
+    let mut most = 0u128;
+    let mut variables = Vec::with_capacity(operands.len());
+    for &operand in operands {
+        if let Some(value) = narrowed.decided(operand) {
+            constant += u128::from(value?);
+            continue;
+        }
+        let variable = match model.node(operand) {
+            Node::Unary {
+                operator: UnaryOperator::ZeroExtend,
+                operand,
+            } => *operand,
+            _ => operand,
+        };
+        if !matches!(model.node(variable), Node::Variable(_)) {
+            return None;
+        }
+        most += u128::from(narrowed.domain(variable).values.max()?);
+        variables.push(variable);
+    }
+    let mut sorted: Vec<usize> = variables.iter().map(|v| v.index()).collect();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let wraps = constant + most > u128::from(model.width(expr).max_value());
+    if variables.len() < 2 || sorted.len() < variables.len() || wraps {
+        return None;
+    }
+    // Totals below 0 are none, which [`Cuts`] sees from `low > high`.
+    let high = u128::from(high).checked_sub(constant)?;
+    let low = u128::from(low).saturating_sub(constant);
+    Some((variables, low, high))
+}
+
+/// The chains among the variables of a group that no step has claimed, as paths of
+/// disjoint variables: each variable with its position in `items` and whether the link
+/// to the next one is strict, and the bits that turn a value into its key, the sign
+/// bit for signed comparisons. A link is a comparison of two of the variables that
+/// every solution of the group has to satisfy, one way or the other.
+fn paths(
+    model: &Model,
+    narrowed: &Narrowed,
+    group: &Group,
+    items: &[Expr],
+    claimed: &[bool],
+) -> Vec<(Vec<(usize, bool)>, u64)> {
+    let item = |expr: Expr| {
+        let found = items.binary_search_by_key(&expr.index(), |each| each.index());
+        found.ok().filter(|&at| !claimed[at])
+    };
+    // Collected first, as most groups have none and then nothing has to be set up.
+    let mut links = SmallVec::<[(usize, usize, bool, u64); 8]>::new();
+    for &expr in &group.evaluated {
+        let Some(found) = comparison(model, narrowed, expr) else {
+            continue;
+        };
+        let (from, to, strict) = (found.from, found.to, found.strict);
+        let (Some(from), Some(to)) = (item(from), item(to)) else {
+            continue;
+        };
+        if !matches!(model.node(items[from]), Node::Variable(_))
+            || !matches!(model.node(items[to]), Node::Variable(_))
+        {
+            continue;
+        }
+        let flip = match found.signed {
+            true => 1 << (model.width(found.from).bits() - 1),
+            false => 0,
+        };
+        links.push((from, to, strict, flip));
+    }
+    if links.is_empty() {
+        return Vec::new();
+    }
+    // The next variable of each, whether the link to it is strict, and its flip.
+    let mut next: Vec<Option<(usize, bool, u64)>> = vec![None; items.len()];
+    // The flip of the link to each variable from the one before.
+    let mut before: Vec<Option<u64>> = vec![None; items.len()];
+    let mut joined = DisjointSets::new(items.len());
+    for (from, to, strict, flip) in links {
+        // A path has one order, and no variable twice.
+        let same_order = |other: Option<u64>| other.is_none_or(|other| other == flip);
+        if next[from].is_some()
+            || before[to].is_some()
+            || !same_order(before[from])
+            || !same_order(next[to].map(|(.., flip)| flip))
+            || joined.find(from) == joined.find(to)
+        {
+            continue;
+        }
+        joined.join(from, to);
+        next[from] = Some((to, strict, flip));
+        before[to] = Some(flip);
+    }
+    let heads = (0..items.len()).filter(|&at| before[at].is_none());
+    heads
+        .filter_map(|head| {
+            let (.., flip) = next[head]?;
+            let mut path = Vec::new();
+            let mut at = head;
+            while let Some((to, strict, _)) = next[at] {
+                path.push((at, strict));
+                at = to;
+            }
+            path.push((at, false));
+            Some((path, flip))
+        })
+        .collect()
+}

@@ -18,6 +18,8 @@ use std::cmp::Reverse;
 
 use smallvec::SmallVec;
 
+use super::window::Window;
+
 use crate::model::{BinaryOperator, Expr, Model, Node};
 use crate::narrow::Narrowed;
 use crate::rules::is_invertible;
@@ -34,9 +36,18 @@ pub(super) type Needs = SmallVec<[usize; 3]>;
 /// try succeeds.
 pub(super) type Rank = (bool, Reverse<u128>);
 
+/// How a try gets the value of a variable that it does not draw from its set.
+#[derive(Clone, Debug)]
+pub(super) enum Computation {
+    /// From a node that has to have one value.
+    Inversion(Inversion),
+    /// From the [`Window`] that two bounds leave it.
+    Window(Window),
+}
+
 /// How to get from the value of a node to that of a variable below it.
 #[derive(Clone, Debug)]
-pub(super) struct Computation {
+pub(super) struct Inversion {
     /// The value of the first node of the path.
     pub(super) value: u64,
     /// Each node with the position of the operand to follow, from the node that has to
@@ -52,7 +63,7 @@ struct Link {
     previous: Option<usize>,
     expr: Expr,
     position: usize,
-    /// [`Computation::factor`] of the paths that start here.
+    /// [`Inversion::factor`] of the paths that start here.
     factor: Option<u32>,
 }
 
@@ -90,6 +101,7 @@ pub(super) fn choose(
     items: &[Expr],
     starts: &[Expr],
     rank: impl Fn(usize) -> Option<Rank>,
+    windows: Vec<(Expr, Window)>,
     needs: &mut [Needs],
 ) -> Vec<Option<Computation>> {
     let item = |expr: Expr| {
@@ -195,11 +207,24 @@ pub(super) fn choose(
         }
         used[start] = true;
         let value = value_of(starts[start]).expect("a start has one value");
-        computations[variable] = Some(Computation {
+        computations[variable] = Some(Computation::Inversion(Inversion {
             value,
             path,
             factor: links[last].factor,
-        });
+        }));
+    }
+    // Then windows, which choose among fewer values than the variable has, where no
+    // equality gives the value.
+    for (variable, window) in windows {
+        let at = item(variable);
+        let narrows = rank(at).is_some_and(|(_, Reverse(count))| window.count < count);
+        if !narrows || computations[at].is_some() {
+            continue;
+        }
+        let low = (narrowed.decided(window.low).is_none()).then(|| item(window.low));
+        if dependencies.add(needs, at, low.into_iter().collect()) {
+            computations[at] = Some(Computation::Window(window));
+        }
     }
     computations
 }

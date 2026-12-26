@@ -308,7 +308,9 @@ void cycles() {
   const std::array<crv::Value, 2> values{crv::random_value, crv::random_value};
   const std::array<std::uint8_t, 1> enabled{1};
   const crv::Part part = crv::part(*id, values, enabled);
-  std::array<crv::Cycle, 2> kept{crv::Cycle{0, 0, {}, 0}, crv::Cycle{0, 1, {}, 0}};
+  std::array<crv::CycleState, 2> state{};
+  const std::array<crv::Cycle, 2> kept{crv::Cycle{0, 0, &state[0]},
+                                       crv::Cycle{0, 1, &state[1]}};
   Random random;
   unsigned seen = 0;
   for (int i = 0; i < 4; ++i) {
@@ -317,8 +319,22 @@ void cycles() {
     CHECK(result.values[0] != result.values[1]);
     CHECK((seen & 1U << result.values[0]) == 0);
     seen |= 1U << result.values[0];
-    CHECK(kept[0].used[0] == seen);
+    CHECK(state[0].used[0] == seen && state[0].permitted != 0);
   }
+
+  // Without a constraint, a cycle of 1000 values takes each once.
+  crv::CycleState free{};
+  std::vector<bool> taken(1000);
+  Random words;
+  const auto next = [](void *source) noexcept -> std::uint64_t {
+    return (*static_cast<Random *>(source))();
+  };
+  for (int i = 0; i < 1000; ++i) {
+    const std::uint64_t ordinal = crv_cycle_next(&free, 1000, next, &words);
+    CHECK(ordinal < 1000 && !taken[ordinal]);
+    taken[ordinal] = true;
+  }
+  CHECK(free.used[0] == 1000 && free.permitted == 0);
 }
 
 void soft_constraints() {

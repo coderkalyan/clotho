@@ -54,7 +54,13 @@ impl Graph {
         links: &[(Expr, Option<Expr>)],
         within: &[Expr],
     ) -> Graph {
-        let mut needed = vec![false; model.nodes().len()];
+        // Indexed by position in `within`, so that the work does not grow with the rest
+        // of the model, which may have many components.
+        let at = |expr: Expr| {
+            let found = within.binary_search_by_key(&expr.index(), |each| each.index());
+            found.expect("an expression within")
+        };
+        let mut needed = vec![false; within.len()];
         let known = |expr: Expr| match values[expr.index()] {
             Value::Known(value) => Some(value),
             Value::Random | Value::Error => None,
@@ -66,14 +72,14 @@ impl Graph {
         let linked = linked.flat_map(|(first, second)| std::iter::once(first).chain(second));
         let further = linked.chain(within.iter().filter(random));
         for expr in constraints.iter().chain(further) {
-            needed[expr.index()] = true;
+            needed[at(*expr)] = true;
         }
         // Users come after their operands, so one pass downward reaches everything.
-        for &expr in within.iter().rev() {
+        for (number, &expr) in within.iter().enumerate().rev() {
             let index = expr.index();
-            if needed[index] && values[index] == Value::Random {
+            if needed[number] && values[index] == Value::Random {
                 for operand in model.nodes()[index].0.relevant_operands(known) {
-                    needed[operand.index()] = true;
+                    needed[at(operand)] = true;
                 }
             }
         }
@@ -83,22 +89,23 @@ impl Graph {
             users: Vec::new(),
             links: links.into(),
         };
-        let mut positions = vec![0; needed.len()];
-        for &expr in within {
+        // The position in the graph of each expression of `within` that is needed.
+        let mut positions = vec![0; within.len()];
+        for (number, &expr) in within.iter().enumerate() {
             let (index, node) = (expr.index(), model.node(expr));
-            if !needed[index] {
+            if !needed[number] {
                 continue;
             }
             let position = graph.expressions.len();
-            positions[index] = position;
+            positions[number] = position;
             let mut operands = SmallVec::new();
             if values[index] == Value::Random {
                 for mut operand in node.operands() {
-                    if !needed[operand.index()] {
+                    if !needed[at(operand)] {
                         let selected = node.relevant_operands(known).last();
                         operand = selected.expect("a condition and an arm");
                     }
-                    let operand_position = positions[operand.index()];
+                    let operand_position = positions[at(operand)];
                     operands.push(operand_position);
                     let users: &mut Vec<usize> = &mut graph.users[operand_position];
                     // An expression can use another one twice.
@@ -266,6 +273,12 @@ impl Narrowed {
             .map(|index| model.expression(index))
             .collect();
         Narrowed::within(model, values, constraints, &[], &all, work)
+    }
+
+    /// Whether `work` has all that one narrowing from here may use left, so that the
+    /// result and the work do not depend on what has been spent.
+    pub(crate) fn has_room(&self, work: &Budget) -> bool {
+        work.stop(self.size) == work.used() + 4 * self.size + 64
     }
 
     /// Requires `expr`, one that [`domain`](Self::domain) accepts, to have a
@@ -577,12 +590,19 @@ impl Narrowed {
 }
 
 /// Sets of positions, each position linked towards the one that represents its set.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct DisjointSets(Vec<usize>);
 
 impl DisjointSets {
     /// Every position in a set of its own.
     pub(crate) fn new(length: usize) -> DisjointSets {
         DisjointSets((0..length).collect())
+    }
+
+    /// [`new`](Self::new) in the allocation of these sets.
+    pub(crate) fn reset(&mut self, length: usize) {
+        self.0.clear();
+        self.0.extend(0..length);
     }
 
     pub(crate) fn find(&mut self, mut position: usize) -> usize {

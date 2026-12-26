@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+use crate::reference::settle;
+use crate::settle::Open;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
@@ -8,7 +10,6 @@ use crate::model::{Model, ModelBuilder};
 use crate::random::{SplitMix64, Uniform};
 use crate::reference::{Answer, One, answer, require};
 use crate::request::{Request, Value};
-use crate::settle::{Settled, settle};
 use crate::width::Width;
 
 fn width(bits: u32) -> Width {
@@ -23,12 +24,7 @@ fn narrow(model: &Model) -> Narrowed {
         values: &values,
         enabled: &enabled,
     };
-    let Ok(Settled::Open {
-        values,
-        constraints,
-        ..
-    }) = settle(model, request)
-    else {
+    let Ok(Some((values, Open { constraints, .. }))) = settle(model, request) else {
         panic!("something is left to solve");
     };
     let narrowed = Narrowed::new(model, &values, &constraints, &mut Budget::default());
@@ -152,7 +148,7 @@ fn draws_that_give_up_exact_tries_differ_between_calls() {
     for _ in 0..20 {
         let solution = solver.solve(request, &mut random).expect("a solution");
         let solution = solution.expect("there are solutions");
-        approximate += u32::from(solution.approximate);
+        approximate += u32::from(solution.approximate.any());
         let values = solution.to_vec();
         assert!(solver.model().accepts(&values), "{values:?}");
         found.insert(values);
@@ -219,7 +215,7 @@ fn no_call_tries_what_preparing_could_not_draw() {
     };
     for _ in 0..5 {
         let solution = solver.solve(request, &mut random).expect("a solution");
-        assert!(solution.expect("there are solutions").approximate);
+        assert!(solution.expect("there are solutions").approximate.any());
     }
     assert!(words / 5 < 2_000, "{} words a call", words / 5);
 }

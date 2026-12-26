@@ -5,8 +5,7 @@
 use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 
-use crv::{Cycle, Link, Model, Part, Solution, SolveError, Solver, Value};
-use smallvec::SmallVec;
+use crv::{Cycle, CycleState, Link, Model, Part, Solution, SolveError, Solver, Value};
 
 use crate::{Handle, array, enter, free, give};
 
@@ -92,19 +91,48 @@ pub enum CrvStatus {
     InvalidDisable,
 }
 
-/// A `randc` variable of a call of crv_solver_cycle, with what it keeps from one call
-/// to the next. A variable starts with `used` and `permitted` all 0.
+/// What a `randc` variable keeps from one call to the next, all 0 before its first
+/// draw. Clotho's runtime keeps the same for variables without constraints.
+#[repr(C)]
+pub struct CrvCycleState {
+    /// Fixes the order of the values of the cycle; drawn when the cycle starts.
+    pub seed: u64,
+    /// A hash of the values that the constraints permitted in the last call, or 0 for
+    /// all that the declaration allows. The cycle starts over when they differ.
+    pub permitted: u64,
+    /// With up to 256 declared values, a bit for each ordinal taken in the cycle,
+    /// ordinal k being bit k % 64 of used[k / 64]; with more, used[0] is the number of
+    /// values that the cycle has passed.
+    pub used: [u64; 4],
+}
+
+impl CrvCycleState {
+    fn load(&self) -> CycleState {
+        CycleState {
+            seed: self.seed,
+            permitted: self.permitted,
+            used: self.used,
+        }
+    }
+
+    fn store(state: CycleState) -> CrvCycleState {
+        CrvCycleState {
+            seed: state.seed,
+            permitted: state.permitted,
+            used: state.used,
+        }
+    }
+}
+
+/// A `randc` variable of a call of crv_solver_cycle.
 #[repr(C)]
 pub struct CrvCycle {
     /// The number of the part in the call, from 0.
     pub part: u32,
     /// The number of the variable in that part.
     pub variable: u32,
-    /// The values taken in the current cycle, a bit for each.
-    pub used: [u64; 4],
-    /// A hash of the combinations that the constraints permitted in the last call. The
-    /// cycle starts over when they differ.
-    pub permitted: u64,
+    /// What the variable keeps, which the call reads and writes.
+    pub state: *mut CrvCycleState,
 }
 
 /// The result of crv_solver_solve and crv_solver_cycle.
@@ -160,6 +188,8 @@ pub struct CrvSolver {
     shapes: Vec<Shape>,
     /// The message of a panic, after which the solver is not used.
     panic: Option<CString>,
+    /// Why the values of the last solve that found some are approximate, or 0.
+    cause: u8,
 }
 
 /// What [`CrvPart`] says apart from the elements.
@@ -188,6 +218,7 @@ pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
             cycles: Vec::new(),
             shapes: Vec::new(),
             panic: None,
+            cause: 0,
         })
     })
 }
@@ -258,7 +289,7 @@ pub unsafe extern "C" fn crv_solver_error(solver: *const CrvSolver) -> *const c_
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_solver_approximate_cause(solver: *const CrvSolver) -> u32 {
     // SAFETY: the caller's guarantee.
-    unsafe { solver.as_ref() }.map_or(0, |solver| solver.solver.approximate_causes().into())
+    unsafe { solver.as_ref() }.map_or(0, |solver| solver.cause.into())
 }
 
 /// Draws values that satisfy the enabled constraints of all parts together, all
@@ -294,26 +325,55 @@ pub unsafe extern "C" fn crv_solver_solve(
     unsafe { result.write(outcome) };
 }
 
-/// Draws the next values of the cycles of `randc` variables, which are solved before
-/// the other variables: the enabled constraints of the parts may read no other random
-/// variable, and none may be soft or have a distribution. Updates `used` and
-/// `permitted` of each cycle, also if there is no solution; the caller keeps them for
-/// the next call. A later crv_solver_solve takes the values as known.
-///
-/// The arguments and the result are those of crv_solver_solve, with 0 for every random
-/// variable without a cycle. The status is LimitReached, with the cycles unchanged, if
-/// linked variables have more than 2^16 combinations.
+/// The ordinal, from 0 to `count - 1`, of the next value of a `randc` variable that no
+/// constraint is on, whose declaration allows `count` values, from 1 to 2^32: what
+/// crv_solver_cycle does for it. The ordinals are those of the declared values in
+/// ascending order. `next_random` is called once when a cycle starts, and not
+/// otherwise.
 ///
 /// # Safety
 ///
-/// As for crv_solver_solve, and `cycles` points to `cycle_count` cycles that may be
-/// written, or is null if there are none.
+/// `state` points to a state that may be written, and `next_random` may be called with
+/// `random_state`. It must not unwind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_cycle_next(
+    state: *mut CrvCycleState,
+    count: u64,
+    next_random: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
+    random_state: *mut c_void,
+) -> u64 {
+    let next_random = next_random.expect("no source of random bits");
+    // SAFETY: the caller's guarantee about the state and the callback.
+    unsafe {
+        let mut kept = (*state).load();
+        let ordinal = kept.next(count, &mut move || next_random(random_state));
+        state.write(CrvCycleState::store(kept));
+        ordinal
+    }
+}
+
+/// Draws the next values of the cycles of `randc` variables, which are solved before
+/// the other variables: a constraint that reads a random variable without a cycle, or
+/// is soft or has a distribution, takes no part. Writes the state of each cycle, also
+/// if there is no solution, when no cycle advances but one starts over if what its
+/// constraints permit changed. A later crv_solver_solve takes the values as known.
+///
+/// The arguments and the result are those of crv_solver_solve, with 0 for every random
+/// variable without a cycle. A variable may have up to 2^32 declared values. The status
+/// is LimitReached, with the states unchanged, if linked variables have more than 2^16
+/// combinations or over 256 values each, or if 2^16 values in a row of a variable of
+/// over 256 values fail a constraint that is not a list of ranges.
+///
+/// # Safety
+///
+/// As for crv_solver_solve, and `cycles` points to `cycle_count` cycles, or is null if
+/// there are none, each with a state that may be written and that no other one has.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_solver_cycle(
     solver: *mut CrvSolver,
     parts: *const CrvPart,
     part_count: usize,
-    cycles: *mut CrvCycle,
+    cycles: *const CrvCycle,
     cycle_count: usize,
     next_random: Option<unsafe extern "C" fn(*mut c_void) -> u64>,
     random_state: *mut c_void,
@@ -324,19 +384,19 @@ pub unsafe extern "C" fn crv_solver_cycle(
         enter(solver, |handle| {
             handle.load(array(parts, part_count));
             handle.cycles.clear();
-            let given = array(cycles.cast_const(), cycle_count);
-            handle.cycles.extend(given.iter().map(|cycle| Cycle {
-                part: cycle.part as usize,
-                variable: cycle.variable as usize,
-                used: cycle.used,
-                permitted: cycle.permitted,
+            let given = array(cycles, cycle_count);
+            handle.cycles.extend(given.iter().map(|cycle| {
+                assert!(!cycle.state.is_null(), "a cycle without a state");
+                Cycle {
+                    part: cycle.part as usize,
+                    variable: cycle.variable as usize,
+                    state: (*cycle.state).load(),
+                }
             }));
             let next_random = next_random.expect("no source of random bits");
             let outcome = handle.cycle(&mut move || next_random(random_state));
-            for (number, kept) in handle.cycles.iter().enumerate() {
-                let cycle = cycles.add(number);
-                (&raw mut (*cycle).used).write(kept.used);
-                (&raw mut (*cycle).permitted).write(kept.permitted);
+            for (cycle, kept) in given.iter().zip(&handle.cycles) {
+                cycle.state.write(CrvCycleState::store(kept.state));
             }
             outcome
         })
@@ -401,7 +461,11 @@ impl CrvSolver {
             &self.enabled,
             &self.links,
         );
-        CrvResult::from(self.solver.solve(&parts, random))
+        let solved = self.solver.solve(&parts, random);
+        if let Ok(found) = &solved {
+            self.cause = found.map_or(0, |solution| solution.approximate.bits());
+        }
+        CrvResult::from(solved)
     }
 
     /// [`solve`](Self::solve) for the cycles that were loaded.
@@ -425,9 +489,8 @@ fn parts<'a>(
     mut values: &'a [Value],
     mut enabled: &'a [bool],
     mut links: &'a [Link],
-) -> SmallVec<[Part<'a>; 4]> {
-    // Up to this many parts, a call allocates nothing for them.
-    let mut parts = SmallVec::new();
+) -> Vec<Part<'a>> {
+    let mut parts = Vec::with_capacity(shapes.len());
     for shape in shapes {
         let model = solver.model_id(shape.model);
         let (own_values, rest) = values.split_at(shape.values);
@@ -452,7 +515,7 @@ impl From<Result<Option<Solution<'_>>, SolveError>> for CrvResult {
             Ok(Some(solution)) => CrvResult {
                 values: solution.as_ptr(),
                 value_count: solution.len(),
-                approximate: solution.approximate,
+                approximate: solution.approximate.any(),
                 ..CrvResult::of(CrvStatus::Solved)
             },
             Ok(None) => CrvResult::of(CrvStatus::NoSolution),

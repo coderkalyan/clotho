@@ -8,18 +8,22 @@
 //! None of it takes the caller's random words, so that it is the same however often it
 //! is done, and can be kept (see [`cache`](crate::cache)).
 
+use std::sync::OnceLock;
+
 use crate::budget::{Budget, DRAW_LIMIT, GUIDED_FIRST_LIMIT, PROBE_LIMIT, SPLIT_LIMIT};
+use crate::cache::KEEP_LIMIT;
 use crate::dist::{self, Choice};
-use crate::draw::split::{Outcome, Split, groups_of_box};
-use crate::draw::{Parts, Plan, parts};
 use crate::guided;
 use crate::model::{BlockId, ConstraintId, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Group, Narrowed};
+use crate::plan::split::{Outcome, Split, groups_of_box};
+use crate::plan::{Parts, Plan, parts};
 use crate::random::{SplitMix64, Uniform};
 use crate::request::{Request, Value};
-use crate::settle::{self, InvalidConstraint, Unsettled, Within, settle_within};
+use crate::settle::{self, Unsettled, Within, settle_within};
 use crate::soft;
-use crate::steps::{self, Drawing, Drawn, Inexact, is_ordered, is_weighted};
+use crate::solver::Approximation;
+use crate::steps::{self, Drawing, Drawn, is_ordered, is_weighted};
 
 /// The seed of the stream of the exact tries of preparing.
 const PROBE_SEED: u64 = 0x2b99_2ddf_a232_49d6;
@@ -38,90 +42,98 @@ pub(crate) struct Scratch {
 /// tuples of their values and the weight of each.
 pub(crate) type Table = (Vec<Vec<u64>>, Vec<u64>);
 
-/// What the first step of the groups that are solved in steps takes, worked out
-/// ahead. It holds only for the narrowed component itself, before anything is chosen.
+/// What the first step of a group that is solved in steps takes, worked out ahead.
+/// It holds for the narrowed component itself, before anything is chosen, so it is
+/// passed only along the draw of that state.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct First {
-    /// For the distribution of a constraint that is taken first and alone: for each
-    /// item, whether it has a value that may be taken, and the work that told.
-    items: Vec<(ConstraintId, Vec<(bool, u64)>)>,
-    /// For linked distributions, the first of them: their table, `None` if they are
-    /// taken one after the other, and the work it took.
-    tables: Vec<(ConstraintId, Option<Table>, u64)>,
-    /// For a step without distributions whose plan hits too rarely: the first
-    /// variable of its group and the split.
-    splits: Vec<(Expr, Split)>,
-    /// For a group of which no distribution acts in the first step, by its first
-    /// variable: the plan of that step.
-    plans: Vec<(Expr, Plan)>,
+pub(crate) enum FirstStep {
+    #[default]
+    None,
+    /// The distribution of a constraint that is taken first and alone.
+    Items(ConstraintId, Vec<ItemStep>),
+    /// Linked distributions, the first of them of a constraint: their table, `None`
+    /// if they are taken one after the other, and the work it took.
+    Table(ConstraintId, Option<Table>, u64),
+    /// A step without distributions: its plan, and the split if the plan hits too
+    /// rarely.
+    Plan(Box<Plan>, Option<Box<Split>>),
 }
 
-impl First {
-    /// Whether the item of the distribution has a value, and the work to charge.
-    pub(crate) fn item(&self, constraint: ConstraintId, item: usize) -> Option<(bool, u64)> {
-        let found = self.items.iter().find(|(of, _)| *of == constraint);
-        found.map(|(_, items)| items[item])
+/// The most values of the items of one distribution that [`ItemStep::after`] has a
+/// place for.
+const KEPT_VALUES: u64 = 256;
+
+/// An item of the distribution of [`FirstStep::Items`].
+#[derive(Clone, Debug)]
+pub(crate) struct ItemStep {
+    /// Whether it has a value that may be taken.
+    pub(crate) possible: bool,
+    /// The work that told.
+    pub(crate) work: u64,
+    /// What each of its values leads to, in their order, filled when a call first
+    /// takes the value; empty if the distribution has more than [`KEPT_VALUES`] or
+    /// they could be too large to keep.
+    pub(crate) after: Box<[OnceLock<AfterValue>]>,
+}
+
+/// The step after the value of a distribution, which depends only on the value.
+#[derive(Clone, Debug)]
+pub(crate) struct AfterValue {
+    /// The state with the value, `None` if narrowing rules it out.
+    pub(crate) state: Option<Narrowed>,
+    /// Its groups, each with its first step.
+    pub(crate) groups: Vec<(Group, FirstStep)>,
+    /// The work that narrowing took, which a call that finds this spends too.
+    pub(crate) work: u64,
+}
+
+impl FirstStep {
+    /// The places for values, each of which can come to hold a state of the problem.
+    fn places(&self) -> usize {
+        match self {
+            FirstStep::Items(_, items) => items.iter().map(|item| item.after.len()).sum(),
+            FirstStep::None | FirstStep::Table(..) | FirstStep::Plan(..) => 0,
+        }
     }
 
-    /// The table of the linked distributions of which this is the first, and the work
-    /// to charge.
-    pub(crate) fn table(&self, constraint: ConstraintId) -> Option<(Option<&Table>, u64)> {
-        let found = self.tables.iter().find(|table| table.0 == constraint);
-        found.map(|(_, table, work)| (table.as_ref(), *work))
+    /// The work that the items and the table took.
+    fn work(&self) -> u64 {
+        match self {
+            FirstStep::Items(_, items) => items.iter().map(|item| item.work).sum(),
+            FirstStep::Table(_, _, work) => *work,
+            FirstStep::None | FirstStep::Plan(..) => 0,
+        }
     }
 
-    /// The split of the first step of the group whose first variable this is.
-    pub(crate) fn split(&self, variable: Expr) -> Option<&Split> {
-        let found = self.splits.iter().find(|(of, _)| *of == variable);
-        found.map(|(_, split)| split)
-    }
-
-    /// The plan of the first step of the group that begins with `variable`.
-    pub(crate) fn plan(&self, variable: Expr) -> Option<&Plan> {
-        let found = self.plans.iter().find(|(of, _)| *of == variable);
-        found.map(|(_, plan)| plan)
-    }
-
-    fn size(&self) -> usize {
-        let splits = self.splits.iter().map(|(_, split)| split.size());
-        let plans = self.plans.iter().map(|(_, plan)| plan.size());
-        let items = self.items.iter().map(|(_, items)| items.len());
-        let tables = self.tables.iter().flat_map(|table| &table.1);
-        let tuples = tables.map(|(tuples, _)| tuples.len());
-        let plans = plans.sum::<usize>() + splits.sum::<usize>();
-        plans + items.sum::<usize>() / 4 + tuples.sum::<usize>()
-    }
-
-    fn new(
+    /// Fills in the first step of each group that is solved in steps.
+    fn prepare(
         call: &Call,
         choices: &[Choice],
         narrowed: &Narrowed,
-        groups: &[GroupPlan],
+        groups: &mut [GroupPlan],
         buffer: &mut Vec<Option<u64>>,
         splitting: &mut Budget,
-    ) -> First {
+    ) {
         let model = call.model;
         if buffer.len() < model.nodes().len() {
             buffer.resize(model.nodes().len(), None);
         }
         // A component of many has its values copied only if it has a use for them.
-        if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Stepped(_))) {
-            return First::default();
+        if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Stepped(..))) {
+            return;
         }
         let mut solution = call.known_values();
         let mut drawing = Drawing {
             model,
             heights: call.heights,
-            inexact: Inexact::default(),
-            first: None,
+            inexact: Approximation::default(),
             choose: (),
             work: Budget::new(DRAW_LIMIT),
             buffer,
             solution: &mut solution,
         };
-        let mut first = First::default();
-        for group in groups {
-            let GroupPlan::Stepped(group) = group else {
+        for plan in groups {
+            let GroupPlan::Stepped(group, first) = plan else {
                 continue;
             };
             let dists = drawing.due(narrowed, group, choices);
@@ -129,13 +141,10 @@ impl First {
                 let (checks, rest) = drawing.split_step(narrowed, group);
                 if let Some(plan) = Plan::new(model, narrowed, &checks) {
                     // A step with no later one is drawn as a group of one step.
-                    if !rest.is_empty()
-                        && let Some(split) =
-                            steps::split_first(model, narrowed, &checks, &plan, splitting)
-                    {
-                        first.splits.push((group.variables[0], split));
-                    }
-                    first.plans.push((group.variables[0], plan));
+                    let split = (!rest.is_empty())
+                        .then(|| steps::split_first(model, narrowed, &checks, &plan, splitting))
+                        .flatten();
+                    *first = FirstStep::Plan(Box::new(plan), split.map(Box::new));
                 }
                 continue;
             };
@@ -147,27 +156,37 @@ impl First {
             drawing.work = Budget::new(DRAW_LIMIT);
             if dists.len() > 1 {
                 let table = drawing.table(narrowed, group, &dists);
-                let work = drawing.work.used();
-                first.tables.push((choice.constraint, table, work));
+                *first = FirstStep::Table(choice.constraint, table, drawing.work.used());
                 continue;
             }
             let weighted = drawing.items_of(narrowed, choice);
-            let items = weighted.iter().map(|item| {
-                let values = &narrowed.domain(choice.expr).values;
-                let set = values.intersect_ranges(&item.ranges);
+            let values = &narrowed.domain(choice.expr).values;
+            let sets: Vec<_> = (weighted.iter())
+                .map(|item| values.intersect_ranges(&item.ranges))
+                .collect();
+            let count = sets
+                .iter()
+                .fold(0_u128, |sum, set| sum.saturating_add(set.count()));
+            // What is kept must leave most of the limit to other calls.
+            let keep = count <= u128::from(KEPT_VALUES)
+                && count as usize * narrowed.len() <= KEEP_LIMIT / 4;
+            let items = sets.into_iter().map(|set| {
                 drawing.work = Budget::new(DRAW_LIMIT);
+                let places = if keep { set.count() } else { 0 };
                 let possible = !set.is_empty() && {
                     let only = crate::rules::Domain::defined(set);
                     drawing
                         .restricted(narrowed, group, choice.expr, &only)
                         .is_some()
                 };
-                (possible, drawing.work.used())
+                ItemStep {
+                    possible,
+                    work: drawing.work.used(),
+                    after: (0..places).map(|_| OnceLock::new()).collect(),
+                }
             });
-            let items = items.collect();
-            first.items.push((choice.constraint, items));
+            *first = FirstStep::Items(choice.constraint, items.collect());
         }
-        first
     }
 }
 
@@ -202,6 +221,51 @@ pub(crate) struct Layout {
 
 impl Layout {
     pub(crate) fn new(model: &Model, request: Request) -> Layout {
+        let connections = Connections::find(model, request);
+        Layout {
+            enabled: request.enabled.into(),
+            kinds: request.values.iter().map(|&value| kind(value)).collect(),
+            heights: steps::heights(model, request),
+            components: connections.components(model, request),
+        }
+    }
+
+    pub(crate) fn fits(&self, request: Request) -> bool {
+        *self.enabled == *request.enabled
+            && (self.kinds.iter().copied()).eq(request.values.iter().map(|&value| kind(value)))
+    }
+
+    /// As [`KEEP_LIMIT`] counts it.
+    pub(crate) fn size(&self) -> usize {
+        let components = self.components.iter().map(|component| {
+            let expressions = component.within.len() + component.constraints.len();
+            2 + (expressions + component.reads.len()) / 8
+        });
+        1 + self.kinds.len() / 64 + components.sum::<usize>()
+    }
+}
+
+/// What is in force in a call, and which random variables it connects.
+struct Connections {
+    constraints: Vec<(ConstraintId, Expr)>,
+    /// [`Model::declared`] of the random variables, each with its variable's number.
+    declared: Vec<(usize, Expr)>,
+    /// The distributions in force: each one's position in [`Model::dists`], its
+    /// constraint and the expressions that settling and drawing look at.
+    dists: Vec<(usize, ConstraintId, Vec<Expr>)>,
+    /// The `disable soft` items in force, each with the soft constraints that it
+    /// mentions.
+    disables: Vec<(usize, Vec<ConstraintId>)>,
+    /// Whether a constraint in force needs each expression.
+    reached: Vec<bool>,
+    /// Whether each expression depends on a random variable.
+    random: Vec<bool>,
+    /// The expressions that are connected.
+    sets: DisjointSets,
+}
+
+impl Connections {
+    fn find(model: &Model, request: Request) -> Connections {
         let constraints: Vec<(ConstraintId, Expr)> = model
             .constraints()
             .filter(|&(id, _)| request.enabled[model.block(id).index()])
@@ -211,22 +275,11 @@ impl Layout {
             .copied()
             .collect();
 
-        // The distributions in force, each with its expressions: the constraint's, and
-        // those that settling and drawing look at.
         let dists: Vec<(usize, ConstraintId, Vec<Expr>)> = (model.dists().iter().enumerate())
             .filter(|(_, dist)| request.enabled[model.block(dist.constraint).index()])
-            .map(|(at, dist)| {
-                let items = dist.items.iter().flat_map(|item| {
-                    let (low, high) = item.bounds.unzip();
-                    [Some(item.weight), low, high].into_iter().flatten()
-                });
-                let exprs = [Some(dist.expr), dist.guard].into_iter().flatten();
-                (at, dist.constraint, exprs.chain(items).collect())
-            })
+            .map(|(at, dist)| (at, dist.constraint, dist.parts().collect()))
             .collect();
 
-        // The `disable soft` items in force, each with the soft constraints that it
-        // mentions.
         let disables: Vec<(usize, Vec<ConstraintId>)> = (model.disables().iter().enumerate())
             .filter(|(_, disable)| request.enabled[disable.block.index()])
             .map(|(at, disable)| {
@@ -242,7 +295,6 @@ impl Layout {
             .collect();
         let guard_of = |at: usize| model.disables()[at].guard;
 
-        // The expressions that a constraint in force needs.
         let nodes = model.nodes().len();
         let mut reached = vec![false; nodes];
         for &(_, expr) in &constraints {
@@ -310,6 +362,31 @@ impl Layout {
             }
         }
 
+        Connections {
+            constraints,
+            declared,
+            dists,
+            disables,
+            reached,
+            random,
+            sets,
+        }
+    }
+
+    /// The components that what is connected forms, in the order of
+    /// [`Layout::components`].
+    fn components(self, model: &Model, request: Request) -> Vec<Component> {
+        let Connections {
+            constraints,
+            declared,
+            dists,
+            disables,
+            reached,
+            random,
+            mut sets,
+        } = self;
+        let guard_of = |at: usize| model.disables()[at].guard;
+        let nodes = model.nodes().len();
         // The roots of each component: what its expressions are found from.
         let mut free = Vec::new();
         let mut linked: Vec<Vec<Expr>> = Vec::new();
@@ -426,26 +503,7 @@ impl Layout {
             let number = components.len();
             components.push(make(free, Own::default(), number));
         }
-        Layout {
-            enabled: request.enabled.into(),
-            kinds: request.values.iter().map(|&value| kind(value)).collect(),
-            heights: steps::heights(model, request),
-            components,
-        }
-    }
-
-    pub(crate) fn fits(&self, request: Request) -> bool {
-        *self.enabled == *request.enabled
-            && (self.kinds.iter().copied()).eq(request.values.iter().map(|&value| kind(value)))
-    }
-
-    /// As [`KEEP_LIMIT`] counts it.
-    pub(crate) fn size(&self) -> usize {
-        let components = self.components.iter().map(|component| {
-            let expressions = component.within.len() + component.constraints.len();
-            2 + (expressions + component.reads.len()) / 8
-        });
-        1 + self.kinds.len() / 64 + components.sum::<usize>()
+        components
     }
 }
 
@@ -499,23 +557,17 @@ impl Component {
 /// layout of the call and the values that the component reads.
 #[derive(Clone, Debug)]
 pub(crate) enum Prepared {
-    /// The condition of the `disable soft` at this position of [`Model::disables`] is
-    /// an error.
-    InvalidDisable(usize),
-    /// Evaluating this constraint fails.
-    Invalid(ConstraintId),
-    /// A constraint is false whatever the random variables are.
-    False,
-    /// A weight or bound of this constraint's distribution is an error.
-    InvalidWeight(ConstraintId),
-    /// Narrowing finds that there is no solution.
+    /// Settling finds an error.
+    Failed(Unsettled),
+    /// A constraint is false whatever the random variables are, or narrowing finds
+    /// that there is no solution.
     Unsatisfiable,
-    Open(Box<Open>),
+    Ready(Box<Ready>),
 }
 
 /// A narrowed component.
 #[derive(Clone, Debug)]
-pub(crate) struct Open {
+pub(crate) struct Ready {
     /// What narrowing took, which every call that uses it is charged.
     pub(crate) work: u64,
     /// The number and value of each random variable with one possible value.
@@ -524,27 +576,25 @@ pub(crate) struct Open {
     /// bounds are known.
     pub(crate) choices: Vec<Choice>,
     /// Why the values are inexact before anything is drawn.
-    pub(crate) inexact: Inexact,
+    pub(crate) inexact: Approximation,
     pub(crate) groups: Vec<GroupPlan>,
     /// Which drawing in steps narrows further, and the search of a group that
     /// drawing gives up on starts from.
     pub(crate) narrowed: Narrowed,
-    /// Of the first step of each group that distributions weigh.
-    pub(crate) first: First,
 }
 
 /// How a group is drawn.
 #[derive(Clone, Debug)]
 pub(crate) enum GroupPlan {
     /// A group drawn in one step, with its plan, `None` if there is no solution.
-    Plain(Option<Plan>, Group),
+    Plain(Plan, Group),
     /// A group drawn in one step whose plan hits too rarely, split.
     Split(Box<Split>, Group),
     /// The number of a variable that is alone in its group and in one distribution,
     /// and every value left to it is a solution: each item's weight and values.
     Weighted(usize, Vec<(u128, Parts)>),
     /// A group that orderings or distributions solve in steps.
-    Stepped(Group),
+    Stepped(Group, FirstStep),
     /// A group drawn in one step for which the exact tries of preparing did not
     /// succeed, so that calls make none, and whether guided descents end for it.
     Approximate(Group, bool),
@@ -569,43 +619,37 @@ pub(crate) fn prepare(
         disables: &component.disables,
     };
     match settle_within(model, request.values, &within, &mut scratch.states) {
-        Err(Unsettled::Disable(at)) => Prepared::InvalidDisable(at),
-        Err(Unsettled::Constraint(constraint)) => Prepared::Invalid(constraint),
-        Ok(None) => Prepared::False,
+        Err(failed) => Prepared::Failed(failed),
+        Ok(None) => Prepared::Unsatisfiable,
         Ok(Some(open)) => {
             let call = Call {
                 model,
                 request,
                 heights,
             };
-            Open::narrow(&call, component, open, scratch)
+            Ready::narrow(&call, component, open, scratch)
         }
     }
 }
 
 impl Prepared {
-    /// As [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it.
+    /// As [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it: the expressions kept,
+    /// and for what is made from them the work that took.
     pub(crate) fn size(&self) -> usize {
-        let Prepared::Open(open) = self else {
+        let Prepared::Ready(open) = self else {
             return 2;
         };
-        let groups = open.groups.iter().map(|group| match group {
-            GroupPlan::Plain(plan, group) => {
-                let plan = plan.as_ref().map_or(0, Plan::size);
-                plan + group.evaluated.len() / 8
-            }
-            GroupPlan::Split(split, group) => split.size() + group.evaluated.len() / 8,
-            GroupPlan::Weighted(_, items) => items.iter().map(|(_, parts)| parts.len()).sum(),
-            GroupPlan::Stepped(group) | GroupPlan::Approximate(group, _) => {
-                group.variables.len() + group.evaluated.len()
-            }
+        let first = open.groups.iter().map(|group| match group {
+            GroupPlan::Stepped(_, first) => first.work(),
+            _ => 0,
         });
-        let items = open.choices.iter().flat_map(|choice| &choice.items);
-        let ranges = items.flatten().map(|item| 1 + item.ranges.len() / 8);
-        let narrowed = open.narrowed.len();
-        let choices = 2 * open.choices.len() + ranges.sum::<usize>();
-        let sizes = groups.sum::<usize>() + narrowed + choices + open.first.size();
-        2 + sizes + open.decided.len() / 8
+        let work = (open.work + first.sum::<u64>()) / 8;
+        // What a call adds later is counted now, as the largest it can get.
+        let places = open.groups.iter().map(|group| match group {
+            GroupPlan::Stepped(_, first) => first.places(),
+            _ => 0,
+        });
+        2 + (1 + places.sum::<usize>()) * open.narrowed.len() + work as usize
     }
 }
 
@@ -630,7 +674,7 @@ impl Call<'_> {
     }
 }
 
-impl Open {
+impl Ready {
     /// Narrows the component, which has a budget of [`Budget`] of its own, so that the
     /// result does not depend on the others.
     fn narrow(
@@ -647,11 +691,11 @@ impl Open {
             soft,
             mut dropped,
         } = open;
-        let mut inexact = Inexact::default();
+        let mut inexact = Approximation::default();
         if !soft.is_empty() {
             let (kept, unproved) = soft::kept(model, states, within, &constraints, &soft);
             if unproved {
-                inexact.mark(Inexact::SOFT);
+                inexact.mark(Approximation::SOFT);
             }
             for &(id, _) in &soft {
                 dropped[id.index()] = true;
@@ -662,10 +706,7 @@ impl Open {
             }
         }
         let constraints = &constraints;
-        let choices = match dist::choices(model, call.request, &component.dists, states, &dropped) {
-            Ok(choices) => choices,
-            Err(InvalidConstraint(constraint)) => return Prepared::InvalidWeight(constraint),
-        };
+        let choices = dist::choices(model, call.request, &component.dists, states, &dropped);
         // Under a `disable soft` whose condition can be undefined, the condition of
         // a soft distribution cannot say when exactly its weights apply.
         let unsure = choices.iter().any(|choice| {
@@ -674,7 +715,7 @@ impl Open {
                 && guard.is_some_and(|guard| model.can_be_undefined(guard))
         });
         if unsure {
-            inexact.mark(Inexact::WEIGHTS);
+            inexact.mark(Approximation::WEIGHTS);
         }
         // What drawing asks about, beside what the constraints need.
         let links = steps::links(model, &choices);
@@ -697,31 +738,40 @@ impl Open {
         let groups = narrowed.groups(model);
         // The groups share the work of splitting, in their order.
         let mut splitting = Budget::new(SPLIT_LIMIT);
-        let groups: Vec<GroupPlan> = (groups.into_iter())
+        let groups: Option<Vec<GroupPlan>> = (groups.into_iter())
             .map(|group| {
                 if let Some(kept) = weighted_alone(model, &narrowed, &choices, &group) {
                     kept
                 } else if is_ordered(model, call.heights, &group)
                     || is_weighted(model, &choices, &group)
                 {
-                    GroupPlan::Stepped(group)
+                    Some(GroupPlan::Stepped(group, FirstStep::None))
                 } else {
                     plain(model, &narrowed, group, &mut splitting)
                 }
             })
             .collect();
+        // Planning can prove what narrowing does not.
+        let Some(mut groups) = groups else {
+            return Prepared::Unsatisfiable;
+        };
         let buffer = &mut scratch.buffer;
-        let first = First::new(call, &choices, &narrowed, &groups, buffer, &mut splitting);
-        let mut groups = groups;
-        probe(call, &choices, &narrowed, &first, &mut groups, buffer);
-        Prepared::Open(Box::new(Open {
+        FirstStep::prepare(
+            call,
+            &choices,
+            &narrowed,
+            &mut groups,
+            buffer,
+            &mut splitting,
+        );
+        probe(call, &choices, &narrowed, &mut groups, buffer);
+        Prepared::Ready(Box::new(Ready {
             work: work.used() + splitting.used(),
             decided,
             choices,
             inexact,
             groups,
             narrowed,
-            first,
         }))
     }
 }
@@ -735,7 +785,6 @@ fn probe(
     call: &Call,
     choices: &[Choice],
     narrowed: &Narrowed,
-    first: &First,
     groups: &mut [GroupPlan],
     buffer: &mut [Option<u64>],
 ) {
@@ -754,8 +803,7 @@ fn probe(
         let mut drawing = Drawing {
             model,
             heights: call.heights,
-            inexact: Inexact::default(),
-            first: Some((narrowed, first)),
+            inexact: Approximation::default(),
             choose: Uniform::new(&mut stream),
             work: Budget::probe(PROBE_LIMIT),
             buffer,
@@ -771,30 +819,35 @@ fn probe(
     }
 }
 
-/// The plan of a group drawn in one step, split if it hits too rarely.
-fn plain(model: &Model, narrowed: &Narrowed, group: Group, splitting: &mut Budget) -> GroupPlan {
-    let Some(plan) = Plan::new(model, narrowed, &group) else {
-        return GroupPlan::Plain(None, group);
-    };
+/// The plan of a group drawn in one step, split if it hits too rarely; `None` if it
+/// has no solution.
+fn plain(
+    model: &Model,
+    narrowed: &Narrowed,
+    group: Group,
+    splitting: &mut Budget,
+) -> Option<GroupPlan> {
+    let plan = Plan::new(model, narrowed, &group)?;
     // Without a check, a try that misses has no box that would miss less.
     if group.unsettled.is_empty() {
-        return GroupPlan::Plain(Some(plan), group);
+        return Some(GroupPlan::Plain(plan, group));
     }
     match Split::of(model, narrowed, &group, &plan, splitting, groups_of_box) {
-        Outcome::Keep => GroupPlan::Plain(Some(plan), group),
-        Outcome::Split(split) => GroupPlan::Split(Box::new(split), group),
-        Outcome::NoSolution => GroupPlan::Plain(None, group),
+        Outcome::Keep => Some(GroupPlan::Plain(plan, group)),
+        Outcome::Split(split) => Some(GroupPlan::Split(Box::new(split), group)),
+        Outcome::NoSolution => None,
     }
 }
 
-/// [`GroupPlan::Weighted`] for `group`, if it is one. Then nothing of the choice of an item
-/// and a value depends on a draw, so no call has to narrow for it.
+/// [`GroupPlan::Weighted`] for `group`, if it is one, or `Some(None)` if it is one
+/// without a solution. Then nothing of the choice of an item and a value depends on a
+/// draw, so no call has to narrow for it.
 fn weighted_alone(
     model: &Model,
     narrowed: &Narrowed,
     choices: &[Choice],
     group: &Group,
-) -> Option<GroupPlan> {
+) -> Option<Option<GroupPlan>> {
     let [variable] = group.variables[..] else {
         return None;
     };
@@ -823,5 +876,6 @@ fn weighted_alone(
         let values = parts(values, Some(&item.ranges));
         (!values.is_empty()).then_some((item.weight, values))
     });
-    Some(GroupPlan::Weighted(number, items.collect()))
+    let items: Vec<_> = items.collect();
+    Some((!items.is_empty()).then_some(GroupPlan::Weighted(number, items)))
 }

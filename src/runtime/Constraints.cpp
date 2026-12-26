@@ -135,9 +135,8 @@ std::string call_of(const rt_crv_model& model) {
 
 // Say once for each model and cause that a call's values may not be as likely as the
 // constraints ask (they are legal in any case).
-void warn_approximate(const rt_crv_model& model) {
-    const uint32_t causes = g_solver->approximate_cause();
-    uint32_t&      warned = g_warned[&model];
+void warn_approximate(const rt_crv_model& model, uint32_t causes) {
+    uint32_t& warned = g_warned[&model];
     static constexpr std::string_view why[] = {
         "the solver gave up drawing and took a solution that it searched for, so orderings and uniformity do "
         "not hold for it",
@@ -176,7 +175,7 @@ bool solved(const crv::SolveResult& result, std::span<const rt_crv_model* const>
     switch (result.status) {
         case crv::Status::Solved:
             if (result.approximate) {
-                warn_approximate(*model);
+                warn_approximate(*model, result.approximate);
             }
             return true;
         case crv::Status::NoSolution:

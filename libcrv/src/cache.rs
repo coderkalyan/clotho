@@ -25,12 +25,11 @@ use std::collections::HashMap;
 use crate::model::{BlockId, ConstraintId, Expr, Model};
 use crate::prepare::{Component, Layout, Prepared, Scratch, prepare};
 use crate::request::Request;
-use crate::settle::check;
 use crate::soft;
 
 /// The most that a solver keeps, in units of about one expression of a narrowed
-/// problem or one step of a plan, some 200 bytes. A call that finds more kept drops
-/// all of it first, so that one call can go beyond the limit by what it adds.
+/// problem, some 200 bytes. A call that finds more kept drops all of it first, so
+/// that one call can go beyond the limit by what it adds.
 pub(crate) const KEEP_LIMIT: usize = 1 << 18;
 
 /// The most layouts of one model that are kept at a time.
@@ -112,7 +111,7 @@ struct Slot {
 }
 
 /// A call, prepared.
-pub(crate) struct Found<'a> {
+pub(crate) struct PreparedCall<'a> {
     /// The model that is solved: that of the call, or one that a `disable soft` with a
     /// random condition makes of it.
     pub(crate) model: &'a Model,
@@ -121,7 +120,7 @@ pub(crate) struct Found<'a> {
     slots: &'a [Slot],
 }
 
-impl<'a> Found<'a> {
+impl<'a> PreparedCall<'a> {
     /// What each component came to.
     pub(crate) fn prepared(&self) -> impl Iterator<Item = &'a Prepared> + Clone {
         self.slots.iter().map(|slot| {
@@ -136,17 +135,14 @@ impl Cache {
         *self = Cache::default();
     }
 
-    /// Prepares a call of `model`, using what is kept.
-    ///
-    /// Panics if `request` does not fit the model, as described at [`Request`].
+    /// Prepares a call of `model`, which `request` has to fit, using what is kept.
     pub(crate) fn find<'a>(
         &'a mut self,
         model: &'a Model,
         request: Request<'_>,
         store: &mut Store,
         scratch: &mut Scratch,
-    ) -> Found<'a> {
-        check(model, request);
+    ) -> PreparedCall<'a> {
         // Which conditions are random depends on values, so this is found for each
         // call; only a model with such an item pays for it.
         let guarded = model
@@ -197,7 +193,7 @@ impl Cache {
         request: Request<'_>,
         store: &mut Store,
         scratch: &mut Scratch,
-    ) -> Found<'a> {
+    ) -> PreparedCall<'a> {
         let at = self.layout(model, request, store);
         let Kept {
             serial,
@@ -217,7 +213,7 @@ impl Cache {
                 scratch,
             );
         }
-        Found {
+        PreparedCall {
             model,
             heights: &layout.heights,
             slots,

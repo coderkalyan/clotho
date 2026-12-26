@@ -81,7 +81,7 @@
 //! ```
 //!
 //! A call can solve several models together, a [`Part`] for each, in which a variable
-//! can be one of an earlier part ([`Link`]): the constraints of `randomize() with`
+//! can be one of an earlier part or an earlier one of its own ([`Link`]): the constraints of `randomize() with`
 //! are a model of their own.
 
 mod budget;
@@ -89,13 +89,14 @@ mod bytes;
 mod cache;
 mod cycle;
 mod dist;
-mod draw;
 mod evaluate;
+mod fields;
 mod guided;
 mod join;
 mod linked;
 mod model;
 mod narrow;
+mod plan;
 mod prepare;
 mod random;
 #[cfg(test)]
@@ -110,11 +111,11 @@ mod solver;
 mod steps;
 mod width;
 
-pub use cycle::Cycle;
+pub use cycle::{Cycle, CycleState};
 pub use model::{
     BlockId, ConstraintId, DistItem, DistRange, Expr, Model, ModelBuilder, Per, Variable,
 };
 pub use random::RandomSource;
 pub use request::{Link, ModelId, Part, Value};
-pub use solver::{Solution, SolveError, Solver};
+pub use solver::{Approximation, Solution, SolveError, Solver};
 pub use width::Width;

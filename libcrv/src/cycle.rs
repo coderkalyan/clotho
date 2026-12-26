@@ -1,66 +1,216 @@
 // SPDX-License-Identifier: MIT
 
-//! Values for `randc` variables (18.4.2), which are solved before the others and under
-//! only the constraints that read no `rand` variable.
+//! Values for `randc` variables (18.4.2), which are solved before the others. A
+//! constraint that is soft, has a distribution or reads a random variable without a
+//! cycle takes no part (18.5.3, 18.5.11, 18.5.13).
 //!
-//! The values of a `randc` variable are few, so a call enumerates every combination of
-//! the variables that constraints link. Of the combinations that satisfy them, those
-//! are eligible whose set of variables with a value not yet used in their cycle is not
-//! contained in the set of another one, and one of them is chosen uniformly: no cycle
-//! starts over while a solution does without that.
+//! A cycle is over the ordinals of the values that the declaration allows, in ascending
+//! order: those of [`ModelBuilder::variable_in`](crate::ModelBuilder::variable_in), or
+//! all of the width. A variable that no constraint links to another takes its values in
+//! an order that the seed of its cycle fixes:
+//!
+//! - With up to 256 declared values, `used` has a bit for each ordinal, and the next
+//!   value is the unused permitted one with the least [`key`].
+//! - With more, `used[0]` is a position in [`permute`], a permutation of the ordinals
+//!   of the permitted values, keyed by the seed: the permitted values are a list of
+//!   ranges, and no value is enumerated. A constraint that is not such a list, as
+//!   `x % 4 == 0`, is checked value by value, and the permutation passes over the
+//!   values that fail it.
+//!
+//! Linked variables are few: a call enumerates every combination of their values. Of
+//! the combinations that satisfy the constraints, those are eligible whose set of
+//! variables with a value not yet used in their cycle is not contained in the set of
+//! another one, and one of them is chosen uniformly: no cycle starts over while a
+//! solution does without that.
 
-use crate::evaluate::{evaluate, evaluate_state};
-use crate::model::{ConstraintId, Expr, Model, Node};
-use crate::random::Choose;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use crate::evaluate::evaluate;
+use crate::model::{BinaryOperator, ConstraintId, Expr, Model, Node, UnaryOperator};
+use crate::narrow::DisjointSets;
+use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{Request, Value};
+use crate::set::{Range, gaps, overlaps};
+use crate::settle::{Within, settle_within};
+use crate::solver::SolveError;
 
 /// The most combinations of values of linked `randc` variables that a call enumerates.
 /// Beyond it, a call ends without an answer.
 pub(crate) const LINK_LIMIT: u64 = 1 << 16;
 
-/// The most bits of a `randc` variable, as many as [`Cycle::used`] has one bit per
-/// value of.
-const MAX_BITS: u32 = 8;
+/// The most declared values of a variable whose cycle keeps a bit for each.
+const BITMAP_LIMIT: u64 = 256;
 
-/// A `randc` variable of a call, with what it keeps from one call to the next. A
-/// variable starts with `used` and `permitted` all 0.
+/// The most values that a call passes over because they fail a constraint.
+pub(crate) const WALK_LIMIT: u64 = 1 << 16;
+
+/// What a `randc` variable keeps from one call to the next, all 0 before its first
+/// draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CycleState {
+    /// Fixes the order of the values of the cycle; drawn when the cycle starts.
+    pub seed: u64,
+    /// A hash of the values that the constraints permitted in the last call, or 0 for
+    /// all that the declaration allows. The cycle starts over when they differ (18.4.2).
+    pub permitted: u64,
+    /// With up to 256 declared values, a bit for each ordinal taken in the cycle; with
+    /// more, `used[0]` is the number of values that the cycle has passed.
+    pub used: [u64; 4],
+}
+
+/// A `randc` variable of a call.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cycle {
     /// The number of the part in the call, from 0.
     pub part: usize,
     /// The number of the variable in that part.
     pub variable: usize,
-    /// The values taken in the current cycle, a bit for each.
-    pub used: [u64; 4],
-    /// A hash of the combinations that the constraints permitted in the last call. The
-    /// cycle starts over when they differ (18.4.2).
-    pub permitted: u64,
+    /// What it keeps between calls.
+    pub state: CycleState,
 }
 
-impl Cycle {
-    fn is_used(&self, value: u64) -> bool {
-        self.used[(value / 64) as usize] >> (value % 64) & 1 == 1
+impl CycleState {
+    /// The ordinal, from 0 to `count - 1`, of the next value of a variable that no
+    /// constraint is on, whose declaration allows `count` values: what
+    /// [`Solver::cycle`](crate::Solver::cycle) does for it. A cycle that constraints
+    /// have restricted starts over.
+    ///
+    /// Panics unless `count` is from 1 to 2^32.
+    pub fn next(&mut self, count: u64, random: &mut impl RandomSource) -> u64 {
+        assert!((1..=1 << 32).contains(&count), "no count of values");
+        if self.permitted != 0 {
+            *self = CycleState::default();
+        }
+        let mut choose = Uniform::new(random);
+        if count <= BITMAP_LIMIT {
+            self.take_bit(&full_bitmap(count), &mut choose)
+        } else {
+            self.take_position(count, &mut choose)
+        }
+    }
+
+    fn is_used(&self, ordinal: u64) -> bool {
+        self.used[(ordinal / 64) as usize] >> (ordinal % 64) & 1 == 1
+    }
+
+    fn set_used(&mut self, ordinal: u64) {
+        self.used[(ordinal / 64) as usize] |= 1 << (ordinal % 64);
+    }
+
+    /// Takes the unused ordinal of `permitted`, which has one, with the least [`key`].
+    fn take_bit(&mut self, permitted: &[u64; 4], choose: &mut impl Choose) -> u64 {
+        let mut eligible: [u64; 4] = std::array::from_fn(|i| permitted[i] & !self.used[i]);
+        if eligible == [0; 4] {
+            self.used = [0; 4];
+            eligible = *permitted;
+        }
+        if self.used == [0; 4] {
+            self.seed = choose.below(1 << 64);
+        }
+        let ordinal = (0..BITMAP_LIMIT)
+            .filter(|&k| eligible[(k / 64) as usize] >> (k % 64) & 1 == 1)
+            .min_by_key(|&k| key(self.seed, k))
+            .expect("a permitted value");
+        self.set_used(ordinal);
+        ordinal
+    }
+
+    /// The next of the `count` ordinals of a cycle that keeps a position.
+    fn take_position(&mut self, count: u64, choose: &mut impl Choose) -> u64 {
+        if self.used[0] >= count {
+            self.used[0] = 0;
+        }
+        if self.used[0] == 0 {
+            self.seed = choose.below(1 << 64);
+        }
+        let ordinal = permute(self.seed, count, self.used[0]);
+        self.used[0] += 1;
+        ordinal
+    }
+
+    /// Starts the cycle over if `permitted` differs from what the last call had.
+    fn restrict(&mut self, permitted: u64) {
+        if self.permitted != permitted {
+            self.permitted = permitted;
+            self.used = [0; 4];
+        }
     }
 }
 
-/// Why a call has no values.
-pub(crate) enum Failure {
-    /// The constraint cannot be evaluated (18.3, 18.5.12).
-    Invalid(ConstraintId),
-    /// More than [`LINK_LIMIT`] combinations.
-    TooMany,
+/// The finalizer of SplitMix64, which spreads a change of one bit over all.
+fn mix(mut word: u64) -> u64 {
+    word = (word ^ (word >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    word = (word ^ (word >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    word ^ (word >> 31)
+}
+
+const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// The key of ordinal `k`: the values of a cycle with a bit for each come in ascending
+/// order of their keys. Clotho's runtime has the same definition for variables without
+/// constraints (`RandcOrder.h`), as of [`permute`].
+fn key(seed: u64, k: u64) -> u64 {
+    mix(seed.wrapping_add((k + 1).wrapping_mul(GOLDEN)))
+}
+
+/// The ordinal at `position` of a permutation of 0 to `count - 1`: four rounds, each a
+/// bijection on the bits of `count - 1`, repeated while they give `count` or more.
+fn permute(seed: u64, count: u64, position: u64) -> u64 {
+    let bits = 64 - (count - 1).leading_zeros();
+    let mask = 1u64.checked_shl(bits).map_or(u64::MAX, |one| one - 1);
+    let mut x = position;
+    loop {
+        for round in 0..4u64 {
+            let k = mix(seed.wrapping_add((round + 1).wrapping_mul(GOLDEN)));
+            x = x.wrapping_add(k) & mask;
+            x = x.wrapping_mul((k >> 32) | 1) & mask;
+            x ^= x >> bits.div_ceil(2);
+        }
+        if x < count {
+            return x;
+        }
+    }
+}
+
+/// The first `count` bits, up to 256 of them.
+fn full_bitmap(count: u64) -> [u64; 4] {
+    std::array::from_fn(|i| {
+        let above = count.saturating_sub(64 * i as u64);
+        1u64.checked_shl(above.min(64) as u32)
+            .map_or(u64::MAX, |one| one - 1)
+    })
+}
+
+/// The number of values in `ranges`, at most 2^32.
+fn count(ranges: &[Range]) -> u64 {
+    ranges.iter().map(|range| range.high - range.low + 1).sum()
+}
+
+/// The value at `ordinal` of those in `ranges`.
+fn nth(ranges: &[Range], mut ordinal: u64) -> u64 {
+    for range in ranges {
+        let last = range.high - range.low;
+        if ordinal <= last {
+            return range.low + ordinal;
+        }
+        ordinal -= last + 1;
+    }
+    unreachable!("an ordinal below the count")
 }
 
 /// No slot, for an expression that reads no variable.
 const NONE: usize = usize::MAX;
-/// The slot of an expression that reads a random variable that is not cycled.
-const UNLISTED: usize = usize::MAX - 1;
 
 /// The allocations of a call, kept for the next one.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Scratch {
-    /// Whether an enabled constraint or a declaration reads each expression.
+    /// The enabled constraints that take part.
+    constraints: Vec<(ConstraintId, Expr)>,
+    /// Whether each expression reads a random variable that has no cycle.
+    other: Vec<bool>,
+    /// Whether a constraint reads each expression, and these expressions, ascending.
     needed: Vec<bool>,
+    expressions: Vec<Expr>,
     /// What the values of the call say about each needed expression.
     state: Vec<Value>,
     /// The values of the expressions in one combination.
@@ -71,20 +221,25 @@ pub(crate) struct Scratch {
     variables: Vec<u64>,
     /// The slot, a position in the cycles of the call, of each variable.
     slots: Vec<usize>,
-    /// Union-find over the slots: linked ones have one root.
-    linked: Vec<usize>,
+    /// The values that the declaration of the variable of each slot allows.
+    domains: Vec<Vec<Range>>,
+    /// The slots that constraints link.
+    linked: DisjointSets,
     groups: Vec<Group>,
     /// Groups of earlier calls, kept to reuse their allocations.
     spare: Vec<Group>,
-    /// The group of each root of [`linked`](Self::linked).
+    /// The group of each set of [`linked`](Self::linked).
     group_of: Vec<usize>,
     order: Vec<usize>,
     /// [`choose_values`]'s flags, one per set of members.
     present: Vec<bool>,
     eligible: Vec<bool>,
+    /// What the cycles keep: after the change of what is permitted, and after the draw.
+    restricted: Vec<CycleState>,
+    drawn: Vec<CycleState>,
 }
 
-/// Variables that constraints link.
+/// Variables that constraints link, or one that none links.
 #[derive(Clone, Debug, Default)]
 struct Group {
     /// The slots, in the order of their variables.
@@ -93,37 +248,26 @@ struct Group {
     roots: Vec<Expr>,
     /// The expressions to evaluate in each combination, operands first.
     nodes: Vec<Expr>,
-    /// The bits of the members together: a combination is their values side by side,
-    /// the first member lowest.
-    bits: u32,
-    /// The combinations that satisfy the constraints.
+    /// The combinations of ordinals that satisfy the constraints, the first member
+    /// counting fastest; the ordinals themselves for one member with a bitmap.
     permitted: Vec<u64>,
-}
-
-fn find(linked: &mut [usize], mut slot: usize) -> usize {
-    while linked[slot] != slot {
-        linked[slot] = linked[linked[slot]];
-        slot = linked[slot];
-    }
-    slot
-}
-
-/// The finalizer of SplitMix64, which spreads a change of one bit over all.
-fn mix(mut word: u64) -> u64 {
-    word = (word ^ (word >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    word = (word ^ (word >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    word ^ (word >> 31)
+    /// For one member with over 256 declared values: the values that the constraints
+    /// that are lists of ranges permit, and the others, which each value has to pass.
+    ranges: Vec<Range>,
+    filters: Vec<Expr>,
+    /// Whether the constraints permit all that the declarations allow.
+    is_free: bool,
 }
 
 /// Draws the variables of `cycles`, where `numbers` has the variable of the model for
 /// each, and updates what they keep. `solution` gets a value for every variable: the
 /// known ones theirs, those drawn theirs and 0 for the rest. Returns `false` if there
-/// is no solution, which still counts as a call for the cycles.
+/// is no solution: no cycle advances then, but one starts over if what is permitted
+/// changed.
 ///
 /// A cycle whose variable is not random in the call is left as it is (18.8).
 ///
-/// Panics if an enabled constraint is soft or has a distribution (18.5.3, 18.5.13), or
-/// reads a random variable without a cycle, or a cycled variable is over 8 bits.
+/// Panics if a cycled variable has over 2^32 declared values or two cycles.
 pub(crate) fn draw(
     model: &Model,
     request: Request,
@@ -132,47 +276,70 @@ pub(crate) fn draw(
     choose: &mut impl Choose,
     scratch: &mut Scratch,
     solution: &mut Vec<u64>,
-) -> Result<bool, Failure> {
+) -> Result<bool, SolveError> {
     let mut satisfiable = prepare(model, request, numbers, scratch)?;
+    scratch.restricted.clear();
+    scratch
+        .restricted
+        .extend(cycles.iter().map(|cycle| cycle.state));
     for group in &mut scratch.groups {
-        if LINK_LIMIT.checked_shr(group.bits).unwrap_or(0) == 0 {
-            return Err(Failure::TooMany);
-        }
-        enumerate(
+        satisfiable &= permit(
             model,
             group,
             numbers,
+            &scratch.domains,
+            &scratch.state,
             &mut scratch.values,
             &mut scratch.variables,
-        );
-        satisfiable &= group.permitted.iter().any(|&word| word != 0);
-    }
-    // Only now that the call is known to run to its end is any cycle changed.
-    for group in &scratch.groups {
-        let mut hash = mix(u64::from(group.bits));
-        for &word in &group.permitted {
-            hash = mix(hash ^ word);
-        }
-        for (position, &slot) in group.members.iter().enumerate() {
-            let cycle = &mut cycles[slot];
-            let width = model.width(model.variables()[numbers[slot]]).bits();
-            let permitted = mix(hash ^ (position as u64) << 8 ^ u64::from(width));
-            if cycle.permitted != permitted {
-                cycle.permitted = permitted;
-                cycle.used = [0; 4];
-            }
-        }
+            &mut scratch.restricted,
+        )?;
     }
     solution.clear();
     solution.extend(request.values.iter().map(|&value| match value {
         Value::Known(value) => value,
         Value::Random | Value::Error => 0,
     }));
+    scratch.drawn.clone_from(&scratch.restricted);
     if satisfiable {
         for group in &scratch.groups {
-            let flags = (&mut scratch.present, &mut scratch.eligible);
-            choose_values(model, group, numbers, cycles, flags, choose, solution);
+            let domains = &scratch.domains;
+            if let [slot] = group.members[..] {
+                let state = &mut scratch.drawn[slot];
+                let number = numbers[slot];
+                let value = if count(&domains[slot]) <= BITMAP_LIMIT {
+                    let permitted = std::array::from_fn(|i| *group.permitted.get(i).unwrap_or(&0));
+                    nth(&domains[slot], state.take_bit(&permitted, choose))
+                } else {
+                    let found = walk(
+                        model,
+                        group,
+                        number,
+                        state,
+                        choose,
+                        &mut scratch.values,
+                        &mut scratch.variables,
+                    )?;
+                    let Some(value) = found else {
+                        satisfiable = false;
+                        break;
+                    };
+                    value
+                };
+                solution[number] = value;
+            } else {
+                let flags = (&mut scratch.present, &mut scratch.eligible);
+                let states = &mut scratch.drawn;
+                choose_values(group, numbers, domains, states, flags, choose, solution);
+            }
         }
+    }
+    let states = if satisfiable {
+        &scratch.drawn
+    } else {
+        &scratch.restricted
+    };
+    for (cycle, &state) in cycles.iter_mut().zip(states) {
+        cycle.state = state;
     }
     Ok(satisfiable)
 }
@@ -184,97 +351,116 @@ fn prepare(
     request: Request,
     numbers: &[usize],
     scratch: &mut Scratch,
-) -> Result<bool, Failure> {
-    let enabled = |id| request.enabled[model.block(id).index()];
-    assert!(
-        model.softs().iter().all(|soft| !enabled(soft.constraint)),
-        "a soft constraint on a randc variable"
-    );
-    assert!(
-        model.dists().iter().all(|dist| !enabled(dist.constraint)),
-        "a distribution on a randc variable"
-    );
-    let count = model.nodes().len();
+) -> Result<bool, SolveError> {
+    let count_of_nodes = model.nodes().len();
     scratch.slots.clear();
     scratch.slots.resize(model.variables().len(), NONE);
+    scratch.domains.resize_with(numbers.len(), Vec::new);
     for (slot, &number) in numbers.iter().enumerate() {
         if request.values[number] != Value::Random {
             continue;
         }
-        let width = model.width(model.variables()[number]);
-        assert!(width.bits() <= MAX_BITS, "a randc variable of over 8 bits");
         assert!(scratch.slots[number] == NONE, "two cycles of one variable");
         scratch.slots[number] = slot;
+        let domain = &mut scratch.domains[slot];
+        domain.clear();
+        let declared = model.declared();
+        let declared = declared.binary_search_by_key(&number, |&(each, _)| each);
+        match declared.ok().map(|at| model.node(model.declared()[at].1)) {
+            Some(Node::Inside { ranges, .. }) => domain.extend_from_slice(ranges),
+            _ => domain.push(Range {
+                low: 0,
+                high: model.width(model.variables()[number]).max_value(),
+            }),
+        }
+        let small = domain
+            .iter()
+            .try_fold(0u64, |sum, range| {
+                sum.checked_add(range.high - range.low)?.checked_add(1)
+            })
+            .is_some_and(|sum| sum <= 1 << 32);
+        assert!(small, "a randc variable of over 2^32 values");
     }
-    let constraints = || model.constraints().filter(|&(id, _)| enabled(id));
-    let declared = || {
-        let declared = model.declared().iter();
-        declared.filter(|&&(number, _)| scratch.slots[number] != NONE)
-    };
+
+    // A constraint that reads another random variable takes no part, whatever its
+    // value.
+    let other = &mut scratch.other;
+    other.clear();
+    other.resize(count_of_nodes, false);
+    for index in 0..count_of_nodes {
+        let node = model.node(model.expression(index));
+        other[index] = match *node {
+            Node::Variable(number) => {
+                request.values[number] == Value::Random && scratch.slots[number] == NONE
+            }
+            _ => node.operands().any(|operand| other[operand.index()]),
+        };
+    }
+    scratch.constraints.clear();
+    let constraints = model.constraints().filter(|&(id, expr)| {
+        request.enabled[model.block(id).index()]
+            && !model.is_soft(id)
+            && model.find_dist(id).is_none()
+            && !other[expr.index()]
+    });
+    scratch.constraints.extend(constraints);
 
     let needed = &mut scratch.needed;
     needed.clear();
-    needed.resize(count, false);
-    for (_, expr) in constraints() {
+    needed.resize(count_of_nodes, false);
+    for &(_, expr) in &scratch.constraints {
         needed[expr.index()] = true;
     }
-    for &(_, inside) in declared() {
-        needed[inside.index()] = true;
-    }
     // Operands come before the expressions that use them.
-    for index in (0..count).rev() {
+    for index in (0..count_of_nodes).rev() {
         if needed[index] {
             for operand in model.node(model.expression(index)).operands() {
                 needed[operand.index()] = true;
             }
         }
     }
+    scratch.expressions.clear();
+    let needed = (0..count_of_nodes).filter(|&index| needed[index]);
+    scratch
+        .expressions
+        .extend(needed.map(|index| model.expression(index)));
 
-    scratch.state.clear();
-    scratch.state.resize(count, Value::Error);
+    scratch.state.resize(count_of_nodes, Value::Error);
+    let within = Within {
+        expressions: &scratch.expressions,
+        constraints: &scratch.constraints,
+        declared: &[],
+        disables: &[],
+    };
+    let open = settle_within(model, request.values, &within, &mut scratch.state);
+    let holds = open.map_err(|failed| failed.error(model))?.is_some();
+
     scratch.reads.clear();
-    scratch.reads.resize(count, NONE);
-    scratch.values.clear();
-    scratch.values.resize(count, None);
-    scratch.linked.clear();
-    scratch.linked.extend(0..numbers.len());
-    let (state, reads, linked) = (&mut scratch.state, &mut scratch.reads, &mut scratch.linked);
-    for index in (0..count).filter(|&index| needed[index]) {
-        let expr = model.expression(index);
-        let node = model.node(expr);
-        state[index] = match node {
-            Node::Variable(number) => request.values[*number],
-            _ => {
-                let operand = |expr: Expr| (model.width(expr), state[expr.index()]);
-                evaluate_state(node, model.width(expr), operand)
-            }
+    scratch.reads.resize(count_of_nodes, NONE);
+    scratch.values.resize(count_of_nodes, None);
+    scratch.linked.reset(numbers.len());
+    let (state, reads, linked) = (&scratch.state, &mut scratch.reads, &mut scratch.linked);
+    for &expr in &scratch.expressions {
+        let index = expr.index();
+        scratch.values[index] = match state[index] {
+            Value::Known(value) => Some(value),
+            Value::Random | Value::Error => None,
         };
-        match state[index] {
-            Value::Known(value) => scratch.values[index] = Some(value),
-            Value::Error => {}
-            Value::Random => {
-                if let Node::Variable(number) = *node {
-                    reads[index] = match scratch.slots[number] {
-                        NONE => UNLISTED,
-                        slot => slot,
-                    };
-                    continue;
-                }
-                let known = |expr: Expr| match state[expr.index()] {
-                    Value::Known(value) => Some(value),
-                    Value::Random | Value::Error => None,
-                };
-                for operand in node.relevant_operands(known) {
-                    let other = reads[operand.index()];
-                    if other == UNLISTED {
-                        reads[index] = UNLISTED;
-                    } else if other != NONE && reads[index] == NONE {
-                        reads[index] = other;
-                    } else if other != NONE && reads[index] != UNLISTED {
-                        let (one, two) = (find(linked, reads[index]), find(linked, other));
-                        linked[one.max(two)] = one.min(two);
-                    }
-                }
+        if state[index] != Value::Random {
+            continue;
+        }
+        let node = model.node(expr);
+        if let Node::Variable(number) = *node {
+            reads[index] = scratch.slots[number];
+            continue;
+        }
+        let known = |expr: Expr| known(state, expr);
+        for operand in node.relevant_operands(known) {
+            let other = reads[operand.index()];
+            if other != NONE && reads[index] == NONE {
+                reads[index] = other;
+            } else if other != NONE {
+                linked.join(reads[index], other);
             }
         }
     }
@@ -289,64 +475,292 @@ fn prepare(
     // the cycles.
     scratch.order.sort_unstable_by_key(|&slot| numbers[slot]);
     for &slot in &scratch.order {
-        let at = &mut scratch.group_of[find(linked, slot)];
+        let at = &mut scratch.group_of[linked.find(slot)];
         if *at == NONE {
             *at = scratch.groups.len();
             let mut group = scratch.spare.pop().unwrap_or_default();
             group.members.clear();
             group.roots.clear();
             group.nodes.clear();
-            group.bits = 0;
             scratch.groups.push(group);
         }
-        let group = &mut scratch.groups[*at];
-        group.members.push(slot);
-        group.bits += model.width(model.variables()[numbers[slot]]).bits();
+        scratch.groups[*at].members.push(slot);
     }
 
     let group_of = &scratch.group_of;
-    let mut holds = true;
-    for (id, expr) in constraints() {
-        match state[expr.index()] {
-            Value::Error => return Err(Failure::Invalid(id)),
-            Value::Known(value) => holds &= value == 1,
-            Value::Random => {}
-        }
-    }
-    let roots = constraints().map(|(_, expr)| expr);
-    for expr in roots.chain(declared().map(|&(_, inside)| inside)) {
+    for &(_, expr) in &scratch.constraints {
         if state[expr.index()] != Value::Random {
             continue;
         }
-        let slot = reads[expr.index()];
-        assert!(
-            slot != UNLISTED,
-            "a constraint on a randc variable reads a rand variable"
-        );
-        let group = group_of[find(linked, slot)];
+        let group = group_of[linked.find(reads[expr.index()])];
         scratch.groups[group].roots.push(expr);
     }
-    let random = (0..count).filter(|&index| needed[index] && state[index] == Value::Random);
-    for index in random.filter(|&index| reads[index] < UNLISTED) {
-        let group = group_of[find(linked, reads[index])];
-        scratch.groups[group].nodes.push(model.expression(index));
+    for &expr in &scratch.expressions {
+        if state[expr.index()] == Value::Random && reads[expr.index()] != NONE {
+            let group = group_of[linked.find(reads[expr.index()])];
+            scratch.groups[group].nodes.push(expr);
+        }
     }
     Ok(holds)
 }
 
-/// The values of the members of `group` in `combination`, each with its slot.
+fn known(state: &[Value], expr: Expr) -> Option<u64> {
+    match state[expr.index()] {
+        Value::Known(value) => Some(value),
+        Value::Random | Value::Error => None,
+    }
+}
+
+/// Finds what the constraints of `group` permit, and starts the cycles over in `states`
+/// for which that changed. Returns `false` if they permit nothing, which for a
+/// constraint that is checked value by value is left to [`walk`].
+#[allow(clippy::too_many_arguments)]
+fn permit(
+    model: &Model,
+    group: &mut Group,
+    numbers: &[usize],
+    domains: &[Vec<Range>],
+    state: &[Value],
+    values: &mut [Option<u64>],
+    variables: &mut Vec<u64>,
+    states: &mut [CycleState],
+) -> Result<bool, SolveError> {
+    variables.resize(model.variables().len(), 0);
+    if let [slot] = group.members[..]
+        && count(&domains[slot]) > BITMAP_LIMIT
+    {
+        let variable = model.variables()[numbers[slot]];
+        group.ranges.clear();
+        group.ranges.extend_from_slice(&domains[slot]);
+        group.filters.clear();
+        let mut pending: Vec<Expr> = group.roots.clone();
+        while let Some(expr) = pending.pop() {
+            match *model.node(expr) {
+                Node::Binary {
+                    operator: BinaryOperator::LogicalAnd,
+                    left,
+                    right,
+                } => pending.extend([right, left]),
+                _ => match ranges_of(model, state, variable, expr) {
+                    Some(ranges) => {
+                        let both = overlaps(&group.ranges, &ranges);
+                        group.ranges.clear();
+                        group.ranges.extend_from_slice(&both);
+                    }
+                    None => group.filters.push(expr),
+                },
+            }
+        }
+        // Ranges that touch are joined, so that one set has one list.
+        let max = model.width(variable).max_value();
+        let outside: Vec<Range> = gaps(&group.ranges, max).collect();
+        group.ranges.clear();
+        group.ranges.extend(gaps(&outside, max));
+        group.is_free = group.filters.is_empty() && group.ranges == domains[slot];
+        let hash = if group.is_free {
+            0
+        } else {
+            let mut hasher = DefaultHasher::new();
+            for range in &group.ranges {
+                (range.low, range.high).hash(&mut hasher);
+            }
+            if !group.filters.is_empty() {
+                residual(model, state, group, &mut hasher);
+            }
+            hasher.finish().max(1)
+        };
+        states[slot].restrict(hash);
+        return Ok(!group.ranges.is_empty());
+    }
+
+    let mut combinations: u64 = 1;
+    for &slot in &group.members {
+        let size = count(&domains[slot]);
+        // A bitmap has a bit for each value, and a linked variable needs one.
+        combinations = match combinations.checked_mul(size) {
+            Some(product) if size <= BITMAP_LIMIT && product <= LINK_LIMIT => product,
+            _ => return Err(SolveError::LimitReached),
+        };
+    }
+    enumerate(
+        model,
+        group,
+        numbers,
+        domains,
+        combinations,
+        values,
+        variables,
+    );
+    let found: u64 = group
+        .permitted
+        .iter()
+        .map(|word| u64::from(word.count_ones()))
+        .sum();
+    group.is_free = found == combinations;
+    let mut hash = mix(combinations);
+    for &word in &group.permitted {
+        hash = mix(hash ^ word);
+    }
+    for (position, &slot) in group.members.iter().enumerate() {
+        let own = mix(hash ^ ((position as u64) << 32) ^ group.members.len() as u64);
+        states[slot].restrict(if group.is_free { 0 } else { own.max(1) });
+    }
+    Ok(found != 0)
+}
+
+/// The values of `variable`, the only random one that `expr` reads, for which `expr` is
+/// 1, if `expr` is made of comparisons with known values and `inside`.
+fn ranges_of(model: &Model, state: &[Value], variable: Expr, expr: Expr) -> Option<Vec<Range>> {
+    let max = model.width(variable).max_value();
+    let all = Range { low: 0, high: max };
+    let of = |expr: Expr| ranges_of(model, state, variable, expr);
+    let between = |low: u64, high: u64| Range { low, high };
+    let complement = |ranges: &[Range]| gaps(ranges, max).collect::<Vec<_>>();
+    match state[expr.index()] {
+        Value::Known(value) => return Some(if value == 1 { vec![all] } else { Vec::new() }),
+        Value::Error => return None,
+        Value::Random => {}
+    }
+    Some(match *model.node(expr) {
+        Node::Unary {
+            operator: UnaryOperator::Not,
+            operand,
+        } if model.width(expr).bits() == 1 => complement(&of(operand)?),
+        Node::Binary {
+            operator,
+            left,
+            right,
+        } => match operator {
+            BinaryOperator::LogicalAnd => overlaps(&of(left)?, &of(right)?).into_vec(),
+            BinaryOperator::LogicalOr => {
+                let (one, two) = (complement(&of(left)?), complement(&of(right)?));
+                complement(&overlaps(&one, &two))
+            }
+            BinaryOperator::Equal | BinaryOperator::Less | BinaryOperator::LessSigned => {
+                let (bound, is_left) = if left == variable {
+                    (known(state, right)?, true)
+                } else if right == variable {
+                    (known(state, left)?, false)
+                } else {
+                    return None;
+                };
+                // The first value with the sign bit.
+                let sign = max / 2 + 1;
+                // The values below and above the bound, as unsigned numbers from
+                // `low` to `high`.
+                let below = |low: u64| (bound > low).then(|| between(low, bound - 1));
+                let above = |high: u64| (bound < high).then(|| between(bound + 1, high));
+                let ranges = match (operator, is_left) {
+                    (BinaryOperator::Equal, _) => [Some(between(bound, bound)), None],
+                    (BinaryOperator::Less, true) => [below(0), None],
+                    (BinaryOperator::Less, false) => [above(max), None],
+                    (_, true) if bound >= sign => [below(sign), None],
+                    (_, true) => [below(0), Some(between(sign, max))],
+                    (_, false) if bound >= sign => [Some(between(0, sign - 1)), above(max)],
+                    (_, false) => [above(sign - 1), None],
+                };
+                ranges.into_iter().flatten().collect()
+            }
+            _ => return None,
+        },
+        Node::Select {
+            condition,
+            then,
+            otherwise,
+        } => match known(state, condition) {
+            Some(1) => of(then)?,
+            Some(_) => of(otherwise)?,
+            None => {
+                let condition = of(condition)?;
+                let one = overlaps(&condition, &of(then)?);
+                let two = overlaps(&complement(&condition), &of(otherwise)?);
+                complement(&overlaps(&complement(&one), &complement(&two)))
+            }
+        },
+        Node::Inside { value, ref ranges } if value == variable => ranges.to_vec(),
+        _ => return None,
+    })
+}
+
+/// Hashes what is left of the filters of `group` once the known values are in.
+fn residual(model: &Model, state: &[Value], group: &Group, hasher: &mut DefaultHasher) {
+    let zero = model.expression(0);
+    let mut hashes = vec![0; group.nodes.last().map_or(0, |last| last.index() + 1)];
+    for &expr in &group.nodes {
+        let node = model.node(expr);
+        let mut own = DefaultHasher::new();
+        match node {
+            // The variable is the one of the group.
+            Node::Variable(_) => 0.hash(&mut own),
+            _ => {
+                node.map_operands(|_| zero).hash(&mut own);
+                for operand in node.operands() {
+                    match state[operand.index()] {
+                        Value::Known(value) => (1, value).hash(&mut own),
+                        Value::Random => (2, hashes[operand.index()]).hash(&mut own),
+                        Value::Error => 3.hash(&mut own),
+                    }
+                }
+            }
+        }
+        hashes[expr.index()] = own.finish();
+    }
+    for filter in &group.filters {
+        hashes[filter.index()].hash(hasher);
+    }
+}
+
+/// The next value of the one variable of `group`, of over 256 declared values, or
+/// `None` if no value passes the constraints. The position of its cycle is one in the
+/// permutation of the values of [`Group::ranges`], of which those that fail a filter are
+/// passed over.
+fn walk(
+    model: &Model,
+    group: &Group,
+    number: usize,
+    state: &mut CycleState,
+    choose: &mut impl Choose,
+    values: &mut [Option<u64>],
+    variables: &mut [u64],
+) -> Result<Option<u64>, SolveError> {
+    let size = count(&group.ranges);
+    // After twice the values, one whole cycle has passed without success.
+    for passed in 0..(2 * size) {
+        if passed == WALK_LIMIT {
+            return Err(SolveError::LimitReached);
+        }
+        let value = nth(&group.ranges, state.take_position(size, choose));
+        variables[number] = value;
+        if !group.filters.is_empty() {
+            for &expr in &group.nodes {
+                let operand = |expr: Expr| (model.width(expr), values[expr.index()]);
+                values[expr.index()] =
+                    evaluate(model.node(expr), model.width(expr), variables, operand);
+            }
+        }
+        if group
+            .filters
+            .iter()
+            .all(|filter| values[filter.index()] == Some(1))
+        {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
+}
+
+/// The ordinals of the members of `group` in `combination`, each with its slot.
 fn members<'a>(
-    model: &'a Model,
     group: &'a Group,
-    numbers: &'a [usize],
+    domains: &'a [Vec<Range>],
     combination: u64,
 ) -> impl Iterator<Item = (usize, u64)> + 'a {
     let mut rest = combination;
     group.members.iter().map(move |&slot| {
-        let width = model.width(model.variables()[numbers[slot]]);
-        let value = rest & width.max_value();
-        rest >>= width.bits();
-        (slot, value)
+        let size = count(&domains[slot]);
+        let ordinal = rest % size;
+        rest /= size;
+        (slot, ordinal)
     })
 }
 
@@ -355,16 +769,18 @@ fn enumerate(
     model: &Model,
     group: &mut Group,
     numbers: &[usize],
+    domains: &[Vec<Range>],
+    combinations: u64,
     values: &mut [Option<u64>],
-    variables: &mut Vec<u64>,
+    variables: &mut [u64],
 ) {
-    let count = 1u64 << group.bits;
     group.permitted.clear();
-    group.permitted.resize(count.div_ceil(64) as usize, 0);
-    variables.resize(model.variables().len(), 0);
-    for combination in 0..count {
-        for (slot, value) in members(model, group, numbers, combination) {
-            variables[numbers[slot]] = value;
+    group
+        .permitted
+        .resize(combinations.div_ceil(64) as usize, 0);
+    for combination in 0..combinations {
+        for (slot, ordinal) in members(group, domains, combination) {
+            variables[numbers[slot]] = nth(&domains[slot], ordinal);
         }
         for &expr in &group.nodes {
             let operand = |expr: Expr| (model.width(expr), values[expr.index()]);
@@ -381,26 +797,35 @@ fn enumerate(
     }
 }
 
-/// Chooses an eligible combination of `group`, which has a permitted one.
+/// Chooses an eligible combination of the linked variables of `group`, which has a
+/// permitted one. If the constraints permit all, each takes its own order.
 fn choose_values(
-    model: &Model,
     group: &Group,
     numbers: &[usize],
-    cycles: &mut [Cycle],
+    domains: &[Vec<Range>],
+    states: &mut [CycleState],
     (present, eligible): (&mut Vec<bool>, &mut Vec<bool>),
     choose: &mut impl Choose,
     solution: &mut [u64],
 ) {
+    if group.is_free {
+        for &slot in &group.members {
+            let ordinal = states[slot].take_bit(&full_bitmap(count(&domains[slot])), choose);
+            solution[numbers[slot]] = nth(&domains[slot], ordinal);
+        }
+        return;
+    }
+    let combinations: u64 = group.members.iter().map(|&s| count(&domains[s])).product();
     let permitted = || {
-        (0..1u64 << group.bits).filter(|&combination| {
+        (0..combinations).filter(|&combination| {
             group.permitted[(combination / 64) as usize] >> (combination % 64) & 1 == 1
         })
     };
     // The members whose value in `combination` is not used yet, a bit for each.
-    let unused = |cycles: &[Cycle], combination| {
-        members(model, group, numbers, combination)
+    let unused = |states: &[CycleState], combination| {
+        members(group, domains, combination)
             .enumerate()
-            .filter(|&(_, (slot, value))| !cycles[slot].is_used(value))
+            .filter(|&(_, (slot, ordinal))| !states[slot].is_used(ordinal))
             .fold(0, |set, (position, _)| set | 1 << position)
     };
     let sets = 1usize << group.members.len();
@@ -409,7 +834,7 @@ fn choose_values(
     present.clear();
     present.resize(sets, false);
     for combination in permitted() {
-        present[unused(cycles, combination)] = true;
+        present[unused(states, combination)] = true;
     }
     eligible.clear();
     eligible.resize(sets, false);
@@ -422,18 +847,17 @@ fn choose_values(
         eligible[set] = present[set] && !above;
         present[set] |= above;
     }
-    let among = || permitted().filter(|&each| eligible[unused(cycles, each)]);
+    let among = || permitted().filter(|&each| eligible[unused(states, each)]);
     let chosen = choose.below(among().count() as u128);
     let combination = among().nth(chosen as usize).expect("counted");
-    let chosen_unused = unused(cycles, combination);
-    for (position, (slot, value)) in members(model, group, numbers, combination).enumerate() {
-        solution[numbers[slot]] = value;
-        let used = &mut cycles[slot].used;
+    let chosen_unused = unused(states, combination);
+    for (position, (slot, ordinal)) in members(group, domains, combination).enumerate() {
+        solution[numbers[slot]] = nth(&domains[slot], ordinal);
         // A value that was used starts a new cycle.
         if chosen_unused >> position & 1 == 0 {
-            *used = [0; 4];
+            states[slot].used = [0; 4];
         }
-        used[(value / 64) as usize] |= 1 << (value % 64);
+        states[slot].set_used(ordinal);
     }
 }
 

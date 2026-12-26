@@ -1,29 +1,33 @@
 // SPDX-License-Identifier: MIT
 
 //! The work a call may do, in units that do not depend on the machine, and all the
-//! limits on it (DESIGN.md 7.1).
+//! limits on it.
+
+/// The unit of the limits below: what one search for a solution may spend of the
+/// budget it is a part of. Each limit is a multiple of it.
+const BASE: u64 = 15_000;
 
 /// The units that drawing the values of one component of a call may spend before it
-/// gives up exact tries: narrowing, the tables of sum steps, the searches and every
+/// gives up exact tries: narrowing, the searches and every
 /// try. Preparing a component narrows it within this limit too, and what that took is
 /// charged to the drawing of every call that uses it.
-pub(crate) const DRAW_LIMIT: u64 = 150_000;
+pub(crate) const DRAW_LIMIT: u64 = 10 * BASE;
 
 /// The most that one search for a solution spends of the budget it is a part of.
-pub(crate) const SEARCH_SHARE: u64 = 15_000;
+pub(crate) const SEARCH_SHARE: u64 = BASE;
 
 /// The units that choosing the soft constraints of one part of a call, one that
 /// shares no random variable with the rest, may spend in all.
-pub(crate) const PREPARE_LIMIT: u64 = 750_000;
+pub(crate) const PREPARE_LIMIT: u64 = 50 * BASE;
 
 /// The units that splitting the groups of one component may spend: narrowing,
 /// building plans, tries and the size of what is made. What it took is charged to the
 /// drawing of every call that uses the split.
-pub(crate) const SPLIT_LIMIT: u64 = 75_000;
+pub(crate) const SPLIT_LIMIT: u64 = 5 * BASE;
 
 /// The units that the descents of a guided draw spend on candidates to take one
 /// from, the most that they spend while none has ended, and the most candidates.
-pub(crate) const GUIDED_LIMIT: u64 = 24_000;
+pub(crate) const GUIDED_LIMIT: u64 = 8 * BASE / 5;
 pub(crate) const GUIDED_FIRST_LIMIT: u64 = 2 * GUIDED_LIMIT;
 pub(crate) const GUIDED_CANDIDATES: usize = 16;
 
@@ -38,7 +42,7 @@ pub(crate) const PROBE_LIMIT: u64 = DRAW_LIMIT / 2;
 pub(crate) const RANDOM_SEARCH_LIMIT: u64 = FINAL_LIMIT / 4;
 
 /// The units of the last search for any solution, made where exact tries give up.
-pub(crate) const FINAL_LIMIT: u64 = 750_000;
+pub(crate) const FINAL_LIMIT: u64 = 50 * BASE;
 
 /// The work of a call or of a part of it, and the most it may be.
 #[derive(Debug)]
