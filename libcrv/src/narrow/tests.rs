@@ -734,3 +734,33 @@ fn comparisons_of_two_orders_make_no_circle() {
         .to_vec();
     assert!(solver.model().accepts(&solution), "{solution:?}");
 }
+
+/// Comparisons between all pairs of 500 variables, and a circle through 5000: the
+/// search for a circle neither takes long nor runs out of stack.
+#[test]
+fn large_sets_of_comparisons_are_searched_quickly() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let all: Vec<Expr> = (0..500).map(|_| m.variable(width(32)).expr()).collect();
+    for (at, &low) in all.iter().enumerate() {
+        for &high in &all[at + 1..] {
+            let less = m.less(low, high);
+            m.constraint(block, less);
+        }
+    }
+    let ring: Vec<Expr> = (0..5000).map(|_| m.variable(width(32)).expr()).collect();
+    for (at, &low) in ring.iter().enumerate() {
+        let less = m.less(low, ring[(at + 1) % ring.len()]);
+        m.constraint(block, less);
+    }
+    let model = m.finish();
+    let request = Request {
+        values: &vec![Value::Random; model.variables().len()],
+        enabled: &[true],
+    };
+    let Ok(Some((values, Open { constraints, .. }))) = settle(&model, request) else {
+        panic!("open");
+    };
+    let mut work = Budget::new(1);
+    assert!(Narrowed::new(&model, &values, &constraints, &mut work).is_none());
+}
