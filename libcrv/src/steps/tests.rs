@@ -558,7 +558,7 @@ fn a_small_limit_keeps_the_earlier_values() {
         enabled: &enabled,
     };
     let narrowed = narrow(&model, request).unwrap();
-    let heights = heights(&model, request, &[]).unwrap();
+    let heights = heights(&model, request).unwrap();
     let group = narrowed.groups(&model).remove(0);
     let mut buffer = vec![None; model.nodes().len()];
     let mut solution = vec![0; ELEMENTS + 1];
@@ -996,7 +996,7 @@ fn a_candidate_that_is_rarely_completable_is_kept_only_if_it_is() {
     squares.sort_unstable();
     squares.dedup();
     let narrowed = narrow(&model, request).unwrap();
-    let heights = heights(&model, request, &[]).unwrap();
+    let heights = heights(&model, request).unwrap();
     let group = narrowed.groups(&model).remove(0);
     let mut buffer = vec![None; model.nodes().len()];
     let mut solution = vec![0; 2];
@@ -1360,46 +1360,6 @@ fn a_false_condition_leaves_nothing_of_its_bounds_and_weights() {
             (&[1, 1], on * 0.9),
         ];
         check_probabilities(m, &[0, 2], &shares);
-    }
-}
-
-/// An ordering with a variable that shares no constraint separates nothing, so the
-/// variables it names are drawn as without it: here a product that drawing one factor
-/// first would hardly ever meet.
-#[test]
-fn an_order_with_an_unrelated_variable_costs_nothing() {
-    let mut m = ModelBuilder::new();
-    let block = m.block();
-    let y = m.variable(width(8));
-    let z = m.variable(width(17));
-    let v = m.variable(width(1));
-    let (a, b) = (
-        m.zero_extend(y.expr(), width(19)),
-        m.zero_extend(z.expr(), width(19)),
-    );
-    let product = m.multiply(a, b);
-    let value = number(&mut m, 19, 422_972);
-    let equal = m.equal(product, value);
-    m.constraint(block, equal);
-    let (low, high) = (number(&mut m, 17, 9952), number(&mut m, 17, 14113));
-    let above = m.less_equal(low, z.expr());
-    m.constraint(block, above);
-    let below = m.less_equal(z.expr(), high);
-    m.constraint(block, below);
-    m.solve_before(block, &[z], &[v]);
-    let model = m.finish();
-    let (values, enabled) = call(&model);
-    let request = Request {
-        values: &values,
-        enabled: &enabled,
-    };
-    let mut solver = One::new(model);
-    let mut generator = SplitMix64(7);
-    let mut random = move || generator.next();
-    for _ in 0..30 {
-        let solution = solver.solve(request, &mut random);
-        let solution = solution.expect("within the limit").expect("a solution");
-        assert!(!solution.approximate.any());
     }
 }
 
