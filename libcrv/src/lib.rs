@@ -111,7 +111,7 @@ mod solver;
 mod steps;
 mod width;
 
-pub use cycle::Cycle;
+pub use cycle::{Cycle, CycleState};
 pub use model::{
     BlockId, ConstraintId, DistItem, DistRange, Expr, Model, ModelBuilder, Per, Variable,
 };

@@ -752,7 +752,6 @@ fn a_chain_over_one_range_is_drawn_exactly_without_a_miss() {
                     .collect();
                 for (at, pair) in x.windows(2).enumerate() {
                     let kind = if mix >> at & 1 == 0 { strict } else { loose };
-                    // Every other link is written from the larger side.
                     let constraint = link(&mut m, kind, pair[0], pair[1]);
                     require(&mut m, constraint);
                 }
@@ -920,8 +919,8 @@ fn unique_values_from_uneven_sets_are_equally_likely() {
 #[test]
 fn unique_beside_other_constraints() {
     let ordered = check_small(3, 3, |m, x| vec![m.unique(x), m.less(x[0], x[1])]);
-    // Narrowing takes a value from each of the ordered two.
-    assert_eq!(ordered, (1, 0, 7 * 7 * 6));
+    // The two ordered ones are a chain, and `unique` is a check.
+    assert_eq!(ordered, (1, 0, 224));
     // The equality computes `a`, and `unique` draws the two others.
     let equality = check_small(3, 3, |m, x| {
         let one = number(m, x[1], 1);
@@ -1405,4 +1404,66 @@ fn factors_below_extensions_are_equally_likely() {
         let (a, b) = (m.zero_extend(a, wide()), m.zero_extend(x[1], wide()));
         product(m, a, b, 6)
     });
+}
+
+/// Narrowing that has stopped at its work limit need not have the state value below
+/// an extension, and a bound need not have a value when a window is looked for or
+/// drawn.
+#[test]
+fn a_window_is_looked_for_where_narrowing_has_stopped_early() {
+    let wide = Width::new(8).unwrap();
+    let width = Width::new(4).unwrap();
+    for signed in [false, true] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let [a, b, k] = [(); 3].map(|()| m.variable(width).expr());
+        let extend = |m: &mut ModelBuilder, expr| match signed {
+            true => m.sign_extend(expr, wide),
+            false => m.zero_extend(expr, wide),
+        };
+        let (a, b, k) = (extend(&mut m, a), extend(&mut m, b), extend(&mut m, k));
+        let sum = m.add(a, b);
+        let below = match signed {
+            true => m.less_signed(k, sum),
+            false => m.less(k, sum),
+        };
+        m.constraint(block, below);
+        // The state value between two bounds, which a try does not draw.
+        let two = m.constant(wide, 2);
+        let end = m.add(a, two);
+        let (above, under) = (m.less_equal(a, k), m.less_equal(k, end));
+        let either = m.logical_and(above, under);
+        let unused = m.variable(width).expr();
+        let zero = m.constant(width, 0);
+        let flag = m.not_equal(unused, zero);
+        let held = m.logical_or(either, flag);
+        m.constraint(block, held);
+        m.constraint(block, above);
+        m.constraint(block, under);
+        let model = m.finish();
+        let request = Request {
+            values: &[Value::Random, Value::Random, Value::Known(3), Value::Random],
+            enabled: &[true],
+        };
+        let Ok(Some((values, Open { constraints, .. }))) = settle(&model, request) else {
+            panic!("open");
+        };
+        for limit in 1..40 {
+            let mut work = Budget::new(limit);
+            let narrowed = Narrowed::new(&model, &values, &constraints, &mut work);
+            let narrowed = narrowed.expect("there are solutions");
+            for group in narrowed.groups(&model) {
+                let Some(plan) = Plan::new(&model, &narrowed, &group) else {
+                    continue;
+                };
+                let mut buffer = vec![None; model.nodes().len()];
+                let mut source = SplitMix64(limit);
+                let mut next = move || source.next();
+                let mut choose = Uniform::new(&mut next);
+                for _ in 0..8 {
+                    plan.attempt(&model, &mut buffer, &mut choose);
+                }
+            }
+        }
+    }
 }

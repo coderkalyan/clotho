@@ -498,8 +498,29 @@ typedef struct {
 } CrvResult;
 
 /**
- * A `randc` variable of a call of crv_solver_cycle, with what it keeps from one call
- * to the next. A variable starts with `used` and `permitted` all 0.
+ * What a `randc` variable keeps from one call to the next, all 0 before its first
+ * draw. Clotho's runtime keeps the same for variables without constraints.
+ */
+typedef struct {
+  /**
+   * Fixes the order of the values of the cycle; drawn when the cycle starts.
+   */
+  uint64_t seed;
+  /**
+   * A hash of the values that the constraints permitted in the last call, or 0 for
+   * all that the declaration allows. The cycle starts over when they differ.
+   */
+  uint64_t permitted;
+  /**
+   * With up to 256 declared values, a bit for each ordinal taken in the cycle,
+   * ordinal k being bit k % 64 of used[k / 64]; with more, used[0] is the number of
+   * values that the cycle has passed.
+   */
+  uint64_t used[4];
+} CrvCycleState;
+
+/**
+ * A `randc` variable of a call of crv_solver_cycle.
  */
 typedef struct {
   /**
@@ -511,14 +532,9 @@ typedef struct {
    */
   uint32_t variable;
   /**
-   * The values taken in the current cycle, a bit for each.
+   * What the variable keeps, which the call reads and writes.
    */
-  uint64_t used[4];
-  /**
-   * A hash of the combinations that the constraints permitted in the last call. The
-   * cycle starts over when they differ.
-   */
-  uint64_t permitted;
+  CrvCycleState *state;
 } CrvCycle;
 
 #ifdef __cplusplus
@@ -914,25 +930,44 @@ void crv_solver_solve(CrvSolver *solver,
                       CrvResult *result);
 
 /**
- * Draws the next values of the cycles of `randc` variables, which are solved before
- * the other variables: the enabled constraints of the parts may read no other random
- * variable, and none may be soft or have a distribution. Updates `used` and
- * `permitted` of each cycle, also if there is no solution; the caller keeps them for
- * the next call. A later crv_solver_solve takes the values as known.
- *
- * The arguments and the result are those of crv_solver_solve, with 0 for every random
- * variable without a cycle. The status is LimitReached, with the cycles unchanged, if
- * linked variables have more than 2^16 combinations.
+ * The ordinal, from 0 to `count - 1`, of the next value of a `randc` variable that no
+ * constraint is on, whose declaration allows `count` values, from 1 to 2^32: what
+ * crv_solver_cycle does for it. The ordinals are those of the declared values in
+ * ascending order. `next_random` is called once when a cycle starts, and not
+ * otherwise.
  *
  * # Safety
  *
- * As for crv_solver_solve, and `cycles` points to `cycle_count` cycles that may be
- * written, or is null if there are none.
+ * `state` points to a state that may be written, and `next_random` may be called with
+ * `random_state`. It must not unwind.
+ */
+uint64_t crv_cycle_next(CrvCycleState *state,
+                        uint64_t count,
+                        uint64_t (*next_random)(void*),
+                        void *random_state);
+
+/**
+ * Draws the next values of the cycles of `randc` variables, which are solved before
+ * the other variables: a constraint that reads a random variable without a cycle, or
+ * is soft or has a distribution, takes no part. Writes the state of each cycle, also
+ * if there is no solution, when no cycle advances but one starts over if what its
+ * constraints permit changed. A later crv_solver_solve takes the values as known.
+ *
+ * The arguments and the result are those of crv_solver_solve, with 0 for every random
+ * variable without a cycle. A variable may have up to 2^32 declared values. The status
+ * is LimitReached, with the states unchanged, if linked variables have more than 2^16
+ * combinations or over 256 values each, or if 2^16 values in a row of a variable of
+ * over 256 values fail a constraint that is not a list of ranges.
+ *
+ * # Safety
+ *
+ * As for crv_solver_solve, and `cycles` points to `cycle_count` cycles, or is null if
+ * there are none, each with a state that may be written and that no other one has.
  */
 void crv_solver_cycle(CrvSolver *solver,
                       const CrvPart *parts,
                       size_t part_count,
-                      CrvCycle *cycles,
+                      const CrvCycle *cycles,
                       size_t cycle_count,
                       uint64_t (*next_random)(void*),
                       void *random_state,

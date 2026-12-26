@@ -339,6 +339,11 @@ impl Narrowed {
         &self.domains[position.expect("an expression that no constraint needs")]
     }
 
+    /// [`domain`](Self::domain) of `expr`, if it is here.
+    pub(crate) fn domain_if_known(&self, expr: Expr) -> Option<&Domain> {
+        Some(&self.domains[self.graph.position(expr)?])
+    }
+
     /// The one possibility of `expr`, if it is here and has only one.
     pub(crate) fn decided_if_known(&self, expr: Expr) -> Option<Possibility> {
         self.domains[self.graph.position(expr)?].as_only()

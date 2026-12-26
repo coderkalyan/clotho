@@ -18,6 +18,7 @@ use smallvec::SmallVec;
 use crate::model::{BinaryOperator, Expr, Model, Node, UnaryOperator};
 use crate::narrow::Narrowed;
 use crate::random::Choose;
+use crate::rules::Domain;
 
 /// The window that a try takes a variable from.
 #[derive(Clone, Debug)]
@@ -38,7 +39,8 @@ pub(super) struct Window {
 impl Window {
     /// The value of the variable, or `None` if the try misses.
     pub(super) fn draw(&self, buffer: &[Option<u64>], choose: &mut impl Choose) -> Option<u64> {
-        let key = buffer[self.low.index()].expect("written") ^ self.flip;
+        // An undefined bound fails its comparison in any case.
+        let key = buffer[self.low.index()]? ^ self.flip;
         let index = choose.below(self.count);
         // Past the largest number there is no value.
         let found = key
@@ -67,7 +69,7 @@ struct Linear {
 
 /// `None` for a bound that has one value, which narrowing has used already.
 fn linear(model: &Model, narrowed: &Narrowed, bound: Expr, signed: bool) -> Option<Linear> {
-    if narrowed.decided(bound).is_some() {
+    if narrowed.decided_if_known(bound).is_some() {
         return None;
     }
     let mut found = Linear {
@@ -97,7 +99,7 @@ impl Linear {
     /// width. The constant is modulo that width.
     fn add(&mut self, model: &Model, narrowed: &Narrowed, expr: Expr) {
         let max = model.width(expr).max_value();
-        if let Some(Some(value)) = narrowed.decided(expr) {
+        if let Some(Some(value)) = narrowed.decided_if_known(expr) {
             self.constant = self.constant.wrapping_add(value) & max;
             return;
         }
@@ -111,7 +113,7 @@ impl Linear {
                 operator: BinaryOperator::Subtract,
                 left,
                 right,
-            } if let Some(Some(value)) = narrowed.decided(right) => {
+            } if let Some(Some(value)) = narrowed.decided_if_known(right) => {
                 self.add(model, narrowed, left);
                 self.constant = self.constant.wrapping_sub(value) & max;
             }
@@ -144,7 +146,7 @@ fn bounds(model: &Model, narrowed: &Narrowed, evaluated: &[Expr]) -> Vec<Bound> 
         else {
             continue;
         };
-        let Some(Some(value)) = narrowed.decided(expr) else {
+        let Some(Some(value)) = narrowed.decided_if_known(expr) else {
             continue;
         };
         // `left < right`, or else `right <= left`.
@@ -165,8 +167,11 @@ fn bounds(model: &Model, narrowed: &Narrowed, evaluated: &[Expr]) -> Vec<Bound> 
                 } if signed => (operand, true),
                 _ => (side, false),
             };
+            // A side with one value, or a state variable that narrowing does not
+            // have, is nothing that a try draws.
+            let open = |domain: &Domain| domain.as_only().is_none();
             if matches!(model.node(variable), Node::Variable(_))
-                && narrowed.decided(variable).is_none()
+                && narrowed.domain_if_known(variable).is_some_and(open)
             {
                 found.push(Bound {
                     variable,
@@ -196,8 +201,14 @@ fn count(model: &Model, narrowed: &Narrowed, low: &Bound, high: &Bound) -> Optio
         if low.signed {
             return None;
         }
+        // Where narrowing stopped early, a term can have no domain, and then may
+        // be anything.
         let largest = (below.terms.iter()).try_fold(0u128, |sum, &term| {
-            Some(sum + u128::from(narrowed.domain(term).values.max()?))
+            let max = match narrowed.domain_if_known(term) {
+                Some(domain) => domain.values.max()?,
+                None => model.width(term).max_value(),
+            };
+            Some(sum + u128::from(max))
         })?;
         let fits = |constant: u64, max: u64| largest + u128::from(constant) <= u128::from(max);
         if !fits(below.constant, low_width.max_value())
