@@ -580,6 +580,19 @@ private:
         return translate(l_.lower_expr(e, *scratch), e);
     }
 
+    // The operands of the chain of additions of `width` that `i` is. An addition of that width is
+    // flattened into its operands; any other value, such as a width change or a subtraction, is one.
+    void add_operands(ir::Index i, uint32_t width, std::vector<ir::Index>& out) {
+        using T = hir::Inst::Tag;
+        if (scratch->tag(i) != T::Add || scratch->type_of(i).width != width) {
+            out.push_back(i);
+            return;
+        }
+        const ir::InstPayload payload = scratch->payload(i);
+        add_operands(payload.binary.l, width, out);
+        add_operands(payload.binary.r, width, out);
+    }
+
     // The node of one instruction of the scratch builder.
     Term translate(ir::Index i, const Expression& at) {
         using T                       = hir::Inst::Tag;
@@ -608,14 +621,36 @@ private:
                 }
                 return constant(width, value);
             }
-            case T::Add:
+            case T::Add: {
+                // A chain of additions is one sum, which the solver draws operand by operand; a sum
+                // that is an operand of another sum is not drawn that way.
+                std::vector<ir::Index> operands;
+                add_operands(i, width, operands);
+                std::vector<crv::Expr> exprs;
+                uint64_t               known = 0;
+                for (const ir::Index operand : operands) {
+                    const Term t = sub(operand);
+                    if (t.known) {
+                        known = (known + *t.known) & mask(width);
+                    } else {
+                        exprs.push_back(t.expr);
+                    }
+                }
+                if (exprs.empty()) {
+                    return constant(width, known);
+                }
+                if (known != 0) {
+                    exprs.push_back(model_.constant(width, known));
+                }
+                return node(exprs.size() == 1 ? exprs[0] : model_.sum(width, exprs));
+            }
             case T::Sub: {
                 const Term x = sub(payload.binary.l);
                 const Term y = sub(payload.binary.r);
                 if (x.known && y.known) {
-                    return constant(width, tag == T::Add ? *x.known + *y.known : *x.known - *y.known);
+                    return constant(width, *x.known - *y.known);
                 }
-                return node(tag == T::Add ? model_.add(x.expr, y.expr) : model_.subtract(x.expr, y.expr));
+                return node(model_.subtract(x.expr, y.expr));
             }
             case T::Mul:
                 return node(both([&](auto x, auto y) { return model_.multiply(x, y); }));

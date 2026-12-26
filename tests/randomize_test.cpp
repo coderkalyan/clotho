@@ -434,6 +434,27 @@ TEST_CASE("a query of an operand does not read its value in a constraint") {
     )") == "bits 1 1\nsize 1 1\ndims 1 1\nstate bits 1 4\n");
 }
 
+// A chain of additions is one sum for the solver: a budget over eight variables is solved on each
+// call, and never ends the run at the solver's limit (the nested sums of a chain did).
+TEST_CASE("a chain of additions over eight variables is solved on every call") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit [15:0] a, b, c, d, e, f, g, h;
+            constraint k { 32'(a) + b + c + d + e + f + g + h <= 65535; }
+          endclass
+          initial begin
+            automatic C o = new;
+            int ok = 0;
+            repeat (1000) begin
+              if (o.randomize() == 1 && 32'(o.a) + o.b + o.c + o.d + o.e + o.f + o.g + o.h <= 65535) ok++;
+            end
+            $display("%0d", ok);
+          end
+        endmodule
+    )") == "1000\n");
+}
+
 // The solutions of a constraint are chosen uniformly (LRM 18.5.9): with `!s || d == 0` there are 5
 // legal combinations, so s == 1 has probability 1/5. Choosing s first, then d, would give 1/2.
 TEST_CASE("the solutions of a constraint are chosen uniformly, not variable by variable") {
