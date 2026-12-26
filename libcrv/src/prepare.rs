@@ -4,8 +4,7 @@
 //! parts of the problem are separate, what is settled, the narrowed sets, the groups
 //! and their plans.
 //!
-//! None of it takes the caller's random words, so that it is the same however often it
-//! is done.
+//! None of it takes the caller's random words.
 
 use crate::budget::{Budget, DRAW_LIMIT};
 use crate::model::{ConstraintId, Expr, Model, Node};
@@ -214,12 +213,12 @@ pub(crate) enum Prepared {
 
 /// A narrowed component.
 pub(crate) struct Ready {
-    /// What narrowing took, which every call that uses it is charged.
+    /// What narrowing took, which counts toward the component's limit.
     pub(crate) work: u64,
     /// The number and value of each random variable with one possible value.
     pub(crate) decided: Vec<(usize, u64)>,
-    /// The plan of each group, `None` if there is no solution.
-    pub(crate) groups: Vec<Option<Plan>>,
+    /// The plan of each group.
+    pub(crate) groups: Vec<Plan>,
 }
 
 /// Prepares a component for a call with these values.
@@ -272,9 +271,11 @@ impl Ready {
             })
             .collect();
         let groups = narrowed.groups(model);
-        let groups = (groups.into_iter())
-            .map(|group| Plan::new(model, &narrowed, &group))
-            .collect();
+        let plans = (groups.into_iter()).map(|group| Plan::new(model, &narrowed, &group));
+        // Planning can prove what narrowing does not.
+        let Some(groups) = plans.collect() else {
+            return Prepared::Unsatisfiable;
+        };
         Prepared::Ready(Box::new(Ready {
             work: work.used(),
             decided,

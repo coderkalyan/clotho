@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-//! The work a call may do, in units that do not depend on the machine, and all the
-//! limits on it.
-
-/// The unit of the limits below.
-const BASE: u64 = 15_000;
+//! The work a call may do, in units that do not depend on the machine, and the limit
+//! on it.
 
 /// The units that drawing the values of one component of a call may spend before it
 /// gives up: narrowing and every try. Preparing a component narrows it within this
-/// limit too, and what that took is charged to the drawing of every call that uses it.
-pub(crate) const DRAW_LIMIT: u64 = 10 * BASE;
+/// limit too, and what that took counts toward it.
+pub(crate) const DRAW_LIMIT: u64 = 150_000;
 
 /// The work of a call or of a part of it, and the most it may be.
 #[derive(Debug)]

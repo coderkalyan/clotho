@@ -9,10 +9,9 @@
 //! particular at the work limit. The domains are then only wider, and nothing below
 //! relies on them being a fixpoint.
 
-use std::borrow::Borrow;
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use smallvec::SmallVec;
 
@@ -114,10 +113,6 @@ impl Graph {
 struct Queue {
     positions: VecDeque<usize>,
     queued: Vec<bool>,
-    /// The expressions whose domain or an operand's domain has changed.
-    changed: Vec<bool>,
-    /// The first position that may be changed.
-    first_changed: usize,
 }
 
 impl Queue {
@@ -125,14 +120,7 @@ impl Queue {
         Queue {
             positions: VecDeque::new(),
             queued: vec![false; length],
-            changed: vec![false; length],
-            first_changed: length,
         }
-    }
-
-    fn mark(&mut self, position: usize) {
-        self.changed[position] = true;
-        self.first_changed = self.first_changed.min(position);
     }
 
     /// Adds `position` unless it is in the queue or has no rule.
@@ -155,7 +143,7 @@ impl Queue {
 /// A clone shares the graph and copies the domains.
 #[derive(Clone, Debug)]
 pub(crate) struct Narrowed {
-    graph: Arc<Graph>,
+    graph: Rc<Graph>,
     /// One per expression of the graph.
     domains: Vec<Domain>,
     /// Whether each expression is unsettled, where propagation has applied its rule
@@ -199,12 +187,12 @@ impl Narrowed {
         within: &[Expr],
         work: &mut Budget,
     ) -> Option<Narrowed> {
-        let graph = Arc::new(Graph::new(model, values, constraints, within));
+        let graph = Rc::new(Graph::new(model, values, constraints, within));
         let used = work.used();
         let mut narrowed = Narrowed {
             domains: Vec::with_capacity(graph.expressions.len()),
             unsettled: vec![None; graph.expressions.len()],
-            graph: Arc::clone(&graph),
+            graph: Rc::clone(&graph),
             size: 0,
         };
         for (position, &expr) in graph.expressions.iter().enumerate() {
@@ -227,8 +215,7 @@ impl Narrowed {
         let stop = work.stop(narrowed.size);
         let holds = Domain::only(Width::BOOLEAN, Some(1));
         let every_rule = 0..graph.expressions.len();
-        let required = constraints.iter().map(|&expr| (expr, &holds));
-        narrowed.require_all(model, required, every_rule, work, stop)?;
+        narrowed.require_all(model, constraints, &holds, every_rule, work, stop)?;
         Some(narrowed)
     }
 
@@ -261,33 +248,33 @@ impl Narrowed {
         work: &mut Budget,
     ) -> Option<()> {
         let stop = work.stop(self.size);
-        self.require_all(model, [(expr, allowed)], 0..0, work, stop)
+        self.require_all(model, &[expr], allowed, 0..0, work, stop)
     }
 
     /// [`require`](Self::require) for several expressions, which also applies the
     /// rules at the positions of `further` and stops at `stop` units of `work`. The
     /// rules that the requirements lead to come first: they narrow the most.
-    fn require_all<D: Borrow<Domain>>(
+    fn require_all(
         &mut self,
         model: &Model,
-        required: impl IntoIterator<Item = (Expr, D)>,
+        exprs: &[Expr],
+        allowed: &Domain,
         further: Range<usize>,
         work: &mut Budget,
         stop: u64,
     ) -> Option<()> {
         let mut queue = Queue::new(self.graph.expressions.len());
-        for (expr, allowed) in required {
+        for &expr in exprs {
             let position = self.graph.position(expr);
             let position = position.expect("an expression that no constraint needs");
-            self.restrict(position, allowed.borrow(), &mut queue)?;
+            self.restrict(position, allowed, &mut queue)?;
         }
-        for position in further.clone() {
+        for position in further {
             queue.push(&self.graph, position);
         }
         self.propagate(model, &mut queue, work, stop)?;
-        // [`groups`](Self::groups) relies on this. It holds from the first narrowing on,
-        // so that later ones only have to look at what has changed.
-        self.evaluate_decided(model, &mut queue, !further.is_empty())
+        // [`groups`](Self::groups) relies on this.
+        self.evaluate_decided(model, &mut queue)
     }
 
     /// The possible values of an expression that a constraint needs, or of any random
@@ -323,11 +310,9 @@ impl Narrowed {
         self.domains[position] = new;
         self.unsettled[position] = None;
         queue.push(&self.graph, position);
-        queue.mark(position);
         for &user in &self.graph.users[position] {
             self.unsettled[user] = None;
             queue.push(&self.graph, user);
-            queue.mark(user);
         }
         Some(())
     }
@@ -359,7 +344,7 @@ impl Narrowed {
                 backward(node, &self.domains[position], &mut operands);
                 // Two positions can hold the same expression; restricting it once for
                 // each intersects what both allow.
-                let graph = Arc::clone(&self.graph);
+                let graph = Rc::clone(&self.graph);
                 for (&operand, allowed) in graph.operands[position].iter().zip(&operands) {
                     self.restrict(operand, allowed, queue)?;
                 }
@@ -389,21 +374,11 @@ impl Narrowed {
     /// with more than one possibility has a relevant operand with more than one, and
     /// leads down to a variable. The pass is one evaluation per expression, outside
     /// the work limit.
-    ///
-    /// With `all`, it looks at every expression. Otherwise at those that the queue has
-    /// as changed, which is enough where the others were so restricted before: nothing
-    /// that their outcome is found from has changed.
-    fn evaluate_decided(&mut self, model: &Model, queue: &mut Queue, all: bool) -> Option<()> {
-        let graph = Arc::clone(&self.graph);
-        let start = if all { 0 } else { queue.first_changed };
-        // What a restriction marks comes after the expression restricted.
-        for position in start..graph.expressions.len() {
-            let operands = &graph.operands[position];
-            if !(all || queue.changed[position]) || operands.is_empty() {
-                continue;
-            }
+    fn evaluate_decided(&mut self, model: &Model, queue: &mut Queue) -> Option<()> {
+        let graph = Rc::clone(&self.graph);
+        for (position, operands) in graph.operands.iter().enumerate() {
             let open = |at: usize| self.domains[at].as_only().is_none();
-            if self.relevant(model, position).any(open) {
+            if operands.is_empty() || self.relevant(model, position).any(open) {
                 continue;
             }
             let expr = graph.expressions[position];
@@ -526,7 +501,6 @@ impl Narrowed {
 }
 
 /// Sets of positions, each position linked towards the one that represents its set.
-#[derive(Clone, Debug, Default)]
 pub(crate) struct DisjointSets(Vec<usize>);
 
 impl DisjointSets {

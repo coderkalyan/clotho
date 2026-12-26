@@ -237,7 +237,7 @@ fn draw(
 ) -> Result<bool, SolveError> {
     // Of the errors and the proofs that there is no solution, the first in this order
     // counts, whichever component it is from: an error that settling finds, a
-    // constraint that is false or narrowing.
+    // constraint that is false, narrowing or planning.
     let failed = prepared.iter().filter_map(|prepared| match prepared {
         Prepared::Failed(failed) => Some(*failed),
         _ => None,
@@ -262,7 +262,8 @@ fn draw(
     let mut drawing = Drawing {
         model,
         choose: Uniform::new(random),
-        work: Budget::new(DRAW_LIMIT),
+        // Each component sets its own.
+        work: Budget::default(),
         buffer,
         solution,
     };
@@ -276,7 +277,6 @@ fn draw(
         drawing.work.spend(open.work);
         match drawing.component(open) {
             Drawn::Done => {}
-            Drawn::NoSolution => return Ok(false),
             Drawn::OutOfWork => return Err(SolveError::LimitReached),
         }
     }
