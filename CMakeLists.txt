@@ -1739,11 +1739,21 @@ set_tests_properties(exe PROPERTIES PASS_REGULAR_EXPRESSION "exe: ok 12345 00000
 # What an executable says it contains: the MinGW-w64 runtime's notices too on
 # Windows, which links it in.
 add_test(NAME exe_licenses COMMAND "${CMAKE_CURRENT_BINARY_DIR}/exe${CMAKE_EXECUTABLE_SUFFIX}" --licenses)
+# libcrv's notices come after the runtime's, and the MinGW-w64 runtime's last.
 if(WIN32)
-  set_tests_properties(exe_licenses PROPERTIES PASS_REGULAR_EXPRESSION "MinGW-w64 runtime licensing")
+  set_tests_properties(exe_licenses PROPERTIES
+    PASS_REGULAR_EXPRESSION "The Rust Standard Library.*MinGW-w64 runtime licensing")
 else()
-  set_tests_properties(exe_licenses PROPERTIES PASS_REGULAR_EXPRESSION "Mozilla Public License Version 2.0")
+  set_tests_properties(exe_licenses PROPERTIES
+    PASS_REGULAR_EXPRESSION "Mozilla Public License Version 2.0.*The Rust Standard Library")
 endif()
+# An executable that does not solve constraints carries none of libcrv, its Rust runtime
+# or the unwinder: a DPI library that defines their symbols would clash with them.
+find_program(CLOTHO_LLVM_NM llvm-nm HINTS "${LLVM_TOOLS_BINARY_DIR}" NO_DEFAULT_PATH REQUIRED)
+add_test(NAME exe_no_crv_symbols
+         COMMAND ${CMAKE_COMMAND} "-DNM=${CLOTHO_LLVM_NM}"
+                 "-DEXE=${CMAKE_CURRENT_BINARY_DIR}/exe${CMAKE_EXECUTABLE_SUFFIX}"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckSymbols.cmake")
 
 add_library(clotho_exe_dpi_object OBJECT tests/exe/dpi.c)
 set_target_properties(clotho_exe_dpi_object PROPERTIES POSITION_INDEPENDENT_CODE ON)

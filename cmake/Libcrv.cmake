@@ -90,8 +90,8 @@ if(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 file(GLOB_RECURSE clotho_crv_sources CONFIGURE_DEPENDS "${clotho_crv_source_dir}/src/*.rs"
      "${clotho_crv_source_dir}/c/src/*.rs")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${clotho_crv_source_dir}/Cargo.lock"
-             "${clotho_crv_source_dir}/rust-toolchain.toml")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${clotho_crv_source_dir}/Cargo.toml"
+             "${clotho_crv_source_dir}/Cargo.lock" "${clotho_crv_source_dir}/rust-toolchain.toml")
 # Always the release profile, whatever the build type: the simulator's users and
 # executables run this code. One job: the crates depend on one another in a chain,
 # and the outer build runs its own jobs beside this one.
