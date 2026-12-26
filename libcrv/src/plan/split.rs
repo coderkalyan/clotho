@@ -126,15 +126,6 @@ pub(crate) struct Split {
     parts: Vec<Part>,
 }
 
-/// Why a try missed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Miss {
-    /// The plan of this part did.
-    Leaf(usize),
-    /// An or node of which no child has a solution.
-    Empty,
-}
-
 fn number(model: &Model, variable: Expr) -> usize {
     let Node::Variable(number) = *model.node(variable) else {
         unreachable!("a group holds variables");
@@ -194,8 +185,7 @@ impl Split {
             let split = &splitter.split;
             match split.attempt(model, buffer, &mut choose, solution, work) {
                 Ok(()) => hits += 1,
-                Err(Miss::Leaf(leaf)) => splitter.split_leaf(leaf, work),
-                Err(Miss::Empty) => {}
+                Err(leaf) => splitter.split_leaf(leaf, work),
             }
         }
         let weight = splitter.split.parts[0].weight;
@@ -220,7 +210,8 @@ impl Split {
 
     /// One try. On success, `solution` has the value of each variable of the group at
     /// its number. The `model` is the one the split was made for. Spends what the try
-    /// costs, which depends on the parts it goes through.
+    /// costs, which depends on the parts it goes through. A try that misses gives the
+    /// part whose plan did.
     pub(crate) fn attempt(
         &self,
         model: &Model,
@@ -228,7 +219,7 @@ impl Split {
         choose: &mut impl Choose,
         solution: &mut [u64],
         work: &mut Budget,
-    ) -> Result<(), Miss> {
+    ) -> Result<(), usize> {
         // The parts still to be tried.
         let mut pending: SmallVec<[usize; 16]> = SmallVec::from_slice(&[0]);
         while let Some(at) = pending.pop() {
@@ -238,16 +229,16 @@ impl Split {
                 Kind::Leaf { plan, .. } => {
                     work.spend(plan.cost());
                     if !plan.attempt(model, buffer, choose) {
-                        return Err(Miss::Leaf(at));
+                        return Err(at);
                     }
                     for (&variable, value) in plan.variables().iter().zip(plan.values(buffer)) {
                         solution[number(model, variable)] = value;
                     }
                 }
                 Kind::Or { branches, .. } => {
-                    let Some(last) = branches.last() else {
-                        return Err(Miss::Empty);
-                    };
+                    // A child without solutions has no branch, and a root without
+                    // any is not tried.
+                    let last = branches.last().expect("a node with a solution");
                     let unit = choose.below_wide(last.end);
                     let branch = branches[branches.partition_point(|branch| branch.end <= unit)];
                     pending.push(branch.node);
