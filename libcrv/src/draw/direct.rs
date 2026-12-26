@@ -2,7 +2,8 @@
 
 //! Steps that write several variables at once, for the two operators that values
 //! drawn independently almost never satisfy: `unique` (18.5.4) and a sum with few
-//! totals.
+//! totals. A sum is drawn from a table of counts ([`Sum`]), or if that would be too
+//! large, by cutting its total into parts ([`Cuts`]).
 //!
 //! Each step has its own `U`: every combination of values that satisfies its
 //! operator comes out with probability `1 / U`, and otherwise the step misses or
@@ -147,6 +148,147 @@ struct Term {
     least: u64,
     /// The values of the set less `least`.
     offsets: Vec<Range>,
+}
+
+/// Values for several variables whose sum lies in a range, for a sum whose table
+/// would be too large: the total is cut into one part per variable, without regard to
+/// the largest value that each allows, and a try misses if a part is above it.
+///
+/// The parts are the offsets from each variable's least value. If the range has more
+/// than one total, one more part, the *slack*, takes what the offsets leave of the
+/// largest, so that all parts add up to one total `t`. With `n` parts, the ways to
+/// write `t` as their sum correspond to the sets of `n - 1` of the numbers below
+/// `t + n - 1`: the parts are the numbers of those left out before the first chosen
+/// one, between each two, and after the last. So with each set equally likely, every
+/// such way has the probability `1 / C(t + n - 1, n - 1)`, and that is `U`. Every
+/// combination of values with a sum in the range is one way, with its own slack. A
+/// total nearer the largest possible one is cut as what the offsets are short of
+/// their largest, which maps the ways one to one.
+#[derive(Clone, Debug)]
+pub(super) struct Cuts {
+    /// Each variable with its least value and the largest offset from it.
+    terms: Vec<(Expr, u64, u64)>,
+    /// The largest slack, 0 for none.
+    slack: u64,
+    /// The total that is cut.
+    total: u64,
+    /// Whether a part is what an offset is short of the largest.
+    complement: bool,
+}
+
+impl Cuts {
+    /// The step for these variables with their sets, whose values are to add up to
+    /// `low..=high`, which some of them do. `None`: a set is not one range of values,
+    /// or so much is to be cut that the parts would often be too large.
+    ///
+    /// A part of a large total `t` cut into `n` is above `c` in about `exp(-n c / t)`
+    /// of the cases. `t <= n (c + 1) / 4` for the narrowest variable's largest offset
+    /// `c` keeps that at a few percent for each variable, so that a try of tens of
+    /// them still often hits. The slack is one part only, and may be too large in most
+    /// cases but not in nearly all.
+    pub(super) fn new(
+        variables: impl Iterator<Item = (Expr, Parts)>,
+        low: u128,
+        high: u128,
+    ) -> Option<Cuts> {
+        let (mut least_total, mut span_total) = (0u128, 0u128);
+        let mut narrowest = u64::MAX;
+        let mut terms = Vec::new();
+        for (variable, parts) in variables {
+            let least = parts[0].0.min().expect("a value");
+            let span = parts.last().expect("a value").0.max().expect("a value") - least;
+            if count_of(&parts) != u128::from(span) + 1 {
+                return None;
+            }
+            least_total += u128::from(least);
+            span_total += u128::from(span);
+            narrowest = narrowest.min(span);
+            terms.push((variable, least, span));
+        }
+        let high = high.checked_sub(least_total)?.min(span_total);
+        let low = low.saturating_sub(least_total);
+        let slack = u64::try_from(high.checked_sub(low)?).ok()?;
+        let all = span_total + u128::from(slack);
+        let complement = high > all - high;
+        let total = if complement { all - high } else { high };
+        let count = terms.len() as u128 + u128::from(slack > 0);
+        let fits = total.checked_mul(4)? <= count * (u128::from(narrowest) + 1)
+            && (slack == 0 || total <= 4 * count * (u128::from(slack) + 1));
+        // A choice is among at most 2^64 values.
+        if !fits || total + count - 1 > 1 << 64 {
+            return None;
+        }
+        Some(Cuts {
+            terms,
+            slack,
+            total: u64::try_from(total).ok()?,
+            complement,
+        })
+    }
+
+    /// The number of parts.
+    fn parts(&self) -> usize {
+        self.terms.len() + usize::from(self.slack > 0)
+    }
+
+    /// The numbers from which the cut points are chosen are those below this.
+    fn points(&self) -> u128 {
+        u128::from(self.total) + self.parts() as u128 - 1
+    }
+
+    /// `U`, the number of ways to cut, or `None` if it does not fit.
+    #[cfg(test)]
+    pub(super) fn count(&self) -> Option<u128> {
+        let cuts = self.parts() as u128 - 1;
+        let rest = self.points() - cuts;
+        // Each step is a binomial coefficient, so the division is exact.
+        (1..=cuts).try_fold(1u128, |count, i| Some(count.checked_mul(rest + i)? / i))
+    }
+
+    /// What picking the values counts as work.
+    pub(super) fn try_cost(&self) -> u64 {
+        let parts = self.parts() as u64;
+        8 * parts + parts * parts / 8
+    }
+
+    /// The memory the step keeps, in units of about one step.
+    pub(super) fn size(&self) -> usize {
+        self.terms.len() / 8
+    }
+
+    /// Writes the values into `buffer`; `false` is a miss.
+    pub(super) fn attempt(&self, buffer: &mut [Option<u64>], choose: &mut impl Choose) -> bool {
+        let points = self.points();
+        // The chosen numbers, ascending: every set of them equally likely (R. Floyd,
+        // in J. Bentley, "A sample of brilliance", 1987).
+        let mut chosen: SmallVec<[u64; 64]> = SmallVec::new();
+        for next in points - (self.parts() as u128 - 1)..points {
+            let drawn = choose.below(next + 1);
+            // `next` is above every number chosen before.
+            match chosen.binary_search(&drawn) {
+                Ok(_) => chosen.push(next as u64),
+                Err(at) => chosen.insert(at, drawn),
+            }
+        }
+        let mut start = 0;
+        let mut ends = chosen.iter().map(|&at| u128::from(at)).chain([points]);
+        let mut part = || {
+            let end = ends.next().expect("a part");
+            let part = end - start;
+            start = end + 1;
+            part
+        };
+        for &(variable, least, span) in &self.terms {
+            let part = part();
+            if part > u128::from(span) {
+                return false;
+            }
+            let part = part as u64;
+            let offset = if self.complement { span - part } else { part };
+            buffer[variable.index()] = Some(least + offset);
+        }
+        self.slack == 0 || part() <= u128::from(self.slack)
+    }
 }
 
 /// Why there is no [`Sum`] step.

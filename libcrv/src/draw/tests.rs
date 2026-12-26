@@ -6,11 +6,12 @@
 
 use std::collections::BTreeMap;
 
+use super::direct::Cuts;
 use super::*;
 use crate::model::{Model, ModelBuilder};
 use crate::narrow::{Group, Narrowed, Work};
 use crate::random::{Choose, Uniform};
-use crate::reference::{Problem, group_solutions, require};
+use crate::reference::{Problem, SplitMix64, group_solutions, require};
 use crate::request::{Request, Value};
 use crate::rules::Domain;
 use crate::set::Set;
@@ -520,7 +521,8 @@ fn a_value_that_does_not_fit_misses() {
     assert_eq!((computed, bound), (1, 16));
 }
 
-/// `x + x + y` determines `y` and not `x`, and `2 * x` nothing.
+/// `x + x + y` determines `y` and not `x`, and `2 * x == 4` determines `x` up to its
+/// top bit, which is one of 2 numbers.
 #[test]
 fn a_repeated_term_is_not_computed() {
     let (computed, bound) = check_computed(3, 3, |m, x| {
@@ -528,13 +530,13 @@ fn a_repeated_term_is_not_computed() {
         vec![m.equal(sum, x[2])]
     });
     assert_eq!((computed, bound), (1, 64));
-    let (computed, _) = check_computed(3, 1, |m, x| {
+    let (computed, bound) = check_computed(3, 1, |m, x| {
         let two = m.constant(Width::new(3).unwrap(), 2);
         let product = m.multiply(x[0], two);
         let four = m.constant(Width::new(3).unwrap(), 4);
         vec![m.equal(product, four)]
     });
-    assert_eq!(computed, 0);
+    assert_eq!((computed, bound), (1, 2));
 }
 
 /// Computing `x` from the first equality and `y` from the second would need each for
@@ -556,16 +558,9 @@ fn equalities_that_share_variables_compute_no_cycle() {
     assert_eq!(computed, 1);
 }
 
-/// Neither a product by a factor that is not known nor a `?:` with a condition that is
-/// not known determines an operand.
+/// A `?:` with a condition that is not known determines no operand.
 #[test]
-fn an_unknown_factor_or_condition_computes_nothing() {
-    let (computed, _) = check_computed(3, 2, |m, x| {
-        let product = m.multiply(x[0], x[1]);
-        let four = number(m, x[0], 4);
-        vec![m.equal(product, four)]
-    });
-    assert_eq!(computed, 0);
+fn an_unknown_condition_computes_nothing() {
     let (computed, _) = check_computed(3, 3, |m, x| {
         let zero = number(m, x[2], 0);
         let condition = m.equal(x[2], zero);
@@ -574,6 +569,131 @@ fn an_unknown_factor_or_condition_computes_nothing() {
         vec![m.equal(chosen, three)]
     });
     assert_eq!(computed, 0);
+}
+
+/// A factor of `x * y == product` is chosen from as many numbers as the trailing zeros
+/// of the other one can leave open, and each solution comes out equally often, for
+/// every product. With an odd one the other factor gives it, so `U` counts one only.
+#[test]
+fn a_factor_of_every_product_is_chosen_exactly() {
+    for bits in [3, 4] {
+        let width = Width::new(bits).unwrap();
+        for product in 0..=width.max_value() {
+            let mut m = ModelBuilder::new();
+            let [x, y] = [(); 2].map(|()| m.variable(width).expr());
+            let times = m.multiply(x, y);
+            let wanted = m.constant(width, product);
+            let equal = m.equal(times, wanted);
+            require(&mut m, equal);
+            let model = m.finish().unwrap();
+            let request = Request {
+                values: &[Value::Random; 2],
+                enabled: &[true],
+            };
+            let narrowed = narrow(&model, request).expect("there are solutions");
+            for group in narrowed.groups(&model) {
+                let description = format!("x * y == {product} at width {bits}");
+                assert!(check_group(&model, &narrowed, &group, &description).is_some());
+                let plan = Plan::new(&model, &narrowed, &group).expect("values to draw");
+                // With the product 0 the other factor can leave every bit open.
+                assert_eq!(plan.computed(), usize::from(product != 0), "{description}");
+                if product % 2 == 1 {
+                    assert!(plan.bound() <= Some(1 << bits), "{description}");
+                }
+            }
+        }
+    }
+}
+
+/// The value that a factor gives can be that of an expression above a variable, and
+/// the other factor can be an expression or a constant.
+#[test]
+fn a_factor_is_followed_down_to_a_variable() {
+    let (computed, _) = check_computed(3, 3, |m, x| {
+        let sum = m.add(x[0], x[1]);
+        let product = m.multiply(sum, x[2]);
+        let four = number(m, x[0], 4);
+        vec![m.equal(product, four)]
+    });
+    assert_eq!(computed, 1);
+    check_computed(4, 2, |m, x| {
+        let six = number(m, x[0], 6);
+        let flipped = m.xor(x[1], six);
+        let product = m.multiply(x[0], flipped);
+        let ten = number(m, x[0], 10);
+        let less = m.less(x[0], x[1]);
+        vec![m.equal(product, ten), less]
+    });
+    check_computed(4, 2, |m, x| {
+        let square = m.multiply(x[0], x[0]);
+        let product = m.multiply(square, x[1]);
+        let eight = number(m, x[0], 8);
+        vec![m.equal(product, eight)]
+    });
+}
+
+/// The cut draw gives every combination with a sum in the range with the probability
+/// `1 / U`: with one total and with several, from either end of the sets.
+#[test]
+fn every_cut_of_a_sum_is_equally_likely() {
+    let width = Width::new(8).unwrap();
+    let (mut single, mut ranged, mut upper) = (0, 0, 0);
+    for count in 2..=5usize {
+        let mut m = ModelBuilder::new();
+        let x: Vec<Expr> = (0..count).map(|_| m.variable(width).expr()).collect();
+        let model = m.finish().unwrap();
+        for span in 1..=4 {
+            let least = |at: usize| at as u64 % 3;
+            let all = span * count as u64;
+            let base: u64 = (0..count).map(least).sum();
+            for low in 0..=all {
+                for high in low..=all.min(low + 2) {
+                    let terms = x.iter().enumerate().map(|(at, &variable)| {
+                        let set = Set::range(width, least(at), least(at) + span);
+                        let values = set.count();
+                        (variable, smallvec![(set, values)])
+                    });
+                    let wanted = (u128::from(base + low), u128::from(base + high));
+                    let Some(cuts) = Cuts::new(terms, wanted.0, wanted.1) else {
+                        continue;
+                    };
+                    let mut solutions = vec![Vec::new()];
+                    for at in 0..count {
+                        solutions = (solutions.into_iter())
+                            .flat_map(|values: Vec<u64>| {
+                                (least(at)..=least(at) + span)
+                                    .map(move |value| [&values[..], &[value]].concat())
+                            })
+                            .collect();
+                    }
+                    solutions.retain(|values| {
+                        let sum = u128::from(values.iter().sum::<u64>());
+                        (wanted.0..=wanted.1).contains(&sum)
+                    });
+                    let mut buffer = vec![None; model.nodes().len()];
+                    let tree = walk(|decisions| {
+                        cuts.attempt(&mut buffer, decisions).then(|| {
+                            x.iter()
+                                .map(|e| buffer[e.index()].expect("written"))
+                                .collect()
+                        })
+                    });
+                    let Some(tree) = tree else { continue };
+                    let bound = cuts.count().expect("a small sum");
+                    check_tree(&tree, &solutions, bound).unwrap_or_else(|problem| {
+                        panic!("{count} values of span {span}, {low}..={high}: {problem}")
+                    });
+                    single += usize::from(low == high);
+                    ranged += usize::from(low < high);
+                    upper += usize::from(low + high > all);
+                }
+            }
+        }
+    }
+    assert!(
+        single > 30 && ranged > 30 && upper > 20,
+        "{single} {ranged} {upper}"
+    );
 }
 
 /// An equality that does not have to hold determines nothing.
@@ -811,9 +931,9 @@ fn sum_counts_near_the_largest_are_exact() {
 }
 
 /// Twenty terms with a total of 1000: 1019 choose 19 ways, about 2^133, so that there
-/// is no table to draw from.
+/// is no table to draw from, and the total is cut into parts.
 #[test]
-fn a_sum_with_too_many_ways_is_not_drawn_directly() {
+fn a_sum_with_too_many_ways_for_a_table_is_cut() {
     let width = Width::new(32).unwrap();
     let mut m = ModelBuilder::new();
     let x: Vec<Expr> = (0..20).map(|_| m.variable(width).expr()).collect();
@@ -828,8 +948,27 @@ fn a_sum_with_too_many_ways_is_not_drawn_directly() {
     };
     let narrowed = narrow(&model, request).expect("there are solutions");
     let groups = narrowed.groups(&model);
+    let mut buffer = vec![None; model.nodes().len()];
     let plan = Plan::new(&model, &narrowed, &groups[0]).expect("values to draw");
-    assert_eq!(plan.direct(), 0);
+    assert_eq!((plan.direct(), plan.bound()), (1, None));
+    let mut source = SplitMix64(1);
+    let mut source = move || source.next();
+    let mut choose = Uniform::new(&mut source);
+    let mut sums = [0u64; 20];
+    for _ in 0..200 {
+        // Every part fits, as none is above the total.
+        assert!(plan.attempt(&model, &mut buffer, &mut choose));
+        assert_eq!(plan.values(&buffer).sum::<u64>(), 1000);
+        for (sum, value) in sums.iter_mut().zip(plan.values(&buffer)) {
+            *sum += value;
+        }
+    }
+    // By symmetry each term has the mean 50. Its standard deviation is about 48, so
+    // that of the mean of 200 draws is about 3.4.
+    for (term, sum) in sums.into_iter().enumerate() {
+        let mean = sum as f64 / 200.0;
+        assert!((30.0..=70.0).contains(&mean), "term {term} has mean {mean}");
+    }
 }
 
 /// Plans for two parts of one problem, made before either is tried and tried in turn

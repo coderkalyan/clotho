@@ -180,20 +180,20 @@ fn width(bits: u32) -> Width {
     Width::new(bits).expect("a width from 1 to 64 bits")
 }
 
-/// `x * y == product` with `product` given: plain draws find a solution within the
+/// `x * x == product` with `product` given: plain draws find a solution within the
 /// limit of work about every other time. Beside it, a chain whose narrowing takes work
 /// that depends on `start`, so that the number of tries left depends on it.
 fn near_the_limit(weights: bool) -> Model {
     let mut m = ModelBuilder::new();
-    let product = m.variable(width(16)).expr();
+    let product = m.variable(width(19)).expr();
     let start = m.variable(width(8)).expr();
-    let [x, y] = [(); 2].map(|()| m.variable(width(16)).expr());
-    let times = m.multiply(x, y);
+    let x = m.variable(width(19)).expr();
+    let times = m.multiply(x, x);
     let equal = m.equal(times, product);
     require(&mut m, equal);
     if weights {
         // Choosing by weight takes work of its own, which runs out too.
-        let [low, high] = [1, 2].map(|value| m.constant(width(16), value));
+        let [low, high] = [1, 2].map(|value| m.constant(width(19), value));
         let item = DistItem {
             range: DistRange::Values { low, high },
             weight: low,

@@ -270,6 +270,43 @@ fn require_range(m: &mut ModelBuilder, expr: Expr, low: u64, high: u64) {
     require(m, inside);
 }
 
+/// An expression has one value in a solution, so comparing it with itself decides the
+/// comparison at any width, without trying values.
+#[test]
+fn an_expression_compared_with_itself_is_decided() {
+    type Constrain = fn(&mut ModelBuilder, Expr, Expr) -> Expr;
+    let never: [Constrain; 6] = [
+        |m, x, _| m.not_equal(x, x),
+        |m, x, _| m.less(x, x),
+        |m, x, _| m.less_signed(x, x),
+        |m, x, y| {
+            let sum = m.add(x, y);
+            m.not_equal(sum, sum)
+        },
+        |m, x, _| m.unique(&[x, x]),
+        |m, x, y| m.unique(&[x, y, x]),
+    ];
+    let always: [Constrain; 2] = [|m, x, _| m.equal(x, x), |m, x, _| m.less_equal(x, x)];
+    let cases = never.map(|case| (case, false)).into_iter();
+    for (number, (constrain, holds)) in cases.chain(always.map(|case| (case, true))).enumerate() {
+        let mut m = ModelBuilder::new();
+        let [x, y] = [(); 2].map(|()| m.variable(width(64)).expr());
+        let constraint = constrain(&mut m, x, y);
+        require(&mut m, constraint);
+        let model = m.finish().unwrap();
+        let narrowed = narrow_random(&model);
+        assert_eq!(narrowed.is_some(), holds, "case {number}");
+        if let Some(narrowed) = narrowed {
+            // Nothing is left to check.
+            let groups = narrowed.groups(&model);
+            assert!(
+                groups.iter().all(|group| group.unsettled.is_empty()),
+                "case {number}"
+            );
+        }
+    }
+}
+
 #[test]
 fn less_than_a_constant_bounds_the_variable() {
     let mut m = ModelBuilder::new();

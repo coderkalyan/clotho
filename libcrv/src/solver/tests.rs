@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::model::{Model, ModelBuilder};
+use crate::model::{Expr, Model, ModelBuilder};
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
 use crate::request::{Request, Value};
@@ -132,6 +132,52 @@ fn assert_uniform(model: Model, name: &str) {
 
 fn width(bits: u32) -> Width {
     Width::new(bits).expect("a width from 1 to 64 bits")
+}
+
+/// Cases that values drawn one by one almost never satisfy: a product of two 32-bit
+/// variables with a given value, and a sum of many values whose table of counts would
+/// be too large. Each call finds a solution within the limit of work.
+#[test]
+fn products_and_large_sums_are_solved() {
+    let word = width(32);
+    let mut products = Vec::new();
+    for value in [100, 101] {
+        let mut m = ModelBuilder::new();
+        let [x, y] = [(); 2].map(|()| m.variable(word).expr());
+        let times = m.multiply(x, y);
+        let wanted = m.constant(word, value);
+        let equal = m.equal(times, wanted);
+        require(&mut m, equal);
+        products.push(m.finish().unwrap());
+    }
+    let mut m = ModelBuilder::new();
+    let x: Vec<Expr> = (0..16).map(|_| m.variable(word).expr()).collect();
+    let most = m.constant(word, 100_000);
+    for &each in &x {
+        let at_most = m.less_equal(each, most);
+        require(&mut m, at_most);
+    }
+    let sum = m.sum(word, &x);
+    let equal = m.equal(sum, most);
+    require(&mut m, equal);
+    let sums = m.finish().unwrap();
+    for model in products.into_iter().chain([sums]) {
+        let values = vec![Value::Random; model.variables().len()];
+        let enabled = vec![true; model.blocks()];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let mut solver = One::new(model);
+        let mut random = seeded(1);
+        for _ in 0..100 {
+            let drawn = solver
+                .solve(request, &mut random)
+                .expect("within the limit");
+            let drawn = drawn.expect("there are solutions").to_vec();
+            assert!(solver.model().accepts(&drawn), "{drawn:?}");
+        }
+    }
 }
 
 #[test]

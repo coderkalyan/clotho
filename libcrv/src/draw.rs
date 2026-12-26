@@ -19,11 +19,16 @@
 //!   every solution is among the combinations, once: a solution's chosen values give
 //!   back that solution. Were there a second value that gives the node its value, the
 //!   solutions with that one could never come out.
+//! - A factor of a product with one value can have several values for one value of the
+//!   other factor. The step then chooses one of `2^k` numbers, each of which gives a
+//!   different value or none, and every value with that product has one. So a
+//!   solution still comes from exactly one combination of choices, and `U` gets the
+//!   factor `2^k`.
 //! - The try then accepts the combination exactly if it is a solution, which depends
 //!   on the chosen values and nothing else: a computed value has to be one of the
 //!   variable's values, and every check is made. So each solution comes out of a try
-//!   with probability `1 / U`, where `U` counts the chosen variables only, and
-//!   otherwise the try misses.
+//!   with probability `1 / U`, where `U` counts what is chosen, and otherwise the try
+//!   misses.
 //! - Tries are independent and repeated until one does not miss. With `S` solutions
 //!   and `m = 1 - S / U` the probability of a miss, a given solution is the result
 //!   with probability `(1 + m + m^2 + ...) / U = 1 / S`.
@@ -45,12 +50,12 @@ use std::collections::{BTreeMap, VecDeque};
 use smallvec::{SmallVec, smallvec};
 
 use self::computed::{Computation, Needs};
-use self::direct::{Sum, Unfit, Unique};
+use self::direct::{Cuts, Sum, Unfit, Unique};
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model, Node, UnaryOperator};
 use crate::narrow::{Group, Narrowed};
 use crate::random::Choose;
-use crate::rules::{Domain, inverse};
+use crate::rules::{Domain, factor_of, inverse};
 use crate::set::{Range, Set, overlaps};
 
 /// Disjoint nonempty sets, each with the number of members in it and in those before
@@ -69,8 +74,11 @@ enum Step {
     Unique(Unique),
     /// Writes values for several variables that have a wanted sum.
     Sum(Sum),
-    /// Writes a variable: the one value with which the computation's path gives its
-    /// value. The try misses if the variable cannot have it.
+    /// As [`Step::Sum`], for a sum whose table would be too large.
+    Cuts(Cuts),
+    /// Writes a variable: a value with which the computation's path gives its value,
+    /// the only one unless it chooses a factor. The try misses if the variable cannot
+    /// have it.
     Compute {
         variable: Expr,
         parts: Parts,
@@ -178,16 +186,20 @@ impl Plan {
                 let parts = choices[at].clone().expect("a variable");
                 (items[at], parts)
             });
-            match Sum::new(terms, low, high, entries) {
+            let step = match Sum::new(terms.clone(), low, high, entries) {
                 Ok(sum) => {
                     entries -= sum.entries();
-                    operands += at.len();
-                    at.iter().for_each(|&at| claimed[at] = true);
-                    direct.push((at, Step::Sum(sum)));
+                    Step::Sum(sum)
                 }
                 Err(Unfit::NoSolution) => return None,
-                Err(Unfit::TooLarge) => {}
-            }
+                Err(Unfit::TooLarge) => match Cuts::new(terms, low, high) {
+                    Some(cuts) => Step::Cuts(cuts),
+                    None => continue,
+                },
+            };
+            operands += at.len();
+            at.iter().for_each(|&at| claimed[at] = true);
+            direct.push((at, step));
         }
 
         let uniques: Vec<Vec<usize>> = group
@@ -314,7 +326,11 @@ impl Plan {
             _ => None,
         });
         let build_cost = sums.clone().map(Sum::build_cost).sum();
-        let pick_cost: u64 = sums.map(Sum::try_cost).sum();
+        let cuts = steps.iter().filter_map(|step| match step {
+            Step::Cuts(cuts) => Some(cuts.try_cost()),
+            _ => None,
+        });
+        let pick_cost = sums.map(Sum::try_cost).sum::<u64>() + cuts.sum::<u64>();
         Some(Plan {
             variables: group.variables.clone(),
             constants,
@@ -356,13 +372,31 @@ impl Plan {
                         return false;
                     }
                 }
+                Step::Cuts(cuts) => {
+                    if !cuts.attempt(buffer, choose) {
+                        return false;
+                    }
+                }
                 Step::Compute {
                     variable,
                     parts,
                     computation,
                 } => {
                     let mut value = computation.value;
-                    for &(expr, position) in &computation.path {
+                    let mut path = computation.path.iter();
+                    if let Some(k) = computation.factor {
+                        let &(expr, position) = path.next().expect("a product");
+                        let other = model.node(expr).operands().nth(1 - position);
+                        let Some(other) = buffer[other.expect("two factors").index()] else {
+                            return false;
+                        };
+                        let choice = choose.below(1 << k);
+                        let Some(found) = factor_of(value, other, choice, model.width(expr)) else {
+                            return false;
+                        };
+                        value = found;
+                    }
+                    for &(expr, position) in path {
                         let operand =
                             |operand: Expr| (model.width(operand), buffer[operand.index()]);
                         let node = model.node(expr);
@@ -407,6 +441,7 @@ impl Plan {
     pub(crate) fn size(&self) -> usize {
         let tables = self.steps.iter().map(|step| match step {
             Step::Sum(sum) => sum.entries() / 8,
+            Step::Cuts(cuts) => cuts.size(),
             _ => 0,
         });
         self.steps.len() + self.constants.len() + tables.sum::<usize>()
@@ -420,7 +455,7 @@ impl Plan {
     /// The number of steps that write several variables.
     #[cfg(test)]
     pub(crate) fn direct(&self) -> usize {
-        let direct = |step: &&Step| matches!(step, Step::Unique(_) | Step::Sum(_));
+        let direct = |step: &&Step| matches!(step, Step::Unique(_) | Step::Sum(_) | Step::Cuts(_));
         self.steps.iter().filter(direct).count()
     }
 
@@ -441,7 +476,11 @@ impl Plan {
                 Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
                 Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
                 Step::Sum(sum) => product.checked_mul(sum.count()),
-                Step::Compute { .. } | Step::Evaluate { .. } => Some(product),
+                Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
+                Step::Compute { computation, .. } => {
+                    product.checked_mul(1 << computation.factor.unwrap_or(0))
+                }
+                Step::Evaluate { .. } => Some(product),
             })
     }
 }
