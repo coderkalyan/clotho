@@ -8,7 +8,10 @@
 //! None of it takes the caller's random words, so that it is the same however often it
 //! is done, and can be kept (see [`cache`](crate::cache)).
 
+use std::sync::OnceLock;
+
 use crate::budget::{Budget, DRAW_LIMIT, GUIDED_FIRST_LIMIT, PROBE_LIMIT, SPLIT_LIMIT};
+use crate::cache::KEEP_LIMIT;
 use crate::dist::{self, Choice};
 use crate::guided;
 use crate::model::{BlockId, ConstraintId, Expr, Model, Node};
@@ -46,9 +49,8 @@ pub(crate) type Table = (Vec<Vec<u64>>, Vec<u64>);
 pub(crate) enum FirstStep {
     #[default]
     None,
-    /// The distribution of a constraint that is taken first and alone: for each item,
-    /// whether it has a value that may be taken, and the work that told.
-    Items(ConstraintId, Vec<(bool, u64)>),
+    /// The distribution of a constraint that is taken first and alone.
+    Items(ConstraintId, Vec<ItemStep>),
     /// Linked distributions, the first of them of a constraint: their table, `None`
     /// if they are taken one after the other, and the work it took.
     Table(ConstraintId, Option<Table>, u64),
@@ -57,11 +59,47 @@ pub(crate) enum FirstStep {
     Plan(Box<Plan>, Option<Box<Split>>),
 }
 
+/// The most values of the items of one distribution that [`ItemStep::after`] has a
+/// place for.
+const KEPT_VALUES: u64 = 256;
+
+/// An item of the distribution of [`FirstStep::Items`].
+#[derive(Clone, Debug)]
+pub(crate) struct ItemStep {
+    /// Whether it has a value that may be taken.
+    pub(crate) possible: bool,
+    /// The work that told.
+    pub(crate) work: u64,
+    /// What each of its values leads to, in their order, filled when a call first
+    /// takes the value; empty if the distribution has more than [`KEPT_VALUES`] or
+    /// they could be too large to keep.
+    pub(crate) after: Box<[OnceLock<AfterValue>]>,
+}
+
+/// The step after the value of a distribution, which depends only on the value.
+#[derive(Clone, Debug)]
+pub(crate) struct AfterValue {
+    /// The state with the value, `None` if narrowing rules it out.
+    pub(crate) state: Option<Narrowed>,
+    /// Its groups, each with its first step.
+    pub(crate) groups: Vec<(Group, FirstStep)>,
+    /// The work that narrowing took, which a call that finds this spends too.
+    pub(crate) work: u64,
+}
+
 impl FirstStep {
+    /// The places for values, each of which can come to hold a state of the problem.
+    fn places(&self) -> usize {
+        match self {
+            FirstStep::Items(_, items) => items.iter().map(|item| item.after.len()).sum(),
+            FirstStep::None | FirstStep::Table(..) | FirstStep::Plan(..) => 0,
+        }
+    }
+
     /// The work that the items and the table took.
     fn work(&self) -> u64 {
         match self {
-            FirstStep::Items(_, items) => items.iter().map(|&(_, work)| work).sum(),
+            FirstStep::Items(_, items) => items.iter().map(|item| item.work).sum(),
             FirstStep::Table(_, _, work) => *work,
             FirstStep::None | FirstStep::Plan(..) => 0,
         }
@@ -122,17 +160,30 @@ impl FirstStep {
                 continue;
             }
             let weighted = drawing.items_of(narrowed, choice);
-            let items = weighted.iter().map(|item| {
-                let values = &narrowed.domain(choice.expr).values;
-                let set = values.intersect_ranges(&item.ranges);
+            let values = &narrowed.domain(choice.expr).values;
+            let sets: Vec<_> = (weighted.iter())
+                .map(|item| values.intersect_ranges(&item.ranges))
+                .collect();
+            let count = sets
+                .iter()
+                .fold(0_u128, |sum, set| sum.saturating_add(set.count()));
+            // What is kept must leave most of the limit to other calls.
+            let keep = count <= u128::from(KEPT_VALUES)
+                && count as usize * narrowed.len() <= KEEP_LIMIT / 4;
+            let items = sets.into_iter().map(|set| {
                 drawing.work = Budget::new(DRAW_LIMIT);
+                let places = if keep { set.count() } else { 0 };
                 let possible = !set.is_empty() && {
                     let only = crate::rules::Domain::defined(set);
                     drawing
                         .restricted(narrowed, group, choice.expr, &only)
                         .is_some()
                 };
-                (possible, drawing.work.used())
+                ItemStep {
+                    possible,
+                    work: drawing.work.used(),
+                    after: (0..places).map(|_| OnceLock::new()).collect(),
+                }
             });
             *first = FirstStep::Items(choice.constraint, items.collect());
         }
@@ -593,7 +644,12 @@ impl Prepared {
             _ => 0,
         });
         let work = (open.work + first.sum::<u64>()) / 8;
-        2 + open.narrowed.len() + work as usize
+        // What a call adds later is counted now, as the largest it can get.
+        let places = open.groups.iter().map(|group| match group {
+            GroupPlan::Stepped(_, first) => first.places(),
+            _ => 0,
+        });
+        2 + (1 + places.sum::<usize>()) * open.narrowed.len() + work as usize
     }
 }
 

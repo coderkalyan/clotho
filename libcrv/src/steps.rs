@@ -40,6 +40,7 @@
 //! is legal but not drawn with the probabilities asked for.
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use crate::budget::{Budget, FINAL_LIMIT, GUIDED_FIRST_LIMIT, RANDOM_SEARCH_LIMIT, SEARCH_SHARE};
 use crate::dist::{self, Choice, Item, value_with};
@@ -48,7 +49,7 @@ use crate::model::{BlockId, Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::plan::split::{Outcome, Split};
 use crate::plan::{Plan, count_of, member};
-use crate::prepare::{FirstStep, GroupPlan, Ready};
+use crate::prepare::{AfterValue, FirstStep, GroupPlan, Ready};
 use crate::random::Choose;
 use crate::request::{Request, Value};
 use crate::rules::{Domain, Possibility};
@@ -444,16 +445,19 @@ impl<'a, C: Choose> Drawing<'a, C> {
             let set = state.domain(choice.expr).values.intersect_ranges(ranges);
             // Whether the item is known to have a value that may be taken.
             let mut proved = false;
+            // What preparing has made of the item, if this is its distribution.
+            let kept = match first {
+                FirstStep::Items(of, taken) if *of == choice.constraint => {
+                    Some(&taken[items[picked]])
+                }
+                _ => None,
+            };
             let possible = !set.is_empty()
-                && match first {
-                    FirstStep::Items(of, taken) if *of == choice.constraint => {
-                        let (possible, work) = taken[items[picked]];
-                        self.work.spend(work);
-                        proved = true;
-                        possible
-                    }
-                    _ => true,
-                };
+                && kept.is_none_or(|item| {
+                    self.work.spend(item.work);
+                    proved = true;
+                    item.possible
+                });
             if !possible {
                 items.remove(picked);
                 if self.work.is_spent() {
@@ -470,25 +474,25 @@ impl<'a, C: Choose> Drawing<'a, C> {
                 // The set can be wider than the ranges.
                 let listed = ranges.iter().any(|r| (r.low..=r.high).contains(&value));
                 let only = Domain::only(width, Some(value));
-                let next = if !listed {
+                // The value's place in what is kept, if no other choice follows it.
+                let place = kept
+                    .filter(|_| later.is_empty())
+                    .and_then(|item| item.after.get(index as usize));
+                let drawn = if !listed {
                     None
                 } else if search_first {
                     let found = self.restricted(state, group, choice.expr, &only);
-                    found.map(|(next, _)| next)
+                    found.map(|(next, _)| self.after_choice(before, &next, group, choices, later))
+                } else if let Some(place) = place.filter(|_| state.has_room(&self.work)) {
+                    self.after_kept(place, state, group, choices, choice.expr, &only)
                 } else {
-                    self.required(state, choice.expr, &only)
+                    let next = self.required(state, choice.expr, &only);
+                    next.map(|next| self.after_choice(before, &next, group, choices, later))
                 };
-                if let Some(next) = next {
-                    let none = &FirstStep::None;
-                    match self.one_after_another(before, &next, group, choices, later, none) {
-                        Drawn::NoSolution => search_first = true,
-                        drawn => {
-                            if drawn == Drawn::Done {
-                                self.mark_exclusions(before, &next, group, later);
-                            }
-                            return drawn;
-                        }
-                    }
+                match drawn {
+                    Some(Drawn::NoSolution) => search_first = true,
+                    Some(drawn) => return drawn,
+                    None => {}
                 }
                 self.work.spend(1);
                 if self.work.is_spent() {
@@ -506,6 +510,72 @@ impl<'a, C: Choose> Drawing<'a, C> {
             items.remove(picked);
         }
         Drawn::NoSolution
+    }
+
+    /// The rest of [`one_after_another`](Self::one_after_another) once a choice has
+    /// led to `next`.
+    fn after_choice(
+        &mut self,
+        before: &Narrowed,
+        next: &Narrowed,
+        group: &Group,
+        choices: &[Choice],
+        later: &[&Choice],
+    ) -> Drawn {
+        let drawn = self.one_after_another(before, next, group, choices, later, &FirstStep::None);
+        if drawn == Drawn::Done {
+            self.mark_exclusions(before, next, group, later);
+        }
+        drawn
+    }
+
+    /// [`after_choice`](Self::after_choice) of the last choice, the value `only` of
+    /// `expr`, from what is kept at `place`, which is filled if it is empty. `None` if
+    /// narrowing rules the value out. `state` must [have room](Narrowed::has_room), so
+    /// that the call does the same whether the place was filled or not.
+    fn after_kept(
+        &mut self,
+        place: &OnceLock<AfterValue>,
+        state: &Narrowed,
+        group: &Group,
+        choices: &[Choice],
+        expr: Expr,
+        only: &Domain,
+    ) -> Option<Drawn> {
+        if let Some(kept) = place.get() {
+            self.work.spend(kept.work);
+        }
+        let kept = place.get_or_init(|| {
+            let before = self.work.used();
+            let next = self.required(state, expr, only);
+            let work = self.work.used() - before;
+            let groups = next.as_ref().map_or_else(Vec::new, |next| {
+                let groups = self.groups_of(next, &group.variables);
+                let planned = groups.into_iter().map(|group| {
+                    let (checks, _) = self.split_step(next, &group);
+                    let plan = Plan::new(self.model, next, &checks);
+                    let first = plan.map_or(FirstStep::None, |plan| {
+                        FirstStep::Plan(Box::new(plan), None)
+                    });
+                    (group, first)
+                });
+                planned.collect()
+            });
+            AfterValue {
+                state: next,
+                groups,
+                work,
+            }
+        });
+        let next = kept.state.as_ref()?;
+        self.take_decided(next, &group.variables);
+        for (group, first) in &kept.groups {
+            let drawn = self.steps(next, group, choices, first);
+            if drawn != Drawn::Done {
+                return Some(drawn);
+            }
+        }
+        Some(Drawn::Done)
     }
 
     /// Marks the call if the choices that led from `before` to `next` have left an
@@ -654,21 +724,32 @@ impl<'a, C: Choose> Drawing<'a, C> {
         rest: &[Expr],
         choices: &[Choice],
     ) -> Drawn {
-        for &variable in rest {
-            if let Some(Some(only)) = state.decided(variable) {
-                self.solution[number(self.model, variable)] = only;
-            }
-        }
-        // What is left may have fallen apart into independent groups.
-        let mut groups = state.groups(self.model);
-        keep_of(&mut groups, rest);
-        for group in groups {
+        self.take_decided(state, rest);
+        for group in self.groups_of(state, rest) {
             let drawn = self.steps(state, &group, choices, &FirstStep::None);
             if drawn != Drawn::Done {
                 return drawn;
             }
         }
         Drawn::Done
+    }
+
+    /// Writes into the solution the values that `state` leaves only one of, for the
+    /// variables of `rest`.
+    fn take_decided(&mut self, state: &Narrowed, rest: &[Expr]) {
+        for &variable in rest {
+            if let Some(Some(only)) = state.decided(variable) {
+                self.solution[number(self.model, variable)] = only;
+            }
+        }
+    }
+
+    /// The groups of `state` over the variables `rest`; what is left may have fallen
+    /// apart into independent ones.
+    fn groups_of(&self, state: &Narrowed, rest: &[Expr]) -> Vec<Group> {
+        let mut groups = state.groups(self.model);
+        keep_of(&mut groups, rest);
+        groups
     }
 
     /// The draw of `group` in one step, with its plan.

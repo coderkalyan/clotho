@@ -268,6 +268,12 @@ impl Narrowed {
         Narrowed::within(model, values, constraints, &[], &all, work)
     }
 
+    /// Whether `work` has all that one narrowing from here may use left, so that the
+    /// result and the work do not depend on what has been spent.
+    pub(crate) fn has_room(&self, work: &Budget) -> bool {
+        work.stop(self.size) == work.used() + 4 * self.size + 64
+    }
+
     /// Requires `expr`, one that [`domain`](Self::domain) accepts, to have a
     /// possibility of `allowed`, and narrows again. `None`: there is no solution, and
     /// the domains are then of no further use.

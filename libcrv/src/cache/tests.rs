@@ -510,3 +510,43 @@ fn what_is_kept_stays_within_the_limit() {
     }
     assert!((100..150).contains(&largest), "{largest}");
 }
+
+/// The step after a value of a distribution is kept the first time a call takes the
+/// value: `y % 4 dist {0 := 1, [1:3] :/ 2}` and `x < y`, so that further steps follow
+/// the value.
+#[test]
+fn keeping_the_step_after_a_value_changes_no_call() {
+    let mut m = ModelBuilder::new();
+    let byte = width(8);
+    let [x, y] = [(); 2].map(|()| m.variable(byte).expr());
+    let below = m.less(x, y);
+    require(&mut m, below);
+    let [zero, one, two, three, four] = [0, 1, 2, 3, 4].map(|value| m.constant(byte, value));
+    let remainder = m.remainder_unsigned(y, four);
+    let item = |low, high, weight, per| DistItem {
+        range: DistRange::Values { low, high },
+        weight,
+        per,
+    };
+    let items = [
+        item(zero, zero, one, Per::Value),
+        item(one, three, two, Per::Range),
+    ];
+    let block = m.block();
+    m.dist(block, None, remainder, &items);
+    let model = m.finish();
+    let mut solvers = Solvers::new(&[&model]);
+    let mut seen = Seen::default();
+    let enabled = vec![true; model.blocks()];
+    let values = [Value::Random; 2];
+    for seed in 0..500 {
+        let part = Part {
+            model: id(&solvers, 0),
+            values: &values,
+            enabled: &enabled,
+            links: &[],
+        };
+        solvers.call(&[part], seed, &mut seen, "a value");
+    }
+    assert_eq!(seen.0.get("solved"), Some(&500), "{seen:?}");
+}
