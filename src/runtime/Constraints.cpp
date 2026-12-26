@@ -30,7 +30,7 @@ Pending g_pending;
 // [object of the session]; token 0 is a call without a session.
 std::vector<std::vector<std::vector<uint64_t>>> g_results;
 
-// A variable of an inline block's model that is a random variable of the called object.
+// A variable of an inline block's model that is a random variable of an object.
 struct InlineVar {
     uint32_t variable;
     uint32_t key;
@@ -42,6 +42,7 @@ struct Inline {
     const rt_crv_model*                    model = nullptr;
     std::vector<crv::Value>                values;
     std::vector<InlineVar>                 vars;
+    uint64_t                               object = 0; // whose variables `vars` are
     ankerl::unordered_dense::set<uint32_t> active; // keys that are random in the call
     std::vector<uint8_t>                   alone;  // by variable: the caller stores it
     std::vector<uint64_t>                  results;
@@ -127,6 +128,12 @@ Inline& inline_of(uint64_t session) {
     return g_inline[session];
 }
 
+// What a report about `model` names.
+std::string call_of(const rt_crv_model& model) {
+    return *model.class_name == '\0' ? std::string("std::randomize()")
+                                     : fmt::format("randomize() of class {}", model.class_name);
+}
+
 // Report what a solve of `models`, one per part, came to; true if it has values.
 bool solved(const crv::SolveResult& result, std::span<const rt_crv_model* const> models) {
     const rt_crv_model* const model = models.front();
@@ -140,9 +147,10 @@ bool solved(const crv::SolveResult& result, std::span<const rt_crv_model* const>
             assert(result.constraint.index < at.constraint_count);
             const rt_crv_constraint& c = at.constraints[result.constraint.index];
             print_report({ .kind     = ReportKind::Error,
-                           .headline = fmt::format("a constraint of block '{}' of class {} cannot be evaluated",
+                           .headline = fmt::format("a constraint of block '{}' {} cannot be evaluated",
                                                    c.block,
-                                                   at.class_name),
+                                                   *at.class_name == '\0' ? std::string("of std::randomize()")
+                                                                          : fmt::format("of class {}", at.class_name)),
                            .loc      = c.at,
                            .notes    = { "a null handle, an invalid index, a division by zero or an x or z value "
                                          "(LRM 18.5.12, 18.3); randomize() returns 0" } });
@@ -150,17 +158,17 @@ bool solved(const crv::SolveResult& result, std::span<const rt_crv_model* const>
         }
         case crv::Status::LimitReached:
             fatal_report({ .kind     = ReportKind::Fatal,
-                           .headline = fmt::format("randomize() of class {}: the solver reached its limit without "
-                                                   "finding or ruling out a solution",
-                                                   model->class_name) });
+                           .headline = fmt::format("{}: the solver reached its limit without finding or "
+                                                   "ruling out a solution",
+                                                   call_of(*model)) });
         // No model has a `solve before`, which lowering refuses.
         case crv::Status::CircularOrder:
         case crv::Status::InternalError:
             break;
     }
     fatal_report({ .kind     = ReportKind::Internal,
-                   .headline = fmt::format("the constraint solver failed in randomize() of class {}: {}",
-                                           model->class_name,
+                   .headline = fmt::format("the constraint solver failed in {}: {}",
+                                           call_of(*model),
                                            g_solver->error() != nullptr ? g_solver->error() : "") });
 }
 
@@ -185,6 +193,15 @@ bool solve_inline(Inline& block, const rt_crv_model* object, uint64_t session, u
         if (const rt_crv_slot* slot = object != nullptr ? slot_of(*object, var) : nullptr) {
             g_links.push_back({ .variable = var.variable, .part = 0, .other = slot->variable });
         } else if (block.active.contains(var.key)) {
+            // One variable read through two handles is two here, with no constraint of the
+            // class to make them one.
+            for (const InlineVar& other : block.vars) {
+                if (other.variable != var.variable && other.key == var.key && other.element == var.element) {
+                    fatal_report({ .kind     = ReportKind::Fatal,
+                                   .headline = "inline constraints that read one random variable through two handles "
+                                               "are not supported yet" });
+                }
+            }
             block.values[var.variable] = crv::random_value;
             block.alone[var.variable]  = 1;
         }
@@ -223,8 +240,7 @@ extern "C" uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, ui
     g_pending.enabled.resize(model->block_count, 0);
     if (session != 0) {
         rng = rand_rng(session);
-        // The first object of a call is the one it is made on.
-        if (rand_has_inline(session) && rand_object_index(session) == 0 && !g_inline[session].solved) {
+        if (rand_has_inline(session) && !g_inline[session].solved && g_inline[session].object == rand_current(session)) {
             return solve_inline(g_inline[session], model, session, rng) ? 1 : 0;
         }
     }
@@ -246,17 +262,30 @@ extern "C" void rt_crv_stash(uint64_t session, const rt_crv_model* model) {
     block.values.assign(g_pending.values.begin(), g_pending.values.end());
     block.vars.clear();
     block.active.clear();
+    block.object             = 0;
     block.solved             = false;
     rand_has_inline(session) = true;
 }
 
-extern "C" void rt_crv_var(uint64_t session, uint32_t variable, uint32_t key, uint64_t element) {
-    inline_of(session).vars.push_back({ variable, key, element });
+extern "C" void
+rt_crv_var(uint64_t session, uint32_t variable, uint32_t key, uint64_t element, uint64_t object) {
+    // A handle that refers to no object of the call reads state, not this variable.
+    if (object == 0 || !rand_in_call(session, object)) {
+        return;
+    }
+    Inline& block = inline_of(session);
+    if (block.object != 0 && block.object != object) {
+        // TODO: constraints across the objects of a call (LRM 18.5.8).
+        fatal_report({ .kind     = ReportKind::Fatal,
+                       .headline = "inline constraints over the random variables of two objects are not supported yet" });
+    }
+    block.object = object;
+    block.vars.push_back({ variable, key, element });
 }
 
-// Of the object whose turn it is: only the called one's variables are the block's.
+// Of the object whose turn it is, if the block has its variables.
 extern "C" void rt_crv_active(uint64_t session, uint32_t key, uint64_t on) {
-    if (on != 0 && session != 0 && rand_has_inline(session) && rand_object_index(session) == 0) {
+    if (on != 0 && session != 0 && rand_has_inline(session) && g_inline[session].object == rand_current(session)) {
         g_inline[session].active.insert(key);
     }
 }
@@ -277,8 +306,9 @@ extern "C" uint64_t rt_crv_inline(uint64_t session, uint32_t variable) {
     return inline_of(session).results[variable];
 }
 
-extern "C" void rt_crv_other(uint64_t session, uint64_t handle, const char* name, const rt_loc* at) {
-    if (session != 0 && handle != 0 && handle != rand_current(session) && rand_in_call(session, handle)) {
+extern "C" void
+rt_crv_other(uint64_t session, uint64_t handle, uint64_t self, const char* name, const rt_loc* at) {
+    if (session != 0 && handle != 0 && handle != self && rand_in_call(session, handle)) {
         // TODO: constraints across the objects of a call (LRM 18.5.8).
         fatal_report({ .kind     = ReportKind::Fatal,
                        .headline = fmt::format("a constraint that reads the random variable '{}' of another object "

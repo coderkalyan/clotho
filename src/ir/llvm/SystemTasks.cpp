@@ -738,10 +738,29 @@ void BodyEmitter::lower_rand(Index i) {
             call(RUNTIME_FN(rt_crv_other),
                  { word(0),
                    word(1),
+                   word(2),
                    b_.CreateGlobalString(desc.substr(16), "crv.var"),
                    loc_global(resolve_ ? resolve_(span) : SourceText{ .where = "<unknown>" }) });
             return;
         }
+        case RandOp::SameAddress: {
+            // 0 for an element that does not exist, which is no place.
+            const auto address = [&](size_t k) -> llvm::Value* {
+                llvm::AllocaInst* const slot = entry_alloca(b_.getInt64Ty(), "rand.place");
+                b_.CreateStore(b_.getInt64(0), slot);
+                place(args[k], Access::Create).when_valid(b_, [&](const LValue& lv) {
+                    b_.CreateStore(b_.CreatePtrToInt(slot_ptr(lv), b_.getInt64Ty()), slot);
+                });
+                return b_.CreateLoad(b_.getInt64Ty(), slot);
+            };
+            llvm::Value* const read = address(0);
+            llvm::Value* const same = b_.CreateAnd(b_.CreateICmpEQ(read, address(1)), b_.CreateICmpNE(read, b_.getInt64(0)));
+            set_value(i, two_val(b_.CreateZExt(same, b_.getInt64Ty())));
+            return;
+        }
+        case RandOp::InCall:
+            call(RUNTIME_FN(rt_rand_in_call), { word(0), word(1) });
+            return;
         case RandOp::UseNames:
             call(RUNTIME_FN(rt_rand_set_names), { word(0), b_.CreateIntToPtr(word(1), raw_ptr_ty()) });
             return;
@@ -752,7 +771,7 @@ void BodyEmitter::lower_rand(Index i) {
             call(RUNTIME_FN(rt_crv_stash), { word(0), crv_model_global(info) });
             return;
         case RandOp::CrvVar:
-            call(RUNTIME_FN(rt_crv_var), { word(0), u32(1), u32(2), word(3) });
+            call(RUNTIME_FN(rt_crv_var), { word(0), u32(1), u32(2), word(3), word(4) });
             return;
         case RandOp::CrvActive:
             call(RUNTIME_FN(rt_crv_active), { word(0), u32(1), word(2) });

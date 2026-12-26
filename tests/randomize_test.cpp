@@ -139,12 +139,6 @@ TEST_CASE("unimplemented constraint forms are refused, each by its own message")
     refusal("h.v == x;", "a constraint that reads a random variable through a rand handle is not supported");
     refusal("x inside {q};", "a queue, dynamic array or associative array in an inside set");
 
-    CHECK(reject(R"(
-        module m;
-            initial begin bit [3:0] x; void'(std::randomize(x) with { x > 4; }); end
-        endmodule
-    )")
-            .find("inline constraints on std::randomize() are not supported") != std::string::npos);
 }
 
 #if !defined(_WIN32)
@@ -257,6 +251,28 @@ TEST_CASE("inline constraints on static random variables") {
             end
         endmodule
     )") == "1 2 1\n1 7 1\n1 2 1\n1 7 1\n1 2 1\n1 7 1\n1 2 1\n1 7 1\n");
+}
+
+// An argument of std::randomize that is an element named by an index of the call: the
+// block's reads of the same element are the variable, of any other the value it has.
+TEST_CASE("inline constraints of std::randomize on an element named by a variable") {
+    CHECK(run_capture(R"(
+        module m;
+            bit [7:0] a [4];
+            int i, j;
+            initial begin
+                a = '{1, 2, 3, 4};
+                i = 2;
+                j = 2;
+                $display("%0d", std::randomize(a[i]) with { a[j] == a[1] + a[3]; });
+                $display("%0d %0d %0d %0d", a[0], a[1], a[2], a[3]);
+                $display("%0d", std::randomize(a[2], a[2]) with { a[i] == 9; });
+                $display("%0d", a[2]);
+                j = 3;
+                $display("%0d %0d", std::randomize(a[i]) with { a[j] == 0; }, a[2]);
+            end
+        endmodule
+    )") == "1\n1 2 6 4\n1\n9\n0 9\n");
 }
 
 TEST_CASE("constraint_mode() through a class scope on a replaced constraint is a run-time fatal") {

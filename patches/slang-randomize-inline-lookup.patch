@@ -5,13 +5,13 @@ object (RandomizeCallInfo::objectVar), so that it can be told from a property of
 the same class that the caller names. `this` and `super` are those of the object,
 wherever the call is. A name that does not resolve in the object as a whole, or
 only through a member that the caller may not access, is the caller's; a listed
-name that the object lacks is an error. `local::` is accepted in the block of
+name that the object lacks is an error, and an empty list restricts like any other. `local::` is accepted in the block of
 std::randomize. An operand of `==` in a block is not tried as an interface name,
 which crashed on `super.x`. A member of `unique` need not be random (18.5.4).
 
 --- a/include/slang/ast/ASTContext.h
 +++ b/include/slang/ast/ASTContext.h
-@@ -285,6 +285,10 @@
+@@ -285,11 +285,18 @@
          /// the the class handle symbol.
          const Symbol* thisVar = nullptr;
  
@@ -22,12 +22,23 @@ which crashed on `super.x`. A member of `unique` need not be random (18.5.4).
          /// A list of names to which class-scoped lookups are restricted.
          /// If empty, the lookup is unrestricted and all names are first
          /// tried in class-scope.
+         std::span<const std::string_view> nameRestrictions;
+ 
++        /// The call has an identifier list, which restricts the block also when empty.
++        bool restricted = false;
++
+         /// A set of variables for a scope randomize call that should be
+         /// treated as a rand variable.
+         flat_hash_set<const Symbol*> scopeRandVars;
 --- a/include/slang/ast/expressions/CallExpression.h
 +++ b/include/slang/ast/expressions/CallExpression.h
-@@ -34,6 +34,10 @@
+@@ -34,6 +34,13 @@
  
          /// Extra constraint restrictions that apply, if any.
          std::span<const std::string_view> constraintRestrictions;
++
++        /// Whether there is an identifier list, which restricts the block also when empty.
++        bool restricted = false;
 +
 +        /// For an inline block of a class randomize call, the variable that stands for the
 +        /// object in the block; null otherwise.
@@ -45,18 +56,22 @@ which crashed on `super.x`. A member of `unique` need not be random (18.5.4).
  #include "slang/diagnostics/ConstEvalDiags.h"
  #include "slang/diagnostics/ExpressionsDiags.h"
  #include "slang/diagnostics/LookupDiags.h"
-@@ -586,6 +587,7 @@
+@@ -584,8 +585,10 @@
+                     }
+ 
                      randInfo.constraintRestrictions = names.copy(argContext.getCompilation());
++                    randInfo.restricted             = true;
                  }
  
 +
                  callInfo.extraInfo = randInfo;
              }
              else {
-@@ -659,6 +661,18 @@
+@@ -659,6 +662,19 @@
  
              auto& randInfo = std::get<2>(callInfo.extraInfo);
              randomizeDetails.nameRestrictions = randInfo.constraintRestrictions;
++            randomizeDetails.restricted       = randInfo.restricted;
 +
 +            // Only now, as the arguments of the call are names of properties (18.11).
 +            if (randomizeDetails.classType) {
@@ -140,11 +155,25 @@ which crashed on `super.x`. A member of `unique` need not be random (18.5.4).
      NameComponents name = *first;
      result.nameRange = syntax.sourceRange();
  
-@@ -1712,7 +1744,25 @@
+@@ -1701,10 +1733,9 @@
+             if (name.text.empty())
+                 return false;
+ 
+-            // If the nameRestrictions list is not empty, we have to verify that the
+-            // first element is in the list. Otherwise, an empty list indicates that
+-            // the lookup is unrestricted.
+-            if (!details.nameRestrictions.empty()) {
++            // With an identifier list, even an empty one, the first element of the
++            // name has to be in it.
++            if (details.restricted) {
+                 if (std::ranges::find(details.nameRestrictions, name.text) ==
+                     details.nameRestrictions.end()) {
+                     return false;
+@@ -1712,7 +1743,25 @@
              }
  
              result.found = classScope.find(name.text);
-+            mayFallBack = details.nameRestrictions.empty();
++            mayFallBack = !details.restricted;
 +            if (!result.found && !mayFallBack) {
 +                result.addDiag(*context.scope, diag::UnknownClassMember, name.range)
 +                    << name.text << classScope.asSymbol().name;
@@ -166,7 +195,7 @@ which crashed on `super.x`. A member of `unique` need not be random (18.5.4).
              // Warn if the same identifier is also declared as a value in an enclosing
              // scope. This is a common source of bugs in testbench code: the programmer
              // may expect 'y' to refer to a local variable, but inside a randomize 'with'
-@@ -1729,7 +1779,8 @@
+@@ -1729,7 +1778,8 @@
  
              break;
          case SyntaxKind::ThisHandle:
@@ -176,7 +205,7 @@ which crashed on `super.x`. A member of `unique` need not be random (18.5.4).
              if (!result.found)
                  result.found = findThisHandle(*context.scope, flags, name.range, result);
  
-@@ -1738,12 +1789,12 @@
+@@ -1738,12 +1788,12 @@
                  // written "super.whatever".
                  name = nameParts.back().name;
                  nameParts.pop_back();
@@ -191,7 +220,7 @@ which crashed on `super.x`. A member of `unique` need not be random (18.5.4).
              colonParts = 1; // pretend we used colon access to resolve class scoped name
              break;
          default:
-@@ -1768,6 +1819,12 @@
+@@ -1768,6 +1818,12 @@
      else {
          if (!lookupDownward(nameParts, name, classContext, flags, result))
              return false;
@@ -204,7 +233,7 @@ which crashed on `super.x`. A member of `unique` need not be random (18.5.4).
      }
  
      unwrapResult(*context.scope, result);
-@@ -2216,7 +2273,7 @@
+@@ -2216,7 +2272,7 @@
      auto& compilation = context.getCompilation();
  
      if (firstKind == SyntaxKind::LocalScope) {

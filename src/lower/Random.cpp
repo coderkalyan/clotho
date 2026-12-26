@@ -2643,11 +2643,7 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
     const bool  inlined = info != nullptr && info->inlineConstraints != nullptr;
     const auto  args   = call.arguments();
     if (is_scope_randomize(call)) {
-        if (inlined) {
-            // TODO: inline constraints of std::randomize (LRM 18.12.1).
-            unsupported("inline constraints on std::randomize() are not supported");
-        }
-        return lower_scope_randomize(call, b, l);
+        return lower_scope_randomize(call, inlined ? info->inlineConstraints : nullptr, b, l);
     }
     ir::Index                    self{};
     const slang::ast::ClassType* clt = nullptr;
@@ -2797,7 +2793,10 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
 // The objects that class handle arguments refer to are randomized as the rand members
 // of an object are (LRM 18.5.8), in a session: its pre_randomize hooks run before any
 // variable is assigned, and its post_randomize hooks after (LRM 18.6.2).
-ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
+                                         const slang::ast::Constraint* constraints,
+                                         hir::Builder&                 b,
+                                         ir::SourceLoc                 l) {
     const auto                       draw   = [&] { return b.urandom(l); };
     const std::function<ir::Index()> drawer = draw;
     const auto assign = [&](const Expression& target, const AssignTarget& bound) {
@@ -2819,9 +2818,9 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
         std::variant<ir::Index, ir::Place> handle; // a single one, or an array of them
         RandShape                          shape;
     };
-    std::vector<Roots>                                      roots;
-    std::vector<std::pair<const Expression*, AssignTarget>> values;
-    ir::Ref                                                 any_ref = ir::Ref::Invalid;
+    std::vector<Roots> roots;
+    ScopeArguments     values;
+    ir::Ref            any_ref = ir::Ref::Invalid;
     for (const Expression* arg : call.arguments()) {
         const Expression& target =
           arg->kind == ExpressionKind::Assignment ? arg->as<slang::ast::AssignmentExpression>().left() : *arg;
@@ -2842,7 +2841,8 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
               { .handle = std::get<ir::Place>(bind_place(target, b).storage), .shape = std::move(shape) });
         }
     }
-    if (roots.empty()) {
+    // Inline constraints are solved in a session too, which has the generator.
+    if (roots.empty() && constraints == nullptr) {
         for (const auto& [target, bound] : values) {
             assign(*target, bound);
         }
@@ -2887,15 +2887,20 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
         }
     }
     const std::array<ir::Operand, 1> token{ session };
-    b.call(rand_gather(any_ref), token, l);
+    const bool                       objects = !roots.empty();
+    if (objects) {
+        b.call(rand_gather(any_ref), token, l);
+    }
     // Every pre_randomize has run: the constraints of the objects are solved, then the
-    // variables of the scope are assigned here and those of the objects in the other
-    // half.
+    // inline constraints, and then the variables of the scope are assigned here and
+    // those of the objects in the other half.
     const auto assign_all = [&] {
         for (const auto& [target, bound] : values) {
             assign(*target, bound);
         }
-        b.call(rand_finish(any_ref), token, l);
+        if (objects) {
+            b.call(rand_finish(any_ref), token, l);
+        }
     };
     if (!design_solves()) {
         assign_all();
@@ -2903,16 +2908,83 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
         return result;
     }
     // A call whose constraints cannot be satisfied stores nothing (LRM 18.6.3).
-    const ir::Index solved = ir::as_value(b.call(rand_solve(any_ref), token, l));
-    b.open_region();
-    assign_all();
-    const ir::ExtraSlice then_region = b.close_region();
-    b.open_region();
-    const ir::ExtraSlice else_region = b.close_region();
-    const ir::Index      none        = b.constant(module_.pool.put_int(make_int_type(32, false), 0), l);
-    b.cond(b.binary(hir::Inst::Tag::Ne, solved, none, l), then_region, else_region, l);
+    const ir::Ref i32    = make_int_type(32, false);
+    const auto    number = [&](uint64_t v) { return b.constant(module_.pool.put_int(i32, v), l); };
+    const auto    when   = [&](ir::Index value, ir::Ref type, auto&& emit) {
+        const ir::Index zero = b.constant(module_.pool.put_int(type, 0), l);
+        const ir::Index cond = b.binary(hir::Inst::Tag::Ne, value, zero, l);
+        b.open_region();
+        emit();
+        const ir::ExtraSlice then_region = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice else_region = b.close_region();
+        b.cond(cond, then_region, else_region, l);
+    };
+    const TempCell done = make_temp_cell(i32, "rand_result");
+    b.assign(done.lv(b, l), number(0), l);
+    // The inline block is stashed ahead of the objects' solves, one of which takes it if it
+    // reads that object's variables.
+    std::optional<ScopeSolve> scope;
+    if (constraints != nullptr) {
+        scope = emit_scope_constraints(*constraints, values, session, b);
+    }
+    const ir::Index solved = objects ? ir::as_value(b.call(rand_solve(any_ref), token, l)) : number(1);
+    when(solved, i32, [&] {
+        if (!scope) {
+            assign_all();
+            b.assign(done.lv(b, l), number(1), l);
+            return;
+        }
+        when(b.rand_query(ir::RandOp::CrvRest, token, u64, l), u64, [&] {
+            const auto about = [&](ir::RandOp op, uint32_t variable) {
+                const std::array<ir::Operand, 2> what{ session, b.constant(module_.pool.put_int(u64, variable), l) };
+                return b.rand_query(op, what, u64, l);
+            };
+            for (size_t k = 0; k < values.size(); ++k) {
+                const auto& [target, bound]                         = values[k];
+                const std::vector<std::optional<uint32_t>>& numbers = scope->args[k];
+                // The variables that the constraints do not read are drawn.
+                if (numbers.empty() || !std::ranges::all_of(numbers, [](const auto& n) { return n.has_value(); })) {
+                    assign(*target, bound);
+                }
+                const RandShape shape = rand_shape(target->type->getCanonicalType());
+                for (uint32_t e = 0; e < numbers.size(); ++e) {
+                    if (!numbers[e]) {
+                        continue;
+                    }
+                    const ir::Index value =
+                      b.convert(about(ir::RandOp::CrvInline, *numbers[e]), lower_type(*shape.leaf), false, l);
+                    if (shape.dims.empty()) {
+                        write_target(bound, value, b, loc(*target));
+                    } else {
+                        const ir::Place array = std::get<ir::Place>(bound.storage);
+                        b.assign(rand_element(array, shape, uint64_t{ e }, b, l), value, l);
+                    }
+                }
+            }
+            if (objects) {
+                b.call(rand_assign_all(any_ref), token, l);
+                // The variables of objects that only the inline block constrains.
+                for (const ScopeSolve::Member& member : scope->members) {
+                    when(about(ir::RandOp::CrvHas, member.variable), u64, [&] {
+                        const ir::Ref     ref   = lower_class_type(*member.cls);
+                        const ClassRand   rd    = class_rand_.at(member.cls); // a copy
+                        const RandProp&   p     = rd.props[member.prop];
+                        const RandShape   shape = rand_shape(p.sym->getType());
+                        const ir::Place   body  = b.handle_deref(b.load(member.handle.lv(b, l), l), ref, l);
+                        const ir::Place   place = rand_places(p, rd, body, ref, b, l).value;
+                        const ir::Index   value =
+                          b.convert(about(ir::RandOp::CrvInline, member.variable), lower_type(*shape.leaf), false, l);
+                        b.assign(rand_element(place, shape, uint64_t{ member.element }, b, l), value, l);
+                    });
+                }
+                b.call(rand_post_all(any_ref), token, l);
+            }
+            b.assign(done.lv(b, l), number(1), l);
+        });
+    });
     b.rand_ctl(ir::RandOp::End, token, l);
-    return b.convert(solved, lower_type(*call.type), call.type->isSigned(), l);
+    return b.convert(b.load(done.lv(b, l), l), lower_type(*call.type), call.type->isSigned(), l);
 }
 
 // The `on_off` argument of rand_mode as a 64-bit 1 or 0. The formal is a `bit`

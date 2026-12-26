@@ -1292,7 +1292,7 @@ typedef struct rt_crv_slot {
 typedef struct rt_crv_model {
     const uint8_t*           bytes; // crv::Builder::finish
     uint64_t                 length;
-    const char*              class_name;
+    const char*              class_name; // empty for the inline block of std::randomize
     const rt_crv_constraint* constraints; // one per constraint of the model
     uint32_t                 constraint_count;
     uint32_t                 variable_count;
@@ -1314,18 +1314,18 @@ uint64_t rt_crv_result(uint64_t session, uint32_t variable);
 // The object whose turn it is solves the static variable `name` at `variable`: fatal if
 // the call assigns it for another object or as an argument too.
 void     rt_crv_claim(uint64_t session, const void* variable, const char* name);
-// An input is about to read the random variable `name` through `handle`: fatal if that is
-// another object of the call.
-void rt_crv_other(uint64_t session, uint64_t handle, const char* name, const rt_loc* at);
+// An input of a constraint of `self`, null for std::randomize, is about to read the random
+// variable `name` through `handle`: fatal if that is another object of the call.
+void rt_crv_other(uint64_t session, uint64_t handle, uint64_t self, const char* name, const rt_loc* at);
 
-// A call with inline constraints (LRM 18.7) gives their inputs as for a solve, then
-// rt_crv_stash keeps them with the session and rt_crv_var says which variables of the
-// model are random variables of the called object. That object's solve takes the block
-// along with its class's constraints, linked where both read a variable; rt_crv_rest
-// solves it alone if there was no such solve. rt_crv_has is 1 for a random variable that
-// only the block constrains, whose value the caller then stores.
+// A call with inline constraints (LRM 18.7, 18.12.1) gives their inputs as for a solve,
+// then rt_crv_stash keeps them with the session and rt_crv_var says which variables of
+// the model are random variables of an object. That object's solve takes the block along
+// with its class's constraints, linked where both read a variable; rt_crv_rest solves it
+// alone if there was no such solve. rt_crv_has is 1 for a random variable of an object
+// that only the block constrains, whose value the caller then stores.
 void     rt_crv_stash(uint64_t session, const rt_crv_model* model);
-void     rt_crv_var(uint64_t session, uint32_t variable, uint32_t key, uint64_t element);
+void     rt_crv_var(uint64_t session, uint32_t variable, uint32_t key, uint64_t element, uint64_t object);
 void     rt_crv_active(uint64_t session, uint32_t key, uint64_t on);
 uint64_t rt_crv_rest(uint64_t session);
 uint64_t rt_crv_has(uint64_t session, uint32_t variable);
@@ -1360,6 +1360,7 @@ void     rt_rand_end(uint64_t session);
 // root: what the call's arguments name, and that object's generator.
 void     rt_rand_set_names(uint64_t session, const uint64_t* names);
 void     rt_rand_bind(uint64_t session, uint64_t* rng);
+uint64_t rt_rand_in_call(uint64_t session, uint64_t object);
 
 // -- Plusargs (LRM §21.6) --
 //

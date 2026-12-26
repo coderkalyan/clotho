@@ -5492,6 +5492,29 @@ private:
 
     AssignTarget bind_place(const Expression& target, hir::Builder& b);
 
+    // The arguments of a std::randomize call that are no class handles, each with the
+    // place it named when the call was made.
+    using ScopeArguments = std::vector<std::pair<const Expression*, AssignTarget>>;
+    // What the inline constraints of a std::randomize call read that is random: elements of
+    // arguments, by argument and element the variable of the model, and elements of `rand`
+    // properties read through handles.
+    struct ScopeSolve {
+        struct Member {
+            TempCell                     handle; // as the constraints read it, or null
+            const slang::ast::ClassType* cls      = nullptr;
+            uint32_t                     prop     = 0; // in ClassRand::props of `cls`
+            uint32_t                     element  = 0;
+            uint32_t                     variable = 0;
+        };
+        std::vector<std::vector<std::optional<uint32_t>>> args;
+        std::vector<Member>                               members;
+    };
+    // Gives the inputs of the block and stashes it with the session (LRM 18.12.1).
+    ScopeSolve emit_scope_constraints(const slang::ast::Constraint& constraints,
+                                      const ScopeArguments&         args,
+                                      ir::Index                     session,
+                                      hir::Builder&                 b);
+
     AssignTarget bind_target(const Expression& target, hir::Builder& b);
 
     // The bits of the string character that `target` selects, bound as a StringBits target.
@@ -6927,7 +6950,10 @@ private:
 
     ir::Index lower_randomize_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_scope_randomize(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
+    ir::Index lower_scope_randomize(const slang::ast::CallExpression& call,
+                                    const slang::ast::Constraint*     constraints,
+                                    hir::Builder&                     b,
+                                    ir::SourceLoc                     l);
 
     ir::Index lower_rand_mode_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 

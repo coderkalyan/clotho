@@ -258,7 +258,6 @@ bug "random_variables_and_randomize/rand_mode_handle_element" #564 `rand_mode` a
 bug "random_variables_and_randomize/rand_mode_handle_shared" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
 bug "random_generation_and_stability/range_named_arguments" #383 legal code rejected
-refused "random_generation_and_stability/scope_local_qualifier" TODO: Inline constraints
 bug "random_generation_and_stability/static_initializer" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_process_per_instance" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_object" #571 no initialization RNG per instance
@@ -1131,28 +1130,12 @@ refused "random_variables_and_randomize/randc_solved_first" TODO: Constraint blo
 refused "random_variables_and_randomize/state_string" TODO: Constraint blocks
 refused "random_variables_and_randomize/unpacked_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/object_without_rand" TODO: randomize(x) naming a non-rand property
-refused "random_generation_and_stability/process_srandom_constrained" TODO: Inline constraints
 refused "random_generation_and_stability/scope_array_size" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_generation_and_stability/scope_call_legal" TODO: Inline constraints
-refused "random_generation_and_stability/scope_class_handle" TODO: Constraint solver and the random-variable model
-refused "random_generation_and_stability/scope_constrained_values" TODO: Inline constraints
 refused "random_generation_and_stability/scope_constraint_forms" TODO: Inline constraints
-refused "random_generation_and_stability/scope_failure_keeps_values" TODO: Inline constraints
-refused "random_generation_and_stability/scope_fixed_array" TODO: Inline constraints
-refused "random_generation_and_stability/scope_four_state" TODO: Inline constraints
-refused "random_generation_and_stability/scope_in_class_method" TODO: Inline constraints
-refused "random_generation_and_stability/scope_in_expression" TODO: Inline constraints
-refused "random_generation_and_stability/scope_no_arguments" TODO: Inline constraints
-refused "random_generation_and_stability/scope_omitted_parentheses" TODO: Inline constraints
+bug "random_generation_and_stability/scope_failure_keeps_values" TODO: Constraint solver and the random-variable model, libcrv reaches its limit on a < b, b < a
 refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_generation_and_stability/scope_related_variables" TODO: Inline constraints
 bug "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted
 refused "random_generation_and_stability/scope_soft_no_arguments" TODO: Inline constraints
-refused "random_generation_and_stability/scope_state_variables" TODO: Inline constraints
-refused "random_generation_and_stability/scope_update_event" TODO: Inline constraints
-refused "random_generation_and_stability/scope_unqualified" TODO: Inline constraints
-refused "random_generation_and_stability/scope_variable_kinds" TODO: Inline constraints
-refused "random_generation_and_stability/scope_class_property_constrained" TODO: Inline constraints
 refused "randcase_and_randsequence/rs_rand_join_nested" #68 nested `rand join`
 refused "concurrent_statements/action_nonblocking_assignment" #110 intra-assignment timing in an action block
 refused "concurrent_statements/assert_dist_ignores_weight" #651 `dist` in a concurrent assertion is refused
@@ -1944,17 +1927,4 @@ refused "formatted_input/scan_format_variable" #87 the format has to be a litera
 refused "constraint_blocks/arguments" TODO: randomize(x) naming a non-rand property
 refused "constraint_blocks/inactive_element" TODO: rand_mode() on a subelement
 bug "constraint_blocks/handle_to_object_of_call" TODO: Constraints across objects
-refused "inline_constraints/std_array" TODO: Inline constraints of std::randomize
-refused "inline_constraints/std_enum" TODO: Inline constraints of std::randomize
-refused "inline_constraints/std_failure" TODO: Inline constraints of std::randomize
-refused "inline_constraints/std_four_state" TODO: Inline constraints of std::randomize
-refused "inline_constraints/std_in_method" TODO: Inline constraints of std::randomize
-refused "inline_constraints/std_no_arguments" TODO: Inline constraints of std::randomize
-refused "inline_constraints/std_scopes" TODO: Inline constraints of std::randomize
-refused "inline_constraints/std_stable_thread" TODO: Inline constraints of std::randomize
-refused "inline_constraints/std_state_variables" TODO: Inline constraints of std::randomize
-refused "inline_constraints/std_uniform" TODO: Inline constraints of std::randomize
-refused "inline_constraints/std_unmentioned" TODO: Inline constraints of std::randomize
-refused "inline_constraints/std_without_prefix" TODO: Inline constraints of std::randomize
 refused "inline_constraints/arguments_with" TODO: randomize(x) naming a non-rand property
-bug "inline_constraints/restricted_empty" TODO: none, LRM_NOTES 160 rules an empty identifier list unrestricted

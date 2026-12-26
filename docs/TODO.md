@@ -361,8 +361,8 @@ milestones its shapes fall in:
   - [ ] **Constraint blocks** — `solve … before`, `dist`, `soft`, `disable soft`, array
     reductions, function calls, and `randc`, dynamic-array or over-64-bit variables.
   - [ ] **Constraints across objects** — random variables of other objects of the call, through a
-    `rand` handle or back to one (read as state), and a `static rand` constrained by several.
-  - [ ] **Inline constraints of `std::randomize`** (18.12.1).
+    `rand` handle or back to one (read as state), a `static rand` constrained by several, and
+    inline constraints of `std::randomize` over two objects or one variable through two handles.
   - [ ] **`rand` dynamic arrays, queues, associative arrays and unpacked structs** — not
     accepted as random variables.
   - [ ] **`rand real`** — a real-typed random variable.

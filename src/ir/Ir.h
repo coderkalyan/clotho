@@ -1332,19 +1332,24 @@ enum class RandOp : uint32_t {
     // RandCtl. Before an input that reads a random variable through a handle: fatal if
     // the handle refers to another object of the call. RandInfo::model has the location
     // and name.
-    CrvOther, // (session, handle)
+    CrvOther, // (session, handle, the object whose constraint it is or null)
     // The inline constraints of a call (LRM 18.7), solved with those of the called
     // object. Their inputs are given as above, then CrvStash keeps them for the session.
     // RandCtl.
     UseNames,  // (session, names): what the arguments of the call name
     Bind,      // (session, generator's lvalue): the called object's
     CrvStash,  // (session). RandInfo::model has the model of the inline block
-    CrvVar,    // (session, variable, key, element): a random variable of the called object
-    CrvActive, // (session, key, on): whether a variable of the called object is random
+    CrvVar,    // (session, variable, key, element, object): a random variable of an object
+    CrvActive, // (session, key, on): whether a variable of the object in turn is random
     // RandQuery.
     CrvRest,   // (session) -> solve the block alone if no object's solve took it; 1 if solved
     CrvHas,    // (session, variable) -> whether only the block's solve gave it a value
     CrvInline, // (session, variable) -> that value
+    // RandQuery. Whether two places are one, for an element named by an index that only
+    // the call knows.
+    SameAddress, // (lvalue, lvalue) -> 1 or 0
+    // RandQuery. Whether an object is one that the call randomizes.
+    InCall, // (session, object) -> 1 or 0
 };
 
 // Extra payload for the two randomization session tags.

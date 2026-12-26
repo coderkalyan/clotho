@@ -157,6 +157,14 @@ from, so the call site needs nothing about the object's own class. A variable
 that only the block reads is stored by the call site, if the object says it is
 random in the call.
 
+`std::randomize(...) with` (18.12.1) has no object of its own: the model's
+variables are the elements of the arguments that the block reads, and `rand`
+properties that it reads through handles, which are variables if the object is
+one of the call and are then linked in that object's solve. Reading those of
+two objects is not supported yet. A read is an argument
+if it is the same chain of selects from the same variable; with an index that
+only the call knows, the two places are compared when the call runs.
+
 Until constraints across objects are solved, an input that reads a random
 variable of another object of the call is a run-time fatal.
 

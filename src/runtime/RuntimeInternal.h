@@ -673,10 +673,10 @@ uint32_t rand_object_index(uint64_t token);
 // Take a static variable of the call `token`, so that no object assigns it from a draw;
 // false if it was taken already.
 bool rand_claim(uint64_t token, const void* variable);
+// The object whose turn it is (rt_rand_at; the first one before that), or 0.
+uint64_t rand_current(uint64_t token);
 // Whether `object` is one of those the call `token` randomizes.
 bool rand_in_call(uint64_t token, uint64_t object);
-// The object whose turn it is (rt_rand_at; the first one before that).
-uint64_t rand_current(uint64_t token);
 // The generator every value of the call comes from (LRM 18.14.3).
 uint64_t* rand_rng(uint64_t token);
 // Whether the session has a stashed inline block (rt_crv_stash).

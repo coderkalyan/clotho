@@ -244,6 +244,17 @@ TEST_CASE("inline lookup: with a list, only its names are the object's") {
     CHECK(bound.errors.find("no member named 'n'") != std::string::npos);
 }
 
+TEST_CASE("inline lookup: with an empty list, no name is the object's") {
+    CHECK(items(R"(
+        module m;
+            class C; rand int x; endclass
+            C c = new;
+            int x, ok;
+            initial ok = c.randomize() with () { x == 1; this.x == 2; };
+        endmodule
+    )") == "x==1; object.x==2");
+}
+
 TEST_CASE("inline lookup: local:: in std::randomize names the caller's variable") {
     CHECK(items(R"(
         module m;

@@ -150,6 +150,10 @@ extern "C" void rt_rand_set_names(uint64_t token, const uint64_t* names) {
     session(token).names = names;
 }
 
+extern "C" uint64_t rt_rand_in_call(uint64_t token, uint64_t object) {
+    return session(token).visited.contains(object) ? 1 : 0;
+}
+
 extern "C" void rt_rand_bind(uint64_t token, uint64_t* rng) {
     session(token).rng = rng;
 }
@@ -318,6 +322,11 @@ extern "C" void rt_rand_end(uint64_t token) {
 
 namespace rt_internal {
 
+uint64_t rand_current(uint64_t token) {
+    const Session& s = session(token);
+    return s.at < s.order.size() ? s.links[s.order[s.at]].object : 0;
+}
+
 bool rand_in_call(uint64_t token, uint64_t object) {
     return session(token).visited.contains(object);
 }
@@ -337,11 +346,6 @@ bool rand_claim(uint64_t token, const void* variable) {
     }
     s.claimed.emplace(variable, s.at);
     return true;
-}
-
-uint64_t rand_current(uint64_t token) {
-    const Session& s = session(token);
-    return s.at < s.order.size() ? s.links[s.order[s.at]].object : 0;
 }
 
 uint64_t* rand_rng(uint64_t token) {
