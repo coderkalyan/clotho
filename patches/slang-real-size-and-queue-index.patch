@@ -1,0 +1,69 @@
+diff --git a/source/ast/builtins/ArrayMethods.cpp b/source/ast/builtins/ArrayMethods.cpp
+index 5a41158..a8738b4 100644
+--- a/source/ast/builtins/ArrayMethods.cpp
++++ b/source/ast/builtins/ArrayMethods.cpp
+@@ -853,6 +853,13 @@ public:
+ 
+     const Expression& bindArgument(size_t argIndex, const ASTContext& context,
+                                    const ExpressionSyntax& syntax, const Args& args) const final {
++        // LRM 7.10.2.2: index has type integer, so floating actuals round (6.12.1)
++        // and wider actuals truncate to 32 bits.
++        if (argIndex == 1) {
++            return Expression::bindArgument(context.getCompilation().getIntegerType(),
++                                            ArgumentDirection::In, {}, syntax, context);
++        }
++
+         // Argument type comes from the element type of the queue.
+         if (argIndex == 2) {
+             auto elemType = args[0]->type->getArrayElementType();
+@@ -914,6 +921,18 @@ class QueueDeleteMethod : public SystemSubroutine {
+ public:
+     QueueDeleteMethod() : SystemSubroutine(KnownSystemName::Delete, SubroutineKind::Function) {}
+ 
++    const Expression& bindArgument(size_t argIndex, const ASTContext& context,
++                                   const ExpressionSyntax& syntax, const Args& args) const final {
++        // LRM 7.10.2.3: index has type integer, so floating actuals round (6.12.1)
++        // and wider actuals truncate to 32 bits.
++        if (argIndex == 1) {
++            return Expression::bindArgument(context.getCompilation().getIntegerType(),
++                                            ArgumentDirection::In, {}, syntax, context);
++        }
++
++        return SystemSubroutine::bindArgument(argIndex, context, syntax, args);
++    }
++
+     const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
+                                const Expression*) const final {
+         auto& comp = context.getCompilation();
+diff --git a/source/ast/expressions/AssignmentExpressions.cpp b/source/ast/expressions/AssignmentExpressions.cpp
+index 8c31e1b..4d15733 100644
+--- a/source/ast/expressions/AssignmentExpressions.cpp
++++ b/source/ast/expressions/AssignmentExpressions.cpp
+@@ -543,10 +543,11 @@ Expression& NewArrayExpression::fromSyntax(Compilation& compilation,
+     }
+ 
+     // LRM 7.5.1: the size operand is of type longint, so an arithmetic operand is computed at 64
+-    // bits or wider. The operands take the size's own sign and state, so none of them changes
+-    // sign on the way, and the conversion to longint is Explicit: the LRM sets that type, and the
+-    // user wrote no conversion, so it issues no width or sign warning. A non-integral size is left
+-    // unconverted, so the check below rejects it as before.
++    // bits or wider and a floating operand is rounded to longint (6.12.1). The operands take the
++    // size's own sign and state, so none of them changes sign on the way, and the conversion to
++    // longint is Explicit: the LRM sets that type, and the user wrote no conversion, so it issues
++    // no width or sign warning. Any other non-integral size is left unconverted, so the check
++    // below rejects it as before.
+     Expression* sizeOperand = &create(compilation, *syntax.sizeExpr, context);
+     if (!sizeOperand->bad() && sizeOperand->type->isIntegral()) {
+         const bitwidth_t width = std::max<bitwidth_t>(64, sizeOperand->type->getBitWidth());
+@@ -556,6 +557,11 @@ Expression& NewArrayExpression::fromSyntax(Compilation& compilation,
+             context, compilation.getType(SyntaxKind::LongIntType), ConversionKind::Explicit,
+             *sizeOperand, nullptr, syntax.sourceRange());
+     }
++    else if (!sizeOperand->bad() && sizeOperand->type->isFloating()) {
++        sizeOperand = &ConversionExpression::makeImplicit(
++            context, compilation.getType(SyntaxKind::LongIntType), ConversionKind::Explicit,
++            *sizeOperand, nullptr, syntax.sourceRange());
++    }
+     Expression& sizeExpr = *sizeOperand;
+     const Expression* initExpr = nullptr;
+     if (syntax.initializer)
