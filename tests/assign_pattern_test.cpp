@@ -340,3 +340,67 @@ TEST_CASE("nonblocking pattern assignment rejects a queue element and an automat
         endmodule)")
             .find("automatic variable") != std::string::npos);
 }
+
+// LRM 10.9.2: each member expression in a replicated structure pattern is evaluated in the
+// assignment context of the member it fills, both at run time and in constant evaluation.
+TEST_CASE("replicated structure pattern binds each repetition to its member type (LRM 10.9.2)") {
+    CHECK(run_capture(R"(
+        module t;
+            typedef struct { int a; real b; } int_real_t;
+            typedef struct { real a; int b; } real_int_t;
+            typedef struct { byte a; int b; } byte_int_t;
+            typedef struct { logic [7:0] a; logic [15:0] b; } narrow_wide_t;
+            typedef struct { logic [15:0] a; string b; } bits_text_t;
+            typedef struct { int a; real b; byte c; string d; } four_t;
+            typedef struct { int a; int b; } pair_t;
+            typedef struct packed { logic [7:0] a; logic [7:0] b; } ps_t;
+            localparam int_real_t LP = '{2{3}};
+            localparam real_int_t LR = '{2{2.5}};
+            localparam byte_int_t LN = '{2{300}};
+            localparam narrow_wide_t LW = '{2{'1}};
+            localparam bits_text_t LS = '{2{"ab"}};
+            int_real_t m;
+            real_int_t r;
+            byte_int_t n;
+            narrow_wide_t w, w2;
+            bits_text_t s;
+            four_t q;
+            pair_t p;
+            ps_t ps;
+            logic [7:0] x = 200, y = 100;
+            int count = 0;
+            function int f();
+                count++;
+                return count * 10;
+            endfunction
+            initial begin
+                m = '{2{3}};
+                r = '{2{2.5}};
+                n = '{2{300}};
+                w = '{2{'1}};
+                s = '{2{"ab"}};
+                w2 = '{2{x + y}};
+                q = '{2{300, "ab"}};
+                p = '{2{f()}};
+                ps = '{2{8'h5a}};
+                $display("m: %0d %0.1f %0d %0.1f", m.a, m.b, LP.a, LP.b);
+                $display("r: %0.1f %0d %0.1f %0d", r.a, r.b, LR.a, LR.b);
+                $display("n: %0d %0d %0d %0d", n.a, n.b, LN.a, LN.b);
+                $display("w: %h %h %h %h", w.a, w.b, LW.a, LW.b);
+                $display("s: %h %s %h %s", s.a, s.b, LS.a, LS.b);
+                $display("w2: %h %h", w2.a, w2.b);
+                $display("q: %0d %0.1f %0d %s", q.a, q.b, q.c, q.d);
+                $display("p: %0d %0d %0d", p.a, p.b, count);
+                $display("ps: %h %h", ps.a, ps.b);
+            end
+        endmodule
+    )") == "m: 3 3.0 3 3.0\n"
+           "r: 2.5 3 2.5 3\n"
+           "n: 44 300 44 300\n"
+           "w: ff ffff ff ffff\n"
+           "s: 6162 ab 6162 ab\n"
+           "w2: 2c 012c\n"
+           "q: 300 24930.0 44 ab\n"
+           "p: 10 20 2\n"
+           "ps: 5a 5a\n");
+}
