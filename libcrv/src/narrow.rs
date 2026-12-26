@@ -9,6 +9,7 @@
 //! particular at the work limit. The domains are then only wider, and nothing below
 //! relies on them being a fixpoint.
 
+use std::borrow::Borrow;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
@@ -226,7 +227,8 @@ impl Narrowed {
         let stop = work.stop(narrowed.size);
         let holds = Domain::only(Width::BOOLEAN, Some(1));
         let every_rule = 0..graph.expressions.len();
-        narrowed.require_all(model, constraints, &holds, every_rule, work, stop)?;
+        let required = constraints.iter().map(|&expr| (expr, &holds));
+        narrowed.require_all(model, required, every_rule, work, stop)?;
         Some(narrowed)
     }
 
@@ -260,26 +262,36 @@ impl Narrowed {
         work: &mut Budget,
     ) -> Option<()> {
         let stop = work.stop(self.size);
-        self.require_all(model, &[expr], allowed, 0..0, work, stop)
+        self.require_all(model, [(expr, allowed)], 0..0, work, stop)
+    }
+
+    /// [`require`](Self::require) for several expressions at once, narrowing once.
+    pub(crate) fn require_each(
+        &mut self,
+        model: &Model,
+        required: impl IntoIterator<Item = (Expr, Domain)>,
+        work: &mut Budget,
+    ) -> Option<()> {
+        let stop = work.stop(self.size);
+        self.require_all(model, required, 0..0, work, stop)
     }
 
     /// [`require`](Self::require) for several expressions, which also applies the
     /// rules at the positions of `further` and stops at `stop` units of `work`. The
     /// rules that the requirements lead to come first: they narrow the most.
-    fn require_all(
+    fn require_all<D: Borrow<Domain>>(
         &mut self,
         model: &Model,
-        exprs: &[Expr],
-        allowed: &Domain,
+        required: impl IntoIterator<Item = (Expr, D)>,
         further: Range<usize>,
         work: &mut Budget,
         stop: u64,
     ) -> Option<()> {
         let mut queue = Queue::new(self.graph.expressions.len());
-        for &expr in exprs {
+        for (expr, allowed) in required {
             let position = self.graph.position(expr);
             let position = position.expect("an expression that no constraint needs");
-            self.restrict(position, allowed, &mut queue)?;
+            self.restrict(position, allowed.borrow(), &mut queue)?;
         }
         for position in further {
             queue.push(&self.graph, position);

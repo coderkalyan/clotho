@@ -68,7 +68,8 @@ impl<C: Choose> Drawing<'_, C> {
         let mut next = narrowed.clone();
         for (&expr, &value) in exprs.iter().zip(tuple) {
             let only = Domain::only(self.model.width(expr), Some(value));
-            next = self.restricted(&next, group, expr, &only)?.0;
+            // The tuple was found to have a solution.
+            next = self.required(&next, expr, &only)?;
         }
         Some(self.next_steps(&next, &group.variables, choices))
     }

@@ -76,7 +76,7 @@ fn check_step(
             buffer: &mut buffer,
             solution: &mut solution,
         };
-        let next = drawing.candidate(narrowed, &plan, &rest)?;
+        let next = drawing.candidate(narrowed, &plan, &rest, true)?;
         let tuple: Vec<u64> = plan.values(drawing.buffer).collect();
         taken.insert(tuple.clone(), next);
         Some(tuple)
@@ -972,4 +972,69 @@ fn a_condition_on_the_expression_under_an_ordering_does_not_fail() {
     m.solve_before(block, &[n, y], &[x]);
     let quarter: [(&[u64], f64); 4] = [(&[0], 0.25), (&[1], 0.25), (&[2], 0.25), (&[3], 0.25)];
     check_probabilities(m, &[1], &quarter);
+}
+
+/// `solve a before b; a == b * b` with 6 bits: few values of `a` have a completion,
+/// which drawing finds out only from the later step, and each of those is equally
+/// likely, also where the call may spend little.
+#[test]
+fn a_candidate_that_is_rarely_completable_is_kept_only_if_it_is() {
+    const CALLS: u32 = 2_400;
+    let mut m = ModelBuilder::new();
+    let a = m.variable(width(6));
+    let b = m.variable(width(6));
+    let square = m.multiply(b.expr(), b.expr());
+    let equal = m.equal(square, a.expr());
+    let block = m.block();
+    m.constraint(block, equal);
+    m.solve_before(block, &[a], &[b]);
+    let model = m.finish().unwrap();
+    let (values, enabled) = call(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut squares: Vec<u64> = (0..64).map(|root| root * root % 64).collect();
+    squares.sort_unstable();
+    squares.dedup();
+    let narrowed = narrow(&model, request).unwrap();
+    let heights = heights(&model, request).unwrap();
+    let group = narrowed.groups(&model).remove(0);
+    let mut buffer = vec![None; model.nodes().len()];
+    let mut solution = vec![0; 2];
+    let mut generator = SplitMix64(13);
+    let mut random = move || generator.next();
+    // From a limit at which some calls give up to one at which none does.
+    for limit in [1, 100, 3_000, 200_000] {
+        let mut seen = BTreeMap::new();
+        for _ in 0..CALLS {
+            let mut drawing = Drawing {
+                model: &model,
+                heights: &heights,
+                inexact: Inexact::default(),
+                first: None,
+                choose: Uniform::new(&mut random),
+                work: Budget::new(limit),
+                buffer: &mut buffer,
+                solution: &mut solution,
+            };
+            assert_eq!(drawing.group(&narrowed, &group, &[]), Drawn::Done);
+            let exact = !drawing.inexact.any();
+            assert!(model.accepts(&solution), "{limit}: {solution:?}");
+            if exact {
+                *seen.entry(solution[0]).or_insert(0u32) += 1;
+            }
+        }
+        if limit == 200_000 {
+            let found: Vec<u64> = seen.keys().copied().collect();
+            assert_eq!(found, squares);
+            let share = CALLS / squares.len() as u32;
+            assert_eq!(seen.values().sum::<u32>(), CALLS);
+            assert!(
+                seen.values()
+                    .all(|&count| count.abs_diff(share) < share / 3),
+                "{seen:?}"
+            );
+        }
+    }
 }

@@ -28,6 +28,13 @@
 //! empties a set, or the [search](crate::search) finds nothing. If the search does not
 //! decide, the value is kept.
 //!
+//! The search runs only where it is needed. A draw of the later steps that succeeds is
+//! itself a proof, so a candidate goes to the later steps as it is, and they ask the
+//! search about it after [`MISSES`] failures. A candidate is kept exactly if it can be
+//! completed, however that is found out, so the distribution is the same as if each
+//! one were searched first. Once one has turned out to have no completion, the step
+//! searches each further one first.
+//!
 //! Where the tries of a step use up the work of the call, the values of the earlier
 //! steps stay, and the step takes a solution that the search finds with them, which
 //! is legal but not drawn with the probabilities asked for.
@@ -111,6 +118,11 @@ pub(crate) fn heights(model: &Model, request: Request) -> Result<Vec<usize>, Blo
     }
     Err(next(at).2)
 }
+
+/// The failures of a step after which the search is asked whether there is a solution
+/// at all: enough that a step which has one rarely asks, few enough that one without
+/// does not use up the work.
+const MISSES: u32 = 8;
 
 /// The most values of an expression that are each tried for whether they fix the
 /// inputs of its distribution.
@@ -276,7 +288,8 @@ impl<'a, C: Choose> Drawing<'a, C> {
         if later {
             let expr = value(self.solution, choice.expr);
             let only = Domain::only(model.width(choice.expr), expr);
-            let Some((fixed, _)) = self.restricted(state, group, choice.expr, &only) else {
+            // The solution drawn has this value and these inputs.
+            let Some(fixed) = self.required(state, choice.expr, &only) else {
                 return Drawn::NoSolution;
             };
             // Under a condition that the value drawn has as false, there is nothing
@@ -290,8 +303,8 @@ impl<'a, C: Choose> Drawing<'a, C> {
         }
         for (&part, &value) in parts.iter().zip(&drawn) {
             let only = Domain::only(model.width(part), value);
-            match self.restricted(&next, group, part, &only) {
-                Some((restricted, _)) => next = restricted,
+            match self.required(&next, part, &only) {
+                Some(restricted) => next = restricted,
                 None => return Drawn::NoSolution,
             }
         }
@@ -399,20 +412,21 @@ impl<'a, C: Choose> Drawing<'a, C> {
             let picked = pick(&mut self.choose, weights);
             let ranges = &weighted[items[picked]].ranges;
             let set = state.domain(choice.expr).values.intersect_ranges(ranges);
-            let known = self
-                .first
-                .filter(|&(of, _)| std::ptr::eq(of, state))
-                .and_then(|(_, first)| first.item(choice.constraint, items[picked]));
-            let possible = match known {
-                Some((possible, work)) => {
-                    self.work.spend(work);
-                    possible
-                }
-                None => {
-                    let only = Domain::defined(set.clone());
-                    !set.is_empty() && self.restricted(state, group, choice.expr, &only).is_some()
-                }
-            };
+            // Whether the item is known to have a value that may be taken.
+            let mut proved = false;
+            let possible = !set.is_empty()
+                && match self
+                    .first
+                    .filter(|&(of, _)| std::ptr::eq(of, state))
+                    .and_then(|(_, first)| first.item(choice.constraint, items[picked]))
+                {
+                    Some((possible, work)) => {
+                        self.work.spend(work);
+                        proved = true;
+                        possible
+                    }
+                    None => true,
+                };
             if !possible {
                 items.remove(picked);
                 if self.work.is_spent() {
@@ -420,26 +434,48 @@ impl<'a, C: Choose> Drawing<'a, C> {
                 }
                 continue;
             }
-            // The item has a value that may be taken: all of those equally likely.
+            // All values of the item that may be taken are equally likely. An item
+            // without one is removed, which leaves the weights of the others.
+            let (mut failures, mut search_first) = (0, false);
             loop {
                 let index = self.choose.below(set.count());
                 let value = set.nth(index);
                 // The set can be wider than the ranges.
                 let listed = ranges.iter().any(|r| (r.low..=r.high).contains(&value));
                 let only = Domain::only(width, Some(value));
-                if listed && let Some((next, _)) = self.restricted(state, group, choice.expr, &only)
-                {
-                    self.mark_exclusions(before, &next, group, later);
+                let next = if !listed {
+                    None
+                } else if search_first {
+                    let found = self.restricted(state, group, choice.expr, &only);
+                    found.map(|(next, _)| next)
+                } else {
+                    self.required(state, choice.expr, &only)
+                };
+                if let Some(next) = next {
                     match self.one_after_another(before, &next, group, choices, later) {
-                        Drawn::NoSolution => {}
-                        drawn => return drawn,
+                        Drawn::NoSolution => search_first = true,
+                        drawn => {
+                            if drawn == Drawn::Done {
+                                self.mark_exclusions(before, &next, group, later);
+                            }
+                            return drawn;
+                        }
                     }
                 }
                 self.work.spend(1);
                 if self.work.is_spent() {
                     return self.give_up(state, group);
                 }
+                failures += 1;
+                if !proved && failures == MISSES {
+                    proved = true;
+                    let all = Domain::defined(set.clone());
+                    if self.restricted(state, group, choice.expr, &all).is_none() {
+                        break;
+                    }
+                }
             }
+            items.remove(picked);
         }
         Drawn::NoSolution
     }
@@ -493,15 +529,20 @@ impl<'a, C: Choose> Drawing<'a, C> {
             return Drawn::NoSolution;
         };
         self.work.spend(plan.build_cost());
+        let (mut failures, mut search_first) = (0, false);
         loop {
-            if let Some(next) = self.candidate(state, &plan, &rest) {
+            if let Some(next) = self.candidate(state, &plan, &rest, search_first) {
                 self.write(&next, plan.variables());
                 match self.next_steps(&next, &rest, choices) {
                     // The values just drawn cannot be completed after all.
-                    Drawn::NoSolution => {}
+                    Drawn::NoSolution => search_first = true,
                     Drawn::Done => return Drawn::Done,
                     Drawn::OutOfWork => return Drawn::OutOfWork,
                 }
+            }
+            failures += 1;
+            if failures == MISSES && self.has_none(state, &group.variables) {
+                return Drawn::NoSolution;
             }
             if self.work.is_spent() {
                 return self.give_up(state, group);
@@ -510,13 +551,14 @@ impl<'a, C: Choose> Drawing<'a, C> {
     }
 
     /// One try of a step: the narrowing with the values it drew for the variables of
-    /// `plan`, if the try did not miss and they are not proved to have no completion
-    /// in `rest`.
+    /// `plan`, if the try did not miss and narrowing does not rule them out, nor, with
+    /// `search_first`, the search of a completion in `rest`.
     pub(crate) fn candidate(
         &mut self,
         state: &Narrowed,
         plan: &Plan,
         rest: &[Expr],
+        search_first: bool,
     ) -> Option<Narrowed> {
         let found = plan.attempt(self.model, self.buffer, &mut self.choose);
         self.work.spend(plan.cost());
@@ -524,11 +566,11 @@ impl<'a, C: Choose> Drawing<'a, C> {
             return None;
         }
         let mut next = state.clone();
-        for (&variable, value) in plan.variables().iter().zip(plan.values(self.buffer)) {
-            let only = Domain::only(self.model.width(variable), Some(value));
-            next.require(self.model, variable, &only, &mut self.work)?;
-        }
-        (!matches!(self.search(&next, rest), Found::None)).then_some(next)
+        let model = self.model;
+        let drawn = plan.variables().iter().zip(plan.values(self.buffer));
+        let drawn = drawn.map(|(&v, value)| (v, Domain::only(model.width(v), Some(value))));
+        next.require_each(model, drawn, &mut self.work)?;
+        (!search_first || !self.has_none(&next, rest)).then_some(next)
     }
 
     /// The steps after one that left `state`, over the variables `rest`.
@@ -566,11 +608,16 @@ impl<'a, C: Choose> Drawing<'a, C> {
     /// The draw of `group` in one step, with its plan.
     fn planned(&mut self, state: &Narrowed, group: &Group, plan: &Plan) -> Drawn {
         self.work.spend(plan.build_cost());
+        let mut misses = 0;
         loop {
             let found = plan.attempt(self.model, self.buffer, &mut self.choose);
             self.work.spend(plan.cost());
             if found {
                 break;
+            }
+            misses += 1;
+            if misses == MISSES && self.has_none(state, &group.variables) {
+                return Drawn::NoSolution;
             }
             // Only after a miss, so a try that cannot miss is always made.
             if self.work.is_spent() {
@@ -728,6 +775,24 @@ impl<C> Drawing<'_, C> {
             Found::None => Some(true),
             Found::Unknown => None,
         }
+    }
+
+    /// Whether it is proved that the groups of `variables` have no solution.
+    fn has_none(&mut self, state: &Narrowed, variables: &[Expr]) -> bool {
+        matches!(self.search(state, variables), Found::None)
+    }
+
+    /// `state` with `expr` restricted to `allowed`, unless narrowing shows that there
+    /// is no solution then.
+    pub(crate) fn required(
+        &mut self,
+        state: &Narrowed,
+        expr: Expr,
+        allowed: &Domain,
+    ) -> Option<Narrowed> {
+        let mut next = state.clone();
+        next.require(self.model, expr, allowed, &mut self.work)?;
+        Some(next)
     }
 
     /// The search, with its share of the work of the call.
