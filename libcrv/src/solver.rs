@@ -7,18 +7,14 @@ use std::error::Error;
 use std::fmt;
 use std::ops::Deref;
 
-use crate::cache::{Cache, KEEP_LIMIT, Scratch, Store};
+use crate::budget::{Budget, DRAW_LIMIT};
+use crate::cache::{Cache, Found, KEEP_LIMIT, Store};
 use crate::join::{Joined, join};
 use crate::model::{BlockId, ConstraintId, Model};
-use crate::random::RandomSource;
+use crate::prepare::{Prepared, Scratch};
+use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
-
-/// The [`Work`](crate::narrow::Work) after which a call stops: narrowing's rule
-/// applications, the tables of sum steps and [`Plan::cost`](crate::draw::Plan::cost)
-/// for each try. The rest of planning is not charged. It bounds the time of a call
-/// that finds no solution. Each component of a problem is narrowed with this much as
-/// its own budget.
-pub(crate) const WORK_LIMIT: u64 = 200_000;
+use crate::steps::{Drawing, Drawn};
 
 /// Why [`Solver::solve`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +32,13 @@ pub enum SolveError {
         /// The number of the part in the call, from 0.
         part: usize,
         /// The block of that part's model with an ordering on the cycle.
+        block: BlockId,
+    },
+    /// The condition of a `disable soft` is an error.
+    InvalidDisable {
+        /// The number of the part in the call, from 0.
+        part: usize,
+        /// The block of that part's model that has the `disable soft`.
         block: BlockId,
     },
     /// No solution was found within the limit of work, and none was ruled out.
@@ -56,6 +59,11 @@ impl fmt::Display for SolveError {
                 "the variable ordering of block {} of part {part} is circular",
                 block.index()
             ),
+            SolveError::InvalidDisable { part, block } => write!(
+                f,
+                "the condition of a disable soft in block {} of part {part} is an error",
+                block.index()
+            ),
             SolveError::LimitReached => {
                 f.write_str("no solution was found within the limit of work")
             }
@@ -72,7 +80,13 @@ pub struct Solution<'a> {
     /// The values.
     pub values: &'a [u64],
     /// Whether the values may be drawn with other probabilities than the variable
-    /// orderings and distributions ask for. They are legal in any case.
+    /// orderings and distributions ask for, or a soft constraint was dropped without
+    /// a proof that it cannot be kept. They are legal in any case.
+    ///
+    /// Distributions that are taken one after the other, being too large to fit
+    /// together, set it only if an item of a later one that was possible by itself was
+    /// excluded by the earlier choices. Within an item, values can then be uneven
+    /// without it.
     pub approximate: bool,
 }
 
@@ -179,12 +193,12 @@ impl Solver {
                 values: part.values,
                 enabled: part.enabled,
             };
-            let approximate = cache.solve(
-                model,
+            let found = cache.find(model, request, &mut self.store, &mut self.scratch);
+            let approximate = draw(
+                &found,
                 request,
                 random,
-                &mut self.store,
-                &mut self.scratch,
+                &mut self.scratch.buffer,
                 &mut self.solution,
             )?;
             return Ok(approximate.map(|approximate| Solution {
@@ -208,16 +222,15 @@ impl Solver {
             values: &self.values,
             enabled: &self.enabled,
         };
-        let approximate = cache
-            .solve(
-                &joined.model,
-                request,
-                random,
-                &mut self.store,
-                &mut self.scratch,
-                &mut self.joint,
-            )
-            .map_err(|error| in_parts(error, &self.models, parts))?;
+        let found = cache.find(&joined.model, request, &mut self.store, &mut self.scratch);
+        let approximate = draw(
+            &found,
+            request,
+            random,
+            &mut self.scratch.buffer,
+            &mut self.joint,
+        )
+        .map_err(|error| in_parts(error, &self.models, parts))?;
         self.solution.clear();
         if approximate.is_some() {
             let joint = joined.variables.iter().map(|&number| self.joint[number]);
@@ -326,8 +339,114 @@ fn in_parts(error: SolveError, models: &[(Model, Cache)], parts: &[Part]) -> Sol
             let block = BlockId(number);
             SolveError::CircularOrder { part, block }
         }
+        SolveError::InvalidDisable { block, .. } => {
+            let (part, number) = find(block.index(), Model::blocks);
+            let block = BlockId(number);
+            SolveError::InvalidDisable { part, block }
+        }
         SolveError::LimitReached => error,
     }
+}
+
+/// Writes a solution of a prepared call into `solution` and returns whether the
+/// probabilities are approximate; `None` if there is no solution. The part that an
+/// error names is 0.
+fn draw(
+    found: &Found,
+    request: Request,
+    random: &mut impl RandomSource,
+    buffer: &mut Vec<Option<u64>>,
+    solution: &mut Vec<u64>,
+) -> Result<Option<bool>, SolveError> {
+    let model = found.model;
+    let outcomes = found.prepared();
+    // Of the errors and the proofs that there is no solution, the first in this order
+    // counts, whichever component it is from: a `disable soft` with an error, an
+    // invalid constraint, a circular order, a constraint that is false, an invalid
+    // weight or bound, narrowing.
+    let disable = outcomes.clone().filter_map(|prepared| match prepared {
+        Prepared::InvalidDisable(at) => Some(*at),
+        _ => None,
+    });
+    if let Some(at) = disable.min() {
+        let block = model.disables()[at].block;
+        return Err(SolveError::InvalidDisable { part: 0, block });
+    }
+    let first = |of: fn(&Prepared) -> Option<ConstraintId>| {
+        let invalid = outcomes.clone().filter_map(of);
+        let constraint = invalid.min_by_key(|constraint| constraint.index())?;
+        Some(SolveError::InvalidConstraint {
+            part: 0,
+            constraint,
+        })
+    };
+    if let Some(error) = first(|prepared| match prepared {
+        Prepared::Invalid(constraint) => Some(*constraint),
+        _ => None,
+    }) {
+        return Err(error);
+    }
+    let heights = match found.heights {
+        Ok(heights) => heights,
+        Err(block) => {
+            let block = *block;
+            return Err(SolveError::CircularOrder { part: 0, block });
+        }
+    };
+    if outcomes
+        .clone()
+        .any(|prepared| matches!(prepared, Prepared::False))
+    {
+        return Ok(None);
+    }
+    if let Some(error) = first(|prepared| match prepared {
+        Prepared::InvalidWeight(constraint) => Some(*constraint),
+        _ => None,
+    }) {
+        return Err(error);
+    }
+    // What preparing took, for every component before any is drawn.
+    let mut work = Budget::new(DRAW_LIMIT);
+    let mut approximate = false;
+    for prepared in outcomes.clone() {
+        let Prepared::Open(open) = prepared else {
+            return Ok(None);
+        };
+        work.spend(open.work);
+        approximate |= open.approximate;
+    }
+
+    solution.clear();
+    let given = request.values.iter().map(|&value| match value {
+        Value::Known(value) => value,
+        // Drawing writes the random ones.
+        Value::Random | Value::Error => 0,
+    });
+    solution.extend(given);
+    if buffer.len() < model.nodes().len() {
+        buffer.resize(model.nodes().len(), None);
+    }
+    let mut drawing = Drawing {
+        model,
+        heights,
+        approximate,
+        first: None,
+        choose: Uniform::new(random),
+        work,
+        buffer,
+        solution,
+    };
+    for prepared in outcomes {
+        let Prepared::Open(open) = prepared else {
+            unreachable!("every component has a problem to draw");
+        };
+        match drawing.component(open) {
+            Drawn::Done => {}
+            Drawn::NoSolution => return Ok(None),
+            Drawn::OutOfWork => return Err(SolveError::LimitReached),
+        }
+    }
+    Ok(Some(drawing.approximate))
 }
 
 #[cfg(test)]

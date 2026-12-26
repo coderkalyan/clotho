@@ -31,17 +31,30 @@ pub(crate) struct Choice {
     pub(crate) constraint: ConstraintId,
     /// What the weights are on.
     pub(crate) expr: Expr,
-    /// The condition under which they apply, if it depends on random variables.
-    pub(crate) guard: Option<Expr>,
-    /// The weights and bounds that depend on random variables.
-    pub(crate) random: Vec<Expr>,
+    /// What has to have a value before the weights can act: first the condition, if
+    /// `guarded`, then the weights and bounds that depend on random variables.
+    pub(crate) inputs: Vec<Expr>,
+    pub(crate) guarded: bool,
     /// The items with a weight above 0, unless some depend on random variables.
     pub(crate) items: Option<Vec<Item>>,
-    /// The numbers of the random variables that `expr`, `guard` and `random` are
-    /// computed from, ascending.
+    /// The numbers of the random variables that `expr` is computed from, ascending.
     pub(crate) variables: Vec<usize>,
-    pub(crate) guard_variables: Vec<usize>,
-    pub(crate) random_variables: Vec<usize>,
+    /// The height of the step in which the expression is complete.
+    pub(crate) step: usize,
+    /// Whether an input is solved after that step.
+    pub(crate) later_inputs: bool,
+}
+
+impl Choice {
+    /// The condition under which the weights apply, if it depends on random variables.
+    pub(crate) fn guard(&self) -> Option<Expr> {
+        self.guarded.then(|| self.inputs[0])
+    }
+
+    /// The weights and bounds that depend on random variables.
+    pub(crate) fn random(&self) -> &[Expr] {
+        &self.inputs[usize::from(self.guarded)..]
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -60,10 +73,15 @@ pub(crate) fn choices(
     request: Request,
     dists: &[usize],
     values: &[Value],
+    dropped: &[bool],
+    heights: &[usize],
 ) -> Result<(Vec<Choice>, bool), InvalidConstraint> {
     let mut choices = Vec::new();
     let mut rounded = false;
     for dist in dists.iter().map(|&at| &model.dists()[at]) {
+        if dropped[dist.constraint.index()] {
+            continue;
+        }
         let guard = match dist.guard.map(|guard| (guard, values[guard.index()])) {
             Some((_, Value::Known(0))) => continue,
             // An error here is one of the constraint itself.
@@ -101,15 +119,25 @@ pub(crate) fn choices(
             variables.retain(|&number| request.values[number] == Value::Random);
             variables
         };
+        let height = |variables: &[usize]| {
+            let heights = variables
+                .iter()
+                .map(|&v| heights.get(v).copied().unwrap_or(0));
+            heights.min()
+        };
+        let variables = below(&[dist.expr]);
+        let step = height(&variables).unwrap_or(0);
+        let inputs: Vec<Expr> = guard.into_iter().chain(random).collect();
+        let later_inputs = height(&below(&inputs)).is_some_and(|after| after < step);
         choices.push(Choice {
             constraint: dist.constraint,
             expr: dist.expr,
-            guard,
+            inputs,
+            guarded: guard.is_some(),
             items: weights,
-            variables: below(&[dist.expr]),
-            guard_variables: below(guard.as_slice()),
-            random_variables: below(&random),
-            random,
+            variables,
+            step,
+            later_inputs,
         });
     }
     Ok((choices, rounded))
@@ -197,7 +225,7 @@ pub(crate) fn round(items: &mut [Item]) -> bool {
     rounded
 }
 
-fn variables_below(model: &Model, exprs: &[Expr]) -> Vec<usize> {
+pub(crate) fn variables_below(model: &Model, exprs: &[Expr]) -> Vec<usize> {
     let mut seen = vec![false; exprs.iter().map(|e| e.index() + 1).max().unwrap_or(0)];
     let mut pending = exprs.to_vec();
     let mut variables = Vec::new();

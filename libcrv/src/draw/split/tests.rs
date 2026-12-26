@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::budget::SPLIT_LIMIT;
 use crate::draw::tests::{Fraction, check_tree, walk};
 use crate::model::{Model, ModelBuilder};
 use crate::reference::{Problem, group_solutions, require};
@@ -21,11 +22,12 @@ fn narrow(model: &Model, request: Request) -> Option<Narrowed> {
     let Ok(Settled::Open {
         values,
         constraints,
+        ..
     }) = settle(model, request)
     else {
         return None;
     };
-    Narrowed::new(model, &values, &constraints, &mut Work::default())
+    Narrowed::new(model, &values, &constraints, &mut Budget::default())
 }
 
 fn narrow_random(model: &Model) -> Option<Narrowed> {
@@ -94,7 +96,7 @@ fn force(splitter: &mut Splitter, splits: usize) {
         if at == splitter.split.parts.len() {
             break;
         }
-        splitter.split_leaf(at, &mut Work::default());
+        splitter.split_leaf(at, &mut Budget::default());
     }
 }
 
@@ -107,7 +109,7 @@ fn attempt(
 ) -> Option<Vec<u64>> {
     let mut buffer = vec![None; model.nodes().len()];
     let mut solution = vec![0; model.variables().len()];
-    let mut work = Work::default();
+    let mut work = Budget::default();
     split
         .attempt(model, &mut buffer, choose, &mut solution, &mut work)
         .ok()?;
@@ -307,7 +309,14 @@ fn split_of(model: &Model, limit: u64) -> (Narrowed, Group, Plan, Outcome) {
     let narrowed = narrow_random(model).expect("narrowing proves nothing");
     let group = narrowed.groups(model).swap_remove(0);
     let plan = Plan::new(model, &narrowed, &group).expect("values to draw");
-    let outcome = Split::of(model, &narrowed, &group, &plan, &mut Work::new(limit));
+    let outcome = Split::of(
+        model,
+        &narrowed,
+        &group,
+        &plan,
+        &mut Budget::new(limit),
+        groups_of_box,
+    );
     (narrowed, group, plan, outcome)
 }
 
@@ -434,4 +443,63 @@ fn children_of_far_apart_weights_keep_their_shares() {
         shift: 100,
     };
     assert_eq!(branches[1].coin, coin);
+}
+
+/// A flag and a wide index say which of a few small regions an address is in: with
+/// the flag 1 the index is 0 and the address is outside all regions, else it is in
+/// the region at the index. Halving the address or the index leaves both kinds open;
+/// the flag, which has few values, decides which constraints hold.
+fn regions() -> Model {
+    let mut m = ModelBuilder::new();
+    let address = m.variable(width(32)).expr();
+    let index = m.variable(width(32)).expr();
+    let flag = m.variable(width(1)).expr();
+    let number = |m: &mut ModelBuilder, value: u64| m.constant(width(32), value);
+    let end = number(&mut m, 1 << 21);
+    let below = m.less(address, end);
+    require(&mut m, below);
+    let zero = number(&mut m, 0);
+    let is_zero = m.equal(index, zero);
+    let ten = number(&mut m, 10);
+    let listed = m.less(index, ten);
+    let mut start = number(&mut m, 9 << 15);
+    let mut outside = is_zero;
+    for region in 0..10 {
+        let first = number(&mut m, region << 15);
+        let last = number(&mut m, (region << 15) + 511);
+        let after = m.less(last, address);
+        let before = m.less(address, first);
+        let apart = m.logical_or(after, before);
+        outside = m.logical_and(outside, apart);
+        let at = number(&mut m, region);
+        let here = m.equal(index, at);
+        start = m.select(here, first, start);
+    }
+    let length = number(&mut m, 512);
+    let limit = m.add(start, length);
+    let from = m.less_equal(start, address);
+    let to = m.less(address, limit);
+    let within = m.logical_and(from, to);
+    let inside = m.logical_and(listed, within);
+    let none = m.constant(width(1), 0);
+    let chosen = m.equal(flag, none);
+    let constraint = m.select(chosen, inside, outside);
+    require(&mut m, constraint);
+    m.finish().unwrap()
+}
+
+#[test]
+fn a_variable_with_few_values_is_split_first() {
+    let model = regions();
+    let (_, group, _, outcome) = split_of(&model, SPLIT_LIMIT);
+    let Outcome::Split(split) = outcome else {
+        panic!("not split");
+    };
+    let mut stream = SplitMix64(1);
+    let mut random = move || stream.next();
+    let mut choose = Uniform::new(&mut random);
+    let hits = (0..1000)
+        .filter(|_| attempt(&model, &group, &split, &mut choose).is_some())
+        .count();
+    assert!(hits > 100, "{hits}");
 }

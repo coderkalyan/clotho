@@ -180,6 +180,68 @@ fn products_and_large_sums_are_solved() {
     }
 }
 
+/// `a` a power of two or 0, which values drawn one by one almost never are, and
+/// `a <= b`: drawn by a split, also as the first step of `solve a before b`. So no
+/// call is approximate, `a` has each of its 33 values equally often, and a solver
+/// that has kept the split draws what a new one does.
+#[test]
+fn a_split_group_is_drawn_exactly_and_the_same_from_a_kept_split() {
+    for ordered in [false, true] {
+        let word = width(32);
+        let mut m = ModelBuilder::new();
+        let [a, b] = [(); 2].map(|()| m.variable(word));
+        let one = m.constant(word, 1);
+        let below = m.subtract(a.expr(), one);
+        let and = m.and(a.expr(), below);
+        let zero = m.constant(word, 0);
+        let power = m.equal(and, zero);
+        let block = m.block();
+        m.constraint(block, power);
+        let at_most = m.less_equal(a.expr(), b.expr());
+        m.constraint(block, at_most);
+        if ordered {
+            m.solve_before(block, &[a], &[b]);
+        }
+        let model = m.finish().unwrap();
+        let request = Request {
+            values: &[Value::Random; 2],
+            enabled: &[true],
+        };
+        let mut kept = One::new(model.clone());
+        let mut random = seeded(1);
+        // The same words, for solvers that have kept nothing.
+        let mut twin = seeded(1);
+        let mut counts = BTreeMap::new();
+        // Without the order, a value of `a` has as many solutions as there are values
+        // of `b` from it on, so only the ordered draws are counted.
+        let draws = if ordered { 1650 } else { 20 };
+        let solve = |solver: &mut One, random: &mut _| {
+            let drawn = solver.solve(request, random).expect("within the limit");
+            let drawn = drawn.expect("there are solutions");
+            assert!(!drawn.approximate);
+            drawn.to_vec()
+        };
+        for call in 0..draws {
+            let drawn = solve(&mut kept, &mut random);
+            assert!(model.accepts(&drawn), "{drawn:?}");
+            if call < 5 {
+                assert_eq!(solve(&mut One::new(model.clone()), &mut twin), drawn);
+            }
+            *counts.entry(drawn[0]).or_insert(0u32) += 1;
+        }
+        if ordered {
+            assert_eq!(counts.len(), 33);
+            let expected = f64::from(draws) / 33.0;
+            let statistic: f64 = counts
+                .values()
+                .map(|&count| (f64::from(count) - expected).powi(2) / expected)
+                .sum();
+            // Exceeded by a chi-square variable of 32 degrees of freedom once in 10^6.
+            assert!(statistic < 90.0, "{statistic}");
+        }
+    }
+}
+
 #[test]
 fn solutions_of_two_groups_are_equally_likely() {
     let mut m = ModelBuilder::new();
@@ -487,14 +549,16 @@ fn wide_uniform_values_are_exact() {
     assert_eq!(wide(&[1 << 63, (1 << 63) - 1]), count - 1);
 }
 
-/// Each `x` has one `y` for which the product is right, if `x` is odd, so plain draws
-/// hit a solution with probability 2^-65. A solver that finds one is right too, but
+/// The only solutions are the two prime factors in either order, so plain draws hit
+/// one with probability 2^-63. A solver that finds one is right too, but
 /// there is one, so `None` is not.
 #[test]
 fn problem_beyond_plain_draws_reaches_the_limit() {
     let mut m = ModelBuilder::new();
-    let x = m.variable(width(64)).expr();
-    let y = m.variable(width(64)).expr();
+    let [x, y] = [(); 2].map(|()| {
+        let factor = m.variable(width(32)).expr();
+        m.zero_extend(factor, width(64))
+    });
     let product = m.multiply(x, y);
     let number = 1_073_741_789 * 1_073_741_827;
     let target = m.constant(width(64), number);

@@ -42,8 +42,6 @@
 
 mod computed;
 mod direct;
-// Nothing but its tests calls it until what is kept of a group can be a split.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) mod split;
 
 use std::borrow::Cow;

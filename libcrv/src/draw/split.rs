@@ -34,15 +34,13 @@ use std::cmp::Reverse;
 use smallvec::SmallVec;
 
 use super::Plan;
+use crate::budget::Budget;
 use crate::model::{Expr, Model, Node};
-use crate::narrow::{Group, Narrowed, Work};
+use crate::narrow::{Group, Narrowed};
 use crate::random::{Choose, SplitMix64, Uniform};
 use crate::rules::Domain;
+use crate::search::keep_of;
 use crate::set::Set;
-
-/// The most [`Work`] that splitting the groups of one component uses: narrowing,
-/// building plans, tries and the size of what is made.
-pub(crate) const SPLIT_LIMIT: u64 = 100_000;
 
 /// The work of tries of the unsplit plan without enough hits after which it is split.
 const TRIGGER: u64 = 4_000;
@@ -56,6 +54,17 @@ const FEW: u128 = 16;
 
 /// The seed of the stream of the tries that splitting makes.
 const SEED: u64 = 0x5917_7e11_b0c5_2d6f;
+
+/// The groups of a box that are over some of `variables`, ascending, which were in
+/// one group before the box was narrowed: what a leaf of the box draws.
+pub(crate) type GroupsOfBox = fn(&Model, &Narrowed, &[Expr]) -> Vec<Group>;
+
+/// [`GroupsOfBox`] for a draw of all the variables of a group in one step.
+pub(crate) fn groups_of_box(model: &Model, next: &Narrowed, variables: &[Expr]) -> Vec<Group> {
+    let mut groups = next.groups(model);
+    keep_of(&mut groups, variables);
+    groups
+}
 
 /// What splitting a group gives.
 pub(crate) enum Outcome {
@@ -220,19 +229,20 @@ fn number(model: &Model, variable: Expr) -> usize {
 }
 
 impl Split {
-    /// Splits `group`, one of `narrowed.groups(model)`, of which `plan` is the plan,
-    /// if tries of the plan hit too rarely. All that it does is spent from `work`.
+    /// Splits `group`, of which `plan` is the plan, if tries of the plan hit too
+    /// rarely; `groups_of` gives the groups of its boxes. All that it does is spent
+    /// from `work`.
     pub(crate) fn of(
         model: &Model,
         narrowed: &Narrowed,
         group: &Group,
         plan: &Plan,
-        work: &mut Work,
+        work: &mut Budget,
+        groups_of: GroupsOfBox,
     ) -> Outcome {
         let mut buffer = vec![None; model.nodes().len()];
         let mut stream = SplitMix64(SEED);
-        let mut random = move || stream.next();
-        let mut choose = Uniform::new(&mut random);
+        let mut choose = Uniform::new(&mut stream);
         let mut hits = 0;
         let mut spent = 0;
         while spent < TRIGGER {
@@ -248,6 +258,7 @@ impl Split {
         }
 
         let mut splitter = Splitter::new(model, narrowed, group, plan.clone(), 64);
+        splitter.groups_of = groups_of;
         let plain = splitter.split.parts[0].weight;
         // Every variable of the model has a number below the number of expressions.
         let mut solution = vec![0; model.nodes().len()];
@@ -286,7 +297,7 @@ impl Split {
         buffer: &mut [Option<u64>],
         choose: &mut impl Choose,
         solution: &mut [u64],
-        work: &mut Work,
+        work: &mut Budget,
     ) -> Result<(), Miss> {
         // The parts still to be tried.
         let mut pending: SmallVec<[usize; 16]> = SmallVec::from_slice(&[0]);
@@ -348,6 +359,7 @@ struct Splitter<'a> {
     parents: Vec<usize>,
     /// The bits of the mantissas.
     bits: u32,
+    groups_of: GroupsOfBox,
 }
 
 impl<'a> Splitter<'a> {
@@ -364,6 +376,7 @@ impl<'a> Splitter<'a> {
             split: Split { parts: Vec::new() },
             parents: Vec::new(),
             bits,
+            groups_of: groups_of_box,
         };
         let open = Some(Box::new((narrowed.clone(), group.clone())));
         let plan = Box::new(plan);
@@ -440,7 +453,7 @@ impl<'a> Splitter<'a> {
     }
 
     /// Halves the set of one variable of a leaf, which makes it an or node.
-    fn split_leaf(&mut self, at: usize, work: &mut Work) {
+    fn split_leaf(&mut self, at: usize, work: &mut Budget) {
         let model = self.model;
         let Kind::Leaf { plan, open } = &self.split.parts[at].kind else {
             unreachable!("only a leaf misses by its plan");
@@ -473,6 +486,9 @@ impl<'a> Splitter<'a> {
         let halves = [(low, below), (below + 1, high)]
             .map(|(from, to)| Domain::defined(set.intersect(&Set::range(width, from, to))));
         let boxes = halves.map(|half| {
+            // Copying the box and finding its groups take time in proportion to it,
+            // whatever the rules that run.
+            work.spend(narrowed.len() as u64);
             let mut next = narrowed.clone();
             next.require(model, variable, &half, work)?;
             Some(next)
@@ -505,16 +521,10 @@ impl<'a> Splitter<'a> {
         parent: usize,
         next: &Narrowed,
         variables: &[Expr],
-        work: &mut Work,
+        work: &mut Budget,
     ) -> Option<usize> {
         let model = self.model;
-        let mut groups = next.groups(model);
-        groups.retain(|group| {
-            let first = group.variables[0].index();
-            variables
-                .binary_search_by_key(&first, |v| v.index())
-                .is_ok()
-        });
+        let groups = (self.groups_of)(model, next, variables);
         let fixed: Vec<(usize, u64)> = variables
             .iter()
             .filter_map(|&v| Some((number(model, v), next.decided(v)??)))

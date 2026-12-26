@@ -17,8 +17,8 @@ impl<F: FnMut() -> u64> RandomSource for F {
     }
 }
 
-/// The splitmix64 generator: a stream of its own for decisions that must not depend
-/// on the source of a call.
+/// The splitmix64 generator from a fixed seed, for draws whose outcome has to be a
+/// property of the problem.
 pub(crate) struct SplitMix64(pub(crate) u64);
 
 impl SplitMix64 {
@@ -28,6 +28,12 @@ impl SplitMix64 {
         mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         mixed ^ (mixed >> 31)
+    }
+}
+
+impl RandomSource for SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.next()
     }
 }
 

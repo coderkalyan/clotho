@@ -85,21 +85,26 @@
 //! can be one of an earlier part ([`Link`]): the constraints of `randomize() with`
 //! are a model of their own.
 
+mod budget;
 mod bytes;
 mod cache;
 mod dist;
 mod draw;
 mod evaluate;
 mod join;
+mod linked;
 mod model;
 mod narrow;
+mod prepare;
 mod random;
 #[cfg(test)]
 mod reference;
 mod request;
 mod rules;
+mod search;
 mod set;
 mod settle;
+mod soft;
 mod solver;
 mod steps;
 mod width;
