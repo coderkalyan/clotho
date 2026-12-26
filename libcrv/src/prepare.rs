@@ -7,14 +7,20 @@
 //! None of it takes the caller's random words, so that it is the same however often it
 //! is done, and can be kept (see [`cache`](crate::cache)).
 
-use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
+use crate::budget::{Budget, DRAW_LIMIT, GUIDED_FIRST_LIMIT, PROBE_LIMIT, SPLIT_LIMIT};
+use crate::guided;
 use crate::model::{BlockId, ConstraintId, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::Plan;
 use crate::plan::split::{Outcome, Split, groups_of_box};
+use crate::random::{SplitMix64, Uniform};
 use crate::request::{Request, Value};
 use crate::settle::{self, Unsettled, Within, settle_within};
-use crate::steps::{self, Drawing, is_ordered};
+use crate::solver::Approximation;
+use crate::steps::{self, Drawing, Drawn, is_ordered};
+
+/// The seed of the stream of the exact tries of preparing.
+const PROBE_SEED: u64 = 0x2b99_2ddf_a232_49d6;
 
 /// What preparing and drawing work in, kept to reuse the allocations.
 #[derive(Clone, Debug, Default)]
@@ -328,6 +334,7 @@ impl FirstStep {
         let drawing = Drawing {
             model,
             heights,
+            inexact: Approximation::default(),
             choose: (),
             work: Budget::new(DRAW_LIMIT),
             buffer,
@@ -369,9 +376,12 @@ pub(crate) enum GroupPlan {
     /// A group drawn in one step, with its plan.
     Plain(Plan, Group),
     /// A group drawn in one step whose plan hits too rarely, split.
-    Split(Box<Split>),
+    Split(Box<Split>, Group),
     /// A group that orderings solve in steps.
     Stepped(Group, FirstStep),
+    /// A group drawn in one step for which the exact tries of preparing did not
+    /// succeed, so that calls make none, and whether guided descents end for it.
+    Approximate(Group, bool),
 }
 
 /// Prepares a component for a call with these values.
@@ -468,12 +478,63 @@ impl Ready {
             buffers,
             &mut splitting,
         );
+        probe(
+            model,
+            request,
+            heights,
+            &narrowed,
+            &mut groups,
+            &mut scratch.buffer,
+        );
         Prepared::Ready(Box::new(Ready {
             work: work.used() + splitting.used(),
             decided,
             groups,
             narrowed,
         }))
+    }
+}
+
+/// Draws each split group once with random words of a fixed seed, and makes those
+/// for which that fails [`GroupPlan::Approximate`]. So no call pays for tries that are
+/// unlikely to succeed, and what calls do stays a property of the problem. A group
+/// solved in steps is not one of them: whether its later steps succeed depends on the
+/// values that a call draws first, and those keep their order.
+fn probe(
+    model: &Model,
+    request: Request,
+    heights: &[usize],
+    narrowed: &Narrowed,
+    groups: &mut [GroupPlan],
+    buffer: &mut [Option<u64>],
+) {
+    // A component of many has its values copied only if it has a use for them.
+    if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Split(..))) {
+        return;
+    }
+    let mut solution = known_values(request);
+    let mut stream = SplitMix64(PROBE_SEED);
+    for plan in groups {
+        let GroupPlan::Split(_, group) = plan else {
+            continue;
+        };
+        let group = group.clone();
+        let mut drawing = Drawing {
+            model,
+            heights,
+            inexact: Approximation::default(),
+            choose: Uniform::new(&mut stream),
+            work: Budget::probe(PROBE_LIMIT),
+            buffer,
+            solution: &mut solution,
+        };
+        if drawing.planned_group(narrowed, plan) != Drawn::OutOfWork {
+            continue;
+        }
+        let mut budget = Budget::new(GUIDED_FIRST_LIMIT);
+        let choose = &mut drawing.choose;
+        let descents = guided::draw(model, narrowed, &group.variables, &mut budget, choose);
+        *plan = GroupPlan::Approximate(group, descents.is_some());
     }
 }
 
@@ -502,7 +563,7 @@ fn plain(
     );
     match outcome {
         Outcome::Keep => Some(GroupPlan::Plain(plan, group)),
-        Outcome::Split(split) => Some(GroupPlan::Split(Box::new(split))),
+        Outcome::Split(split) => Some(GroupPlan::Split(Box::new(split), group)),
         Outcome::NoSolution => None,
     }
 }

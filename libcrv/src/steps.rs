@@ -24,10 +24,15 @@
 //! completed, however that is found out, so the distribution is the same as if each
 //! one were searched first. Once one has turned out to have no completion, the step
 //! searches each further one first.
+//!
+//! Where the tries of a step use up the work of the call, the values of the earlier
+//! steps stay, and the step takes a solution that the search finds with them, which
+//! is legal but not drawn with the probabilities asked for.
 
 use std::borrow::Cow;
 
-use crate::budget::{Budget, SEARCH_SHARE};
+use crate::budget::{Budget, FINAL_LIMIT, GUIDED_FIRST_LIMIT, RANDOM_SEARCH_LIMIT, SEARCH_SHARE};
+use crate::guided;
 use crate::model::{BlockId, Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::plan::Plan;
@@ -36,7 +41,8 @@ use crate::prepare::{FirstStep, GroupPlan, Ready};
 use crate::random::Choose;
 use crate::request::{Request, Value};
 use crate::rules::Domain;
-use crate::search::{Found, keep_of, search};
+use crate::search::{Found, keep_of, search, search_random};
+use crate::solver::Approximation;
 
 /// The orderings that count in a call, as pairs of variable numbers with the block
 /// that says so: those of the enabled blocks in which both variables are random
@@ -126,6 +132,7 @@ pub(crate) struct Drawing<'a, C> {
     pub(crate) model: &'a Model,
     /// [`heights`] of the call.
     pub(crate) heights: &'a [usize],
+    pub(crate) inexact: Approximation,
     pub(crate) choose: C,
     pub(crate) work: Budget,
     pub(crate) buffer: &'a mut [Option<u64>],
@@ -155,8 +162,11 @@ impl<C: Choose> Drawing<'_, C> {
     pub(crate) fn planned_group(&mut self, state: &Narrowed, plan: &GroupPlan) -> Drawn {
         match plan {
             GroupPlan::Plain(plan, group) => self.planned(state, group, plan),
-            GroupPlan::Split(split) => self.split_draw(split),
-            GroupPlan::Stepped(group, first) => self.steps(state, group, first),
+            GroupPlan::Split(split, group) => self.split_draw(state, group, split),
+            GroupPlan::Approximate(group, descents) => {
+                self.approximate_draw(state, group, *descents)
+            }
+            GroupPlan::Stepped(group, first) => self.group(state, group, first),
         }
     }
 
@@ -209,7 +219,7 @@ impl<C: Choose> Drawing<'_, C> {
                 return Drawn::NoSolution;
             }
             if self.work.is_spent() {
-                return Drawn::OutOfWork;
+                return self.give_up(state, group);
             }
         }
     }
@@ -310,15 +320,15 @@ impl<C: Choose> Drawing<'_, C> {
             }
             // Only after a miss, so a try that cannot miss is always made.
             if self.work.is_spent() {
-                return Drawn::OutOfWork;
+                return self.give_up(state, group);
             }
         }
         self.take(plan);
         Drawn::Done
     }
 
-    /// The draw of a group in one step, with its split.
-    fn split_draw(&mut self, split: &Split) -> Drawn {
+    /// The draw of `group` in one step, with its split.
+    fn split_draw(&mut self, state: &Narrowed, group: &Group, split: &Split) -> Drawn {
         loop {
             let found = split.attempt(
                 self.model,
@@ -331,8 +341,99 @@ impl<C: Choose> Drawing<'_, C> {
                 return Drawn::Done;
             }
             if self.work.is_spent() {
-                return Drawn::OutOfWork;
+                return self.give_up(state, group);
             }
+        }
+    }
+
+    /// Writes into the solution values for the variables of `group`, one of
+    /// `state.groups(model)`, in the steps that the orderings give.
+    fn group(&mut self, state: &Narrowed, group: &Group, first: &FirstStep) -> Drawn {
+        match self.steps(state, group, first) {
+            // A step found neither a solution for the values of the earlier ones nor
+            // a proof that there is none, so as a last resort those are given up.
+            Drawn::OutOfWork => self
+                .all_at_once(state, group)
+                .unwrap_or_else(|| self.give_up(state, group)),
+            drawn => drawn,
+        }
+    }
+
+    /// Takes for `group` a guided draw, where drawing gives up, and if that finds
+    /// none, a solution that the search finds: with random values, or as a last
+    /// resort with the least ones, which find one where few values can be taken. The
+    /// values that `state` has from earlier steps stay.
+    fn give_up(&mut self, state: &Narrowed, group: &Group) -> Drawn {
+        if self.work.is_probe() {
+            return Drawn::OutOfWork;
+        }
+        // Where an order makes values hard to complete, drawing without it is by
+        // far the cheapest way to a solution.
+        if is_ordered(self.model, self.heights, group)
+            && let Some(drawn) = self.all_at_once(state, group)
+        {
+            return drawn;
+        }
+        self.approximate_draw(state, group, true)
+    }
+
+    /// A solution of `group` drawn in one step, without its orderings and weights and
+    /// so marked as approximate; `None` if a few tries find none.
+    fn all_at_once(&mut self, state: &Narrowed, group: &Group) -> Option<Drawn> {
+        let plan = Plan::new(self.model, state, group)?;
+        let mut budget = Budget::new(SEARCH_SHARE);
+        while !budget.is_spent() {
+            budget.spend(plan.cost());
+            if plan.attempt(self.model, self.buffer, &mut self.choose) {
+                self.work.spend(budget.used());
+                self.take(&plan);
+                self.inexact.mark(Approximation::GAVE_UP);
+                return Some(Drawn::Done);
+            }
+        }
+        self.work.spend(budget.used());
+        None
+    }
+
+    /// Values that are not drawn exactly: by guided descents unless `descents` is
+    /// false, else by search.
+    fn approximate_draw(&mut self, state: &Narrowed, group: &Group, descents: bool) -> Drawn {
+        let variables = &group.variables;
+        let guided = descents.then(|| {
+            let mut budget = Budget::new(GUIDED_FIRST_LIMIT);
+            let found = guided::draw(self.model, state, variables, &mut budget, &mut self.choose);
+            self.work.spend(budget.used());
+            found
+        });
+        let guided = guided.flatten();
+        let found = match guided {
+            Some(next) => Found::Solution(next),
+            None => {
+                let mut budget = Budget::new(RANDOM_SEARCH_LIMIT);
+                let choose = &mut self.choose;
+                let mut found = search_random(self.model, state, variables, &mut budget, choose);
+                self.work.spend(budget.used());
+                if matches!(found, Found::Unknown) {
+                    let mut budget = Budget::new(FINAL_LIMIT);
+                    found = search(self.model, state, variables, &mut budget);
+                    self.work.spend(budget.used());
+                }
+                found
+            }
+        };
+        match found {
+            Found::Solution(found) => {
+                self.inexact.mark(Approximation::GAVE_UP);
+                for &variable in variables {
+                    let number = number(self.model, variable);
+                    let values = &found.domain(variable).values;
+                    // What nothing is left to check of can be any of its values.
+                    self.solution[number] = values.nth(self.choose.below(values.count()));
+                }
+                Drawn::Done
+            }
+            Found::None => Drawn::NoSolution,
+            Found::Unknown => Drawn::OutOfWork,
         }
     }
 }

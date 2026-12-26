@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
+use std::ops::Deref;
 
 use crate::budget::{Budget, DRAW_LIMIT};
 use crate::cache::{Cache, KEEP_LIMIT, PreparedCall, Store};
@@ -60,6 +61,54 @@ impl fmt::Display for SolveError {
 }
 
 impl Error for SolveError {}
+
+/// The values that a call found, as [`Solver::solve`] orders them. It
+/// reads as a slice of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Solution<'a> {
+    /// The values.
+    pub values: &'a [u64],
+    /// Why the values may be drawn with other probabilities than asked for. They are
+    /// legal in any case.
+    pub approximate: Approximation,
+}
+
+/// The reasons for which values are not as asked for, none if they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Approximation(u8);
+
+impl Approximation {
+    /// Drawing gave up, and a solution that the search found was taken, so orderings
+    /// and uniformity do not hold for it.
+    pub const GAVE_UP: Approximation = Approximation(1);
+
+    /// Whether there is any reason.
+    pub fn any(self) -> bool {
+        self.0 != 0
+    }
+
+    /// Whether `cause` is one of the reasons.
+    pub fn contains(self, cause: Approximation) -> bool {
+        self.0 & cause.0 != 0
+    }
+
+    /// A bit for each reason: 1 for [`GAVE_UP`](Self::GAVE_UP).
+    pub fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub(crate) fn mark(&mut self, cause: Approximation) {
+        self.0 |= cause.0;
+    }
+}
+
+impl Deref for Solution<'_> {
+    type Target = [u64];
+
+    fn deref(&self) -> &[u64] {
+        self.values
+    }
+}
 
 /// Draws values that satisfy the constraints of models.
 ///
@@ -140,7 +189,7 @@ impl Solver {
         &mut self,
         parts: &[Part<'_>],
         random: &mut impl RandomSource,
-    ) -> Result<Option<&[u64]>, SolveError> {
+    ) -> Result<Option<Solution<'_>>, SolveError> {
         self.begin(parts);
         // One part without links is its model as it is.
         if let [part] = parts
@@ -152,7 +201,7 @@ impl Solver {
                 enabled: part.enabled,
             };
             let found = cache.find(model, request, &mut self.store, &mut self.scratch);
-            let found = draw(
+            let approximate = draw(
                 model,
                 &found,
                 request,
@@ -160,7 +209,10 @@ impl Solver {
                 &mut self.scratch.buffer,
                 &mut self.solution,
             )?;
-            return Ok(found.then_some(self.solution.as_slice()));
+            return Ok(approximate.map(|approximate| Solution {
+                values: &self.solution,
+                approximate,
+            }));
         }
         let (joined, cache) = self.joins.get(&self.models, parts, &mut self.store);
         merge(joined, parts, &mut self.values, &mut self.enabled);
@@ -169,7 +221,7 @@ impl Solver {
             enabled: &self.enabled,
         };
         let found = cache.find(&joined.model, request, &mut self.store, &mut self.scratch);
-        let found = draw(
+        let approximate = draw(
             &joined.model,
             &found,
             request,
@@ -179,11 +231,14 @@ impl Solver {
         )
         .map_err(|error| in_parts(error, &self.models, parts))?;
         self.solution.clear();
-        if found {
+        if approximate.is_some() {
             let joint = joined.variables.iter().map(|&number| self.joint[number]);
             self.solution.extend(joint);
         }
-        Ok(found.then_some(self.solution.as_slice()))
+        Ok(approximate.map(|approximate| Solution {
+            values: &self.solution,
+            approximate,
+        }))
     }
 
     /// Checks the lengths of the parts, and drops what is kept if it is too much.
@@ -337,8 +392,8 @@ fn in_parts(error: SolveError, models: &[(Model, Cache)], parts: &[Part]) -> Sol
     }
 }
 
-/// Writes a solution of a prepared call into `solution`. `false`: there is no
-/// solution.
+/// Writes a solution of a prepared call into `solution` and returns why it is
+/// approximate; `None` if there is no solution.
 fn draw(
     model: &Model,
     found: &PreparedCall,
@@ -346,7 +401,7 @@ fn draw(
     random: &mut impl RandomSource,
     buffer: &mut Vec<Option<u64>>,
     solution: &mut Vec<u64>,
-) -> Result<bool, SolveError> {
+) -> Result<Option<Approximation>, SolveError> {
     // Of the errors and the proofs that there is no solution, the first in this order
     // counts, whichever component it is from: an error that settling finds, a
     // circular order, a constraint that is false, narrowing or planning.
@@ -366,7 +421,7 @@ fn draw(
         }
     };
     if !(prepared.clone()).all(|prepared| matches!(prepared, Prepared::Ready(_))) {
-        return Ok(false);
+        return Ok(None);
     }
 
     solution.clear();
@@ -382,6 +437,7 @@ fn draw(
     let mut drawing = Drawing {
         model,
         heights,
+        inexact: Approximation::default(),
         choose: Uniform::new(random),
         // Each component sets its own.
         work: Budget::default(),
@@ -398,11 +454,11 @@ fn draw(
         drawing.work.spend(open.work);
         match drawing.component(open) {
             Drawn::Done => {}
-            Drawn::NoSolution => return Ok(false),
+            Drawn::NoSolution => return Ok(None),
             Drawn::OutOfWork => return Err(SolveError::LimitReached),
         }
     }
-    Ok(true)
+    Ok(Some(drawing.inexact))
 }
 
 #[cfg(test)]

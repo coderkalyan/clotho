@@ -434,6 +434,11 @@ typedef struct {
    * cycle.
    */
   uint32_t block;
+  /**
+   * If solved, whether the values may be drawn with other probabilities than the
+   * variable orderings ask for. They are legal in any case.
+   */
+  bool approximate;
 } CrvResult;
 
 #ifdef __cplusplus
@@ -700,6 +705,17 @@ void crv_solver_free(CrvSolver *solver);
  * `solver` is null or from crv_solver_new, not yet freed and not in use.
  */
 const char *crv_solver_error(const CrvSolver *solver);
+
+/**
+ * Why the values of the last crv_solver_solve that found some are approximate, a sum
+ * of 1 if drawing gave up and took a solution that a search found. 0 if they are
+ * exact, or there is no solver.
+ *
+ * # Safety
+ *
+ * `solver` is null or from crv_solver_new, not yet freed and not in use.
+ */
+uint32_t crv_solver_approximate_cause(const CrvSolver *solver);
 
 /**
  * Draws values that satisfy the enabled constraints of all parts together, all

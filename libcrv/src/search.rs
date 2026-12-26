@@ -7,10 +7,15 @@
 //! variables, one after the other, the least value they have left, and then restricts
 //! one variable to each half of its set in turn. So the answer depends only on the problem and the budget,
 //! and "there is none" is a proof.
+//!
+//! A search for a solution to return takes the words of the call instead: each value
+//! and the half that comes first are random, so that calls do not all return one
+//! solution.
 
 use crate::budget::Budget;
 use crate::model::{Expr, Model};
 use crate::narrow::{Group, Narrowed};
+use crate::random::Choose;
 use crate::rules::Domain;
 use crate::set::Set;
 
@@ -34,7 +39,22 @@ pub(crate) fn search(
     variables: &[Expr],
     budget: &mut Budget,
 ) -> Found {
-    find(model, state, variables, budget)
+    find(model, state, variables, budget, &mut None)
+}
+
+/// The random words of a search that returns its solution, `None` for one that only
+/// asks whether there is one.
+type Words<'a> = Option<&'a mut dyn Choose>;
+
+/// [`search`] for a solution that is random, though not with any distribution.
+pub(crate) fn search_random(
+    model: &Model,
+    state: &Narrowed,
+    variables: &[Expr],
+    budget: &mut Budget,
+    choose: &mut dyn Choose,
+) -> Found {
+    find(model, state, variables, budget, &mut Some(choose))
 }
 
 /// The groups of `narrowed` that are made of some of `variables`.
@@ -54,7 +74,13 @@ pub(crate) fn keep_of(groups: &mut Vec<Group>, variables: &[Expr]) {
     });
 }
 
-fn find(model: &Model, state: &Narrowed, variables: &[Expr], budget: &mut Budget) -> Found {
+fn find(
+    model: &Model,
+    state: &Narrowed,
+    variables: &[Expr],
+    budget: &mut Budget,
+    words: &mut Words,
+) -> Found {
     let mut found = state.clone();
     let mut unknown = false;
     for group in groups_of(model, state, variables) {
@@ -64,11 +90,11 @@ fn find(model: &Model, state: &Narrowed, variables: &[Expr], budget: &mut Budget
         if budget.is_spent() {
             return Found::Unknown;
         }
-        if let Some(next) = one_by_one(model, &found, &group, budget) {
+        if let Some(next) = one_by_one(model, &found, &group, budget, words) {
             found = next;
             continue;
         }
-        match halves(model, &found, &group, budget) {
+        match halves(model, &found, &group, budget, words) {
             Found::Solution(next) => found = next,
             Found::None => return Found::None,
             Found::Unknown => unknown = true,
@@ -82,13 +108,14 @@ fn find(model: &Model, state: &Narrowed, variables: &[Expr], budget: &mut Budget
 }
 
 /// `state` with each variable of `group` given, in turn, the least value it has
-/// left, if that ends in a solution. This finds one at
+/// left, or a random one with `words`, if that ends in a solution. This finds one at
 /// once where the constraints leave much room.
 fn one_by_one(
     model: &Model,
     state: &Narrowed,
     group: &Group,
     budget: &mut Budget,
+    words: &mut Words,
 ) -> Option<Narrowed> {
     let mut next = state.clone();
     for &variable in &group.variables {
@@ -96,7 +123,11 @@ fn one_by_one(
             continue;
         }
         let values = &next.domain(variable).values;
-        let only = Domain::only(model.width(variable), values.min());
+        let value = match words {
+            Some(choose) => Some(values.nth(choose.below(values.count()))),
+            None => values.min(),
+        };
+        let only = Domain::only(model.width(variable), value);
         next.require(model, variable, &only, budget)?;
     }
     Some(next)
@@ -104,7 +135,13 @@ fn one_by_one(
 
 /// Searches each half of the set of one variable of `group`, the one with the fewest
 /// values.
-fn halves(model: &Model, state: &Narrowed, group: &Group, budget: &mut Budget) -> Found {
+fn halves(
+    model: &Model,
+    state: &Narrowed,
+    group: &Group,
+    budget: &mut Budget,
+    words: &mut Words,
+) -> Found {
     // The search itself costs something even where narrowing does nothing.
     budget.spend(1 + group.evaluated.len() as u64 / 16);
     let values = |v: Expr| &state.domain(v).values;
@@ -119,13 +156,19 @@ fn halves(model: &Model, state: &Narrowed, group: &Group, budget: &mut Budget) -
     let (low, high) = (set.min().expect("a value"), set.max().expect("a value"));
     let middle = low + (high - low) / 2;
     let mut unknown = false;
-    for (from, to) in [(low, middle), (middle + 1, high)] {
+    let mut both = [(low, middle), (middle + 1, high)];
+    if let Some(choose) = words
+        && choose.below(2) == 1
+    {
+        both.reverse();
+    }
+    for (from, to) in both {
         let half = Domain::defined(set.intersect(&Set::range(width, from, to)));
         let mut next = state.clone();
         if next.require(model, variable, &half, budget).is_none() {
             continue;
         }
-        match find(model, &next, &group.variables, budget) {
+        match find(model, &next, &group.variables, budget, words) {
             Found::Solution(solution) => return Found::Solution(solution),
             Found::None => {}
             Found::Unknown => unknown = true,

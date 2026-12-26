@@ -175,9 +175,21 @@ impl<'a> Builder<'a> {
                     && self.narrowed.decided(expr).flatten().is_some()
             })
             .collect();
+        // A variable of a comparison is in a chain or a window if it is not computed,
+        // so that others are computed first, as for `unique`.
+        let mut ordered = distinct;
+        for &expr in &self.group.evaluated {
+            if let Some(found) = comparison(self.model, self.narrowed, expr) {
+                for side in [found.from, found.to] {
+                    if let Some(at) = self.item(side) {
+                        ordered[at] = true;
+                    }
+                }
+            }
+        }
         let rank = |at: usize| {
             let count = self.choices[at].as_ref().map_or(0, count_of);
-            (!self.claimed[at]).then_some((distinct[at], Reverse(count)))
+            (!self.claimed[at]).then_some((ordered[at], Reverse(count)))
         };
         computed::choose(
             self.model,
@@ -190,33 +202,25 @@ impl<'a> Builder<'a> {
     }
 
     /// Takes the variables of each chain of comparisons.
-    pub(super) fn chains(&mut self, uniques: &[Vec<usize>], computations: &[Option<Computation>]) {
+    pub(super) fn chains(&mut self, computations: &[Option<Computation>]) {
         // A computed variable stays computed: an equality that determines it holds
         // by chance only if both its sides are drawn.
         let taken: Vec<bool> = (self.claimed.iter().zip(computations))
             .map(|(&claimed, computation)| claimed || computation.is_some())
             .collect();
         for (at, flip) in paths(self.model, self.narrowed, self.group, &self.items, &taken) {
-            // A `unique` that reaches beyond the chain draws its variables better
-            // together, and the comparisons are then checks.
-            let in_chain = |variable: &usize| at.iter().any(|&(each, _)| each == *variable);
-            let beyond =
-                |unique: &Vec<usize>| unique.iter().any(in_chain) && !unique.iter().all(in_chain);
-            if uniques.iter().any(beyond) {
-                continue;
-            }
             let max = self.model.width(self.items[at[0].0]).max_value();
             let members = at.iter().map(|&(at, strict)| {
                 let parts = self.choices[at].clone().expect("a variable");
                 (self.items[at], parts, strict)
             });
-            let Some(chain) = Chain::new(members, flip, max) else {
-                continue;
-            };
-            self.operands += 2 * at.len();
-            at.iter().for_each(|&(at, _)| self.claimed[at] = true);
-            self.direct
-                .push((at.iter().map(|&(at, _)| at).collect(), Step::Chain(chain)));
+            for (piece, chain) in Chain::pieces(members, flip, max) {
+                let at = &at[piece];
+                self.operands += 2 * at.len();
+                at.iter().for_each(|&(at, _)| self.claimed[at] = true);
+                self.direct
+                    .push((at.iter().map(|&(at, _)| at).collect(), Step::Chain(chain)));
+            }
         }
     }
 

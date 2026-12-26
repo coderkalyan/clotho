@@ -21,7 +21,7 @@ struct Arguments {
 }
 
 /// What a call did: its result and the number of random words that it took.
-type Outcome = (Result<Option<Vec<u64>>, SolveError>, u64);
+type Outcome = (Result<Option<(Vec<u64>, bool)>, SolveError>, u64);
 
 fn call(solver: &mut Solver, parts: &[Part], seed: u64) -> Outcome {
     let mut generator = SplitMix64(seed);
@@ -32,7 +32,7 @@ fn call(solver: &mut Solver, parts: &[Part], seed: u64) -> Outcome {
     };
     let result = solver
         .solve(parts, &mut random)
-        .map(|solution| solution.map(|solution| solution.to_vec()));
+        .map(|solution| solution.map(|solution| (solution.to_vec(), solution.approximate.any())));
     (result, words)
 }
 
@@ -72,7 +72,8 @@ struct Seen(BTreeMap<&'static str, u32>);
 impl Seen {
     fn count(&mut self, outcome: &Outcome) {
         let kind = match &outcome.0 {
-            Ok(Some(_)) => "solved",
+            Ok(Some((_, false))) => "solved",
+            Ok(Some((_, true))) => "approximate",
             Ok(None) => "no solution",
             Err(SolveError::InvalidConstraint { .. }) => "invalid",
             Err(SolveError::CircularOrder { .. }) => "circular",
@@ -270,7 +271,7 @@ fn keeping_changes_no_call_at_the_limit_of_work() {
     });
     let seen = total.into_inner().expect("no panic with the lock held");
     println!("{seen:?}");
-    for kind in ["solved", "limit"] {
+    for kind in ["solved", "approximate", "limit"] {
         assert!(seen.0.get(kind).is_some_and(|&count| count > 5), "{seen:?}");
     }
 }

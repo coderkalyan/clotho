@@ -5,7 +5,7 @@
 use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 
-use crv::{Link, Model, Part, SolveError, Solver, Value};
+use crv::{Link, Model, Part, Solution, SolveError, Solver, Value};
 
 use crate::{Handle, array, enter, free, give};
 
@@ -109,6 +109,9 @@ pub struct CrvResult {
     /// For a circular order, the block of that part's model with an ordering on the
     /// cycle.
     pub block: u32,
+    /// If solved, whether the values may be drawn with other probabilities than the
+    /// variable orderings ask for. They are legal in any case.
+    pub approximate: bool,
 }
 
 impl CrvResult {
@@ -121,6 +124,7 @@ impl CrvResult {
             values: ptr::null(),
             value_count: 0,
             block: 0,
+            approximate: false,
         }
     }
 }
@@ -137,6 +141,8 @@ pub struct CrvSolver {
     shapes: Vec<Shape>,
     /// The message of a panic, after which the solver is not used.
     panic: Option<CString>,
+    /// Why the values of the last solve that found some are approximate, or 0.
+    cause: u8,
 }
 
 /// What [`CrvPart`] says apart from the elements.
@@ -164,6 +170,7 @@ pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
             links: Vec::new(),
             shapes: Vec::new(),
             panic: None,
+            cause: 0,
         })
     })
 }
@@ -221,6 +228,19 @@ pub unsafe extern "C" fn crv_solver_error(solver: *const CrvSolver) -> *const c_
             .as_ref()
             .map_or(ptr::null(), |text| text.as_ptr()),
     }
+}
+
+/// Why the values of the last crv_solver_solve that found some are approximate, a sum
+/// of 1 if drawing gave up and took a solution that a search found. 0 if they are
+/// exact, or there is no solver.
+///
+/// # Safety
+///
+/// `solver` is null or from crv_solver_new, not yet freed and not in use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_solver_approximate_cause(solver: *const CrvSolver) -> u32 {
+    // SAFETY: the caller's guarantee.
+    unsafe { solver.as_ref() }.map_or(0, |solver| solver.cause.into())
 }
 
 /// Draws values that satisfy the enabled constraints of all parts together, all
@@ -311,7 +331,11 @@ impl CrvSolver {
             &self.enabled,
             &self.links,
         );
-        CrvResult::from(self.solver.solve(&parts, random))
+        let solved = self.solver.solve(&parts, random);
+        if let Ok(found) = &solved {
+            self.cause = found.map_or(0, |solution| solution.approximate.bits());
+        }
+        CrvResult::from(solved)
     }
 }
 
@@ -343,12 +367,13 @@ fn parts<'a>(
     parts
 }
 
-impl From<Result<Option<&[u64]>, SolveError>> for CrvResult {
-    fn from(solved: Result<Option<&[u64]>, SolveError>) -> CrvResult {
+impl From<Result<Option<Solution<'_>>, SolveError>> for CrvResult {
+    fn from(solved: Result<Option<Solution<'_>>, SolveError>) -> CrvResult {
         match solved {
             Ok(Some(solution)) => CrvResult {
                 values: solution.as_ptr(),
                 value_count: solution.len(),
+                approximate: solution.approximate.any(),
                 ..CrvResult::of(CrvStatus::Solved)
             },
             Ok(None) => CrvResult::of(CrvStatus::NoSolution),

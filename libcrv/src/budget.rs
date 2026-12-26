@@ -3,24 +3,48 @@
 //! The work a call may do, in units that do not depend on the machine, and the limit
 //! on it.
 
+/// The unit of the limits below: what one search for a solution may spend of the
+/// budget it is a part of. Each limit is a multiple of it.
+const BASE: u64 = 15_000;
+
 /// The most that one search for a solution spends of the budget it is a part of.
-pub(crate) const SEARCH_SHARE: u64 = 15_000;
+pub(crate) const SEARCH_SHARE: u64 = BASE;
 
 /// The units that splitting the groups of one component may spend: narrowing,
 /// building plans, tries and the size of what is made. What it took counts toward the
 /// drawing of every call that uses the split.
-pub(crate) const SPLIT_LIMIT: u64 = 75_000;
+pub(crate) const SPLIT_LIMIT: u64 = 5 * BASE;
 
 /// The units that drawing the values of one component of a call may spend before it
 /// gives up: narrowing and every try. Preparing a component narrows it within this
 /// limit too, and what that took counts toward it.
-pub(crate) const DRAW_LIMIT: u64 = 150_000;
+pub(crate) const DRAW_LIMIT: u64 = 10 * BASE;
+
+/// The units that the descents of a guided draw spend on candidates to take one
+/// from, the most that they spend while none has ended, and the most candidates.
+pub(crate) const GUIDED_LIMIT: u64 = 8 * BASE / 5;
+pub(crate) const GUIDED_FIRST_LIMIT: u64 = 2 * GUIDED_LIMIT;
+pub(crate) const GUIDED_CANDIDATES: usize = 16;
+
+/// The units that the exact tries which preparing makes for the groups of one
+/// component may spend: half of a call's, so that a group for which none succeeds
+/// has little chance to succeed in a call.
+pub(crate) const PROBE_LIMIT: u64 = DRAW_LIMIT / 2;
+
+/// The units of the last search when it takes random values, so that results vary.
+/// Where it finds nothing with them, the search with the least values follows, with
+/// [`FINAL_LIMIT`].
+pub(crate) const RANDOM_SEARCH_LIMIT: u64 = FINAL_LIMIT / 4;
+
+/// The units of the last search for any solution, made where exact tries give up.
+pub(crate) const FINAL_LIMIT: u64 = 50 * BASE;
 
 /// The work of a call or of a part of it, and the most it may be.
 #[derive(Debug)]
 pub(crate) struct Budget {
     used: u64,
     limit: u64,
+    probe: bool,
 }
 
 impl Default for Budget {
@@ -56,7 +80,21 @@ impl Budget {
         Budget {
             used: 0,
             limit: scaled(limit),
+            probe: false,
         }
+    }
+
+    /// The budget of tries that only ask whether exact ones succeed: what they are
+    /// spent from gives up instead of taking a result that is not exact.
+    pub(crate) fn probe(limit: u64) -> Budget {
+        Budget {
+            probe: true,
+            ..Budget::new(limit)
+        }
+    }
+
+    pub(crate) fn is_probe(&self) -> bool {
+        self.probe
     }
 
     /// The units spent so far.
