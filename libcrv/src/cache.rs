@@ -16,26 +16,29 @@
 //!   variables that the component reads, so that a value that changes redoes only the
 //!   components that read it.
 //!
-//! A [`Prepared`] is kept only when its key has been seen before, so that a value that
-//! is new in every call costs no more than without keeping. The size of all that is
-//! kept is bounded by dropping all of it.
+//! A [`Prepared`] is kept when a later call has its key again: the one of the last call
+//! is held until then, and each component remembers the hashes of up to
+//! [`REMEMBERED`] keys. A value that is new in every call so costs no more than without
+//! keeping. The size of all that is kept is bounded by dropping all of it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::model::Model;
 use crate::prepare::{Component, Layout, Prepared, Scratch, prepare};
 use crate::request::Request;
 
-/// The most that a solver keeps, in units of about one expression of a narrowed
-/// problem, some 200 bytes. A call that finds more kept drops all of it first, so
+/// The most that a solver keeps, in units of about one expression of a problem,
+/// some 200 bytes. A call that finds more kept drops all of it first, so
 /// that one call can go beyond the limit by what it adds.
 pub(crate) const KEEP_LIMIT: usize = 1 << 18;
 
 /// The most layouts of one model that are kept at a time.
 const LAYOUTS: usize = 8;
 
-/// The number of keys that are remembered as seen, `1 << SEEN_BITS`.
-const SEEN_BITS: u32 = 10;
+/// The most keys that each component remembers as prepared, so that one that comes
+/// again is kept. All are forgotten when there is no room for another, so that values
+/// that take turns are kept if there are no more than this many.
+const REMEMBERED: usize = 1024;
 
 /// The account of what a solver keeps.
 #[derive(Clone, Debug)]
@@ -43,27 +46,11 @@ pub(crate) struct Store {
     /// The size of all that is kept, and the size above which all is dropped.
     pub(crate) size: usize,
     pub(crate) limit: usize,
-    /// Hashes of keys, each at the position its top bits give. A hash only decides
-    /// whether an entry is kept.
-    seen: Vec<u64>,
-    /// The number of layouts made, which tells them apart in the hashes.
-    made: u64,
 }
 
 impl Store {
     pub(crate) fn new(limit: usize) -> Store {
-        Store {
-            size: 0,
-            limit,
-            seen: vec![0; 1 << SEEN_BITS],
-            made: 0,
-        }
-    }
-
-    /// Whether `hash` was the last one remembered at its position; remembers it.
-    fn admit(&mut self, hash: u64) -> bool {
-        let slot = &mut self.seen[(hash >> (64 - SEEN_BITS)) as usize];
-        std::mem::replace(slot, hash) == hash
+        Store { size: 0, limit }
     }
 }
 
@@ -80,8 +67,6 @@ pub(crate) struct Cache {
 /// A layout with what is kept of each of its components.
 #[derive(Clone, Debug)]
 struct Kept {
-    /// Tells it apart from the others in the hashes.
-    serial: u64,
     layout: Layout,
     slots: Vec<Slot>,
 }
@@ -98,8 +83,22 @@ struct Slot {
     /// The position of the entry of the call; [`spare`](Self::spare) if there is none
     /// at it.
     current: usize,
-    /// What the call has if it is not kept.
+    /// What the last call that was not kept has, and its key.
     spare: Option<Prepared>,
+    spare_key: Vec<u64>,
+    /// The hashes of keys that were prepared and not kept. A hash only decides whether
+    /// an entry is kept. It is only looked up and never iterated.
+    seen: HashSet<u64>,
+}
+
+/// As [`KEEP_LIMIT`] counts what a component holds for one key.
+fn entry_size(prepared: &Prepared, key: &[u64]) -> usize {
+    prepared.size() + key.len() / 8
+}
+
+/// As [`KEEP_LIMIT`] counts the remembered hashes of one component.
+fn seen_size(seen: &HashSet<u64>) -> usize {
+    seen.capacity() / 16
 }
 
 /// A call, prepared.
@@ -122,6 +121,13 @@ impl Cache {
         *self = Cache::default();
     }
 
+    /// As [`Store::size`] counts all that is here.
+    #[cfg(test)]
+    pub(crate) fn size(&self) -> usize {
+        let layouts = self.layouts.iter().map(Kept::size);
+        layouts.sum()
+    }
+
     /// Prepares a call of `model`, which `request` has to fit, using what is kept.
     pub(crate) fn find(
         &mut self,
@@ -131,14 +137,10 @@ impl Cache {
         scratch: &mut Scratch,
     ) -> PreparedCall<'_> {
         let at = self.layout(model, request, store);
-        let Kept {
-            serial,
-            layout,
-            slots,
-        } = &mut self.layouts[at];
+        let Kept { layout, slots } = &mut self.layouts[at];
         let components = layout.components.iter().zip(slots.iter_mut());
-        for (number, (component, slot)) in components.enumerate() {
-            slot.fill(model, request, component, (*serial, number), store, scratch);
+        for (component, slot) in components {
+            slot.fill(model, request, component, store, scratch);
         }
         PreparedCall { slots }
     }
@@ -152,22 +154,18 @@ impl Cache {
         self.last = match self.layouts.iter().position(fits) {
             Some(at) => at,
             None => {
-                store.made += 1;
                 let layout = Layout::new(model, request);
                 store.size += layout.size();
                 let slots = vec![Slot::default(); layout.components.len()];
-                let kept = Kept {
-                    serial: store.made,
-                    layout,
-                    slots,
-                };
+                let kept = Kept { layout, slots };
                 if self.layouts.len() < LAYOUTS {
                     self.layouts.push(kept);
                     self.layouts.len() - 1
                 } else {
                     let at = self.next;
                     self.next = (at + 1) % LAYOUTS;
-                    self.layouts[at] = kept;
+                    let old = std::mem::replace(&mut self.layouts[at], kept);
+                    store.size -= old.size();
                     at
                 }
             }
@@ -176,14 +174,30 @@ impl Cache {
     }
 }
 
+impl Kept {
+    /// As [`Store::size`] counts the layout and its components.
+    fn size(&self) -> usize {
+        let slots = self.slots.iter().map(Slot::size);
+        self.layout.size() + slots.sum::<usize>()
+    }
+}
+
 impl Slot {
+    /// As [`Store::size`] counts what the component holds.
+    fn size(&self) -> usize {
+        let entries = self.entries.iter();
+        let entries = entries.map(|(key, prepared)| entry_size(prepared, key));
+        let spare = self.spare.as_ref();
+        let spare = spare.map_or(0, |prepared| entry_size(prepared, &self.spare_key));
+        entries.sum::<usize>() + spare + seen_size(&self.seen)
+    }
+
     /// Makes the entry of the call that of the component.
     fn fill(
         &mut self,
         model: &Model,
         request: Request,
         component: &Component,
-        number: (u64, usize),
         store: &mut Store,
         scratch: &mut Scratch,
     ) {
@@ -196,26 +210,51 @@ impl Slot {
             self.current = at;
             return;
         }
-        let prepared = prepare(model, request, component, scratch);
-        let (serial, component_number) = number;
-        let words = [component_number as u64]
-            .into_iter()
-            .chain(self.key.iter().copied());
+        // The key that the last call without an entry had: what it prepared moves.
+        if self.spare_key == self.key
+            && let Some(prepared) = self.spare.take()
+        {
+            store.size -= entry_size(&prepared, &self.spare_key);
+            self.keep(prepared, store);
+            return;
+        }
         // Multiplying by the golden ratio spreads each word into the top bits.
-        let hash = words.fold(serial, |hash, word| {
+        let hash = self.key.iter().fold(1u64, |hash, &word| {
             (hash.rotate_left(32) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15)
         });
         // A component that reads nothing has one entry.
-        if component.reads_nothing() || store.admit(hash) {
-            store.size += prepared.size() + self.key.len() / 8;
-            let key: Box<[u64]> = self.key.as_slice().into();
-            self.current = self.entries.len();
-            self.index.insert(key.clone(), self.current);
-            self.entries.push((key, prepared));
-        } else {
-            self.current = usize::MAX;
-            self.spare = Some(prepared);
+        let again = component.reads_nothing() || self.seen.contains(&hash);
+        let prepared = prepare(model, request, component, scratch);
+        if again {
+            self.keep(prepared, store);
+            return;
         }
+        self.remember(hash, store);
+        if let Some(old) = &self.spare {
+            store.size -= entry_size(old, &self.spare_key);
+        }
+        store.size += entry_size(&prepared, &self.key);
+        std::mem::swap(&mut self.key, &mut self.spare_key);
+        self.spare = Some(prepared);
+        self.current = usize::MAX;
+    }
+
+    /// Adds an entry for [`key`](Self::key).
+    fn keep(&mut self, prepared: Prepared, store: &mut Store) {
+        store.size += entry_size(&prepared, &self.key);
+        let key: Box<[u64]> = self.key.as_slice().into();
+        self.current = self.entries.len();
+        self.index.insert(key.clone(), self.current);
+        self.entries.push((key, prepared));
+    }
+
+    fn remember(&mut self, hash: u64, store: &mut Store) {
+        let before = seen_size(&self.seen);
+        if self.seen.len() == REMEMBERED {
+            self.seen.clear();
+        }
+        self.seen.insert(hash);
+        store.size = store.size + seen_size(&self.seen) - before;
     }
 }
 
