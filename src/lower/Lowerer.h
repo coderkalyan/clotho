@@ -2103,9 +2103,7 @@ private:
                              uint32_t                               ordinal,
                              uint32_t                               mode_bit);
 
-    // Why a random variable of type `ty` is not supported, or null. `whole` is that of
-    // the type of a variable itself.
-    static const char* rand_type_unsupported(const slang::ast::Type& ty, bool whole = true);
+    static const char* rand_type_unsupported(const slang::ast::Type& ty);
 
     const char* randc_unsupported(const slang::ast::Type& ty);
 
@@ -6805,8 +6803,8 @@ private:
             int32_t                        lower  = 0;
             uint32_t                       width  = 0;
             uint64_t                       stride = 1; // Elements of the group in each of its elements.
-            // The dimension of a dynamic array or queue, whose width and elements are
-            // those it has when the call reaches it.
+            // The dimension of a dynamic array or queue, which has the elements it has
+            // when the call reaches it.
             bool dynamic = false;
 
             // The elements of the lower indices: the number of the first element at
@@ -6814,19 +6812,26 @@ private:
             uint64_t elements_before(int64_t index) const { return static_cast<uint64_t>(index - lower) * stride; }
         };
         struct Group {
-            const slang::ast::Type* leaf  = nullptr;
-            uint64_t                base  = 0; // The number of its first element.
-            uint64_t                count = 1;
-            std::vector<Step>       path;
+            const slang::ast::Type* leaf = nullptr;
+            // The number of its first element and how many it has, and the first of its
+            // mode bits. A group with a dynamic step has no elements counted here and
+            // one mode bit for all of them.
+            uint64_t          base  = 0;
+            uint64_t          count = 1;
+            uint64_t          bit   = 0;
+            bool              dynamic = false;
+            std::vector<Step> path;
         };
         uint64_t           count = 0;
         std::vector<Group> groups;
 
         // Whether the variable is its one element.
         bool plain() const { return groups.size() == 1 && groups.front().path.empty(); }
-        // Whether the variable is a dynamic array or queue, whose elements are counted
-        // when a call reaches it; `count` is 0 then.
-        bool dynamic() const { return !plain() && !groups.empty() && groups.front().path.front().dynamic; }
+        // Whether some elements are those of dynamic arrays or queues, which a walk
+        // counts as it goes.
+        bool dynamic() const;
+        // The mode bits of the elements, `count` and then one for each dynamic group.
+        uint64_t element_bits() const;
         bool         has_handles() const;
         bool         has_values() const;
         const Group& group_of(uint64_t k) const;
@@ -6852,8 +6857,8 @@ private:
     // `$randomize` (LRM 18.14.2), the calling thread's for `std::randomize`.
     using RandDraw = std::function<ir::Index()>;
 
-    // Which elements of an array a draw assigns, by element number: a 64-bit 1 or 0.
-    using RandElementFilter = slang::function_ref<ir::Index(ir::Index element)>;
+    // Which elements of an array a draw assigns, by mode bit: a 64-bit 1 or 0.
+    using RandElementFilter = slang::function_ref<ir::Index(ir::Index bit)>;
 
     void emit_rand_assign(const RandProp&                  p,
                           const ClassRand&                 rd,
@@ -6863,8 +6868,9 @@ private:
                           hir::Builder&                    b,
                           ir::SourceLoc                    l);
 
-    // The place of an element, its number and its type.
-    using RandElementAction = slang::function_ref<void(ir::Place, ir::Index, const slang::ast::Type&)>;
+    // The place of an element, its number, its mode bit among those of the variable
+    // and its type.
+    using RandElementAction = slang::function_ref<void(ir::Place, ir::Index, ir::Index, const slang::ast::Type&)>;
 
     void for_each_rand_element(ir::Place         lv,
                                const RandShape&  shape,

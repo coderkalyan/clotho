@@ -1,0 +1,4 @@
+ok=20 zero=0 leaf=1 g=1 head=7
+sizes 3 4 3 2 2
+mode off: ok=1 data[0]=5 head=7 0
+scope ok=1 1

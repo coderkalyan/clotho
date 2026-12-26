@@ -97,7 +97,7 @@ ir::Signal Lowerer::static_rand_state(const slang::ast::ClassPropertySymbol& pro
 
 uint64_t Lowerer::rand_mode_bits(const slang::ast::Type& ty) {
     const RandShape shape = rand_shape(ty);
-    return shape.count + (shape.plain() ? 0 : 1);
+    return shape.element_bits() + (shape.plain() ? 0 : 1);
 }
 
 // Where bit `bit` is in the `count` mode words.
@@ -216,17 +216,13 @@ static const slang::ast::Type* resizable_element(const slang::ast::Type& ct) {
     return queue != nullptr ? &queue->elementType.getCanonicalType() : nullptr;
 }
 
-const char* Lowerer::rand_type_unsupported(const slang::ast::Type& ty, bool whole) {
+const char* Lowerer::rand_type_unsupported(const slang::ast::Type& ty) {
     const slang::ast::Type& ct = ty.getCanonicalType();
     if (const auto* array = ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
-        return rand_type_unsupported(array->elementType, false);
+        return rand_type_unsupported(array->elementType);
     }
     if (const slang::ast::Type* element = resizable_element(ct)) {
-        // TODO(#182): one inside another type, and elements that are not singular.
-        if (whole && (element->isIntegral() || element->isClass())) {
-            return nullptr;
-        }
-        return "rand dynamic arrays and queues of this kind are not supported";
+        return rand_type_unsupported(*element);
     }
     if (const auto* st = ct.as_if<slang::ast::UnpackedStructType>()) {
         for (const slang::ast::FieldSymbol& f : st->membersOfType<slang::ast::FieldSymbol>()) {
@@ -237,7 +233,7 @@ const char* Lowerer::rand_type_unsupported(const slang::ast::Type& ty, bool whol
             if (f.randMode == slang::ast::RandMode::RandC) {
                 return "randc members of a structure are not supported";
             }
-            if (const char* why = rand_type_unsupported(f.getType(), false)) {
+            if (const char* why = rand_type_unsupported(f.getType())) {
                 return why;
             }
         }
@@ -2161,10 +2157,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // Whether element `k` of `p` is random, as a 64-bit 1 or 0.
     const auto element_random = [&](const RandProp& p, const Random& r, ir::Index k) {
         const RandPlaces places = rand_places(p, rd, *block, class_ref, b, l);
-        // A dynamic array or queue has one mode for all its elements.
-        const ir::Index bit = rand_shape(p.sym->getType()).dynamic()
-                                ? word(places.mode_bit)
-                                : b.binary(hir::Inst::Tag::Add, word(places.mode_bit), k, l);
+        const ir::Index bit = b.binary(hir::Inst::Tag::Add, word(places.mode_bit), k, l);
         return in_call(p, r, get_mode(mode_at(places.modes, places.mode_words, bit, b, l), b, l));
     };
     // Whether any element of `p` is.
@@ -2172,7 +2165,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         const RandPlaces places = rand_places(p, rd, *block, class_ref, b, l);
         const RandShape  shape  = rand_shape(p.sym->getType());
         const uint64_t   count  = shape.count;
-        if (count == 1 || shape.dynamic()) {
+        if (count == 1 && !shape.dynamic()) {
             return in_call(p, r, get_mode(mode_at(places.modes, places.mode_words, word(places.mode_bit), b, l), b, l));
         }
         // An array starts a word of its own, and the bit of the array as a whole is
@@ -2207,7 +2200,16 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         b.assign(next, b.binary(hir::Inst::Tag::Add, b.load(at.lv(b, l), l), word(1), l), l);
         const ir::ExtraSlice step = b.close_region();
         b.loop(cond, more, body, step, /*bottom_test=*/false, l);
-        const ir::Index some = b.convert(is_nonzero(b.load(any.lv(b, l), l)), u64, false, l);
+        ir::Index some = b.convert(is_nonzero(b.load(any.lv(b, l), l)), u64, false, l);
+        for (const RandShape::Group& group : shape.groups) {
+            if (group.dynamic) {
+                const ir::Index bit = word(places.mode_bit + group.bit);
+                some = b.binary(hir::Inst::Tag::Bor,
+                                some,
+                                get_mode(mode_at(places.modes, places.mode_words, bit, b, l), b, l),
+                                l);
+            }
+        }
         return in_call(p, r, some);
     };
 
@@ -2309,10 +2311,10 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                       value,
                       shape,
                       RandLeaves::Handles,
-                      [&](ir::Place elem, ir::Index element, const slang::ast::Type&) {
+                      [&](ir::Place elem, ir::Index element, ir::Index bit, const slang::ast::Type&) {
                           ir::Index handle = b.load(elem, l);
-                          if (!shape.plain() && !shape.dynamic()) {
-                              handle = b.select(is_nonzero(element_random(p, random, element)), handle, word(0), l);
+                          if (!shape.plain()) {
+                              handle = b.select(is_nonzero(element_random(p, random, bit)), handle, word(0), l);
                           }
                           when(is_nonzero(handle), [&] {
                               const std::array<ir::Operand, 4> args{
@@ -2354,16 +2356,16 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                             return;
                         }
                         const ir::Index element = ask(ir::RandOp::Index);
-                        when(is_nonzero(element_random(p, random, element)), [&] {
-                            for_rand_element_at(
-                              value,
-                              shape,
-                              element,
-                              RandLeaves::Handles,
-                              [&](ir::Place elem, ir::Index, const slang::ast::Type&) { answer(elem); },
-                              b,
-                              l);
-                        });
+                        for_rand_element_at(
+                          value,
+                          shape,
+                          element,
+                          RandLeaves::Handles,
+                          [&](ir::Place elem, ir::Index, ir::Index bit, const slang::ast::Type&) {
+                              when(is_nonzero(element_random(p, random, bit)), [&] { answer(elem); });
+                          },
+                          b,
+                          l);
                     });
                     one_result();
                 });
@@ -2404,10 +2406,6 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                                 };
                                 b.rand_ctl(ir::RandOp::CrvActive, args, l);
                             };
-                            // No constraint reads a dynamic array or queue.
-                            if (shape.dynamic()) {
-                                continue;
-                            }
                             if (shape.count == 1) {
                                 report(word(0), element_random(p, random, word(0)));
                                 continue;
@@ -2469,10 +2467,10 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
             const std::vector<std::optional<uint32_t>>& variables = solved[static_cast<size_t>(p - rd.props.data())];
             const auto                                  assign    = [&, p = p] {
                 // Elements that no constraint reads are drawn.
-                if (variables.empty() || std::ranges::any_of(variables, [](const auto& v) { return !v; })) {
-                    const auto only = [&](ir::Index k) { return element_random(*p, random, k); };
-                    const RandShape shape = rand_shape(p->sym->getType());
-                    const bool      array = !shape.plain() && !shape.dynamic();
+                if (variables.empty() || rand_shape(p->sym->getType()).dynamic() ||
+                    std::ranges::any_of(variables, [](const auto& v) { return !v; })) {
+                    const auto only = [&](ir::Index bit) { return element_random(*p, random, bit); };
+                    const bool array = !rand_shape(p->sym->getType()).plain();
                     emit_rand_assign(*p,
                                      rd,
                                      *block,
@@ -2571,6 +2569,14 @@ bool Lowerer::RandShape::has_values() const {
     return std::ranges::any_of(groups, [](const Group& g) { return !g.leaf->isClass(); });
 }
 
+bool Lowerer::RandShape::dynamic() const {
+    return std::ranges::any_of(groups, [](const Group& g) { return g.dynamic; });
+}
+
+uint64_t Lowerer::RandShape::element_bits() const {
+    return count + static_cast<uint64_t>(std::ranges::count_if(groups, [](const Group& g) { return g.dynamic; }));
+}
+
 const Lowerer::RandShape::Group& Lowerer::RandShape::group_of(uint64_t k) const {
     for (const Group& g : groups) {
         if (k - g.base < g.count) {
@@ -2583,8 +2589,10 @@ const Lowerer::RandShape::Group& Lowerer::RandShape::group_of(uint64_t k) const 
 
 void Lowerer::RandShape::add(const slang::ast::Type& ty, std::vector<Step>& path) {
     const slang::ast::Type& ct = ty.getCanonicalType();
-    if (const slang::ast::Type* element = resizable_element(ct); element != nullptr && path.empty()) {
-        groups.push_back({ .leaf = element, .count = 0, .path = { { .type = &ct, .dynamic = true } } });
+    if (const slang::ast::Type* element = resizable_element(ct)) {
+        path.push_back({ .type = &ct, .dynamic = true });
+        add(*element, path);
+        path.pop_back();
         return;
     }
     if (const auto* array = ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
@@ -2603,7 +2611,13 @@ void Lowerer::RandShape::add(const slang::ast::Type& ty, std::vector<Step>& path
         }
         return;
     }
-    Group group{ .leaf = &ct, .base = count, .path = path };
+    Group group{ .leaf = &ct, .base = count, .bit = count, .path = path };
+    group.dynamic = std::ranges::any_of(path, [](const Step& step) { return step.dynamic; });
+    if (group.dynamic) {
+        group.count = 0;
+        groups.push_back(std::move(group));
+        return;
+    }
     for (Step& step : std::views::reverse(group.path)) {
         if (step.member == nullptr) {
             step.stride = group.count;
@@ -2619,6 +2633,13 @@ Lowerer::RandShape Lowerer::rand_shape(const slang::ast::Type& ty) {
     RandShape                    shape;
     std::vector<RandShape::Step> path;
     shape.add(ty, path);
+    // The mode bits of the dynamic groups follow those of the elements.
+    uint64_t bit = shape.count;
+    for (RandShape::Group& group : shape.groups) {
+        if (group.dynamic) {
+            group.bit = bit++;
+        }
+    }
     return shape;
 }
 
@@ -2675,49 +2696,96 @@ ir::Place Lowerer::rand_element(ir::Place               lv,
     return lv;
 }
 
-// Call `act` for each element of `lv` that `which` names, in the order of their
-// numbers: the draw order, which is reproducible (LRM 18.14). `act` is lowered once for
-// each group, in a loop, so that compile time does not grow with the number of
-// elements.
+// Call `act` for each element of `lv` that `which` names, group by group in the order
+// of their declarations, and within a group from each dimension's lowest index, the
+// last dimension fastest: the draw order, which is reproducible (LRM 18.14). `act` is
+// lowered once for each group, in loops, so that compile time does not grow with the
+// number of elements. The number of an element is its place in that order where the
+// shape has a dynamic group, and RandShape's otherwise.
 void Lowerer::for_each_rand_element(ir::Place         lv,
                                     const RandShape&  shape,
                                     RandLeaves        which,
                                     RandElementAction act,
                                     hir::Builder&     b,
                                     ir::SourceLoc     l) {
-    const ir::Ref u64 = make_int_type(64, false);
+    const ir::Ref u64  = make_int_type(64, false);
+    const auto    word = [&](uint64_t v) { return iconst(u64, v, b, l); };
+    const auto    add  = [&](ir::Index a, ir::Index c) { return b.binary(hir::Inst::Tag::Add, a, c, l); };
+    // Run `body` with 0 up to but not `bound`.
+    const auto loop = [&](ir::Index bound, auto&& body) {
+        const TempCell at = make_temp_cell(u64, "rand_element");
+        const TempCell to = make_temp_cell(u64, "rand_size");
+        b.assign(at.lv(b, l), word(0), l);
+        b.assign(to.lv(b, l), bound, l);
+        b.open_region();
+        const ir::Index more =
+          b.binary(hir::Inst::Tag::ULt, b.load(at.lv(b, l), l), b.load(to.lv(b, l), l), l);
+        const ir::ExtraSlice cond = b.close_region();
+        b.open_region();
+        body(b.load(at.lv(b, l), l));
+        const ir::ExtraSlice inside = b.close_region();
+        b.open_region();
+        const ir::Place next = at.lv(b, l);
+        b.assign(next, add(b.load(at.lv(b, l), l), word(1)), l);
+        const ir::ExtraSlice step = b.close_region();
+        b.loop(cond, more, inside, step, /*bottom_test=*/false, l);
+    };
+    const std::optional<TempCell> counter =
+      shape.dynamic() ? std::optional(make_temp_cell(u64, "rand_count")) : std::nullopt;
+    if (counter) {
+        b.assign(counter->lv(b, l), word(0), l);
+    }
+    const auto visit = [&](ir::Place at, ir::Index number, ir::Index bit, const slang::ast::Type& leaf) {
+        if (!counter) {
+            act(at, number, bit, leaf);
+            return;
+        }
+        act(at, b.load(counter->lv(b, l), l), bit, leaf);
+        const ir::Place next = counter->lv(b, l);
+        b.assign(next, add(b.load(counter->lv(b, l), l), word(1)), l);
+    };
     for (const RandShape::Group& group : shape.groups) {
         if (group.leaf->isClass() != (which == RandLeaves::Handles)) {
             continue;
         }
-        if (std::ranges::all_of(group.path, [](const RandShape::Step& s) { return s.member != nullptr; })) {
-            act(rand_element(lv, group, uint64_t{ 0 }, b, l), iconst(u64, group.base, b, l), *group.leaf);
+        if (!group.dynamic) {
+            if (std::ranges::all_of(group.path, [](const RandShape::Step& s) { return s.member != nullptr; })) {
+                visit(rand_element(lv, group, uint64_t{ 0 }, b, l), word(group.base), word(group.bit), *group.leaf);
+                continue;
+            }
+            loop(word(group.count), [&](ir::Index j) {
+                const ir::Index k = group.base == 0 ? j : add(j, word(group.base));
+                visit(rand_element(lv, group, j, b, l), k, k, *group.leaf);
+            });
             continue;
         }
-        const TempCell at = make_temp_cell(u64, "rand_element");
-        b.assign(at.lv(b, l), iconst(u64, 0, b, l), l);
-        const std::optional<TempCell> size =
-          shape.dynamic() ? std::optional(make_temp_cell(u64, "rand_size")) : std::nullopt;
-        if (size) {
-            b.assign(size->lv(b, l), b.convert(b.container_size(lv, l), u64, false, l), l);
-        }
-        b.open_region();
-        const ir::Index bound = size ? b.load(size->lv(b, l), l) : iconst(u64, group.count, b, l);
-        const ir::Index more  = b.binary(hir::Inst::Tag::ULt, b.load(at.lv(b, l), l), bound, l);
-        const ir::ExtraSlice cond = b.close_region();
-        b.open_region();
-        const ir::Index j = b.load(at.lv(b, l), l);
-        const ir::Index k = group.base == 0 ? j : b.binary(hir::Inst::Tag::Add, j, iconst(u64, group.base, b, l), l);
-        act(rand_element(lv, group, j, b, l), k, *group.leaf);
-        const ir::ExtraSlice body = b.close_region();
-        b.open_region();
-        const ir::Place next = at.lv(b, l);
-        b.assign(next, b.binary(hir::Inst::Tag::Add, b.load(at.lv(b, l), l), iconst(u64, 1, b, l), l), l);
-        const ir::ExtraSlice step = b.close_region();
-        b.loop(cond, more, body, step, /*bottom_test=*/false, l);
+        // A group with a dynamic step: a loop for each dimension.
+        const auto descend = [&](const auto& self, size_t d, ir::Place at) -> void {
+            if (d == group.path.size()) {
+                visit(at, {}, word(group.bit), *group.leaf);
+                return;
+            }
+            const RandShape::Step& step = group.path[d];
+            if (step.member != nullptr) {
+                self(self, d + 1, b.member_select(at, step.member->fieldIndex, lower_type(*step.type), l));
+                return;
+            }
+            const ir::Index size = step.dynamic ? b.convert(b.container_size(at, l), u64, false, l) : word(step.width);
+            loop(size, [&](ir::Index i) {
+                const ir::Index index =
+                  step.dynamic ? i : add(i, word(static_cast<uint64_t>(static_cast<int64_t>(step.lower))));
+                self(self,
+                     d + 1,
+                     b.elem_select(
+                       at, b.convert(index, make_int_type(32, false), false, l), lower_type(*step.type), l));
+            });
+        };
+        descend(descend, 0, lv);
     }
 }
 
+// Where the numbers are RandShape's, the element is found from `k`; else the walk that
+// numbers them is repeated, which visits every element.
 void Lowerer::for_rand_element_at(ir::Place         lv,
                                   const RandShape&  shape,
                                   ir::Index         k,
@@ -2725,20 +2793,34 @@ void Lowerer::for_rand_element_at(ir::Place         lv,
                                   RandElementAction act,
                                   hir::Builder&     b,
                                   ir::SourceLoc     l) {
-    const ir::Ref u64 = make_int_type(64, false);
+    const ir::Ref u64  = make_int_type(64, false);
+    const auto    when = [&](ir::Index cond, auto&& emit) {
+        b.open_region();
+        emit();
+        const ir::ExtraSlice then_region = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice else_region = b.close_region();
+        b.cond(cond, then_region, else_region, l);
+    };
+    if (shape.dynamic()) {
+        for_each_rand_element(
+          lv,
+          shape,
+          which,
+          [&](ir::Place elem, ir::Index number, ir::Index bit, const slang::ast::Type& leaf) {
+              when(b.binary(hir::Inst::Tag::Eq, number, k, l), [&] { act(elem, number, bit, leaf); });
+          },
+          b,
+          l);
+        return;
+    }
     for (const RandShape::Group& group : shape.groups) {
         if (group.leaf->isClass() != (which == RandLeaves::Handles)) {
             continue;
         }
-        const ir::Index j     = b.binary(hir::Inst::Tag::Sub, k, iconst(u64, group.base, b, l), l);
-        const ir::Index bound = shape.dynamic() ? b.convert(b.container_size(lv, l), u64, false, l)
-                                                : iconst(u64, group.count, b, l);
-        b.open_region();
-        act(rand_element(lv, group, j, b, l), k, *group.leaf);
-        const ir::ExtraSlice then_region = b.close_region();
-        b.open_region();
-        const ir::ExtraSlice else_region = b.close_region();
-        b.cond(b.binary(hir::Inst::Tag::ULt, j, bound, l), then_region, else_region, l);
+        const ir::Index j = b.binary(hir::Inst::Tag::Sub, k, iconst(u64, group.base, b, l), l);
+        when(b.binary(hir::Inst::Tag::ULt, j, iconst(u64, group.count, b, l), l),
+             [&] { act(rand_element(lv, group, j, b, l), k, k, *group.leaf); });
     }
 }
 
@@ -2757,12 +2839,12 @@ void Lowerer::emit_rand_value(ir::Place                        lv,
         }
     };
     // An element that is left out takes no draw.
-    const auto draw_element = [&](ir::Place elem, ir::Index k, const slang::ast::Type& leaf) {
+    const auto draw_element = [&](ir::Place elem, ir::Index, ir::Index bit, const slang::ast::Type& leaf) {
         if (!only) {
             assign_one(elem, leaf);
             return;
         }
-        const ir::Index chosen = b.binary(hir::Inst::Tag::Ne, (*only)(k), iconst(make_int_type(64, false), 0, b, l), l);
+        const ir::Index chosen = b.binary(hir::Inst::Tag::Ne, (*only)(bit), iconst(make_int_type(64, false), 0, b, l), l);
         b.open_region();
         assign_one(elem, leaf);
         const ir::ExtraSlice then_region = b.close_region();
@@ -3207,7 +3289,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
           std::get<ir::Place>(given.handle),
           given.shape,
           RandLeaves::Handles,
-          [&](ir::Place elem, ir::Index, const slang::ast::Type&) { add(b.load(elem, l)); },
+          [&](ir::Place elem, ir::Index, ir::Index, const slang::ast::Type&) { add(b.load(elem, l)); },
           b,
           l);
     }
@@ -3383,7 +3465,10 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
             selected.push_back(&group);
         }
     }
-    if (!selects.empty() && shape.dynamic()) {
+    // Elements of dynamic arrays and queues have no modes of their own, and an element
+    // on the way to one none either.
+    if (std::ranges::any_of(selected, [](const RandShape::Group* g) { return g->dynamic; }) &&
+        std::ranges::any_of(selects, [](const Expression* s) { return s->kind == ExpressionKind::ElementSelect; })) {
         unsupported("rand_mode on an element of a dynamic array or queue is not supported yet");
     }
     if ((selected.empty() && !selects.empty()) || target->kind == ExpressionKind::RangeSelect) {
@@ -3447,7 +3532,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
 
     // The bit ranges named: all of the variable's, or in each selected group the
     // elements that the selects lead to.
-    const uint64_t bits = shape.count + (shape.plain() ? 0 : 1);
+    const uint64_t bits = shape.element_bits() + (shape.plain() ? 0 : 1);
     struct Range {
         ir::Index first;
         uint64_t  n;
@@ -3457,8 +3542,8 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
         ranges.push_back({ word(first), bits });
     }
     for (const RandShape::Group* group : selects.empty() ? std::vector<const RandShape::Group*>{} : selected) {
-        ir::Index bit = word(first + group->base);
-        uint64_t  n   = group->count;
+        ir::Index bit = word(first + group->bit);
+        uint64_t  n   = group->dynamic ? 1 : group->count;
         for (size_t d = 0; d < selects.size(); ++d) {
             const RandShape::Step& step = group->path[d];
             if (step.member == nullptr) {
@@ -3474,7 +3559,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
     if (query && !selects.empty()) {
         // A missing element reads as the array does (its bit follows those of the
         // elements).
-        ranges.front().first = b.select(inside, ranges.front().first, word(first + shape.count), l);
+        ranges.front().first = b.select(inside, ranges.front().first, word(first + bits - 1), l);
     }
     const auto apply = [&](const Range& range) {
         const uint32_t words = fixed ? static_cast<uint32_t>((bits + 63) / 64) : 0;

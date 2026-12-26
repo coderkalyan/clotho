@@ -364,9 +364,9 @@ milestones its shapes fall in:
   - [ ] **Constraints across objects** — random variables of other objects of the call, through a
     `rand` handle or back to one (read as state), a `static rand` constrained by several, and
     inline constraints of `std::randomize` over two objects or one variable through two handles.
-  - [ ] **`rand` dynamic arrays and queues** — only a whole variable of integral, enum or
-    class handle elements, with its size left as it is: not inside another type, not read
-    by a constraint's size, `foreach` or element, and no `rand_mode` on an element.
+  - [ ] **`rand` dynamic arrays and queues** — their sizes are left as they are: no
+    constraint reads a size, a `foreach` or an element of one, and neither they nor their
+    elements have modes of their own.
   - [ ] **`rand` associative arrays** — not accepted as random variables. `randc` members, and
     `std::randomize` constraints over a structure argument, are refused too.
   - [ ] **`rand real`** — a real-typed random variable.

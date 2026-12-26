@@ -763,6 +763,27 @@ private:
         return e.eval(eval);
     }
 
+    // Whether `e` is, or is part of, a rand variable with a dynamic array or queue.
+    static bool sized_by_call(const Expression& e) {
+        for (const Expression* at = &e; at != nullptr;) {
+            const slang::ast::Symbol* sym = nullptr;
+            if (const auto* element = at->as_if<slang::ast::ElementSelectExpression>()) {
+                at = &element->value();
+                continue;
+            }
+            const auto* member = at->as_if<slang::ast::MemberAccessExpression>();
+            if (member != nullptr && member->member.kind == slang::ast::SymbolKind::Field) {
+                at = &member->value();
+                continue;
+            }
+            sym = at->getSymbolReference();
+            const auto* prop = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
+            return prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
+                   Lowerer::rand_shape(prop->getType()).dynamic();
+        }
+        return false;
+    }
+
     // Refuse what a constraint may not or cannot yet hold.
     void check(const Expression& e) {
         const auto wildcard = [&](const Expression& member) {
@@ -828,14 +849,8 @@ private:
                                  name == "len";
               // A constraint on the size makes it random (LRM 18.4), also that of an array of
               // handles, which is otherwise state.
-              if (name == "size" && !n.arguments().empty()) {
-                  const slang::ast::Symbol* array = n.arguments()[0]->getSymbolReference();
-                  const auto*               prop =
-                    array != nullptr ? array->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
-                  if (prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
-                      Lowerer::rand_shape(prop->getType()).dynamic()) {
-                      refuse(n, "a constraint on the size of a rand dynamic array or queue is not supported");
-                  }
+              if (name == "size" && !n.arguments().empty() && sized_by_call(*n.arguments()[0])) {
+                  refuse(n, "a constraint on the size of a rand dynamic array or queue is not supported");
               }
               if (n.isSystemCall() && (bits || (query && !reads_random(n)))) {
                   v.visitDefault(n);
