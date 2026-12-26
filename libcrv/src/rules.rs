@@ -221,8 +221,9 @@ fn backward_defined(node: &Node, result: &Set, operands: &mut [Domain]) {
     }
 }
 
-/// What one application of the rule of `node` to `operands`, forward or backward, costs: about
-/// 1 for every 100 ns, and at least 1. It follows how the time of each rule grows.
+/// What one application of the rule of `node` to `operands`, forward or backward, costs, at
+/// least 1. The units are relative: 1 is a cheap rule on small sets, and the cost follows how the
+/// time of each rule grows.
 pub(crate) fn cost(node: &Node, operands: &[Domain]) -> u64 {
     use BinaryOperator::*;
     let ranges = |operand: &Domain| operand.values.ranges().len() as u64;
