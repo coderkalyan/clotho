@@ -565,9 +565,16 @@ fn work_limit_ends_slow_narrowing() {
     assert!(work.used() <= 10_000, "{} rule applications", work.used());
 }
 
+/// The groups are those found without what propagation has recorded.
+fn check_groups(model: &Model, narrowed: &Narrowed, description: &str) {
+    let mut fresh = narrowed.clone();
+    fresh.unsettled.fill(None);
+    assert_eq!(narrowed.groups(model), fresh.groups(model), "{description}");
+}
+
 /// Narrowing by more requirements looks only at what has changed. That is enough: a
 /// pass over every expression afterwards, which the first narrowing makes, changes
-/// nothing.
+/// nothing, and the groups are those found without what propagation has recorded.
 #[test]
 fn a_narrowing_of_what_changed_is_that_of_everything() {
     let mut required = 0;
@@ -589,6 +596,7 @@ fn a_narrowing_of_what_changed_is_that_of_everything() {
                 continue;
             };
             let mut random = SplitMix64(seed);
+            check_groups(model, &narrowed, &problem.description);
             for _ in 0..8 {
                 let open: Vec<Expr> = model
                     .variables()
@@ -613,6 +621,7 @@ fn a_narrowing_of_what_changed_is_that_of_everything() {
                     break;
                 }
                 required += 1;
+                check_groups(model, &narrowed, &problem.description);
                 let mut again = narrowed.clone();
                 let mut queue = Queue::new(again.len());
                 assert!(

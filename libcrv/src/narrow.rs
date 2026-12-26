@@ -171,6 +171,10 @@ pub(crate) struct Narrowed {
     graph: Arc<Graph>,
     /// One per expression of the graph.
     domains: Vec<Domain>,
+    /// Whether each expression is unsettled, where propagation has applied its rule
+    /// since its domain or an operand's last changed. With this,
+    /// [`groups`](Self::groups) does not apply the rule again.
+    unsettled: Vec<Option<bool>>,
     /// What the work of one narrowing is limited in proportion to: the number of
     /// expressions, or what applying every rule once cost if that is more. A rule
     /// can cost many times more than another, and a limit by number alone would let
@@ -215,6 +219,7 @@ impl Narrowed {
         let used = work.used();
         let mut narrowed = Narrowed {
             domains: Vec::with_capacity(graph.expressions.len()),
+            unsettled: vec![None; graph.expressions.len()],
             graph: Arc::clone(&graph),
             size: 0,
         };
@@ -349,9 +354,11 @@ impl Narrowed {
             return None;
         }
         self.domains[position] = new;
+        self.unsettled[position] = None;
         queue.push(&self.graph, position);
         queue.mark(position);
         for &user in &self.graph.users[position] {
+            self.unsettled[user] = None;
             queue.push(&self.graph, user);
             queue.mark(user);
         }
@@ -378,6 +385,8 @@ impl Narrowed {
             let domain = &self.domains[position];
             let operands_allow_more = !outcomes.is_subset(domain);
             self.restrict(position, &outcomes, queue)?;
+            // Whether it is unsettled with these operands.
+            self.unsettled[position] = Some(operands_allow_more);
             if operands_allow_more && work.used() < stop {
                 work.spend(cost(node, &operands));
                 backward(node, &self.domains[position], &mut operands);
@@ -455,6 +464,9 @@ impl Narrowed {
     /// the expression. A settled expression, for which there is none, needs no check:
     /// whatever possibilities its operands take, its value is in its domain.
     fn is_unsettled(&self, model: &Model, position: usize) -> bool {
+        if let Some(known) = self.unsettled[position] {
+            return known;
+        }
         let expr = self.graph.expressions[position];
         let operands = self.operand_domains(position);
         let outcomes = forward(model.node(expr), model.width(expr), &operands);
