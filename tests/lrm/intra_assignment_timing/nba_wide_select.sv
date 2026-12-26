@@ -3,6 +3,7 @@
 module top;
   logic [4095:0] w = '0;
   int  i = 3000;
+  logic [511:0] u = '0;
   event e;
 
   initial begin
@@ -18,5 +19,13 @@ module top;
     i = 4090;
     w[i +: 16] <= #1 '1;
     #2 $display("%b", w[4095:4080]);
+
+    // Against a plain update of the same bits.
+    i = 3;
+    u[i] <= #1 1;
+    i = 5;
+    #1 u <= '0;
+    u[i] <= 1;
+    #1 $display("%h", u[7:0]);
   end
 endmodule

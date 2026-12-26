@@ -1077,6 +1077,9 @@ void BodyEmitter::service_change_notify(const LValue& lv,
 void BodyEmitter::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon) {
     // The change of an event net is the change of its operand.
     if (design_.sched_state_.event_net_target[static_cast<uint32_t>(sig)]) {
+        if (design_.nba_.releases(sig)) {
+            b_.CreateCall(RUNTIME_FN(rt_nba_net_changed), {});
+        }
         return;
     }
     llvm::Value* hit    = nullptr;

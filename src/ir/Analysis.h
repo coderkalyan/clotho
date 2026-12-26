@@ -335,4 +335,22 @@ void spread_over_vif_members(const Module& m, std::vector<Mark>& marks, Join joi
     }
 }
 
+// Instances that can run one code (`unit_twins`), or that one handle can name, agree on `marks`.
+template<class Mark, class Join>
+void join_instances_of_code(const Module&                        m,
+                            std::span<const std::vector<Signal>> unit_twins,
+                            std::vector<Mark>&                   marks,
+                            Join                                 join) {
+    for (const std::vector<Signal>& twins : unit_twins) {
+        Mark all{};
+        for (const Signal s : twins) {
+            all = join(std::move(all), marks[static_cast<uint32_t>(s)]);
+        }
+        for (const Signal s : twins) {
+            marks[static_cast<uint32_t>(s)] = all;
+        }
+    }
+    spread_over_vif_members(m, marks, join);
+}
+
 } // namespace clotho::ir

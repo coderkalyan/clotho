@@ -2512,17 +2512,25 @@ void* rt_nba_wait(uint32_t size, uint32_t events);
 // Releases `rec` in `ticks` from now, and if that is 0 now.
 void rt_nba_after(rt_wheel* wheel, void* rec, uint64_t ticks);
 
-// Releases `rec` at the `count`th occurrence of any of the triggers `ids`.
-void rt_nba_on(void* rec, uint32_t count, const uint32_t* ids, uint32_t n);
+// Releases `rec` at the `count`th occurrence of the trigger `id`, or of any of `ids`, and if the
+// count is 0 now.
+void rt_nba_on(void* rec, uint64_t count, uint32_t id);
+void rt_nba_on_any(void* rec, uint64_t count, const uint32_t* ids, uint32_t n);
 
 // The same for `->> #d e` and `->> @(x) e`. A null `event` waits for nothing.
 void rt_nba_event_after(rt_wheel* wheel, uint64_t event, uint64_t ticks);
-void rt_nba_event_on(uint64_t event, uint32_t count, uint32_t id);
+void rt_nba_event_on(uint64_t event, uint64_t count, uint32_t id);
 
 // Trigger `id` occurred. An occurrence that fires several triggers is one moment, which the
 // caller starts with rt_nba_moment.
 void rt_nba_trigger(uint32_t id);
 void rt_nba_moment(void);
+
+// Around the evaluation of an event net, whose change is of the moment its operand changed. The
+// evaluation can change other variables, which are moments of their own.
+uint32_t rt_nba_net_enter(void);
+void     rt_nba_net_changed(void);
+void     rt_nba_net_leave(uint32_t outer);
 
 // A trigger id names one of two things. Without RT_TRIG_EVENT it is the backend's
 // dense (signal, edge) id, fired from both signal wake paths (a blocking store and

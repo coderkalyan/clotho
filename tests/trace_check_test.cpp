@@ -913,6 +913,29 @@ TEST_CASE("trace check: a ->> trigger needs a pend, and each ->> triggers once")
     rt_trace_slot_end();
     CHECK(rt_trace_halted() == 0);
 
+    // Pended twice and triggered once.
+    rt_trace_begin();
+    rt_trace_region(RT_TRACE_REG_ACTIVE);
+    rt_trace_pend(&ev1, 0, 0);
+    rt_trace_pend(&ev1, 0, 0);
+    nba_begin();
+    rt_trace_trigger(&ev1, RT_TRACE_TRIGGER_NB);
+    nba_end();
+    rt_trace_slot_end();
+    CHECK(rule() == "R20.3");
+
+    // Those of one moment trigger in the order they were armed.
+    rt_trace_begin();
+    rt_trace_region(RT_TRACE_REG_ACTIVE);
+    rt_trace_pend(&ev1, 8, 3);
+    rt_trace_pend(&ev2, 7, 3);
+    nba_begin();
+    rt_trace_trigger(&ev2, RT_TRACE_TRIGGER_NB);
+    rt_trace_trigger(&ev1, RT_TRACE_TRIGGER_NB);
+    nba_end();
+    rt_trace_slot_end();
+    CHECK(rt_trace_halted() == 0);
+
     // Pended and never triggered by the end of the slot.
     rt_trace_begin();
     rt_trace_region(RT_TRACE_REG_ACTIVE);

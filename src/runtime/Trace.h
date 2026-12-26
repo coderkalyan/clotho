@@ -501,7 +501,7 @@ void rt_trace_nba_stage(const void* rec, uint64_t ticks, const rt_trace_nba_site
 // RT_TRACE_POS, _NEG or _ANY) or an event object (RT_TRACE_OBJ), one call for each event the control
 // lists, and `count` the repeat count: how many occurrences release the record. A record the trace is
 // told no event of is not asked.
-void rt_trace_nba_event(const void* rec, uint32_t count, const void* x, uint32_t edge);
+void rt_trace_nba_event(const void* rec, uint64_t count, const void* x, uint32_t edge);
 
 // A timer or an occurrence of an event releases `rec`: `path` is RT_TRACE_NBA_TIMER or
 // RT_TRACE_NBA_EVENT, and `moment` the scheduler's number for the moment, a wheel tick or an occurrence

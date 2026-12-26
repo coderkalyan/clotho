@@ -73,9 +73,16 @@ void BodyEmitter::emit_event_net_call(LlvmBuilder& b, llvm::Value* wake) {
         outer = b.CreateCall(RUNTIME_FN(rt_caller_swap),
                              { design_.sched_state_.wheel_gv, llvm::ConstantPointerNull::get(ptr) });
     }
+    llvm::Value* moment = nullptr;
+    if (design_.sched_state_.event_net_triggers) {
+        moment = b.CreateCall(RUNTIME_FN(rt_nba_net_enter), {});
+    }
     b.CreateCall(llvm::FunctionType::get(b.getVoidTy(), { ptr, ptr, ptr }, false),
                  entry,
                  { wake, rec, design_.sched_state_.wheel_gv });
+    if (moment != nullptr) {
+        b.CreateCall(RUNTIME_FN(rt_nba_net_leave), { moment });
+    }
     if (outer != nullptr) {
         b.CreateCall(RUNTIME_FN(rt_caller_swap), { design_.sched_state_.wheel_gv, outer });
     }

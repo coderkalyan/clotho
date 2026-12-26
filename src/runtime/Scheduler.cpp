@@ -157,18 +157,24 @@ namespace {
 // A record of the log on its own, from the statement that fills it to its release (Runtime.h,
 // rt_nba_wait). The record follows, and then the ids of the triggers it waits for.
 struct NbaWaiting {
-    rt_timer    timer; // first: the wheel hands it back
-    NbaWaiting* prev = nullptr;
-    NbaWaiting* next = nullptr;
-    // Of a continuous assignment (LRM 10.3.3).
-    uint64_t epoch = 0;
-    uint32_t site  = 0;
-    uint32_t bytes = 0; // of the block
-    uint32_t seq   = 0; // the order the statements executed in
-    uint32_t count = 0; // of the occurrences left
-    uint32_t n_ids = 0;
-    // On the list of records that are roots of the collector.
-    bool rooted = false;
+    rt_timer timer; // first: the wheel hands it back
+    union {
+        // Of the list of records that are roots of the collector.
+        struct {
+            NbaWaiting* prev;
+            NbaWaiting* next;
+        } root;
+        // Of a continuous assignment (LRM 10.3.3), which is never a root.
+        struct {
+            uint64_t epoch;
+            uint32_t site;
+        } inertial;
+    };
+    uint64_t count;       // of the occurrences left
+    uint32_t bytes;       // of the block
+    uint32_t seq;         // the order the statements executed in
+    uint32_t n_ids  : 31; // of the triggers
+    uint32_t rooted : 1;  // on the list
 
     rt_nba_rec* update() {
         return reinterpret_cast<rt_nba_rec*>(this + 1);
@@ -188,7 +194,9 @@ std::vector<std::unique_ptr<uint8_t[]>> nba_blocks;      // all ever made in the
 std::vector<std::vector<NbaWaiting*>>   nba_blocks_free; // by size in steps
 NbaWaiting*                             nba_rooted = nullptr;
 uint32_t                                nba_seq    = 0;
-uint32_t                                nba_moment = 0;
+uint32_t                                nba_moments    = 0; // how many there were
+uint32_t                                nba_moment     = 0; // the present one
+uint32_t                                nba_net_moment = 0; // the one the event net being evaluated belongs to
 
 // The updates released at one moment are one record of the log, a batch of members of
 // `nba_released`, so that they can be put in order when it is performed.
@@ -198,15 +206,16 @@ struct NbaBatch {
     uint32_t   count;
     uint32_t   sorted;
 };
-std::vector<NbaWaiting*> nba_released;          // null once performed
+std::vector<NbaWaiting*> nba_released;
 uint64_t                 nba_released_base = 0; // the number of its first
 uint64_t                 nba_performed     = 0; // the number after the last one performed
 
 // The batch that a release of the same moment joins, while it is the last record of the log.
-struct {
-    NbaBatch* batch  = nullptr;
-    uint32_t  moment = 0;
-} nba_open;
+struct OpenBatch {
+    NbaBatch* batch;
+    uint32_t  moment;
+};
+std::optional<OpenBatch> nba_open;
 
 void* perform_batch(void* rec, void* end);
 
@@ -237,24 +246,25 @@ void* nba_append(uint32_t size) {
 }
 
 void nba_root(NbaWaiting* w) {
-    w->rooted = true;
-    w->prev   = nullptr;
-    w->next   = nba_rooted;
+    w->rooted    = 1;
+    w->root.prev = nullptr;
+    w->root.next = nba_rooted;
     if (nba_rooted != nullptr) {
-        nba_rooted->prev = w;
+        nba_rooted->root.prev = w;
     }
     nba_rooted = w;
 }
 
 void nba_unroot(NbaWaiting* w) {
-    if (!w->rooted) {
+    if (w->rooted == 0) {
         return;
     }
-    (w->prev != nullptr ? w->prev->next : nba_rooted) = w->next;
-    if (w->next != nullptr) {
-        w->next->prev = w->prev;
+    const auto [prev, next]                          = w->root;
+    (prev != nullptr ? prev->root.next : nba_rooted) = next;
+    if (next != nullptr) {
+        next->root.prev = prev;
     }
-    w->rooted = false;
+    w->rooted = 0;
 }
 
 void nba_free(NbaWaiting* w) {
@@ -276,25 +286,24 @@ void trace_release(NbaWaiting* w, uint32_t path, uint32_t moment) {
 // Creates the update of `w`. `moment` is 0 for one that is a moment of its own.
 void nba_release(NbaWaiting* w, uint32_t moment) {
     nba_unroot(w); // the log keeps what its records hold
-    const bool joins = moment != 0 && nba_open.batch != nullptr && nba_open.moment == moment &&
-                       rt_nba_log.at == reinterpret_cast<uint8_t*>(nba_open.batch + 1);
-    if (!joins) {
+    if (nba_open && nba_open->moment == moment && rt_nba_log.at == reinterpret_cast<uint8_t*>(nba_open->batch + 1)) {
+        NbaBatch& b = *nba_open->batch;
+        if (nba_released.back()->seq > w->seq) {
+            b.sorted = 0;
+        }
+        ++b.count;
+    } else {
         auto* const b = static_cast<NbaBatch*>(nba_append(sizeof(NbaBatch)));
         *b            = { .header = { .kind = &nba_batch_kind, .owner = nullptr },
                           .first  = nba_released_base + nba_released.size(),
-                          .count  = 0,
+                          .count  = 1,
                           .sorted = 1 };
-        nba_open      = { .batch = moment != 0 ? b : nullptr, .moment = moment };
-        nba_released.push_back(w);
-        b->count = 1;
-        return;
-    }
-    NbaBatch& b = *nba_open.batch;
-    if (nba_released.back()->seq > w->seq) {
-        b.sorted = 0;
+        nba_open.reset();
+        if (moment != 0) {
+            nba_open = OpenBatch{ .batch = b, .moment = moment };
+        }
     }
     nba_released.push_back(w);
-    ++b.count;
 }
 
 // Performs the update of `w` and ends its life.
@@ -320,15 +329,16 @@ void* perform_batch(void* rec, void*) {
     }
     for (uint32_t k = 0; k < batch->count; ++k) {
         // An update can release others, which grows the list.
-        nba_perform(std::exchange(nba_released[first + k], nullptr));
+        NbaWaiting* const w = nba_released[first + k];
+        ++nba_performed;
+        nba_perform(w);
     }
-    nba_performed = batch->first + batch->count;
     return batch + 1;
 }
 
 // Those released from now on belong to a later pass.
 void close_nba_batch() {
-    nba_open = {};
+    nba_open.reset();
 }
 
 void forget_performed_updates() {
@@ -434,9 +444,16 @@ extern "C" void rt_nba_after(rt_wheel* wheel, void* rec, uint64_t ticks) {
     rt_wheel_schedule_rel(wheel, &w->timer, ticks, nba_timer_fired);
 }
 
-extern "C" void rt_nba_on(void* rec, uint32_t count, const uint32_t* ids, uint32_t n) {
+extern "C" void rt_nba_on_any(void* rec, uint64_t count, const uint32_t* ids, uint32_t n) {
     NbaWaiting* const w = NbaWaiting::of(rec);
-    w->count            = std::max(count, 1u);
+    w->count            = count;
+    if (count == 0) {
+#ifdef CLOTHO_EXTRA_ASSERTS
+        trace_release(w, RT_TRACE_NBA_EVENT, 0);
+#endif
+        nba_release(w, 0);
+        return;
+    }
     // Two listed events can be one object (LRM 15.5.5.1), whose occurrence counts once.
     for (const uint32_t id : std::span(ids, n)) {
         if (!std::ranges::contains(std::span(w->ids(), w->n_ids), id)) {
@@ -453,6 +470,10 @@ extern "C" void rt_nba_on(void* rec, uint32_t count, const uint32_t* ids, uint32
     for (const uint32_t id : waits) {
         nba_waits_of(id).push_back({ w, weak });
     }
+}
+
+extern "C" void rt_nba_on(void* rec, uint64_t count, uint32_t id) {
+    rt_nba_on_any(rec, count, &id, 1);
 }
 
 extern "C" void rt_nba_trigger(uint32_t id) {
@@ -479,7 +500,20 @@ extern "C" void rt_nba_trigger(uint32_t id) {
 }
 
 extern "C" void rt_nba_moment(void) {
-    ++nba_moment;
+    nba_moment = ++nba_moments;
+}
+
+extern "C" uint32_t rt_nba_net_enter(void) {
+    return std::exchange(nba_net_moment, nba_moment);
+}
+
+extern "C" void rt_nba_net_changed(void) {
+    nba_moment = nba_net_moment;
+}
+
+extern "C" void rt_nba_net_leave(uint32_t outer) {
+    nba_moment     = nba_net_moment;
+    nba_net_moment = outer;
 }
 
 extern "C" void rt_nba_event(uint64_t event) {
@@ -506,13 +540,13 @@ extern "C" void rt_nba_event_after(rt_wheel* wheel, uint64_t event, uint64_t tic
     rt_nba_after(wheel, rec, ticks);
 }
 
-extern "C" void rt_nba_event_on(uint64_t event, uint32_t count, uint32_t id) {
+extern "C" void rt_nba_event_on(uint64_t event, uint64_t count, uint32_t id) {
     if (event == 0) {
         return;
     }
     auto* const rec = static_cast<rt_nba_rec*>(rt_nba_wait(sizeof(rt_nba_rec), 1));
     *rec            = { .kind = &nba_event_kind, .owner = reinterpret_cast<void*>(event) };
-    rt_nba_on(rec, count, &id, 1);
+    rt_nba_on(rec, count, id);
 }
 
 extern "C" void* rt_inertial_buf(uint32_t idx, uint32_t nbytes) {
@@ -573,7 +607,7 @@ namespace {
 
 void inertial_fired(rt_timer* timer, void*) {
     auto* const w       = reinterpret_cast<NbaWaiting*>(timer);
-    const bool  current = w->epoch == inertial_states[w->site].epoch;
+    const bool  current = w->inertial.epoch == inertial_states[w->inertial.site].epoch;
 #ifdef CLOTHO_EXTRA_ASSERTS
     rt_trace_inertial_fire(w->update(), current ? 1 : 0);
 #endif
@@ -588,8 +622,7 @@ void inertial_fired(rt_timer* timer, void*) {
 
 extern "C" void rt_inertial_after(rt_wheel* wheel, void* rec, uint64_t ticks, uint32_t idx, uint64_t epoch) {
     NbaWaiting* const w = NbaWaiting::of(rec);
-    w->site             = idx;
-    w->epoch            = epoch;
+    w->inertial         = { .epoch = epoch, .site = idx };
     assert(w->update()->kind->roots == RT_NBA_NO_ROOTS && "a net holds no handle");
     if (ticks == 0) {
 #ifdef CLOTHO_EXTRA_ASSERTS
@@ -623,11 +656,13 @@ extern "C" void rt_nba_reset(void) {
     nba_blocks.clear();
     nba_rooted = nullptr;
     nba_seq    = 0;
-    nba_moment = 0;
+    nba_moments    = 0;
+    nba_moment     = 0;
+    nba_net_moment = 0;
     nba_released.clear();
     nba_released_base = 0;
     nba_performed     = 0;
-    nba_open          = {};
+    nba_open.reset();
     nba_waits.clear();
     nba_waits_event.clear();
     inertial_states.clear();
@@ -643,12 +678,10 @@ void rt_internal::nba_visit(void (*visit)(rt_nba_rec* rec)) {
             rec += header->kind->size;
         }
     }
-    for (NbaWaiting* const w : nba_released) {
-        if (w != nullptr) {
-            visit(w->update());
-        }
+    for (size_t k = static_cast<size_t>(nba_performed - nba_released_base); k < nba_released.size(); ++k) {
+        visit(nba_released[k]->update());
     }
-    for (NbaWaiting* w = nba_rooted; w != nullptr; w = w->next) {
+    for (NbaWaiting* w = nba_rooted; w != nullptr; w = w->root.next) {
         visit(w->update());
     }
 }
@@ -692,7 +725,7 @@ extern "C" void rt_wheel_schedule_rel(rt_wheel* wheel, rt_timer* timer, uint64_t
 }
 
 extern "C" void rt_wheel_tick(rt_wheel* wheel, void* ctx) {
-    ++nba_moment; // what one tick releases was released at one moment
+    rt_nba_moment(); // what one tick releases
     unwrap(wheel)->tick(ctx);
 }
 namespace {
@@ -771,7 +804,7 @@ extern "C" int rt_wheel_advance(rt_wheel* wheel, void* ctx) {
         rt_trace_slot(next);
     }
 #endif
-    ++nba_moment; // what one tick releases was released at one moment
+    rt_nba_moment(); // what one tick releases
     return w.advance(ctx) ? 1 : 0;
 }
 namespace rt_internal {
@@ -1360,7 +1393,7 @@ void event_gc_release_dead(bool (*reached)(void* handle)) {
         nba_waits_of(RT_TRIG_EVENT | trig).clear();
         for (const NbaWait& wait : waits) {
             if (!nba_waits_elsewhere(wait.waiting, RT_TRIG_EVENT | trig)) {
-                assert(!wait.waiting->rooted && "a record that is still a root waits for a signal too");
+                assert(wait.waiting->rooted == 0 && "a record that is still a root waits for a signal too");
                 nba_free(wait.waiting);
             }
         }

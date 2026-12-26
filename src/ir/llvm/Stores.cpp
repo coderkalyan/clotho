@@ -1040,12 +1040,16 @@ void BodyEmitter::store_nb_on(const LValue&                lv,
     llvm::Value* rec = wait_bits(lv, rhs, n);
     emit_trace_nba(rec, trace_nba_of(lv, rhs, false), RT_TRACE_NBA_EVENT);
     emit_trace_nba_events(rec, count, traced);
+    if (n == 1) {
+        b_.CreateCall(RUNTIME_FN(rt_nba_on), { rec, count, trig_ids.front() });
+        return;
+    }
     auto*        i32 = b_.getInt32Ty();
     llvm::Value* ids = entry_alloca(llvm::ArrayType::get(i32, n), "nba.ids");
     for (uint32_t k = 0; k < n; ++k) {
         b_.CreateStore(trig_ids[k], b_.CreateConstInBoundsGEP1_32(i32, ids, k));
     }
-    b_.CreateCall(RUNTIME_FN(rt_nba_on), { rec, count, ids, b_.getInt32(n) });
+    b_.CreateCall(RUNTIME_FN(rt_nba_on_any), { rec, count, ids, b_.getInt32(n) });
 }
 
 // LRM 10.3.3: deschedule and re-arm on each change; stale records are dropped when they fire. The

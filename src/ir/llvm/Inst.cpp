@@ -487,7 +487,7 @@ void BodyEmitter::lower_inst(Index i) {
             emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
             const Plane  rhs   = value_of(info.value);
             emit_encoding_check(rhs, type_of(info.value).four_state, i);
-            llvm::Value*                       count = cast(must_of(info.count), 32, false);
+            llvm::Value*                       count = cast(must_of(info.count), 64, false);
             llvm::SmallVector<llvm::Value*, 4> ids;
             for (const IntraTrigger& tr : ir_->intra_trigs(p.op_extra.extra)) {
                 ids.push_back(trigger_id_value(tr.signal, tr.edge));
@@ -1111,7 +1111,7 @@ void BodyEmitter::lower_inst(Index i) {
             const auto info = ir_->extra_data<EventDetachInfo>(p.op_extra.extra);
             b_.CreateCall(
               RUNTIME_FN(rt_nba_event_on),
-              { must_of(p.op_extra.op), b_.getInt32(info.count), trigger_id_value(info.signal, info.edge) });
+              { must_of(p.op_extra.op), b_.getInt64(info.count), trigger_id_value(info.signal, info.edge) });
             return;
         }
 

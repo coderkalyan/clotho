@@ -279,8 +279,8 @@ struct Upd {
     // A `<= #d` record's deadline; a `<= @e` record's count, the occurrences of its control seen since it
     // was armed, and the events it waits for (R11).
     uint64_t                 deadline = 0;
-    uint32_t                 count    = 0;
-    uint32_t                 occ      = 0;
+    uint64_t                 count    = 0;
+    uint64_t                 occ      = 0;
     std::vector<EWait>       waits;
 
     uint32_t        bits(int p) const { return p == 0 ? site->bits0 : site->bits1; }
@@ -1658,7 +1658,9 @@ void settle_releases() {
         const Upd* u = g.armed.find(o.rec);
         if (u != nullptr && u->site != nullptr && u->arm == o.arm) {
             std::string what;
-            appendf(what, "the last of the %u occurrences a `<= @e` update counts came, and the update was not created", u->count);
+            appendf(what,
+                    "the last of the %llu occurrences a `<= @e` update counts came, and the update was not created",
+                    static_cast<unsigned long long>(u->count));
             g.rel_owed.clear();
             fail("R11.2", what, 0, "armed: " + upd_text(*u));
             return;
@@ -3188,7 +3190,7 @@ extern "C" void rt_trace_nba_stage(const void* rec, uint64_t ticks, const rt_tra
     slot = std::move(u);
 }
 
-extern "C" void rt_trace_nba_event(const void* rec_, uint32_t count, const void* x_, uint32_t edge) {
+extern "C" void rt_trace_nba_event(const void* rec_, uint64_t count, const void* x_, uint32_t edge) {
     if (g.halted || g.finished) {
         return;
     }
@@ -3200,7 +3202,7 @@ extern "C" void rt_trace_nba_event(const void* rec_, uint32_t count, const void*
         fail("R11.2", "an event was reported for a record that no `<= @e` statement armed", 0, "the record at " + address_text(rec));
         return;
     }
-    u->count    = count == 0 ? 1 : count;
+    u->count    = count;
     bool listed = false;
     for (const EWait& w : u->waits) {
         listed = listed || (w.x == x && w.edge == edge);
@@ -3258,8 +3260,11 @@ extern "C" void rt_trace_nba_release(const void* rec, uint32_t path, uint32_t mo
         }
         if (path == RT_TRACE_NBA_EVENT && !armed->waits.empty() && armed->occ < armed->count) {
             std::string what;
-            appendf(what, "a `<= @e` update was created before the last occurrence of its control that it counts: %u of the %u occurrences had come",
-                    armed->occ, armed->count);
+            appendf(what,
+                    "a `<= @e` update was created before the last occurrence of its control that it counts: %llu of "
+                    "the %llu occurrences had come",
+                    static_cast<unsigned long long>(armed->occ),
+                    static_cast<unsigned long long>(armed->count));
             fail("R11.2", what, 0, "armed: " + upd_text(*armed));
             return;
         }

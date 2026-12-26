@@ -45,15 +45,12 @@ oracle for every shape it can express.
 - An out-of-range variable index makes no record (7.4.5, 11.5.1).
 - A record that holds a class handle is a root of the collector while it waits
   (`rt_nba_kind::roots`).
-- A zero delay lowers as a plain `<=` (so it orders with the signal's other NBAs): a
-  compile-time zero (`#0`, x/z constant, 9.4.1) is folded; a non-constant delay lowers
-  to a `delay == 0` test per leaf (one shared evaluation of the delay) picking plain
-  `<=` or the record.
-  A non-positive repeat count assigns with no wait (9.4.5): decided in the frontend,
-  folded if constant else `count < 1` in the count's **own signedness** (`<= 0` signed,
-  `== 0` unsigned; an unsigned variable holding -3 is 4294967293 and waits); a count with
-  an x or z bit is as good as zero; for a decomposing target the test sits at each
-  leaf over the one evaluated value (wrapping would re-lower every RHS).
+- A zero delay is a plain `<=` (so it orders with the signal's other NBAs): a compile-time
+  zero (`#0`, x/z constant, 9.4.1) is folded to one, and a record whose delay is zero at run
+  time joins the log at once (`rt_nba_after`). A repeat count that is not positive assigns
+  with no wait (9.4.5): folded if constant, else the count is made 0 in its **own
+  signedness** (an unsigned variable holding -3 is 4294967293 and waits), as is one with an
+  x or z bit, and the record joins the log at once (`rt_nba_on`).
 - A decomposing target arms one record per leaf (`mem <= #5 other` over 1024 elements arms
   1024 timers).
 

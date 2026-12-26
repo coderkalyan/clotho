@@ -4,6 +4,7 @@ interface bus;
   logic a = 0, b = 0, c = 0;
   string s = "";
   int m [2];
+  struct { int p; int q; } r;
 endinterface
 
 module top;
@@ -11,7 +12,7 @@ module top;
   bus i1 ();
   virtual bus v = i1;
   event e;
-  int x = 0, y = 0, z = 0, n = 0;
+  int x = 0, y = 0, z = 0, n = 0, k = 0, l = 0;
 
   always @(e) n++;
 
@@ -21,16 +22,22 @@ module top;
     ->> @(posedge i0.b) e;
     y <= @(posedge i0.c) 1;
     z <= @(i0.s) 1;
+    k <= @(i0.m[1]) 1;
+    l <= @(i0.r.p) 1;
     #1 v.a = 1;
     v.b = 1;
     v.c <= 1;
     v.s = "b";
-    #1 $display("other instance %0d %0d %0d %0d", x, n, y, z);
+    v.m[1] <= 5;
+    v.r.p = 5;
+    #1 $display("other instance %0d %0d %0d %0d %0d %0d", x, n, y, z, k, l);
     v = i0;
     v.a = 1;
     v.b = 1;
     v.c <= 1;
     v.s = "b";
-    #1 $display("its own %0d %0d %0d %0d", x, n, y, z);
+    v.m[1] <= 5;
+    v.r.p = 5;
+    #1 $display("its own %0d %0d %0d %0d %0d %0d", x, n, y, z, k, l);
   end
 endmodule
