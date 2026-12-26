@@ -1405,3 +1405,53 @@ fn factors_below_extensions_are_equally_likely() {
         product(m, a, b, 6)
     });
 }
+
+/// Narrowing that has stopped at its work limit need not have the state value below
+/// an extension, and a bound need not have a value when a window is looked for or
+/// drawn.
+#[test]
+fn a_window_is_looked_for_where_narrowing_has_stopped_early() {
+    let wide = Width::new(8).unwrap();
+    let width = Width::new(4).unwrap();
+    for signed in [false, true] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let [a, b, k] = [(); 3].map(|()| m.variable(width).expr());
+        let extend = |m: &mut ModelBuilder, expr| match signed {
+            true => m.sign_extend(expr, wide),
+            false => m.zero_extend(expr, wide),
+        };
+        let (a, b, k) = (extend(&mut m, a), extend(&mut m, b), extend(&mut m, k));
+        let sum = m.add(a, b);
+        let below = match signed {
+            true => m.less_signed(k, sum),
+            false => m.less(k, sum),
+        };
+        m.constraint(block, below);
+        let model = m.finish();
+        let request = Request {
+            values: &[Value::Random, Value::Random, Value::Known(3)],
+            enabled: &[true],
+        };
+        let Ok(Some((values, Open { constraints, .. }))) = settle(&model, request) else {
+            panic!("open");
+        };
+        for limit in 1..40 {
+            let mut work = Budget::new(limit);
+            let narrowed = Narrowed::new(&model, &values, &constraints, &mut work);
+            let narrowed = narrowed.expect("there are solutions");
+            for group in narrowed.groups(&model) {
+                let Some(plan) = Plan::new(&model, &narrowed, &group) else {
+                    continue;
+                };
+                let mut buffer = vec![None; model.nodes().len()];
+                let mut source = SplitMix64(limit);
+                let mut next = move || source.next();
+                let mut choose = Uniform::new(&mut next);
+                for _ in 0..8 {
+                    plan.attempt(&model, &mut buffer, &mut choose);
+                }
+            }
+        }
+    }
+}
