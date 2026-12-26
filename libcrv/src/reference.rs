@@ -291,19 +291,10 @@ pub(crate) fn group_solutions(model: &Model, narrowed: &Narrowed, group: &Group)
     combinations
 }
 
-/// The splitmix64 generator, which gives the same problems and random words on every
-/// run.
-pub(crate) struct SplitMix64(pub(crate) u64);
+/// Gives the same problems and random words on every run.
+pub(crate) use crate::random::SplitMix64;
 
 impl SplitMix64 {
-    pub(crate) fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut mixed = self.0;
-        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        mixed ^ (mixed >> 31)
-    }
-
     /// A value from 0 to `count - 1`. The bias of the remainder does not matter here.
     fn below(&mut self, count: u64) -> u64 {
         self.next() % count

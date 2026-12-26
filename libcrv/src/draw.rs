@@ -42,6 +42,9 @@
 
 mod computed;
 mod direct;
+// Nothing but its tests calls it until what is kept of a group can be a split.
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) mod split;
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -466,22 +469,37 @@ impl Plan {
         self.steps.iter().filter(computes).count()
     }
 
-    /// `U`, the product of the numbers of values that the steps choose from, or `None`
-    /// if it does not fit: each solution comes out of a try with probability `1 / U`.
+    /// The numbers whose product is `U`: each solution comes out of a try with
+    /// probability `1 / U`.
+    pub(crate) fn factors(&self) -> impl Iterator<Item = u128> {
+        self.steps.iter().flat_map(|step| {
+            let mut factors = SmallVec::<[u128; 1]>::new();
+            match step {
+                Step::Draw { parts, .. } => factors.push(count_of(parts)),
+                Step::Unique(unique) => factors.extend(unique.bounds()),
+                Step::Sum(sum) => factors.push(sum.count()),
+                Step::Cuts(cuts) => factors.extend(cuts.factors().into_iter().map(u128::from)),
+                Step::Compute { computation, .. } => {
+                    factors.extend(computation.factor.map(|k| 1 << k));
+                }
+                Step::Evaluate { .. } => {}
+            }
+            factors
+        })
+    }
+
+    /// The variables that a try computes.
+    pub(crate) fn computed_variables(&self) -> impl Iterator<Item = Expr> {
+        self.steps.iter().filter_map(|step| match step {
+            Step::Compute { variable, .. } => Some(*variable),
+            _ => None,
+        })
+    }
+
+    /// The product of [`factors`](Self::factors), or `None` if it does not fit.
     #[cfg(test)]
     pub(crate) fn bound(&self) -> Option<u128> {
-        self.steps
-            .iter()
-            .try_fold(1u128, |product, step| match step {
-                Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
-                Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
-                Step::Sum(sum) => product.checked_mul(sum.count()),
-                Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
-                Step::Compute { computation, .. } => {
-                    product.checked_mul(1 << computation.factor.unwrap_or(0))
-                }
-                Step::Evaluate { .. } => Some(product),
-            })
+        self.factors().try_fold(1u128, u128::checked_mul)
     }
 }
 

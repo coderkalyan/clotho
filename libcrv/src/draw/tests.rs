@@ -61,7 +61,7 @@ impl Decisions {
 pub(crate) struct Fraction(u128, u128);
 
 impl Fraction {
-    fn new(numerator: u128, denominator: u128) -> Fraction {
+    pub(crate) fn new(numerator: u128, denominator: u128) -> Fraction {
         let (mut a, mut b) = (numerator, denominator);
         while b != 0 {
             (a, b) = (b, a % b);
@@ -83,6 +83,14 @@ pub(crate) struct Tree {
     results: BTreeMap<Vec<u64>, Fraction>,
     miss: Fraction,
     leaves: usize,
+}
+
+impl Tree {
+    /// The probability that a try does not miss.
+    pub(crate) fn hit(&self) -> Fraction {
+        let none = Fraction(0, 1);
+        self.results.values().fold(none, |sum, &each| sum.add(each))
+    }
 }
 
 /// Walks every way a try can go. `None` if there are more than [`MAX_LEAVES`].

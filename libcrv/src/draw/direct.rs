@@ -63,7 +63,6 @@ impl Unique {
     }
 
     /// The number of choices of each member.
-    #[cfg(test)]
     pub(super) fn bounds(&self) -> impl Iterator<Item = u128> {
         self.members.iter().map(|member| member.choices)
     }
@@ -236,13 +235,34 @@ impl Cuts {
         u128::from(self.total) + self.parts() as u128 - 1
     }
 
-    /// `U`, the number of ways to cut, or `None` if it does not fit.
+    /// Numbers whose product is `U`, the number of ways to cut, which need not fit
+    /// in any integer type.
+    pub(super) fn factors(&self) -> Vec<u64> {
+        let cuts = self.parts() as u64 - 1;
+        let rest = (self.points() - u128::from(cuts)) as u64;
+        // `U` is `(rest + 1) ... (rest + cuts) / (1 ... cuts)`, a whole number, so
+        // every divisor can be taken out of the factors above it.
+        let mut factors: Vec<u64> = (1..=cuts).map(|i| rest + i).collect();
+        for mut divisor in 2..=cuts {
+            for factor in &mut factors {
+                let (mut a, mut b) = (*factor, divisor);
+                while b != 0 {
+                    (a, b) = (b, a % b);
+                }
+                *factor /= a;
+                divisor /= a;
+            }
+            debug_assert_eq!(divisor, 1, "the quotient is a whole number");
+        }
+        factors.retain(|&factor| factor > 1);
+        factors
+    }
+
+    /// `U`, or `None` if it does not fit.
     #[cfg(test)]
     pub(super) fn count(&self) -> Option<u128> {
-        let cuts = self.parts() as u128 - 1;
-        let rest = self.points() - cuts;
-        // Each step is a binomial coefficient, so the division is exact.
-        (1..=cuts).try_fold(1u128, |count, i| Some(count.checked_mul(rest + i)? / i))
+        let factors = self.factors().into_iter().map(u128::from);
+        factors.into_iter().try_fold(1u128, u128::checked_mul)
     }
 
     /// What picking the values counts as work.
@@ -420,7 +440,6 @@ impl Sum {
         up_to(high).wrapping_sub(low.checked_sub(1).map_or(0, up_to))
     }
 
-    #[cfg(test)]
     pub(super) fn count(&self) -> u128 {
         self.count
     }
