@@ -86,6 +86,88 @@ fn models_come_back_from_their_bytes() {
     assert_eq!(binary.len(), BinaryOperator::ALL.len());
 }
 
+/// Changing what the bytes of a model are or mean needs a new [`FORMAT`], so that an
+/// older version of the library refuses them. This fails on any change of the bytes of a
+/// model with every kind of expression and every operator, which are spelled out here so
+/// that their order in the enums does not matter to the model.
+#[test]
+fn format_number_follows_the_encoding() {
+    type Binary = fn(&mut ModelBuilder, Expr, Expr) -> Expr;
+    let mut m = ModelBuilder::new();
+    let a = m.variable(width(4)).expr();
+    let b = m.variable_in(width(4), &[1..=2, 9..=12]).expr();
+    let p = m.variable(Width::BOOLEAN).expr();
+    let q = m.variable(Width::BOOLEAN).expr();
+    let binary: [Binary; 13] = [
+        ModelBuilder::subtract,
+        ModelBuilder::multiply,
+        ModelBuilder::divide_unsigned,
+        ModelBuilder::remainder_unsigned,
+        ModelBuilder::divide_signed,
+        ModelBuilder::remainder_signed,
+        ModelBuilder::and,
+        ModelBuilder::or,
+        ModelBuilder::xor,
+        ModelBuilder::shift_left,
+        ModelBuilder::shift_right,
+        ModelBuilder::shift_right_signed,
+        ModelBuilder::concat,
+    ];
+    for apply in binary {
+        apply(&mut m, a, b);
+    }
+    for apply in [
+        ModelBuilder::equal,
+        ModelBuilder::less,
+        ModelBuilder::less_signed,
+    ] {
+        apply(&mut m, a, b);
+    }
+    for apply in [ModelBuilder::logical_and, ModelBuilder::logical_or] {
+        apply(&mut m, p, q);
+    }
+    m.not(a);
+    m.zero_extend(a, width(6));
+    m.sign_extend(a, width(6));
+    m.truncate(a, width(2));
+    m.count_ones(a, width(3));
+    m.constant(width(64), 0x0102_0304_0506_0708);
+    m.select(p, a, b);
+    m.inside(a, &[0..=3, 7..=9]);
+    m.table(a, width(64), &[u64::MAX, 0, 5]);
+    m.unique(&[a, b]);
+    m.sum(width(4), &[a, b, a]);
+    let first = m.block();
+    let second = m.block();
+    m.constraint(second, p);
+    m.constraint(first, q);
+    let model = m.finish();
+    let operators = |unary: bool| {
+        let nodes = model.nodes().iter();
+        let found = nodes.filter_map(|(node, _)| match node {
+            Node::Unary { operator, .. } if unary => Some(*operator as u8),
+            Node::Binary { operator, .. } if !unary => Some(*operator as u8),
+            _ => None,
+        });
+        found.collect::<HashSet<_>>().len()
+    };
+    assert_eq!(operators(true), UnaryOperator::ALL.len());
+    assert_eq!(operators(false), BinaryOperator::ALL.len());
+
+    // FNV-1a, which is short and the same everywhere.
+    let hash = model
+        .to_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        });
+    assert_eq!(
+        (FORMAT, hash),
+        (1, 0x4507_cc7c_2c3d_b849),
+        "the bytes of a model changed: increase FORMAT in bytes.rs, then update this value"
+    );
+}
+
 #[test]
 fn every_truncation_panics() {
     let generated = (0..20).map(|number| Problem::generate(number).model);

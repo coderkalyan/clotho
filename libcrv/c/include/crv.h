@@ -179,6 +179,12 @@ typedef uint32_t CrvResize;
 
 /**
  * Makes a model. One thread at a time may use it.
+ *
+ * Every function that takes a builder accepts null and then does nothing. A wrong
+ * argument is a mistake of the caller and breaks the builder: later calls do nothing
+ * and return 0, crv_builder_finish gives the message of the first mistake, and the
+ * builder can only be freed. A caller that has to locate the mistake asks
+ * crv_builder_error after each call. An array may be null if its count is 0.
  */
 typedef struct CrvBuilder CrvBuilder;
 
@@ -287,7 +293,7 @@ void crv_builder_free(CrvBuilder *builder);
 const char *crv_builder_error(const CrvBuilder *builder);
 
 /**
- * A new variable of `width` bits.
+ * A new variable of `width_bits` bits.
  *
  * # Safety
  *
@@ -309,7 +315,7 @@ CrvVariable crv_builder_variable_in(CrvBuilder *builder,
                                     size_t count);
 
 /**
- * The constant `value` of `width` bits.
+ * The constant `value` of `width_bits` bits.
  *
  * # Safety
  *
@@ -356,7 +362,7 @@ CrvExpr crv_builder_unary(CrvBuilder *builder, uint32_t operator_, CrvExpr value
 CrvExpr crv_builder_binary(CrvBuilder *builder, uint32_t operator_, CrvExpr left, CrvExpr right);
 
 /**
- * Applies a CrvResize, which gives `value` the width `width`.
+ * Applies a CrvResize, which gives `value` the width `width_bits`.
  *
  * # Safety
  *
@@ -403,7 +409,7 @@ CrvExpr crv_builder_inside_signed(CrvBuilder *builder,
                                   size_t count);
 
 /**
- * The entry of `width` bits at the unsigned `index`.
+ * The entry of `width_bits` bits at the unsigned `index`.
  *
  * # Safety
  *
@@ -417,7 +423,7 @@ CrvExpr crv_builder_table(CrvBuilder *builder,
                           size_t count);
 
 /**
- * The number of ones in `value`, as `width` bits.
+ * The number of ones in `value`, as `width_bits` bits.
  *
  * # Safety
  *
@@ -436,7 +442,7 @@ CrvExpr crv_builder_count_ones(CrvBuilder *builder, CrvExpr value, uint32_t widt
 CrvExpr crv_builder_unique(CrvBuilder *builder, const CrvExpr *operands, size_t count);
 
 /**
- * The sum of the operands, each of `width` bits.
+ * The sum of the operands, each of `width_bits` bits.
  *
  * # Safety
  *
