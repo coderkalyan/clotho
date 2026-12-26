@@ -322,7 +322,7 @@ llvm::Value* BodyEmitter::lv_handle_ptr(const Guarded& g, HandleUse use) {
 // Emitted before the mutation (no suspend between notify and mutate).
 void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
     if (!silent_stores_) {
-        emit_event_net_hold();
+        emit_event_net_hold(NetHold::Change);
         holds_event_nets_ = true;
     }
     if (lv.ref_wake_fn != nullptr) {

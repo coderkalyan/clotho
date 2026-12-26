@@ -53,7 +53,7 @@ TEST_CASE("an unpacked array of byte prints as a string") {
                 #1 $display($sformatf("<%s>", queue));
             end
         endmodule
-    )") == "[a  b][   q][d][][][   ]\nq|dy\nstrobe s\nmonitor s\nmonitor sr\nmonitor zr\n<zr>\n");
+    )") == std::string("[a\0 b][   q][d][][][   ]\nq|dy\nstrobe s\nmonitor s\nmonitor sr\nmonitor zr\n<zr>\n", 76));
 }
 
 // A named fork is a named block (LRM 9.3.4; 9.3.5 for a label before `fork`), so it
@@ -877,6 +877,67 @@ TEST_CASE("constant $sformatf formats unpacked byte arrays under %s") {
         endmodule
     )");
     CHECK(out == "[ac][xy][hi][][   ac][ok][fn][lit]\neq\n");
+}
+
+// LRM 6.16, 21.2.1.7: %s keeps non-leading NUL bytes (for width padding and raw targets),
+// and string destinations drop them so constant and run-time $sformatf agree.
+TEST_CASE("%s handles interior NUL bytes identically in constant and run-time $sformatf") {
+    const std::string out = run_capture(R"(
+        module m;
+            localparam byte B[5] = '{0, "A", 0, "B", 0};
+            localparam byte PAD[5] = '{"h", "i", 0, 0, 0};
+            localparam string C = $sformatf("%s", 32'h00410042);
+            localparam string C5 = $sformatf("%5s", 32'h00410042);
+            localparam string CT = $sformatf("%5s", 32'h41420000);
+            localparam string CB = $sformatf("%s", B);
+            localparam string CB5 = $sformatf("%5s", B);
+            localparam string CP4 = $sformatf("%4s", PAD);
+            localparam string CX = $sformatf("%5s", 32'h41xx_4243);
+            localparam string CZ = $sformatf("%5s", 32'h41zz_4243);
+            localparam string CL = $sformatf("%-5s", "ab");
+            string r, r5, rt, rb, rb5, rp4, rx, rz, rl, sf;
+            reg [31:0] rv;
+            byte ba[5] = '{0, "A", 0, "B", 0};
+            byte pa[5] = '{"h", "i", 0, 0, 0};
+            initial begin
+                r = $sformatf("%s", 32'h00410042);
+                r5 = $sformatf("%5s", 32'h00410042);
+                rt = $sformatf("%5s", 32'h41420000);
+                rb = $sformatf("%s", ba);
+                rb5 = $sformatf("%5s", ba);
+                rp4 = $sformatf("%4s", pa);
+                rx = $sformatf("%5s", 32'h41xx_4243);
+                rz = $sformatf("%5s", 32'h41zz_4243);
+                rl = $sformatf("%-5s", "ab");
+                $sformat(sf, "%s", 32'h00410042);
+                $sformat(rv, "%s", 32'h00410042);
+                $display("%0d %0d %0d", C.len(), r.len(), sf.len());
+                $display("[%s][%s]", C, r);
+                $display("%0d %0d [%s][%s]", C5.len(), r5.len(), C5, r5);
+                $display("%0d %0d [%s][%s]", CT.len(), rt.len(), CT, rt);
+                $display("%0d %0d [%s][%s]", CB.len(), rb.len(), CB, rb);
+                $display("%0d %0d [%s][%s]", CB5.len(), rb5.len(), CB5, rb5);
+                $display("%0d %0d [%s][%s]", CP4.len(), rp4.len(), CP4, rp4);
+                $display("%0d %0d [%s][%s]", CX.len(), rx.len(), CX, rx);
+                $display("%0d %0d [%s][%s]", CZ.len(), rz.len(), CZ, rz);
+                $display("[%s][%s]", CL, rl);
+                $display("%08h", rv);
+                $display("%0d", $sformatf("%s", 32'h00410042).len());
+            end
+        endmodule
+    )");
+    CHECK(out == "2 2 2\n"
+                 "[AB][AB]\n"
+                 "4 4 [  AB][  AB]\n"
+                 "3 3 [ AB][ AB]\n"
+                 "2 2 [AB][AB]\n"
+                 "4 4 [  AB][  AB]\n"
+                 "4 4 [  hi][  hi]\n"
+                 "4 4 [ ABC][ ABC]\n"
+                 "4 4 [ ABC][ ABC]\n"
+                 "[ab   ][ab   ]\n"
+                 "00410042\n"
+                 "2\n");
 }
 
 // LRM 21.2.1.6, 5.9, 10.10: constant %p matches run-time %p for strings, packed unions, and empty arrays.

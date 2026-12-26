@@ -4,3 +4,4 @@ select, signal 2
 signal, select 2
 expression, signal 2
 signal, expression 2
+nonblocking 4 4 4 4

@@ -15,9 +15,9 @@ oracle for every shape it can express.
   frame (`lower_intra_timing`, `lower/Timing.cpp`). A non-positive repeat count waits zero
   times (signed `Lt` bound).
 - **Nonblocking (`<=`):** the process does not block; the update lands as a nonblocking
-  update at `t + d` or at the event, and the statement returns. Implemented as deferred
-  records (`StoreNbDelay`, `StoreNbEvent`, runtime `rt_intra_*`, `emit_intra_nba_arm` /
-  `emit_intra_commit` in `ir/llvm/Stores.cpp`). Targets: whole integral/real scalar, bit/
+  update at `t + d` or at the event, and the statement returns. Implemented as a record of
+  the log of updates that waits for its release (`StoreNbDelay`, `StoreNbEvent`,
+  `wait_bits` in `ir/llvm/Stores.cpp`, `rt_nba_wait` in `runtime/Runtime.h`). Targets: whole integral/real scalar, bit/
   part-select (constant or variable index), unpacked-array element, packed/unpacked
   struct field (`intra_nb_target_supported`), and decomposing targets (concatenation,
   streaming concatenation, assignment-pattern lvalue, whole unpacked struct/array: one
@@ -34,79 +34,43 @@ oracle for every shape it can express.
   (active runs first, then the NBA region applies `a <= 0`); a wheel-fire-time commit
   would give 0.
 - **N updates in flight** (a pipeline `a <= #5 b` every cycle), each with its own
-  sampled value, so a record queue, not a shadow slot.
-- Nothing new in the scheduler: the wheel fires the timer, the fire callback only
-  **stages** (links the record on a ready list, bumps a pending counter, touches no
-  design state), and the existing drain (`active -> inactive -> nba -> wheel_advance`,
-  looping back so a timer-only instant still reaches `nba.check`) commits it via
-  `emit_intra_commit`, which waits readers through `emit_nba_service` (change-detect and
-  edge-aware).
-- **Record lifecycle, zero steady-state allocation:** freelist (`rt_intra_alloc`, per
-  dense site id, geometric growth) -> scheduled (`rt_wheel_schedule_rel`, `rt_timer`
-  embedded in the record so arming is a link) -> ready (`rt_intra_cb`; the ready link
-  reuses `timer.next`) -> committed and released to the freelist. The wake can satisfy a
-  `<= @` control on the same signal; the record it releases was created in this region and
-  stays for the next pass. Header: `{rt_timer, idx, seq}` (`seq` a monotonic arm-order
-  stamp, plus `count` for event records); value tail is backend-defined and monomorphized.
-- **Payload** is the plain-NBA lvalue encoding: value positioned at the target bit
-  offset, a write mask when partial, and a live destination pointer only for an
-  array element or aggregate leaf (a scalar re-derives it from `storage_ptr`). An
-  out-of-range variable index arms nothing (no record may point past the array, 7.4.5/
-  11.5.1).
-- **Commit by shape:** scalar or select: hoisted `storage_ptr`, mask merge, edge-aware
-  wake comparing the value before/after the loop. Array element: pointer loaded per
-  record, Any-edge `service_level_change` if a record changed the value, plus a whole-range
-  VCD touch. Aggregate leaf (`emit_intra_agg_commit`): typed by the leaf shape the
-  record names, level-only wake if a record changed the value. Virtual-interface
-  member (`SignalSlot.intra_ptr`): the record carries the resolved pointer **and** the
-  instance context (10.4.2: evaluated with the RHS), and the commit wakes per record
-  under a `CtxOverride`, re-reading the list base each record (the wake can release a
-  record of the same member); a level-only wake would never wake edge readers, since
-  `@(posedge intf.sig)` is legal. `collect_vif_nba` scans the intra ops.
-- A record holding a **class handle** (aggregate target with a handle leaf) is a **GC
-  root** while in flight (`s <= #5 t` may drop every other reference): records come from
-  `rt_intra_alloc_rooted`/`rt_intra_release_rooted` (a conservative range), decided by
-  the target type (`intra_rec_rooted`) so other designs emit nothing new; the payload
-  starts on a word boundary (`intra_agg_payload`).
-- A zero delay lowers as a plain `<=` (so it orders with the signal's other NBAs): a
-  compile-time zero (`#0`, x/z constant, 9.4.1) is folded; a non-constant delay lowers
-  to a `delay == 0` test per leaf (one shared evaluation of the delay) picking plain
-  `<=` or the record. The arm site's own zero branch (`rt_intra_now`) is a safety net.
-  A non-positive repeat count assigns with no wait (9.4.5): decided in the frontend,
-  folded if constant else `count < 1` in the count's **own signedness** (`<= 0` signed,
-  `== 0` unsigned; an unsigned variable holding -3 is 4294967293 and waits); a count with
-  an x or z bit is as good as zero; for a decomposing target the test sits at each
-  leaf over the one evaluated value (wrapping would re-lower every RHS).
+  sampled value, so a record each, not a shadow slot.
+- **One record, filled once.** The statement fills the record a plain assignment would add
+  to the log (`fill_bits`), with the target's address, the instance a handle named, the
+  value and, for a write of some bits, the mask. It lies in a block of its own behind a
+  header (`NbaWaiting`, `runtime/Scheduler.cpp`) until the wheel or a trigger releases it.
+  The release adds it to the log, and the NBA region performs it by the code that performs
+  plain records, so waking, edges, forces and dumps have one implementation. Blocks are
+  reused by size, so a steady pipeline allocates nothing.
+- An out-of-range variable index makes no record (7.4.5, 11.5.1).
+- A record that holds a class handle is a root of the collector while it waits
+  (`rt_nba_kind::roots`).
+- A zero delay is a plain `<=` (so it orders with the signal's other NBAs): a compile-time
+  zero (`#0`, x/z constant, 9.4.1) is folded to one, and a record whose delay is zero at run
+  time joins the log at once (`rt_nba_after`). A repeat count that is not positive assigns
+  with no wait (9.4.5): folded if constant, else the count is made 0 in its **own
+  signedness** (an unsigned variable holding -3 is 4294967293 and waits), as is one with an
+  x or z bit, and the record joins the log at once (`rt_nba_on`).
 - A decomposing target arms one record per leaf (`mem <= #5 other` over 1024 elements arms
-  1024 timers); widening the record to a whole object would put a 1024-element image in
-  every freelist entry.
+  1024 timers).
 
 ## Event-controlled records
 
-- Records trigger off a **signal edge** instead of the wheel: per-(trigger signal, edge)
-  `trig_id` with a growable pending list (a loop can arm many between edges);
-  `rt_intra_event_register`/`_fire` decrement `count`, and at zero move the record to
-  its target's ready list. The fire hook (`fire_event_trigger`) sits in **both** wake
-  paths (`service_wait_queue` for blocking stores, `emit_nba_service` for NBA commits:
-  `@(posedge clk)` with `clk <= ~clk` is common); a trigger no one else waits on still
-  counts as a waiter. Gated on `trigger_id_` being non-empty.
+- A record waits on the list of a **trigger**: an edge of a variable, or an event object.
+  `rt_nba_trigger` counts down the records of its list and releases those that reach zero.
+  Every path that wakes the waiters of a change fires the triggers of its edges
+  (`fire_event_trigger`), also when no process waits (`DesignFacts::releasing_edges`).
 - A **named event** control (`x <= @e v`, `->> @(e) f`) does not wake through a value
-  change: it is keyed by the object (`RT_TRIG_EVENT | slot`, computed at execution from
-  the object the variable then names, 15.5.5.1) and counted down by `emit_event_fire`;
-  gated by `design_uses_event_triggers_`.
-- **Multi-trigger** `@(a or b)`: one trigger list (packed once per statement), one
-  register call per event for the same record (`rt_intra_event_register_group`), and
-  **first-fire-wins removal that is real, not lazy** (a committed record returns to the
-  freelist, so a stale pointer on another list could match a reused record): the record
-  tail carries `[intra_trigs x i32]` trigger ids (max list length per signal; none for
-  single triggers) and fire removes it from the other lists by pointer identity. The ids
-  are filled from `trigger_id_value`, not constants, because dense trigger ids are
-  per-INSTANCE while twin instances share code.
+  change: its trigger is the object (`RT_TRIG_EVENT | id`, computed at execution from
+  the object the variable then names, 15.5.5.1), fired by `emit_event_fire`. A record that
+  waits for events alone is dropped once the collector finds none of them reachable.
+- **Several events** `@(a or b)`: the record is on the list of each, and the release takes it
+  off the others, since its block is used again.
 - A control on a select or expression of a signal (`@(posedge c[0])`, member, array
   element) is not the signal's own control: `event_signal` synthesizes a net driven by a
-  continuous process (`synth_event_net`), changing one step later, so its records release
-  in a later moment than `@(c)`/`@(posedge c)` (iverilog 13 agrees). A direct reference,
-  hierarchical included, shares the signal's moment.
+  continuous process (`synth_event_net`). It is evaluated at each change of an operand,
+  also between two updates of one NBA pass, so its records are released in the operand's
+  moment (note 51).
 
 ## Order against plain NBAs
 
@@ -134,21 +98,15 @@ reaches across moments.
   Verilator 5.050 orders by source position and lacks `repeat (n) @e`. Neither decides.
 - A deferred update is released **synchronously** with its trigger, before the triggering
   process's next statement (4.7 leaves it open; iverilog agrees), so a plain NBA after
-  `-> e` is created after the update. A `->> #d e` is created when its delay elapses; the
-  NBA region triggers `->> e` events in the order their `->>` ran (pending chain reversed
-  by `emit_event_pend_drain`).
-- **Mechanism:** a plain NBA to a signal that is also an intra target
-  (`intra_nba_sigs_`, `classify_ordered_plain`) additionally tests `rt_intra_total`, then
-  `rt_intra_ready_count(idx)`; if a record is already released, the write copies itself as
-  a zero-delay record (`emit_intra_nba_ordered` -> `emit_intra_nba_arm` -> `rt_intra_now`),
-  re-applying its own positioned value/mask over the released records, so overlapping bits
-  land in creation order. The ready list is kept in batches (`intra_ready_push`):
-  behind every earlier batch, `seq` order within; `rt_intra_moment` closes a batch (called
-  once per occurrence before the first bucket in both wake paths via
-  `emit_release_moment`, and by `emit_event_fire`; the wheel never calls it, so a tick is
-  one batch). The probe and copy use the list id of the member the statement names (the
-  representative's through a virtual interface handle). A signal with no timed NBA, and a
-  design with no `<= @`, compile to what they did before.
+  `-> e` is created after the update.
+- **Mechanism:** everything whose place can be seen is in the log, which is performed front
+  to back: plain updates, released ones and the events of `->>`. The updates of one moment
+  are one record of the log, a batch, sorted by the order of their statements when it is
+  performed (`nba_release`, `perform_batch`). A tick of the wheel starts a moment, and so
+  does each change or trigger that can release something (`rt_nba_moment`). An update that
+  a pass releases belongs to the next pass, after the processes the pass wakes (4.5).
+  Updates in the shadow are performed ahead of the log, so a variable whose changes can
+  release something never uses it (`NbaPlan`).
 
 ## Tests
 

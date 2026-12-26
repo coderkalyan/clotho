@@ -226,6 +226,12 @@ TEST_CASE("a nonblocking write to a very wide element or member does what one to
                   t + "[4096] <= " + control + R"( 'z;        check(0);
                         v[70:60] <= 'x;       )" +
                   t + "[70:60] <= " + control + R"( 'x;       check(1);
+                        v[k] <= 1;            )" +
+                  t + "[k] <= " + control + R"( 1;            check(0);
+                        v[k] <= 0;            )" +
+                  t + "[k] <= " + control + R"( 0;            check(1);
+                        v[k +: 20] <= 0;      )" +
+                  t + "[k +: 20] <= " + control + R"( 0;      check(1);
                         $display("bad %0d", bad);
                       end
                     endmodule)");
