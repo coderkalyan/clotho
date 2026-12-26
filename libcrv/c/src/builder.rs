@@ -391,7 +391,7 @@ pub unsafe extern "C" fn crv_builder_constraint(
     }
 }
 
-/// Applies a CrvUnary.
+/// Applies a crv_unary.
 ///
 /// # Safety
 ///
@@ -414,7 +414,7 @@ pub unsafe extern "C" fn crv_builder_unary(
     }
 }
 
-/// Applies a CrvBinary.
+/// Applies a crv_binary.
 ///
 /// # Safety
 ///
@@ -439,7 +439,7 @@ pub unsafe extern "C" fn crv_builder_binary(
     }
 }
 
-/// Applies a CrvResize, which gives `value` the width `width_bits`.
+/// Applies a crv_resize, which gives `value` the width `width_bits`.
 ///
 /// # Safety
 ///
@@ -631,7 +631,7 @@ pub unsafe extern "C" fn crv_builder_sum(
 /// # Safety
 ///
 /// `builder` is null or from crv_builder_new, not yet freed and not in use. `out`
-/// points to memory for a CrvBytes.
+/// points to memory for a crv_bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_builder_finish(builder: *mut CrvBuilder, out: *mut CrvBytes) -> bool {
     // SAFETY: the caller's guarantee.
