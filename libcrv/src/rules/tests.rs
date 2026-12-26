@@ -487,7 +487,7 @@ impl Subject {
             .map(|&w| m.variable(w).expr())
             .collect();
         let expr = (row.2)(&mut m, &operands, width(result_bits));
-        let model = m.finish().unwrap();
+        let model = m.finish();
         assert!(model.node(expr).operands().eq(operands.iter().copied()));
         assert_eq!(model.width(expr), width(result_bits), "{}", row.0);
         Subject {
