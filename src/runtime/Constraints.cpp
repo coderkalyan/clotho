@@ -53,12 +53,32 @@ std::vector<Inline> g_inline;
 ankerl::unordered_dense::map<const rt_crv_model*, uint32_t> g_warned;
 std::vector<crv::Link> g_links;
 
+// What one object or call says about itself to a solve: a model and, for this call, the
+// values of its variables and which of its blocks are in force.
+struct Description {
+    const rt_crv_model*         model = nullptr;
+    std::span<const crv::Value> values;
+    std::span<const uint8_t>    enabled;
+};
+
+// The objects of the session that is being described, in the order of its walk.
+struct Described {
+    const rt_crv_model*     model  = nullptr;
+    uint64_t                object = 0; // the handle
+    uint32_t                index  = 0; // of the object in the call
+    std::vector<crv::Value> values;
+    std::vector<uint8_t>    enabled;
+};
+std::vector<Described> g_described;     // the first g_described_count, kept for their memory
+size_t                 g_described_count = 0;
+uint64_t               g_describing      = 0; // the session, between rt_crv_describe and rt_crv_solve_all
+
 // The run's one solver and the models it has been given.
 std::optional<crv::Solver>                                        g_solver;
 ankerl::unordered_dense::map<const rt_crv_model*, crv::ModelId> g_models;
 
-std::vector<uint64_t>& results_of(uint64_t session) {
-    const uint32_t object = session == 0 ? 0 : rand_object_index(session);
+// The values kept for object `object` of the session.
+std::vector<uint64_t>& results_of(uint64_t session, uint32_t object) {
     if (g_results.size() <= session) {
         g_results.resize(session + 1);
     }
@@ -247,7 +267,21 @@ const rt_crv_slot* slot_of(const rt_crv_model& model, const InlineVar& var) {
 
 // Solve the inline block, after the constraints of the called object if `object` is its
 // class's model, whose values are pending.
-bool solve_inline(Inline& block, const rt_crv_model* object, uint64_t session, uint64_t* rng) {
+// Solve one object's constraints by themselves.
+bool solve_object(const Description& own, uint64_t session, uint32_t index, uint64_t* rng) {
+    const crv::Part        part   = crv::part(model_of(own.model), own.values, own.enabled);
+    const crv::SolveResult result = g_solver->solve({ &part, 1 }, [rng] { return xoshiro_next(rng); });
+    if (!solved(result, { &own.model, 1 })) {
+        return false;
+    }
+    results_of(session, index).assign(result.values.begin(), result.values.end());
+    return true;
+}
+
+// Solve the inline block, together with the constraints of the object `own`, at `index`
+// of the call, if it is given.
+bool solve_inline(Inline& block, const Description* own_object, uint64_t session, uint32_t index, uint64_t* rng) {
+    const rt_crv_model* const object = own_object != nullptr ? own_object->model : nullptr;
     // The block's variables that the class's constraints read are the class's; the
     // others are random or keep the values the caller gave.
     g_links.clear();
@@ -272,6 +306,8 @@ bool solve_inline(Inline& block, const rt_crv_model* object, uint64_t session, u
     }
     std::ranges::sort(g_links, {}, &crv::Link::variable);
     static constexpr uint8_t on[] = { 1 };
+    // The models are given to the solver before a part refers to their ids.
+    const crv::ModelId       id   = object != nullptr ? model_of(object) : crv::ModelId{};
     const crv::Part          own  = crv::part(model_of(block.model), block.values, on, g_links);
     block.solved                  = true;
     const auto draw               = [rng] { return xoshiro_next(rng); };
@@ -283,14 +319,14 @@ bool solve_inline(Inline& block, const rt_crv_model* object, uint64_t session, u
         block.results.assign(result.values.begin(), result.values.end());
         return true;
     }
-    const crv::Part        parts[]  = { crv::part(model_of(object), g_pending.values, g_pending.enabled), own };
+    const crv::Part        parts[]  = { crv::part(id, own_object->values, own_object->enabled), own };
     const rt_crv_model*    models[] = { object, block.model };
     const crv::SolveResult result   = g_solver->solve(parts, draw);
     if (!solved(result, models)) {
         return false;
     }
     const auto first = result.values.begin() + object->variable_count;
-    results_of(session).assign(result.values.begin(), first);
+    results_of(session, index).assign(result.values.begin(), first);
     block.results.assign(first, result.values.end());
     return true;
 }
@@ -298,22 +334,51 @@ bool solve_inline(Inline& block, const rt_crv_model* object, uint64_t session, u
 } // namespace
 
 extern "C" uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, uint64_t* rng) {
-    // The models are given to the solver before a part refers to their ids.
-    const crv::ModelId id = model_of(model);
     g_pending.values.resize(model->variable_count, crv::error_value);
     g_pending.enabled.resize(model->block_count, 0);
+    const uint32_t index = session == 0 ? 0 : rand_object_index(session);
+    // The object of a session that is being described is solved later, with the others.
+    if (session != 0 && session == g_describing) {
+        if (g_described_count == g_described.size()) {
+            g_described.emplace_back();
+        }
+        Described& d = g_described[g_described_count++];
+        d.model      = model;
+        d.object     = rand_current(session);
+        d.index      = index;
+        std::swap(d.values, g_pending.values);
+        std::swap(d.enabled, g_pending.enabled);
+        return 1;
+    }
+    // Every value of a call comes from one generator (LRM 18.14.3).
     if (session != 0) {
         rng = rand_rng(session);
-        if (rand_has_inline(session) && !g_inline[session].solved && g_inline[session].object == rand_current(session)) {
-            return solve_inline(g_inline[session], model, session, rng) ? 1 : 0;
+    }
+    const Description own{ .model = model, .values = g_pending.values, .enabled = g_pending.enabled };
+    return solve_object(own, session, index, rng) ? 1 : 0;
+}
+
+extern "C" void rt_crv_describe(uint64_t session) {
+    g_describing      = session;
+    g_described_count = 0;
+}
+
+// The objects described, in their order, so that the error reported and the values drawn
+// depend on nothing else. Nothing links them, so each is solved by itself, apart from
+// the one that the inline block reads.
+extern "C" uint64_t rt_crv_solve_all(uint64_t session) {
+    g_describing       = 0;
+    uint64_t* const rng = rand_rng(session);
+    for (size_t k = 0; k < g_described_count; ++k) {
+        const Described&  d = g_described[k];
+        const Description own{ .model = d.model, .values = d.values, .enabled = d.enabled };
+        const bool        inlined =
+          rand_has_inline(session) && !g_inline[session].solved && g_inline[session].object == d.object;
+        if (!(inlined ? solve_inline(g_inline[session], &own, session, d.index, rng)
+                      : solve_object(own, session, d.index, rng))) {
+            return 0;
         }
     }
-    const crv::Part        part   = crv::part(id, g_pending.values, g_pending.enabled);
-    const crv::SolveResult result = g_solver->solve({ &part, 1 }, [rng] { return xoshiro_next(rng); });
-    if (!solved(result, { &model, 1 })) {
-        return 0;
-    }
-    results_of(session).assign(result.values.begin(), result.values.end());
     return 1;
 }
 
@@ -359,7 +424,7 @@ extern "C" uint64_t rt_crv_rest(uint64_t session) {
     if (block.solved) {
         return 1; // with the called object's constraints
     }
-    return solve_inline(block, nullptr, session, rand_rng(session)) ? 1 : 0;
+    return solve_inline(block, nullptr, session, 0, rand_rng(session)) ? 1 : 0;
 }
 
 extern "C" uint64_t rt_crv_has(uint64_t session, uint32_t variable) {
@@ -393,7 +458,7 @@ extern "C" void rt_crv_claim(uint64_t session, const void* variable, const char*
 }
 
 extern "C" uint64_t rt_crv_result(uint64_t session, uint32_t variable) {
-    const std::vector<uint64_t>& values = results_of(session);
+    const std::vector<uint64_t>& values = results_of(session, session == 0 ? 0 : rand_object_index(session));
     assert(variable < values.size() && "a solved variable");
     return values[variable];
 }

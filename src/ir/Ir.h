@@ -1348,6 +1348,10 @@ enum class RandOp : uint32_t {
     // RandQuery. Whether two places are one, for an element named by an index that only
     // the call knows.
     SameAddress, // (lvalue, lvalue) -> 1 or 0
+    // The solve of a session: after CrvDescribe, the CrvSolve of each object only says
+    // what there is to solve, and CrvSolveAll solves it.
+    CrvDescribe, // (session). RandCtl.
+    CrvSolveAll, // (session) -> 1 if solved. RandQuery.
     // RandQuery. Whether an object is one that the call randomizes.
     InCall, // (session, object) -> 1 or 0
 };

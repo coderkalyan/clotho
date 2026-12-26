@@ -1311,6 +1311,11 @@ void     rt_crv_enable(uint32_t block, uint32_t on);
 void     rt_crv_random(uint32_t variable);
 void     rt_crv_put(uint32_t variable, uint64_t value);
 uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, uint64_t* rng);
+// Between these two, rt_crv_solve of the session only keeps what it is given about the
+// object whose turn it is; rt_crv_solve_all solves what was kept and returns 1 if all of
+// it is solved.
+void     rt_crv_describe(uint64_t session);
+uint64_t rt_crv_solve_all(uint64_t session);
 uint64_t rt_crv_result(uint64_t session, uint32_t variable);
 // The object whose turn it is solves the static variable `name` at `variable`: fatal if
 // the call assigns it for another object or as an argument too.

@@ -1857,44 +1857,20 @@ void Lowerer::emit_rand_all(ir::Ref any_ref, uint64_t step, hir::Builder& b) {
 // `$rand.solve(session) -> int`: between the two, the constraints of every object
 // gathered, before any value is stored:
 //
-//   for (o of the call) if (!o.solve) return 0;
-//   return 1;
+//   for (o of the call) o.describe;
+//   return solve();
 ir::FunctionId Lowerer::rand_solve(ir::Ref any_ref) {
     if (rand_solve_) {
         return *rand_solve_;
     }
-    const ir::Ref       u64 = make_int_type(64, false);
-    const ir::Ref       i32 = make_int_type(32, false);
-    const ir::SourceLoc l{};
-    const ir::FunctionId sig = iface_rand_sig(any_ref, /*ops=*/false);
-    hir::Builder        b(module_);
-    const auto          word    = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
-    const auto          result  = [&](uint64_t v) { return b.constant(module_.pool.put_int(i32, v), l); };
-    const auto          session = [&] { return b.load(b.local(0, u64, l), l); };
-    const auto          object  = [&] { return b.local(1, any_ref, l); };
-    const auto          index   = [&] { return b.local(2, u64, l); };
-    b.assign(index(), word(0), l);
-    b.open_region();
-    const std::array<ir::Operand, 2> at{ session(), b.load(index(), l) };
-    b.assign(object(), b.rand_query(ir::RandOp::At, at, any_ref, l), l);
-    const ir::Index more =
-      b.binary(hir::Inst::Tag::Ne, b.load(object(), l), b.constant(module_.pool.put_int(any_ref, 0), l), l);
-    const ir::ExtraSlice cond = b.close_region();
-    b.open_region();
-    const std::array<ir::Operand, 3> args{ b.load(object(), l), session(), word(kRandStepSolve) };
-    const ir::Index ok = ir::as_value(b.call_virtual(sig, /*slot=*/0, any_ref, args, l, ir::kAnyClass));
-    b.open_region();
-    b.ret(result(0), l);
-    const ir::ExtraSlice failed = b.close_region();
-    b.open_region();
-    const ir::ExtraSlice solved = b.close_region();
-    b.cond(b.binary(hir::Inst::Tag::Eq, ok, result(0), l), failed, solved, l);
-    const ir::ExtraSlice body = b.close_region();
-    b.open_region();
-    b.assign(index(), b.binary(hir::Inst::Tag::Add, b.load(index(), l), word(1), l), l);
-    const ir::ExtraSlice step = b.close_region();
-    b.loop(cond, more, body, step, /*bottom_test=*/false, l);
-    b.ret(result(1), l);
+    const ir::Ref                    u64 = make_int_type(64, false);
+    const ir::Ref                    i32 = make_int_type(32, false);
+    const ir::SourceLoc              l{};
+    hir::Builder                     b(module_);
+    const std::array<ir::Operand, 1> session{ b.load(b.local(0, u64, l), l) };
+    b.rand_ctl(ir::RandOp::CrvDescribe, session, l);
+    emit_rand_all(any_ref, kRandStepSolve, b);
+    b.ret(b.convert(b.rand_query(ir::RandOp::CrvSolveAll, session, u64, l), i32, false, l), l);
     rand_solve_ = add_rand_glue("$rand.solve", { u64, any_ref, u64 }, b, i32);
     return *rand_solve_;
 }

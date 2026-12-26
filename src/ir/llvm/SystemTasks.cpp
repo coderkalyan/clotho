@@ -768,6 +768,12 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::InCall:
             call(RUNTIME_FN(rt_rand_in_call), { word(0), word(1) });
             return;
+        case RandOp::CrvDescribe:
+            call(RUNTIME_FN(rt_crv_describe), { word(0) });
+            return;
+        case RandOp::CrvSolveAll:
+            call(RUNTIME_FN(rt_crv_solve_all), { word(0) });
+            return;
         case RandOp::UseNames:
             call(RUNTIME_FN(rt_rand_set_names), { word(0), b_.CreateIntToPtr(word(1), raw_ptr_ty()) });
             return;
