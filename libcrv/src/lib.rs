@@ -3,8 +3,8 @@
 //! Random values that satisfy constraints, with the distribution IEEE 1800-2023
 //! clause 18 requires.
 //!
-//! A problem is a [`Model`]: variables and Boolean constraints over them, made with
-//! a [`ModelBuilder`].
+//! A problem is a [`Model`]: variables and Boolean constraints over them, in blocks,
+//! made with a [`ModelBuilder`]. [`Model::to_bytes`] stores one for another program to read.
 //!
 //! ```
 //! use crv::{ModelBuilder, Width};
@@ -22,21 +22,22 @@
 //! let is_zero = m.equal(kind, zero);
 //! let short = m.less(len, four);
 //! let c1 = m.implies(is_zero, short);
-//! m.constraint(c1);
+//! let c = m.block();
+//! m.constraint(c, c1);
 //! let c2 = m.less_equal(len, max_len);
-//! m.constraint(c2);
+//! m.constraint(c, c2);
 //!
 //! let model = m.finish();
 //! assert!(model.accepts(&[/* len */ 3, /* kind */ 0, /* max_len */ 10]));
 //! assert!(!model.accepts(&[5, 0, 10]));
 //! ```
 //!
-//! A [`Solver`] draws the values of one call, all solutions equally likely. Here
-//! `len` and `kind` are random and `max_len` is given:
+//! A [`Solver`] owns models and draws the values of one call, all solutions equally
+//! likely. Here `len` and `kind` are random and `max_len` is given:
 //!
 //! ```
 //! # use crv::{ModelBuilder, Width};
-//! use crv::{Request, Solver, Value};
+//! use crv::{Part, Solver, Value};
 //!
 //! # let byte = Width::new(8).unwrap();
 //! # let mut m = ModelBuilder::new();
@@ -48,12 +49,14 @@
 //! # let is_zero = m.equal(kind, zero);
 //! # let short = m.less(len, four);
 //! # let c1 = m.implies(is_zero, short);
-//! # m.constraint(c1);
+//! # let c = m.block();
+//! # m.constraint(c, c1);
 //! # let c2 = m.less_equal(len, max_len);
-//! # m.constraint(c2);
+//! # m.constraint(c, c2);
 //! # let model = m.finish();
 //! // The model of the first example.
-//! let mut solver = Solver::new(model);
+//! let mut solver = Solver::new();
+//! let id = solver.add(model);
 //!
 //! // SplitMix64; any source of uniform 64-bit words does.
 //! let mut state = 1u64;
@@ -64,21 +67,31 @@
 //!     mixed ^ (mixed >> 31)
 //! };
 //!
-//! let request = Request {
+//! let part = Part {
+//!     model: id,
 //!     values: &[Value::Random, Value::Random, Value::Known(10)],
-//!     enabled: &[true, true],
+//!     enabled: &[true],
+//!     links: &[],
 //! };
-//! let values = solver.solve(request, &mut random)?.expect("there are solutions");
+//! let values = solver.solve(&[part], &mut random)?.expect("there are solutions");
 //! let values = values.to_vec();
 //! assert_eq!(values[2], 10);
-//! assert!(solver.model().accepts(&values));
+//! assert!(solver.model(id).accepts(&values));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! A call can solve several models together, a [`Part`] for each, in which a variable
+//! can be one of an earlier part or an earlier one of its own ([`Link`]): the constraints of `randomize() with`
+//! are a model of their own.
 
+mod budget;
+mod bytes;
 mod evaluate;
+mod join;
 mod model;
 mod narrow;
 mod plan;
+mod prepare;
 mod random;
 #[cfg(test)]
 mod reference;
@@ -87,10 +100,11 @@ mod rules;
 mod set;
 mod settle;
 mod solver;
+mod steps;
 mod width;
 
-pub use model::{ConstraintId, Expr, Model, ModelBuilder, Variable};
+pub use model::{BlockId, ConstraintId, Expr, Model, ModelBuilder, Variable};
 pub use random::RandomSource;
-pub use request::{Request, Value};
+pub use request::{Link, ModelId, Part, Value};
 pub use solver::{SolveError, Solver};
 pub use width::Width;

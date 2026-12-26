@@ -5,26 +5,26 @@
 use std::error::Error;
 use std::fmt;
 
-use crate::model::{ConstraintId, Model, Node};
-use crate::narrow::{Narrowed, Work};
-use crate::plan::Plan;
-use crate::random::{Choose, RandomSource, Uniform};
-use crate::request::{Request, Value};
-use crate::settle::{InvalidConstraint, Settled, settle};
-
-/// The [`Work`] after which a call stops: narrowing's rule applications and
-/// [`Plan::cost`] for each try. Planning is not charged.
-/// It bounds the work of a call that finds no solution. Work is a count and not a
-/// time, so a call stops at the same place on every machine.
-const WORK_LIMIT: u64 = 150_000;
+use crate::budget::{Budget, DRAW_LIMIT};
+use crate::join::{Joined, join};
+use crate::model::{ConstraintId, Model};
+use crate::prepare::{Layout, Prepared, Scratch, prepare};
+use crate::random::{RandomSource, Uniform};
+use crate::request::{ModelId, Part, Request, Value};
+use crate::settle::Unsettled;
+use crate::steps::{Drawing, Drawn};
 
 /// Why [`Solver::solve`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum SolveError {
     /// Evaluating this constraint is an error that does not depend on the random
     /// variables (18.5.12).
-    InvalidConstraint(ConstraintId),
+    InvalidConstraint {
+        /// The number of the part in the call, from 0.
+        part: usize,
+        /// The constraint of that part's model.
+        constraint: ConstraintId,
+    },
     /// No solution was found within the limit of work, and none was ruled out.
     LimitReached,
 }
@@ -32,9 +32,10 @@ pub enum SolveError {
 impl fmt::Display for SolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            SolveError::InvalidConstraint(constraint) => write!(
+            SolveError::InvalidConstraint { part, constraint } => write!(
                 f,
-                "evaluating constraint {} is an error that does not depend on the random variables",
+                "evaluating constraint {} of part {part} is an error that does not depend on \
+                 the random variables",
                 constraint.index()
             ),
             SolveError::LimitReached => {
@@ -46,120 +47,248 @@ impl fmt::Display for SolveError {
 
 impl Error for SolveError {}
 
-/// Draws values that satisfy the constraints of a [`Model`].
-#[derive(Clone, Debug)]
+/// Draws values that satisfy the constraints of models.
+#[derive(Clone, Debug, Default)]
 pub struct Solver {
-    model: Model,
-    /// What [`solve`](Self::solve) returns, kept to reuse its allocation.
+    /// Each at its [`ModelId::index`].
+    models: Vec<Model>,
+    scratch: Scratch,
+    /// What [`solve`](Self::solve) returns, kept to reuse its allocation, as are the
+    /// following.
     solution: Vec<u64>,
-    /// What the plans work in, kept likewise.
-    buffer: Vec<Option<u64>>,
+    /// The values and flags of a joined model, and its solution.
+    values: Vec<Value>,
+    enabled: Vec<bool>,
+    joint: Vec<u64>,
 }
 
 impl Solver {
-    /// A solver for `model`.
-    pub fn new(model: Model) -> Solver {
-        Solver {
-            solution: Vec::new(),
-            buffer: vec![None; model.nodes().len()],
-            model,
-        }
+    /// A solver without models.
+    pub fn new() -> Solver {
+        Solver::default()
     }
 
-    /// The model that is solved.
-    pub fn model(&self) -> &Model {
-        &self.model
+    /// Takes `model`, to be solved in later calls.
+    pub fn add(&mut self, model: Model) -> ModelId {
+        self.models.push(model);
+        ModelId(self.models.len() - 1)
     }
 
-    /// Values for every variable that satisfy the enabled constraints, all solutions
-    /// equally likely (18.5.9); `None` if there is no solution.
+    /// The model with this id. Panics if the id is of another solver and out of range.
+    pub fn model(&self, id: ModelId) -> &Model {
+        &self.models[id.0]
+    }
+
+    /// The id with this [`ModelId::index`], or `None` if the solver has no such model.
+    pub fn model_id(&self, number: u32) -> Option<ModelId> {
+        let number = number as usize;
+        (number < self.models.len()).then_some(ModelId(number))
+    }
+
+    /// Values for every variable of the parts that satisfy the enabled constraints of
+    /// all of them, all solutions equally likely (18.5.9); `None` if there is no
+    /// solution.
     ///
-    /// The values are in the order the variables were made. A known variable has its
-    /// value, and one whose value is [`Value::Error`] has 0. The random bits read
-    /// depend only on the model, the request and what the source returns.
+    /// The values are those of the variables of the first part in the order they were
+    /// made, then those of the second, and so on; a linked variable has the value of
+    /// the one it is. A known variable has its value, and one whose value is
+    /// [`Value::Error`] has 0. The random bits read depend only on the models, the
+    /// parts and what the source returns.
     ///
-    /// Panics if `request` does not fit the model, as described at [`Request`].
+    /// A call of several parts solves the model that they make together.
+    ///
+    /// Each set of random variables that constraints connect has its own limit of
+    /// work, so a call does not reach it for having many of them.
+    ///
+    /// Panics if a part is not as described at [`Part`].
     pub fn solve(
         &mut self,
-        request: Request<'_>,
+        parts: &[Part<'_>],
         random: &mut impl RandomSource,
     ) -> Result<Option<&[u64]>, SolveError> {
-        let model = &self.model;
-        let settled = settle(model, request)
-            .map_err(|InvalidConstraint(id)| SolveError::InvalidConstraint(id))?;
-        let Settled::Open {
-            values,
-            constraints,
-        } = settled
-        else {
-            return Ok(None);
+        for (number, part) in parts.iter().enumerate() {
+            check_part(number, &self.models[part.model.0], part);
+        }
+        // One part without links is its model as it is.
+        if let [part] = parts
+            && part.links.is_empty()
+        {
+            let model = &self.models[part.model.0];
+            let request = Request {
+                values: part.values,
+                enabled: part.enabled,
+            };
+            let found = solve_model(
+                model,
+                request,
+                random,
+                &mut self.scratch,
+                &mut self.solution,
+            )?;
+            return Ok(found.then_some(self.solution.as_slice()));
+        }
+        let models = &self.models;
+        let joined = join(models, parts);
+        merge(&joined, parts, &mut self.values, &mut self.enabled);
+        let request = Request {
+            values: &self.values,
+            enabled: &self.enabled,
         };
-        let mut work = Work::new(WORK_LIMIT);
-        let Some(narrowed) = Narrowed::new(model, &values, &constraints, &mut work) else {
-            return Ok(None);
-        };
-
+        let found = solve_model(
+            &joined.model,
+            request,
+            random,
+            &mut self.scratch,
+            &mut self.joint,
+        )
+        .map_err(|error| in_parts(error, models, parts))?;
         self.solution.clear();
-        let given = request.values.iter().map(|&value| match value {
-            Value::Known(value) => value,
-            // `draw` writes the random ones.
-            Value::Random | Value::Error => 0,
-        });
-        self.solution.extend(given);
-        let found = draw(
-            model,
-            &narrowed,
-            request.values,
-            &mut Uniform::new(random),
-            &mut work,
-            &mut self.buffer,
-            &mut self.solution,
-        )?;
+        if found {
+            let joint = joined.variables.iter().map(|&number| self.joint[number]);
+            self.solution.extend(joint);
+        }
         Ok(found.then_some(self.solution.as_slice()))
     }
 }
 
-/// Writes into `solution` a value for every variable that is random in `values`, all
-/// solutions of `narrowed` equally likely. `false`: there is no solution.
-fn draw(
-    model: &Model,
-    narrowed: &Narrowed,
-    values: &[Value],
-    choose: &mut impl Choose,
-    work: &mut Work,
-    buffer: &mut [Option<u64>],
-    solution: &mut [u64],
-) -> Result<bool, SolveError> {
-    for (number, (&variable, &value)) in model.variables().iter().zip(values).enumerate() {
-        // A variable with one possible value is in no group.
-        if value == Value::Random
-            && let Some(Some(only)) = narrowed.decided(variable)
-        {
-            solution[number] = only;
+/// The values and flags of a call of the model that `joined` the parts make.
+fn merge(joined: &Joined, parts: &[Part], values: &mut Vec<Value>, enabled: &mut Vec<bool>) {
+    values.clear();
+    let given = parts.iter().flat_map(|part| part.values);
+    for (&number, &value) in joined.variables.iter().zip(given) {
+        // The first of the linked variables gives the value.
+        if number == values.len() {
+            values.push(value);
         }
     }
-    // The solutions are the combinations of one solution of each group, so drawing
-    // each group uniformly and on its own draws them uniformly.
-    for group in narrowed.groups(model) {
-        let Some(plan) = Plan::new(model, narrowed, &group) else {
-            return Ok(false);
-        };
-        loop {
-            let found = plan.attempt(model, buffer, choose);
-            work.spend(plan.cost());
-            if found {
-                break;
-            }
-            // Only after a miss, so a try that cannot miss is always made.
-            if work.is_spent() {
-                return Err(SolveError::LimitReached);
-            }
+    enabled.clear();
+    enabled.extend(parts.iter().flat_map(|part| part.enabled));
+}
+
+/// Panics unless part `number` of a call has one value per variable and one flag per
+/// block of its model, and each known value fits its variable. A linked variable's
+/// value is ignored.
+fn check_part(number: usize, model: &Model, part: &Part) {
+    let variables = model.variables();
+    assert_eq!(
+        part.values.len(),
+        variables.len(),
+        "wrong number of values in part {number}"
+    );
+    assert_eq!(
+        part.enabled.len(),
+        model.blocks(),
+        "wrong number of enable flags in part {number}"
+    );
+    for (variable, (&expr, &value)) in variables.iter().zip(part.values).enumerate() {
+        if let Value::Known(value) = value
+            && value > model.width(expr).max_value()
+        {
+            let linked = part.links.iter().any(|link| link.variable == variable);
+            assert!(
+                linked,
+                "value {value} of variable {variable} of part {number} does not fit"
+            );
         }
-        for (&variable, value) in plan.variables().iter().zip(plan.values(buffer)) {
-            let Node::Variable(number) = *model.node(variable) else {
-                unreachable!("a group holds variables");
-            };
-            solution[number] = value;
+    }
+}
+
+/// The error of the joined model in the numbers of the parts.
+fn in_parts(error: SolveError, models: &[Model], parts: &[Part]) -> SolveError {
+    match error {
+        SolveError::InvalidConstraint { constraint, .. } => {
+            // Each part has its constraints in the joined model after those before it.
+            let mut number = constraint.index();
+            for (part, each) in parts.iter().enumerate() {
+                let count = models[each.model.0].constraints().count();
+                if number < count {
+                    let constraint = ConstraintId(number);
+                    return SolveError::InvalidConstraint { part, constraint };
+                }
+                number -= count;
+            }
+            unreachable!("the joined model has what the parts have")
+        }
+        SolveError::LimitReached => error,
+    }
+}
+
+/// Writes into `solution` a value for every variable of `model`. `false`: there is no
+/// solution. The part that an error names is 0.
+fn solve_model(
+    model: &Model,
+    request: Request,
+    random: &mut impl RandomSource,
+    scratch: &mut Scratch,
+    solution: &mut Vec<u64>,
+) -> Result<bool, SolveError> {
+    let layout = Layout::new(model, request);
+    let prepared: Vec<Prepared> = (layout.components.iter())
+        .map(|component| prepare(model, request, component, scratch))
+        .collect();
+    draw(
+        model,
+        &prepared,
+        request,
+        random,
+        &mut scratch.buffer,
+        solution,
+    )
+}
+
+/// Writes a solution of a prepared call into `solution`. `false`: there is no
+/// solution.
+fn draw(
+    model: &Model,
+    prepared: &[Prepared],
+    request: Request,
+    random: &mut impl RandomSource,
+    buffer: &mut Vec<Option<u64>>,
+    solution: &mut Vec<u64>,
+) -> Result<bool, SolveError> {
+    // Of the errors and the proofs that there is no solution, the first in this order
+    // counts, whichever component it is from: an error that settling finds, a
+    // constraint that is false, narrowing or planning.
+    let failed = prepared.iter().filter_map(|prepared| match prepared {
+        Prepared::Failed(failed) => Some(*failed),
+        _ => None,
+    });
+    if let Some(failed) = failed.min_by_key(Unsettled::rank) {
+        return Err(failed.error());
+    }
+    if !(prepared.iter()).all(|prepared| matches!(prepared, Prepared::Ready(_))) {
+        return Ok(false);
+    }
+
+    solution.clear();
+    let given = request.values.iter().map(|&value| match value {
+        Value::Known(value) => value,
+        // Drawing writes the random ones.
+        Value::Random | Value::Error => 0,
+    });
+    solution.extend(given);
+    if buffer.len() < model.nodes().len() {
+        buffer.resize(model.nodes().len(), None);
+    }
+    let mut drawing = Drawing {
+        model,
+        choose: Uniform::new(random),
+        // Each component sets its own.
+        work: Budget::default(),
+        buffer,
+        solution,
+    };
+    for prepared in prepared {
+        let Prepared::Ready(open) = prepared else {
+            unreachable!("every component has a problem to draw");
+        };
+        // Each component has the whole limit, so that a call does not run out of work
+        // for having many of them. What preparing it took is part of it.
+        drawing.work = Budget::new(DRAW_LIMIT);
+        drawing.work.spend(open.work);
+        match drawing.component(open) {
+            Drawn::Done => {}
+            Drawn::OutOfWork => return Err(SolveError::LimitReached),
         }
     }
     Ok(true)
