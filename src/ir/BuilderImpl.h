@@ -641,6 +641,13 @@ Index BasicBuilder<I>::continue_(SourceLoc loc) {
 }
 
 template<class I>
+Index BasicBuilder<I>::attempt(ExtraSlice body_region, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(AttemptInfo{ body_region });
+
+    return emit({ Tag::Attempt, builder_detail::pay(&InstPayload::extra, extra) }, loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::named_block(ExtraSlice body_region, uint32_t label, bool remote, SourceLoc loc) {
     const ExtraIndex extra = add_extra(BlockInfo{ body_region, DisableTarget{ label }, remote ? 1u : 0u });
 
@@ -1130,7 +1137,8 @@ Index BasicBuilder<I>::severity(uint32_t                level,
                                 SourceLoc               loc,
                                 uint32_t                defer,
                                 Index                   path,
-                                std::string_view        tail) {
+                                std::string_view        tail,
+                                FaultKind               fault) {
     assert((path != kNoIndex || tail.empty()) && "text after the path needs a path");
     // Order in the extra buffer: banner bytes, tail bytes, format bytes, then the
     // arg-index slice and its flags, then the SeverityInfo record pointing at all
@@ -1150,7 +1158,8 @@ Index BasicBuilder<I>::severity(uint32_t                level,
                                                        signs,
                                                        path,
                                                        tail_at,
-                                                       static_cast<uint32_t>(tail.size()) });
+                                                       static_cast<uint32_t>(tail.size()),
+                                                       fault });
     return emit({ Tag::Severity, builder_detail::pay(&InstPayload::extra, extra) }, loc);
 }
 

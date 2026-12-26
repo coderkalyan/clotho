@@ -243,13 +243,18 @@ TEST_CASE("counting a trigger's attempts leaves a single-cycle antecedent alone"
     // through both. Measured the way the case above describes: the `--emit ir` dumps
     // before and after each change differ in those instructions and the severity's
     // banner operands, and in nothing else but the renumbering after them.
+    //
+    // Re-established again when the severity record got the fault kind of an `attempt`
+    // body: one more word in the extra table of the final process. With the word taken out
+    // of the record the old digest came back, and the `--emit ir` dumps with and without
+    // it are identical, so the count (19) and order are untouched.
     LowerResult       r;
     const ir::Module& m = lower_for_monitor(counted_implication, r);
 
     REQUIRE(m.monitors.size() == 1);
     REQUIRE(m.monitors[0].tracking == ir::AssertionTracking::Counted);
     CHECK(monitor_shape(m) == "sva.shadow.a sva.shadow.b sva.0.trig sva.0.fired sva.0.cnt1 sva.0.clk "
-                              "step:114:8500337446600503064 final:19:18196170908955638981 ");
+                              "step:114:8500337446600503064 final:19:9870333689707005279 ");
 }
 
 TEST_CASE("an overlapping implication differs only in when it seeds") {

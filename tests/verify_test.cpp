@@ -540,3 +540,15 @@ TEST_CASE("verify: an override mark of a non-store, or naming a later or missing
     const auto v = t.verified();
     CHECK(count(v, Rule::OverrideMark) == 3);
 }
+
+TEST_CASE("verify: a value of an attempt body used outside it") {
+    Body      t;
+    const Ref u8    = t.bits(8);
+    Index     inner = kNoIndex;
+    t.b.open_region();
+    inner = t.konst(u8);
+    t.b.binary(Inst::Tag::Add, inner, inner, kLoc);
+    t.b.attempt(t.b.close_region(), kLoc);
+    t.b.binary(Inst::Tag::Add, inner, t.konst(u8), kLoc);
+    only(t.verified(), Rule::AttemptEscape);
+}

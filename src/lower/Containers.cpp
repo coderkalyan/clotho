@@ -1295,15 +1295,17 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
     if (name == "pop_back" || name == "pop_front") {
         return b.queue_pop(q, name == "pop_front", qty, l);
     }
+    // The index of insert() and delete() is an `integer` (LRM 7.10.2.2, 7.10.2.3).
+    const auto index = [&] { return lower_index_as(*args[1], make_int_type(32, true), b); };
     if (name == "insert") {
-        const ir::Index idx  = lower_index(*args[1], b);
+        const ir::Index   idx  = index();
         const ir::Operand elem = lower_container_element_value(*args[2], qty, b, l);
         return b.queue_insert(q, idx, elem, qty, l);
     }
     if (name == "delete") {
         // q.delete() clears all; q.delete(i) removes one element.
         if (args.size() > 1) {
-            return b.queue_delete(q, lower_index(*args[1], b), qty, l);
+            return b.queue_delete(q, index(), qty, l);
         }
         return b.container_delete(q, l);
     }
@@ -1871,9 +1873,14 @@ void Lowerer::check_stream_fits_fixed(ir::Index                               w,
     b.open_region();
     {
         const std::string banner = banner_at(sc.sourceRange.start());
-        emit_report(b, static_cast<uint32_t>(ir::Severity::Fatal), banner_at(sc.sourceRange.start()),
-                   "streaming concatenation source is wider than its fixed-size target (LRM 11.4.14)", {},
-                   l);
+        emit_report(b,
+                    static_cast<uint32_t>(ir::Severity::Fatal),
+                    banner_at(sc.sourceRange.start()),
+                    "streaming concatenation source is wider than its fixed-size target (LRM 11.4.14)",
+                    {},
+                    l,
+                    /*defer=*/0,
+                    ir::FaultKind::BadSize);
         b.finish(banner + "stream", 1, l);
     }
     const ir::ExtraSlice then_r = b.close_region();

@@ -18,7 +18,11 @@ void BodyEmitter::lower_region(std::span<const Index> region) {
         try {
             const bool guarded                      = member_.caller != CallerKind::Allowed || member_.checks_schedule;
             const std::optional<llvm::Value*> outer = guarded ? emit_schedule_guard(i) : std::nullopt;
+            caller_outer_                           = outer;
             lower_inst(i);
+            caller_outer_.reset();
+            // Every snapshot is released by the instruction that takes it, unless it never ran.
+            str_chg_open_.clear();
             if (outer) {
                 b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, *outer });
             }
@@ -82,7 +86,7 @@ void BodyEmitter::set_str(Index i, llvm::Value* handle) {
 
 // A waited-on string write must sit inside a str_chg_snapshot/str_chg_after bracket to avoid a missed notify.
 llvm::Value* BodyEmitter::lv_string_ptr(const Guarded& g, StringUse use) {
-    if (use == StringUse::Write && !g.in_entry && (g.chg != nullptr || str_signal_waited(g)) && str_chg_open_ == 0) {
+    if (use == StringUse::Write && !g.in_entry && (g.chg != nullptr || str_signal_waited(g)) && str_chg_open_.empty()) {
         internal_error("internal: write to a waited-on string outside a change-notify "
                        "bracket (LRM 9.4.2)");
     }
@@ -838,22 +842,20 @@ void BodyEmitter::lower_inst(Index i) {
             // Deliberate deviation from LRM 11.4.12.1: runtime count supported; negative refused.
             llvm::Constant* site = alloc_site_global(loc_text(i), "string replication");
             if (type_of(p.binary.r).four_state) {
-                auto* fn   = b_.GetInsertBlock()->getParent();
-                auto* bad  = llvm::BasicBlock::Create(ctx_, "strrepl.xz", fn);
-                auto* cont = llvm::BasicBlock::Create(ctx_, "strrepl.ok", fn);
-                auto* br   = b_.CreateCondBr(any_unknown(p.binary.r), bad, cont);
-                br->setMetadata(llvm::LLVMContext::MD_prof,
-                                llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
-                b_.SetInsertPoint(bad);
-                llvm::Value* now  = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
-                auto*        call = b_.CreateCall(RUNTIME_FN(rt_string_repl_invalid),
-                                                  { b_.getInt64(0), b_.getInt32(1), site, now });
-                call->addFnAttr(llvm::Attribute::NoReturn);
-                call->addFnAttr(llvm::Attribute::Cold);
-                b_.CreateUnreachable();
-                b_.SetInsertPoint(cont);
+                check(
+                  FaultKind::BadSize,
+                  Outside::Fatal,
+                  { .failed = "strrepl.xz", .passed = "strrepl.ok", .fails_if = true },
+                  [&] { return any_unknown(p.binary.r); },
+                  [&] {
+                      llvm::Value* now = b_.CreateCall(RUNTIME_FN(rt_wheel_now), { wheel_ });
+                      return b_.CreateCall(RUNTIME_FN(rt_string_repl_invalid),
+                                           { b_.getInt64(0), b_.getInt32(1), site, now });
+                  });
             }
             llvm::Value* n = cast(must_of(p.binary.r), 64, true);
+            // Outside an `attempt` the runtime finds a negative multiplier.
+            check_attempt(FaultKind::BadSize, [&] { return b_.CreateICmpSGE(n, b_.getInt64(0)); });
             b_.CreateCall(RUNTIME_FN(rt_string_repl), { str_of(i), str_of(p.binary.l), n, site });
             return;
         }
@@ -1026,6 +1028,10 @@ void BodyEmitter::lower_inst(Index i) {
 
         case Inst::Tag::Cond:
             lower_cond(i);
+            return;
+
+        case Inst::Tag::Attempt:
+            lower_attempt(i);
             return;
 
         case Inst::Tag::Switch:
@@ -1869,6 +1875,32 @@ void BodyEmitter::lower_cond(Index i) {
     branch_to(cont_bb);
 
     b_.SetInsertPoint(cont_bb);
+}
+
+void BodyEmitter::lower_attempt(Index i) {
+    const auto  info = ir_->extra_data<AttemptInfo>(ir_->payload(i).extra);
+    auto* const end  = llvm::BasicBlock::Create(ctx_, "attempt.end", fn_);
+    auto* const from = b_.GetInsertBlock();
+    b_.SetInsertPoint(end);
+    llvm::PHINode* const kind = b_.CreatePHI(b_.getInt32Ty(), 2, "attempt.kind");
+    b_.SetInsertPoint(from);
+
+    const std::optional<AttemptExit> outer = std::exchange(attempt_, AttemptExit{ end, kind, block_targets_.size() });
+    lower_region(ir_->region(info.body));
+    attempt_ = outer;
+    if (!b_.GetInsertBlock()->hasTerminator()) {
+        kind->addIncoming(b_.getInt32(static_cast<uint32_t>(FaultKind::None)), b_.GetInsertBlock());
+        b_.CreateBr(end);
+    }
+
+    b_.SetInsertPoint(end);
+    // A body that returns or breaks on every path does not come here, and LLVM has no empty phi.
+    if (kind->getNumIncomingValues() == 0) {
+        kind->eraseFromParent();
+        set_value(i, two_val(b_.getInt32(static_cast<uint32_t>(FaultKind::None))));
+        return;
+    }
+    set_value(i, two_val(kind));
 }
 
 // Key is {may^must, must} so clean cases sit densely in [0, 2^W) and any x/z hits default.

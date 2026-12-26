@@ -414,6 +414,11 @@ static_assert(static_cast<int>(Severity::Info) == RT_SEVERITY_INFO &&
 // Banner pieces are joined by the runtime only when the report fires.
 void BodyEmitter::lower_severity(Index i) {
     const auto        info   = ir_->extra_data<SeverityInfo>(ir_->payload(i).extra);
+    // A check written out as a report: in an `attempt` body it always fails. The report is still
+    // lowered, in code that does not run, for what follows it uses its values.
+    if (info.fault != FaultKind::None) {
+        check_attempt(info.fault, [&] { return b_.getFalse(); });
+    }
     const std::string banner = ir_->extra_bytes(info.banner, info.banner_len);
     const std::string tail   = ir_->extra_bytes(info.tail, info.tail_len);
     const std::string fmt    = ir_->extra_bytes(info.fmt, info.fmt_len);

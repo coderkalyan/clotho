@@ -1063,6 +1063,30 @@ struct LoopInfo {
       std::tuple{ &LoopInfo::cond, &LoopInfo::pred, &LoopInfo::body, &LoopInfo::step, &LoopInfo::bottom_test };
 };
 
+// What an `attempt` gives (an i32): why its body ended early, or None if it ran to its end.
+enum class FaultKind : uint32_t {
+    None,
+    // A null class, virtual interface, covergroup or process handle (LRM 8.4, 25.9).
+    NullHandle,
+    // An index or select that is unknown or out of range in whole or in part, or an associative
+    // array entry that is not there and has no user-specified default (LRM 7.8.6, 7.9.11).
+    Index,
+    // A tagged union member the tag does not select (LRM 11.9).
+    TagMismatch,
+    // A replication multiplier that is negative or unknown (LRM 11.4.12.1), or a streaming
+    // concatenation too wide for its target (LRM 11.4.14).
+    BadSize,
+    // A `ref` to an element whose container has since been restructured (LRM 13.5.2).
+    StaleRef,
+};
+
+// Extra payload for `attempt`: the body.
+struct AttemptInfo {
+    ExtraSlice body;
+
+    static constexpr auto fields = std::tuple{ &AttemptInfo::body };
+};
+
 // Extra payload for `named_block`: the block's statements, plus the label a
 // `disable` names it by. Only a named block that some `disable` in the same
 // lowering unit targets gets an instruction at all -- an ordinary begin/end is
@@ -1376,11 +1400,14 @@ struct SeverityInfo {
     ExtraIndex tail;
     // Length of that text in bytes; zero when `path` is kNoIndex.
     uint32_t tail_len;
+    // Set on the report of a check the frontend writes out as instructions: in an `attempt`
+    // body it leaves the body with this kind and reports nothing.
+    FaultKind fault;
 
     static constexpr auto fields =
-      std::tuple{ &SeverityInfo::banner, &SeverityInfo::banner_len, &SeverityInfo::fmt,     &SeverityInfo::fmt_len,
-                  &SeverityInfo::level,  &SeverityInfo::defer,      &SeverityInfo::args,    &SeverityInfo::signs,
-                  &SeverityInfo::path,   &SeverityInfo::tail,       &SeverityInfo::tail_len };
+      std::tuple{ &SeverityInfo::banner, &SeverityInfo::banner_len, &SeverityInfo::fmt,      &SeverityInfo::fmt_len,
+                  &SeverityInfo::level,  &SeverityInfo::defer,      &SeverityInfo::args,     &SeverityInfo::signs,
+                  &SeverityInfo::path,   &SeverityInfo::tail,       &SeverityInfo::tail_len, &SeverityInfo::fault };
 };
 
 // Extra payload for `fseek`: $fseek(fd, offset, operation) — the descriptor is
