@@ -283,7 +283,10 @@ public:
         if (const std::optional<StandIn> what = random_variable(e)) {
             return scratch->load(array_stand_in(*what, *e.type, l_.loc(e)), l_.loc(e));
         }
-        if (!reads_random(e)) {
+        // An input is a largest state expression without a connective: the connectives
+        // are nodes of the model wherever they stand, since they decide which
+        // evaluation errors a constraint hides (LRM 18.5.12).
+        if (!reads_random(e) && !holds_connective(e)) {
             const uint32_t width = e.type->getBitWidth();
             if (const slang::ConstantValue value = constant_of(e)) {
                 if (value.isInteger() && value.integer().hasUnknown()) {
@@ -294,9 +297,10 @@ public:
             }
             return stand_in(new_input(e, width), l_.make_int_type(width, e.type->isFourState()), l_.loc(e));
         }
-        // The connectives are nodes of the model wherever a random variable is below
-        // them: the code of lowering would skip operands by their present values.
         if (is_connective(e)) {
+            if (const slang::ConstantValue value = constant_of(e); value.isInteger() && !value.integer().hasUnknown()) {
+                return std::nullopt;
+            }
             const Term t = term(e);
             return stand_in(t, l_.make_int_type(t.width, e.type->isFourState()), l_.loc(e));
         }
@@ -321,7 +325,7 @@ public:
         if (const std::optional<StandIn> what = random_variable(e)) {
             return array_stand_in(*what, *e.type, l_.loc(e));
         }
-        if (fixed_array(*e.type) != nullptr && !reads_random(e)) {
+        if (fixed_array(*e.type) != nullptr && !reads_random(e) && !holds_connective(e)) {
             return array_stand_in(StandIn{ .state = &e }, *e.type, l_.loc(e));
         }
         return std::nullopt;
@@ -900,10 +904,30 @@ private:
         e.visit(scan);
     }
 
+    static bool holds_connective(const Expression& e) {
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::ConditionalExpression& n) {
+              found |= is_connective(n);
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::BinaryExpression& n) {
+              found |= is_connective(n);
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::UnaryExpression& n) {
+              found |= is_connective(n);
+              v.visitDefault(n);
+          });
+        e.visit(scan);
+        return found;
+    }
+
     static bool is_connective(const Expression& e) {
         using slang::ast::BinaryOperator;
+        // A `?:` that selects a handle is no predicate and no node.
         if (e.kind == ExpressionKind::ConditionalOp) {
-            return true;
+            return e.type->isIntegral();
         }
         if (const auto* u = e.as_if<slang::ast::UnaryExpression>()) {
             return u->op == slang::ast::UnaryOperator::LogicalNot;
@@ -952,7 +976,7 @@ private:
         if (const slang::ConstantValue value = constant_of(e); value.isInteger()) {
             return value.integer().hasUnknown() ? error(width) : constant(width, *value.integer().getRawPtr());
         }
-        if (const auto* c = e.as_if<slang::ast::ConditionalExpression>(); c != nullptr && reads_random(e)) {
+        if (const auto* c = e.as_if<slang::ast::ConditionalExpression>()) {
             if (c->conditions.size() != 1 || c->conditions[0].pattern != nullptr) {
                 refuse(e, "a pattern in a constraint is not supported");
             }
@@ -961,7 +985,7 @@ private:
             const Term b      = term(c->right());
             return { model_.select(select.expr, a.expr, b.expr), width };
         }
-        if (!reads_random(e)) {
+        if (!reads_random(e) && !holds_connective(e)) {
             return new_input(e, width);
         }
         return translate(l_.lower_expr(e, *scratch), e);
@@ -2022,7 +2046,6 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     ConstraintBuilder model(*this, rd.props, b, session);
     try {
         const Restore<ConstraintScope*> scope(constraint_scope_, &model);
-        const Restore<bool>             input(lowering_constraint_input_, true);
         std::vector<crv::BlockId> ids;
         for (const slang::ast::ConstraintBlockSymbol* block : rd.blocks) {
             ids.push_back(model.add_block(block->name));
@@ -2107,7 +2130,6 @@ Lowerer::emit_inline_constraints(const slang::ast::CallExpression::RandomizeCall
     ConstraintBuilder model(*this, rd.props, b, session, info.objectVar, &self);
     {
         const Restore<ConstraintScope*> scope(constraint_scope_, &model);
-        const Restore<bool>             input(lowering_constraint_input_, true);
         model.block("with", *info.inlineConstraints);
     }
     ConstraintSolve solve;
@@ -2168,7 +2190,6 @@ Lowerer::ScopeSolve Lowerer::emit_scope_constraints(const slang::ast::Constraint
     ConstraintBuilder           model(*this, none, b, session, nullptr, nullptr, &args);
     {
         const Restore<ConstraintScope*> scope(constraint_scope_, &model);
-        const Restore<bool>             input(lowering_constraint_input_, true);
         model.block("with", constraints);
     }
     ScopeSolve solve;

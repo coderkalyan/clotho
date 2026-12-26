@@ -2047,10 +2047,6 @@ private:
                                             ir::Index                                            session,
                                             hir::Builder&                                        b);
     ConstraintScope* constraint_scope_ = nullptr;
-    // Set while the inputs of a model are lowered: they run inside an `attempt` region,
-    // where an arm or operand that is not selected must not be evaluated, since its
-    // out-of-range index would fault there.
-    bool lowering_constraint_input_ = false;
     friend class ConstraintBuilder;
     // The bit rand_mode keeps for one variable (get_mode, set_mode).
     struct ModeBit {
