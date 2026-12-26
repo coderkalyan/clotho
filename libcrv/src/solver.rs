@@ -274,26 +274,28 @@ impl Solver {
     }
 
     /// Values for the `randc` variables of the parts, those listed in `cycles`, each
-    /// the next of its cycle (18.4.2). They are solved before the other variables: the
-    /// enabled constraints may read no other random variable, and none may be soft or
-    /// have a distribution. The caller solves the rest in a later call of
+    /// the next of its cycle (18.4.2). They are solved before the other variables: a
+    /// constraint that reads a random variable without a cycle, or is soft or has a
+    /// distribution, takes no part. The caller solves the rest in a later call of
     /// [`solve`](Self::solve) with these as known values.
     ///
     /// The values are as those of [`solve`](Self::solve), with 0 for every random
-    /// variable without a cycle. `None` if there is no solution. A cycle starts over
-    /// if the constraints permit other combinations than in the last call, and when no
-    /// value of it that is not used yet is part of a solution; of the linked variables
-    /// as few start over as have to. The caller keeps `cycles` from one call to the
-    /// next, also if it gets no solution or the other variables have none: a value
-    /// counts as used once it is drawn.
+    /// variable without a cycle. `None` if there is no solution; no cycle advances
+    /// then. A cycle starts over if the constraints permit other values than in the
+    /// last call, and when no value of it that is not used yet is part of a solution;
+    /// of the linked variables as few start over as have to. The caller keeps the
+    /// [`CycleState`](crate::CycleState)s from one call to the next: a value counts as
+    /// used once it is drawn, also if the other variables then have no solution.
     ///
-    /// The cycle of a variable that is not random in the call is left as it is.
+    /// The cycle of a variable that is not random in the call is left as it is. A
+    /// variable may have up to 2^32 declared values.
     ///
-    /// [`SolveError::LimitReached`] if the linked variables have more than 2^16
-    /// combinations, without a change to `cycles`.
+    /// [`SolveError::LimitReached`], without a change to `cycles`, if linked variables
+    /// have more than 2^16 combinations or over 256 values each, or if 2^16 values in
+    /// a row of one of over 256 values fail a constraint that is not a list of ranges.
     ///
-    /// Panics if a part is not as described at [`Part`], a cycle's variable does not
-    /// exist, is over 8 bits or has a second cycle, or a constraint is not as above.
+    /// Panics if a part is not as described at [`Part`], or a cycle's variable does not
+    /// exist, has over 2^32 values or has a second cycle.
     pub fn cycle(
         &mut self,
         parts: &[Part<'_>],
@@ -400,6 +402,17 @@ impl Solver {
     pub(crate) fn kept_size(&self) -> usize {
         self.store.size
     }
+
+    /// [`kept_size`](Self::kept_size), counted again from what is here.
+    pub(crate) fn recounted_size(&self) -> usize {
+        let models = self.models.iter().map(|(_, cache)| cache.size());
+        let joins = self.joins.kept.iter().map(|(key, (joined, cache))| {
+            let split = joined.fields.as_ref();
+            let split = split.map_or(0, |fields| fields.model.size());
+            joined.model.size() + split + key.len() + cache.size()
+        });
+        models.sum::<usize>() + joins.sum::<usize>()
+    }
 }
 
 /// The joined models that are kept.
@@ -431,8 +444,8 @@ impl Joins {
         if !self.kept.contains_key(self.key.as_slice()) {
             let joined = join(|id: ModelId| &models[id.0].0, parts);
             let split = joined.fields.as_ref();
-            let split = split.map_or(0, |fields| fields.model.nodes().len());
-            store.size += joined.model.nodes().len() + split + self.key.len();
+            let split = split.map_or(0, |fields| fields.model.size());
+            store.size += joined.model.size() + split + self.key.len();
             let made = (joined, Cache::default());
             self.kept.insert(self.key.as_slice().into(), made);
         }

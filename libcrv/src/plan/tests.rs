@@ -752,7 +752,6 @@ fn a_chain_over_one_range_is_drawn_exactly_without_a_miss() {
                     .collect();
                 for (at, pair) in x.windows(2).enumerate() {
                     let kind = if mix >> at & 1 == 0 { strict } else { loose };
-                    // Every other link is written from the larger side.
                     let constraint = link(&mut m, kind, pair[0], pair[1]);
                     require(&mut m, constraint);
                 }
@@ -920,8 +919,8 @@ fn unique_values_from_uneven_sets_are_equally_likely() {
 #[test]
 fn unique_beside_other_constraints() {
     let ordered = check_small(3, 3, |m, x| vec![m.unique(x), m.less(x[0], x[1])]);
-    // Narrowing takes a value from each of the ordered two.
-    assert_eq!(ordered, (1, 0, 7 * 7 * 6));
+    // The two ordered ones are a chain, and `unique` is a check.
+    assert_eq!(ordered, (1, 0, 224));
     // The equality computes `a`, and `unique` draws the two others.
     let equality = check_small(3, 3, |m, x| {
         let one = number(m, x[1], 1);
@@ -1429,9 +1428,21 @@ fn a_window_is_looked_for_where_narrowing_has_stopped_early() {
             false => m.less(k, sum),
         };
         m.constraint(block, below);
+        // The state value between two bounds, which a try does not draw.
+        let two = m.constant(wide, 2);
+        let end = m.add(a, two);
+        let (above, under) = (m.less_equal(a, k), m.less_equal(k, end));
+        let either = m.logical_and(above, under);
+        let unused = m.variable(width).expr();
+        let zero = m.constant(width, 0);
+        let flag = m.not_equal(unused, zero);
+        let held = m.logical_or(either, flag);
+        m.constraint(block, held);
+        m.constraint(block, above);
+        m.constraint(block, under);
         let model = m.finish();
         let request = Request {
-            values: &[Value::Random, Value::Random, Value::Known(3)],
+            values: &[Value::Random, Value::Random, Value::Known(3), Value::Random],
             enabled: &[true],
         };
         let Ok(Some((values, Open { constraints, .. }))) = settle(&model, request) else {
@@ -1455,4 +1466,48 @@ fn a_window_is_looked_for_where_narrowing_has_stopped_early() {
             }
         }
     }
+}
+
+/// Chains with a bound of their own on some of the variables, walked over every try:
+/// the pieces and the links between them are exact.
+#[test]
+fn a_chain_cut_where_the_sets_change_is_drawn_exactly() {
+    fn sorted(m: &mut ModelBuilder, x: &[Expr]) -> Vec<Expr> {
+        x.windows(2).map(|pair| m.less(pair[0], pair[1])).collect()
+    }
+    let first = |m: &mut ModelBuilder, x: &[Expr]| {
+        let mut all = sorted(m, x);
+        let two = number(m, x[0], 2);
+        all.push(m.less(x[0], two));
+        all
+    };
+    let last = |m: &mut ModelBuilder, x: &[Expr]| {
+        let mut all = sorted(m, x);
+        let many = number(m, x[0], 10);
+        all.push(m.less(many, x[3]));
+        all
+    };
+    let middle = |m: &mut ModelBuilder, x: &[Expr]| {
+        let mut all = sorted(m, x);
+        let five = number(m, x[0], 5);
+        all.push(m.less(x[2], five));
+        all
+    };
+    let two = |m: &mut ModelBuilder, x: &[Expr]| {
+        let mut all = sorted(m, x);
+        let (low, high) = (number(m, x[0], 2), number(m, x[0], 12));
+        all.extend([m.less(x[0], low), m.less(high, x[3])]);
+        all
+    };
+    for case in [first, last, middle, two] {
+        check_small(4, 4, case);
+    }
+    // The first variable alone, then the others as a chain over their range.
+    let alone = check_small(4, 4, |m, x| {
+        let mut all = sorted(m, x);
+        let one = number(m, x[0], 1);
+        all.push(m.less(x[0], one));
+        all
+    });
+    assert_eq!(alone.0, 1, "{alone:?}");
 }

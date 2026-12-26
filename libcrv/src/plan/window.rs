@@ -18,6 +18,7 @@ use smallvec::SmallVec;
 use crate::model::{BinaryOperator, Expr, Model, Node, UnaryOperator};
 use crate::narrow::Narrowed;
 use crate::random::Choose;
+use crate::rules::Domain;
 
 /// The window that a try takes a variable from.
 #[derive(Clone, Debug)]
@@ -166,8 +167,11 @@ fn bounds(model: &Model, narrowed: &Narrowed, evaluated: &[Expr]) -> Vec<Bound> 
                 } if signed => (operand, true),
                 _ => (side, false),
             };
+            // A side with one value, or a state variable that narrowing does not
+            // have, is nothing that a try draws.
+            let open = |domain: &Domain| domain.as_only().is_none();
             if matches!(model.node(variable), Node::Variable(_))
-                && narrowed.decided_if_known(variable).is_none()
+                && narrowed.domain_if_known(variable).is_some_and(open)
             {
                 found.push(Bound {
                     variable,
