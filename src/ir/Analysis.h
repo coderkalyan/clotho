@@ -265,7 +265,7 @@ struct DesignFacts {
 
     // By signal and Edge, whether the edge releases a nonblocking update (`<= @(...)`, LRM 9.4.5)
     // and whether it triggers an event (`->> @(...)`, LRM 15.5.1). An event object has none. The
-    // instances of a unit agree.
+    // instances of a unit agree, and so do those one handle can name.
     std::vector<std::array<bool, 3>> releases_update;
     std::vector<std::array<bool, 3>> triggers_event;
 

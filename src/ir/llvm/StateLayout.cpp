@@ -856,26 +856,22 @@ void DesignEmitter::assign_id_fields() {
             }
         }
     }
-    // A member a handle writes (SignalSlot::vif_rec) is staged under the ids of the
-    // representative the code names, and the code reads them through the record of
-    // whichever instance the handle named. So the record of every instance the handle
-    // can name has the representative's ids. The instances of another type of handle
-    // have queues of their own: their members can differ in type, and their records in
-    // layout.
+    // A timed write through a handle files its record in the list of the representative the code
+    // names, and reads its id through the record of whichever instance the handle named. The
+    // number of a trigger is that of one variable, and each instance has its own.
+    constexpr auto list = static_cast<uint32_t>(IdFamily::Intra);
     for (const std::vector<Signal>& member : mod_.vif_members) {
-        for (uint32_t f = 0; f < kIdFamilies; ++f) {
-            uint32_t rep = no_id;
-            for (const Signal sig : member) {
-                const auto si = static_cast<uint32_t>(sig);
-                if (slots_[si].vif_rec && rep == no_id) {
-                    rep = id_val_[si][f];
-                }
+        uint32_t rep = no_id;
+        for (const Signal sig : member) {
+            const auto si = static_cast<uint32_t>(sig);
+            if (slots_[si].vif_rec && rep == no_id) {
+                rep = id_val_[si][list];
             }
-            for (const Signal sig : member) {
-                const auto si = static_cast<uint32_t>(sig);
-                if (slots_[si].vif_rec && id_val_[si][f] == no_id) {
-                    id_val_[si][f] = rep;
-                }
+        }
+        for (const Signal sig : member) {
+            const auto si = static_cast<uint32_t>(sig);
+            if (slots_[si].vif_rec && id_val_[si][list] == no_id) {
+                id_val_[si][list] = rep;
             }
         }
     }

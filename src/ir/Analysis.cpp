@@ -2040,6 +2040,9 @@ void collect_releasing_edges(const Module& m, DesignFacts& facts) {
                 }
             }
         }
+        spread_over_vif_members(m, *edges, [](std::array<bool, 3> a, const std::array<bool, 3>& b) {
+            return std::array<bool, 3>{ a[0] || b[0], a[1] || b[1], a[2] || b[2] };
+        });
     }
 }
 
