@@ -9,7 +9,7 @@ use std::fmt;
 use crate::budget::{Budget, DRAW_LIMIT};
 use crate::cache::{Cache, KEEP_LIMIT, PreparedCall, Store};
 use crate::join::{Joined, join};
-use crate::model::{ConstraintId, Model};
+use crate::model::{BlockId, ConstraintId, Model};
 use crate::prepare::{Prepared, Scratch};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
@@ -27,6 +27,13 @@ pub enum SolveError {
         /// The constraint of that part's model.
         constraint: ConstraintId,
     },
+    /// The variable orderings in force are circular (18.5.9).
+    CircularOrder {
+        /// The number of the part in the call, from 0.
+        part: usize,
+        /// The block of that part's model with an ordering on the cycle.
+        block: BlockId,
+    },
     /// No solution was found within the limit of work, and none was ruled out.
     LimitReached,
 }
@@ -39,6 +46,11 @@ impl fmt::Display for SolveError {
                 "evaluating constraint {} of part {part} is an error that does not depend on \
                  the random variables",
                 constraint.index()
+            ),
+            SolveError::CircularOrder { part, block } => write!(
+                f,
+                "the variable ordering of block {} of part {part} is circular",
+                block.index()
             ),
             SolveError::LimitReached => {
                 f.write_str("no solution was found within the limit of work")
@@ -298,19 +310,28 @@ fn check_part(number: usize, model: &Model, part: &Part) {
 
 /// The error of the joined model in the numbers of the parts.
 fn in_parts(error: SolveError, models: &[(Model, Cache)], parts: &[Part]) -> SolveError {
+    // The part that has the thing with this number in the joined model, where each
+    // part has `count` of them after those before it, and its number there.
+    let find = |mut number: usize, count: fn(&Model) -> usize| {
+        for (part, each) in parts.iter().enumerate() {
+            let count = count(&models[each.model.0].0);
+            if number < count {
+                return (part, number);
+            }
+            number -= count;
+        }
+        unreachable!("the joined model has what the parts have")
+    };
     match error {
         SolveError::InvalidConstraint { constraint, .. } => {
-            // Each part has its constraints in the joined model after those before it.
-            let mut number = constraint.index();
-            for (part, each) in parts.iter().enumerate() {
-                let count = models[each.model.0].0.constraints().count();
-                if number < count {
-                    let constraint = ConstraintId(number);
-                    return SolveError::InvalidConstraint { part, constraint };
-                }
-                number -= count;
-            }
-            unreachable!("the joined model has what the parts have")
+            let (part, number) = find(constraint.index(), |m| m.constraints().count());
+            let constraint = ConstraintId(number);
+            SolveError::InvalidConstraint { part, constraint }
+        }
+        SolveError::CircularOrder { block, .. } => {
+            let (part, number) = find(block.index(), Model::blocks);
+            let block = BlockId(number);
+            SolveError::CircularOrder { part, block }
         }
         SolveError::LimitReached => error,
     }
@@ -328,7 +349,7 @@ fn draw(
 ) -> Result<bool, SolveError> {
     // Of the errors and the proofs that there is no solution, the first in this order
     // counts, whichever component it is from: an error that settling finds, a
-    // constraint that is false, narrowing or planning.
+    // circular order, a constraint that is false, narrowing or planning.
     let prepared = found.prepared();
     let failed = prepared.clone().filter_map(|prepared| match prepared {
         Prepared::Failed(failed) => Some(*failed),
@@ -337,6 +358,13 @@ fn draw(
     if let Some(failed) = failed.min_by_key(Unsettled::rank) {
         return Err(failed.error());
     }
+    let heights = match found.heights {
+        Ok(heights) => heights,
+        Err(block) => {
+            let block = *block;
+            return Err(SolveError::CircularOrder { part: 0, block });
+        }
+    };
     if !(prepared.clone()).all(|prepared| matches!(prepared, Prepared::Ready(_))) {
         return Ok(false);
     }
@@ -353,6 +381,7 @@ fn draw(
     }
     let mut drawing = Drawing {
         model,
+        heights,
         choose: Uniform::new(random),
         // Each component sets its own.
         work: Budget::default(),
@@ -369,6 +398,7 @@ fn draw(
         drawing.work.spend(open.work);
         match drawing.component(open) {
             Drawn::Done => {}
+            Drawn::NoSolution => return Ok(false),
             Drawn::OutOfWork => return Err(SolveError::LimitReached),
         }
     }

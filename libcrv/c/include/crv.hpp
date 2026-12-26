@@ -51,6 +51,7 @@ enum class Status : std::uint32_t {
   InvalidConstraint = CRV_STATUS_INVALID_CONSTRAINT,
   LimitReached = CRV_STATUS_LIMIT_REACHED,
   InternalError = CRV_STATUS_INTERNAL_ERROR,
+  CircularOrder = CRV_STATUS_CIRCULAR_ORDER,
 };
 
 // A model that a Solver has been given.
@@ -75,13 +76,15 @@ inline Part part(ModelId model, std::span<const Value> values,
 
 struct SolveResult {
   Status status;
-  // The part with the invalid constraint, for that status.
+  // The part with the invalid constraint or the circular order, for those statuses.
   std::uint32_t part;
   // The invalid constraint of that part, for that status.
   ConstraintId constraint;
   // If solved, one value per variable of each part, those of the first part first,
   // valid until the next call on the solver.
   std::span<const std::uint64_t> values;
+  // For a circular order, a block of that part with an ordering on the cycle.
+  BlockId block;
 };
 
 // The bytes of a model, or why the builder cannot be used.
@@ -108,6 +111,8 @@ inline Status status(CrvStatus status) {
     return Status::InvalidConstraint;
   case CRV_STATUS_LIMIT_REACHED:
     return Status::LimitReached;
+  case CRV_STATUS_CIRCULAR_ORDER:
+    return Status::CircularOrder;
   case CRV_STATUS_INTERNAL_ERROR:
     break;
   }
@@ -211,6 +216,15 @@ public:
     return crv_builder_sum(get(), width, operands.data(), operands.size());
   }
 
+  // `solve before`: while `block` is enabled, the variables of `before` are solved
+  // before those of `after`. It changes how likely each solution is, never which
+  // values are solutions.
+  void solve_before(BlockId block, std::span<const Variable> before,
+                    std::span<const Variable> after) {
+    crv_builder_solve_before(get(), block.index, before.data(), before.size(),
+                             after.data(), after.size());
+  }
+
   // Why the builder cannot be used, or null if it can. The text is valid while the
   // builder lives.
   const char *error() const { return crv_builder_error(handle_.get()); }
@@ -269,7 +283,8 @@ public:
     if (result.values != nullptr) {
       solution = {result.values, result.value_count};
     }
-    return {detail::status(result.status), result.part, {result.constraint}, solution};
+    return {detail::status(result.status), result.part, {result.constraint}, solution,
+            {result.block}};
   }
 
   // Why the solver cannot be used, or null if it can.
