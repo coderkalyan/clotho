@@ -510,6 +510,32 @@ fn a_hard_later_step_keeps_the_earlier_values() {
     }
 }
 
+/// A call with soft constraints alone never fails: where drawing gives up, the
+/// solution that the search found is taken.
+#[test]
+fn a_hard_soft_constraint_does_not_fail_the_call() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(64)).expr();
+    let y = m.variable(width(64)).expr();
+    let product = m.multiply(x, y);
+    let target = m.constant(width(64), 1_073_741_789 * 1_073_741_827);
+    let equal = m.equal(product, target);
+    let block = m.block();
+    m.soft(block, None, equal);
+    let mut solver = One::new(m.finish());
+    let request = Request {
+        values: &[Value::Random; 2],
+        enabled: &[true],
+    };
+    let mut generator = SplitMix64(10);
+    let mut random = move || generator.next();
+    for _ in 0..3 {
+        let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        let values = solution.to_vec();
+        assert!(solver.model().accepts(&values));
+    }
+}
+
 /// The same where the call may spend little: wherever the work runs out, `a` has
 /// been drawn as it is with enough of it.
 #[test]
@@ -832,7 +858,7 @@ fn an_undefined_weight_or_expression_is_not_accepted() {
     }
 
     // A state value in error as a weight, and as an expression with no weight.
-    for weighs_error in [true, false] {
+    for (soft, weighs_error) in [(false, true), (false, false), (true, false)] {
         let mut m = ModelBuilder::new();
         let block = m.block();
         let x = m.variable(Width::BOOLEAN).expr();
@@ -846,7 +872,11 @@ fn an_undefined_weight_or_expression_is_not_accepted() {
             let none = number(&mut m, 4, 0);
             let zero = number(&mut m, 4, 0);
             let items = [item(zero, none)];
-            m.dist(block, None, e, &items)
+            if soft {
+                m.soft_dist(block, None, e, &items)
+            } else {
+                m.dist(block, None, e, &items)
+            }
         };
         let _ = zero;
         let mut solver = One::new(m.finish());
@@ -860,8 +890,33 @@ fn an_undefined_weight_or_expression_is_not_accepted() {
                 part: 0,
                 constraint,
             };
-            assert_eq!(found, Err(expected), "{weighs_error} {value:?}");
+            assert_eq!(found, Err(expected), "{soft} {weighs_error} {value:?}");
         }
+    }
+}
+
+/// A call with only soft constraints does not fail where no draw meets them.
+#[test]
+fn a_hard_to_draw_soft_constraint_is_met() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let d = m.variable(width(32)).expr();
+    let one = number(&mut m, 32, 1);
+    let less = m.subtract(d, one);
+    let both = m.and(d, less);
+    let zero = number(&mut m, 32, 0);
+    let equal = m.equal(both, zero);
+    m.soft(block, None, equal);
+    let mut solver = One::new(m.finish());
+    let mut generator = SplitMix64(5);
+    let mut random = move || generator.next();
+    let request = Request {
+        values: &[Value::Random],
+        enabled: &[true],
+    };
+    for _ in 0..3 {
+        let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        assert!(solution[0] & solution[0].wrapping_sub(1) == 0);
     }
 }
 
@@ -1014,6 +1069,24 @@ fn one_to_three(m: &mut ModelBuilder) -> [DistItem; 2] {
     two_items(m, first, second)
 }
 
+/// A `disable soft` finds nothing in a disabled block, and does not fail for it.
+#[test]
+fn disabling_a_soft_constraint_of_a_disabled_block_does_nothing() {
+    let mut m = ModelBuilder::new();
+    let (on, off) = (m.block(), m.block());
+    let c = m.variable(Width::BOOLEAN);
+    m.soft(off, None, c.expr());
+    m.disable_soft(on, None, &[c]);
+    let mut solver = One::new(m.finish());
+    let request = Request {
+        values: &[Value::Random],
+        enabled: &[true, false],
+    };
+    let mut generator = SplitMix64(2);
+    let mut random = move || generator.next();
+    assert!(solver.solve(request, &mut random).unwrap().is_some());
+}
+
 /// A distribution whose weights cannot act yet does not decide its expression before
 /// another one that can has chosen: `solve x before g; if (g) x dist {0 := 1, 1 := 9};
 /// x dist {0 := 1, 1 := 3}`, and the same with the second on `y == x`.
@@ -1115,7 +1188,8 @@ fn a_weight_of_the_same_step_does_not_wait_for_a_later_condition() {
 }
 
 /// Where the probabilities cannot be given, the call says so: weights that use each
-/// other's expressions.
+/// other's expressions, and a soft distribution under a `disable soft` whose condition
+/// can be undefined.
 #[test]
 fn weights_that_cannot_be_met_are_marked() {
     let mut m = ModelBuilder::new();
@@ -1124,6 +1198,18 @@ fn weights_that_cannot_be_met_are_marked() {
     let [zero, one] = [0, 1].map(|value| number(&mut m, 2, value));
     m.dist(block, None, x, &[item(zero, y), item(one, one)]);
     m.dist(block, None, y, &[item(zero, x), item(one, one)]);
+    assert!(is_marked(m));
+
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let x = m.variable(Width::BOOLEAN);
+    let d = m.variable(width(2)).expr();
+    let items = one_to_nine(&mut m);
+    m.soft_dist(block, None, x.expr(), &items);
+    let one = number(&mut m, 2, 1);
+    let quotient = m.divide_unsigned(one, d);
+    let guard = m.equal(quotient, one);
+    m.disable_soft(block, Some(guard), &[x]);
     assert!(is_marked(m));
 }
 
@@ -1417,6 +1503,90 @@ fn a_condition_drawn_before_a_late_bound_is_kept() {
         (&[1, 3], share),
     ];
     check_probabilities(m, &[0, 1], &expected);
+}
+
+/// Two distributions that cannot both have their weights are marked as approximate
+/// in either order: `x dist {0 := 1, 1 := 3}; x dist {[0:1] := 3}`.
+#[test]
+fn weights_that_no_table_meets_are_marked_in_either_order() {
+    for swapped in [false, true] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let x = m.variable(width(1)).expr();
+        let (zero, one) = (number(&mut m, 1, 0), number(&mut m, 1, 1));
+        let three = number(&mut m, 4, 3);
+        let skewed = one_to_three(&mut m);
+        let even = [DistItem {
+            range: DistRange::Values {
+                low: zero,
+                high: one,
+            },
+            weight: three,
+            per: Per::Value,
+        }];
+        let (first, second): (&[DistItem], &[DistItem]) = match swapped {
+            true => (&even, &skewed),
+            false => (&skewed, &even),
+        };
+        m.dist(block, None, x, first);
+        m.dist(block, None, x, second);
+        let model = m.finish();
+        let (values, enabled) = call(&model);
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let mut solver = One::new(model);
+        let mut generator = SplitMix64(3);
+        let mut random = move || generator.next();
+        for _ in 0..50 {
+            let solution = solver.solve(request, &mut random);
+            let solution = solution.expect("no error").expect("a solution");
+            assert!(solution.approximate.any(), "swapped {swapped}");
+        }
+    }
+}
+
+/// Two distributions that cannot both have their weights are marked as approximate
+/// in either order: `x dist {0 := 1, 1 := 3}; x dist {[0:1] := 3}`.
+#[test]
+fn weights_that_no_table_meets_are_marked_in_either_order() {
+    for swapped in [false, true] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let x = m.variable(width(1)).expr();
+        let (zero, one) = (number(&mut m, 1, 0), number(&mut m, 1, 1));
+        let three = number(&mut m, 4, 3);
+        let skewed = one_to_three(&mut m);
+        let even = [DistItem {
+            range: DistRange::Values {
+                low: zero,
+                high: one,
+            },
+            weight: three,
+            per: Per::Value,
+        }];
+        let (first, second): (&[DistItem], &[DistItem]) = match swapped {
+            true => (&even, &skewed),
+            false => (&skewed, &even),
+        };
+        m.dist(block, None, x, first);
+        m.dist(block, None, x, second);
+        let model = m.finish();
+        let (values, enabled) = call(&model);
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let mut solver = One::new(model);
+        let mut generator = SplitMix64(3);
+        let mut random = move || generator.next();
+        for _ in 0..50 {
+            let solution = solver.solve(request, &mut random);
+            let solution = solution.expect("no error").expect("a solution");
+            assert!(solution.approximate.any(), "swapped {swapped}");
+        }
+    }
 }
 
 /// A distribution whose condition reads its own expression cannot act once another

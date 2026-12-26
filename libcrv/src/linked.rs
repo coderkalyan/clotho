@@ -26,6 +26,7 @@ use crate::prepare::Table;
 use crate::random::Choose;
 use crate::rules::Domain;
 use crate::search::Found;
+use crate::solver::Approximation;
 use crate::steps::{Drawing, Drawn};
 
 /// The most combinations of values that are looked at.
@@ -46,16 +47,28 @@ impl<C: Choose> Drawing<'_, C> {
         dists: &[&Choice],
         first: &FirstStep,
     ) -> Option<Drawn> {
-        let table = match first {
+        let fitted = match first {
             // Preparing has fitted all that are due, of which the orderings between
             // the distributions can leave some for later.
-            FirstStep::Table(of, table, work)
+            FirstStep::Table(of, fitted, work)
                 if of.iter().copied().eq(dists.iter().map(|c| c.constraint)) =>
             {
                 self.work.spend(*work);
-                Cow::Borrowed(table.as_ref()?)
+                match fitted {
+                    Ok(table) => Ok(Cow::Borrowed(table)),
+                    Err(missed) => Err(*missed),
+                }
             }
-            _ => Cow::Owned(self.table(narrowed, group, dists)?),
+            _ => self.table(narrowed, group, dists).map(Cow::Owned),
+        };
+        let table = match fitted {
+            Ok(table) => table,
+            Err(missed) => {
+                if missed {
+                    self.inexact.mark(Approximation::WEIGHTS);
+                }
+                return None;
+            }
         };
         let (tuples, table): (&Vec<Vec<u64>>, &Vec<u64>) = (&table.0, &table.1);
         let exprs: Vec<Expr> = dists.iter().map(|choice| choice.expr).collect();
@@ -79,20 +92,22 @@ impl<C: Choose> Drawing<'_, C> {
 
 impl<C> Drawing<'_, C> {
     /// The tuples of values of the `dists` that have a solution and their fitted
-    /// weights; `None` if they are to be taken one after the other.
+    /// weights. `Err`: they are to be taken one after the other, and whether that
+    /// misses weights that no table meets together.
     pub(crate) fn table(
         &mut self,
         narrowed: &Narrowed,
         group: &Group,
         dists: &[&Choice],
-    ) -> Option<Table> {
+    ) -> Result<Table, bool> {
         let sizes = dists.iter().map(|c| narrowed.domain(c.expr).values.count());
         if sizes.fold(1, u128::saturating_mul) > COMBINATIONS {
-            return None;
+            return Err(false);
         }
         let exprs: Vec<Expr> = dists.iter().map(|choice| choice.expr).collect();
         let mut tuples = Vec::new();
-        self.tuples(narrowed, group, &exprs, &mut Vec::new(), &mut tuples)?;
+        self.tuples(narrowed, group, &exprs, &mut Vec::new(), &mut tuples)
+            .ok_or(false)?;
         let targets: Vec<Vec<(u64, u64)>> = dists
             .iter()
             .enumerate()
@@ -106,10 +121,10 @@ impl<C> Drawing<'_, C> {
         // With every combination there is nothing that one choice takes from another.
         let all = targets.iter().map(|axis| axis.len()).product::<usize>();
         if tuples.len() == all {
-            return None;
+            return Err(false);
         }
-        let table = fit(&tuples, &targets)?;
-        Some((tuples, table))
+        let table = fit(&tuples, &targets).ok_or(true)?;
+        Ok((tuples, table))
     }
 
     /// Adds to `tuples` the values that `exprs` can have together, after `tuple` for
