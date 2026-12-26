@@ -360,7 +360,9 @@ fn powers_of_two_are_split_and_equally_likely() {
         panic!("not split");
     };
     // What is kept does not include the boxes that splitting narrowed.
-    assert!(split.size() < 1_000, "{}", split.size());
+    let boxes = split.parts.iter();
+    let kept = boxes.filter(|part| matches!(part.kind, Kind::Leaf { open: Some(_), .. }));
+    assert_eq!(kept.count(), 0);
     let mut stream = SplitMix64(1);
     let mut random = move || stream.next();
     let mut choose = Uniform::new(&mut random);

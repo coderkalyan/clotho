@@ -82,14 +82,11 @@ impl First {
         found.map(|(_, plan)| plan)
     }
 
-    fn size(&self) -> usize {
-        let splits = self.splits.iter().map(|(_, split)| split.size());
-        let plans = self.plans.iter().map(|(_, plan)| plan.size());
-        let items = self.items.iter().map(|(_, items)| items.len());
-        let tables = self.tables.iter().flat_map(|table| &table.1);
-        let tuples = tables.map(|(tuples, _)| tuples.len());
-        let plans = plans.sum::<usize>() + splits.sum::<usize>();
-        plans + items.sum::<usize>() / 4 + tuples.sum::<usize>()
+    /// The work that the items and tables took.
+    fn work(&self) -> u64 {
+        let items = self.items.iter().flat_map(|(_, items)| items);
+        let tables = self.tables.iter().map(|table| table.2);
+        items.map(|&(_, work)| work).chain(tables).sum()
     }
 
     fn new(
@@ -570,28 +567,14 @@ pub(crate) fn prepare(
 }
 
 impl Prepared {
-    /// As [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it.
+    /// As [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it: the expressions kept,
+    /// and for what is made from them the work that took.
     pub(crate) fn size(&self) -> usize {
         let Prepared::Open(open) = self else {
             return 2;
         };
-        let groups = open.groups.iter().map(|group| match group {
-            GroupPlan::Plain(plan, group) => {
-                let plan = plan.as_ref().map_or(0, Plan::size);
-                plan + group.evaluated.len() / 8
-            }
-            GroupPlan::Split(split, group) => split.size() + group.evaluated.len() / 8,
-            GroupPlan::Weighted(_, items) => items.iter().map(|(_, parts)| parts.len()).sum(),
-            GroupPlan::Stepped(group) | GroupPlan::Approximate(group, _) => {
-                group.variables.len() + group.evaluated.len()
-            }
-        });
-        let items = open.choices.iter().flat_map(|choice| &choice.items);
-        let ranges = items.flatten().map(|item| 1 + item.ranges.len() / 8);
-        let narrowed = open.narrowed.len();
-        let choices = 2 * open.choices.len() + ranges.sum::<usize>();
-        let sizes = groups.sum::<usize>() + narrowed + choices + open.first.size();
-        2 + sizes + open.decided.len() / 8
+        let work = (open.work + open.first.work()) / 8;
+        2 + open.narrowed.len() + work as usize
     }
 }
 

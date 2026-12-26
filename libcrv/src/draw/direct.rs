@@ -258,11 +258,6 @@ impl Cuts {
         8 * parts + parts * parts / 8
     }
 
-    /// The memory the step keeps, in units of about one step.
-    pub(super) fn size(&self) -> usize {
-        self.terms.len() / 8
-    }
-
     /// Writes the values into `buffer`; `false` is a miss.
     pub(super) fn attempt(&self, buffer: &mut [Option<u64>], choose: &mut impl Choose) -> bool {
         let points = self.points();
@@ -407,11 +402,6 @@ impl Chain {
     pub(super) fn try_cost(&self) -> u64 {
         let count = self.terms.len() as u64;
         8 * count + count * count / 8
-    }
-
-    /// The memory the step keeps, in units of about one step.
-    pub(super) fn size(&self) -> usize {
-        self.terms.len() / 4
     }
 
     /// Writes the values into `buffer`; `false` is a miss.

@@ -473,17 +473,6 @@ impl Plan {
         self.cost
     }
 
-    /// The memory the plan keeps, in units of about one step.
-    pub(crate) fn size(&self) -> usize {
-        let tables = self.steps.iter().map(|step| match step {
-            Step::Sum(sum) => sum.entries() / 8,
-            Step::Cuts(cuts) => cuts.size(),
-            Step::Chain(chain) => chain.size(),
-            _ => 0,
-        });
-        self.steps.len() + self.constants.len() + tables.sum::<usize>()
-    }
-
     /// What building the plan counts as work, on top of what planning does.
     pub(crate) fn build_cost(&self) -> u64 {
         self.build_cost

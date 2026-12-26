@@ -29,8 +29,8 @@ use crate::settle::check;
 use crate::soft;
 
 /// The most that a solver keeps, in units of about one expression of a narrowed
-/// problem or one step of a plan, some 200 bytes. A call that finds more kept drops
-/// all of it first, so that one call can go beyond the limit by what it adds.
+/// problem, some 200 bytes. A call that finds more kept drops all of it first, so
+/// that one call can go beyond the limit by what it adds.
 pub(crate) const KEEP_LIMIT: usize = 1 << 18;
 
 /// The most layouts of one model that are kept at a time.
