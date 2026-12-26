@@ -4728,3 +4728,23 @@ neither a property nor an antecedent").
 Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReader`),
 `src/runtime/Io.cpp` (`read_number`, `store_field`), `src/lower/SystemTasks.cpp`
 (`check_scan_target`). Tests: `tests/lrm/formatted_input`.
+## 268. `dist` and `soft` (18.5.3, 18.5.13, 11.4.13)
+
+- Each item of a `dist` is compared with the expression on its own, with the size and sign of the
+  two, as `inside` compares (note 102). Today every item is compared at one type common to the
+  expression and all items (#473), so in `s dist {-1 := 1, 8'd5 := 1}` with a signed 8-bit `s` the
+  value -1 never occurs. `default` takes every result that no item matches. A `$` bound is the extreme of the
+  expression's own type. Against it, the types of the items can widen the comparison.
+- The size of a range that `:=` weighs is the number of values between its bounds as written, and a
+  range keeps its whole weight for the values that other constraints leave it. Against it, the
+  weights of a value given twice add up.
+- Random variables in weights and bounds are legal and are not solved first. With an inactive
+  variable a `dist` only tests membership, where a value of total weight 0 fails. A negative weight
+  is read as unsigned; an x or z bit is an error of the call.
+- `g -> soft E` has the solutions of `soft (g -> E)`. `disable soft x` discards a soft constraint
+  that uses `x`, a part of it or an array that holds it after the word `soft`, not in a condition
+  before it, and also removes an evaluation error in what it discards. Against it, 18.5.13 defines
+  the soft constraint as the expression after `soft`.
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Constraints.cpp`. Tests:
+`tests/lrm/constraint_weights`.

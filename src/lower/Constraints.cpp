@@ -821,7 +821,9 @@ private:
               }
               v.visitDefault(n);
           },
-          [&](auto&, const slang::ast::DistExpression& n) { refuse(n, "dist constraints are not supported"); },
+          [&](auto&, const slang::ast::DistExpression& n) {
+              illegal(n, "dist is not part of another expression (LRM 18.5)");
+          },
           [&](auto& v, const slang::ast::CallExpression& n) {
               const std::string_view name = n.getSubroutineName();
               const bool bits  = name == "$countones" || name == "$onehot" || name == "$onehot0" || name == "$signed" ||
@@ -1438,8 +1440,10 @@ private:
             case ConstraintKind::List:
                 return std::ranges::any_of(c.as<slang::ast::ConstraintList>().list,
                                            [](const slang::ast::Constraint* item) { return splits(*item); });
-            case ConstraintKind::Expression:
-                return c.as<slang::ast::ExpressionConstraint>().isSoft;
+            case ConstraintKind::Expression: {
+                const auto& item = c.as<slang::ast::ExpressionConstraint>();
+                return item.isSoft || item.expr.kind == ExpressionKind::Dist;
+            }
             case ConstraintKind::Implication:
                 return splits(c.as<slang::ast::ImplicationConstraint>().body);
             case ConstraintKind::Conditional: {
@@ -1449,6 +1453,7 @@ private:
             case ConstraintKind::Foreach:
                 return splits(c.as<slang::ast::ForeachConstraint>().body);
             case ConstraintKind::DisableSoft:
+            case ConstraintKind::SolveBefore:
                 return true;
             default:
                 return false;
@@ -1481,12 +1486,25 @@ private:
             case ConstraintKind::DisableSoft:
                 disable_soft(c.as<slang::ast::DisableSoftConstraint>(), guard);
                 return;
-            case ConstraintKind::Expression:
-                if (const auto& item = c.as<slang::ast::ExpressionConstraint>(); item.isSoft) {
+            case ConstraintKind::SolveBefore:
+                if (guard) {
+                    l_.cur_range_ = range_of(c);
+                    l_.illegal("solve ... before cannot be under a condition (LRM 18.5.9)");
+                }
+                order(c.as<slang::ast::SolveBeforeConstraint>());
+                return;
+            case ConstraintKind::Expression: {
+                const auto& item = c.as<slang::ast::ExpressionConstraint>();
+                if (const auto* weights = item.expr.as_if<slang::ast::DistExpression>()) {
+                    add(dist(*weights, item.isSoft, guard), c);
+                    return;
+                }
+                if (item.isSoft) {
                     add(model_.soft(block_, predicate(item.expr), guard), c);
                     return;
                 }
                 break;
+            }
             case ConstraintKind::Implication:
                 if (splits(c)) {
                     const auto& item = c.as<slang::ast::ImplicationConstraint>();
@@ -1512,33 +1530,138 @@ private:
         add(model_.constraint(block_, guard ? model_.implies(*guard, condition) : condition), c);
     }
 
-    // `disable soft` (LRM 18.5.13.2) of the elements that its operand names. Of a
-    // variable that is not random there is no soft constraint to discard.
-    void disable_soft(const slang::ast::DisableSoftConstraint& c, const Guard& guard) {
+    // A node of `width` bits with the value of `t`, extended as its signedness says.
+    Term widen(const Term& t, uint32_t width, bool is_signed) {
+        if (t.width == width) {
+            return t;
+        }
+        if (t.known) {
+            const bool negative = is_signed && ((*t.known >> (t.width - 1)) & 1) != 0;
+            return constant(width, negative ? *t.known | ~mask(t.width) : *t.known);
+        }
+        return { is_signed ? model_.sign_extend(t.expr, width) : model_.zero_extend(t.expr, width), width };
+    }
+
+    // `expr dist { items }` (LRM 18.5.3), under `guard`. The expression and the values of
+    // the items are compared as `inside` compares them, at the type slang gave them all.
+    crv::ConstraintId dist(const slang::ast::DistExpression& d, bool soft, const Guard& guard) {
+        const Expression& left = d.left();
+        check(left);
+        if (!reads_random(left)) {
+            illegal(left, "a dist constraint needs a random variable in its expression (LRM 18.5.3)");
+        }
+        const slang::ast::Type& ty = *left.type;
+        if (!ty.isIntegral()) {
+            refuse(left, "a real value in a constraint is not supported");
+        }
+        const uint32_t width     = ty.getBitWidth();
+        const bool     is_signed = ty.isSigned();
+        check_width(width, left);
+        const Term value = term(left);
+
+        // `$` is the extreme of the expression's own type, which is what the size of the
+        // range, and so its weight, goes by (LRM 11.4.13).
+        const Expression* own = &left;
+        while (const auto* conversion = own->as_if<slang::ast::ConversionExpression>()) {
+            if (!conversion->isImplicit()) {
+                break;
+            }
+            own = &conversion->operand();
+        }
+        const auto extreme = [&](bool high) {
+            const uint32_t bits  = own->type->getBitWidth();
+            const bool     signs = own->type->isSigned();
+            const uint64_t most  = signs ? mask(bits) >> 1 : mask(bits);
+            return widen(constant(bits, high ? most : (signs ? ~most : 0)), width, signs);
+        };
+        const auto at_width = [&](const Expression& e) {
+            check(e);
+            if (!e.type->isIntegral()) {
+                refuse(e, "a real value in a constraint is not supported");
+            }
+            return widen(term(e), width, e.type->isSigned() && is_signed);
+        };
+        const auto weight = [&](const slang::ast::DistExpression::DistWeight* w) {
+            if (w == nullptr) {
+                return constant(32, 1);
+            }
+            check(*w->expr);
+            check_width(w->expr->type->getBitWidth(), *w->expr);
+            return term(*w->expr);
+        };
+
+        std::vector<crv::DistItem> items;
+        for (const slang::ast::DistExpression::DistItem& item : d.items()) {
+            const slang::ast::DistExpression::DistWeight* w = item.weight ? &*item.weight : nullptr;
+            const bool per_range = w != nullptr && w->kind == slang::ast::DistExpression::DistWeight::PerRange;
+            std::optional<Term> low;
+            std::optional<Term> high;
+            if (const auto* range = item.value.as_if<slang::ast::ValueRangeExpression>()) {
+                if (range->rangeKind == slang::ast::ValueRangeKind::Simple) {
+                    low  = Lowerer::is_unbounded_bound(range->left()) ? extreme(false) : at_width(range->left());
+                    high = Lowerer::is_unbounded_bound(range->right()) ? extreme(true) : at_width(range->right());
+                } else {
+                    check(range->left());
+                    check(range->right());
+                    current_ = &item.value;
+                    const auto bounds = l_.inside_range_bounds(*range, l_.lower_type(ty), is_signed, *scratch);
+                    low               = translate(bounds.lo, item.value);
+                    high              = translate(bounds.hi, item.value);
+                }
+            } else {
+                low  = at_width(item.value);
+                high = low;
+            }
+            const crv::Expr weighs = weight(w).expr;
+            items.push_back(per_range ? crv::per_range(low->expr, high->expr, weighs)
+                                      : crv::per_value(low->expr, high->expr, weighs));
+        }
+        if (const slang::ast::DistExpression::DistWeight* w = d.defaultWeight()) {
+            if (w->kind != slang::ast::DistExpression::DistWeight::PerRange) {
+                illegal(*w->expr, "a default dist item takes `:/`, not `:=` (LRM 18.5.3)");
+            }
+            items.push_back(crv::default_item(weight(w).expr));
+        }
+        if (soft) {
+            return is_signed ? model_.soft_dist_signed(block_, value.expr, items, guard)
+                             : model_.soft_dist(block_, value.expr, items, guard);
+        }
+        return is_signed ? model_.dist_signed(block_, value.expr, items, guard)
+                         : model_.dist(block_, value.expr, items, guard);
+    }
+
+    // The variables of the model that the operand of `solve ... before` or `disable soft`
+    // names: a whole variable or an element of an unpacked array, and for `disable soft`
+    // also a whole array. None if it names no random variable.
+    std::optional<std::vector<crv::Variable>> named_variables(const Expression& target, bool ordering) {
+        const char* const                                       what_for = ordering ? "solve ... before" : "disable soft";
+        const char* const                                       clause   = ordering ? "18.5.9" : "18.5.13.2";
         std::vector<const slang::ast::ElementSelectExpression*> selects;
-        const Expression*                                       base = &c.target;
+        const Expression*                                       base = &target;
+        const auto part = [&](std::string_view kind) {
+            illegal(*base, std::string(what_for) + " takes no " + std::string(kind) + " (LRM " + clause + ")");
+        };
         while (!random_variable(*base)) {
             if (const auto* element = base->as_if<slang::ast::ElementSelectExpression>()) {
                 if (fixed_array(*element->value().type) == nullptr && reads_random(element->value())) {
-                    illegal(*base, "disable soft takes a whole variable or an element of an unpacked array, not a "
-                                   "part of a packed value (LRM 18.5.13.2)");
+                    part("part of a packed value");
                 }
                 selects.push_back(element);
                 base = &element->value();
                 continue;
             }
             if (base->kind == ExpressionKind::RangeSelect) {
-                illegal(*base, "disable soft takes no part-select or slice (LRM 18.5.13.2)");
+                part("part-select or slice");
             }
             if (const auto* member = base->as_if<slang::ast::MemberAccessExpression>();
                 member != nullptr && !member->value().type->isClass() && reads_random(member->value())) {
-                illegal(*base, "disable soft takes a whole variable, not a member of a packed one (LRM 18.5.13.2)");
+                part("member of a packed structure");
             }
-            return;
+            return std::nullopt;
         }
         const StandIn what = *random_variable(*base);
         if (what.same) {
-            refuse(c.target, "disable soft of a variable named through a handle is not supported");
+            refuse(target, std::string(what_for) + " of a variable named through a handle is not supported");
         }
         const slang::ast::Type* ty      = &type_of_variable(*what.prop);
         uint32_t                ordinal = 0;
@@ -1546,21 +1669,52 @@ private:
             const auto*                array = fixed_array(*ty);
             const slang::ConstantValue index = fold((*select)->selector());
             if (!index.isInteger()) {
-                refuse((*select)->selector(), "disable soft of an element with a variable index is not supported");
+                refuse((*select)->selector(),
+                       std::string(what_for) + " of an element with a variable index is not supported");
             }
             const int32_t i = index.integer().as<int32_t>().value_or(INT32_MIN);
             if (i < array->range.lower() || i > array->range.upper()) {
-                refuse(**select, "disable soft of an element outside its array is not supported");
+                refuse(**select, std::string(what_for) + " of an element outside its array is not supported");
             }
             ordinal += static_cast<uint32_t>(i - array->range.lower()) * elements(array->elementType);
             ty = &array->elementType;
         }
+        if (ordering && fixed_array(*ty) != nullptr) {
+            illegal(target, "solve ... before takes integral variables, not a whole array (LRM 18.5.9)");
+        }
+        if (ordering && is_cyclic(*what.prop)) {
+            illegal(target, "a randc variable may not be ordered (LRM 18.5.9)");
+        }
         std::vector<crv::Variable> named;
         for (uint32_t e = 0; e < elements(*ty); ++e) {
-            (void)variable(*what.prop, ordinal + e, c.target);
+            (void)variable(*what.prop, ordinal + e, target);
             named.push_back(*vars[*what.prop][ordinal + e]);
         }
-        model_.disable_soft(block_, named, guard);
+        return named;
+    }
+
+    // `disable soft` (LRM 18.5.13.2). Of a variable that is not random there is no soft
+    // constraint to discard.
+    void disable_soft(const slang::ast::DisableSoftConstraint& c, const Guard& guard) {
+        if (const auto named = named_variables(c.target, /*ordering=*/false)) {
+            model_.disable_soft(block_, *named, guard);
+        }
+    }
+
+    // `solve ... before` (LRM 18.5.9).
+    void order(const slang::ast::SolveBeforeConstraint& c) {
+        const auto side = [&](std::span<const Expression* const> list) {
+            std::vector<crv::Variable> all;
+            for (const Expression* e : list) {
+                const auto named = named_variables(*e, /*ordering=*/true);
+                if (!named) {
+                    illegal(*e, "solve ... before orders random variables only (LRM 18.5.9)");
+                }
+                all.insert(all.end(), named->begin(), named->end());
+            }
+            return all;
+        };
+        model_.solve_before(block_, side(c.solve), side(c.after));
     }
 
     static slang::SourceRange range_of(const slang::ast::Constraint& c) {
@@ -1607,9 +1761,7 @@ private:
                 return all;
             }
             case ConstraintKind::SolveBefore:
-                l_.cur_range_ = range_of(c);
-                l_.unsupported("solve ... before is not supported");
-            case ConstraintKind::DisableSoft: // `splits` keeps it out of expressions
+            case ConstraintKind::DisableSoft: // `splits` keeps them out of expressions
             case ConstraintKind::Invalid:
                 break;
         }

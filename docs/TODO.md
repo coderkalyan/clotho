@@ -358,7 +358,7 @@ milestones its shapes fall in:
 
 - [~] **Constraint solver and the random-variable model** (18; M4) — a random variable is a
   whole integral property with one mode bit.
-  - [ ] **Constraint blocks** — `solve … before`, `dist`, array
+  - [ ] **Constraint blocks** — array
     reductions, function calls, and `randc`, dynamic-array or over-64-bit variables.
   - [ ] **Constraints across objects** — random variables of other objects of the call, through a
     `rand` handle or back to one (read as state), a `static rand` constrained by several, and

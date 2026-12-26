@@ -142,6 +142,17 @@ bool solved(const crv::SolveResult& result, std::span<const rt_crv_model* const>
             return true;
         case crv::Status::NoSolution:
             return false;
+        case crv::Status::CircularOrder: {
+            const rt_crv_model& at = *models[result.part];
+            assert(result.block.index < at.block_count);
+            print_report({ .kind     = ReportKind::Error,
+                           .headline = fmt::format("the 'solve ... before' orderings of {} are circular, through "
+                                                   "block '{}'",
+                                                   call_of(at),
+                                                   at.blocks[result.block.index]),
+                           .notes    = { "randomize() returns 0 (LRM 18.5.9)" } });
+            return false;
+        }
         case crv::Status::InvalidDisable: {
             const rt_crv_model& at = *models[result.part];
             assert(result.block.index < at.block_count);
@@ -172,8 +183,6 @@ bool solved(const crv::SolveResult& result, std::span<const rt_crv_model* const>
                            .headline = fmt::format("{}: the solver reached its limit without finding or "
                                                    "ruling out a solution",
                                                    call_of(*model)) });
-        // No model has a `solve before`, which lowering refuses.
-        case crv::Status::CircularOrder:
         case crv::Status::InternalError:
             break;
     }

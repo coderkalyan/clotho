@@ -140,6 +140,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   ranks soft constraints by the order it gets them, so blocks are filled from
   the lowest priority up (18.5.13.1), which is not the order of the numbers that
   `constraint_mode` goes by, and an inline block is a later part.
+- `dist` items are given to the model with the block's other constraints, and
+  `solve ... before` as orderings of its variables; the model and the solver do
+  the rest (18.5.3, 18.5.9). Circular orderings are found when the call runs.
 - A block's `constraint_mode` is a bit in the object, or one flag for a static
   block (18.9, 18.5.10).
 - The runtime (`runtime/Constraints.cpp`) keeps one solver per run, which holds

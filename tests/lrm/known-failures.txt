@@ -1100,7 +1100,6 @@ refused "random_variables_and_randomize/array_resize_rand_mode" #182 `rand` prop
 refused "random_variables_and_randomize/array_size_inactive" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/array_size_discarded_soft" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_variables_and_randomize/constraint_mode_object" TODO: Inline constraints
-refused "random_variables_and_randomize/dynamic_constraints" TODO: Constraint blocks
 refused "random_variables_and_randomize/enum_domain_nested_constrained" TODO: Inline constraints
 refused "random_variables_and_randomize/enum_domain_struct_constrained" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_variables_and_randomize/enum_domain_struct" #182 `rand` property of an unsupported type
@@ -1109,7 +1108,6 @@ refused "random_variables_and_randomize/hooks_around_solve" TODO: Constraints ac
 refused "random_variables_and_randomize/hooks_build_members" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/hooks_resized_array" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/illegal_rand_mode_query_struct" #182 `rand` property of an unsupported type, and #566 a query of a whole array is accepted
-refused "random_variables_and_randomize/inline_forms" TODO: Inline constraints
 refused "random_variables_and_randomize/many_elements" TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/object_handle" TODO: Constraints across objects
 refused "random_variables_and_randomize/object_ring" TODO: Constraints across objects
@@ -1131,7 +1129,6 @@ refused "random_variables_and_randomize/state_string" TODO: Constraint blocks
 refused "random_variables_and_randomize/unpacked_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/object_without_rand" TODO: randomize(x) naming a non-rand property
 refused "random_generation_and_stability/scope_array_size" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_generation_and_stability/scope_constraint_forms" TODO: Inline constraints
 bug "random_generation_and_stability/scope_failure_keeps_values" TODO: Constraint solver and the random-variable model, libcrv reaches its limit on a < b, b < a
 refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 bug "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted
@@ -1904,7 +1901,6 @@ refused "query_functions/bits_local_property_illegal" TODO: Non-integral leaf or
 refused "query_functions/bits_null_handle" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "query_functions/bits_this" TODO: Non-integral leaf or element in a streamed aggregate or container
 refused "compiler_directives/default_nettype_trireg" TODO: trireg nets
-refused "compiler_directives/keywords_current" TODO: Constraint blocks
 refused "compiler_directives/unconnected_drive_port_types" #75 an undriven input of another kind
 refused "compiler_directives/unconnected_drive_real" #75 an undriven input of another kind
 refused "compiler_directives/unconnected_drive" #75 an undriven input of another kind
@@ -1927,9 +1923,3 @@ refused "constraint_blocks/arguments" TODO: randomize(x) naming a non-rand prope
 refused "constraint_blocks/inactive_element" TODO: rand_mode() on a subelement
 bug "constraint_blocks/handle_to_object_of_call" TODO: Constraints across objects
 refused "inline_constraints/arguments_with" TODO: randomize(x) naming a non-rand property
-refused "constraint_weights/disable_soft_dist" TODO: Constraint blocks
-refused "constraint_weights/soft_against_dist" TODO: Constraint blocks
-refused "constraint_weights/soft_dist_dropped" TODO: Constraint blocks
-refused "constraint_weights/soft_dist_excluded_value" TODO: Constraint blocks
-refused "constraint_weights/soft_dist_lower_soft" TODO: Constraint blocks
-refused "constraint_weights/soft_solve_before" TODO: Constraint blocks

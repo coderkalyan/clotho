@@ -128,8 +128,6 @@ TEST_CASE("unimplemented constraint forms are refused, each by its own message")
         CHECK(err.find(message) != std::string::npos);
         CHECK(err.find(":6:") != std::string::npos);
     };
-    refusal("x dist {1 := 1, 2 := 2};", "dist constraints are not supported");
-    refusal("solve x before y; x < y;", "solve ... before is not supported");
     refusal("x == f();", "a function call in a constraint is not supported");
     refusal("a.sum() == 1;", "an array reduction in a constraint is not supported");
     refusal("$clog2(x) == 2;", "$clog2 of a random variable in a constraint is not supported");
@@ -291,6 +289,25 @@ TEST_CASE("a disable soft whose condition cannot be evaluated is reported with i
     CHECK(test::design_exit_code(run) == 0);
     CHECK(run.out == "0\n");
     CHECK(run.err.find("'disable soft' in block 'd' of randomize() of class C") != std::string::npos);
+}
+
+TEST_CASE("circular orderings are reported with a block of the circle") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand bit x, y;
+                constraint a { solve x before y; }
+                constraint b { solve y before x; }
+            endclass
+            initial begin
+                automatic C c = new();
+                $display("%0d", c.randomize());
+            end
+        endmodule
+    )");
+    CHECK(test::design_exit_code(run) == 0);
+    CHECK(run.out == "0\n");
+    CHECK(run.err.find("orderings of randomize() of class C are circular, through block") != std::string::npos);
 }
 
 TEST_CASE("constraint_mode() through a class scope on a replaced constraint is a run-time fatal") {
