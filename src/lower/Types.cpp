@@ -2170,7 +2170,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
         // reference then fails loudly instead of silently reading whichever
         // frame / object happened to be mid-lowering.
         const Restore<FnCtx*>                  no_frame(fn_ctx_, nullptr);
-        const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
+        const Restore<DefaultScope>            no_default(default_scope_, {});
         if (is_aggregate(prop.getType()) || is_unpacked_container(prop.getType())) {
             // The shared slot is ordinary aggregate signal storage (register_signal
             // with the lowered type, exactly like a module-level variable), so an
@@ -2201,7 +2201,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
         }
         const ir::SourceLoc                    pl = to_source_loc(prop.location);
         const Restore<FnCtx*>                  no_frame(fn_ctx_, nullptr);
-        const Restore<std::optional<ThisObject>> no_this(this_object_, std::nullopt);
+        const Restore<DefaultScope>            no_default(default_scope_, {});
         emit_field_defaults(preinit_->signal(sig, pl), prop.getType(), *preinit_, pl);
         home_init.commit();
     }
