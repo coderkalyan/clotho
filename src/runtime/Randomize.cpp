@@ -64,6 +64,16 @@ struct Session {
     bool                                      walk_again = false;
 };
 
+// Buffers of rand_soft_order, kept for their memory.
+struct SoftOrder {
+    // The links of each visited object are one run of `links`: [first, end) by its own.
+    ankerl::unordered_dense::map<uint32_t, std::pair<uint32_t, uint32_t>> handles;
+    ankerl::unordered_dense::map<uint64_t, uint32_t>                      reached_by; // a link, by object
+    ankerl::unordered_dense::set<uint64_t>                                placed;
+    std::vector<uint32_t>                                                 stack;
+};
+SoftOrder g_order;
+
 // Sessions nest as calls do. Those past `g_depth` are kept for their memory.
 std::vector<Session> g_sessions;
 size_t               g_depth = 0;
@@ -317,6 +327,43 @@ extern "C" void rt_rand_end(uint64_t token) {
 }
 
 namespace rt_internal {
+
+void rand_soft_order(uint64_t token, std::vector<uint64_t>& objects) {
+    const Session& s = session(token);
+    auto& [handles, reached_by, placed, stack] = g_order;
+    handles.clear();
+    reached_by.clear();
+    placed.clear();
+    for (uint32_t k = s.roots; k < s.links.size(); ++k) {
+        const auto [it, fresh] = handles.try_emplace(s.links[k].parent, k, k);
+        it->second.second      = k + 1;
+    }
+    for (const uint32_t k : s.order) {
+        reached_by.emplace(s.links[k].object, k);
+    }
+    // Highest first: an object, then what its handles lead to from the last to the
+    // first. An object has the place where it is first seen, which is its highest.
+    objects.clear();
+    stack.clear();
+    for (uint32_t k = 0; k < s.roots; ++k) {
+        stack.push_back(k);
+    }
+    while (!stack.empty()) {
+        const uint64_t object = s.links[stack.back()].object;
+        stack.pop_back();
+        const auto visit = reached_by.find(object);
+        if (visit == reached_by.end() || !placed.insert(object).second) {
+            continue;
+        }
+        objects.push_back(object);
+        if (const auto it = handles.find(visit->second); it != handles.end()) {
+            for (uint32_t k = it->second.first; k < it->second.second; ++k) {
+                stack.push_back(k);
+            }
+        }
+    }
+    std::ranges::reverse(objects);
+}
 
 bool rand_in_call(uint64_t token, uint64_t object) {
     return session(token).visited.contains(object);

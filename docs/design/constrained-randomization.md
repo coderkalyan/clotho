@@ -153,6 +153,29 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   each class's model from its first solve. Nothing else in the runtime refers to
   it, so only a design with constraints links libcrv.
 
+## Constraints across objects
+
+One solve covers every object of a call (18.5.8). Nothing is stored before it:
+`$rand.solve` asks each object for a description, its class's model with this
+call's inputs, and then solves.
+
+- A `rand` property read through a handle is a variable of the reader's model,
+  with a reference record: the handle's value, the property and the element. A
+  static variable is referenced by its address. At the solve the runtime links a
+  reference to the variable of the same element of the target object's model, if
+  the object is one of the call, and else the variable has the value it was
+  given with, as state. Two handles to one object therefore give one variable.
+- An element that no model of its own object reads is declared by the first
+  part that references it, random if its object says the property is active,
+  and stored from that part in the step after assign (`kRandStepRefs`).
+- Parts that no link connects are solved separately, in the order of their first
+  parts.
+- The order of the parts gives the soft constraints their priorities
+  (18.5.13.1): what an object's handles lead to is below the object, a handle
+  declared later is above an earlier one, and an object with several handles is
+  at its highest place. Inline constraints are the last part. This order is not
+  that of the walk, which runs hooks and draws.
+
 ## Inline constraints
 
 `obj.randomize() with { ... }` (18.7) makes one model per call site. A name of
@@ -163,23 +186,16 @@ caller's scope.
 
 Such a call always has a session, which the call site runs step by step: the
 object's `$randomize` binds its generator and names, `$rand.gather` runs, the
-inputs are computed, `$rand.solve`, `$rand.assign`, `$rand.post`. The object's
-solve takes two parts, its class's model and the block's, linked where both
-read an element; a class's model carries the table that the links are made
-from, so the call site needs nothing about the object's own class. A variable
-that only the block reads is stored by the call site, if the object says it is
-random in the call.
+inputs are computed, `$rand.solve`, `$rand.assign`, `$rand.post`. The block's
+model is one more part of the solve, and its names of variables are references
+like those of a class's constraints. A variable that only the block reads is
+stored by the call site.
 
 `std::randomize(...) with` (18.12.1) has no object of its own: the model's
 variables are the elements of the arguments that the block reads, and `rand`
-properties that it reads through handles, which are variables if the object is
-one of the call and are then linked in that object's solve. Reading those of
-two objects is not supported yet. A read is an argument
-if it is the same chain of selects from the same variable; with an index that
-only the call knows, the two places are compared when the call runs.
-
-Until constraints across objects are solved, an input that reads a random
-variable of another object of the call is a run-time fatal.
+properties that it reads through handles. A read is an argument if it is the
+same chain of selects from the same variable; with an index that only the call
+knows, the two places are compared when the call runs.
 
 ## Random stability (18.14.2)
 

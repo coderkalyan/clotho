@@ -316,7 +316,10 @@ void link_parts(std::span<Part* const> parts, uint64_t session) {
             if (!fresh) {
                 const Declared first = it->second;
                 g_links[p].push_back({ .variable = d.variable, .part = first.part, .other = first.variable });
-                g_group[group_of(p)] = group_of(first.part);
+                // The root of a group is its first part.
+                const uint32_t a = group_of(p);
+                const uint32_t b = group_of(first.part);
+                g_group[std::max(a, b)] = std::min(a, b);
                 // The object's own assignment stores it.
                 if (d.ref == nullptr) {
                     parts[first.part]->targets[first.variable] = 0;
@@ -392,7 +395,10 @@ void keep(const Part& part, uint64_t session) {
     k.targets.assign(part.targets.begin(), part.targets.end());
 }
 
-std::vector<Part*> g_solved; // the parts of a solve
+std::vector<Part*>    g_solved; // the parts of a solve
+std::vector<uint64_t> g_soft_order;
+// The described part of each object that has one.
+ankerl::unordered_dense::map<uint64_t, Part*> g_part_of;
 
 } // namespace
 
@@ -468,9 +474,18 @@ extern "C" void rt_crv_describe(uint64_t session) {
 extern "C" uint64_t rt_crv_solve_all(uint64_t session) {
     g_describing = 0;
     g_solved.clear();
+    g_part_of.clear();
     for (size_t k = 0; k < g_described_count; ++k) {
-        g_solved.push_back(&g_described[k]);
+        g_part_of.emplace(g_described[k].object, &g_described[k]);
     }
+    // The solver gives the soft constraints of a later part the higher priority.
+    rand_soft_order(session, g_soft_order);
+    for (const uint64_t object : g_soft_order) {
+        if (const auto it = g_part_of.find(object); it != g_part_of.end()) {
+            g_solved.push_back(it->second);
+        }
+    }
+    assert(g_solved.size() == g_described_count && "each described object is one of the call");
     Inline* const block = rand_has_inline(session) && !g_inline[session].solved ? &g_inline[session] : nullptr;
     if (block != nullptr) {
         g_solved.push_back(&block->part); // of the highest priority

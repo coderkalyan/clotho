@@ -675,6 +675,11 @@ uint32_t rand_object_index(uint64_t token);
 bool rand_claim(uint64_t token, const void* variable);
 // Whether `object` is one of those the call `token` randomizes.
 bool rand_in_call(uint64_t token, uint64_t object);
+// The objects of the call, those whose soft constraints have the lowest priority first
+// (LRM 18.5.13.1): what an object's rand handles lead to below the object, a handle
+// declared later above an earlier one, and an object with several handles at its highest
+// place.
+void rand_soft_order(uint64_t token, std::vector<uint64_t>& objects);
 // The generator every value of the call comes from (LRM 18.14.3).
 uint64_t* rand_rng(uint64_t token);
 // Whether the session has a stashed inline block (rt_crv_stash).
