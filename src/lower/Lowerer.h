@@ -2005,7 +2005,7 @@ private:
         bool state = false;
         // `randc` (LRM 18.4.2): cyclic over `randc_vals` values.
         bool     cyclic     = false;
-        uint32_t randc_vals = 0;
+        uint64_t randc_vals = 0;
     };
     // A class's rand block: the appended body fields plus the flattened rand-property
     // table of its whole inheritance chain. `present` is false for a class that
@@ -2158,6 +2158,7 @@ private:
     ir::Ref word_array_type(uint32_t count);
 
     ir::Ref rng_state_type();
+    ir::Ref randc_state_type();
 
 
     ir::Ref lower_process_class(const slang::ast::ClassType& clt);

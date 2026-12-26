@@ -726,13 +726,9 @@ public:
     // a process's own reseed is. Yields no value; `obj.srandom(seed)` and the seeding
     // of a freshly constructed object both lower to this.
     Index obj_rand_seed(Place rng_lv, Index seed, SourceLoc loc);
-    // One cyclic-randomization pick for a `randc` property (LRM §18.6): draw
-    // uniformly among the values of [0, nvals) whose bit is still clear in `seen_lv`
-    // -- the place of a 4-element unpacked array of `bit [63:0]`, that property's
-    // 256-bit used-this-cycle bitmap -- set that bit, and yield the value. An
-    // exhausted bitmap is cleared first, starting the next cycle, so every cycle is a
-    // permutation. `nvals` is `1 << width` with width <= 8.
-    Index randc_next(Place seen_lv, Place rng_lv, uint32_t nvals, SourceLoc loc);
+    // The next value of a `randc` property's cycle (LRM 18.4.2), as an ordinal of its
+    // `last + 1` values: `state_lv` is the six words of the cycle (rt_randc_next).
+    Index randc_next(Place state_lv, Place rng_lv, uint32_t last, SourceLoc loc);
     // A step of a randomize() session (RandOp); `type` is a query's result type.
     Index rand_query(RandOp op, std::span<const Operand> args, Ref type, SourceLoc loc);
     Index rand_ctl(RandOp op, std::span<const Operand> args, SourceLoc loc);

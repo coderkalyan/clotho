@@ -811,12 +811,12 @@ TEST_CASE("unimplemented rand forms are refused, each by its own message") {
     CHECK(reject(R"(
         module m;
             class C;
-                randc bit [15:0] x;
+                randc bit [32:0] x;
             endclass
             initial begin automatic C c = new(); void'(c.randomize()); end
         endmodule
     )")
-            .find("randc wider than 8 bits is not supported") != std::string::npos);
+            .find("randc wider than 32 bits is not supported") != std::string::npos);
 }
 
 // LRM 18.13.4 / 18.13.5 on an object: a state captured and restored replays the same

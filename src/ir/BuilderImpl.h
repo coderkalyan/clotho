@@ -1338,9 +1338,9 @@ Index BasicBuilder<I>::rand_model(RandOp                   op,
 }
 
 template<class I>
-Index BasicBuilder<I>::randc_next(Place seen_lv, Place rng_lv, uint32_t nvals, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(RandcInfo{ rng_lv.i_, nvals });
-    return emit({ Tag::RandcNext, InstPayload{ .op_extra = { seen_lv.i_, extra } } }, loc);
+Index BasicBuilder<I>::randc_next(Place state_lv, Place rng_lv, uint32_t last, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(RandcInfo{ rng_lv.i_, last });
+    return emit({ Tag::RandcNext, InstPayload{ .op_extra = { state_lv.i_, extra } } }, loc);
 }
 
 template<class I>

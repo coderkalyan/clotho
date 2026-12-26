@@ -715,7 +715,7 @@ private:
                 ref(p.op_extra.op);
                 os_ << ", ";
                 ref(info.rng);
-                os_ << ", " << info.nvals << ")\n";
+                os_ << ", " << info.last << ")\n";
                 break;
             }
             case Inst::Tag::Pow: {
