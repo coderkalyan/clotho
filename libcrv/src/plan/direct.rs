@@ -63,7 +63,6 @@ impl Unique {
     }
 
     /// The number of choices of each member.
-    #[cfg(test)]
     pub(super) fn bounds(&self) -> impl Iterator<Item = u128> {
         self.members.iter().map(|member| member.choices)
     }
@@ -205,8 +204,7 @@ impl Cuts {
 
     /// Numbers whose product is `U`, the number of ways to cut, which need not fit
     /// in any integer type.
-    #[cfg(test)]
-    fn factors(&self) -> Vec<u128> {
+    pub(super) fn factors(&self) -> Vec<u128> {
         let cuts = self.parts() as u64 - 1;
         let rest = (self.points() - u128::from(cuts)) as u64;
         binomial_factors(rest, cuts)
@@ -353,6 +351,11 @@ impl Chain {
         let count = self.terms.len() as u128;
         // `C(M + n - 1, n)` is the number of ways to choose `n` of `M - 1 + n`.
         binomial_factors((self.points - count) as u64, count as u64)
+    }
+
+    /// The variables of the chain.
+    pub(super) fn variables(&self) -> impl Iterator<Item = Expr> {
+        self.terms.iter().map(|&(variable, ..)| variable)
     }
 
     /// Writes the values into `buffer`; `false` is a miss.

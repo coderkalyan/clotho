@@ -609,10 +609,11 @@ fn check_groups(model: &Model, narrowed: &Narrowed, description: &str) {
     assert_eq!(narrowed.groups(model), fresh.groups(model), "{description}");
 }
 
-/// The groups after more requirements are those found without what propagation has
-/// recorded.
+/// Narrowing by more requirements looks only at what has changed. That is enough: a
+/// pass over every expression afterwards, which the first narrowing makes, changes
+/// nothing, and the groups are those found without what propagation has recorded.
 #[test]
-fn groups_after_requirements_are_those_of_a_fresh_look() {
+fn a_narrowing_of_what_changed_is_that_of_everything() {
     let mut required = 0;
     for seed in 0..1000 {
         let problem = Problem::generate(seed);
@@ -653,6 +654,14 @@ fn groups_after_requirements_are_those_of_a_fresh_look() {
                 }
                 required += 1;
                 check_groups(model, &narrowed, &problem.description);
+                let mut again = narrowed.clone();
+                let mut queue = Queue::new(again.domains.len());
+                assert!(
+                    again.evaluate_decided(model, &mut queue, true).is_some(),
+                    "{}",
+                    problem.description
+                );
+                assert_eq!(again.domains, narrowed.domains, "{}", problem.description);
             }
         }
     }

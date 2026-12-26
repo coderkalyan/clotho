@@ -5,7 +5,8 @@
 use crate::budget::Budget;
 use crate::model::{Expr, Model, Node};
 use crate::plan::Plan;
-use crate::prepare::Ready;
+use crate::plan::split::Split;
+use crate::prepare::{GroupPlan, Ready};
 use crate::random::Choose;
 
 /// How drawing a group ended.
@@ -35,7 +36,10 @@ impl<C: Choose> Drawing<'_, C> {
         // The solutions are the combinations of one solution of each group, so
         // drawing each group on its own keeps the distribution.
         for plan in &open.groups {
-            let drawn = self.planned(plan);
+            let drawn = match plan {
+                GroupPlan::Plain(plan) => self.planned(plan),
+                GroupPlan::Split(split) => self.split_draw(split),
+            };
             if drawn != Drawn::Done {
                 return drawn;
             }
@@ -58,6 +62,25 @@ impl<C: Choose> Drawing<'_, C> {
         }
         self.take(plan);
         Drawn::Done
+    }
+
+    /// The draw of a group in one step, with its split.
+    fn split_draw(&mut self, split: &Split) -> Drawn {
+        loop {
+            let found = split.attempt(
+                self.model,
+                self.buffer,
+                &mut self.choose,
+                self.solution,
+                &mut self.work,
+            );
+            if found.is_ok() {
+                return Drawn::Done;
+            }
+            if self.work.is_spent() {
+                return Drawn::OutOfWork;
+            }
+        }
     }
 
     /// Writes into the solution the values that a try of `plan` drew.

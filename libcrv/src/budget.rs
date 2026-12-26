@@ -3,6 +3,11 @@
 //! The work a call may do, in units that do not depend on the machine, and the limit
 //! on it.
 
+/// The units that splitting the groups of one component may spend: narrowing,
+/// building plans, tries and the size of what is made. What it took counts toward the
+/// drawing of every call that uses the split.
+pub(crate) const SPLIT_LIMIT: u64 = 75_000;
+
 /// The units that drawing the values of one component of a call may spend before it
 /// gives up: narrowing and every try. Preparing a component narrows it within this
 /// limit too, and what that took counts toward it.
