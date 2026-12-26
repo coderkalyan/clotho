@@ -36,9 +36,10 @@ use std::borrow::Cow;
 
 use crate::budget::{Budget, FINAL_LIMIT, SEARCH_SHARE};
 use crate::dist::{self, Choice, Item, value_of};
-use crate::draw::Plan;
+use crate::draw::{Plan, count_of, member};
 use crate::model::{BlockId, Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
+use crate::prepare::{First, GroupPlan, Open};
 use crate::random::Choose;
 use crate::request::{Request, Value};
 use crate::rules::{Domain, Possibility};
@@ -121,13 +122,17 @@ pub(crate) enum Drawn {
     OutOfWork,
 }
 
-/// What drawing the groups of a call works on.
-pub(crate) struct Drawing<'a, C: Choose> {
+/// What drawing the groups of a call works on. What only asks whether values can be
+/// taken draws nothing and is there for every `C`, so that preparing a call, which
+/// has `()`, cannot take random words.
+pub(crate) struct Drawing<'a, C> {
     pub(crate) model: &'a Model,
     /// [`heights`] of the call.
     pub(crate) heights: &'a [usize],
     /// Set when a draw may not have the probabilities that the call asks for.
     pub(crate) approximate: bool,
+    /// What is worked out for the first step, and the state it holds for.
+    pub(crate) first: Option<(&'a Narrowed, &'a First)>,
     pub(crate) choose: C,
     pub(crate) work: Budget,
     pub(crate) buffer: &'a mut [Option<u64>],
@@ -135,7 +140,36 @@ pub(crate) struct Drawing<'a, C: Choose> {
     pub(crate) solution: &'a mut [u64],
 }
 
-impl<C: Choose> Drawing<'_, C> {
+impl<'a, C: Choose> Drawing<'a, C> {
+    /// Writes into the solution a value for each variable of a prepared component.
+    pub(crate) fn component(&mut self, open: &'a Open) -> Drawn {
+        for &(number, value) in &open.decided {
+            self.solution[number] = value;
+        }
+        self.first = Some((&open.narrowed, &open.first));
+        // The solutions are the combinations of one solution of each group, so
+        // drawing each group on its own keeps the distribution.
+        for plan in &open.groups {
+            let drawn = match plan {
+                GroupPlan::Plain(Some(plan), group) => self.planned(&open.narrowed, group, plan),
+                GroupPlan::Weighted(number, items) if !items.is_empty() => {
+                    let weights = items.iter().map(|&(weight, _)| weight);
+                    let (_, values) = &items[pick(&mut self.choose, weights)];
+                    let index = self.choose.below(count_of(values));
+                    self.solution[*number] = member(values, index);
+                    self.work.spend(1);
+                    Drawn::Done
+                }
+                GroupPlan::Plain(None, _) | GroupPlan::Weighted(..) => Drawn::NoSolution,
+                GroupPlan::Stepped(group) => self.group(&open.narrowed, group, &open.choices),
+            };
+            if drawn != Drawn::Done {
+                return drawn;
+            }
+        }
+        Drawn::Done
+    }
+
     /// Writes into the solution values for the variables of `group`, one of
     /// `state.groups(model)`, in the steps that the orderings give and with the
     /// weights of `choices`.
@@ -149,10 +183,7 @@ impl<C: Choose> Drawing<'_, C> {
     }
 
     fn steps(&mut self, state: &Narrowed, group: &Group, choices: &[Choice]) -> Drawn {
-        let due: Vec<&Choice> = choices
-            .iter()
-            .filter(|choice| self.is_due(state, group, choice))
-            .collect();
+        let due = self.due(state, group, choices);
         if due.is_empty() {
             return self.tuple(state, group, choices);
         }
@@ -163,31 +194,6 @@ impl<C: Choose> Drawing<'_, C> {
             Some(choice) => self.conditions(state, group, choices, choice),
             None => self.values(state, group, choices, &due),
         }
-    }
-
-    fn touches(&self, choice: &Choice, group: &Group) -> bool {
-        group.variables.iter().any(|&v| {
-            choice
-                .variables
-                .binary_search(&number(self.model, v))
-                .is_ok()
-        })
-    }
-
-    /// Whether the weights of `choice` are still to act on `group`.
-    fn is_open(&self, state: &Narrowed, group: &Group, choice: &Choice) -> bool {
-        self.touches(choice, group)
-            && state.decided(choice.expr).is_none()
-            && choice
-                .guard()
-                .is_none_or(|guard| state.decided(guard) != Some(Some(0)))
-    }
-
-    /// Whether `choice` acts in the step of `group` that comes next: its expression
-    /// is complete there.
-    fn is_due(&self, state: &Narrowed, group: &Group, choice: &Choice) -> bool {
-        let top = group.variables.iter().map(|&v| self.height(v)).max();
-        self.is_open(state, group, choice) && Some(choice.step) >= top
     }
 
     /// Draws a solution without the distributions and keeps of it the values of the
@@ -291,10 +297,20 @@ impl<C: Choose> Drawing<'_, C> {
             let picked = pick(&mut self.choose, weights);
             let ranges = &weighted[items[picked]].ranges;
             let set = state.domain(choice.expr).values.intersect_ranges(ranges);
-            let possible = !set.is_empty()
-                && self
-                    .restricted(state, group, choice.expr, &Domain::defined(set.clone()))
-                    .is_some();
+            let known = self
+                .first
+                .filter(|&(of, _)| std::ptr::eq(of, state))
+                .and_then(|(_, first)| first.item(choice.constraint, items[picked]));
+            let possible = match known {
+                Some((possible, work)) => {
+                    self.work.spend(work);
+                    possible
+                }
+                None => {
+                    let only = Domain::defined(set.clone());
+                    !set.is_empty() && self.restricted(state, group, choice.expr, &only).is_some()
+                }
+            };
             if !possible {
                 items.remove(picked);
                 if self.work.is_spent() {
@@ -324,27 +340,6 @@ impl<C: Choose> Drawing<'_, C> {
             }
         }
         Drawn::NoSolution
-    }
-
-    /// The items of `choice`, whose condition, bounds and weights have values.
-    pub(crate) fn items_of<'c>(&mut self, state: &Narrowed, choice: &'c Choice) -> Cow<'c, [Item]> {
-        let model = self.model;
-        match &choice.items {
-            Some(items) => Cow::Borrowed(items),
-            None => {
-                let value = |expr: Expr| {
-                    let value = if choice.random().contains(&expr) {
-                        state.decided(expr).flatten()
-                    } else {
-                        value_of(model, expr, self.solution)
-                    };
-                    value.expect("a weight or bound has a value")
-                };
-                let mut items = dist::items(model, choice.constraint, value);
-                self.approximate |= dist::round(&mut items);
-                Cow::Owned(items)
-            }
-        }
     }
 
     /// Marks the call if the choices that led from `before` to `next` have left an
@@ -377,6 +372,199 @@ impl<C: Choose> Drawing<'_, C> {
                     self.approximate = true;
                     break;
                 }
+            }
+        }
+    }
+
+    /// The variables of the step that no distribution decides, and the later steps.
+    fn tuple(&mut self, state: &Narrowed, group: &Group, choices: &[Choice]) -> Drawn {
+        let top = group.variables.iter().map(|&v| self.height(v)).max();
+        let (step, rest): (Vec<Expr>, Vec<Expr>) = group
+            .variables
+            .iter()
+            .partition(|&&v| Some(self.height(v)) == top);
+        if rest.is_empty() {
+            return self.plain(state, group);
+        }
+        let checks = step_group(self.model, state, group, step);
+        let Some(plan) = Plan::new(self.model, state, &checks) else {
+            return Drawn::NoSolution;
+        };
+        self.work.spend(plan.build_cost());
+        loop {
+            if let Some(next) = self.candidate(state, &plan, &rest) {
+                match self.next_steps(&next, &rest, choices) {
+                    // The values just drawn cannot be completed after all.
+                    Drawn::NoSolution => {}
+                    Drawn::Done => {
+                        // A later step has used the buffer, so read them from the
+                        // narrowing.
+                        self.write(&next, plan.variables());
+                        return Drawn::Done;
+                    }
+                    Drawn::OutOfWork => return Drawn::OutOfWork,
+                }
+            }
+            if self.work.is_spent() {
+                return self.give_up(state, group);
+            }
+        }
+    }
+
+    /// One try of a step: the narrowing with the values it drew for the variables of
+    /// `plan`, if the try did not miss and they are not proved to have no completion
+    /// in `rest`.
+    pub(crate) fn candidate(
+        &mut self,
+        state: &Narrowed,
+        plan: &Plan,
+        rest: &[Expr],
+    ) -> Option<Narrowed> {
+        let found = plan.attempt(self.model, self.buffer, &mut self.choose);
+        self.work.spend(plan.cost());
+        if !found {
+            return None;
+        }
+        let mut next = state.clone();
+        for (&variable, value) in plan.variables().iter().zip(plan.values(self.buffer)) {
+            let only = Domain::only(self.model.width(variable), Some(value));
+            next.require(self.model, variable, &only, &mut self.work)?;
+        }
+        (!matches!(self.search(&next, rest), Found::None)).then_some(next)
+    }
+
+    /// The steps after one that left `state`, over the variables `rest`.
+    pub(crate) fn next_steps(
+        &mut self,
+        state: &Narrowed,
+        rest: &[Expr],
+        choices: &[Choice],
+    ) -> Drawn {
+        for &variable in rest {
+            if let Some(Some(only)) = state.decided(variable) {
+                self.solution[number(self.model, variable)] = only;
+            }
+        }
+        // What is left may have fallen apart into independent groups.
+        let mut groups = state.linked_groups(self.model, &links(choices));
+        keep_of(&mut groups, rest);
+        for group in groups {
+            let drawn = self.steps(state, &group, choices);
+            if drawn != Drawn::Done {
+                return drawn;
+            }
+        }
+        Drawn::Done
+    }
+
+    /// The draw of a group in one step.
+    fn plain(&mut self, state: &Narrowed, group: &Group) -> Drawn {
+        let Some(plan) = Plan::new(self.model, state, group) else {
+            return Drawn::NoSolution;
+        };
+        self.planned(state, group, &plan)
+    }
+
+    /// The draw of `group` in one step, with its plan.
+    fn planned(&mut self, state: &Narrowed, group: &Group, plan: &Plan) -> Drawn {
+        self.work.spend(plan.build_cost());
+        loop {
+            let found = plan.attempt(self.model, self.buffer, &mut self.choose);
+            self.work.spend(plan.cost());
+            if found {
+                break;
+            }
+            // Only after a miss, so a try that cannot miss is always made.
+            if self.work.is_spent() {
+                return self.give_up(state, group);
+            }
+        }
+        for (&variable, value) in plan.variables().iter().zip(plan.values(self.buffer)) {
+            self.solution[number(self.model, variable)] = value;
+        }
+        Drawn::Done
+    }
+
+    /// Takes for `group` a solution that the search finds, where drawing gives up.
+    fn give_up(&mut self, state: &Narrowed, group: &Group) -> Drawn {
+        let mut budget = Budget::new(FINAL_LIMIT);
+        match search(self.model, state, &group.variables, &mut budget) {
+            Found::Solution(found) => {
+                self.approximate = true;
+                for &variable in &group.variables {
+                    self.solution[number(self.model, variable)] = value(&found, variable);
+                }
+                Drawn::Done
+            }
+            Found::None => Drawn::NoSolution,
+            Found::Unknown => Drawn::OutOfWork,
+        }
+    }
+
+    /// Writes the values of `variables`, each of which has one possibility.
+    fn write(&mut self, state: &Narrowed, variables: &[Expr]) {
+        for &variable in variables {
+            self.solution[number(self.model, variable)] = value(state, variable);
+        }
+    }
+}
+
+impl<C> Drawing<'_, C> {
+    fn height(&self, variable: Expr) -> usize {
+        height(self.model, self.heights, variable)
+    }
+
+    fn touches(&self, choice: &Choice, group: &Group) -> bool {
+        touches(self.model, choice, group)
+    }
+
+    /// Whether the weights of `choice` are still to act on `group`.
+    fn is_open(&self, state: &Narrowed, group: &Group, choice: &Choice) -> bool {
+        self.touches(choice, group)
+            && state.decided(choice.expr).is_none()
+            && choice
+                .guard()
+                .is_none_or(|guard| state.decided(guard) != Some(Some(0)))
+    }
+
+    /// Whether `choice` acts in the step of `group` that comes next: its expression
+    /// is complete there.
+    fn is_due(&self, state: &Narrowed, group: &Group, choice: &Choice) -> bool {
+        let top = group.variables.iter().map(|&v| self.height(v)).max();
+        self.is_open(state, group, choice) && Some(choice.step) >= top
+    }
+
+    /// The distributions of `choices` that act in the step of `group` that comes
+    /// next, in their order.
+    pub(crate) fn due<'c>(
+        &self,
+        state: &Narrowed,
+        group: &Group,
+        choices: &'c [Choice],
+    ) -> Vec<&'c Choice> {
+        let due = choices
+            .iter()
+            .filter(|choice| self.is_due(state, group, choice));
+        due.collect()
+    }
+
+    /// The items of `choice`, whose condition, bounds and weights have values.
+    pub(crate) fn items_of<'c>(&mut self, state: &Narrowed, choice: &'c Choice) -> Cow<'c, [Item]> {
+        let model = self.model;
+        match &choice.items {
+            Some(items) => Cow::Borrowed(items),
+            None => {
+                let value = |expr: Expr| {
+                    let value = if choice.random().contains(&expr) {
+                        state.decided(expr).flatten()
+                    } else {
+                        value_of(model, expr, self.solution)
+                    };
+                    value.expect("a weight or bound has a value")
+                };
+                let mut items = dist::items(model, choice.constraint, value);
+                self.approximate |= dist::round(&mut items);
+                Cow::Owned(items)
             }
         }
     }
@@ -437,140 +625,31 @@ impl<C: Choose> Drawing<'_, C> {
             Found::Unknown => Some((next, false)),
         }
     }
+}
 
-    /// The variables of the step that no distribution decides, and the later steps.
-    fn tuple(&mut self, state: &Narrowed, group: &Group, choices: &[Choice]) -> Drawn {
-        let top = group.variables.iter().map(|&v| self.height(v)).max();
-        let (step, rest): (Vec<Expr>, Vec<Expr>) = group
-            .variables
-            .iter()
-            .partition(|&&v| Some(self.height(v)) == top);
-        if rest.is_empty() {
-            return self.plain(state, group);
-        }
-        let checks = step_group(self.model, state, group, step);
-        let Some(plan) = Plan::new(self.model, state, &checks) else {
-            return Drawn::NoSolution;
-        };
-        self.work.spend(plan.build_cost());
-        loop {
-            if let Some(next) = self.candidate(state, &plan, &rest) {
-                match self.next_steps(&next, &rest, choices) {
-                    // The values just drawn cannot be completed after all.
-                    Drawn::NoSolution => {}
-                    Drawn::Done => {
-                        // A later step has used the buffer, so read them from the
-                        // narrowing.
-                        self.write(&next, plan.variables());
-                        return Drawn::Done;
-                    }
-                    Drawn::OutOfWork => return Drawn::OutOfWork,
-                }
-            }
-            if self.work.is_spent() {
-                return self.give_up(state, group);
-            }
-        }
-    }
+/// The height of a variable, of [`heights`].
+fn height(model: &Model, heights: &[usize], variable: Expr) -> usize {
+    heights.get(number(model, variable)).copied().unwrap_or(0)
+}
 
-    /// One try of a step: the narrowing with the values it drew for the variables of
-    /// `plan`, if the try did not miss and they are not proved to have no completion
-    /// in `rest`.
-    pub(crate) fn candidate(
-        &mut self,
-        state: &Narrowed,
-        plan: &Plan,
-        rest: &[Expr],
-    ) -> Option<Narrowed> {
-        let found = plan.attempt(self.buffer, &mut self.choose);
-        self.work.spend(plan.cost());
-        if !found {
-            return None;
-        }
-        let mut next = state.clone();
-        for (&variable, value) in plan.variables().iter().zip(plan.values(self.buffer)) {
-            let only = Domain::only(self.model.width(variable), Some(value));
-            next.require(self.model, variable, &only, &mut self.work)?;
-        }
-        (!matches!(self.search(&next, rest), Found::None)).then_some(next)
-    }
+/// Whether `choice` is on a variable of `group`.
+fn touches(model: &Model, choice: &Choice, group: &Group) -> bool {
+    group
+        .variables
+        .iter()
+        .any(|&v| choice.variables.binary_search(&number(model, v)).is_ok())
+}
 
-    /// The steps after one that left `state`, over the variables `rest`.
-    pub(crate) fn next_steps(
-        &mut self,
-        state: &Narrowed,
-        rest: &[Expr],
-        choices: &[Choice],
-    ) -> Drawn {
-        for &variable in rest {
-            if let Some(Some(only)) = state.decided(variable) {
-                self.solution[number(self.model, variable)] = only;
-            }
-        }
-        // What is left may have fallen apart into independent groups.
-        let mut groups = state.linked_groups(self.model, &links(choices));
-        keep_of(&mut groups, rest);
-        for group in groups {
-            let drawn = self.steps(state, &group, choices);
-            if drawn != Drawn::Done {
-                return drawn;
-            }
-        }
-        Drawn::Done
-    }
+/// Whether a distribution is on a variable of `group`.
+pub(crate) fn is_weighted(model: &Model, choices: &[Choice], group: &Group) -> bool {
+    choices.iter().any(|choice| touches(model, choice, group))
+}
 
-    /// The draw of a group in one step.
-    fn plain(&mut self, state: &Narrowed, group: &Group) -> Drawn {
-        let Some(plan) = Plan::new(self.model, state, group) else {
-            return Drawn::NoSolution;
-        };
-        self.work.spend(plan.build_cost());
-        loop {
-            let found = plan.attempt(self.buffer, &mut self.choose);
-            self.work.spend(plan.cost());
-            if found {
-                break;
-            }
-            // Only after a miss, so a try that cannot miss is always made.
-            if self.work.is_spent() {
-                return self.give_up(state, group);
-            }
-        }
-        for (&variable, value) in plan.variables().iter().zip(plan.values(self.buffer)) {
-            self.solution[number(self.model, variable)] = value;
-        }
-        Drawn::Done
-    }
-
-    /// Takes for `group` a solution that the search finds, where drawing gives up.
-    fn give_up(&mut self, state: &Narrowed, group: &Group) -> Drawn {
-        let mut budget = Budget::new(FINAL_LIMIT);
-        match search(self.model, state, &group.variables, &mut budget) {
-            Found::Solution(found) => {
-                self.approximate = true;
-                for &variable in &group.variables {
-                    self.solution[number(self.model, variable)] = value(&found, variable);
-                }
-                Drawn::Done
-            }
-            Found::None => Drawn::NoSolution,
-            Found::Unknown => Drawn::OutOfWork,
-        }
-    }
-
-    /// Writes the values of `variables`, each of which has one possibility.
-    fn write(&mut self, state: &Narrowed, variables: &[Expr]) {
-        for &variable in variables {
-            self.solution[number(self.model, variable)] = value(state, variable);
-        }
-    }
-
-    fn height(&self, variable: Expr) -> usize {
-        self.heights
-            .get(number(self.model, variable))
-            .copied()
-            .unwrap_or(0)
-    }
+/// Whether the variables of `group` are solved in more than one step.
+pub(crate) fn is_ordered(model: &Model, heights: &[usize], group: &Group) -> bool {
+    let mut heights = group.variables.iter().map(|&v| height(model, heights, v));
+    let first = heights.next();
+    heights.any(|height| Some(height) != first)
 }
 
 fn number(model: &Model, variable: Expr) -> usize {

@@ -55,13 +55,14 @@ use crate::set::{Range, Set, overlaps};
 
 /// Disjoint nonempty sets, each with the number of members in it and in those before
 /// it.
-type Parts = SmallVec<[(Set, u128); 1]>;
+pub(crate) type Parts = SmallVec<[(Set, u128); 1]>;
 
 /// The most entries the tables of the sum steps of one plan may have together, 1 MiB.
 const TABLE_ENTRIES: usize = 1 << 16;
 
 /// One step of a try. It writes the values of expressions into the buffer.
-enum Step<'m> {
+#[derive(Clone, Debug)]
+enum Step {
     /// Writes a variable: one of the members of `parts`, all equally likely.
     Draw { variable: Expr, parts: Parts },
     /// Writes distinct values for several variables.
@@ -77,11 +78,7 @@ enum Step<'m> {
     },
     /// Writes an operator, applied to the values of its operands. With `check`, the
     /// try misses unless the result is one of its possibilities.
-    Evaluate {
-        expr: Expr,
-        node: &'m Node,
-        check: Option<Domain>,
-    },
+    Evaluate { expr: Expr, check: Option<Domain> },
 }
 
 /// What one try of a group does.
@@ -90,22 +87,22 @@ enum Step<'m> {
 /// [`Expr::index`], `None` if undefined. All plans of a model can share it, also
 /// plans for different narrowings whose tries alternate: a try reads only what it has
 /// written itself.
-pub(crate) struct Plan<'m> {
-    model: &'m Model,
+#[derive(Clone, Debug)]
+pub(crate) struct Plan {
     variables: Vec<Expr>,
     /// The operands with one possibility, which every try writes first, as they are
     /// the same in every solution but no step writes them.
     constants: Vec<(usize, Option<u64>)>,
     /// In the order they run.
-    steps: Vec<Step<'m>>,
+    steps: Vec<Step>,
     cost: u64,
     build_cost: u64,
 }
 
-impl<'m> Plan<'m> {
+impl Plan {
     /// The plan for `group`, one of `narrowed.groups(model)`. `None`: there is no
     /// solution.
-    pub(crate) fn new(model: &'m Model, narrowed: &Narrowed, group: &Group) -> Option<Plan<'m>> {
+    pub(crate) fn new(model: &Model, narrowed: &Narrowed, group: &Group) -> Option<Plan> {
         // A set holds a limited number of ranges, so membership in a longer list can
         // be left to check. Drawing from the list itself makes that check needless.
         let mut lists: BTreeMap<usize, Cow<[Range]>> = BTreeMap::new();
@@ -286,8 +283,7 @@ impl<'m> Plan<'m> {
                         let unsettled =
                             unsettled.binary_search_by_key(&expr.index(), |each| each.index());
                         let check = unsettled.is_ok().then(|| narrowed.domain(expr).clone());
-                        let node = model.node(expr);
-                        Step::Evaluate { expr, node, check }
+                        Step::Evaluate { expr, check }
                     }
                 });
             } else if let Some((at, direct)) = choosing.next() {
@@ -320,7 +316,6 @@ impl<'m> Plan<'m> {
         let build_cost = sums.clone().map(Sum::build_cost).sum();
         let pick_cost: u64 = sums.map(Sum::try_cost).sum();
         Some(Plan {
-            model,
             variables: group.variables.clone(),
             constants,
             cost: 1 + (steps.len() + operands) as u64 / 16 + pick_cost / 16,
@@ -335,8 +330,13 @@ impl<'m> Plan<'m> {
     }
 
     /// One try. `true`: [`values`](Self::values) is a solution of the group, until
-    /// another try uses `buffer`.
-    pub(crate) fn attempt(&self, buffer: &mut [Option<u64>], choose: &mut impl Choose) -> bool {
+    /// another try uses `buffer`. The `model` is the one the plan was made for.
+    pub(crate) fn attempt(
+        &self,
+        model: &Model,
+        buffer: &mut [Option<u64>],
+        choose: &mut impl Choose,
+    ) -> bool {
         for &(at, value) in &self.constants {
             buffer[at] = value;
         }
@@ -364,8 +364,8 @@ impl<'m> Plan<'m> {
                     let mut value = computation.value;
                     for &(expr, position) in &computation.path {
                         let operand =
-                            |operand: Expr| (self.model.width(operand), buffer[operand.index()]);
-                        let node = self.model.node(expr);
+                            |operand: Expr| (model.width(operand), buffer[operand.index()]);
+                        let node = model.node(expr);
                         let Some(found) = inverse(node, position, value, operand) else {
                             return false;
                         };
@@ -376,11 +376,10 @@ impl<'m> Plan<'m> {
                     }
                     buffer[variable.index()] = Some(value);
                 }
-                Step::Evaluate { expr, node, check } => {
-                    let operand =
-                        |operand: Expr| (self.model.width(operand), buffer[operand.index()]);
+                Step::Evaluate { expr, check } => {
+                    let operand = |operand: Expr| (model.width(operand), buffer[operand.index()]);
                     // Variables are drawn, so `evaluate` needs none.
-                    let result = evaluate(node, self.model.width(*expr), &[], operand);
+                    let result = evaluate(model.node(*expr), model.width(*expr), &[], operand);
                     if check.as_ref().is_some_and(|check| !check.contains(result)) {
                         return false;
                     }
@@ -402,6 +401,15 @@ impl<'m> Plan<'m> {
     /// same for every try, whatever the outcome.
     pub(crate) fn cost(&self) -> u64 {
         self.cost
+    }
+
+    /// The memory the plan keeps, in units of about one step.
+    pub(crate) fn size(&self) -> usize {
+        let tables = self.steps.iter().map(|step| match step {
+            Step::Sum(sum) => sum.entries() / 8,
+            _ => 0,
+        });
+        self.steps.len() + self.constants.len() + tables.sum::<usize>()
     }
 
     /// What building the plan counts as work, on top of what planning does.
@@ -439,12 +447,12 @@ impl<'m> Plan<'m> {
 }
 
 /// The number of members of all `parts`, which are not empty.
-fn count_of(parts: &Parts) -> u128 {
+pub(crate) fn count_of(parts: &Parts) -> u128 {
     parts.last().expect("a value").1
 }
 
 /// The member of `parts` with `index` smaller ones.
-fn member(parts: &Parts, index: u64) -> u64 {
+pub(crate) fn member(parts: &Parts, index: u64) -> u64 {
     let at = parts.partition_point(|&(_, end)| end <= u128::from(index));
     // The members before this part are fewer than `index`.
     let before = at.checked_sub(1).map_or(0, |last| parts[last].1 as u64);
@@ -513,7 +521,7 @@ fn sum_terms(model: &Model, narrowed: &Narrowed, expr: Expr) -> Option<(Vec<Expr
 }
 
 /// The members of `values`, restricted to the ranges of `list` if there is one.
-fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
+pub(crate) fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
     let Some(list) = list else {
         return smallvec![(values.clone(), values.count())];
     };

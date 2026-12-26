@@ -10,10 +10,10 @@ use crate::budget::Budget;
 use crate::draw::tests::{Decisions, check_tree, walk};
 use crate::model::{ModelBuilder, Variable};
 use crate::random::Uniform;
-use crate::reference::{Answer, Problem, SplitMix64, answer, group_solutions};
+use crate::reference::{Answer, One, Problem, SplitMix64, answer, group_solutions};
 use crate::search::{Found, groups_of, search};
 use crate::settle::{Settled, settle};
-use crate::solver::{SolveError, Solver};
+use crate::solver::SolveError;
 use crate::width::Width;
 
 fn narrow(model: &Model, request: Request) -> Option<Narrowed> {
@@ -69,6 +69,7 @@ fn check_step(
         let mut drawing = Drawing {
             model,
             heights: &[],
+            first: None,
             approximate: false,
             choose: decisions,
             work: Budget::default(),
@@ -178,7 +179,11 @@ fn the_search_for_a_completion_is_exact() {
 
 /// The probability of each solution with the steps of `heights`: in each step, the
 /// tuples that the solutions left have are equally likely.
-fn expected(solutions: &[Vec<u64>], heights: &[usize], below: usize) -> BTreeMap<Vec<u64>, f64> {
+pub(crate) fn expected(
+    solutions: &[Vec<u64>],
+    heights: &[usize],
+    below: usize,
+) -> BTreeMap<Vec<u64>, f64> {
     let mut all = BTreeMap::new();
     if below == 0 {
         for solution in solutions {
@@ -213,7 +218,7 @@ fn check_frequencies(model: Model, request: Request, heights: &[usize]) {
     let top = heights.iter().max().expect("variables") + 1;
     let expected = expected(&solutions, heights, top);
     let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
-    let mut solver = Solver::new(model);
+    let mut solver = One::new(model);
     let mut generator = SplitMix64(1);
     let mut random = move || generator.next();
     for _ in 0..CALLS {
@@ -335,7 +340,7 @@ fn orderings_of_disabled_blocks_and_fixed_variables_do_not_count() {
     }
     m.solve_before(o1, &[a], &[b]);
     m.solve_before(o2, &[b], &[c]);
-    let mut solver = Solver::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish().unwrap());
     let mut generator = SplitMix64(2);
     let mut random = move || generator.next();
     let all = [Value::Random; 3];
@@ -423,7 +428,7 @@ fn an_order_that_costs_too_much_is_given_up() {
     let block = m.block();
     m.constraint(block, equal);
     m.solve_before(block, &[a], &[b]);
-    let mut solver = Solver::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish().unwrap());
     let mut generator = SplitMix64(1);
     let mut random = move || generator.next();
     let request = Request {
@@ -449,7 +454,7 @@ fn a_circular_order_is_an_error_while_it_is_in_force() {
     m.solve_before(first, &[a], &[b]);
     m.solve_before(first, &[b], &[c]);
     m.solve_before(second, &[c], &[a]);
-    let mut solver = Solver::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish().unwrap());
     let mut random = || 0;
     let values = [Value::Random; 3];
     let request = Request {
@@ -458,7 +463,7 @@ fn a_circular_order_is_an_error_while_it_is_in_force() {
     };
     let error = solver.solve(request, &mut random).map(|_| ());
     // The cycle has orderings of both blocks.
-    let cycle = [first, second].map(|block| Err(SolveError::CircularOrder(block)));
+    let cycle = [first, second].map(|block| Err(SolveError::CircularOrder { part: 0, block }));
     assert!(cycle.contains(&error), "{error:?}");
     // A circle with a variable that is not random is none (18.8).
     let fixed = [Value::Random, Value::Known(0), Value::Random];
@@ -490,7 +495,7 @@ fn a_hard_later_step_keeps_the_earlier_values() {
             m.constraint(block, implies);
         }
         m.solve_before(block, &[a], &x);
-        let mut solver = Solver::new(m.finish().unwrap());
+        let mut solver = One::new(m.finish().unwrap());
         let mut generator = SplitMix64(9);
         let mut random = move || generator.next();
         let values = vec![Value::Random; elements + 1];
@@ -521,7 +526,7 @@ fn a_hard_soft_constraint_does_not_fail_the_call() {
     let equal = m.equal(product, target);
     let block = m.block();
     m.soft(block, None, equal);
-    let mut solver = Solver::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish().unwrap());
     let request = Request {
         values: &[Value::Random; 2],
         enabled: &[true],
@@ -570,6 +575,7 @@ fn a_small_limit_keeps_the_earlier_values() {
                 model: &model,
                 heights: &heights,
                 approximate: false,
+                first: None,
                 choose: Uniform::new(&mut random),
                 work: Budget::new(limit),
                 buffer: &mut buffer,

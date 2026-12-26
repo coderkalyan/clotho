@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::model::{BlockId, DistItem, DistRange, ModelBuilder, Per};
-use crate::reference::{Answer, SplitMix64, answer};
-use crate::solver::{SolveError, Solver};
+use crate::reference::{Answer, One, SplitMix64, answer};
+use crate::solver::SolveError;
 
 /// The probability of each of `solutions` after the distributions from `next` on have
 /// taken their turns, in the order of the model: of each, an item by weight among
@@ -109,7 +109,7 @@ fn check(model: Model, enabled: &[bool]) {
     };
     let expected = weighted(&model, enabled, &solutions, 0);
     let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
-    let mut solver = Solver::new(model);
+    let mut solver = One::new(model);
     let mut generator = SplitMix64(3);
     let mut random = move || generator.next();
     for _ in 0..CALLS {
@@ -362,7 +362,7 @@ fn weights_and_bounds_from_the_call() {
     };
     let last = p.item(x, 3, 3, 1, Per::Value);
     p.dist(None, x, &[first, last]);
-    let mut solver = Solver::new(p.m.finish().unwrap());
+    let mut solver = One::new(p.m.finish().unwrap());
     let mut generator = SplitMix64(4);
     let mut random = move || generator.next();
     let known = |low: u64, high: u64, weight: u64| {
@@ -396,7 +396,7 @@ fn weights_and_bounds_from_the_call() {
 }
 
 /// The share of calls in which `event` holds, with all variables random.
-fn share(solver: &mut Solver, variables: usize, event: impl Fn(&[u64]) -> bool) -> f64 {
+fn share(solver: &mut One, variables: usize, event: impl Fn(&[u64]) -> bool) -> f64 {
     let mut generator = SplitMix64(6);
     let mut random = move || generator.next();
     let values = vec![Value::Random; variables];
@@ -455,7 +455,7 @@ fn a_random_weight_puts_no_order_on_the_variables() {
             Order::FirstBefore => p.m.solve_before(p.block, &[w], &[x]),
             Order::SecondBefore => p.m.solve_before(p.block, &[x], &[w]),
         }
-        let mut solver = Solver::new(p.m.finish().unwrap());
+        let mut solver = One::new(p.m.finish().unwrap());
         assert_close(share(&mut solver, 2, |v| v[0] == 0), w_is_0);
         assert_close(share(&mut solver, 2, |v| v[1] == 0), x_is_0);
     }
@@ -490,7 +490,7 @@ fn a_condition_solved_later_leaves_membership_unless_the_value_fixes_it() {
             Order::FirstBefore => p.m.solve_before(p.block, &[x], &[g]),
             Order::SecondBefore => p.m.solve_before(p.block, &[g], &[x]),
         }
-        let mut solver = Solver::new(p.m.finish().unwrap());
+        let mut solver = One::new(p.m.finish().unwrap());
         assert_close(share(&mut solver, 2, |v| v[1] == 1), g_holds);
         // Among the calls with `g`, those with `x == 1`.
         let both = share(&mut solver, 2, |v| v[1] == 1 && v[0] == 1);
@@ -517,7 +517,7 @@ fn weight_errors_and_fixed_expressions() {
     };
     let second = p.item(x, 1, 1, 0, Per::Value);
     p.dist(Some(guard), x, &[first, second]);
-    let mut solver = Solver::new(p.m.finish().unwrap());
+    let mut solver = One::new(p.m.finish().unwrap());
     let mut solved = |values: &[Value]| {
         let request = Request {
             values,
@@ -530,7 +530,7 @@ fn weight_errors_and_fixed_expressions() {
     let random_guard = [Value::Random, Value::Error, Value::Random];
     assert!(matches!(
         solved(&random_guard),
-        Err(SolveError::InvalidConstraint(_))
+        Err(SolveError::InvalidConstraint { .. })
     ));
     assert_eq!(
         solved(&[Value::Random, Value::Error, Value::Known(0)]),
@@ -564,7 +564,7 @@ fn an_undecided_condition_after_the_expression_is_approximate() {
     ];
     p.dist(Some(g.expr()), x.expr(), &items);
     p.m.solve_before(p.block, &[x], &[g]);
-    let mut solver = Solver::new(p.m.finish().unwrap());
+    let mut solver = One::new(p.m.finish().unwrap());
     let mut generator = SplitMix64(8);
     let mut random = move || generator.next();
     let request = Request {
@@ -584,7 +584,7 @@ fn weights_of_0_alone_leave_no_value() {
     let x = p.variable(2);
     let items = [p.item(x, 0, 3, 0, Per::Value)];
     p.dist(None, x, &items);
-    let mut solver = Solver::new(p.m.finish().unwrap());
+    let mut solver = One::new(p.m.finish().unwrap());
     let request = Request {
         values: &[Value::Random],
         enabled: &[true],

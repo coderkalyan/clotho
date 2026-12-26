@@ -42,6 +42,10 @@ enum CrvStatus
    * The variable orderings in force are circular.
    */
   CRV_STATUS_CIRCULAR_ORDER,
+  /**
+   * The condition of a `disable soft` is an error.
+   */
+  CRV_STATUS_INVALID_DISABLE,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -249,12 +253,42 @@ typedef uint32_t CrvValueKind;
 #endif // __cplusplus
 
 /**
+ * What the weight of a CrvDistItem is given to.
+ */
+enum CrvDistKind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * `:=`: the range weighs the weight times its number of values.
+   */
+  CRV_DIST_KIND_PER_VALUE,
+  /**
+   * `:/`: the range weighs the weight.
+   */
+  CRV_DIST_KIND_PER_RANGE,
+  /**
+   * `default :/`: every value that no other item lists weighs the weight together.
+   * The bounds of the item are ignored.
+   */
+  CRV_DIST_KIND_DEFAULT,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum CrvDistKind CrvDistKind;
+#else
+typedef uint32_t CrvDistKind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * Makes a model. One thread at a time may use it.
  */
 typedef struct CrvBuilder CrvBuilder;
 
 /**
- * A solver of one model. One thread at a time may use it.
+ * A solver of the models it has been given. One thread at a time may use it.
  */
 typedef struct CrvSolver CrvSolver;
 
@@ -326,6 +360,28 @@ typedef struct {
 } CrvSignedRange;
 
 /**
+ * One item of a distribution.
+ */
+typedef struct {
+  /**
+   * A CrvDistKind.
+   */
+  uint32_t kind;
+  /**
+   * The least value of the range, of the width of the expression.
+   */
+  CrvExpr low;
+  /**
+   * The greatest value of the range.
+   */
+  CrvExpr high;
+  /**
+   * The weight, read as unsigned.
+   */
+  CrvExpr weight;
+} CrvDistItem;
+
+/**
  * One variable's part of a call.
  */
 typedef struct {
@@ -340,6 +396,65 @@ typedef struct {
 } CrvValue;
 
 /**
+ * Makes a variable of a part the same as one of an earlier part, as an inline
+ * constraint refers to a variable of the object. Both have the same width.
+ *
+ * The two are one variable: the constraints and the declared values of both parts
+ * apply to it, its value in the call is that of the earlier part, and what the later
+ * part's values say about it is ignored.
+ */
+typedef struct {
+  /**
+   * The number of the variable in the part that has the link.
+   */
+  uint32_t variable;
+  /**
+   * The number of the earlier part in the call, from 0.
+   */
+  uint32_t part;
+  /**
+   * The number of the variable in that part.
+   */
+  uint32_t other;
+} CrvLink;
+
+/**
+ * One of the models that a call solves together, with the call's values for it.
+ */
+typedef struct {
+  /**
+   * The number that crv_solver_add gave.
+   */
+  uint32_t model;
+  /**
+   * One element per variable, in the order they were made.
+   */
+  const CrvValue *values;
+  /**
+   * The number of elements of `values`.
+   */
+  size_t value_count;
+  /**
+   * One element per block, in the order they were made; the constraints of a
+   * block are in force if its element is not 0.
+   */
+  const uint8_t *enabled;
+  /**
+   * The number of elements of `enabled`.
+   */
+  size_t enabled_count;
+  /**
+   * The variables that are variables of earlier parts, at most one link for each,
+   * in ascending order of `variable`.
+   */
+  const CrvLink *links;
+  /**
+   * The number of elements of `links`.
+   */
+  size_t link_count;
+} CrvPart;
+
+/**
  * The result of crv_solver_solve.
  */
 typedef struct {
@@ -348,15 +463,35 @@ typedef struct {
    */
   CrvStatus status;
   /**
-   * The number of the invalid constraint, for that status, or for a circular order
-   * that of a block with an ordering on the cycle.
+   * The number of the part with the invalid constraint, the circular order or the
+   * invalid `disable soft`, for those statuses.
+   */
+  uint32_t part;
+  /**
+   * The number of the invalid constraint in that part's model, for that status.
    */
   uint32_t constraint;
   /**
-   * If solved, one value per variable in the order they were made, valid until the
-   * next call on the solver; null otherwise.
+   * If solved, one value per variable of each part: those of the first part in the
+   * order they were made, then those of the second, and so on. A linked variable
+   * has the value of the one it is. Valid until the next call on the solver; null
+   * otherwise.
    */
   const uint64_t *values;
+  /**
+   * The number of elements of `values`.
+   */
+  size_t value_count;
+  /**
+   * For a circular order, the block of that part's model with an ordering on the
+   * cycle; for an invalid `disable soft`, the block that has it.
+   */
+  uint32_t block;
+  /**
+   * If solved, whether the values may be drawn with other probabilities than the
+   * variable orderings ask for. They are legal in any case.
+   */
+  bool approximate;
 } CrvResult;
 
 #ifdef __cplusplus
@@ -559,6 +694,118 @@ CrvExpr crv_builder_sum(CrvBuilder *builder,
                         size_t count);
 
 /**
+ * While the block is enabled, the variables of `before` are solved before those of
+ * `after` (`solve ... before`). This changes how likely each solution is, never which
+ * values are solutions.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `before`
+ * and `after` point to as many variables as their counts say.
+ */
+void crv_builder_solve_before(CrvBuilder *builder,
+                              uint32_t block,
+                              const CrvVariable *before,
+                              size_t before_count,
+                              const CrvVariable *after,
+                              size_t after_count);
+
+/**
+ * `expr dist { items }`: while the block is enabled and `*guard`, if `guard` is not
+ * null, is 1, `expr` has a value of an item with a weight above 0, and the weights
+ * say how likely each value is. Returns the number of the constraint.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+ * null or points to an expression, and `items` points to `count` items.
+ */
+uint32_t crv_builder_dist(CrvBuilder *builder,
+                          uint32_t block,
+                          const CrvExpr *guard,
+                          CrvExpr expr,
+                          const CrvDistItem *items,
+                          size_t count);
+
+/**
+ * crv_builder_dist with the expression and the bounds read as two's complement
+ * numbers.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+ * null or points to an expression, and `items` points to `count` items.
+ */
+uint32_t crv_builder_dist_signed(CrvBuilder *builder,
+                                 uint32_t block,
+                                 const CrvExpr *guard,
+                                 CrvExpr expr,
+                                 const CrvDistItem *items,
+                                 size_t count);
+
+/**
+ * `soft guard -> condition`, or `soft condition` if `guard` is null: it holds unless it
+ * contradicts the hard constraints or soft ones of higher priority, which are those
+ * made later. Returns the number of the constraint.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+ * null or points to an expression.
+ */
+uint32_t crv_builder_soft(CrvBuilder *builder,
+                          uint32_t block,
+                          const CrvExpr *guard,
+                          CrvExpr condition);
+
+/**
+ * crv_builder_dist whose values are a soft constraint; the weights apply if it is kept.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+ * null or points to an expression, and `items` points to `count` items.
+ */
+uint32_t crv_builder_soft_dist(CrvBuilder *builder,
+                               uint32_t block,
+                               const CrvExpr *guard,
+                               CrvExpr expr,
+                               const CrvDistItem *items,
+                               size_t count);
+
+/**
+ * crv_builder_soft_dist with the expression and the bounds read as two's complement
+ * numbers.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+ * null or points to an expression, and `items` points to `count` items.
+ */
+uint32_t crv_builder_soft_dist_signed(CrvBuilder *builder,
+                                      uint32_t block,
+                                      const CrvExpr *guard,
+                                      CrvExpr expr,
+                                      const CrvDistItem *items,
+                                      size_t count);
+
+/**
+ * `disable soft` of each variable: while the block is enabled and `*guard`, if `guard` is
+ * not null, is 1, the soft constraints made before that mention one of them are
+ * discarded.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard` is
+ * null or points to an expression, and `variables` points to `count` variables.
+ */
+void crv_builder_disable_soft(CrvBuilder *builder,
+                              uint32_t block,
+                              const CrvExpr *guard,
+                              const CrvVariable *variables,
+                              size_t count);
+
+/**
  * Finishes the model and leaves the builder empty. Returns true and the bytes of the
  * model in `out`, or false and the message of the first error. The caller frees
  * `out` with crv_bytes_free in both cases. A builder that the library failed in keeps
@@ -572,14 +819,21 @@ CrvExpr crv_builder_sum(CrvBuilder *builder,
 bool crv_builder_finish(CrvBuilder *builder, CrvBytes *out);
 
 /**
- * A solver for the model that crv_builder_finish gave these bytes for, or null if
- * they are not those of a model.
+ * A solver without models, or null if the library failed.
+ */
+CrvSolver *crv_solver_new(void);
+
+/**
+ * Gives the solver the model that crv_builder_finish gave these bytes for, and writes
+ * its number, from 0 in the order of these calls. Returns false, and writes nothing,
+ * if the bytes are not those of a model or the solver cannot be used.
  *
  * # Safety
  *
- * `bytes` points to `length` bytes.
+ * `solver` is null or from crv_solver_new, not yet freed and not in use. `bytes`
+ * points to `length` bytes and `model` to memory for a number.
  */
-CrvSolver *crv_solver_new(const uint8_t *bytes, size_t length);
+bool crv_solver_add(CrvSolver *solver, const uint8_t *bytes, size_t length, uint32_t *model);
 
 /**
  * Frees a solver. Null is allowed.
@@ -601,25 +855,21 @@ void crv_solver_free(CrvSolver *solver);
 const char *crv_solver_error(const CrvSolver *solver);
 
 /**
- * Draws values that satisfy the enabled constraints, all solutions equally likely.
- *
- * `values` has one element per variable and `enabled` one per block, in the order
- * they were made; the constraints of a block are in force if its element is not 0.
- * Both are read before the first call of `next_random`.
- * `next_random(random_state)` returns 64 uniform random bits. It must not unwind or
- * use the solver.
+ * Draws values that satisfy the enabled constraints of all parts together, all
+ * solutions equally likely. The parts and their arrays are read before the first call
+ * of `next_random`, which returns 64 uniform random bits. It must not unwind or use
+ * the solver.
  *
  * # Safety
  *
- * `solver` is null or from crv_solver_new, not yet freed and not in use. `values` and
- * `enabled` point to as many elements as their counts say. `next_random` may be
- * called with `random_state`. `result` points to memory for a CrvResult.
+ * `solver` is null or from crv_solver_new, not yet freed and not in use. `parts`
+ * points to `part_count` parts, whose arrays have as many elements as their counts
+ * say. `next_random` may be called with `random_state`. `result` points to memory for
+ * a CrvResult.
  */
 void crv_solver_solve(CrvSolver *solver,
-                      const CrvValue *values,
-                      size_t value_count,
-                      const uint8_t *enabled,
-                      size_t enabled_count,
+                      const CrvPart *parts,
+                      size_t part_count,
                       uint64_t (*next_random)(void*),
                       void *random_state,
                       CrvResult *result);

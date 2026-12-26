@@ -146,7 +146,7 @@ fn drawn(model: &Model, state: &Narrowed, group: &Group, budget: &mut Budget) ->
     let mut buffer = vec![None; model.nodes().len()];
     for _ in 0..TRIES {
         budget.spend(plan.cost());
-        if plan.attempt(&mut buffer, &mut choose) {
+        if plan.attempt(model, &mut buffer, &mut choose) {
             let mut next = state.clone();
             for (&variable, value) in plan.variables().iter().zip(plan.values(&buffer)) {
                 let only = Domain::only(model.width(variable), Some(value));

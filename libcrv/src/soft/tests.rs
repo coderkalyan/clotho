@@ -5,9 +5,10 @@
 use super::*;
 use crate::budget::Budget;
 use crate::model::{BlockId, DistItem, DistRange, ModelBuilder, Per, Variable};
+use crate::reference::One;
 use crate::reference::SplitMix64;
 use crate::settle::{Settled, settle};
-use crate::solver::{SolveError, Solver};
+use crate::solver::SolveError;
 use crate::width::Width;
 
 struct Problem {
@@ -51,13 +52,13 @@ impl Problem {
         }
     }
 
-    fn solver(self) -> Solver {
-        Solver::new(self.m.finish().unwrap())
+    fn solver(self) -> One {
+        One::new(self.m.finish().unwrap())
     }
 }
 
 /// The solutions that 400 calls give, with all variables random but those given.
-fn solutions(solver: &mut Solver, known: &[Option<u64>]) -> Vec<Vec<u64>> {
+fn solutions(solver: &mut One, known: &[Option<u64>]) -> Vec<Vec<u64>> {
     let values: Vec<Value> = known
         .iter()
         .map(|value| value.map_or(Value::Random, Value::Known))
@@ -165,7 +166,7 @@ fn a_condition_is_not_mentioned() {
         if disabled_q {
             m.disable_soft(block, None, &[q]);
         }
-        let mut solver = Solver::new(m.finish().unwrap());
+        let mut solver = One::new(m.finish().unwrap());
         // Kept, they leave `p -> q`, three solutions; without `c_2`, `p -> q` still
         // holds by `c_1`.
         let found = solutions(&mut solver, &[None, None]);
@@ -236,7 +237,13 @@ fn a_disable_soft_under_a_condition() {
         enabled: &[true, true],
     };
     let result = solver.solve(request, &mut || 0).map(|_| ());
-    assert_eq!(result, Err(SolveError::InvalidDisable(other)));
+    assert_eq!(
+        result,
+        Err(SolveError::InvalidDisable {
+            part: 0,
+            block: other
+        })
+    );
 }
 
 /// The weights of a soft `dist` apply only where its `disable soft` does not.
@@ -328,9 +335,13 @@ fn chunks_keep_what_one_at_a_time_keeps() {
             panic!("only soft constraints");
         };
         let mut one_at_a_time = Vec::new();
+        let within: Vec<Expr> = (0..model.nodes().len())
+            .map(|index| model.expression(index))
+            .collect();
         let mut selection = Selection {
             model: &model,
             values: &values,
+            within: &within,
             constraints: Vec::new(),
             kept: Vec::new(),
             approximate: false,
@@ -343,7 +354,7 @@ fn chunks_keep_what_one_at_a_time_keeps() {
             }
         }
         // All values are random, so every expression of the model is too.
-        let (mut together, approximate) = kept(&model, &values, &[], &soft);
+        let (mut together, approximate) = kept(&model, &values, &within, &[], &soft);
         together.sort_unstable_by_key(|(id, _)| id.index());
         one_at_a_time.sort_unstable_by_key(|(id, _)| id.index());
         assert!(!approximate);

@@ -15,7 +15,9 @@ use crate::model::{
     Per, Variable,
 };
 use crate::narrow::{Group, Narrowed};
-use crate::request::{Request, Value};
+use crate::random::RandomSource;
+use crate::request::{ModelId, Part, Request, Value};
+use crate::solver::{Solution, SolveError, Solver};
 use crate::width::Width;
 
 /// The most bits the random variables may have together.
@@ -415,7 +417,7 @@ impl Problem {
     }
 
     /// [`generate`](Self::generate) with soft constraints and `disable soft` added.
-    fn generate_soft(seed: u64) -> Problem {
+    pub(crate) fn generate_soft(seed: u64) -> Problem {
         Problem::build(seed, true)
     }
 
@@ -535,6 +537,39 @@ impl Problem {
 pub(crate) fn require(builder: &mut ModelBuilder, expr: Expr) -> ConstraintId {
     let block = builder.block();
     builder.constraint(block, expr)
+}
+
+/// A solver of one model, to call it with a request.
+pub(crate) struct One {
+    solver: Solver,
+    id: ModelId,
+}
+
+impl One {
+    pub(crate) fn new(model: Model) -> One {
+        let mut solver = Solver::new();
+        let id = solver.add(model);
+        One { solver, id }
+    }
+
+    pub(crate) fn model(&self) -> &Model {
+        self.solver.model(self.id)
+    }
+
+    /// [`Solver::solve`] for the one part.
+    pub(crate) fn solve(
+        &mut self,
+        request: Request<'_>,
+        random: &mut impl RandomSource,
+    ) -> Result<Option<Solution<'_>>, SolveError> {
+        let part = Part {
+            model: self.id,
+            values: request.values,
+            enabled: request.enabled,
+            links: &[],
+        };
+        self.solver.solve(&[part], random)
+    }
 }
 
 /// Makes the expressions of a [`Problem`].
@@ -1183,7 +1218,6 @@ fn width(bits: u64) -> Width {
 /// reference keeps, and says the same about calls without any.
 #[test]
 fn soft_problems_give_solutions_of_the_reference() {
-    use crate::solver::{SolveError, Solver};
     let (mut restricted, mut unproven) = (0, 0);
     for seed in 0..1000 {
         let problem = Problem::generate_soft(seed);
@@ -1192,13 +1226,13 @@ fn soft_problems_give_solutions_of_the_reference() {
         let hard = Problem::generate(seed);
         let without = answer(&hard.model, hard.request());
         restricted += u32::from(expected != without);
-        let mut solver = Solver::new(problem.model.clone());
+        let mut solver = One::new(problem.model.clone());
         let mut words = SplitMix64(seed);
         let mut random = move || words.next();
         for _ in 0..3 {
             match (solver.solve(problem.request(), &mut random), &expected) {
-                (Err(SolveError::InvalidConstraint(found)), Answer::Invalid(id)) => {
-                    assert_eq!(found, *id, "{description}");
+                (Err(SolveError::InvalidConstraint { constraint, .. }), Answer::Invalid(id)) => {
+                    assert_eq!(constraint, *id, "{description}");
                 }
                 (Ok(None), Answer::Solutions(solutions)) => {
                     assert!(solutions.is_empty(), "there are solutions\n{description}");

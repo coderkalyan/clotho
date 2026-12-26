@@ -16,9 +16,12 @@
 //! weights that may be missed, where the tuples are too many, one is not decided, or
 //! the fit does not come within 2^-20 of every probability.
 
+use std::borrow::Cow;
+
 use crate::dist::{Choice, Item};
 use crate::model::Expr;
 use crate::narrow::{Group, Narrowed};
+use crate::prepare::Table;
 use crate::random::Choose;
 use crate::rules::Domain;
 use crate::search::Found;
@@ -41,6 +44,46 @@ impl<C: Choose> Drawing<'_, C> {
         choices: &[Choice],
         dists: &[&Choice],
     ) -> Option<Drawn> {
+        let prepared = self
+            .first
+            .filter(|&(state, _)| std::ptr::eq(state, narrowed))
+            .and_then(|(_, first)| first.table(dists[0].constraint));
+        let table = match prepared {
+            Some((table, work, marks)) => {
+                self.work.spend(work);
+                self.approximate |= marks;
+                Cow::Borrowed(table?)
+            }
+            None => Cow::Owned(self.table(narrowed, group, dists)?),
+        };
+        let (tuples, table): (&Vec<Vec<u64>>, &Vec<u64>) = (&table.0, &table.1);
+        let exprs: Vec<Expr> = dists.iter().map(|choice| choice.expr).collect();
+        let mut index = self
+            .choose
+            .below_wide(table.iter().map(|&p| u128::from(p)).sum());
+        let (tuple, _) = tuples.iter().zip(table).find(|&(_, &p)| {
+            let here = index < u128::from(p);
+            index = index.saturating_sub(u128::from(p));
+            here
+        })?;
+        let mut next = narrowed.clone();
+        for (&expr, &value) in exprs.iter().zip(tuple) {
+            let only = Domain::only(self.model.width(expr), Some(value));
+            next = self.restricted(&next, group, expr, &only)?.0;
+        }
+        Some(self.next_steps(&next, &group.variables, choices))
+    }
+}
+
+impl<C> Drawing<'_, C> {
+    /// The tuples of values of the `dists` that have a solution and their fitted
+    /// weights; `None` if they are to be taken one after the other.
+    pub(crate) fn table(
+        &mut self,
+        narrowed: &Narrowed,
+        group: &Group,
+        dists: &[&Choice],
+    ) -> Option<Table> {
         let sizes = dists.iter().map(|c| narrowed.domain(c.expr).values.count());
         if sizes.fold(1, u128::saturating_mul) > COMBINATIONS {
             return None;
@@ -64,20 +107,7 @@ impl<C: Choose> Drawing<'_, C> {
             return None;
         }
         let table = fit(&tuples, &targets)?;
-        let mut index = self
-            .choose
-            .below_wide(table.iter().map(|&p| u128::from(p)).sum());
-        let (tuple, _) = tuples.iter().zip(&table).find(|&(_, &p)| {
-            let here = index < u128::from(p);
-            index = index.saturating_sub(u128::from(p));
-            here
-        })?;
-        let mut next = narrowed.clone();
-        for (&expr, &value) in exprs.iter().zip(tuple) {
-            let only = Domain::only(self.model.width(expr), Some(value));
-            next = self.restricted(&next, group, expr, &only)?.0;
-        }
-        Some(self.next_steps(&next, &group.variables, choices))
+        Some((tuples, table))
     }
 
     /// Adds to `tuples` the values that `exprs` can have together, after `tuple` for

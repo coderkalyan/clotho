@@ -4,13 +4,16 @@
 //! limits on it (DESIGN.md 7.1).
 
 /// The units that drawing the values of a call may spend before it gives up exact
-/// tries: narrowing, the tables of sum steps, the searches and every try.
+/// tries: narrowing, the tables of sum steps, the searches and every try. Preparing a
+/// part of a call narrows it within this limit too, and what that took is charged to
+/// the drawing of every call that uses it.
 pub(crate) const DRAW_LIMIT: u64 = 200_000;
 
 /// The most that one search for a solution spends of the budget it is a part of.
 pub(crate) const SEARCH_SHARE: u64 = 20_000;
 
-/// The units that choosing the soft constraints of a call may spend in all.
+/// The units that choosing the soft constraints of one part of a call, one that
+/// shares no random variable with the rest, may spend in all.
 pub(crate) const PREPARE_LIMIT: u64 = 1_000_000;
 
 /// The units of the last search for any solution, made where exact tries give up.

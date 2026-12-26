@@ -14,19 +14,20 @@
 
 use crate::budget::{Budget, PREPARE_LIMIT, SEARCH_SHARE};
 use crate::dist::variables_below;
-use crate::model::{BlockId, ConstraintId, Disable, Expr, Model};
+use crate::model::{ConstraintId, Disable, Expr, Model};
 use crate::narrow::Narrowed;
 use crate::request::{Request, Value};
 use crate::search::{Found, search};
 use crate::settle::values;
 
-/// A `disable soft` whose condition is an error in the call.
+/// A `disable soft` whose condition is an error in the call: its position in
+/// [`Model::disables`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct InvalidDisable(pub(crate) BlockId);
+pub(crate) struct InvalidDisable(pub(crate) usize);
 
 /// Calls `visit` with each soft constraint that `disable` mentions a variable of and
 /// that has a lower priority.
-fn mentioned(model: &Model, disable: &Disable, mut visit: impl FnMut(ConstraintId)) {
+pub(crate) fn mentioned(model: &Model, disable: &Disable, mut visit: impl FnMut(ConstraintId)) {
     let earlier = model
         .softs()
         .iter()
@@ -52,24 +53,22 @@ fn mentioned(model: &Model, disable: &Disable, mut visit: impl FnMut(ConstraintI
     }
 }
 
-/// For each constraint, whether a `disable soft` of an enabled block without a
-/// condition, or with one known to hold, discards it. One with a random condition
-/// discards nothing: see [`relaxations`].
+/// For each constraint, whether one of the `disable soft` items at these positions of
+/// [`Model::disables`], without a condition or with one known to hold, discards it.
+/// One with a random condition discards nothing: see [`relaxations`].
 pub(crate) fn discarded(
     model: &Model,
-    request: Request,
+    disables: &[usize],
     values: &[Value],
 ) -> Result<Vec<bool>, InvalidDisable> {
     let mut discarded = vec![false; model.constraints().count()];
-    for disable in model.disables() {
-        if !request.enabled[disable.block.index()] {
-            continue;
-        }
+    for &at in disables {
+        let disable = &model.disables()[at];
         match disable.guard.map(|guard| values[guard.index()]) {
             None => {}
             Some(Value::Known(0) | Value::Random) => continue,
             Some(Value::Known(_)) => {}
-            Some(Value::Error) => return Err(InvalidDisable(disable.block)),
+            Some(Value::Error) => return Err(InvalidDisable(at)),
         }
         mentioned(model, disable, |id| discarded[id.index()] = true);
     }
@@ -94,7 +93,10 @@ pub(crate) fn relaxations(model: &Model, request: Request) -> Vec<(ConstraintId,
         }
     }
     // What another one discards altogether is not evaluated.
-    if let Ok(discarded) = discarded(model, request, &values) {
+    let enabled: Vec<usize> = (0..model.disables().len())
+        .filter(|&at| request.enabled[model.disables()[at].block.index()])
+        .collect();
+    if let Ok(discarded) = discarded(model, &enabled, &values) {
         relaxations.retain(|(id, _)| !discarded[id.index()]);
     }
     relaxations
@@ -106,12 +108,14 @@ pub(crate) fn relaxations(model: &Model, request: Request) -> Vec<(ConstraintId,
 pub(crate) fn kept(
     model: &Model,
     values: &[Value],
+    within: &[Expr],
     hard: &[Expr],
     soft: &[(ConstraintId, Expr)],
 ) -> (Vec<(ConstraintId, Expr)>, bool) {
     let mut selection = Selection {
         model,
         values,
+        within,
         constraints: hard.to_vec(),
         kept: Vec::new(),
         approximate: false,
@@ -133,6 +137,8 @@ pub(crate) fn kept(
 struct Selection<'a> {
     model: &'a Model,
     values: &'a [Value],
+    /// The expressions of the part of the model that the constraints are in.
+    within: &'a [Expr],
     /// The hard constraints and the soft ones kept so far.
     constraints: Vec<Expr>,
     kept: Vec<(ConstraintId, Expr)>,
@@ -164,9 +170,9 @@ impl Selection<'_> {
     /// not decided within the work of a test.
     fn test(&mut self, further: &[Expr]) -> Option<bool> {
         let constraints: Vec<Expr> = self.constraints.iter().chain(further).copied().collect();
-        let (model, values) = (self.model, self.values);
+        let (model, values, within) = (self.model, self.values, self.within);
         self.budget.share(SEARCH_SHARE, |budget| {
-            let Some(narrowed) = Narrowed::new_keeping(model, values, &constraints, &[], budget)
+            let Some(narrowed) = Narrowed::within(model, values, &constraints, &[], within, budget)
             else {
                 return Some(false);
             };

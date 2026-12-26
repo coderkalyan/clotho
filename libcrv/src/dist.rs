@@ -25,7 +25,7 @@ use crate::settle::InvalidConstraint;
 use crate::width::Width;
 
 /// One distribution of a call whose expression depends on random variables.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Choice {
     /// The constraint of the distribution.
     pub(crate) constraint: ConstraintId,
@@ -64,22 +64,22 @@ pub(crate) struct Item {
     pub(crate) weight: u128,
 }
 
-/// The distributions that apply in a call, given the value of each expression from
-/// settling, and whether weights had to be rounded. The error is a distribution
+/// Those of the distributions at the positions `dists` of [`Model::dists`] that apply
+/// in a call, given the value of each expression from settling, and whether weights
+/// had to be rounded. The error is a distribution
 /// whose weights or bounds are an error.
 pub(crate) fn choices(
     model: &Model,
     request: Request,
+    dists: &[usize],
     values: &[Value],
     dropped: &[bool],
     heights: &[usize],
 ) -> Result<(Vec<Choice>, bool), InvalidConstraint> {
     let mut choices = Vec::new();
     let mut rounded = false;
-    for dist in model.dists() {
-        if !request.enabled[model.block(dist.constraint).index()]
-            || dropped[dist.constraint.index()]
-        {
+    for dist in dists.iter().map(|&at| &model.dists()[at]) {
+        if dropped[dist.constraint.index()] {
             continue;
         }
         let guard = match dist.guard.map(|guard| (guard, values[guard.index()])) {

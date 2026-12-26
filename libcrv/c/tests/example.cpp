@@ -35,12 +35,31 @@ struct Random {
   }
 };
 
-crv::Solver solver_for(Builder &m) {
+std::vector<std::uint8_t> model_of(Builder &m) {
   crv::Finished finished = m.finish();
   CHECK(finished.model && finished.error.empty());
-  std::optional<crv::Solver> solver = crv::Solver::make(*finished.model);
-  CHECK(solver);
-  return std::move(*solver);
+  return *finished.model;
+}
+
+// A solver of one model, to call with the values and flags of that one part.
+struct One {
+  crv::Solver solver;
+  crv::ModelId model;
+
+  template <class Random>
+  crv::SolveResult solve(std::span<const crv::Value> values,
+                         std::span<const std::uint8_t> enabled, Random &&random) {
+    const crv::Part part = crv::part(model, values, enabled);
+    return solver.solve({&part, 1}, random);
+  }
+  const char *error() const { return solver.error(); }
+};
+
+One solver_for(Builder &m) {
+  crv::Solver solver;
+  const std::optional<crv::ModelId> model = solver.add(model_of(m));
+  CHECK(model && model->index == 0);
+  return {std::move(solver), *model};
 }
 
 // rand bit [7:0] len;  rand bit [1:0] kind;  bit [7:0] max_len;
@@ -57,7 +76,7 @@ void example_and_statuses() {
   CHECK(m.constraint(when_short, implication).index == 0);
   CHECK(m.constraint(bounded, m.less_equal(len, max_len)).index == 1);
   CHECK(m.error() == nullptr);
-  crv::Solver solver = solver_for(m);
+  One solver = solver_for(m);
 
   Random random;
   const std::array<std::uint8_t, 2> enabled{1, 1};
@@ -91,7 +110,7 @@ void example_and_statuses() {
   CHECK(solver.solve(values, enabled, random).status == Status::InternalError);
 
   // A moved-from solver says so.
-  const crv::Solver moved = std::move(solver);
+  const One moved = std::move(solver);
   CHECK(solver.solve(values, enabled, random).status == Status::InternalError);
   CHECK(std::strcmp(solver.error(), "there is no solver") == 0);
 }
@@ -102,7 +121,7 @@ void arguments_are_copied() {
   const Expr x = m.variable(8).expr;
   const Expr limit = m.variable(8).expr;
   m.constraint(m.block(), m.less(x, limit));
-  crv::Solver solver = solver_for(m);
+  One solver = solver_for(m);
   std::array<crv::Value, 2> values{crv::random_value, crv::known(4)};
   std::array<std::uint8_t, 1> enabled{1};
   Random words;
@@ -123,7 +142,7 @@ void limit_reached() {
   // The two prime factors, in either order, so neither draws nor searches find them.
   const Expr target = m.constant(64, 1073741789ull * 1073741827ull);
   m.constraint(m.block(), m.equal(m.multiply(x, y), target));
-  crv::Solver solver = solver_for(m);
+  One solver = solver_for(m);
   Random random;
   const std::array<crv::Value, 2> values{crv::random_value, crv::random_value};
   const std::array<std::uint8_t, 1> enabled{1};
@@ -206,7 +225,7 @@ void operators() {
     const Expr b = m.variable(row.b_width).expr;
     const Expr result = m.variable(row.width).expr;
     m.constraint(m.block(), m.equal(row.apply(m, a, b), result));
-    crv::Solver solver = solver_for(m);
+    One solver = solver_for(m);
     const std::array<crv::Value, 3> values{crv::known(row.a), crv::known(row.b),
                                            crv::random_value};
     const std::array<std::uint8_t, 1> enabled{1};
@@ -223,11 +242,222 @@ void declared_values() {
   Builder m;
   const crv::Variable x = m.variable_in(4, std::array{crv::Range{3, 3}});
   CHECK(x.index == 0);
-  crv::Solver solver = solver_for(m);
+  One solver = solver_for(m);
   Random random;
   const std::array<crv::Value, 1> values{crv::random_value};
   const crv::SolveResult result = solver.solve(values, {}, random);
   CHECK(result.status == Status::Solved && result.values[0] == 3);
+}
+
+// A class with `rand bit [7:0] x; constraint c { x < 100; }`, and the constraint
+// `x > 90 && y == x + 1` of a call site, where `y` is its own.
+void parts() {
+  Builder m;
+  const Expr x = m.variable(8).expr;
+  m.constraint(m.block(), m.less(x, m.constant(8, 100)));
+  const std::vector<std::uint8_t> object = model_of(m);
+  const Expr y = m.variable(8).expr;
+  const Expr own_x = m.variable(8).expr;
+  const crv::BlockId with = m.block();
+  m.constraint(with, m.less(m.constant(8, 90), own_x));
+  m.constraint(with, m.equal(y, m.add(own_x, m.constant(8, 1))));
+  const std::vector<std::uint8_t> site = model_of(m);
+
+  crv::Solver solver;
+  const std::optional<crv::ModelId> first = solver.add(object);
+  const std::optional<crv::ModelId> second = solver.add(site);
+  CHECK(first && second && second->index == 1);
+  const std::array<crv::Value, 1> object_values{crv::random_value};
+  std::array<crv::Value, 2> site_values{crv::random_value, crv::error_value};
+  const std::array<std::uint8_t, 1> enabled{1};
+  // The second variable of the site is the first of the object.
+  const std::array<crv::Link, 1> links{crv::Link{1, 0, 0}};
+  const std::array<crv::Part, 2> call{
+      crv::part(*first, object_values, enabled),
+      crv::part(*second, site_values, enabled, links)};
+  Random random;
+  for (int i = 0; i < 100; ++i) {
+    const crv::SolveResult result = solver.solve(call, random);
+    CHECK(result.status == Status::Solved && result.values.size() == 3);
+    const auto v = result.values;
+    CHECK(v[0] > 90 && v[0] < 100 && v[1] == v[0] + 1 && v[2] == v[0]);
+  }
+  site_values[0] = crv::error_value;
+  const crv::SolveResult invalid = solver.solve(call, random);
+  CHECK(invalid.status == Status::InvalidConstraint);
+  CHECK(invalid.part == 1 && invalid.constraint.index == 1);
+
+  // A number that the solver did not give.
+  const crv::Part unknown = crv::part(crv::ModelId{2}, object_values, enabled);
+  CHECK(solver.solve({&unknown, 1}, random).status == Status::InternalError);
+  CHECK(std::strcmp(solver.error(), "no model has the number 2") == 0);
+  CHECK(!solver.add(object));
+}
+
+std::string first_error(Builder &m);
+
+// A class with `soft x == 3; soft y == 5;`, and a call site with `soft x == 4;
+// disable soft y if on;`: the later one wins, and `y` is free while `on` is 1.
+void soft_constraints() {
+  Builder m;
+  const crv::Variable x = m.variable(8);
+  const crv::Variable y = m.variable(8);
+  const crv::BlockId block = m.block();
+  m.soft(block, m.equal(x.expr, m.constant(8, 3)));
+  m.soft(block, m.equal(y.expr, m.constant(8, 5)));
+  const std::vector<std::uint8_t> object = model_of(m);
+  const crv::Variable site_x = m.variable(8);
+  const crv::Variable site_y = m.variable(8);
+  const crv::Variable on = m.variable(1);
+  const crv::BlockId with = m.block();
+  m.soft(with, m.equal(site_x.expr, m.constant(8, 4)));
+  m.disable_soft(with, std::array{site_y}, on.expr);
+  const std::vector<std::uint8_t> site = model_of(m);
+
+  crv::Solver solver;
+  const std::optional<crv::ModelId> first = solver.add(object);
+  const std::optional<crv::ModelId> second = solver.add(site);
+  CHECK(first && second);
+  const std::array<crv::Value, 2> object_values{crv::random_value, crv::random_value};
+  std::array<crv::Value, 3> site_values{crv::random_value, crv::random_value,
+                                        crv::known(0)};
+  const std::array<std::uint8_t, 1> enabled{1};
+  const std::array<crv::Link, 2> links{crv::Link{0, 0, 0}, crv::Link{1, 0, 1}};
+  const std::array<crv::Part, 2> call{
+      crv::part(*first, object_values, enabled),
+      crv::part(*second, site_values, enabled, links)};
+  Random random;
+  crv::SolveResult result = solver.solve(call, random);
+  CHECK(result.status == Status::Solved && !result.approximate);
+  CHECK(result.values[0] == 4 && result.values[1] == 5);
+  site_values[2] = crv::known(1);
+  int others = 0;
+  for (int i = 0; i < 100; ++i) {
+    result = solver.solve(call, random);
+    CHECK(result.status == Status::Solved && result.values[0] == 4);
+    others += result.values[1] != 5;
+  }
+  CHECK(others > 90);
+  site_values[2] = crv::error_value;
+  result = solver.solve(call, random);
+  CHECK(result.status == Status::InvalidDisable);
+  CHECK(result.part == 1 && result.block.index == 0 && result.values.empty());
+
+  // A soft distribution gives way to a hard constraint.
+  const crv::Variable z = m.variable(8);
+  const crv::BlockId hard = m.block();
+  const Expr seven = m.constant(8, 7);
+  const std::array items{crv::per_value(seven, seven, m.constant(8, 1))};
+  m.soft_dist(hard, z.expr, items);
+  m.constraint(hard, m.less(z.expr, seven));
+  One one = solver_for(m);
+  const std::array<crv::Value, 1> random_z{crv::random_value};
+  result = one.solve(random_z, enabled, random);
+  CHECK(result.status == Status::Solved && result.values[0] < 7);
+
+  m.disable_soft(crv::BlockId{3}, {});
+  CHECK(first_error(m) == "`disable_soft`: no block has the number 3");
+}
+
+// `x dist {[0:3] := 1, 7 := 4}`, where 7 is half of the weight, and a signed one
+// under a guard with a default.
+void distributions() {
+  Builder m;
+  const Expr x = m.variable(8).expr;
+  const Expr y = m.variable(4).expr;
+  const Expr wanted = m.variable(1).expr;
+  const crv::BlockId block = m.block();
+  const Expr one = m.constant(8, 1);
+  const Expr seven = m.constant(8, 7);
+  const std::array items{
+      crv::per_value(m.constant(8, 0), m.constant(8, 3), one),
+      crv::per_value(seven, seven, m.constant(8, 4))};
+  CHECK(m.dist(block, x, items).index == 0);
+  // y is in -2..-1 three times out of four, while `wanted` is 1.
+  const std::array signed_items{
+      crv::per_range(m.constant(4, 14), m.constant(4, 15), m.constant(8, 3)),
+      crv::default_item(one)};
+  CHECK(m.dist_signed(block, y, signed_items, wanted).index == 1);
+  CHECK(m.error() == nullptr);
+  One solver = solver_for(m);
+  const std::array<crv::Value, 3> values{crv::random_value, crv::random_value,
+                                         crv::known(1)};
+  const std::array<std::uint8_t, 1> enabled{1};
+  Random random;
+  int sevens = 0;
+  int negative = 0;
+  for (int call = 0; call < 2000; ++call) {
+    const crv::SolveResult result = solver.solve(values, enabled, random);
+    CHECK(result.status == Status::Solved && !result.approximate);
+    CHECK(result.values[0] <= 3 || result.values[0] == 7);
+    sevens += result.values[0] == 7;
+    negative += result.values[1] >= 14;
+  }
+  CHECK(sevens > 900 && sevens < 1100);
+  CHECK(negative > 1400 && negative < 1600);
+
+  m.dist(crv::BlockId{5}, m.variable(8).expr, {});
+  CHECK(first_error(m) == "`dist`: no block has the number 5");
+  const crv::BlockId other = m.block();
+  const Expr z = m.variable(8).expr;
+  const std::array<crv::DistItem, 1> unknown{crv::DistItem{9, z, z, z}};
+  m.dist(other, z, unknown);
+  CHECK(first_error(m) == "`dist`: no operator has the number 9");
+}
+
+// `s -> d == 0` in a class, and `solve s before d` at a call site, which makes `s` 1
+// in half of the calls instead of in one of the 9 solutions.
+void solve_before() {
+  Builder m;
+  const crv::Variable s = m.variable(1);
+  const crv::Variable d = m.variable(3);
+  m.constraint(m.block(), m.implies(s.expr, m.equal(d.expr, m.constant(3, 0))));
+  const std::vector<std::uint8_t> object = model_of(m);
+  const crv::Variable site_s = m.variable(1);
+  const crv::Variable site_d = m.variable(3);
+  const crv::BlockId with = m.block();
+  m.solve_before(with, std::array{site_s}, std::array{site_d});
+  const std::vector<std::uint8_t> site = model_of(m);
+  const crv::Variable x = m.variable(1);
+  const crv::BlockId circle = m.block();
+  m.block();
+  m.solve_before(circle, std::array{x}, std::array{x});
+  const std::vector<std::uint8_t> circular = model_of(m);
+
+  crv::Solver solver;
+  const std::optional<crv::ModelId> first = solver.add(object);
+  const std::optional<crv::ModelId> second = solver.add(site);
+  const std::optional<crv::ModelId> third = solver.add(circular);
+  CHECK(first && second && third);
+  const std::array<crv::Value, 2> values{crv::random_value, crv::random_value};
+  const std::array<std::uint8_t, 1> enabled{1};
+  const std::array<crv::Link, 2> links{crv::Link{0, 0, 0}, crv::Link{1, 0, 1}};
+  const std::array<crv::Part, 2> call{
+      crv::part(*first, values, enabled),
+      crv::part(*second, values, enabled, links)};
+  Random random;
+  std::uint64_t ones = 0;
+  for (int i = 0; i < 1000; ++i) {
+    const crv::SolveResult result = solver.solve(call, random);
+    CHECK(result.status == Status::Solved && !result.approximate);
+    ones += result.values[0];
+  }
+  CHECK(ones > 400 && ones < 600);
+
+  const std::array<crv::Value, 1> one_value{crv::random_value};
+  const std::array<std::uint8_t, 2> both{1, 1};
+  const std::array<crv::Part, 2> broken{call[0],
+                                        crv::part(*third, one_value, both)};
+  const crv::SolveResult result = solver.solve(broken, random);
+  CHECK(result.status == Status::CircularOrder);
+  CHECK(result.part == 1 && result.block.index == 0 && result.values.empty());
+  CHECK(solver.error() == nullptr);
+
+  m.solve_before(crv::BlockId{0}, {}, {});
+  CHECK(first_error(m) == "`solve_before`: no block has the number 0");
+  const crv::BlockId block = m.block();
+  m.solve_before(block, {}, std::array{crv::Variable{3, {0}}});
+  CHECK(first_error(m) == "`solve_before`, operand 0: no variable has the number 3");
 }
 
 std::string first_error(Builder &m) {
@@ -297,8 +527,10 @@ void errors() {
   CHECK(first_error(m) == "there is no builder");
 
   const std::array<std::uint8_t, 3> junk{1, 2, 3};
-  CHECK(!crv::Solver::make(junk));
-  CHECK(!crv::Solver::make({}));
+  crv::Solver solver;
+  CHECK(!solver.add(junk));
+  CHECK(!solver.add({}));
+  CHECK(solver.error() == nullptr);
 }
 
 } // namespace
@@ -306,6 +538,10 @@ void errors() {
 int main() {
   example_and_statuses();
   arguments_are_copied();
+  parts();
+  solve_before();
+  distributions();
+  soft_constraints();
   limit_reached();
   operators();
   declared_values();

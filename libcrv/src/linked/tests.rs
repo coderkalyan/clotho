@@ -4,9 +4,8 @@
 //! distribution asks for.
 
 use crate::model::{BlockId, DistItem, DistRange, Expr, ModelBuilder, Per};
-use crate::reference::SplitMix64;
+use crate::reference::{One, SplitMix64};
 use crate::request::{Request, Value};
-use crate::solver::Solver;
 use crate::width::Width;
 
 const CALLS: u32 = 40_000;
@@ -55,7 +54,7 @@ impl Problem {
 /// Solves many times. Returns how often each value of each variable came out, as a
 /// share, and the share of calls marked approximate.
 fn shares(p: Problem, variables: usize) -> (Vec<Vec<f64>>, f64) {
-    let mut solver = Solver::new(p.m.finish().unwrap());
+    let mut solver = One::new(p.m.finish().unwrap());
     let mut generator = SplitMix64(11);
     let mut random = move || generator.next();
     let values = vec![Value::Random; variables];
@@ -209,7 +208,7 @@ fn large_distributions_are_marked_only_when_something_is_left_out() {
         let limit = p.m.constant(wide, limit);
         let below = p.m.less(sum, limit);
         p.constraint(below);
-        let mut solver = Solver::new(p.m.finish().unwrap());
+        let mut solver = One::new(p.m.finish().unwrap());
         let mut generator = SplitMix64(12);
         let mut random = move || generator.next();
         let request = Request {
