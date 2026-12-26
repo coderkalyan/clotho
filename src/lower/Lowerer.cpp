@@ -831,10 +831,6 @@ uint32_t Lowerer::fn_local(const ValueSymbol& vs) {
     const auto idx = static_cast<uint32_t>(fn_ctx_->local_types.size());
     fn_ctx_->local_types.push_back(lower_type(vs.getType()));
     fn_ctx_->localmap[&vs] = idx;
-    if (const auto* formal = vs.as_if<slang::ast::FormalArgumentSymbol>();
-        formal != nullptr && formal->direction == slang::ast::ArgumentDirection::Ref) {
-        fn_ctx_->ref_locals.push_back(idx);
-    }
 
     return idx;
 }

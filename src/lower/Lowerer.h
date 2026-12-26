@@ -5607,9 +5607,6 @@ private:
         ankerl::unordered_dense::map<const ValueSymbol*, uint32_t> localmap;
         // Storage type per Local index.
         std::vector<ir::Ref> local_types;
-        // The Locals that stand for storage somebody else names: the formals passed by
-        // reference.
-        std::vector<uint32_t> ref_locals;
         // The return slot's Local index / type (valid iff has_ret_local): the
         // frame cell a `return` hands the caller its value through. For an
         // automatic function it is also the implicit return variable (LRM 13.4.1).
@@ -6552,10 +6549,7 @@ private:
     ir::Place make_canonical_agg_temp(ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
     // What hir::Builder::finish() needs of the body being lowered.
-    Site              site() const override;
-    ir::Place         temporary(ir::Ref type, ir::Builder& mir, ir::SourceLoc loc) override;
-    bool              is_ref(uint32_t index) const override;
-    [[noreturn]] void misused_value(ir::SourceLoc loc) override;
+    ir::Place temporary(ir::Ref type, ir::Builder& mir, ir::SourceLoc loc) override;
 
     ir::Module& module_;
     // Scope tree of the top instance this Lowerer walks, handed to the module in

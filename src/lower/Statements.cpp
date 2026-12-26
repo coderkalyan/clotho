@@ -1278,7 +1278,6 @@ void Lowerer::finalize_preinit(uint32_t scope) {
     if (node != nullptr) {
         scope_stack_.push_back(node);
     }
-    preinit_->move_to_current_site();
     ir::Ir body = preinit_->finish();
     if (node != nullptr) {
         scope_stack_.pop_back();

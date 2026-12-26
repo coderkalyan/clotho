@@ -2752,23 +2752,9 @@ ir::Place Lowerer::make_canonical_agg_temp(ir::Ref type, hir::Builder& b, ir::So
     return make_temp_cell(type, "aggarg", /*force_agg=*/true).lv(b, l);
 }
 
-hir::Storage::Site Lowerer::site() const {
-    return { scope_stack_.empty() ? nullptr : scope_stack_.back(), fn_ctx_ };
-}
-
 ir::Place Lowerer::temporary(ir::Ref type, ir::Builder& mir, ir::SourceLoc loc) {
     // Only copies reach it, which give it the layout of what is copied (ir::mark_never_z).
     return make_temp_cell(type, "copy").lv(mir, loc);
-}
-
-bool Lowerer::is_ref(uint32_t index) const {
-    return fn_ctx_ != nullptr && std::ranges::contains(fn_ctx_->ref_locals, index);
-}
-
-void Lowerer::misused_value(ir::SourceLoc loc) {
-    const slang::SourceLocation at = to_slang_location(loc);
-    cur_range_                     = { at, at };
-    internal_error("internal: a struct, array or container value reached an instruction that takes none");
 }
 
 } // namespace clotho::lower

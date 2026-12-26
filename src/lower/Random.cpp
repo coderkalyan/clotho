@@ -385,7 +385,7 @@ void Lowerer::declare_capture_formals(const RandSeqCtx&        rs,
         }
         param_types.push_back(lower_type(cap.sym->getType()));
         arg_dirs.push_back(ir::ArgDir::Ref);
-        ctx.ref_locals.push_back(fn_local(*cap.sym));
+        fn_local(*cap.sym);
     }
 }
 
@@ -410,7 +410,6 @@ void Lowerer::declare_rand_join_formals(const RsProd&            p,
         }
         param_types.push_back(ctx.local_types[k]);
         arg_dirs.push_back(ir::ArgDir::Ref);
-        ctx.ref_locals.push_back(k);
     }
 }
 
@@ -814,7 +813,7 @@ void Lowerer::build_production_step(const RsProd& p, const RandSeqCtx& rs, ir::F
     for (const VariableSymbol* vs : rule_var_syms) {
         param_types.push_back(lower_type(vs->getType()));
         arg_dirs.push_back(ir::ArgDir::Ref);
-        ctx.ref_locals.push_back(fn_local(*vs));
+        fn_local(*vs);
     }
     declare_capture_formals(rs, ctx, param_types, arg_dirs);
 

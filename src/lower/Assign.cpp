@@ -300,29 +300,8 @@ ir::Index Lowerer::lower_pattern_value(const Expression& expr, hir::Builder& b, 
         }
         values.reserve(members.size());
         // A replicated pattern holds one repetition of its items.
-        const bool repeated = elems.size() < members.size();
         for (size_t i = 0; i < members.size(); ++i) {
-            const Expression*       item   = elems[i % elems.size()];
-            const slang::ast::Type& member = *members[i];
-            if (!repeated || is_aggregate(member) || is_unpacked_container(member)) {
-                values.push_back(value_of(item));
-                continue;
-            }
-            // slang converts an item to the type of the first member it gives a value to; a
-            // replication gives it to others (LRM 10.9.2).
-            while (item->kind == ExpressionKind::Conversion && item->as<ConversionExpression>().isImplicit()) {
-                item = &item->as<ConversionExpression>().operand();
-            }
-            ir::Index v = value_of(item);
-            if (is_string_expr(*item) != member.isString()) {
-                v = member.isString() ? b.unary(hir::Inst::Tag::StrFromPacked, v, l)
-                                      : b.str_to_packed(v, lower_type(member), l);
-            } else if (!member.isString()) {
-                // `'0`, `'1`, `'x` and `'z` set every bit of the width they are given (LRM 5.7.1).
-                const bool fills = item->kind == ExpressionKind::UnbasedUnsizedIntegerLiteral;
-                v = coerce(v, *item->type, lower_type(member), b, l, fills ? std::optional(true) : std::nullopt);
-            }
-            values.push_back(v);
+            values.push_back(value_of(elems[i % elems.size()]));
         }
         return b.make(values, type, l);
     }
@@ -371,10 +350,6 @@ ir::Index Lowerer::lower_pattern_value(const Expression& expr, hir::Builder& b, 
 
     // slang gives the elements in order, filling in a default. A replicated pattern holds one
     // repetition of its items.
-    const uint32_t reps = expr.kind == ExpressionKind::ReplicatedAssignmentPattern
-                            ? static_cast<uint32_t>(const_uint(expr.as<ReplicatedAssignmentPatternExpression>().count(),
-                                                               "an assignment-pattern replication count (LRM 10.9.1)"))
-                            : 1;
     if (std::ranges::all_of(elems, [&](const Expression* e) { return e == elems[0]; })) {
         return b.fill(value_of(elems[0]), type, l);
     }

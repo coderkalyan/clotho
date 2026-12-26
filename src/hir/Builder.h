@@ -13,25 +13,12 @@ extern template class BasicBuilder<clotho::hir::Inst>;
 
 namespace clotho::hir {
 
-// What finish() needs of the lowering of a body, to give a value storage of its own.
+// What finish() needs of the lowering of a body, to copy a value.
 class Storage {
 public:
-    // The scope and frame a body is lowered in.
-    struct Site {
-        const void* scope = nullptr;
-        const void* frame = nullptr;
-
-        bool operator==(const Site&) const = default;
-    };
-    // Those being lowered now.
-    [[nodiscard]] virtual Site site() const = 0;
-    // A new variable of `type`, in that scope and frame, that only the body `mir` names.
+    // A new variable of `type`, in the scope and frame being lowered, that only the body
+    // `mir` names.
     virtual ir::Place temporary(ir::Ref type, ir::Builder& mir, ir::SourceLoc loc) = 0;
-    // Whether the frame Local `index` is storage somebody else names (a `ref` formal).
-    [[nodiscard]] virtual bool is_ref(uint32_t index) const = 0;
-    // Report that the value computed at `loc`, which only assign, make and fill take, was
-    // handed to another instruction.
-    [[noreturn]] virtual void misused_value(ir::SourceLoc loc) = 0;
 
 protected:
     ~Storage() = default;
@@ -40,17 +27,11 @@ protected:
 // Builds the body of one process or subroutine in HIR, and hands it on as MIR.
 class Builder : public ir::BasicBuilder<Inst> {
 public:
-    // `storage` is that of the body being lowered. A body that holds no value of a struct,
-    // array or container, nor a string that has to be copied, needs none.
+    // `storage` is that of the body being lowered. A body in which finish() copies no value
+    // needs none.
     explicit Builder(ir::Module& m, Storage* storage = nullptr)
       : BasicBuilder(m)
-      , storage_(storage)
-      , site_(storage != nullptr ? storage->site() : Storage::Site{}) {}
-
-    // The body belongs to the scope and frame being lowered now, not to those it was made in.
-    void move_to_current_site() {
-        site_ = storage_->site();
-    }
+      , storage_(storage) {}
 
     // -- Partial-emission rollback --
     // A record of every growable column's length, for discarding a self-contained
@@ -86,8 +67,8 @@ public:
     ir::Index make(std::span<const ir::Index> values, ir::Ref type, ir::SourceLoc loc);
     // The array of `type` whose elements all have the value `value`.
     ir::Index fill(ir::Index value, ir::Ref type, ir::SourceLoc loc);
-    // The place of `value`, if it is the load of a function's result: storage that nothing
-    // writes again.
+    // The place of `value`, if it is a load from a function's result or a queue pop: storage
+    // that nothing writes again.
     [[nodiscard]] std::optional<ir::Place> result_of(ir::Index value) const;
 
     // The `force_site` of each variable the body assigns by name that has force state, once each,
@@ -98,14 +79,13 @@ public:
     using BasicBuilder::finish; // $finish
     // Convert the body to MIR. The builder is spent afterwards, and the HIR goes with it. The
     // module's force_states must hold every variable the body assigns that has one, and the
-    // storage's site must be the builder's.
+    // scope and frame of the body must be the ones being lowered, since its temporaries are
+    // made there.
     ir::Ir finish();
 
 private:
     // What finish() adds for the values that are not one MIR value.
     class Values;
-    // The variable a place lies in, as far as one instruction after another can tell.
-    struct Root;
 
     // The force state that gates the `assign` or `assign_nb` at instruction `k`, or null: that of the variable
     // its place is rooted at, unless mark_override names the write. `handle` gets the virtual
@@ -114,12 +94,8 @@ private:
     // The type of `place` if it holds a struct, a fixed-size array or a container, else
     // Ref::Invalid.
     [[nodiscard]] ir::Ref whole_type(ir::Index place) const;
-    // Whether `value` is of one of those types.
-    [[nodiscard]] bool is_whole(ir::Index value) const;
-    [[nodiscard]] Root root_of(ir::Index place) const;
 
-    Storage*      storage_;
-    Storage::Site site_;
+    Storage* storage_;
 };
 
 } // namespace clotho::hir

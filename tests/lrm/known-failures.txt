@@ -553,6 +553,7 @@ bug "assignment_patterns/dynamic_index_keys" #383 legal code rejected
 bug "assignment_patterns/illegal_empty_pattern" #504 illegal code accepted
 bug "assignment_patterns/illegal_lhs_typed_width" #504 illegal code accepted
 bug "assignment_patterns/packed_vector_keyed" #748 index keys on an `int` or `integer` pattern fill the bits in reverse
+bug "assignment_patterns/replication_struct_conversion" #1027 a replicated item takes the type of the first member it gives a value to
 bug "assignment_patterns/queue_replication_zero" #383 legal code rejected, and #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_replication" #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_self_reference" #749 assigning a replication pattern to a queue ignores the count
