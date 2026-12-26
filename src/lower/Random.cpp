@@ -12,13 +12,14 @@ namespace clotho::lower {
 // remainder, each loud per PRINCIPLES.md.
 Lowerer::RandProp Lowerer::admit_rand_prop(const slang::ast::ClassPropertySymbol& prop,
                                            std::optional<uint32_t>                field,
-                                           uint32_t                               ordinal) {
-    RandProp p{ .sym = &prop, .ordinal = ordinal };
+                                           uint32_t                               ordinal,
+                                           uint32_t                               mode_bit) {
+    RandProp p{ .sym = &prop, .ordinal = ordinal, .mode_bit = mode_bit };
     if (field) {
         p.fields = RandProp::Fields{ .value = *field };
     }
     const slang::ast::Type& ty = prop.getType().getCanonicalType();
-    rand_ordinal_[&prop] = ordinal;
+    rand_ordinal_[&prop] = { .ordinal = ordinal, .mode_bit = mode_bit };
     if (prop.randMode == slang::ast::RandMode::RandC) {
         if (const char* why = randc_unsupported(ty)) {
             unsupported(why);
@@ -90,37 +91,68 @@ std::vector<slang::SVInt> Lowerer::rand_enum_values(const slang::ast::EnumType& 
 ir::Signal Lowerer::static_rand_state(const slang::ast::ClassPropertySymbol& prop, bool history) {
     return companion_signal(declare_static_prop(prop),
                             history ? "$rand.randc" : "$rand.off",
-                            history ? rng_state_type() : make_int_type(1, false));
+                            history ? rng_state_type()
+                                    : word_array_type(static_cast<uint32_t>((rand_mode_bits(prop.getType()) + 63) / 64)));
 }
 
-// Where rand_mode keeps the bit of an object's variable `ordinal`: in one of the
-// mode words of the object body, 64 variables to a word.
-Lowerer::ModeBit Lowerer::object_mode(const ClassRand& rd,
-                                      ir::Place        body,
-                                      ir::Ref          class_ref,
-                                      ir::Index        ordinal,
-                                      hir::Builder&    b,
-                                      ir::SourceLoc    l) {
+uint64_t Lowerer::rand_mode_bits(const slang::ast::Type& ty) {
+    const RandShape shape = rand_shape(ty);
+    return shape.count + (shape.dims.empty() ? 0 : 1);
+}
+
+// Where bit `bit` is in the `count` mode words.
+Lowerer::ModeBit
+Lowerer::mode_at(ir::Place words, uint32_t count, ir::Index bit, hir::Builder& b, ir::SourceLoc l) {
     const ir::Ref   u64   = make_int_type(64, false);
-    const ir::Index word  = b.binary(hir::Inst::Tag::Srl, ordinal, b.constant(module_.pool.put_int(u64, 6), l), l);
+    const ir::Index word  = b.binary(hir::Inst::Tag::Srl, bit, iconst(u64, 6, b, l), l);
     const ir::Index index = b.convert(word, make_int_type(32, false), false, l);
-    return ModeBit{ .word = b.elem_select(
-                      b.member_select(body, rd.mode_field, class_ref, l), index, word_array_type(rd.mode_words), l),
+    return ModeBit{ .word = b.elem_select(words, index, word_array_type(count), l),
                     .type = u64,
-                    .bit  = b.binary(hir::Inst::Tag::Band, ordinal, b.constant(module_.pool.put_int(u64, 63), l), l) };
+                    .bit  = b.binary(hir::Inst::Tag::Band, bit, iconst(u64, 63, b, l), l) };
 }
 
-// Where rand_mode keeps the bit of a `static` variable: in a flag of its own.
-Lowerer::ModeBit Lowerer::static_mode(const slang::ast::ClassPropertySymbol& prop, hir::Builder& b, ir::SourceLoc l) {
-    const ir::Ref u1 = make_int_type(1, false);
-    return ModeBit{ .word = b.signal(static_rand_state(prop, false), l),
-                    .type = u1,
-                    .bit  = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l) };
+void Lowerer::set_mode_range(ir::Place     words,
+                             uint32_t      count,
+                             ir::Index     first,
+                             ir::Index     n,
+                             ir::Index     on,
+                             hir::Builder& b,
+                             ir::SourceLoc l) {
+    using T                = hir::Inst::Tag;
+    const ir::Ref  u64     = make_int_type(64, false);
+    const auto     word    = [&](uint64_t v) { return iconst(u64, v, b, l); };
+    const ir::Index end    = b.binary(T::Add, first, n, l);
+    const TempCell at      = make_temp_cell(u64, "rand_mode_word");
+    b.assign(at.lv(b, l), b.binary(T::Srl, first, word(6), l), l);
+    b.open_region();
+    const ir::Index      more = b.binary(T::ULt, b.binary(T::Sll, b.load(at.lv(b, l), l), word(6), l), end, l);
+    const ir::ExtraSlice cond = b.close_region();
+    b.open_region();
+    // The bits of the range in this word: from `lo` up to `hi`.
+    const ir::Index base = b.binary(T::Sll, b.load(at.lv(b, l), l), word(6), l);
+    const ir::Index next = b.binary(T::Add, base, word(64), l);
+    const ir::Index lo   = b.select(b.binary(T::UGt, first, base, l), first, base, l);
+    const ir::Index hi   = b.select(b.binary(T::ULt, end, next, l), end, next, l);
+    const ir::Index ones = b.binary(T::Srl, word(~uint64_t{ 0 }), b.binary(T::Sub, word(64), b.binary(T::Sub, hi, lo, l), l), l);
+    const ir::Index mask = b.binary(T::Sll, ones, b.binary(T::Sub, lo, base, l), l);
+    const ModeBit   m    = mode_at(words, count, base, b, l);
+    const ir::Index old  = b.load(m.word, l);
+    // A set bit is off (get_modes).
+    const ir::Index cleared = b.binary(T::Band, old, b.unary(T::Bnot, mask, l), l);
+    const ir::Index value =
+      b.select(b.binary(T::Ne, on, word(0), l), cleared, b.binary(T::Bor, old, mask, l), l);
+    b.assign(mode_at(words, count, base, b, l).word, value, l);
+    const ir::ExtraSlice body = b.close_region();
+    b.open_region();
+    b.assign(at.lv(b, l), b.binary(T::Add, b.load(at.lv(b, l), l), word(1), l), l);
+    const ir::ExtraSlice step = b.close_region();
+    b.loop(cond, more, body, step, /*bottom_test=*/false, l);
 }
 
 // The rand_modes of the variables that share the word of `m`, as 64 bits, set for
 // an active one. A stored bit is set for a variable that is OFF, so that zeroed
-// storage starts active (LRM 18.8); only this function and set_mode know it.
+// storage starts active (LRM 18.8); only this function, set_mode and set_mode_range
+// know it.
 ir::Index Lowerer::get_modes(const ModeBit& m, hir::Builder& b, ir::SourceLoc l) {
     const ir::Ref   u64  = make_int_type(64, false);
     const ir::Index word = b.convert(b.load(m.word, l), u64, false, l);
@@ -154,15 +186,18 @@ Lowerer::RandPlaces Lowerer::rand_places(const RandProp&  p,
                                          hir::Builder&    b,
                                          ir::SourceLoc    l) {
     if (p.fields) {
-        const ir::Index ordinal = b.constant(module_.pool.put_int(make_int_type(64, false), p.ordinal), l);
-        return RandPlaces{ .value   = b.member_select(body, p.fields->value, class_ref, l),
-                           .history = p.cyclic ? std::optional(b.member_select(body, p.fields->history, class_ref, l))
-                                               : std::nullopt,
-                           .mode    = object_mode(rd, body, class_ref, ordinal, b, l) };
+        return RandPlaces{ .value      = b.member_select(body, p.fields->value, class_ref, l),
+                           .history    = p.cyclic ? std::optional(b.member_select(body, p.fields->history, class_ref, l))
+                                                  : std::nullopt,
+                           .modes      = b.member_select(body, rd.mode_field, class_ref, l),
+                           .mode_words = rd.mode_words,
+                           .mode_bit   = p.mode_bit };
     }
     return RandPlaces{ .value   = b.signal(declare_static_prop(*p.sym), l),
                        .history = p.cyclic ? std::optional(b.signal(static_rand_state(*p.sym, true), l)) : std::nullopt,
-                       .mode    = static_mode(*p.sym, b, l) };
+                       .modes      = b.signal(static_rand_state(*p.sym, false), l),
+                       .mode_words = static_cast<uint32_t>((rand_mode_bits(p.sym->getType()) + 63) / 64),
+                       .mode_bit   = 0 };
 }
 
 // Why step 1 cannot draw a value for a `rand` property of this type, or null
@@ -2038,48 +2073,93 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     };
 
     // Which variables of this object are random in the call: what its arguments name
-    // if they apply to the object, and rand_mode says otherwise. Asked once for all
-    // the variables of a word.
+    // if they apply to the object, and rand_mode says otherwise. A named array is random
+    // as a whole (LRM 18.11). The names are asked once for all the variables of a word.
     struct Random {
         ir::Index                             applies;
-        std::vector<std::optional<ir::Index>> object; // by word, a bit for each variable
-        std::vector<std::optional<ir::Index>> shared; // the names of static ones
+        std::vector<std::optional<ir::Index>> object; // names, by word of ordinals
+        std::vector<std::optional<ir::Index>> shared; // and those of static ones
+        std::vector<std::optional<ir::Index>> left_out; // by property, static ones
     };
     const auto random_variables = [&](auto&& wanted) {
         Random r{ .applies = in_session([&] { return ask_about(ir::RandOp::Named, self); }, word(0)) };
-        r.object.resize(rd.mode_words);
-        for (const RandProp& p : rd.props) {
+        r.left_out.resize(rd.props.size());
+        for (size_t k = 0; k < rd.props.size(); ++k) {
+            const RandProp& p = rd.props[k];
             if (!wanted(p)) {
                 continue;
             }
-            const uint32_t w = p.ordinal / 64;
-            if (p.fields) {
-                if (!r.object[w]) {
-                    const ModeBit   m    = object_mode(rd, *block, class_ref, word(p.ordinal), b, l);
-                    const ir::Index mode = get_modes(m, b, l);
-                    r.object[w]          = query_if(is_nonzero(r.applies), [&] { return name_word(false, w); }, mode);
-                }
-                continue;
+            const uint32_t w     = p.ordinal / 64;
+            auto&          names = p.fields ? r.object : r.shared;
+            names.resize(std::max<size_t>(names.size(), w + 1));
+            if (!names[w]) {
+                names[w] = query_if(is_nonzero(r.applies), [&] { return name_word(!p.fields, w); }, word(0));
             }
-            r.shared.resize(std::max<size_t>(r.shared.size(), w + 1));
-            if (!r.shared[w]) {
-                r.shared[w] = query_if(is_nonzero(r.applies), [&] { return name_word(true, w); }, word(0));
+            if (!p.fields) {
+                r.left_out[k] = in_session(
+                  [&] { return ask_about(ir::RandOp::LeftOut, rand_places(p, rd, *block, class_ref, b, l).value); },
+                  word(0));
             }
         }
         return r;
     };
-    // Whether one of them is, as a 64-bit 1 or 0.
-    const auto active = [&](const RandProp& p, const Random& r) {
-        if (p.fields) {
-            return bit_of(*r.object[p.ordinal / 64], p.ordinal);
+    const auto named = [&](const RandProp& p, const Random& r) {
+        return bit_of(*(p.fields ? r.object : r.shared)[p.ordinal / 64], p.ordinal);
+    };
+    // `modes`, the rand_mode of an element or of a variable, as the call has it.
+    const auto in_call = [&](const RandProp& p, const Random& r, ir::Index modes) {
+        if (!p.fields) {
+            modes = b.select(is_nonzero(*r.left_out[static_cast<size_t>(&p - rd.props.data())]), word(0), modes, l);
         }
-        const ir::Index mode     = get_mode(static_mode(*p.sym, b, l), b, l);
-        const ir::Index left_out = in_session(
-          [&] { return ask_about(ir::RandOp::LeftOut, rand_places(p, rd, *block, class_ref, b, l).value); }, word(0));
-        return b.select(is_nonzero(r.applies),
-                        bit_of(*r.shared[p.ordinal / 64], p.ordinal),
-                        b.select(is_nonzero(left_out), word(0), mode, l),
-                        l);
+        return b.select(is_nonzero(r.applies), named(p, r), modes, l);
+    };
+    // Whether element `k` of `p` is random, as a 64-bit 1 or 0.
+    const auto element_random = [&](const RandProp& p, const Random& r, ir::Index k) {
+        const RandPlaces places = rand_places(p, rd, *block, class_ref, b, l);
+        const ir::Index  bit    = b.binary(hir::Inst::Tag::Add, word(places.mode_bit), k, l);
+        return in_call(p, r, get_mode(mode_at(places.modes, places.mode_words, bit, b, l), b, l));
+    };
+    // Whether any element of `p` is.
+    const auto active = [&](const RandProp& p, const Random& r) {
+        const RandPlaces places = rand_places(p, rd, *block, class_ref, b, l);
+        const uint64_t   count  = rand_shape(p.sym->getType()).count;
+        if (count == 1) {
+            return in_call(p, r, get_mode(mode_at(places.modes, places.mode_words, word(places.mode_bit), b, l), b, l));
+        }
+        // An array starts a word of its own, and the bit of the array as a whole is
+        // not that of an element.
+        const TempCell any = make_temp_cell(u64, "rand_any");
+        const TempCell at  = make_temp_cell(u64, "rand_any_word");
+        b.assign(any.lv(b, l), word(0), l);
+        b.assign(at.lv(b, l), word(0), l);
+        b.open_region();
+        const ir::Index more =
+          b.binary(hir::Inst::Tag::ULt, b.load(at.lv(b, l), l), word((count + 63) / 64), l);
+        const ir::ExtraSlice cond = b.close_region();
+        b.open_region();
+        const ir::Index k    = b.load(at.lv(b, l), l);
+        const ir::Index bit  = b.binary(hir::Inst::Tag::Add,
+                                       word(places.mode_bit),
+                                       b.binary(hir::Inst::Tag::Sll, k, word(6), l),
+                                       l);
+        ir::Index       bits = get_modes(mode_at(places.modes, places.mode_words, bit, b, l), b, l);
+        if (count % 64 != 0) {
+            const ir::Index last = b.binary(hir::Inst::Tag::Eq, k, word(count / 64), l);
+            bits = b.binary(hir::Inst::Tag::Band,
+                            bits,
+                            b.select(last, word((uint64_t{ 1 } << (count % 64)) - 1), word(~uint64_t{ 0 }), l),
+                            l);
+        }
+        const ir::Place into = any.lv(b, l);
+        b.assign(into, b.binary(hir::Inst::Tag::Bor, b.load(any.lv(b, l), l), bits, l), l);
+        const ir::ExtraSlice body = b.close_region();
+        b.open_region();
+        const ir::Place next = at.lv(b, l);
+        b.assign(next, b.binary(hir::Inst::Tag::Add, b.load(at.lv(b, l), l), word(1), l), l);
+        const ir::ExtraSlice step = b.close_region();
+        b.loop(cond, more, body, step, /*bottom_test=*/false, l);
+        const ir::Index some = b.convert(is_nonzero(b.load(any.lv(b, l), l)), u64, false, l);
+        return in_call(p, r, some);
     };
 
     // Record the static variables that the arguments of a call do not name.
@@ -2180,7 +2260,10 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                       value,
                       shape,
                       [&](ir::Place elem, ir::Index element) {
-                          const ir::Index handle = b.load(elem, l);
+                          ir::Index handle = b.load(elem, l);
+                          if (!shape.dims.empty()) {
+                              handle = b.select(is_nonzero(element_random(p, random, element)), handle, word(0), l);
+                          }
                           when(is_nonzero(handle), [&] {
                               const std::array<ir::Operand, 4> args{
                                   session(),
@@ -2212,10 +2295,17 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 when(b.binary(hir::Inst::Tag::Eq, asked, key(p), l), [&] {
                     if_followed(p, random, [&](ir::Place value, const slang::ast::Type& ty) {
                         const RandShape shape = rand_shape(ty);
-                        const ir::Place elem =
-                          shape.dims.empty() ? value : rand_element(value, shape, ask(ir::RandOp::Index), b, l);
-                        const std::array<ir::Operand, 2> args{ session(), b.load(elem, l) };
-                        b.rand_ctl(ir::RandOp::Answer, args, l);
+                        const auto answer = [&](ir::Place elem) {
+                            const std::array<ir::Operand, 2> args{ session(), b.load(elem, l) };
+                            b.rand_ctl(ir::RandOp::Answer, args, l);
+                        };
+                        if (shape.dims.empty()) {
+                            answer(value);
+                            return;
+                        }
+                        const ir::Index element = ask(ir::RandOp::Index);
+                        when(is_nonzero(element_random(p, random, element)),
+                             [&] { answer(rand_element(value, shape, element, b, l)); });
                     });
                     one_result();
                 });
@@ -2246,12 +2336,36 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                             if (is_rand_handle(p)) {
                                 continue;
                             }
-                            const std::array<ir::Operand, 3> args{
-                                session(),
-                                b.constant(module_.pool.put_int(i32, rand_key(p.ordinal, !p.fields)), l),
-                                active(p, random)
+                            const RandShape shape  = rand_shape(p.sym->getType());
+                            const auto      report = [&](ir::Index first, ir::Index bits) {
+                                const std::array<ir::Operand, 4> args{
+                                    session(),
+                                    b.constant(module_.pool.put_int(i32, rand_key(p.ordinal, !p.fields)), l),
+                                    first,
+                                    bits
+                                };
+                                b.rand_ctl(ir::RandOp::CrvActive, args, l);
                             };
-                            b.rand_ctl(ir::RandOp::CrvActive, args, l);
+                            if (shape.count == 1) {
+                                report(word(0), element_random(p, random, word(0)));
+                                continue;
+                            }
+                            for (uint64_t w = 0; w < (shape.count + 63) / 64; ++w) {
+                                const RandPlaces places = rand_places(p, rd, *block, class_ref, b, l);
+                                const ir::Index  modes  = get_modes(
+                                  mode_at(places.modes, places.mode_words, word(places.mode_bit + w * 64), b, l), b, l);
+                                const ir::Index bits = b.select(
+                                  is_nonzero(random.applies),
+                                  b.select(is_nonzero(named(p, random)), word(~uint64_t{ 0 }), word(0), l),
+                                  p.fields ? modes
+                                           : b.select(is_nonzero(*random.left_out[static_cast<size_t>(
+                                                        &p - rd.props.data())]),
+                                                      word(0),
+                                                      modes,
+                                                      l),
+                                  l);
+                                report(word(w), bits);
+                            }
                         }
                     });
                 }
@@ -2259,7 +2373,15 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                     return;
                 }
                 ConstraintSolve solve = emit_constraint_solve(
-                  clt, rd, *block, class_ref, session(), [&](const RandProp& p) { return active(p, random); }, b);
+                  clt,
+                  rd,
+                  *block,
+                  class_ref,
+                  session(),
+                  [&](const RandProp& p, std::optional<uint32_t> e) {
+                      return e ? element_random(p, random, word(*e)) : active(p, random);
+                  },
+                  b);
                 solved = std::move(solve.variables);
                 when(b.binary(hir::Inst::Tag::Eq, solve.ok, word(0), l),
                      [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
@@ -2291,7 +2413,15 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
             const auto                                  assign    = [&, p = p] {
                 // Elements that no constraint reads are drawn.
                 if (variables.empty() || std::ranges::any_of(variables, [](const auto& v) { return !v; })) {
-                    emit_rand_assign(*p, rd, *block, class_ref, b, l);
+                    const auto only = [&](ir::Index k) { return element_random(*p, random, k); };
+                    const bool array = !rand_shape(p->sym->getType()).dims.empty();
+                    emit_rand_assign(*p,
+                                     rd,
+                                     *block,
+                                     class_ref,
+                                     array ? std::optional<RandElementFilter>(only) : std::nullopt,
+                                     b,
+                                     l);
                 }
                 if (variables.empty()) {
                     return;
@@ -2339,12 +2469,13 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
 }
 
 // One active rand property's assignment (LRM 18.4, unconstrained).
-void Lowerer::emit_rand_assign(const RandProp&  p,
-                               const ClassRand& rd,
-                               ir::Place        body,
-                               ir::Ref          class_ref,
-                               hir::Builder&    b,
-                               ir::SourceLoc    l) {
+void Lowerer::emit_rand_assign(const RandProp&                  p,
+                               const ClassRand&                 rd,
+                               ir::Place                        body,
+                               ir::Ref                          class_ref,
+                               std::optional<RandElementFilter> only,
+                               hir::Builder&                    b,
+                               ir::SourceLoc                    l) {
     const RandPlaces        places = rand_places(p, rd, body, class_ref, b, l);
     const ir::Place         lv     = places.value;
     const slang::ast::Type& ty     = p.sym->getType().getCanonicalType();
@@ -2369,7 +2500,7 @@ void Lowerer::emit_rand_assign(const RandProp&  p,
         return;
     }
     const RandDraw draw = [&] { return b.obj_random(b.member_select(body, rd.rng_field, class_ref, l), l); };
-    emit_rand_value(lv, ty, draw, b, l);
+    emit_rand_value(lv, ty, draw, only, b, l);
 }
 
 // The shape of a random variable of type `ty`.
@@ -2449,16 +2580,31 @@ void Lowerer::for_each_rand_element(ir::Place         lv,
 
 // Draw into the lvalue `lv` of type `ty`, element by element. `ty` holds no class
 // handle: those are followed, not assigned (LRM 18.4).
-void Lowerer::emit_rand_value(ir::Place               lv,
-                              const slang::ast::Type& ty,
-                              const RandDraw&         draw,
-                              hir::Builder&           b,
-                              ir::SourceLoc           l) {
+void Lowerer::emit_rand_value(ir::Place                        lv,
+                              const slang::ast::Type&          ty,
+                              const RandDraw&                  draw,
+                              std::optional<RandElementFilter> only,
+                              hir::Builder&                    b,
+                              ir::SourceLoc                    l) {
     const RandShape shape        = rand_shape(ty);
-    const auto      draw_element = [&](ir::Place elem, ir::Index) {
+    const auto      assign_one   = [&](ir::Place elem) {
         if (const std::optional<ir::Index> value = draw_rand_value(*shape.leaf, draw, b, l)) {
             b.assign(elem, *value, l);
         }
+    };
+    // An element that is left out takes no draw.
+    const auto draw_element = [&](ir::Place elem, ir::Index k) {
+        if (!only) {
+            assign_one(elem);
+            return;
+        }
+        const ir::Index chosen = b.binary(hir::Inst::Tag::Ne, (*only)(k), iconst(make_int_type(64, false), 0, b, l), l);
+        b.open_region();
+        assign_one(elem);
+        const ir::ExtraSlice then_region = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice else_region = b.close_region();
+        b.cond(chosen, then_region, else_region, l);
     };
     for_each_rand_element(lv, shape, draw_element, b, l);
 }
@@ -2569,16 +2715,28 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
         arm(kRandOpSrandom, [&] { b.obj_rand_seed(b.member_select(body, rd.rng_field, class_ref, l), arg, l); });
         arm(kRandOpModeAll, [&] {
             const ir::Index on = b.convert(b.binary(hir::Inst::Tag::Ne, arg, zero, l), u64, false, l);
+            const auto      all = [&](ir::Place words, uint32_t count) {
+                set_mode_range(words, count, zero, iconst(u64, uint64_t{ count } * 64, b, l), on, b, l);
+            };
+            all(b.member_select(body, rd.mode_field, class_ref, l), rd.mode_words);
             for (const RandProp& p : rd.props) {
-                set_mode(rand_places(p, rd, body, class_ref, b, l).mode, on, b, l);
+                if (!p.fields) {
+                    const RandPlaces places = rand_places(p, rd, body, class_ref, b, l);
+                    all(places.modes, places.mode_words);
+                }
             }
         });
-        arm(kRandOpModeOne, [&] {
-            const ir::Index ord = b.binary(hir::Inst::Tag::Srl, arg, one, l);
-            const ir::Index on  = b.binary(hir::Inst::Tag::Band, arg, one, l);
-            set_mode(object_mode(rd, body, class_ref, ord, b, l), on, b, l);
+        arm(kRandOpModeRange, [&] {
+            const ir::Index low   = b.binary(hir::Inst::Tag::Band, arg, iconst(u64, 0xffffffffU, b, l), l);
+            const ir::Index first = b.binary(hir::Inst::Tag::Srl, low, one, l);
+            const ir::Index n     = b.binary(hir::Inst::Tag::Srl, arg, iconst(u64, 32, b, l), l);
+            const ir::Index on    = b.binary(hir::Inst::Tag::Band, arg, one, l);
+            set_mode_range(b.member_select(body, rd.mode_field, class_ref, l), rd.mode_words, first, n, on, b, l);
         });
-        arm(kRandOpModeQuery, [&] { b.ret(get_mode(object_mode(rd, body, class_ref, arg, b, l), b, l), l); });
+        arm(kRandOpModeQuery, [&] {
+            const ir::Place words = b.member_select(body, rd.mode_field, class_ref, l);
+            b.ret(get_mode(mode_at(words, rd.mode_words, arg, b, l), b, l), l);
+        });
         if (!rd.blocks.empty()) {
             const auto block_mode = [&](size_t k) { return constraint_mode_bit(rd, k, body, class_ref, b, l); };
             arm(kRandOpConAll, [&] {
@@ -2699,8 +2857,9 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
                 unsupported("randomize() argument naming a non-rand property is not supported");
             }
             std::vector<uint64_t>& words = names[shared ? 1 : 0];
-            words.resize(std::max<size_t>(words.size(), it->second / 64 + 1));
-            words[it->second / 64] |= uint64_t{ 1 } << (it->second % 64);
+            const uint32_t ordinal = it->second.ordinal;
+            words.resize(std::max<size_t>(words.size(), ordinal / 64 + 1));
+            words[ordinal / 64] |= uint64_t{ 1 } << (ordinal % 64);
         }
     }
     const ir::Ref u64   = make_int_type(64, false);
@@ -2818,7 +2977,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
     const auto assign = [&](const Expression& target, const AssignTarget& bound) {
         const slang::ast::Type& ty = target.type->getCanonicalType();
         if (ty.isUnpackedArray()) {
-            emit_rand_value(std::get<ir::Place>(bound.storage), ty, drawer, b, loc(target));
+            emit_rand_value(std::get<ir::Place>(bound.storage), ty, drawer, std::nullopt, b, loc(target));
         } else if (const std::optional<ir::Index> value = draw_rand_value(ty, drawer, b, loc(target))) {
             write_target(bound, *value, b, loc(target));
         }
@@ -3005,75 +3164,124 @@ ir::Index Lowerer::rand_mode_on(const Expression& on_off, hir::Builder& b, ir::S
 // ordinal is static, only the address of the mask it lives in is not, so the work
 // is done by the object's own `$randops`.
 ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
+    using T         = hir::Inst::Tag;
     const auto args = call.arguments();
     if (args.empty()) {
         internal_error("internal: a rand_mode call without its random variable");
     }
-    const Expression&         target = *args[0];
+    const Expression* target = args[0];
     // LRM 18.8: "This form of rand_mode() only accepts singular variables".
-    if (args.size() == 1 && !target.type->isSingular()) {
+    if (args.size() == 1 && !target->type->isSingular()) {
         cur_range_ = call.sourceRange;
         illegal("rand_mode() query only accepts singular variables (LRM 18.8)");
     }
-    // TODO: rand_mode on a SUBELEMENT of a rand property (LRM 18.8) — it needs a
-    // per-element enable, not one bit per property. An element refers to its array's
-    // symbol, so it is told apart here.
-    if (target.kind == ExpressionKind::ElementSelect || target.kind == ExpressionKind::RangeSelect) {
-        unsupported("rand_mode is supported on a whole rand property only");
+    // The selects of elements, innermost last, down to the variable.
+    std::vector<const slang::ast::ElementSelectExpression*> selects;
+    while (target->kind == ExpressionKind::ElementSelect) {
+        selects.push_back(&target->as<slang::ast::ElementSelectExpression>());
+        target = &selects.back()->value();
     }
-    const slang::ast::Symbol* sym    = target.getSymbolReference();
+    const slang::ast::Symbol* sym    = target->getSymbolReference();
     const auto*               prop   = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
     const bool                shared = prop != nullptr && prop->lifetime == slang::ast::VariableLifetime::Static;
-    // A static property's rand_mode is one flag for all instances (LRM 18.8), so
-    // it is read and written where it lives, whatever object names it, and needs
-    // no class layout: a static method may be lowered before its class is.
-    if (whole_static_rand(target) != nullptr) {
+    const RandShape           shape  = prop != nullptr ? rand_shape(prop->getType()) : RandShape{};
+    if (selects.size() > shape.dims.size() || target->kind == ExpressionKind::RangeSelect) {
+        unsupported("rand_mode is supported on a rand variable and on elements of one only");
+    }
+    // A static property's rand_mode is one for all instances (LRM 18.8), so it is read
+    // and written where it lives, whatever object names it, and needs no class layout: a
+    // static method may be lowered before its class is.
+    const bool fixed = whole_static_rand(*target) != nullptr;
+    uint32_t   first = 0;
+    ir::Index  self{};
+    const slang::ast::ClassType* clt = nullptr;
+    if (fixed) {
         if (const char* why = static_rand_unsupported(*prop)) {
             unsupported(why);
         }
-        if (target.kind == ExpressionKind::MemberAccess) {
-            (void)lower_expr(target.as<slang::ast::MemberAccessExpression>().value(), b);
+        if (target->kind == ExpressionKind::MemberAccess) {
+            (void)lower_expr(target->as<slang::ast::MemberAccessExpression>().value(), b);
         }
-        const ir::Ref u64 = make_int_type(64, false);
-        ir::Index     result{};
-        if (args.size() > 1) {
-            const ir::Index on = rand_mode_on(*args[1], b, l);
-            set_mode(static_mode(*prop, b, l), on, b, l);
-            result = b.constant(module_.pool.put_int(u64, 0), l);
-        } else {
-            result = get_mode(static_mode(*prop, b, l), b, l);
-        }
-        return b.convert(result, lower_type(*call.type), call.type->isSigned(), l);
-    }
-    const auto it = sym != nullptr ? rand_ordinal_.find(sym) : rand_ordinal_.end();
-    if (it == rand_ordinal_.end() || shared) {
-        unsupported("rand_mode is supported on a whole rand property only");
-    }
-    const uint32_t               ordinal = it->second;
-    ir::Index                    self{};
-    const slang::ast::ClassType* clt = nullptr;
-    if (target.kind == ExpressionKind::MemberAccess) {
-        const Expression& recv = target.as<slang::ast::MemberAccessExpression>().value();
-        if (!recv.type->isClass()) {
-            internal_error("internal: a rand property selected from a value that is not a class handle");
-        }
-        self = lower_expr(recv, b);
-        clt  = &recv.type->getCanonicalType().as<slang::ast::ClassType>();
     } else {
-        std::tie(self, clt) = implicit_this(b, l);
+        const auto it = sym != nullptr ? rand_ordinal_.find(sym) : rand_ordinal_.end();
+        if (it == rand_ordinal_.end() || shared) {
+            unsupported("rand_mode is supported on a rand variable and on elements of one only");
+        }
+        first = it->second.mode_bit;
+        if (target->kind == ExpressionKind::MemberAccess) {
+            const Expression& recv = target->as<slang::ast::MemberAccessExpression>().value();
+            if (!recv.type->isClass()) {
+                internal_error("internal: a rand property selected from a value that is not a class handle");
+            }
+            self = lower_expr(recv, b);
+            clt  = &recv.type->getCanonicalType().as<slang::ast::ClassType>();
+        } else {
+            std::tie(self, clt) = implicit_this(b, l);
+        }
     }
-    const ir::Ref u64 = make_int_type(64, false);
-    ir::Index     op  = b.constant(module_.pool.put_int(u64, kRandOpModeQuery), l);
-    ir::Index     arg = b.constant(module_.pool.put_int(u64, ordinal), l);
-    if (args.size() > 1) {
-        // The task form: `ordinal << 1 | on`.
-        const ir::Index on  = rand_mode_on(*args[1], b, l);
-        op                  = b.constant(module_.pool.put_int(u64, kRandOpModeOne), l);
-        const ir::Index tag = b.constant(module_.pool.put_int(u64, uint64_t{ ordinal } << 1), l);
-        arg                 = b.binary(hir::Inst::Tag::Bor, tag, on, l);
+    const ir::Ref u64  = make_int_type(64, false);
+    const auto    word = [&](uint64_t v) { return iconst(u64, v, b, l); };
+
+    // The bits named: all of the variable's, or those of the elements the indices
+    // select. `inside` is whether every index is one of the array's; an index that is
+    // not, or has an x or z bit, reaches no element.
+    const uint64_t bits   = shape.count + (shape.dims.empty() ? 0 : 1);
+    ir::Index      bit    = word(first);
+    uint64_t       n      = bits;
+    ir::Index      inside = b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
+    for (size_t d = 0; d < selects.size(); ++d) {
+        const RandShape::Dim& dim   = shape.dims[d];
+        const Expression&     index = selects[selects.size() - 1 - d]->selector();
+        const ir::Index       value = lower_expr(index, b);
+        const ir::Index       at    = b.convert(value, make_int_type(64, true), index.type->isSigned(), l);
+        const ir::Index       off   = b.binary(T::Sub, b.convert(at, u64, false, l), word(static_cast<uint64_t>(int64_t{ dim.lower })), l);
+        inside = b.binary(T::Band, inside, b.binary(T::ULt, off, word(dim.width), l), l);
+        if (index.type->isFourState()) {
+            inside = b.binary(T::Band, inside, b.unary(T::Bnot, b.unary(T::IsUnknown, value, l), l), l);
+        }
+        bit = b.binary(T::Add, bit, b.binary(T::Mul, off, word(dim.stride), l), l);
+        n   = dim.stride;
     }
-    return b.convert(
-      emit_randops_dispatch(*clt, self, op, arg, b, l), lower_type(*call.type), call.type->isSigned(), l);
+    const bool    query  = args.size() == 1;
+    ir::Index     result = word(0);
+    const ir::Index on   = query ? ir::Index{} : rand_mode_on(*args[1], b, l);
+    if (query && !selects.empty()) {
+        // A missing element reads as the array does (its bit follows those of the
+        // elements).
+        bit = b.select(inside, bit, word(first + shape.count), l);
+    }
+    const auto apply = [&] {
+        const uint32_t words = fixed ? static_cast<uint32_t>((bits + 63) / 64) : 0;
+        if (fixed) {
+            const ir::Place modes = b.signal(static_rand_state(*prop, false), l);
+            if (query) {
+                result = get_mode(mode_at(modes, words, bit, b, l), b, l);
+            } else {
+                set_mode_range(modes, words, bit, word(n), on, b, l);
+            }
+            return;
+        }
+        ir::Index op  = word(kRandOpModeQuery);
+        ir::Index arg = bit;
+        if (!query) {
+            op  = word(kRandOpModeRange);
+            arg = b.binary(T::Bor, word(n << 32), b.binary(T::Bor, b.binary(T::Sll, bit, word(1), l), on, l), l);
+        }
+        result = emit_randops_dispatch(*clt, self, op, arg, b, l);
+    };
+    if (query || selects.empty()) {
+        apply();
+    } else {
+        // Setting the mode of a missing element does nothing.
+        b.open_region();
+        apply();
+        const ir::ExtraSlice then_region = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice else_region = b.close_region();
+        b.cond(inside, then_region, else_region, l);
+        result = word(0);
+    }
+    return b.convert(result, lower_type(*call.type), call.type->isSigned(), l);
 }
 
 // The vtable slot of one of `clt`'s randomization entry points, and the

@@ -356,8 +356,8 @@ milestones its shapes fall in:
 
 ### Randomization
 
-- [~] **Constraint solver and the random-variable model** (18; M4) — a random variable is a
-  whole integral property with one mode bit.
+- [~] **Constraint solver and the random-variable model** (18; M4) — a random variable is
+  an integral property or a fixed array of them, each element with its own mode.
   - [ ] **Constraint blocks** — `solve … before`, `dist`, `soft`, `disable soft`, array
     reductions, function calls, and `randc`, dynamic-array or over-64-bit variables.
   - [ ] **Constraints across objects** — random variables of other objects of the call, through a
@@ -368,7 +368,7 @@ milestones its shapes fall in:
   - [ ] **`rand real`** — a real-typed random variable.
   - [ ] **`randomize(x)` naming a non-`rand` property** — in-line random variable control over
     a state variable.
-  - [ ] **`rand_mode()` on a subelement** — mode control below a whole property.
+  - [ ] **`rand_mode()` on a member of an unpacked structure** — no member has a mode.
   - [ ] **`randomize()` of a class in a property-type cycle** (18.6) — a call reached while
     that class is still being laid out is refused.
 

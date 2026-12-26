@@ -1984,9 +1984,11 @@ private:
     struct RandProp {
         const slang::ast::ClassPropertySymbol* sym = nullptr;
         // Its number among the variables of its kind, object or static: what an
-        // argument of randomize() names it by (LRM 18.11) and, for an object
-        // variable, its bit in the rand_mode words.
+        // argument of randomize() names it by (LRM 18.11).
         uint32_t ordinal = 0;
+        // The first of its rand_mode_bits bits, in the object's mode words or, for a
+        // `static` one, in its own.
+        uint32_t mode_bit = 0;
         // The body fields holding the variable's value and, for `randc`, its
         // 256-bit already-used bitmap. None for a `static` property: one variable
         // for all instances (LRM 18.6.3), whose value, rand_mode flag and history
@@ -2023,13 +2025,16 @@ private:
         // By property and then by element; empty for a property no constraint reads.
         std::vector<std::vector<std::optional<uint32_t>>> variables;
     };
+    // Whether element `element` of a random variable is random in the call, or, with
+    // none, any of its elements: a 64-bit 1 or 0.
+    using RandActive = std::function<ir::Index(const RandProp&, std::optional<uint32_t> element)>;
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
     ConstraintSolve emit_constraint_solve(const slang::ast::ClassType&                      clt,
                                           const ClassRand&                                 rd,
                                           ir::Place                                        body,
                                           ir::Ref                                          class_ref,
                                           ir::Index                                        session,
-                                          const std::function<ir::Index(const RandProp&)>& active,
+                                          const RandActive&                                active,
                                           hir::Builder&                                    b);
     struct TempCell;
     // The inline constraints of a call, emitted by the caller once the objects of the
@@ -2056,7 +2061,15 @@ private:
     struct RandPlaces {
         ir::Place                value;
         std::optional<ir::Place> history;
-        ModeBit                  mode;
+        // The words that have its mode bits, their number, and the first of its bits.
+        ir::Place modes;
+        uint32_t  mode_words = 0;
+        uint32_t  mode_bit   = 0;
+    };
+    // Where a random variable is named: its number and the first of its mode bits.
+    struct RandSlot {
+        uint32_t ordinal  = 0;
+        uint32_t mode_bit = 0;
     };
 
     ir::Signal static_constraint_state(const slang::ast::ConstraintBlockSymbol& block);
@@ -2082,7 +2095,8 @@ private:
 
     RandProp admit_rand_prop(const slang::ast::ClassPropertySymbol& prop,
                              std::optional<uint32_t>                field,
-                             uint32_t                               ordinal);
+                             uint32_t                               ordinal,
+                             uint32_t                               mode_bit);
 
     static const char* rand_type_unsupported(const slang::ast::Type& ty);
 
@@ -2092,13 +2106,19 @@ private:
 
     const char* static_rand_unsupported(const slang::ast::ClassPropertySymbol& prop);
 
-    ModeBit    object_mode(const ClassRand& rd,
-                           ir::Place        body,
-                           ir::Ref          class_ref,
-                           ir::Index        ordinal,
-                           hir::Builder&    b,
-                           ir::SourceLoc    l);
-    ModeBit    static_mode(const slang::ast::ClassPropertySymbol& prop, hir::Builder& b, ir::SourceLoc l);
+    // The mode bits of a random variable of type `ty`: one for each element and, for
+    // an array, one more for the array as a whole, after them. That of an array starts
+    // a word of its own.
+    static uint64_t rand_mode_bits(const slang::ast::Type& ty);
+    ModeBit mode_at(ir::Place words, uint32_t count, ir::Index bit, hir::Builder& b, ir::SourceLoc l);
+    // Set the modes of the `n` bits from `first` to `on`, a 64-bit 1 or 0.
+    void set_mode_range(ir::Place     words,
+                        uint32_t      count,
+                        ir::Index     first,
+                        ir::Index     n,
+                        ir::Index     on,
+                        hir::Builder& b,
+                        ir::SourceLoc l);
     ir::Index  get_modes(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
     ir::Index  get_mode(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
     void       set_mode(const ModeBit& m, ir::Index on, hir::Builder& b, ir::SourceLoc l);
@@ -6799,12 +6819,16 @@ private:
     // `$randomize` (LRM 18.14.2), the calling thread's for `std::randomize`.
     using RandDraw = std::function<ir::Index()>;
 
-    void emit_rand_assign(const RandProp&  p,
-                          const ClassRand& rd,
-                          ir::Place        body,
-                          ir::Ref          class_ref,
-                          hir::Builder&    b,
-                          ir::SourceLoc    l);
+    // Which elements of an array a draw assigns, by element number: a 64-bit 1 or 0.
+    using RandElementFilter = slang::function_ref<ir::Index(ir::Index element)>;
+
+    void emit_rand_assign(const RandProp&                  p,
+                          const ClassRand&                 rd,
+                          ir::Place                        body,
+                          ir::Ref                          class_ref,
+                          std::optional<RandElementFilter> only,
+                          hir::Builder&                    b,
+                          ir::SourceLoc                    l);
 
     using RandElementAction = slang::function_ref<void(ir::Place, ir::Index)>;
 
@@ -6814,11 +6838,12 @@ private:
                                hir::Builder&     b,
                                ir::SourceLoc     l);
 
-    void emit_rand_value(ir::Place               lv,
-                         const slang::ast::Type& ty,
-                         const RandDraw&         draw,
-                         hir::Builder&           b,
-                         ir::SourceLoc           l);
+    void emit_rand_value(ir::Place                        lv,
+                         const slang::ast::Type&          ty,
+                         const RandDraw&                  draw,
+                         std::optional<RandElementFilter> only,
+                         hir::Builder&                    b,
+                         ir::SourceLoc                    l);
 
     std::optional<ir::Index> draw_rand_value(const slang::ast::Type& ty,
                                              const RandDraw&         draw,
@@ -7628,10 +7653,11 @@ private:
     static constexpr std::string_view kRandomizeSlot = "$randomize";
     static constexpr std::string_view kRandOpsSlot   = "$randops";
     // `$randops` opcodes. `arg` is the seed for Srandom, the on/off bit for ModeAll,
-    // `ordinal << 1 | on` for ModeOne and the ordinal for ModeQuery.
+    // `n << 32 | first << 1 | on` for the `n` mode bits from `first` for ModeRange and the
+    // bit for ModeQuery.
     static constexpr uint64_t kRandOpSrandom   = 0;
     static constexpr uint64_t kRandOpModeAll   = 1;
-    static constexpr uint64_t kRandOpModeOne   = 2;
+    static constexpr uint64_t kRandOpModeRange = 2;
     static constexpr uint64_t kRandOpModeQuery = 3;
     // constraint_mode (LRM 18.9): `arg` is the on/off bit for ConAll, `position << 1 | on`
     // for ConOne and the position of the block for ConQuery and ConDecl, which gives the
@@ -7667,7 +7693,7 @@ private:
     // A rand property -> its rand ordinal. Design-wide like class_prop_index_ and
     // stable for the same reason: prefix layout gives an inherited property the same
     // ordinal in the base and in every class derived from it.
-    ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> rand_ordinal_;
+    ankerl::unordered_dense::map<const slang::ast::Symbol*, RandSlot> rand_ordinal_;
     // The identity of each constraint block declaration that a scoped constraint_mode
     // names, or that a class's `$randops` answers ConDecl with; 0 is none.
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> constraint_decl_ids_;

@@ -1326,7 +1326,7 @@ void rt_crv_other(uint64_t session, uint64_t handle, uint64_t self, const char* 
 // that only the block constrains, whose value the caller then stores.
 void     rt_crv_stash(uint64_t session, const rt_crv_model* model);
 void     rt_crv_var(uint64_t session, uint32_t variable, uint32_t key, uint64_t element, uint64_t object);
-void     rt_crv_active(uint64_t session, uint32_t key, uint64_t on);
+void     rt_crv_active(uint64_t session, uint32_t key, uint64_t word, uint64_t bits);
 uint64_t rt_crv_rest(uint64_t session);
 uint64_t rt_crv_has(uint64_t session, uint32_t variable);
 uint64_t rt_crv_inline(uint64_t session, uint32_t variable);

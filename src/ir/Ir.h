@@ -1340,7 +1340,8 @@ enum class RandOp : uint32_t {
     Bind,      // (session, generator's lvalue): the called object's
     CrvStash,  // (session). RandInfo::model has the model of the inline block
     CrvVar,    // (session, variable, key, element, object): a random variable of an object
-    CrvActive, // (session, key, on): whether a variable of the object in turn is random
+    CrvActive, // (session, key, word, bits): which of the elements from 64 * word of a variable of the object
+               // in turn are random
     // RandQuery.
     CrvRest,   // (session) -> solve the block alone if no object's solve took it; 1 if solved
     CrvHas,    // (session, variable) -> whether only the block's solve gave it a value

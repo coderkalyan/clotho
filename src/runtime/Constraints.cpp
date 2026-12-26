@@ -43,7 +43,8 @@ struct Inline {
     std::vector<crv::Value>                values;
     std::vector<InlineVar>                 vars;
     uint64_t                               object = 0; // whose variables `vars` are
-    ankerl::unordered_dense::set<uint32_t> active; // keys that are random in the call
+    // The elements that are random in the call, 64 to an entry, by active_word.
+    ankerl::unordered_dense::map<uint64_t, uint64_t> active;
     std::vector<uint8_t>                   alone;  // by variable: the caller stores it
     std::vector<uint64_t>                  results;
     bool                                   solved = false;
@@ -172,6 +173,15 @@ bool solved(const crv::SolveResult& result, std::span<const rt_crv_model* const>
                                            g_solver->error() != nullptr ? g_solver->error() : "") });
 }
 
+uint64_t active_word(uint32_t key, uint64_t word) {
+    return uint64_t{ key } << 32 | word;
+}
+
+bool random_element(const Inline& block, const InlineVar& var) {
+    const auto it = block.active.find(active_word(var.key, var.element / 64));
+    return it != block.active.end() && (it->second >> (var.element % 64) & 1) != 0;
+}
+
 const rt_crv_slot* slot_of(const rt_crv_model& model, const InlineVar& var) {
     for (uint32_t k = 0; k < model.slot_count; ++k) {
         if (model.slots[k].key == var.key && model.slots[k].element == var.element) {
@@ -192,7 +202,7 @@ bool solve_inline(Inline& block, const rt_crv_model* object, uint64_t session, u
     for (const InlineVar& var : block.vars) {
         if (const rt_crv_slot* slot = object != nullptr ? slot_of(*object, var) : nullptr) {
             g_links.push_back({ .variable = var.variable, .part = 0, .other = slot->variable });
-        } else if (block.active.contains(var.key)) {
+        } else if (random_element(block, var)) {
             // One variable read through two handles is two here, with no constraint of the
             // class to make them one.
             for (const InlineVar& other : block.vars) {
@@ -284,9 +294,9 @@ rt_crv_var(uint64_t session, uint32_t variable, uint32_t key, uint64_t element, 
 }
 
 // Of the object whose turn it is, if the block has its variables.
-extern "C" void rt_crv_active(uint64_t session, uint32_t key, uint64_t on) {
-    if (on != 0 && session != 0 && rand_has_inline(session) && g_inline[session].object == rand_current(session)) {
-        g_inline[session].active.insert(key);
+extern "C" void rt_crv_active(uint64_t session, uint32_t key, uint64_t word, uint64_t bits) {
+    if (bits != 0 && session != 0 && rand_has_inline(session) && g_inline[session].object == rand_current(session)) {
+        g_inline[session].active[active_word(key, word)] = bits;
     }
 }
 

@@ -1624,7 +1624,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                                                         ir::Place                      body,
                                                         ir::Ref                        class_ref,
                                                         ir::Index                      session,
-                                                        const std::function<ir::Index(const RandProp&)>& active,
+                                                        const RandActive&              active,
                                                         hir::Builder&                  b) {
     const ir::SourceLoc l   = to_source_loc(clt.location);
     const ir::Ref       u64 = make_int_type(64, false);
@@ -1652,7 +1652,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         }
         const RandProp&  p      = rd.props[k];
         const RandPlaces places = rand_places(p, rd, body, class_ref, b, l);
-        const ir::Index  on     = active(p);
+        const ir::Index  on     = active(p, std::nullopt);
         solve.variables[k].resize(model.vars[k].size());
         // A static variable is one however many objects of the call have it, and only
         // one of them can solve it for now.
@@ -1671,6 +1671,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             }
             const uint32_t number = model.vars[k][e]->index;
             solve.variables[k][e] = number;
+            const ir::Index chosen_element = active(p, e);
             b.open_region();
             const std::array<ir::Operand, 1> random{ word(number) };
             b.rand_ctl(ir::RandOp::CrvRandom, random, l);
@@ -1678,7 +1679,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             b.open_region();
             model.give(number, b.load(rand_element(places.value, rand_shape(p.sym->getType()), uint64_t{ e }, b, l), l), l);
             const ir::ExtraSlice given = b.close_region();
-            b.cond(b.binary(hir::Inst::Tag::Ne, on, word(0), l), chosen, given, l);
+            b.cond(b.binary(hir::Inst::Tag::Ne, chosen_element, word(0), l), chosen, given, l);
         }
     }
     for (size_t k = 0; k < rd.blocks.size(); ++k) {
