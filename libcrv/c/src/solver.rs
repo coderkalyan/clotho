@@ -24,7 +24,7 @@ pub enum CrvValueKind {
 /// One variable's part of a call.
 #[repr(C)]
 pub struct CrvValue {
-    /// A CrvValueKind.
+    /// A crv_value_kind.
     pub kind: u32,
     /// The value of a known variable; ignored otherwise.
     pub value: u64,
@@ -224,7 +224,7 @@ pub unsafe extern "C" fn crv_solver_error(solver: *const CrvSolver) -> *const c_
 /// `solver` is null or from crv_solver_new, not yet freed and not in use. `parts`
 /// points to `part_count` parts, whose arrays have as many elements as their counts
 /// say. `next_random` may be called with `random_state`. `result` points to memory for
-/// a CrvResult.
+/// a crv_result.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_solver_solve(
     solver: *mut CrvSolver,

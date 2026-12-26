@@ -30,8 +30,8 @@ using crv::Status;
 using Bytes = std::vector<std::uint8_t>;
 
 // The bytes of the model of a builder of crv.h, which is freed.
-Bytes finished(CrvBuilder *builder) {
-  CrvBytes bytes{};
+Bytes finished(crv_builder *builder) {
+  crv_bytes bytes{};
   CHECK(crv_builder_finish(builder, &bytes));
   Bytes result(bytes.data, bytes.data + bytes.length);
   crv_bytes_free(bytes);
@@ -168,7 +168,7 @@ void limit_reached() {
 // variables.
 struct Case {
   Expr (*apply)(Builder &, Expr, Expr);
-  CrvExpr (*direct)(CrvBuilder *, CrvExpr, CrvExpr);
+  crv_expr (*direct)(crv_builder *, crv_expr, crv_expr);
   std::uint32_t x_width, y_width;
 };
 
@@ -177,7 +177,7 @@ struct Case {
     [](Builder &m, [[maybe_unused]] Expr x, [[maybe_unused]] Expr y) {                 \
       return m.wrapped;                                                                \
     },                                                                                 \
-        [](CrvBuilder *b, [[maybe_unused]] CrvExpr x, [[maybe_unused]] CrvExpr y) {    \
+        [](crv_builder *b, [[maybe_unused]] crv_expr x, [[maybe_unused]] crv_expr y) {    \
           return direct;                                                               \
         },                                                                             \
         x_width, y_width                                                               \
@@ -239,10 +239,10 @@ void operators() {
     const Expr x = m.variable(row.x_width).expr;
     const Expr y = m.variable(row.y_width).expr;
     const Expr result = row.apply(m, x, y);
-    CrvBuilder *raw = crv_builder_new();
-    const CrvExpr raw_x = crv_builder_variable(raw, row.x_width).expr;
-    const CrvExpr raw_y = crv_builder_variable(raw, row.y_width).expr;
-    const CrvExpr raw_result = row.direct(raw, raw_x, raw_y);
+    crv_builder *raw = crv_builder_new();
+    const crv_expr raw_x = crv_builder_variable(raw, row.x_width).expr;
+    const crv_expr raw_y = crv_builder_variable(raw, row.y_width).expr;
+    const crv_expr raw_result = row.direct(raw, raw_x, raw_y);
     if (m.error() != nullptr) {
       std::fprintf(stderr, "case %td: %s\n", &row - cases, m.error());
     }
@@ -258,12 +258,12 @@ void operators() {
 // crv.h, also in a builder that has finished one before.
 void model() {
   static const crv::Range values[] = {{3, 9}};
-  CrvBuilder *raw = crv_builder_new();
-  const CrvExpr raw_len = crv_builder_variable_in(raw, 8, values, 1).expr;
-  const CrvExpr raw_max = crv_builder_variable(raw, 8).expr;
+  crv_builder *raw = crv_builder_new();
+  const crv_expr raw_len = crv_builder_variable_in(raw, 8, values, 1).expr;
+  const crv_expr raw_max = crv_builder_variable(raw, 8).expr;
   const std::uint32_t raw_first = crv_builder_block(raw);
   const std::uint32_t raw_second = crv_builder_block(raw);
-  const CrvExpr four = crv_builder_constant(raw, 8, 4);
+  const crv_expr four = crv_builder_constant(raw, 8, 4);
   crv_builder_constraint(
       raw, raw_second, crv_builder_binary(raw, CRV_BINARY_LESS, raw_len, four));
   crv_builder_constraint(
@@ -376,17 +376,17 @@ void errors() {
   CHECK(broken_by([](Builder &m) {
           m.constraint(crv::BlockId{2}, m.constant(1, 1));
         }) == "`constraint`: no block has the number 2");
-  CrvBuilder *raw = crv_builder_new();
-  const CrvExpr x = crv_builder_variable(raw, 1).expr;
+  crv_builder *raw = crv_builder_new();
+  const crv_expr x = crv_builder_variable(raw, 1).expr;
   crv_builder_binary(raw, 1000, x, x);
-  CrvBytes bytes{};
+  crv_bytes bytes{};
   CHECK(!crv_builder_finish(raw, &bytes));
   CHECK(std::string(reinterpret_cast<char *>(bytes.data), bytes.length) ==
         "`binary`: no operator has the number 1000");
   crv_bytes_free(bytes);
   crv_builder_free(raw);
 
-  CrvBuilder *null_array = crv_builder_new();
+  crv_builder *null_array = crv_builder_new();
   crv_builder_unique(null_array, nullptr, 2);
   CHECK(std::strcmp(crv_builder_error(null_array), "a null array of 2 elements") == 0);
   crv_builder_free(null_array);

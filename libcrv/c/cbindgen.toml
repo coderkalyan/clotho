@@ -5,12 +5,31 @@ include_guard = "CRV_H"
 no_includes = true
 sys_includes = ["stdbool.h", "stddef.h", "stdint.h"]
 cpp_compat = true
-style = "type"
+style = "tag"
 usize_is_size_t = true
 
 # Passed as integers, so no signature mentions them.
 [export]
 include = ["CrvUnary", "CrvBinary", "CrvResize", "CrvValueKind"]
+
+# The Rust names stay; the C names follow the Linux kernel style: struct tags, no typedefs.
+[export.rename]
+CrvBytes = "crv_bytes"
+CrvBuilder = "crv_builder"
+CrvExpr = "crv_expr"
+CrvVariable = "crv_variable"
+CrvRange = "crv_range"
+CrvSignedRange = "crv_signed_range"
+CrvUnary = "crv_unary"
+CrvBinary = "crv_binary"
+CrvResize = "crv_resize"
+CrvValueKind = "crv_value_kind"
+CrvValue = "crv_value"
+CrvLink = "crv_link"
+CrvPart = "crv_part"
+CrvStatus = "crv_status"
+CrvResult = "crv_result"
+CrvSolver = "crv_solver"
 
 [enum]
 rename_variants = "QualifiedScreamingSnakeCase"
