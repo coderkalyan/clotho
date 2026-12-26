@@ -21,7 +21,6 @@ use crate::rules::is_invertible;
 pub(super) type Needs = SmallVec<[usize; 3]>;
 
 /// How to get from the value of a node to that of a variable below it.
-#[derive(Clone, Debug)]
 pub(super) struct Computation {
     /// The value of the first node of the path.
     pub(super) value: u64,
