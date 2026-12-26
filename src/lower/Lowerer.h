@@ -2085,7 +2085,16 @@ private:
                            hir::Builder&    b,
                            ir::SourceLoc    l);
 
-    std::vector<slang::SVInt> rand_enum_values(const slang::ast::EnumType& et);
+    // The values a random variable of a type may take (LRM 18.3, 18.4): every value of an
+    // integral type, the named constants of an enum that hold no x or z, or none, for an enum
+    // with no such constant. A variable with none is not assigned by randomize(), and a
+    // constraint reads it as a state value.
+    struct RandDomain {
+        enum class Kind : uint8_t { Full, List, None };
+        Kind                      kind = Kind::Full;
+        std::vector<slang::SVInt> values; // of List
+    };
+    RandDomain rand_domain(const slang::ast::Type& ty);
 
     ir::Signal static_rand_state(const slang::ast::ClassPropertySymbol& prop, bool history);
 

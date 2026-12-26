@@ -77,9 +77,11 @@ public:
         scratch = &scratch_builder_;
         block_  = model_.block();
         vars.resize(props.size());
-        // A rand handle is not assigned (LRM 18.4), so reading it is reading state.
+        // A rand handle is not assigned (LRM 18.4), and a variable with nothing to assign is
+        // not a variable of the model: reading either is reading state.
         for (uint32_t k = 0; k < props.size(); ++k) {
-            if (!Lowerer::is_rand_handle(props[k])) {
+            if (!Lowerer::is_rand_handle(props[k]) &&
+                l_.rand_domain(props[k].sym->getType()).kind != Lowerer::RandDomain::Kind::None) {
                 prop_index_.emplace(props[k].sym, k);
             }
         }
@@ -369,7 +371,8 @@ private:
     // only if it is scalar, not randc and not static.
     void check_own_variable(const Expression& e, const slang::ast::Symbol& symbol) {
         const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
-        if (prop == nullptr || prop->randMode == slang::ast::RandMode::None || prop->getType().isClass()) {
+        if (prop == nullptr || prop->randMode == slang::ast::RandMode::None || prop->getType().isClass() ||
+            l_.rand_domain(prop->getType()).kind == Lowerer::RandDomain::Kind::None) {
             return;
         }
         const auto it = prop_index_.find(&symbol);
@@ -752,9 +755,10 @@ private:
         check_width(width, at);
         std::optional<crv::Variable>& var = vars[prop];
         if (!var) {
-            if (const auto* et = ty.as_if<slang::ast::EnumType>()) {
+            const Lowerer::RandDomain domain = l_.rand_domain(ty);
+            if (domain.kind == Lowerer::RandDomain::Kind::List) {
                 std::vector<crv::Range> values;
-                for (const slang::SVInt& v : l_.rand_enum_values(*et)) {
+                for (const slang::SVInt& v : domain.values) {
                     const uint64_t bits = *v.getRawPtr() & mask(width);
                     values.push_back({ bits, bits });
                 }

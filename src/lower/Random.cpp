@@ -23,9 +23,10 @@ Lowerer::RandProp Lowerer::admit_rand_prop(const slang::ast::ClassPropertySymbol
         if (const char* why = randc_unsupported(ty)) {
             unsupported(why);
         }
-        const auto* et = ty.as_if<slang::ast::EnumType>();
-        p.cyclic       = true;
-        p.randc_vals   = et != nullptr ? static_cast<uint32_t>(rand_enum_values(*et).size()) : 1u << ty.getBitWidth();
+        const RandDomain domain = rand_domain(ty);
+        p.cyclic                = true;
+        p.randc_vals =
+          domain.kind == RandDomain::Kind::Full ? 1u << ty.getBitWidth() : static_cast<uint32_t>(domain.values.size());
     }
     return p;
 }
@@ -38,8 +39,8 @@ const char* Lowerer::randc_unsupported(const slang::ast::Type& ty) {
     if (!ty.isIntegral()) {
         return "randc is supported on an integral property only";
     }
-    if (const auto* et = ty.getCanonicalType().as_if<slang::ast::EnumType>()) {
-        return rand_enum_values(*et).size() > 256
+    if (ty.getCanonicalType().isEnum()) {
+        return rand_domain(ty).values.size() > 256
                  ? "randc on an enum with more than 256 named constants is not supported"
                  : nullptr;
     }
@@ -70,17 +71,26 @@ const char* Lowerer::static_rand_unsupported(const slang::ast::ClassPropertySymb
                                                         : nullptr;
 }
 
-// The values a random variable of enum type may take: its named constants (LRM
-// 18.3), less any that holds x or z, since the solver produces 2-state values only
-// (18.4.2 says so of a randc permutation, 18.3 of constraints).
-std::vector<slang::SVInt> Lowerer::rand_enum_values(const slang::ast::EnumType& et) {
-    std::vector<slang::SVInt> values;
-    for (const EnumMember& m : enum_members(et)) {
+// The values a random variable of type `ty` may take. An enum takes its named constants
+// (LRM 18.3) less any that holds x or z, since the solver and a randc permutation give 2-state
+// values only (LRM 18.4.2). An enum with none has nothing to assign. Any other integral type
+// takes every value.
+Lowerer::RandDomain Lowerer::rand_domain(const slang::ast::Type& ty) {
+    RandDomain  domain;
+    const auto* et = ty.getCanonicalType().as_if<slang::ast::EnumType>();
+    if (et == nullptr) {
+        return domain;
+    }
+    domain.kind = RandDomain::Kind::List;
+    for (const EnumMember& m : enum_members(*et)) {
         if (!m.value.hasUnknown()) {
-            values.push_back(m.value);
+            domain.values.push_back(m.value);
         }
     }
-    return values;
+    if (domain.values.empty()) {
+        domain.kind = RandDomain::Kind::None;
+    }
+    return domain;
 }
 
 // The state of a `static rand` property beside its value, which every instance
@@ -2289,9 +2299,9 @@ void Lowerer::emit_rand_assign(const RandProp&  p,
         const ir::Place rng  = b.member_select(body, rd.rng_field, class_ref, l);
         const ir::Index v    = b.randc_next(seen, rng, p.randc_vals, l);
         const ir::Ref   to   = lower_type(p.sym->getType());
-        if (const auto* et = ty.as_if<slang::ast::EnumType>()) {
+        if (ty.isEnum()) {
             const ir::Index index = b.convert(v, make_int_type(64, false), false, l);
-            b.assign(lv, emit_enum_pick(rand_enum_values(*et), to, index, b, l), l);
+            b.assign(lv, emit_enum_pick(rand_domain(ty).values, to, index, b, l), l);
             return;
         }
         b.assign(lv, b.convert(v, to, p.sym->getType().isSigned(), l), l);
@@ -2380,12 +2390,12 @@ std::optional<ir::Index> Lowerer::draw_rand_value(const slang::ast::Type& ty,
                                                   const RandDraw&         draw,
                                                   hir::Builder&           b,
                                                   ir::SourceLoc           l) {
-    if (const auto* et = ty.as_if<slang::ast::EnumType>()) {
-        const std::vector<slang::SVInt> values = rand_enum_values(*et);
-        if (values.empty()) {
-            return std::nullopt;
-        }
-        return emit_rand_enum(values, lower_type(ty), draw(), b, l);
+    const RandDomain domain = rand_domain(ty);
+    if (domain.kind == RandDomain::Kind::None) {
+        return std::nullopt;
+    }
+    if (domain.kind == RandDomain::Kind::List) {
+        return emit_rand_enum(domain.values, lower_type(ty), draw(), b, l);
     }
     return emit_rand_scalar(ty, lower_type(ty), draw, b, l);
 }

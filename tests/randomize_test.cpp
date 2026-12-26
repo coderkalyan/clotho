@@ -390,6 +390,58 @@ TEST_CASE("an x or a zero divisor inside a state expression is an evaluation err
                      "wide x 0 7\n");
 }
 
+// An enum whose named constants all hold x or z has no value to give a random variable (LRM 18.3,
+// 18.4.2): randomize leaves it alone, and a constraint reads it as a state value. The x that
+// `v == A` reads follows from state alone, so only a state term can discard it (LRM 18.5.12).
+TEST_CASE("an enum with no 2-state constant is left alone by randomize and read as state") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef enum logic [1:0] {A = 2'bxx} e;
+            class Plain;
+                rand e v;
+                rand bit [1:0] w;
+            endclass
+            class Masked;
+                rand e v;
+                rand bit [1:0] w;
+                bit s = 0;
+                constraint c { w == 3; (!s || v == A); }
+            endclass
+            class Mixed;
+                rand e v;
+                rand bit [1:0] w;
+                constraint c { w == 3 || v == A; }
+            endclass
+            class Unmasked;
+                rand e v;
+                constraint c { v == A; }
+            endclass
+            class Randc;
+                randc e r;
+            endclass
+            initial begin
+                automatic Plain p = new;
+                automatic Masked r = new;
+                automatic Mixed m = new;
+                automatic Unmasked u = new;
+                automatic Randc c = new;
+                automatic int ok;
+                ok = p.randomize();
+                $display("plain %0d", ok);
+                ok = r.randomize();
+                $display("masked %0d %0d", ok, r.w);
+                m.w = 0;
+                ok = m.randomize();
+                $display("mixed %0d %0d", ok, m.w);
+                ok = u.randomize();
+                $display("unmasked %0d", ok);
+                ok = c.randomize();
+                $display("randc %0d", ok);
+            end
+        endmodule
+    )") == "plain 1\nmasked 1 3\nmixed 0 0\nunmasked 0\nrandc 1\n");
+}
+
 // Clotho's choice (the LRM does not say): a division by a random zero that a connective
 // masks excludes nothing (LRM 11.4.7, 11.4.11), and other combinations are solutions.
 TEST_CASE("a division by a random zero that a connective masks excludes nothing") {
