@@ -216,13 +216,13 @@ impl<'a> Builder<'a> {
                 let parts = self.choices[at].clone().expect("a variable");
                 (self.items[at], parts, strict)
             });
-            let Some(chain) = Chain::new(members, flip, max) else {
-                continue;
-            };
-            self.operands += 2 * at.len();
-            at.iter().for_each(|&(at, _)| self.claimed[at] = true);
-            self.direct
-                .push((at.iter().map(|&(at, _)| at).collect(), Step::Chain(chain)));
+            for (piece, chain) in Chain::pieces(members, flip, max) {
+                let at = &at[piece];
+                self.operands += 2 * at.len();
+                at.iter().for_each(|&(at, _)| self.claimed[at] = true);
+                self.direct
+                    .push((at.iter().map(|&(at, _)| at).collect(), Step::Chain(chain)));
+            }
         }
     }
 

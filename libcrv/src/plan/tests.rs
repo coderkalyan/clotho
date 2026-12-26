@@ -1467,3 +1467,47 @@ fn a_window_is_looked_for_where_narrowing_has_stopped_early() {
         }
     }
 }
+
+/// Chains with a bound of their own on some of the variables, walked over every try:
+/// the pieces and the links between them are exact.
+#[test]
+fn a_chain_cut_where_the_sets_change_is_drawn_exactly() {
+    fn sorted(m: &mut ModelBuilder, x: &[Expr]) -> Vec<Expr> {
+        x.windows(2).map(|pair| m.less(pair[0], pair[1])).collect()
+    }
+    let first = |m: &mut ModelBuilder, x: &[Expr]| {
+        let mut all = sorted(m, x);
+        let two = number(m, x[0], 2);
+        all.push(m.less(x[0], two));
+        all
+    };
+    let last = |m: &mut ModelBuilder, x: &[Expr]| {
+        let mut all = sorted(m, x);
+        let many = number(m, x[0], 10);
+        all.push(m.less(many, x[3]));
+        all
+    };
+    let middle = |m: &mut ModelBuilder, x: &[Expr]| {
+        let mut all = sorted(m, x);
+        let five = number(m, x[0], 5);
+        all.push(m.less(x[2], five));
+        all
+    };
+    let two = |m: &mut ModelBuilder, x: &[Expr]| {
+        let mut all = sorted(m, x);
+        let (low, high) = (number(m, x[0], 2), number(m, x[0], 12));
+        all.extend([m.less(x[0], low), m.less(high, x[3])]);
+        all
+    };
+    for case in [first, last, middle, two] {
+        check_small(4, 4, case);
+    }
+    // The first variable alone, then the others as a chain over their range.
+    let alone = check_small(4, 4, |m, x| {
+        let mut all = sorted(m, x);
+        let one = number(m, x[0], 1);
+        all.push(m.less(x[0], one));
+        all
+    });
+    assert_eq!(alone.0, 1, "{alone:?}");
+}
