@@ -45,7 +45,7 @@ fn below_a_limit() -> Model {
         let below = m.less(next, limit);
         m.constraint(block, below);
     }
-    m.finish().expect("a model")
+    m.finish()
 }
 
 fn solve(solver: &mut Solver, parts: &[Part], random: &mut u64) {

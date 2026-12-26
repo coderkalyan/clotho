@@ -150,7 +150,7 @@ fn products_and_large_sums_are_solved() {
         let wanted = m.constant(word, value);
         let equal = m.equal(times, wanted);
         require(&mut m, equal);
-        products.push(m.finish().unwrap());
+        products.push(m.finish());
     }
     let mut m = ModelBuilder::new();
     let x: Vec<Expr> = (0..16).map(|_| m.variable(word).expr()).collect();
@@ -162,7 +162,7 @@ fn products_and_large_sums_are_solved() {
     let sum = m.sum(word, &x);
     let equal = m.equal(sum, most);
     require(&mut m, equal);
-    let sums = m.finish().unwrap();
+    let sums = m.finish();
     for model in products.into_iter().chain([sums]) {
         let values = vec![Value::Random; model.variables().len()];
         let enabled = vec![true; model.blocks()];
@@ -204,7 +204,7 @@ fn a_split_group_is_drawn_exactly_and_the_same_from_a_kept_split() {
         if ordered {
             m.solve_before(block, &[a], &[b]);
         }
-        let model = m.finish().unwrap();
+        let model = m.finish();
         let request = Request {
             values: &[Value::Random; 2],
             enabled: &[true],
@@ -252,7 +252,7 @@ fn solutions_of_two_groups_are_equally_likely() {
     let second = m.not_equal(c, d);
     require(&mut m, first);
     require(&mut m, second);
-    assert_uniform(m.finish().unwrap(), "a < b, c != d");
+    assert_uniform(m.finish(), "a < b, c != d");
 }
 
 #[test]
@@ -266,7 +266,7 @@ fn solutions_of_an_implication_are_equally_likely() {
     let short = m.less(len, two);
     let constraint = m.implies(is_zero, short);
     require(&mut m, constraint);
-    assert_uniform(m.finish().unwrap(), "kind == 0 -> len < 2");
+    assert_uniform(m.finish(), "kind == 0 -> len < 2");
 }
 
 /// Gives the words of a script in order.
@@ -339,7 +339,7 @@ fn draws_of(model: Model) -> Vec<Vec<u64>> {
 fn every_bit_of_a_wide_variable_varies() {
     let mut m = ModelBuilder::new();
     m.variable(width(64));
-    let draws = draws_of(m.finish().unwrap());
+    let draws = draws_of(m.finish());
     let ones = draws.iter().fold(0, |ones, values| ones | values[0]);
     let always = draws
         .iter()
@@ -354,7 +354,7 @@ fn wide_variables_can_differ() {
     let [x, y] = [(); 2].map(|()| m.variable(width(64)).expr());
     let differ = m.not_equal(x, y);
     require(&mut m, differ);
-    for values in draws_of(m.finish().unwrap()) {
+    for values in draws_of(m.finish()) {
         assert_ne!(values[0], values[1]);
     }
 }
@@ -367,7 +367,7 @@ fn wide_variables_can_be_ordered() {
     let second = m.less(b, c);
     require(&mut m, first);
     require(&mut m, second);
-    for values in draws_of(m.finish().unwrap()) {
+    for values in draws_of(m.finish()) {
         assert!(values[0] < values[1] && values[1] < values[2], "{values:?}");
     }
 }
@@ -385,7 +385,7 @@ fn disjoint_values_cannot_be_equal() {
     require(&mut m, low);
     require(&mut m, high);
     require(&mut m, equal);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let (values, enabled) = all_random(&model);
     let request = Request {
         values: &values,
@@ -407,7 +407,7 @@ fn long_lists_without_a_common_value_have_no_solution() {
     let x = m.variable_in(width(32), &even).expr();
     let listed = m.inside(x, &odd);
     require(&mut m, listed);
-    let mut solver = One::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish());
     let request = Request {
         values: &[Value::Random],
         enabled: &[true],
@@ -425,7 +425,7 @@ fn an_equation_of_a_sum_never_misses() {
         let sum = m.add(x, y);
         let equal = m.equal(sum, z);
         require(&mut m, equal);
-        let mut solver = One::new(m.finish().unwrap());
+        let mut solver = One::new(m.finish());
         let request = Request {
             values: &[Value::Random; 3],
             enabled: &[true],
@@ -455,7 +455,7 @@ fn more_distinct_values_than_there_are_have_no_solution() {
     let x: Vec<_> = (0..5).map(|_| m.variable(width(2)).expr()).collect();
     let unique = m.unique(&x);
     require(&mut m, unique);
-    let mut solver = One::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish());
     let request = Request {
         values: &[Value::Random; 5],
         enabled: &[true],
@@ -474,7 +474,7 @@ fn a_sum_beyond_the_table_is_never_without_solution() {
     let total = m.constant(width(32), 1000);
     let equal = m.equal(sum, total);
     require(&mut m, equal);
-    let mut solver = One::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish());
     let request = Request {
         values: &[Value::Random; 40],
         enabled: &[true],
@@ -499,7 +499,7 @@ fn a_wide_sum_that_wraps_takes_large_values() {
     let ten = m.constant(width(64), 10);
     let equal = m.equal(sum, ten);
     require(&mut m, equal);
-    let draws = draws_of(m.finish().unwrap());
+    let draws = draws_of(m.finish());
     for values in &draws {
         let total = values.iter().fold(0u64, |total, &v| total.wrapping_add(v));
         assert_eq!(total, 10, "{values:?}");
@@ -513,7 +513,7 @@ fn wide_variables_can_be_unique() {
     let x: Vec<_> = (0..3).map(|_| m.variable(width(64)).expr()).collect();
     let unique = m.unique(&x);
     require(&mut m, unique);
-    for values in draws_of(m.finish().unwrap()) {
+    for values in draws_of(m.finish()) {
         let [a, b, c] = values[..] else {
             panic!("three values, not {values:?}");
         };
@@ -528,7 +528,7 @@ fn sixteen_unique_nibbles_take_every_value() {
     let x: Vec<_> = (0..16).map(|_| m.variable(width(4)).expr()).collect();
     let unique = m.unique(&x);
     require(&mut m, unique);
-    for mut values in draws_of(m.finish().unwrap()) {
+    for mut values in draws_of(m.finish()) {
         values.sort_unstable();
         assert_eq!(values, (0..16).collect::<Vec<_>>());
     }
@@ -566,7 +566,7 @@ fn problem_beyond_plain_draws_reaches_the_limit() {
     let target = m.constant(width(64), number);
     let equal = m.equal(product, target);
     require(&mut m, equal);
-    let mut solver = One::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish());
     let request = Request {
         values: &[Value::Random; 2],
         enabled: &[true],
@@ -594,7 +594,7 @@ fn blocks_switch_their_constraints_together() {
     m.constraint(low, below);
     let small = m.less(x, nine);
     m.constraint(low, small);
-    let mut solver = One::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish());
     let call = |solver: &mut One, limit: Value, enabled: [bool; 2]| {
         let request = Request {
             values: &[Value::Random, limit],

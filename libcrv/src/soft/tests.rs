@@ -53,7 +53,7 @@ impl Problem {
     }
 
     fn solver(self) -> One {
-        One::new(self.m.finish().unwrap())
+        One::new(self.m.finish())
     }
 }
 
@@ -166,7 +166,7 @@ fn a_condition_is_not_mentioned() {
         if disabled_q {
             m.disable_soft(block, None, &[q]);
         }
-        let mut solver = One::new(m.finish().unwrap());
+        let mut solver = One::new(m.finish());
         // Kept, they leave `p -> q`, three solutions; without `c_2`, `p -> q` still
         // holds by `c_1`.
         let found = solutions(&mut solver, &[None, None]);
@@ -326,7 +326,7 @@ fn chunks_keep_what_one_at_a_time_keeps() {
             };
             p.soft(constraint);
         }
-        let model = p.m.finish().unwrap();
+        let model = p.m.finish();
         let request = Request {
             values: &[Value::Random; 2],
             enabled: &[true],

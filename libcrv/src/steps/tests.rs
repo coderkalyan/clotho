@@ -277,7 +277,7 @@ fn the_first_variable_is_uniform_over_its_values() {
     let (mut m, [s, d]) = implication();
     let block = m.block();
     m.solve_before(block, &[s], &[d]);
-    check_all_random(m.finish().unwrap(), &[1, 0]);
+    check_all_random(m.finish(), &[1, 0]);
 }
 
 #[test]
@@ -285,7 +285,7 @@ fn a_disabled_ordering_changes_nothing() {
     let (mut m, [s, d]) = implication();
     let block = m.block();
     m.solve_before(block, &[s], &[d]);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let values = [Value::Random; 2];
     let request = Request {
         values: &values,
@@ -307,7 +307,7 @@ fn chain() -> (Model, [Variable; 4]) {
     }
     m.solve_before(block, &[a], &[b]);
     m.solve_before(block, &[b, d], &[c]);
-    (m.finish().unwrap(), v)
+    (m.finish(), v)
 }
 
 #[test]
@@ -340,7 +340,7 @@ fn orderings_of_disabled_blocks_and_fixed_variables_do_not_count() {
     }
     m.solve_before(o1, &[a], &[b]);
     m.solve_before(o2, &[b], &[c]);
-    let mut solver = One::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish());
     let mut generator = SplitMix64(2);
     let mut random = move || generator.next();
     let all = [Value::Random; 3];
@@ -381,7 +381,7 @@ fn a_chain_through_a_fixed_variable_is_solved_together() {
         values: &values,
         enabled: &[true],
     };
-    check_frequencies(m.finish().unwrap(), request, &[0, 0, 0]);
+    check_frequencies(m.finish(), request, &[0, 0, 0]);
 }
 
 /// Two groups with an ordering each, and one variable without constraints.
@@ -399,7 +399,7 @@ fn independent_groups_stay_independent() {
     m.constraint(block, either);
     m.solve_before(block, &[a], &[b]);
     m.solve_before(block, &[c], &[d]);
-    check_all_random(m.finish().unwrap(), &[1, 0, 1, 0, 0]);
+    check_all_random(m.finish(), &[1, 0, 1, 0, 0]);
 }
 
 /// Narrowing alone does not show which `a` are squares.
@@ -413,7 +413,7 @@ fn a_value_without_a_completion_is_not_taken() {
     let block = m.block();
     m.constraint(block, equal);
     m.solve_before(block, &[a], &[b]);
-    check_all_random(m.finish().unwrap(), &[1, 0]);
+    check_all_random(m.finish(), &[1, 0]);
 }
 
 /// No search of the limit's size decides which 32-bit values are squares, so the
@@ -428,7 +428,7 @@ fn an_order_that_costs_too_much_is_given_up() {
     let block = m.block();
     m.constraint(block, equal);
     m.solve_before(block, &[a], &[b]);
-    let mut solver = One::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish());
     let mut generator = SplitMix64(1);
     let mut random = move || generator.next();
     let request = Request {
@@ -454,7 +454,7 @@ fn a_circular_order_is_an_error_while_it_is_in_force() {
     m.solve_before(first, &[a], &[b]);
     m.solve_before(first, &[b], &[c]);
     m.solve_before(second, &[c], &[a]);
-    let mut solver = One::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish());
     let mut random = || 0;
     let values = [Value::Random; 3];
     let request = Request {
@@ -495,7 +495,7 @@ fn a_hard_later_step_keeps_the_earlier_values() {
             m.constraint(block, implies);
         }
         m.solve_before(block, &[a], &x);
-        let mut solver = One::new(m.finish().unwrap());
+        let mut solver = One::new(m.finish());
         let mut generator = SplitMix64(9);
         let mut random = move || generator.next();
         let values = vec![Value::Random; elements + 1];
@@ -526,7 +526,7 @@ fn a_hard_soft_constraint_does_not_fail_the_call() {
     let equal = m.equal(product, target);
     let block = m.block();
     m.soft(block, None, equal);
-    let mut solver = One::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish());
     let request = Request {
         values: &[Value::Random; 2],
         enabled: &[true],
@@ -555,7 +555,7 @@ fn a_small_limit_keeps_the_earlier_values() {
         m.constraint(block, implies);
     }
     m.solve_before(block, &[a], &x);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let (values, enabled) = call(&model);
     let request = Request {
         values: &values,
@@ -593,7 +593,7 @@ fn a_small_limit_keeps_the_earlier_values() {
 /// `shown`, by number, have each of the values of `expected`.
 fn check_probabilities(model: ModelBuilder, shown: &[usize], expected: &[(&[u64], f64)]) {
     const CALLS: u32 = 8_000;
-    let model = model.finish().unwrap();
+    let model = model.finish();
     let (values, enabled) = call(&model);
     let request = Request {
         values: &values,
@@ -841,7 +841,7 @@ fn an_undefined_weight_or_expression_is_not_accepted() {
         per: Per::Value,
     };
     m.dist(block, None, x, &[item(zero, quotient), rest]);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     assert!(!model.accepts(&[0, 1]));
     let mut solver = One::new(model);
     let mut generator = SplitMix64(3);
@@ -881,7 +881,7 @@ fn an_undefined_weight_or_expression_is_not_accepted() {
             }
         };
         let _ = zero;
-        let mut solver = One::new(m.finish().unwrap());
+        let mut solver = One::new(m.finish());
         for value in [Value::Random, Value::Known(1)] {
             let request = Request {
                 values: &[value, Value::Error],
@@ -909,7 +909,7 @@ fn a_hard_to_draw_soft_constraint_is_met() {
     let zero = number(&mut m, 32, 0);
     let equal = m.equal(both, zero);
     m.soft(block, None, equal);
-    let mut solver = One::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish());
     let mut generator = SplitMix64(5);
     let mut random = move || generator.next();
     let request = Request {
@@ -939,7 +939,7 @@ fn a_weight_read_from_the_expression_loses_no_solution() {
         let eight = number(&mut m, 4, 8);
         let items = two_items(&mut m, low_x, eight);
         m.dist(block, guarded.then_some(low_y), same, &items);
-        let mut solver = One::new(m.finish().unwrap());
+        let mut solver = One::new(m.finish());
         let mut generator = SplitMix64(5);
         let mut random = move || generator.next();
         let request = Request {
@@ -988,7 +988,7 @@ fn a_candidate_that_is_rarely_completable_is_kept_only_if_it_is() {
     let block = m.block();
     m.constraint(block, equal);
     m.solve_before(block, &[a], &[b]);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let (values, enabled) = call(&model);
     let request = Request {
         values: &values,
@@ -1041,7 +1041,7 @@ fn a_candidate_that_is_rarely_completable_is_kept_only_if_it_is() {
 
 /// Whether every draw of the model is marked as approximate.
 fn is_marked(model: ModelBuilder) -> bool {
-    let model = model.finish().unwrap();
+    let model = model.finish();
     let (values, enabled) = call(&model);
     let request = Request {
         values: &values,
@@ -1073,7 +1073,7 @@ fn disabling_a_soft_constraint_of_a_disabled_block_does_nothing() {
     let c = m.variable(Width::BOOLEAN);
     m.soft(off, None, c.expr());
     m.disable_soft(on, None, &[c]);
-    let mut solver = One::new(m.finish().unwrap());
+    let mut solver = One::new(m.finish());
     let request = Request {
         values: &[Value::Random],
         enabled: &[true, false],
@@ -1235,7 +1235,7 @@ fn a_decided_weight_beside_a_drawn_condition_keeps_it_uniform() {
 /// Draws the model with every variable random a few times; each call has to give a
 /// solution. Returns whether one of them was approximate.
 fn solves_without_failing(model: ModelBuilder) -> bool {
-    let model = model.finish().unwrap();
+    let model = model.finish();
     let (values, enabled) = call(&model);
     let request = Request {
         values: &values,

@@ -174,7 +174,8 @@ pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
 
 /// Gives the solver the model that crv_builder_finish gave these bytes for, and writes
 /// its number, from 0 in the order of these calls. Returns false, and writes nothing,
-/// if the bytes are not those of a model or the solver cannot be used.
+/// if the solver cannot be used. Bytes that are not those of a model are a mistake of
+/// the caller and make it so; crv_solver_error says why.
 ///
 /// # Safety
 ///
@@ -190,15 +191,11 @@ pub unsafe extern "C" fn crv_solver_add(
     // SAFETY: the caller's guarantee about the solver, the bytes and the number.
     let added = unsafe {
         enter(solver, |handle| {
-            let Ok(made) = Model::from_bytes(array(bytes, length)) else {
-                return false;
-            };
-            let id = handle.solver.add(made);
+            let id = handle.solver.add(Model::from_bytes(array(bytes, length)));
             model.write(u32::try_from(id.index()).expect("too many models"));
-            true
         })
     };
-    added.unwrap_or(false)
+    added.is_some()
 }
 
 /// Frees a solver. Null is allowed.

@@ -27,10 +27,9 @@
 //! let c2 = m.less_equal(len, max_len);
 //! m.constraint(c, c2);
 //!
-//! let model = m.finish()?;
+//! let model = m.finish();
 //! assert!(model.accepts(&[/* len */ 3, /* kind */ 0, /* max_len */ 10]));
 //! assert!(!model.accepts(&[5, 0, 10]));
-//! # Ok::<(), crv::ModelError>(())
 //! ```
 //!
 //! A [`Solver`] owns models and draws the values of one call, all solutions equally
@@ -54,7 +53,7 @@
 //! # m.constraint(c, c1);
 //! # let c2 = m.less_equal(len, max_len);
 //! # m.constraint(c, c2);
-//! # let model = m.finish()?;
+//! # let model = m.finish();
 //! // The model of the first example.
 //! let mut solver = Solver::new();
 //! let id = solver.add(model);
@@ -109,10 +108,8 @@ mod solver;
 mod steps;
 mod width;
 
-pub use bytes::InvalidBytes;
 pub use model::{
-    BlockId, ConstraintId, DistItem, DistRange, Expr, Model, ModelBuilder, ModelError,
-    OperandError, Per, Variable,
+    BlockId, ConstraintId, DistItem, DistRange, Expr, Model, ModelBuilder, Per, Variable,
 };
 pub use random::RandomSource;
 pub use request::{Link, ModelId, Part, Value};

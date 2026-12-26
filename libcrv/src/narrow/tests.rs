@@ -303,7 +303,7 @@ fn an_expression_compared_with_itself_is_decided() {
         let [x, y] = [(); 2].map(|()| m.variable(width(64)).expr());
         let constraint = constrain(&mut m, x, y);
         require(&mut m, constraint);
-        let model = m.finish().unwrap();
+        let model = m.finish();
         let narrowed = narrow_random(&model);
         assert_eq!(narrowed.is_some(), holds, "case {number}");
         if let Some(narrowed) = narrowed {
@@ -324,7 +324,7 @@ fn less_than_a_constant_bounds_the_variable() {
     let four = m.constant(width(8), 4);
     let short = m.less(len, four);
     require(&mut m, short);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let narrowed = narrow_random(&model).expect("there are solutions");
     assert_eq!(bounds(&narrowed, len), (0, 3, 4));
     let groups = narrowed.groups(&model);
@@ -351,7 +351,7 @@ fn condition_of_an_implication_is_defined() {
     let large = m.less(two, quotient);
     let constraint = m.implies(large, one);
     require(&mut m, constraint);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let narrowed = narrow_random(&model).expect("there are solutions");
     assert_eq!(bounds(&narrowed, y), (1, 255, 255));
 }
@@ -367,7 +367,7 @@ fn constraints_on_a_shared_expression_are_one_group() {
     require(&mut m, below_c);
     require(&mut m, below_d);
     let problem = Problem {
-        model: m.finish().unwrap(),
+        model: m.finish(),
         values: vec![Value::Random; 4],
         enabled: vec![true; 2],
         description: "s = a + b, s < c, s < d".to_string(),
@@ -389,7 +389,7 @@ fn known_value_decides_an_implication() {
     let short = m.less(len, four);
     let constraint = m.implies(is_zero, short);
     require(&mut m, constraint);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     for (kind, expected) in [(0, (0, 3, 4)), (1, (0, 255, 256))] {
         let values = [Value::Known(kind), Value::Random];
         let narrowed =
@@ -406,7 +406,7 @@ fn chain_of_comparisons_bounds_every_variable() {
     let second = m.less(b, c);
     require(&mut m, first);
     require(&mut m, second);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let narrowed = narrow_random(&model).expect("there are solutions");
     assert_eq!(bounds(&narrowed, a), (0, 13, 14));
     assert_eq!(bounds(&narrowed, b), (1, 14, 14));
@@ -433,7 +433,7 @@ fn sum_at_its_largest_total_fixes_every_term() {
     let twelve = m.constant(width(8), 12);
     let is_twelve = m.equal(sum, twelve);
     require(&mut m, is_twelve);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let narrowed = narrow_random(&model).expect("there is a solution");
     for term in terms {
         assert_eq!(bounds(&narrowed, term), (3, 3, 1));
@@ -450,7 +450,7 @@ fn equality_of_disjoint_sets_has_no_solution() {
     require_range(&mut m, y, 8, 11);
     let equal = m.equal(x, y);
     require(&mut m, equal);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     assert!(narrow_random(&model).is_none());
 }
 
@@ -463,7 +463,7 @@ fn declared_values_in_many_ranges_are_kept_to() {
     let expected: Vec<Vec<u64>> = ranges.iter().map(|range| vec![*range.start()]).collect();
     let mut m = ModelBuilder::new();
     let v = m.variable_in(width(8), &ranges).expr();
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let narrowed = narrow_random(&model).expect("there are solutions");
     for solution in &expected {
         assert!(
@@ -488,7 +488,7 @@ fn independent_variables_are_in_different_groups() {
     let second = m.less(c, d);
     require(&mut m, first);
     require(&mut m, second);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let narrowed = narrow_random(&model).expect("there are solutions");
     assert_eq!(bounds(&narrowed, free), (0, 15, 16));
     let group = |variables: &[Expr], unsettled: &[Expr]| Group {
@@ -517,7 +517,7 @@ fn unselected_arm_does_not_join_groups() {
     let second = m.equal(d, e);
     require(&mut m, first);
     require(&mut m, second);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let values = [
         Value::Known(1),
         Value::Random,
@@ -560,7 +560,7 @@ fn costly_rule_leaves_room_to_finish_the_others() {
     let power = m.shift_left(one, amount);
     let below = m.less_equal(power, x);
     require(&mut m, below);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let narrowed = narrow_random(&model).expect("there are solutions");
     for (value, variable) in (100..).zip(chain.into_iter().rev()) {
         assert_eq!(bounds(&narrowed, variable), (value, value, 1));
@@ -575,7 +575,7 @@ fn requiring_a_value_narrows_again() {
     let [a, b] = [(); 2].map(|()| m.variable(width(4)).expr());
     let below = m.less(a, b);
     require(&mut m, below);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let narrowed = narrow_random(&model).expect("there are solutions");
     let only = |value| Domain::defined(Set::single(width(4), value));
     let mut work = Budget::default();
@@ -603,7 +603,7 @@ fn work_limit_ends_slow_narrowing() {
     let above = m.less(y, x);
     require(&mut m, below);
     require(&mut m, above);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let mut work = Budget::default();
     // There is no solution, so both outcomes are right.
     narrow(&model, &[Value::Random; 2], &mut work);

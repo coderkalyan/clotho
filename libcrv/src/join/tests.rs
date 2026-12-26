@@ -49,7 +49,7 @@ pub(crate) fn with_orderings(model: &Model, seed: u64) -> Model {
         let (before, after) = (some(), some());
         builder.solve_before(block.expect("a block of the model"), &before, &after);
     }
-    builder.finish().expect("a model with orderings")
+    builder.finish()
 }
 
 /// A problem in two parts: each constraint and ordering goes to one, a variable that
@@ -206,7 +206,7 @@ fn split(problem: &Problem, seed: u64) -> [Side; 2] {
         let values = variables.iter().map(|&number| problem.values[number]);
         Side {
             values: values.collect(),
-            model: builder.finish().expect("a part of a model"),
+            model: builder.finish(),
             variables,
             constraints,
             links: Vec::new(),
@@ -419,7 +419,7 @@ fn several_parts_share_variables() {
     let above = m.less(shared, own);
     let block = m.block();
     m.constraint(block, above);
-    let class = m.finish().unwrap();
+    let class = m.finish();
     // shared in 15..=30; first + 1 == second
     let mut m = ModelBuilder::new();
     m.variable_in(byte, &[15..=30]);
@@ -429,7 +429,7 @@ fn several_parts_share_variables() {
     let equal = m.equal(next, second);
     let block = m.block();
     m.constraint(block, equal);
-    let inline = m.finish().unwrap();
+    let inline = m.finish();
 
     let mut solver = Solver::new();
     let class = solver.add(class);
@@ -475,7 +475,7 @@ fn joins_are_kept_within_the_limit() {
     let block = m.block();
     m.constraint(block, below);
     let mut solver = Solver::new();
-    let id = solver.add(m.finish().unwrap());
+    let id = solver.add(m.finish());
     let values = [Value::Random; 2];
     let links = [0, 1].map(|variable| {
         [Link {
@@ -516,7 +516,7 @@ fn wrong_parts_panic() {
     m.variable(width(8));
     m.block();
     let mut solver = Solver::new();
-    let id = solver.add(m.finish().unwrap());
+    let id = solver.add(m.finish());
     let link = |variable, part, other| Link {
         variable,
         part,
@@ -595,7 +595,7 @@ impl Objects {
                 Some(false) => m.solve_before(block, &[d], &[s]),
                 None => {}
             }
-            solver.add(m.finish().unwrap())
+            solver.add(m.finish())
         });
         Objects { solver, ids }
     }
@@ -667,7 +667,7 @@ fn a_distribution_of_a_part_weighs_a_linked_variable() {
     let limit = m.constant(byte, 16);
     let below = m.less(x, limit);
     require(&mut m, below);
-    let class = m.finish().unwrap();
+    let class = m.finish();
     let mut m = ModelBuilder::new();
     let x = m.variable(byte).expr();
     let block = m.block();
@@ -684,7 +684,7 @@ fn a_distribution_of_a_part_weighs_a_linked_variable() {
         x,
         &[item(zero, three, nine), item(four, top, one)],
     );
-    let site = m.finish().unwrap();
+    let site = m.finish();
 
     let mut solver = Solver::new();
     let [class, site] = [class, site].map(|model| solver.add(model));
@@ -721,7 +721,7 @@ fn a_later_part_has_priority_over_an_earlier_one() {
         let equal = m.equal(variable, value);
         m.soft(block, None, equal);
     }
-    let class = m.finish().unwrap();
+    let class = m.finish();
     // `soft x == 4; disable soft y;`
     let mut m = ModelBuilder::new();
     let x = m.variable(byte).expr();
@@ -732,7 +732,7 @@ fn a_later_part_has_priority_over_an_earlier_one() {
     m.soft(block, None, equal);
     let disabling = m.block();
     m.disable_soft(disabling, None, &[y]);
-    let site = m.finish().unwrap();
+    let site = m.finish();
 
     let mut solver = Solver::new();
     let [class, site] = [class, site].map(|model| solver.add(model));

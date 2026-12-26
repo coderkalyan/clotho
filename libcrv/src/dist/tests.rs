@@ -183,7 +183,7 @@ impl Problem {
     }
 
     fn check(self) {
-        let model = self.m.finish().unwrap();
+        let model = self.m.finish();
         let enabled = vec![true; model.blocks()];
         check(model, &enabled);
     }
@@ -343,7 +343,7 @@ fn a_disabled_block_has_no_weights() {
         p.item(x, 1, 3, 1, Per::Value),
     ];
     p.dist(None, x, &items);
-    let model = p.m.finish().unwrap();
+    let model = p.m.finish();
     check(model, &[false]);
 }
 
@@ -362,7 +362,7 @@ fn weights_and_bounds_from_the_call() {
     };
     let last = p.item(x, 3, 3, 1, Per::Value);
     p.dist(None, x, &[first, last]);
-    let mut solver = One::new(p.m.finish().unwrap());
+    let mut solver = One::new(p.m.finish());
     let mut generator = SplitMix64(4);
     let mut random = move || generator.next();
     let known = |low: u64, high: u64, weight: u64| {
@@ -455,7 +455,7 @@ fn a_random_weight_puts_no_order_on_the_variables() {
             Order::FirstBefore => p.m.solve_before(p.block, &[w], &[x]),
             Order::SecondBefore => p.m.solve_before(p.block, &[x], &[w]),
         }
-        let mut solver = One::new(p.m.finish().unwrap());
+        let mut solver = One::new(p.m.finish());
         assert_close(share(&mut solver, 2, |v| v[0] == 0), w_is_0);
         assert_close(share(&mut solver, 2, |v| v[1] == 0), x_is_0);
     }
@@ -490,7 +490,7 @@ fn a_condition_solved_later_leaves_membership_unless_the_value_fixes_it() {
             Order::FirstBefore => p.m.solve_before(p.block, &[x], &[g]),
             Order::SecondBefore => p.m.solve_before(p.block, &[g], &[x]),
         }
-        let mut solver = One::new(p.m.finish().unwrap());
+        let mut solver = One::new(p.m.finish());
         assert_close(share(&mut solver, 2, |v| v[1] == 1), g_holds);
         // Among the calls with `g`, those with `x == 1`.
         let both = share(&mut solver, 2, |v| v[1] == 1 && v[0] == 1);
@@ -517,7 +517,7 @@ fn weight_errors_and_fixed_expressions() {
     };
     let second = p.item(x, 1, 1, 0, Per::Value);
     p.dist(Some(guard), x, &[first, second]);
-    let mut solver = One::new(p.m.finish().unwrap());
+    let mut solver = One::new(p.m.finish());
     let mut solved = |values: &[Value]| {
         let request = Request {
             values,
@@ -564,7 +564,7 @@ fn an_undecided_condition_after_the_expression_is_approximate() {
     ];
     p.dist(Some(g.expr()), x.expr(), &items);
     p.m.solve_before(p.block, &[x], &[g]);
-    let mut solver = One::new(p.m.finish().unwrap());
+    let mut solver = One::new(p.m.finish());
     let mut generator = SplitMix64(8);
     let mut random = move || generator.next();
     let request = Request {
@@ -584,7 +584,7 @@ fn weights_of_0_alone_leave_no_value() {
     let x = p.variable(2);
     let items = [p.item(x, 0, 3, 0, Per::Value)];
     p.dist(None, x, &items);
-    let mut solver = One::new(p.m.finish().unwrap());
+    let mut solver = One::new(p.m.finish());
     let request = Request {
         values: &[Value::Random],
         enabled: &[true],

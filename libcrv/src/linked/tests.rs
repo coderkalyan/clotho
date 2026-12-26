@@ -54,7 +54,7 @@ impl Problem {
 /// Solves many times. Returns how often each value of each variable came out, as a
 /// share, and the share of calls marked approximate.
 fn shares(p: Problem, variables: usize) -> (Vec<Vec<f64>>, f64) {
-    let mut solver = One::new(p.m.finish().unwrap());
+    let mut solver = One::new(p.m.finish());
     let mut generator = SplitMix64(11);
     let mut random = move || generator.next();
     let values = vec![Value::Random; variables];
@@ -208,7 +208,7 @@ fn large_distributions_are_marked_only_when_something_is_left_out() {
         let limit = p.m.constant(wide, limit);
         let below = p.m.less(sum, limit);
         p.constraint(below);
-        let mut solver = One::new(p.m.finish().unwrap());
+        let mut solver = One::new(p.m.finish());
         let mut generator = SplitMix64(12);
         let mut random = move || generator.next();
         let request = Request {

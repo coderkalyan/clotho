@@ -51,7 +51,7 @@ fn chain(bits: u32, count: usize) -> Model {
         let less = m.less(pair[0], pair[1]);
         require(&mut m, less);
     }
-    m.finish().unwrap()
+    m.finish()
 }
 
 /// `(x & (x - 1)) == 0`: the powers of two and 0.
@@ -64,7 +64,7 @@ fn powers_of_two(bits: u32) -> Model {
     let zero = m.constant(width(bits), 0);
     let equal = m.equal(and, zero);
     require(&mut m, equal);
-    m.finish().unwrap()
+    m.finish()
 }
 
 /// With `s` 0, `a < b` and `c < d`, which share nothing once `s` is decided.
@@ -81,7 +81,7 @@ fn falls_apart() -> Model {
     let linked = m.equal(sum, d);
     let chosen = m.select(apart, both, linked);
     require(&mut m, chosen);
-    m.finish().unwrap()
+    m.finish()
 }
 
 /// Splits leaves, the oldest first, `splits` times or as long as there is one.
@@ -185,7 +185,7 @@ fn every_solution_of_a_split_is_equally_likely() {
     let four = m.constant(width(3), 4);
     let equal = m.equal(times, four);
     require(&mut m, equal);
-    let product = m.finish().unwrap();
+    let product = m.finish();
     let models = [
         ("powers of two", powers_of_two(5)),
         ("a < b", chain(4, 2)),
@@ -423,7 +423,7 @@ fn splitting_proves_that_there_is_no_solution() {
     for less in [m.less(x, y), m.less(y, x)] {
         require(&mut m, less);
     }
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let (.., outcome) = split_of(&model, SPLIT_LIMIT);
     assert!(matches!(outcome, Outcome::NoSolution));
 }
@@ -502,7 +502,7 @@ fn regions() -> Model {
     let chosen = m.equal(flag, none);
     let constraint = m.select(chosen, inside, outside);
     require(&mut m, constraint);
-    m.finish().unwrap()
+    m.finish()
 }
 
 #[test]

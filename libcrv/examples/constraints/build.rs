@@ -85,7 +85,7 @@ impl M {
     pub(crate) fn finish(self) -> Built {
         Built {
             variables: self.variables.len(),
-            model: self.b.finish().expect("a well-formed model"),
+            model: self.b.finish(),
             knowns: self.knowns,
             declared: self.declared,
         }
