@@ -434,6 +434,224 @@ TEST_CASE("a query of an operand does not read its value in a constraint") {
     )") == "bits 1 1\nsize 1 1\ndims 1 1\nstate bits 1 4\n");
 }
 
+// The solutions of a constraint are chosen uniformly (LRM 18.5.9): with `!s || d == 0` there are 5
+// legal combinations, so s == 1 has probability 1/5. Choosing s first, then d, would give 1/2.
+TEST_CASE("the solutions of a constraint are chosen uniformly, not variable by variable") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit s;
+            rand bit [1:0] d;
+            constraint k { !s || d == 0; }
+          endclass
+          initial begin
+            automatic C c = new;
+            int ones = 0;
+            repeat (5000) begin
+              void'(c.randomize());
+              ones += c.s;
+            end
+            $display("%0d", ones > 800 && ones < 1200);
+          end
+        endmodule
+    )") == "1\n");
+}
+
+// The constraints of a contained object are solved with those of its container (LRM 18.4, 18.5.8).
+// An inner constraint that cannot hold fails the call, and then no variable of either object changes.
+TEST_CASE("the constraints of a contained object are solved with its container's") {
+    CHECK(run_capture(R"(
+        module t;
+          class Inner;
+            rand bit [7:0] v;
+            int lim;
+            constraint k { v == lim; }
+          endclass
+          class Outer;
+            rand Inner i;
+            rand bit [7:0] x;
+            constraint k { x == 5; }
+          endclass
+          initial begin
+            automatic Outer o = new;
+            automatic int ok;
+            o.i = new;
+            o.i.lim = 200;
+            ok = o.randomize();
+            $display("%0d %0d %0d", ok, o.i.v, o.x);
+            o.i.lim = 300;
+            o.x = 77;
+            o.i.v = 9;
+            ok = o.randomize();
+            $display("%0d %0d %0d", ok, o.i.v, o.x);
+          end
+        endmodule
+    )") == "1 200 5\n0 9 77\n");
+}
+
+// An x in a state variable that a constraint reads is an evaluation error (LRM 18.3, 18.5.12): the
+// call returns 0 and leaves the random variable as it was, with a report.
+TEST_CASE("an x state variable that a constraint reads is an evaluation error") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module t;
+          class C;
+            rand bit [3:0] a;
+            logic [3:0] s;
+            constraint k { a == s; }
+          endclass
+          initial begin
+            automatic C c = new;
+            automatic int ok;
+            c.s = 4'bxxxx;
+            c.a = 7;
+            ok = c.randomize();
+            $display("%0d %0d", ok, c.a);
+          end
+        endmodule
+    )");
+    CHECK(run.out == "0 7\n");
+    CHECK(!run.err.empty());
+}
+
+// Signed division truncates toward zero, and `>>>` keeps the sign (LRM 11.4.3, 11.4.10): the
+// solutions of `s / 4'sd2 == -4'sd1` are -3 and -2, and those of `(s >>> 1) == -4'sd1` are -2 and -1.
+TEST_CASE("signed division and arithmetic shift over random operands") {
+    CHECK(run_capture(R"(
+        module t;
+          class D;
+            rand bit signed [3:0] s;
+            constraint k { s / 4'sd2 == -4'sd1; }
+          endclass
+          class S;
+            rand bit signed [3:0] s;
+            constraint k { (s >>> 1) == -4'sd1; }
+          endclass
+          initial begin
+            automatic D d = new;
+            automatic S t = new;
+            bit seen_d[16];
+            bit seen_s[16];
+            repeat (300) begin
+              void'(d.randomize());
+              seen_d[d.s & 4'hf] = 1;
+              void'(t.randomize());
+              seen_s[t.s & 4'hf] = 1;
+            end
+            $write("div:");
+            foreach (seen_d[i]) if (seen_d[i]) $write(" %0d", i);
+            $write("\nshift:");
+            foreach (seen_s[i]) if (seen_s[i]) $write(" %0d", i);
+            $write("\n");
+          end
+        endmodule
+    )") == "div: 13 14\nshift: 14 15\n");
+}
+
+// randomize with arguments makes only the variables it names random (LRM 18.11): y is state, so a
+// constraint on it holds for the value y has. With y = 2, x takes 0 and 1 and no larger value.
+TEST_CASE("randomize with an argument makes only the variables it names random") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit [2:0] x, y;
+            constraint k { x < y; }
+            function int go();
+              return randomize(x);
+            endfunction
+          endclass
+          initial begin
+            automatic C c = new;
+            bit seen[8];
+            automatic int ok;
+            c.y = 2;
+            repeat (1000) begin
+              ok = c.go();
+              seen[c.x] = 1;
+            end
+            $display("%0d %0d %0d %0d", seen[0], seen[1], seen[2] || seen[3], c.y);
+          end
+        endmodule
+    )") == "1 1 0 2\n");
+}
+
+// A static constraint, an extern static one and a pure static one, each overridden by a static block
+// (LRM 18.5.10), each fix the variable of an object of its class.
+TEST_CASE("legal static constraints fix the value of their variable") {
+    CHECK(run_capture(R"(
+        module t;
+          class S1;
+            rand bit [3:0] v;
+            static constraint k { v == 5; }
+          endclass
+          class S2;
+            rand bit [3:0] v;
+            extern static constraint k;
+          endclass
+          static constraint S2::k { v == 6; }
+          virtual class P;
+            rand bit [3:0] v;
+            pure static constraint k;
+          endclass
+          class Q extends P;
+            static constraint k { v == 7; }
+          endclass
+          initial begin
+            automatic S1 a = new;
+            automatic S2 b = new;
+            automatic Q q = new;
+            automatic int r;
+            r = a.randomize();
+            $display("s1 %0d %0d", r, a.v);
+            r = b.randomize();
+            $display("s2 %0d %0d", r, b.v);
+            r = q.randomize();
+            $display("pure %0d %0d", r, q.v);
+          end
+        endmodule
+    )") == "s1 1 5\ns2 1 6\npure 1 7\n");
+}
+
+// An unsupported constraint of a base class is refused when a derived class is built, although
+// only the derived class is constructed (LRM 18.5.1).
+TEST_CASE("an unsupported constraint of a base class is refused when only a derived class is built") {
+    const std::string err = reject(R"(module m;
+        class B;
+          rand bit [3:0] x;
+          constraint k { soft x == 1; }
+        endclass
+        class D extends B;
+        endclass
+        initial begin
+          automatic D d = new();
+        end
+    endmodule
+    )");
+    CHECK(err.find("soft constraints are not supported") != std::string::npos);
+}
+
+// An x in a parameter is a 4-state value in a constraint, which is an evaluation error (LRM 18.3,
+// 18.5.12): the call returns 0, the variable keeps its value, and the error is reported.
+TEST_CASE("an x parameter in a constraint is an evaluation error") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module t;
+            localparam logic [3:0] P = 4'bx;
+            class C;
+                rand bit [3:0] a;
+                constraint k { a == P; }
+            endclass
+            C c;
+            int ok;
+            initial begin
+                c = new;
+                ok = c.randomize();
+                $display("returned %0d, a=%0d", ok, c.a);
+            end
+        endmodule
+    )");
+    CHECK(run.out == "returned 0, a=0\n");
+    CHECK(!run.err.empty());
+}
+
 // An enum whose named constants all hold x or z has no value to give a random variable (LRM 18.3,
 // 18.4.2): randomize leaves it alone, and a constraint reads it as a state value. The x that
 // `v == A` reads follows from state alone, so only a state term can discard it (LRM 18.5.12).
