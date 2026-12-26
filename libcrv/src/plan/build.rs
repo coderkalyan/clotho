@@ -11,6 +11,7 @@ use smallvec::SmallVec;
 
 use super::computed::{self, Computation, Needs};
 use super::direct::{Chain, Cuts, Unique};
+use super::window;
 use super::{Parts, Plan, Step, count_of, parts};
 use crate::model::{Expr, Model, Node, UnaryOperator};
 use crate::narrow::{DisjointSets, Group, Narrowed, comparison};
@@ -185,6 +186,7 @@ impl<'a> Builder<'a> {
             &self.items,
             &starts,
             rank,
+            window::find(self.model, self.narrowed, &self.group.evaluated),
             &mut self.needs,
         )
     }
@@ -286,7 +288,11 @@ impl<'a> Builder<'a> {
                 written.push(at);
                 steps.push(match (self.choices[at].take(), computations[at].take()) {
                     (parts, Some(computation)) => {
-                        self.operands += self.needs[at].len() + computation.path.len();
+                        self.operands += self.needs[at].len()
+                            + match &computation {
+                                Computation::Inversion(inversion) => inversion.path.len(),
+                                Computation::Window(_) => 1,
+                            };
                         Step::Compute {
                             variable: expr,
                             parts: parts.expect("a variable"),

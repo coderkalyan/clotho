@@ -24,6 +24,9 @@
 //!   different value or none, and every value with that product has one. So a
 //!   solution still comes from exactly one combination of choices, and `U` gets the
 //!   factor `2^k`.
+//! - A variable is also computed from a *window* (see [`window`]): it is chosen among
+//!   the `n` values from a lower bound on, where no solution has one past them, so
+//!   `U` gets the factor `n` in place of the number of its values.
 //! - The try then accepts the combination exactly if it is a solution, which depends
 //!   on the chosen values and nothing else: a computed value has to be one of the
 //!   variable's values, and every check is made. So each solution comes out of a try
@@ -45,11 +48,12 @@ mod computed;
 mod direct;
 pub(crate) mod split;
 pub(crate) mod weight;
+mod window;
 
 use smallvec::{SmallVec, smallvec};
 
 use self::build::Builder;
-use self::computed::Computation;
+use self::computed::{Computation, Inversion};
 use self::direct::{Chain, Cuts, Unique};
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model};
@@ -161,7 +165,12 @@ impl Plan {
                     parts,
                     computation,
                 } => {
-                    let found = invert(model, computation, buffer, choose);
+                    let found = match computation {
+                        Computation::Inversion(inversion) => {
+                            invert(model, inversion, buffer, choose)
+                        }
+                        Computation::Window(window) => window.draw(buffer, choose),
+                    };
                     let Some(value) = found.filter(|&value| holds(parts, value)) else {
                         return false;
                     };
@@ -219,9 +228,12 @@ impl Plan {
                 Step::Unique(unique) => factors.extend(unique.bounds()),
                 Step::Cuts(cuts) => factors.extend(cuts.factors()),
                 Step::Chain(chain) => factors.extend(chain.factors()),
-                Step::Compute { computation, .. } => {
-                    factors.extend(computation.factor.map(|k| 1 << k));
-                }
+                Step::Compute { computation, .. } => match computation {
+                    Computation::Inversion(inversion) => {
+                        factors.extend(inversion.factor.map(|k| 1 << k));
+                    }
+                    Computation::Window(window) => factors.push(window.count),
+                },
                 Step::Evaluate { .. } => {}
             }
             factors
@@ -266,17 +278,17 @@ fn part_of(parts: &Parts, value: u64) -> usize {
     parts.partition_point(|(set, _)| set.max() < Some(value))
 }
 
-/// The value that inverting the nodes of `computation` gives, or `None` if the try
+/// The value that inverting the nodes of `inversion` gives, or `None` if the try
 /// misses.
 fn invert(
     model: &Model,
-    computation: &Computation,
+    inversion: &Inversion,
     buffer: &[Option<u64>],
     choose: &mut impl Choose,
 ) -> Option<u64> {
-    let mut value = computation.value;
-    let mut path = computation.path.iter();
-    if let Some(k) = computation.factor {
+    let mut value = inversion.value;
+    let mut path = inversion.path.iter();
+    if let Some(k) = inversion.factor {
         let &(expr, position) = path.next().expect("a product");
         let other = model.node(expr).operands().nth(1 - position);
         let other = buffer[other.expect("two factors").index()]?;
@@ -290,7 +302,7 @@ fn invert(
         // Each choice of a factor is one of several, so only an operand that gives
         // it may be taken. An extension or a concatenation cuts bits off, which
         // would let several choices end in the same value.
-        if computation.factor.is_some() {
+        if inversion.factor.is_some() {
             let followed = node.operands().nth(position).expect("an operand");
             let again = evaluate(node, model.width(expr), &[], |each| {
                 if each == followed {

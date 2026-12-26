@@ -298,3 +298,34 @@ fn a_cycle_takes_the_whole_variable() {
     seen.sort_unstable();
     assert_eq!(seen, [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14]);
 }
+
+/// `r.end inside {[r.start : r.start + 63]}` for the fields of a packed structure:
+/// each field is a variable, so the window draws it, exactly and without a miss that
+/// matters.
+#[test]
+fn a_window_between_fields_is_drawn_exactly() {
+    let mut builder = ModelBuilder::new();
+    let block = builder.block();
+    let packed = builder.variable(width(64)).expr();
+    let start = read(&mut builder, packed, 0, 32);
+    let end = read(&mut builder, packed, 32, 32);
+    let above = builder.less_equal(start, end);
+    builder.constraint(block, above);
+    let most = builder.constant(width(32), 63);
+    let last = builder.add(start, most);
+    let below = builder.less_equal(end, last);
+    builder.constraint(block, below);
+    let model = builder.finish();
+    let draws = 6_400;
+    let mut offsets = [0u32; 64];
+    for (solution, count) in counts(&model, draws) {
+        let (start, end) = (solution[0] & 0xffff_ffff, solution[0] >> 32);
+        assert!(start <= end && end - start <= 63, "{start} {end}");
+        offsets[(end - start) as usize] += count as u32;
+    }
+    // Each offset has about 100 draws, with a standard deviation of 10.
+    assert!(
+        offsets.iter().all(|&n| (50..=150).contains(&n)),
+        "{offsets:?}"
+    );
+}
