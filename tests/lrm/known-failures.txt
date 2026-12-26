@@ -1100,7 +1100,6 @@ refused "random_variables_and_randomize/object_handle_inactive" TODO: Constraint
 refused "random_variables_and_randomize/object_ring" TODO: Constraints across objects
 refused "random_variables_and_randomize/rand_range" TODO: Inline constraints
 refused "random_variables_and_randomize/rand_real" TODO: rand real, and TODO: Constraint blocks
-refused "random_variables_and_randomize/rand_spread_dynamic" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/rand_uniform_real" TODO: rand real
 refused "random_variables_and_randomize/randc_array" #139 `randc` on an array property
 refused "random_variables_and_randomize/randc_constrained_cycle" TODO: Constraint blocks

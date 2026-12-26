@@ -207,10 +207,26 @@ Lowerer::RandPlaces Lowerer::rand_places(const RandProp&  p,
 // unpacked struct (LRM 18.4) needs an element walk the fixed-array case does
 // statically. Both callers (a class property, `std::randomize`) refuse at
 // compile time.
-const char* Lowerer::rand_type_unsupported(const slang::ast::Type& ty) {
+// The element type of a dynamic array or queue, or null.
+static const slang::ast::Type* resizable_element(const slang::ast::Type& ct) {
+    if (const auto* dynamic = ct.as_if<slang::ast::DynamicArrayType>()) {
+        return &dynamic->elementType.getCanonicalType();
+    }
+    const auto* queue = ct.as_if<slang::ast::QueueType>();
+    return queue != nullptr ? &queue->elementType.getCanonicalType() : nullptr;
+}
+
+const char* Lowerer::rand_type_unsupported(const slang::ast::Type& ty, bool whole) {
     const slang::ast::Type& ct = ty.getCanonicalType();
     if (const auto* array = ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
-        return rand_type_unsupported(array->elementType);
+        return rand_type_unsupported(array->elementType, false);
+    }
+    if (const slang::ast::Type* element = resizable_element(ct)) {
+        // TODO(#182): one inside another type, and elements that are not singular.
+        if (whole && (element->isIntegral() || element->isClass())) {
+            return nullptr;
+        }
+        return "rand dynamic arrays and queues of this kind are not supported";
     }
     if (const auto* st = ct.as_if<slang::ast::UnpackedStructType>()) {
         for (const slang::ast::FieldSymbol& f : st->membersOfType<slang::ast::FieldSymbol>()) {
@@ -221,7 +237,7 @@ const char* Lowerer::rand_type_unsupported(const slang::ast::Type& ty) {
             if (f.randMode == slang::ast::RandMode::RandC) {
                 return "randc members of a structure are not supported";
             }
-            if (const char* why = rand_type_unsupported(f.getType())) {
+            if (const char* why = rand_type_unsupported(f.getType(), false)) {
                 return why;
             }
         }
@@ -2145,14 +2161,18 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // Whether element `k` of `p` is random, as a 64-bit 1 or 0.
     const auto element_random = [&](const RandProp& p, const Random& r, ir::Index k) {
         const RandPlaces places = rand_places(p, rd, *block, class_ref, b, l);
-        const ir::Index  bit    = b.binary(hir::Inst::Tag::Add, word(places.mode_bit), k, l);
+        // A dynamic array or queue has one mode for all its elements.
+        const ir::Index bit = rand_shape(p.sym->getType()).dynamic()
+                                ? word(places.mode_bit)
+                                : b.binary(hir::Inst::Tag::Add, word(places.mode_bit), k, l);
         return in_call(p, r, get_mode(mode_at(places.modes, places.mode_words, bit, b, l), b, l));
     };
     // Whether any element of `p` is.
     const auto active = [&](const RandProp& p, const Random& r) {
         const RandPlaces places = rand_places(p, rd, *block, class_ref, b, l);
-        const uint64_t   count  = rand_shape(p.sym->getType()).count;
-        if (count == 1) {
+        const RandShape  shape  = rand_shape(p.sym->getType());
+        const uint64_t   count  = shape.count;
+        if (count == 1 || shape.dynamic()) {
             return in_call(p, r, get_mode(mode_at(places.modes, places.mode_words, word(places.mode_bit), b, l), b, l));
         }
         // An array starts a word of its own, and the bit of the array as a whole is
@@ -2291,7 +2311,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                       RandLeaves::Handles,
                       [&](ir::Place elem, ir::Index element, const slang::ast::Type&) {
                           ir::Index handle = b.load(elem, l);
-                          if (!shape.plain()) {
+                          if (!shape.plain() && !shape.dynamic()) {
                               handle = b.select(is_nonzero(element_random(p, random, element)), handle, word(0), l);
                           }
                           when(is_nonzero(handle), [&] {
@@ -2384,6 +2404,10 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                                 };
                                 b.rand_ctl(ir::RandOp::CrvActive, args, l);
                             };
+                            // No constraint reads a dynamic array or queue.
+                            if (shape.dynamic()) {
+                                continue;
+                            }
                             if (shape.count == 1) {
                                 report(word(0), element_random(p, random, word(0)));
                                 continue;
@@ -2447,7 +2471,8 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 // Elements that no constraint reads are drawn.
                 if (variables.empty() || std::ranges::any_of(variables, [](const auto& v) { return !v; })) {
                     const auto only = [&](ir::Index k) { return element_random(*p, random, k); };
-                    const bool array = !rand_shape(p->sym->getType()).plain();
+                    const RandShape shape = rand_shape(p->sym->getType());
+                    const bool      array = !shape.plain() && !shape.dynamic();
                     emit_rand_assign(*p,
                                      rd,
                                      *block,
@@ -2558,6 +2583,10 @@ const Lowerer::RandShape::Group& Lowerer::RandShape::group_of(uint64_t k) const 
 
 void Lowerer::RandShape::add(const slang::ast::Type& ty, std::vector<Step>& path) {
     const slang::ast::Type& ct = ty.getCanonicalType();
+    if (const slang::ast::Type* element = resizable_element(ct); element != nullptr && path.empty()) {
+        groups.push_back({ .leaf = element, .count = 0, .path = { { .type = &ct, .dynamic = true } } });
+        return;
+    }
     if (const auto* array = ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
         path.push_back({ .type = &ct, .lower = array->range.lower(), .width = array->range.width() });
         add(array->elementType, path);
@@ -2632,6 +2661,10 @@ ir::Place Lowerer::rand_element(ir::Place               lv,
             lv = b.member_select(lv, s.member->fieldIndex, lower_type(*s.type), l);
             continue;
         }
+        if (s.dynamic) {
+            lv = b.elem_select(lv, b.convert(j, make_int_type(32, false), false, l), lower_type(*s.type), l);
+            continue;
+        }
         const ir::Index at = b.binary(hir::Inst::Tag::Add,
                                       b.binary(hir::Inst::Tag::UDiv, j, word(s.stride), l),
                                       word(static_cast<uint64_t>(static_cast<int64_t>(s.lower))),
@@ -2663,9 +2696,14 @@ void Lowerer::for_each_rand_element(ir::Place         lv,
         }
         const TempCell at = make_temp_cell(u64, "rand_element");
         b.assign(at.lv(b, l), iconst(u64, 0, b, l), l);
+        const std::optional<TempCell> size =
+          shape.dynamic() ? std::optional(make_temp_cell(u64, "rand_size")) : std::nullopt;
+        if (size) {
+            b.assign(size->lv(b, l), b.convert(b.container_size(lv, l), u64, false, l), l);
+        }
         b.open_region();
-        const ir::Index more =
-          b.binary(hir::Inst::Tag::ULt, b.load(at.lv(b, l), l), iconst(u64, group.count, b, l), l);
+        const ir::Index bound = size ? b.load(size->lv(b, l), l) : iconst(u64, group.count, b, l);
+        const ir::Index more  = b.binary(hir::Inst::Tag::ULt, b.load(at.lv(b, l), l), bound, l);
         const ir::ExtraSlice cond = b.close_region();
         b.open_region();
         const ir::Index j = b.load(at.lv(b, l), l);
@@ -2692,13 +2730,15 @@ void Lowerer::for_rand_element_at(ir::Place         lv,
         if (group.leaf->isClass() != (which == RandLeaves::Handles)) {
             continue;
         }
-        const ir::Index j = b.binary(hir::Inst::Tag::Sub, k, iconst(u64, group.base, b, l), l);
+        const ir::Index j     = b.binary(hir::Inst::Tag::Sub, k, iconst(u64, group.base, b, l), l);
+        const ir::Index bound = shape.dynamic() ? b.convert(b.container_size(lv, l), u64, false, l)
+                                                : iconst(u64, group.count, b, l);
         b.open_region();
         act(rand_element(lv, group, j, b, l), k, *group.leaf);
         const ir::ExtraSlice then_region = b.close_region();
         b.open_region();
         const ir::ExtraSlice else_region = b.close_region();
-        b.cond(b.binary(hir::Inst::Tag::ULt, j, iconst(u64, group.count, b, l), l), then_region, else_region, l);
+        b.cond(b.binary(hir::Inst::Tag::ULt, j, bound, l), then_region, else_region, l);
     }
 }
 
@@ -3342,6 +3382,9 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
         if (matches) {
             selected.push_back(&group);
         }
+    }
+    if (!selects.empty() && shape.dynamic()) {
+        unsupported("rand_mode on an element of a dynamic array or queue is not supported yet");
     }
     if ((selected.empty() && !selects.empty()) || target->kind == ExpressionKind::RangeSelect) {
         unsupported("rand_mode is supported on a rand variable, its elements and its rand members only");

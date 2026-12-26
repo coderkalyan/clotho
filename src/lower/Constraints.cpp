@@ -826,6 +826,17 @@ private:
                                  name == "$left" || name == "$right" || name == "$low" || name == "$high" ||
                                  name == "$dimensions" || name == "size" || name == "num" || name == "exists" ||
                                  name == "len";
+              // A constraint on the size makes it random (LRM 18.4), also that of an array of
+              // handles, which is otherwise state.
+              if (name == "size" && !n.arguments().empty()) {
+                  const slang::ast::Symbol* array = n.arguments()[0]->getSymbolReference();
+                  const auto*               prop =
+                    array != nullptr ? array->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
+                  if (prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
+                      Lowerer::rand_shape(prop->getType()).dynamic()) {
+                      refuse(n, "a constraint on the size of a rand dynamic array or queue is not supported");
+                  }
+              }
               if (n.isSystemCall() && (bits || (query && !reads_random(n)))) {
                   v.visitDefault(n);
                   return;

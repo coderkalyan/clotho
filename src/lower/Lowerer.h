@@ -2103,7 +2103,9 @@ private:
                              uint32_t                               ordinal,
                              uint32_t                               mode_bit);
 
-    static const char* rand_type_unsupported(const slang::ast::Type& ty);
+    // Why a random variable of type `ty` is not supported, or null. `whole` is that of
+    // the type of a variable itself.
+    static const char* rand_type_unsupported(const slang::ast::Type& ty, bool whole = true);
 
     const char* randc_unsupported(const slang::ast::Type& ty);
 
@@ -6803,6 +6805,9 @@ private:
             int32_t                        lower  = 0;
             uint32_t                       width  = 0;
             uint64_t                       stride = 1; // Elements of the group in each of its elements.
+            // The dimension of a dynamic array or queue, whose width and elements are
+            // those it has when the call reaches it.
+            bool dynamic = false;
 
             // The elements of the lower indices: the number of the first element at
             // `index`, counted within what the steps before this one select.
@@ -6818,7 +6823,10 @@ private:
         std::vector<Group> groups;
 
         // Whether the variable is its one element.
-        bool         plain() const { return groups.size() == 1 && groups.front().path.empty(); }
+        bool plain() const { return groups.size() == 1 && groups.front().path.empty(); }
+        // Whether the variable is a dynamic array or queue, whose elements are counted
+        // when a call reaches it; `count` is 0 then.
+        bool dynamic() const { return !plain() && !groups.empty() && groups.front().path.front().dynamic; }
         bool         has_handles() const;
         bool         has_values() const;
         const Group& group_of(uint64_t k) const;
