@@ -81,7 +81,7 @@
 //! ```
 //!
 //! A call can solve several models together, a [`Part`] for each, in which a variable
-//! can be one of an earlier part ([`Link`]): the constraints of `randomize() with`
+//! can be one of an earlier part or an earlier one of its own ([`Link`]): the constraints of `randomize() with`
 //! are a model of their own.
 
 mod budget;

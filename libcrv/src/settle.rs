@@ -15,7 +15,7 @@
 
 use crate::evaluate::evaluate_state;
 use crate::model::{ConstraintId, Expr, Model, Node};
-use crate::request::{Request, Value};
+use crate::request::Value;
 use crate::solver::SolveError;
 
 /// Why [`settle_within`] fails: the first enabled constraint whose evaluation is an
@@ -83,28 +83,6 @@ pub(crate) fn settle_within(
     }
     constraints.extend_from_slice(within.declared);
     Ok((!is_false).then_some(Open { constraints }))
-}
-
-/// Panics unless there is one value per variable, each known value fits its variable,
-/// and there is one flag per block.
-pub(crate) fn check(model: &Model, request: Request) {
-    let variables = model.variables();
-    assert_eq!(
-        request.values.len(),
-        variables.len(),
-        "wrong number of values"
-    );
-    for (number, (&expr, &value)) in variables.iter().zip(request.values).enumerate() {
-        if let Value::Known(value) = value {
-            let fits = value <= model.width(expr).max_value();
-            assert!(fits, "value {value} of variable {number} does not fit");
-        }
-    }
-    assert_eq!(
-        request.enabled.len(),
-        model.blocks(),
-        "wrong number of enable flags"
-    );
 }
 
 /// Writes into `values` the value of each of `expressions`, which are ascending with

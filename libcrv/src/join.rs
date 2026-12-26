@@ -56,7 +56,12 @@ fn check<'a>(
     let ascending = links
         .windows(2)
         .all(|two| two[0].variable < two[1].variable);
-    assert!(ascending, "links are not in ascending order of variable");
+    // The number of the part in the call.
+    let number = earlier.len();
+    assert!(
+        ascending,
+        "the links of part {number} are not in ascending order of variable"
+    );
     for &Link {
         variable,
         part,
@@ -65,18 +70,19 @@ fn check<'a>(
     {
         assert!(
             part < earlier.len() || part == earlier.len() && other < variable,
-            "a link to part {part}, not to an earlier part or an earlier variable of its own"
+            "a link of part {number} to part {part}, not to an earlier part or an earlier \
+             variable of its own"
         );
         let target = earlier.get(part).map_or(model, |to| model_of(to.model));
         let (from, to) = (model.variables(), target.variables());
         assert!(
             variable < from.len() && other < to.len(),
-            "a link from or to a variable that does not exist"
+            "a link of part {number} from or to a variable that does not exist"
         );
         let (from, to) = (model.width(from[variable]), target.width(to[other]));
         assert!(
             from == to,
-            "a link between widths {} and {}",
+            "a link of part {number} between widths {} and {}",
             from.bits(),
             to.bits()
         );
@@ -88,19 +94,19 @@ impl ModelBuilder {
     /// Variable `n` of it becomes variable `same(n, earlier)` here, which has to have
     /// its width, or else a new one; `earlier` is what the variables before `n` became.
     /// Returns the variable that each became.
-    pub(crate) fn append(
+    fn append(
         &mut self,
         model: &Model,
         mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
     ) -> Vec<usize> {
-        let first_block = self.model.blocks;
-        self.model.blocks += model.blocks;
-        let mut variables = Vec::with_capacity(model.variables.len());
-        let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes.len());
-        for (node, width) in &model.nodes {
+        let first_block = self.model.blocks();
+        self.add_blocks(model.blocks());
+        let mut variables = Vec::with_capacity(model.variables().len());
+        let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes().len());
+        for (node, width) in model.nodes() {
             let expr = if let Node::Variable(number) = *node {
                 let (number, expr) = match same(number, &variables) {
-                    Some(there) => (there, self.model.variables[there]),
+                    Some(there) => (there, self.model.variables()[there]),
                     None => {
                         let new = self.variable(*width);
                         (new.index(), new.expr())
@@ -113,14 +119,14 @@ impl ModelBuilder {
             };
             exprs.push(expr);
         }
-        let declared = model.declared.iter();
+        let declared = model.declared().iter();
         let declared = declared.map(|&(number, inside)| (variables[number], exprs[inside.index()]));
         self.model.declared.extend(declared);
         self.model.declared.sort_by_key(|&(number, _)| number);
-        let constraints = model.constraints.iter();
-        let constraints = constraints
-            .map(|&(expr, BlockId(block))| (exprs[expr.index()], BlockId(first_block + block)));
-        self.model.constraints.extend(constraints);
+        for (id, expr) in model.constraints() {
+            let block = BlockId(first_block + model.block(id).index());
+            self.constraint(block, exprs[expr.index()]);
+        }
         variables
     }
 }
