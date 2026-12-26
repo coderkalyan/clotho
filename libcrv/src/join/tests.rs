@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: MIT
+
+//! Calls of several parts, against the reference on the one model that the parts are
+//! a split of.
+
+// `variable_in` takes a list of ranges, also of one.
+#![allow(clippy::single_range_in_vec_init)]
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+use super::*;
+use crate::model::{ConstraintId, Expr, Node};
+use crate::reference::for_seeds;
+use crate::reference::{Answer, Problem, SplitMix64, answer, operands, state_value};
+use crate::request::{ModelId, Request, Value};
+use crate::solver::{SolveError, Solver};
+use crate::width::Width;
+
+/// One part of a split problem.
+struct Side {
+    model: Model,
+    /// The number in the problem of each variable of the model.
+    variables: Vec<usize>,
+    /// The number in the problem of each constraint of the model.
+    constraints: Vec<ConstraintId>,
+    values: Vec<Value>,
+    links: Vec<Link>,
+}
+
+/// A problem in two parts: each constraint goes to one, a variable that
+/// both use is linked, and a declaration of such a variable goes to either or both.
+fn split(problem: &Problem, seed: u64) -> [Side; 2] {
+    let model = &problem.model;
+    let mut random = SplitMix64(seed);
+    let mut side_of = Vec::new();
+    for _ in model.constraints() {
+        side_of.push(random.next() % 2);
+    }
+    let mut used = [0, 1].map(|side| {
+        let mut used = vec![false; model.nodes().len()];
+        for (id, expr) in model.constraints() {
+            used[expr.index()] |= side_of[id.index()] == side;
+        }
+        for at in (0..used.len()).rev() {
+            if used[at] {
+                for operand in operands(&model.nodes()[at].0) {
+                    used[operand.index()] = true;
+                }
+            }
+        }
+        used
+    });
+    for &variable in model.variables() {
+        let at = variable.index();
+        if !used[0][at] && !used[1][at] {
+            used[(random.next() % 2) as usize][at] = true;
+        }
+    }
+    let declarations: Vec<[bool; 2]> = (model.declared().iter())
+        .map(|&(number, _)| {
+            let at = model.variables()[number].index();
+            match (used[0][at], used[1][at]) {
+                (true, true) => {
+                    [[true, false], [false, true], [true, true]][(random.next() % 3) as usize]
+                }
+                (first, second) => [first, second],
+            }
+        })
+        .collect();
+    let mut sides = [0, 1].map(|side| {
+        let mut builder = ModelBuilder::new();
+        let blocks: Vec<_> = (0..model.blocks()).map(|_| builder.block()).collect();
+        let mut exprs: Vec<Option<Expr>> = vec![None; model.nodes().len()];
+        let mut variables = Vec::new();
+        for (at, (node, width)) in model.nodes().iter().enumerate() {
+            // A declaration is made with its variable, below.
+            if !used[side][at] {
+                continue;
+            }
+            let expr = match *node {
+                Node::Variable(number) => {
+                    variables.push(number);
+                    builder.variable(*width).expr()
+                }
+                _ => {
+                    let node = node.map_operands(|each| exprs[each.index()].expect("used"));
+                    builder.rebuild(&node, *width)
+                }
+            };
+            exprs[at] = Some(expr);
+        }
+        for (&(number, inside), sides) in model.declared().iter().zip(&declarations) {
+            if !sides[side] {
+                continue;
+            }
+            let here = variables.iter().position(|&each| each == number);
+            let here = here.expect("declared where it is used");
+            let value = exprs[model.variables()[number].index()].expect("used");
+            let mut node = model.node(inside).clone();
+            let Node::Inside { value: of, .. } = &mut node else {
+                panic!("a declaration is an `inside`");
+            };
+            *of = value;
+            let inside = builder.rebuild(&node, Width::BOOLEAN);
+            assert!(builder.declare(here, inside));
+        }
+        let mut constraints = Vec::new();
+        for (id, expr) in model.constraints() {
+            if side_of[id.index()] != side as u64 {
+                continue;
+            }
+            let at = |expr: Expr| exprs[expr.index()].expect("used");
+            let block = blocks[model.block(id).index()];
+            builder.constraint(block, at(expr));
+            constraints.push(id);
+        }
+        let values = variables.iter().map(|&number| problem.values[number]);
+        Side {
+            values: values.collect(),
+            model: builder.finish(),
+            variables,
+            constraints,
+            links: Vec::new(),
+        }
+    });
+    let [first, second] = &mut sides;
+    for (variable, number) in second.variables.iter().enumerate() {
+        if let Some(other) = first.variables.iter().position(|each| each == number) {
+            second.links.push(Link {
+                variable,
+                part: 0,
+                other,
+            });
+            // What a linked variable says about itself is ignored.
+            second.values[variable] = Value::Error;
+        }
+    }
+    sides
+}
+
+/// The parts of a call of `sides`, whose models are `ids`.
+fn parts<'a>(sides: &'a [Side; 2], ids: [ModelId; 2], enabled: &'a [bool]) -> [Part<'a>; 2] {
+    [0, 1].map(|side| Part {
+        model: ids[side],
+        values: &sides[side].values,
+        enabled,
+        links: &sides[side].links,
+    })
+}
+
+/// A solver that has the models of `sides`.
+fn solver_of(sides: &[Side; 2]) -> (Solver, [ModelId; 2]) {
+    let mut solver = Solver::new();
+    let ids = [0, 1].map(|side| solver.add(sides[side].model.clone()));
+    (solver, ids)
+}
+
+fn call(solver: &mut Solver, parts: &[Part], seed: u64) -> Result<Option<Vec<u64>>, SolveError> {
+    let mut generator = SplitMix64(seed);
+    let mut random = move || generator.next();
+    solver
+        .solve(parts, &mut random)
+        .map(|values| values.map(|values| values.to_vec()))
+}
+
+/// The values of all variables of `joined` for a solution of its model.
+fn flat(joined: &Joined, solution: &[u64]) -> Vec<u64> {
+    joined.variables.iter().map(|&n| solution[n]).collect()
+}
+
+#[test]
+fn split_problems_have_the_solutions_of_the_whole() {
+    let count = || AtomicUsize::new(0);
+    let [invalid, disabled] = [(); 2].map(|()| [count(), count()]);
+    let [links, without] = [(); 2].map(|()| count());
+    for_seeds(0..1000, |seed| {
+        let problem = Problem::generate(seed);
+        let sides = split(&problem, seed);
+        let description = &problem.description;
+        let whole = &problem.model;
+        links.fetch_add(sides[1].links.len(), Relaxed);
+        for (side, count) in sides.iter().zip(&disabled) {
+            let mut blocks = side.constraints.iter().map(|&id| whole.block(id));
+            let any = blocks.any(|block| !problem.enabled[block.index()]);
+            count.fetch_add(usize::from(any), Relaxed);
+        }
+
+        // The first invalid constraint in the order of the parts.
+        let error = sides.iter().enumerate().find_map(|(part, side)| {
+            let at = side.constraints.iter().position(|&id| {
+                let (_, expr) = whole.constraints().nth(id.index()).expect("a constraint");
+                problem.enabled[whole.block(id).index()]
+                    && state_value(whole, &problem.values, expr) == Value::Error
+            });
+            at.map(|constraint| (part, constraint))
+        });
+        // The solutions of the whole, as the parts give them.
+        let expected = match answer(whole, problem.request()) {
+            Answer::Invalid(_) => None,
+            Answer::Solutions(solutions) => {
+                let numbers = sides.iter().flat_map(|side| &side.variables);
+                let numbers: Vec<usize> = numbers.copied().collect();
+                let mut solutions: Vec<Vec<u64>> = (solutions.iter())
+                    .map(|solution| numbers.iter().map(|&n| solution[n]).collect())
+                    .collect();
+                solutions.sort();
+                Some(solutions)
+            }
+        };
+        assert_eq!(error.is_some(), expected.is_none(), "{description}");
+
+        let (mut solver, ids) = solver_of(&sides);
+        let enabled = [&problem.enabled[..], &problem.enabled[..]].concat();
+        let call_parts = parts(&sides, ids, &problem.enabled);
+        if let Some(expected) = &expected {
+            // The joined model has exactly these solutions.
+            let models = sides.each_ref().map(|side| side.model.clone());
+            let call_parts = parts(&sides, [ModelId(0), ModelId(1)], &problem.enabled);
+            let joined = join(|id: ModelId| &models[id.index()], &call_parts);
+            let mut values = Vec::new();
+            let all = sides.iter().flat_map(|side| &side.values);
+            for (&number, &value) in joined.variables.iter().zip(all) {
+                if number == values.len() {
+                    values.push(value);
+                }
+            }
+            let request = Request {
+                values: &values,
+                enabled: &enabled,
+            };
+            let Answer::Solutions(solutions) = answer(&joined.model, request) else {
+                panic!("the joined model is invalid\n{description}");
+            };
+            let mut solutions: Vec<_> = solutions.iter().map(|s| flat(&joined, s)).collect();
+            solutions.sort();
+            assert_eq!(&solutions, expected, "{description}");
+            without.fetch_add(usize::from(expected.is_empty()), Relaxed);
+        }
+        for draw in 0..3 {
+            let result = call(&mut solver, &call_parts, draw);
+            match (&result, &expected) {
+                (Err(SolveError::InvalidConstraint { part, constraint }), None) => {
+                    let found = (*part, constraint.index());
+                    assert_eq!(Some(found), error, "{description}");
+                    invalid[*part].fetch_add(1, Relaxed);
+                }
+                (Ok(None), Some(solutions)) => {
+                    assert!(solutions.is_empty(), "there are solutions\n{description}");
+                }
+                (Ok(Some(values)), Some(solutions)) => {
+                    assert!(
+                        solutions.contains(values),
+                        "{values:?} is no solution\n{description}"
+                    );
+                }
+                (Err(SolveError::LimitReached), Some(solutions)) if solutions.is_empty() => {}
+                _ => panic!("{result:?} where {expected:?}\n{description}"),
+            }
+        }
+    });
+    let [invalid, disabled] = [invalid, disabled].map(|sides| sides.map(AtomicUsize::into_inner));
+    let [links, without] = [links, without].map(AtomicUsize::into_inner);
+    // Otherwise the problems would say little about parts.
+    assert!(links > 500, "{links} links");
+    assert!(invalid.iter().all(|&count| count > 50), "{invalid:?}");
+    assert!(disabled.iter().all(|&count| count > 50), "{disabled:?}");
+    assert!(without > 50, "{without} without solution");
+}
+
+fn width(bits: u32) -> Width {
+    Width::new(bits).expect("a width from 1 to 64 bits")
+}
+
+/// Two objects of one class that share a `static` variable, and an inline constraint
+/// on the variables of both, which also links to the second what that links to the
+/// first. Declared values of either declaration apply.
+#[test]
+fn several_parts_share_variables() {
+    let byte = width(8);
+    // shared in 1..=20; own > shared
+    let mut m = ModelBuilder::new();
+    let shared = m.variable_in(byte, &[1..=20]).expr();
+    let own = m.variable(byte).expr();
+    let above = m.less(shared, own);
+    let block = m.block();
+    m.constraint(block, above);
+    let class = m.finish();
+    // shared in 15..=30; first + 1 == second
+    let mut m = ModelBuilder::new();
+    m.variable_in(byte, &[15..=30]);
+    let [first, second] = [(); 2].map(|()| m.variable(byte).expr());
+    let one = m.constant(byte, 1);
+    let next = m.add(first, one);
+    let equal = m.equal(next, second);
+    let block = m.block();
+    m.constraint(block, equal);
+    let inline = m.finish();
+
+    let mut solver = Solver::new();
+    let class = solver.add(class);
+    let inline = solver.add(inline);
+    let link = |variable, part, other| Link {
+        variable,
+        part,
+        other,
+    };
+    let second_links = [link(0, 0, 0)];
+    let inline_links = [link(0, 1, 0), link(1, 0, 1), link(2, 1, 1)];
+    let values = [Value::Random; 3];
+    let part = |model, count, links| Part {
+        model,
+        values: &values[..count],
+        enabled: &[true],
+        links,
+    };
+    let call_parts = [
+        part(class, 2, &[][..]),
+        part(class, 2, &second_links),
+        part(inline, 3, &inline_links),
+    ];
+    for seed in 0..100 {
+        let values = call(&mut solver, &call_parts, seed).unwrap().unwrap();
+        let [s, a, t, b, u, first, second] = values[..] else {
+            panic!("seven values, not {values:?}");
+        };
+        assert!(s == t && t == u && (15..=20).contains(&s), "{values:?}");
+        assert!(a > s && b > s, "{values:?}");
+        assert!(a == first && b == second && a + 1 == b, "{values:?}");
+    }
+}
+
+/// Two handles of one part that refer to one object, the second also to an object of
+/// an earlier part: the three are one variable, with the constraints of each.
+#[test]
+fn variables_of_one_part_can_be_the_same() {
+    let byte = width(8);
+    let mut m = ModelBuilder::new();
+    let own = m.variable_in(byte, &[10..=30]).expr();
+    let twenty = m.constant(byte, 20);
+    let below = m.less(own, twenty);
+    let block = m.block();
+    m.constraint(block, below);
+    let object = m.finish();
+    // p.x, q.x, y: p.x + q.x == y, q.x > 17
+    let mut m = ModelBuilder::new();
+    let [p, q, y] = [(); 3].map(|()| m.variable(byte).expr());
+    let sum = m.add(p, q);
+    let equal = m.equal(sum, y);
+    let low = m.constant(byte, 17);
+    let above = m.less(low, q);
+    let block = m.block();
+    m.constraint(block, equal);
+    m.constraint(block, above);
+    let container = m.finish();
+
+    let mut solver = Solver::new();
+    let object = solver.add(object);
+    let container = solver.add(container);
+    let link = |variable, part, other| Link {
+        variable,
+        part,
+        other,
+    };
+    // Alone, q.x is p.x; with the object, p.x is its variable and q.x is p.x.
+    let alone = [link(1, 0, 0)];
+    let with_object = [link(0, 0, 0), link(1, 1, 0)];
+    let values = [Value::Random; 3];
+    let part = |model, count, links| Part {
+        model,
+        values: &values[..count],
+        enabled: &[true],
+        links,
+    };
+    for seed in 0..100 {
+        let values = call(&mut solver, &[part(container, 3, &alone)], seed);
+        let values = values.unwrap().unwrap();
+        let [p, q, y] = values[..] else {
+            panic!("three values, not {values:?}");
+        };
+        assert!(
+            p == q && q > 17 && y == p.wrapping_add(q) & 0xff,
+            "{values:?}"
+        );
+
+        let parts = [part(object, 1, &[][..]), part(container, 3, &with_object)];
+        let values = call(&mut solver, &parts, seed).unwrap().unwrap();
+        let [x, p, q, y] = values[..] else {
+            panic!("four values, not {values:?}");
+        };
+        assert!(
+            x == p && p == q && (18..20).contains(&q) && y == 2 * q,
+            "{values:?}"
+        );
+    }
+}
+
+/// A link to a later variable of its own part has no meaning.
+#[test]
+fn a_link_to_a_later_variable_of_the_same_part_panics() {
+    let mut m = ModelBuilder::new();
+    m.variable(width(8));
+    m.variable(width(8));
+    let mut solver = Solver::new();
+    let id = solver.add(m.finish());
+    let part = Part {
+        model: id,
+        values: &[Value::Random; 2],
+        enabled: &[],
+        links: &[Link {
+            variable: 0,
+            part: 0,
+            other: 1,
+        }],
+    };
+    let called = catch_unwind(AssertUnwindSafe(|| {
+        call(&mut solver, &[part], 0).unwrap();
+    }));
+    assert!(called.is_err());
+}
+
+#[test]
+fn wrong_parts_panic() {
+    let mut m = ModelBuilder::new();
+    m.variable(width(4));
+    m.variable(width(8));
+    m.block();
+    let mut solver = Solver::new();
+    let id = solver.add(m.finish());
+    let link = |variable, part, other| Link {
+        variable,
+        part,
+        other,
+    };
+    let two = [Value::Random; 2];
+    let good = Part {
+        model: id,
+        values: &two,
+        enabled: &[true],
+        links: &[],
+    };
+    let wrong: [(&str, &[Link]); 6] = [
+        ("its own part", &[link(0, 1, 0)]),
+        ("widths", &[link(0, 0, 1)]),
+        ("no such variable", &[link(2, 0, 0)]),
+        ("no such target", &[link(0, 0, 2)]),
+        ("twice", &[link(0, 0, 0), link(0, 0, 0)]),
+        ("descending", &[link(1, 0, 1), link(0, 0, 0)]),
+    ];
+    for (name, links) in wrong {
+        let second = Part { links, ..good };
+        let action = AssertUnwindSafe(|| call(&mut solver, &[good, second], 0));
+        assert!(catch_unwind(action).is_err(), "{name}");
+    }
+    // Too many values in one part and too few in another.
+    let three = [Value::Random; 3];
+    let one = [Value::Random; 1];
+    let parts = [
+        Part {
+            values: &three,
+            ..good
+        },
+        Part {
+            values: &one,
+            ..good
+        },
+    ];
+    let action = AssertUnwindSafe(|| call(&mut solver, &parts, 0));
+    assert!(catch_unwind(action).is_err(), "lengths");
+    let linked = [link(0, 0, 0)];
+    let parts = [Part {
+        links: &linked,
+        ..good
+    }];
+    let action = AssertUnwindSafe(|| call(&mut solver, &parts, 0));
+    assert!(catch_unwind(action).is_err(), "a link in the only part");
+    assert_eq!(call(&mut solver, &[], 0), Ok(Some(Vec::new())));
+    assert!(call(&mut solver, &[good, good], 0).unwrap().is_some());
+}

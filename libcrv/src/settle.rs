@@ -32,10 +32,13 @@ impl Unsettled {
         constraint.index()
     }
 
-    /// As [`SolveError`] says it.
+    /// As [`SolveError`] says it, in part 0.
     pub(crate) fn error(self) -> SolveError {
         let Unsettled::Constraint(constraint) = self;
-        SolveError::InvalidConstraint(constraint)
+        SolveError::InvalidConstraint {
+            part: 0,
+            constraint,
+        }
     }
 }
 

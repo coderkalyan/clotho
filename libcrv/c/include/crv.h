@@ -10,6 +10,44 @@
 #include <stdint.h>
 
 /**
+ * How a call ended.
+ */
+enum CrvStatus
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * There are values.
+   */
+  CRV_STATUS_SOLVED,
+  /**
+   * No values satisfy the constraints.
+   */
+  CRV_STATUS_NO_SOLUTION,
+  /**
+   * Evaluating a constraint fails whatever the random variables are.
+   */
+  CRV_STATUS_INVALID_CONSTRAINT,
+  /**
+   * No solution was found within the limit of work, and none was ruled out.
+   */
+  CRV_STATUS_LIMIT_REACHED,
+  /**
+   * The arguments do not fit the model, or the library failed. The solver can then
+   * only be freed; crv_solver_error says what happened.
+   */
+  CRV_STATUS_INTERNAL_ERROR,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum CrvStatus CrvStatus;
+#else
+typedef uint32_t CrvStatus;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * An operator with one operand.
  */
 enum CrvUnary
@@ -178,9 +216,43 @@ typedef uint32_t CrvResize;
 #endif // __cplusplus
 
 /**
+ * What a call says about a variable.
+ */
+enum CrvValueKind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * The solver chooses it.
+   */
+  CRV_VALUE_KIND_RANDOM,
+  /**
+   * It has the given value, which has to fit the width of the variable.
+   */
+  CRV_VALUE_KIND_KNOWN,
+  /**
+   * Evaluating it failed.
+   */
+  CRV_VALUE_KIND_ERROR,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum CrvValueKind CrvValueKind;
+#else
+typedef uint32_t CrvValueKind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * Makes a model. One thread at a time may use it.
  */
 typedef struct CrvBuilder CrvBuilder;
+
+/**
+ * A solver of the models it has been given. One thread at a time may use it.
+ */
+typedef struct CrvSolver CrvSolver;
 
 /**
  * Bytes owned by the caller, to be freed with crv_bytes_free. They are not
@@ -248,6 +320,111 @@ typedef struct {
    */
   int64_t last;
 } CrvSignedRange;
+
+/**
+ * One variable's part of a call.
+ */
+typedef struct {
+  /**
+   * A CrvValueKind.
+   */
+  uint32_t kind;
+  /**
+   * The value of a known variable; ignored otherwise.
+   */
+  uint64_t value;
+} CrvValue;
+
+/**
+ * Makes a variable of a part the same as one before it in the call: of an earlier
+ * part, as an inline constraint refers to a variable of the object, or of the same
+ * part, as two handles can turn out to refer to one object. Both have the same width.
+ *
+ * The two are one variable: the constraints and the declared values of both apply to
+ * it, its value in the call is that of the one before, and what the values say about
+ * the linked one is ignored.
+ */
+typedef struct {
+  /**
+   * The number of the variable in the part that has the link.
+   */
+  uint32_t variable;
+  /**
+   * The number of the part in the call, from 0: an earlier one, or that of the link
+   * itself, with `other` below `variable`.
+   */
+  uint32_t part;
+  /**
+   * The number of the variable in that part.
+   */
+  uint32_t other;
+} CrvLink;
+
+/**
+ * One of the models that a call solves together, with the call's values for it.
+ */
+typedef struct {
+  /**
+   * The number that crv_solver_add gave.
+   */
+  uint32_t model;
+  /**
+   * One element per variable, in the order they were made.
+   */
+  const CrvValue *values;
+  /**
+   * The number of elements of `values`.
+   */
+  size_t value_count;
+  /**
+   * One element per block, in the order they were made; the constraints of a
+   * block are in force if its element is not 0.
+   */
+  const uint8_t *enabled;
+  /**
+   * The number of elements of `enabled`.
+   */
+  size_t enabled_count;
+  /**
+   * The variables that are the same as variables of earlier parts, or as earlier
+   * variables of this one, at most one link for each, in ascending order of
+   * `variable`.
+   */
+  const CrvLink *links;
+  /**
+   * The number of elements of `links`.
+   */
+  size_t link_count;
+} CrvPart;
+
+/**
+ * The result of crv_solver_solve.
+ */
+typedef struct {
+  /**
+   * How the call ended.
+   */
+  CrvStatus status;
+  /**
+   * The number of the part with the invalid constraint, for that status.
+   */
+  uint32_t part;
+  /**
+   * The number of the invalid constraint in that part's model, for that status.
+   */
+  uint32_t constraint;
+  /**
+   * If solved, one value per variable of each part: those of the first part in the
+   * order they were made, then those of the second, and so on. A linked variable
+   * has the value of the one it is. Valid until the next call on the solver; null
+   * otherwise.
+   */
+  const uint64_t *values;
+  /**
+   * The number of elements of `values`.
+   */
+  size_t value_count;
+} CrvResult;
 
 #ifdef __cplusplus
 extern "C" {
@@ -459,6 +636,63 @@ CrvExpr crv_builder_sum(CrvBuilder *builder,
  * points to memory for a CrvBytes.
  */
 bool crv_builder_finish(CrvBuilder *builder, CrvBytes *out);
+
+/**
+ * A solver without models, or null if the library failed.
+ */
+CrvSolver *crv_solver_new(void);
+
+/**
+ * Gives the solver the model that crv_builder_finish gave these bytes for, and writes
+ * its number, from 0 in the order of these calls. Returns false, and writes nothing,
+ * if the solver cannot be used. Bytes that are not those of a model are a mistake of
+ * the caller and make it so; crv_solver_error says why.
+ *
+ * # Safety
+ *
+ * `solver` is null or from crv_solver_new, not yet freed and not in use. `bytes`
+ * points to `length` bytes and `model` to memory for a number.
+ */
+bool crv_solver_add(CrvSolver *solver, const uint8_t *bytes, size_t length, uint32_t *model);
+
+/**
+ * Frees a solver. Null is allowed.
+ *
+ * # Safety
+ *
+ * `solver` is null or from crv_solver_new, not yet freed and not in use.
+ */
+void crv_solver_free(CrvSolver *solver);
+
+/**
+ * Why the solver cannot be used, or null if it can. The text is valid until the
+ * solver is freed.
+ *
+ * # Safety
+ *
+ * `solver` is null or from crv_solver_new, not yet freed and not in use.
+ */
+const char *crv_solver_error(const CrvSolver *solver);
+
+/**
+ * Draws values that satisfy the enabled constraints of all parts together, all
+ * solutions equally likely. The parts and their arrays are read before the first call
+ * of `next_random`, which returns 64 uniform random bits. It must not unwind or use
+ * the solver.
+ *
+ * # Safety
+ *
+ * `solver` is null or from crv_solver_new, not yet freed and not in use. `parts`
+ * points to `part_count` parts, whose arrays have as many elements as their counts
+ * say. `next_random` may be called with `random_state`. `result` points to memory for
+ * a CrvResult.
+ */
+void crv_solver_solve(CrvSolver *solver,
+                      const CrvPart *parts,
+                      size_t part_count,
+                      uint64_t (*next_random)(void*),
+                      void *random_state,
+                      CrvResult *result);
 
 #ifdef __cplusplus
 }  // extern "C"

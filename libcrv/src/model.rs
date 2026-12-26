@@ -56,7 +56,7 @@ impl Variable {
 /// A group of constraints that a call enables or disables together, as
 /// `constraint_mode` does with a constraint block (18.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct BlockId(usize);
+pub struct BlockId(pub(crate) usize);
 
 impl BlockId {
     /// The number of the block, from 0 in the order the blocks were made.
@@ -68,7 +68,7 @@ impl BlockId {
 
 /// A constraint of a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ConstraintId(usize);
+pub struct ConstraintId(pub(crate) usize);
 
 impl ConstraintId {
     /// The number of the constraint, from 0 in the order the constraints were made.
@@ -285,19 +285,42 @@ impl Node {
     }
 }
 
+impl Node {
+    /// The node with `map` applied to each operand.
+    pub(crate) fn map_operands(&self, map: impl Fn(Expr) -> Expr) -> Node {
+        let mut node = self.clone();
+        match &mut node {
+            Node::Variable(_) | Node::Constant(_) => {}
+            Node::Unary { operand, .. } => *operand = map(*operand),
+            Node::Binary { left, right, .. } => (*left, *right) = (map(*left), map(*right)),
+            Node::Select {
+                condition,
+                then,
+                otherwise,
+            } => (*condition, *then, *otherwise) = (map(*condition), map(*then), map(*otherwise)),
+            Node::Inside { value, .. } => *value = map(*value),
+            Node::Table { index, .. } => *index = map(*index),
+            Node::Unique(operands) | Node::Sum(operands) => {
+                operands.iter_mut().for_each(|each| *each = map(*each));
+            }
+        }
+        node
+    }
+}
+
 /// The variables and constraints of a problem. It does not change and says nothing
 /// about how values are drawn.
 #[derive(Clone, Debug, Default)]
 pub struct Model {
     /// Each node with its width, operands before the nodes that use them.
-    nodes: Vec<(Node, Width)>,
-    variables: Vec<Expr>,
+    pub(crate) nodes: Vec<(Node, Width)>,
+    pub(crate) variables: Vec<Expr>,
     /// The number of each variable made with [`ModelBuilder::variable_in`] and the
     /// Boolean that says whether it has one of its values, ascending.
-    declared: Vec<(usize, Expr)>,
-    constraints: Vec<(Expr, BlockId)>,
+    pub(crate) declared: Vec<(usize, Expr)>,
+    pub(crate) constraints: Vec<(Expr, BlockId)>,
     /// The number of blocks.
-    blocks: usize,
+    pub(crate) blocks: usize,
 }
 
 impl Model {
@@ -404,7 +427,7 @@ impl Model {
 /// [`select`](Self::select) say. A constraint holds only if it is defined and 1.
 #[derive(Default)]
 pub struct ModelBuilder {
-    model: Model,
+    pub(crate) model: Model,
     /// The expression of each node, so that equal nodes are shared. It is only looked
     /// up and never iterated, so nothing depends on hash order.
     shared: HashMap<(Node, Width), Expr>,
