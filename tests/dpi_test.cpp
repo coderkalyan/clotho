@@ -33,6 +33,30 @@ int dpi_oa_sum_int(const svOpenArrayHandle h) {
     return static_cast<int>(acc);
 }
 
+int dpi_oa_byte_sum(const svOpenArrayHandle h) {
+    int acc = 0;
+    for (int i = svLow(h, 1); i <= svHigh(h, 1); ++i) {
+        acc += *static_cast<signed char*>(svGetArrElemPtr1(h, i));
+    }
+    return acc;
+}
+
+int dpi_oa_short_sum(const svOpenArrayHandle h) {
+    int acc = 0;
+    for (int i = svLow(h, 1); i <= svHigh(h, 1); ++i) {
+        acc += *static_cast<short*>(svGetArrElemPtr1(h, i));
+    }
+    return acc;
+}
+
+long long dpi_oa_long_sum(const svOpenArrayHandle h) {
+    long long acc = 0;
+    for (int i = svLow(h, 1); i <= svHigh(h, 1); ++i) {
+        acc += *static_cast<long long*>(svGetArrElemPtr1(h, i));
+    }
+    return acc;
+}
+
 // Marshalled logic[7:0] elements: OR-reduce the aval and bval planes so the caller
 // can assert x/z survived the aval/bval marshal. Returns (bval_or << 8) | aval_or.
 int dpi_oa_logic_planes(const svOpenArrayHandle h) {
@@ -1460,4 +1484,49 @@ TEST_CASE("DPI import: large context and slice open arrays do not overflow the s
           initial $display("%0d %0d", load_slice(), load_int_slice());
         endmodule)";
     CHECK(run_capture(slice_src) == "4194303 156\n");
+}
+
+// LRM 7.7: a queue may be passed to an `input` or `inout` DPI open-array formal for
+// every element type dynamic arrays support, in element order, including empty and
+// wrapped queues. `output` remains illegal.
+TEST_CASE("DPI import: queue as input and inout open array") {
+    constexpr std::string_view src = R"(
+        module m;
+          import "DPI-C" function int dpi_oa_sum_int(input int a[]);
+          import "DPI-C" function int dpi_oa_empty_queries(input int a[]);
+          import "DPI-C" function int dpi_oa_raw_order(input int a[]);
+          import "DPI-C" function int dpi_oa_elem_vs_raw(input int a[]);
+          import "DPI-C" function void dpi_oa_raw_bump(inout int a[]);
+          import "DPI-C" function int dpi_oa_byte_sum(input byte a[]);
+          import "DPI-C" function int dpi_oa_short_sum(input shortint a[]);
+          import "DPI-C" function longint dpi_oa_long_sum(input longint a[]);
+          int q[$] = '{};
+          int qw[$] = '{1, 2, 3, 4};
+          byte qb[$] = '{8'sd1, 8'sd2, 8'sd3};
+          shortint qs[$] = '{16'sd10, 16'sd20, 16'sd30};
+          longint ql[$] = '{64'sd100, 64'sd200};
+          initial begin
+            $display("empty=%0d/%0d", dpi_oa_sum_int(q), dpi_oa_empty_queries(q));
+            // Force wraparound so head != 0 and elements span both ends of the ring.
+            void'(qw.pop_front());
+            void'(qw.pop_front());
+            qw.push_back(5);
+            qw.push_back(6);
+            $display("sum=%0d order=%0d/%0d slice=%0d", dpi_oa_sum_int(qw),
+                     dpi_oa_raw_order(qw), dpi_oa_elem_vs_raw(qw), dpi_oa_sum_int(qw[1:2]));
+            dpi_oa_raw_bump(qw);
+            $display("bumped=%0d,%0d,%0d,%0d", qw[0], qw[1], qw[2], qw[3]);
+            $display("types=%0d,%0d,%0d", dpi_oa_byte_sum(qb), dpi_oa_short_sum(qs), dpi_oa_long_sum(ql));
+          end
+        endmodule)";
+    CHECK(run_capture(src) == "empty=0/15\nsum=18 order=305/0 slice=9\nbumped=4,6,8,10\ntypes=6,60,300\n");
+
+    const LowerResult out_err = lower_text(R"(
+        module m;
+          import "DPI-C" function void dpi_oa_fill_sq(output int a[]);
+          int q[$] = '{1, 2};
+          initial dpi_oa_fill_sq(q);
+        endmodule)");
+    CHECK_FALSE(out_err.ok);
+    CHECK(out_err.diagnostic_text().find("output") != std::string::npos);
 }

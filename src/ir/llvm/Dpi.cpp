@@ -220,31 +220,45 @@ llvm::Value* BodyEmitter::dpi_oa_heap_buf(uint64_t bytes, std::vector<llvm::Valu
     return buf;
 }
 
-// LRM 7.5. Empty array yields right == -1; C callers must use svSize. C reads and writes the
-// payload itself.
-llvm::Value* BodyEmitter::build_dpi_dynarray_desc(const LValue&             lv,
-                                                DpiCType                  elem_ct,
-                                                ArgDir                    dir,
-                                                std::vector<OaWriteBack>& backs) {
+// LRM 7.5, 7.7. Empty array yields right == -1; C callers must use svSize. Dynamic arrays
+// are zero-copy; queues are flattened into a heap buffer freed after the call.
+llvm::Value* BodyEmitter::build_dpi_dynarray_desc(const LValue&              lv,
+                                                  DpiCType                   elem_ct,
+                                                  ArgDir                     dir,
+                                                  std::vector<OaWriteBack>&  backs,
+                                                  std::vector<llvm::Value*>& heap) {
     const DynElem e            = design_.dynarr_elem(lv.type);
     const bool    named_scalar = elem_ct == DpiCType::Byte || elem_ct == DpiCType::Shortint ||
                               elem_ct == DpiCType::Int || elem_ct == DpiCType::Longint;
     if (!named_scalar || e.four_state) {
         throw BackendError{ ErrorReason::Unsupported,
-                            "DPI open-array over a dynamic array supports only "
-                            "byte/shortint/int/longint (zero-copy) elements so far" };
+                            "DPI open-array over a dynamic array or queue supports only "
+                            "byte/shortint/int/longint elements so far" };
     }
-    const SequenceFields seq = load_sequence(container_ptr(lv, lv.type, HandleUse::Read), lv.type);
-    llvm::Value* const   len = b_.CreateZExtOrTrunc(seq.len, b_.getInt32Ty());
-    const uint32_t       ew  = e.width;
-    if (dir != ArgDir::In) {
-        backs.push_back(dpi_oa_written(lv, seq.data, b_.CreateMul(seq.len, b_.getInt64(ew / 8))));
+    const bool           is_queue = std::get<Type>(mod_.pool.get(lv.type)).kind == Type::Kind::Queue;
+    llvm::Value* const   handle   = container_ptr(lv, lv.type,
+                                                is_queue && dir != ArgDir::In ? HandleUse::Mutate : HandleUse::Read);
+    const SequenceFields seq      = load_sequence(handle, lv.type);
+    llvm::Value* const   len      = b_.CreateZExtOrTrunc(seq.len, b_.getInt32Ty());
+    const uint32_t       ew       = e.width;
+    const uint32_t       eb       = ew / 8;
+    llvm::Value*         data     = seq.data;
+    if (is_queue) {
+        data = b_.CreateCall(RUNTIME_FN(rt_dpi_oa_queue_pack), { handle, b_.getInt32(eb) }, "dpi.oa.qbuf");
+        heap.push_back(data);
+        if (dir != ArgDir::In) {
+            OaWriteBack back = dpi_oa_written(lv, data, b_.CreateMul(seq.len, b_.getInt64(eb)));
+            back.marshal     = OaMarshal{ data, nullptr, ew, 0, 0, false, false, false, true, handle };
+            backs.push_back(back);
+        }
+    } else if (dir != ArgDir::In) {
+        backs.push_back(dpi_oa_written(lv, seq.data, b_.CreateMul(seq.len, b_.getInt64(eb))));
     }
-    return emit_svopen(seq.data,
+    return emit_svopen(data,
                        b_.getInt32(0),
                        b_.CreateSub(len, b_.getInt32(1)),
                        len,
-                       b_.getInt32(ew / 8),
+                       b_.getInt32(eb),
                        b_.getInt32(ew),
                        b_.getInt32(0));
 }
@@ -262,15 +276,12 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                      a
                              ? ir_->extra_data<ArrSlice>(ir_->payload(a).op_extra.extra).slice_type
                              : lv.type;
     const Type&  at = std::get<Type>(mod_.pool.get(arr_ref));
-    if (at.kind == Type::Kind::DynArray) {
-        // LRM 7.5. Packed dynamic arrays are not yet supported.
-        return build_dpi_dynarray_desc(lv, elem_ct, dir, backs);
+    if (at.kind == Type::Kind::DynArray || at.kind == Type::Kind::Queue) {
+        // LRM 7.5, 7.7. Packed dynamic arrays and queues are not yet supported.
+        return build_dpi_dynarray_desc(lv, elem_ct, dir, backs, heap);
     }
     if (at.kind != Type::Kind::UnpackedArray) {
-        // TODO: queue open-array actuals.
-        throw BackendError{ ErrorReason::Unsupported,
-                            "DPI open-array actual must be a fixed-size unpacked "
-                            "array or dynamic array (queue deferred)" };
+        internal_error("internal: DPI open-array actual is not an unpacked array, dynamic array, or queue");
     }
     const uint32_t n     = array_dim(at);
     const int32_t  left  = static_cast<int32_t>(at.left);
@@ -522,7 +533,9 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f,
     for (const OaWriteBack& o : oa_backs) {
         if (o.marshal) {
             const OaMarshal& m = *o.marshal;
-            if (m.scalar) {
+            if (m.queue_handle != nullptr) {
+                b_.CreateCall(RUNTIME_FN(rt_dpi_oa_queue_unpack), { m.queue_handle, m.buf, b_.getInt32(m.ew / 8) });
+            } else if (m.scalar) {
                 const auto stride = static_cast<uint32_t>(layout_of(m.slot).extent().bytes);
                 if (m.reverse) {
                     b_.CreateCall(RUNTIME_FN(rt_dpi_oa_reverse_copy),
