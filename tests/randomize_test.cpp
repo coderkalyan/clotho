@@ -283,6 +283,104 @@ TEST_CASE("a remainder by a random zero is not a solution and does not fail the 
     )") == "failed: 0\nab: 01 02 03 12 13 23\n");
 }
 
+// A constraint input that faults leaves the attempt it is computed in, not the randomize() call:
+// the call goes on in its session, which a fault must not end (attempt in backend/Sanitizers.cpp).
+TEST_CASE("a fault in a constraint input leaves its attempt, and the randomize call goes on") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit x, y;
+            bit a[2] = '{1, 1};
+            int k = 5;
+            constraint c { x == (k < 2 && a[k]); y == (k < 2 ? a[k] : 1'b1); }
+            function int go(); return randomize(x, y); endfunction
+          endclass
+
+          initial begin
+            automatic C o = new();
+            repeat (3) $display("%0d %0d %0d", o.go(), o.x, o.y);
+          end
+        endmodule
+    )") == "1 0 1\n1 0 1\n1 0 1\n");
+}
+
+// `this.x` in a constraint is the object's own variable, in a block of the class or of a base
+// class, where `this` is the object the block constrains.
+TEST_CASE("this.x in a constraint is the object's own variable") {
+    CHECK(run_capture(R"(
+        module t;
+          class B;
+            rand bit [3:0] x;
+            constraint lo { this.x < 5; }
+          endclass
+
+          class D extends B;
+            rand bit [3:0] y;
+            int s = 3;
+            constraint k { this.y == this.x + 1; this.y != s; }
+          endclass
+
+          D d;
+          bit failed;
+          bit seen[16];
+
+          initial begin
+            d = new;
+            repeat (300) begin
+              if (d.randomize() != 1 || d.x >= 5 || d.y != d.x + 1 || d.y == 3) failed = 1;
+              seen[d.x] = 1;
+            end
+            $display("failed: %0d", failed);
+            $write("seen:");
+            foreach (seen[i]) if (seen[i]) $write(" %0d", i);
+            $write("\n");
+          end
+        endmodule
+    )") == "failed: 0\nseen: 0 1 3 4\n");
+}
+
+// The bit-vector functions over random variables are solved as LRM 20.9 gives their values.
+TEST_CASE("$countones, $onehot and $onehot0 of random variables are solved") {
+    CHECK(run_capture(R"(
+        module t;
+          class A;
+            rand bit [3:0] v;
+            constraint c { $countones(v) == 2; }
+          endclass
+
+          class B;
+            rand bit [3:0] o;
+            constraint c { $onehot(o); }
+          endclass
+
+          class Z;
+            rand bit [2:0] z;
+            constraint c { $onehot0(z); }
+          endclass
+
+          A a;
+          B b;
+          Z z;
+          bit failed;
+          bit sa[16], sb[16], sz[16];
+
+          initial begin
+            a = new; b = new; z = new;
+            repeat (300) begin
+              if (a.randomize() != 1 || $countones(a.v) != 2) failed = 1;
+              if (b.randomize() != 1 || !$onehot(b.o)) failed = 1;
+              if (z.randomize() != 1 || !$onehot0(z.z)) failed = 1;
+              sa[a.v] = 1; sb[b.o] = 1; sz[z.z] = 1;
+            end
+            $display("failed: %0d", failed);
+            $write("A:"); foreach (sa[i]) if (sa[i]) $write(" %0d", i); $write("\n");
+            $write("B:"); foreach (sb[i]) if (sb[i]) $write(" %0d", i); $write("\n");
+            $write("Z:"); foreach (sz[i]) if (sz[i]) $write(" %0d", i); $write("\n");
+          end
+        endmodule
+    )") == "failed: 0\nA: 3 5 6 9 10 12\nB: 1 2 4 8\nZ: 0 1 2 4\n");
+}
+
 // -- 7. The refusal surface --------------------------------------------------
 
 // Each construct that the solver does not support is a compile error at its own line,
@@ -315,11 +413,12 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("unique { x, y };", "unique constraints are not supported");
     refused("x == (y ** 2);", "** in a constraint is not supported");
     refused("x == f();", "a function call in a constraint is not supported");
-    refused("$countones(x) == 2;", "a function call in a constraint is not supported");
+    refused("$clog2(x) == 2;", "a function call in a constraint is not supported");
+    refused("$isunknown(x) == 0;", "a function call in a constraint is not supported");
+    refused("$countbits(x, 1'b1) == 2;", "a function call in a constraint is not supported");
     refused("r < 3;", "a randc variable in a constraint is not supported");
     refused("s < 3;", "a static rand variable in a constraint is not supported");
     refused("h.v == x;", "a constraint that reads a rand variable through a handle is not supported");
-    refused("this.x == 1;", "a constraint that reads a rand variable through a handle is not supported");
     refused("a[0] == 1;", "a random array in a constraint is not supported");
     refused("x == a[y];", "a random index in a constraint is not supported");
     refused("x[y] == 1;", "a random index in a constraint is not supported");

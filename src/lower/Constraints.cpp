@@ -87,6 +87,7 @@ public:
 
     void block(const slang::ast::ConstraintBlockSymbol& block) {
         block_name_                        = block.name;
+        this_                              = block.thisVar;
         const slang::ast::Constraint& body = block.getConstraints();
         // A block without a body, a `pure` one or an unfinished prototype, is empty
         // (LRM 18.5.1).
@@ -262,13 +263,23 @@ private:
         return scratch->local(local, l_.lower_type(ty), l);
     }
 
-    // The random variable that `e` names, if it names one of the class.
-    std::optional<uint32_t> property_of(const Expression& e) {
+    // Whether `e` is the object of the block, as its `this` names it.
+    bool is_own_object(const Expression& e) const {
         const auto* named = e.as_if<slang::ast::NamedValueExpression>();
-        if (named == nullptr) {
-            return std::nullopt;
+        return named != nullptr && this_ != nullptr && &named->symbol == this_;
+    }
+
+    // The random variable that `e` names, if it names one of the object's own: as a name, or as
+    // `this.name`.
+    std::optional<uint32_t> property_of(const Expression& e) {
+        const slang::ast::Symbol* symbol = nullptr;
+        if (const auto* named = e.as_if<slang::ast::NamedValueExpression>()) {
+            symbol = &named->symbol;
+        } else if (const auto* member = e.as_if<slang::ast::MemberAccessExpression>();
+                   member != nullptr && is_own_object(member->value())) {
+            symbol = &member->member;
         }
-        const auto it = prop_index_.find(&named->symbol);
+        const auto it = symbol != nullptr ? prop_index_.find(symbol) : prop_index_.end();
         return it == prop_index_.end() ? std::nullopt : std::optional(it->second);
     }
 
@@ -276,7 +287,11 @@ private:
     bool reads_random(const Expression& e) {
         bool found = false;
         auto scan  = slang::ast::makeVisitor(
-          [&](auto&, const slang::ast::NamedValueExpression& n) { found |= prop_index_.contains(&n.symbol); });
+          [&](auto&, const slang::ast::NamedValueExpression& n) { found |= prop_index_.contains(&n.symbol); },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              found |= property_of(n).has_value();
+              v.visitDefault(n);
+          });
         e.visit(scan);
         return found;
     }
@@ -302,6 +317,29 @@ private:
     slang::ConstantValue fold(const Expression& e) {
         const slang::ast::ASTContext context(*l_.scope_, slang::ast::LookupLocation::max);
         return l_.fold_const(e, Lowerer::Fold::Runtime, context);
+    }
+
+    // A rand variable of the object that `e` names as a whole: it is a variable of the model
+    // only if it is scalar, not randc and not static.
+    void check_own_variable(const Expression& e, const slang::ast::Symbol& symbol) {
+        const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
+        if (prop == nullptr || prop->randMode == slang::ast::RandMode::None || prop->getType().isClass()) {
+            return;
+        }
+        const auto it = prop_index_.find(&symbol);
+        if (it == prop_index_.end()) {
+            refuse(e, "a rand variable of another object in a constraint is not supported");
+        }
+        const Lowerer::RandProp& p = props_[it->second];
+        if (p.cyclic) {
+            refuse(e, "a randc variable in a constraint is not supported");
+        }
+        if (!p.fields) {
+            refuse(e, "a static rand variable in a constraint is not supported");
+        }
+        if (prop->getType().getCanonicalType().isUnpackedArray()) {
+            refuse(e, "a random array in a constraint is not supported");
+        }
     }
 
     // Refuse what a constraint may not or cannot yet hold.
@@ -355,41 +393,31 @@ private:
               }
               v.visitDefault(n);
           },
-          [&](auto&, const slang::ast::NamedValueExpression& n) {
-              const auto* prop = n.symbol.as_if<slang::ast::ClassPropertySymbol>();
-              if (prop == nullptr || prop->randMode == slang::ast::RandMode::None || prop->getType().isClass()) {
-                  return;
-              }
-              const auto it = prop_index_.find(&n.symbol);
-              if (it == prop_index_.end()) {
-                  refuse(n, "a rand variable of another object in a constraint is not supported");
-              }
-              const Lowerer::RandProp& p = props_[it->second];
-              if (p.cyclic) {
-                  refuse(n, "a randc variable in a constraint is not supported");
-              }
-              if (!p.fields) {
-                  refuse(n, "a static rand variable in a constraint is not supported");
-              }
-              if (prop->getType().getCanonicalType().isUnpackedArray()) {
-                  refuse(n, "a random array in a constraint is not supported");
-              }
+          [&](auto& v, const slang::ast::NamedValueExpression& n) {
+              check_own_variable(n, n.symbol);
+              v.visitDefault(n);
           },
-          [&](auto&, const slang::ast::MemberAccessExpression& n) {
-              const auto* prop = n.member.as_if<slang::ast::ClassPropertySymbol>();
-              if (prop != nullptr && prop->randMode != slang::ast::RandMode::None && !prop->getType().isClass()) {
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              if (is_own_object(n.value())) {
+                  check_own_variable(n, n.member);
+              } else if (const auto* prop = n.member.as_if<slang::ast::ClassPropertySymbol>();
+                         prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
+                         !prop->getType().isClass()) {
                   refuse(n, "a constraint that reads a rand variable through a handle is not supported");
               }
+              v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::CallExpression& n) {
-              // A cast (LRM 6.24.1) is no call, and a bit-vector function or a query of state
-              // is an input. Any other function call is not supported.
-              const std::string_view name = n.getSubroutineName();
-              const bool             cast = n.isSystemCall() && (name == "$signed" || name == "$unsigned");
+              // A cast (LRM 6.24.1), a count of ones or a one-hot test of random variables is
+              // translated, and a bit-vector function or a query of state is an input. Any other
+              // function call is not supported.
+              const std::string_view name  = n.getSubroutineName();
+              const bool             cast  = n.isSystemCall() && (name == "$signed" || name == "$unsigned");
+              const bool             count = n.isSystemCall() && (name == "$countones" || name == "$onehot" || name == "$onehot0");
               const bool query = name == "$clog2" || name == "$bits" || name == "$size" || name == "$left" ||
                                  name == "$right" || name == "$low" || name == "$high" || name == "$dimensions";
               const bool state = n.isSystemCall() && !reads_random(n) && (Lowerer::is_pure_bitvec_sysfn(name) || query);
-              if (!cast && !state) {
+              if (!cast && !count && !state) {
                   refuse(n, "a function call in a constraint is not supported");
               }
               v.visitDefault(n);
@@ -598,6 +626,19 @@ private:
                 const Term x = sub(payload.unary);
                 return node(model_.count_ones(x.expr, 1));
             }
+            case T::CountBits: {
+                const auto info = scratch->extra_data<ir::CountBitsInfo>(payload.op_extra.extra);
+                if (info.mask != ir::CountOne) {
+                    break;
+                }
+                return node(model_.count_ones(sub(payload.op_extra.op).expr, width));
+            }
+            case T::OneHot:
+            case T::OneHot0: {
+                const crv::Expr ones = model_.count_ones(sub(payload.unary).expr, 7);
+                const crv::Expr one  = model_.constant(7, 1);
+                return node(tag == T::OneHot ? model_.equal(ones, one) : model_.less_equal(ones, one));
+            }
             case T::Concat: {
                 const auto run = scratch->extra_data<ir::ExtraRun<ir::Index>>(payload.extra);
                 Term       whole{};
@@ -782,6 +823,8 @@ private:
     std::vector<std::pair<ir::SourceSpan, std::string_view>> constraints_;
     crv::BlockId                                             block_{};
     std::string_view                                         block_name_;
+    // The object of the block being translated: `this` names it, and its variables.
+    const slang::ast::Symbol* this_ = nullptr;
     uint32_t                                                 variables_ = 0;
 };
 
