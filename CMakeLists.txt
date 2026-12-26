@@ -487,9 +487,11 @@ FetchContent_Declare(
   # Not upstream.
   #
   # slang-default-argument-scope: 13.5.3, a default argument "is evaluated in the scope
-  # containing the subroutine declaration", so a formal or local never hides a name in
-  # it and it cannot name one. slang looked in the subroutine first. The labels of an
-  # enum type that a formal declares inline stay visible. Not upstream.
+  # containing the subroutine declaration", so a formal, a local or a label of an enum type
+  # that a formal declares inline never hides a name in it and it cannot name one. slang
+  # looked in the subroutine first. The one exception is slang-default-argument-scope_formal:
+  # a name that does not resolve there is taken as the earlier formal of that name, with a
+  # warning, because stock UVM computes `verbosity` from `severity` so. Not upstream.
   #
   # slang-defparam-instance-array: LRM 23.10.1 allows a `defparam` anywhere in the
   # design. slang's search for defparams and binds skipped instance arrays, so one

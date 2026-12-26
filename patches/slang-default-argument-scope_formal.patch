@@ -1,0 +1,426 @@
+A default argument that reads an earlier formal of its subroutine is accepted with a warning
+(stock UVM computes `verbosity` from `severity`). IEEE 1800-2023 13.5.3 makes it illegal, so
+it applies only to a name that does not resolve in the containing scope. An output formal, a
+write to an earlier formal or a non-const `ref` pass of one, a later formal, the formal itself
+and a local stay errors.
+
+The reference is marked (NamedValueExpression::isEarlierArgument): it stands for an argument
+of the call, so walks over the call's arguments, as for `$monitor`, do not take it for a
+variable there. Constant evaluation of a call gives it the argument's value.
+
+A default also no longer finds its subroutine's formals and locals where a name may be
+referenced before its declaration (`q.size()`), which applied neither rule.
+
+slang's own test "Method arg with default that refers to other arg" expects the warning.
+
+diff --git a/include/slang/ast/ASTContext.h b/include/slang/ast/ASTContext.h
+index 47f6ff92a..2db093af3 100644
+--- a/include/slang/ast/ASTContext.h
++++ b/include/slang/ast/ASTContext.h
+@@ -21,6 +21,7 @@
+ namespace slang::ast {
+ 
+ class Expression;
++class FormalArgumentSymbol;
+ class InstanceSymbolBase;
+ class ProceduralBlockSymbol;
+ class Statement;
+@@ -305,6 +306,10 @@ public:
+     /// property this points to information about that instantiation.
+     const AssertionInstanceDetails* assertionInstance = nullptr;
+ 
++    /// If this context is for the default value of a formal of a subroutine or method
++    /// prototype, the formal.
++    const FormalArgumentSymbol* defaultArgOf = nullptr;
++
+     /// Constructs a new ASTContext instance.
+     /// @param scope The scope in which the AST is being created
+     /// @param lookupLocation The lookup location within the parent
+diff --git a/include/slang/ast/Lookup.h b/include/slang/ast/Lookup.h
+index f62cf7596..242a8644c 100644
+--- a/include/slang/ast/Lookup.h
++++ b/include/slang/ast/Lookup.h
+@@ -348,6 +348,9 @@ private:
+     static void qualified(const syntax::ScopedNameSyntax& syntax, const ASTContext& context,
+                           bitmask<LookupFlags> flags, LookupResult& result);
+ 
++    static bool findEarlierFormal(std::string_view name, SourceRange range,
++                                  const ASTContext& context, bitmask<LookupFlags> flags,
++                                  LookupResult& result);
+     static void reportUndeclared(const Scope& scope, std::string_view name, SourceRange range,
+                                  bitmask<LookupFlags> flags, bool isHierarchical,
+                                  LookupResult& result);
+diff --git a/include/slang/ast/expressions/MiscExpressions.h b/include/slang/ast/expressions/MiscExpressions.h
+index 60e54ddb6..e59270ad9 100644
+--- a/include/slang/ast/expressions/MiscExpressions.h
++++ b/include/slang/ast/expressions/MiscExpressions.h
+@@ -53,6 +53,11 @@ protected:
+ /// Represents an expression that references a named value.
+ class SLANG_EXPORT NamedValueExpression final : public ValueExpressionBase {
+ public:
++    /// Set where a default argument value reads an earlier formal of its subroutine
++    /// (FormalArgumentSymbol::findEarlierReferences). It stands for that argument of the
++    /// call, and is no reference to a variable where the call is.
++    bool isEarlierArgument = false;
++
+     NamedValueExpression(const ValueSymbol& symbol, SourceRange sourceRange) :
+         ValueExpressionBase(ExpressionKind::NamedValue, symbol, sourceRange) {}
+ 
+diff --git a/include/slang/ast/symbols/VariableSymbols.h b/include/slang/ast/symbols/VariableSymbols.h
+index 715c870e3..4e08542c8 100644
+--- a/include/slang/ast/symbols/VariableSymbols.h
++++ b/include/slang/ast/symbols/VariableSymbols.h
+@@ -119,6 +119,13 @@ public:
+ 
+     const Expression* getDefaultValue() const;
+ 
++    /// The earlier formals that the default value of @a formals[index] reads, each with
++    /// its index in @a formals. Such a default is illegal (IEEE 1800-2023 13.5.3); it is
++    /// accepted with a warning, and reads the value of that argument in the call.
++    static void findEarlierReferences(
++        std::span<const FormalArgumentSymbol* const> formals, size_t index,
++        SmallVectorBase<std::pair<const FormalArgumentSymbol*, size_t>>& results);
++
+     FormalArgumentSymbol& clone(Compilation& compilation) const;
+ 
+     void serializeTo(ASTSerializer& serializer) const;
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index d96ae40bf..c0324df87 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -971,6 +971,9 @@ error UndeclaredIdentifier "use of undeclared identifier '{}'"
+ error TypoIdentifier "use of undeclared identifier '{}'; did you mean '{}'?"
+ error UnknownClassOrPackage "unknown class or package '{}'"
+ error UsedBeforeDeclared "identifier '{}' used before its declaration"
++warning default-arg-earlier-formal DefaultArgEarlierFormal "a default argument cannot see the earlier formal '{}' (IEEE 1800-2023 13.5.3); it takes that argument's value in the call"
++error DefaultArgOutputFormal "a default argument cannot read the output formal '{}', which has no value when the arguments are evaluated (IEEE 1800-2023 13.5.3)"
++error DefaultArgWritesFormal "a default argument cannot write the earlier formal '{}', nor pass it by 'ref'"
+ error NotAType "'{}' is not a type"
+ error NotAValue "'{}' cannot be used in an expression"
+ error NotAHierarchicalScope "cannot use dot operator on '{}'; it is not a variable or hierarchical scope"
+@@ -1293,7 +1296,7 @@ error CommandLineError "{}"
+ // Following are groups of diagnostics, to make it easy to control them from the command line.
+ // The default group is the set of warnings that are enabled by default.
+ 
+-group default = { real-underflow real-overflow vector-overflow int-overflow unconnected-input-port
++group default = { default-arg-earlier-formal real-underflow real-overflow vector-overflow int-overflow unconnected-input-port
+                   unconnected-output-port unconnected-inout-port null-port
+                   unconnected-unnamed-port redef-macro unknown-pragma unknown-warning-option
+                   extra-pragma-args expected-diag-arg unknown-diag-arg pragma-diag-level explicit-static
+diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
+index 900dbde12..33edc60e1 100644
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -133,6 +133,9 @@ struct SymbolRefVisitor {
+         if constexpr (std::is_base_of_v<Expression, T>) {
+             switch (expr.kind) {
+                 case ExpressionKind::NamedValue:
++                    if (expr.template as<NamedValueExpression>().isEarlierArgument)
++                        break;
++                    [[fallthrough]];
+                 case ExpressionKind::HierarchicalValue:
+                     callback(expr, expr.template as<ValueExpressionBase>().symbol);
+                     break;
+@@ -408,6 +411,35 @@ const Expression& Expression::bindRefArg(const Type& lhs, bitmask<VariableFlags>
+         return badExpr(comp, &expr);
+     }
+ 
++    // A default argument that reads an earlier formal cannot write it, and a 'ref'
++    // argument could. What a handle in it refers to is not part of it.
++    if (!isConstRef && context.defaultArgOf) {
++        const Expression* root = &expr;
++        while (true) {
++            if (root->kind == ExpressionKind::ElementSelect) {
++                root = &root->as<ElementSelectExpression>().value();
++            }
++            else if (root->kind == ExpressionKind::RangeSelect) {
++                root = &root->as<RangeSelectExpression>().value();
++            }
++            else if (root->kind == ExpressionKind::MemberAccess &&
++                     !root->as<MemberAccessExpression>().value().type->isClass()) {
++                root = &root->as<MemberAccessExpression>().value();
++            }
++            else {
++                break;
++            }
++        }
++
++        if (root->kind == ExpressionKind::NamedValue) {
++            auto& symbol = root->as<NamedValueExpression>().symbol;
++            if (symbol.kind == SymbolKind::FormalArgument) {
++                context.addDiag(diag::DefaultArgWritesFormal, expr.sourceRange) << symbol.name;
++                return badExpr(comp, &expr);
++            }
++        }
++    }
++
+     if (!lhs.isEquivalent(*expr.type)) {
+         auto& diag = context.addDiag(diag::RefTypeMismatch, expr.sourceRange);
+         diag << *expr.type << lhs;
+diff --git a/source/ast/Lookup.cpp b/source/ast/Lookup.cpp
+index fffa16ab6..7cfe053ca 100644
+--- a/source/ast/Lookup.cpp
++++ b/source/ast/Lookup.cpp
+@@ -1192,8 +1192,13 @@ void Lookup::name(const NameSyntax& syntax, const ASTContext& context, bitmask<L
+                 result = originalResult;
+         }
+ 
+-        if (!result.found && !result.hasError())
++        if (!result.found && !result.hasError() &&
++            !findEarlierFormal(name.text, name.range, context, flags, result)) {
++            // A default argument sees no later formal or local, also before a call.
++            if (context.defaultArgOf)
++                flags &= ~LookupFlags::AllowDeclaredAfter;
+             reportUndeclared(scope, name.text, name.range, flags, false, result);
++        }
+     }
+ 
+     if (result.found && name.paramAssignments) {
+@@ -1957,7 +1962,16 @@ void Lookup::unqualifiedImpl(const Scope& scope, std::string_view name, LookupLo
+             }
+         }
+ 
+-        if (locationGood || flags.has(LookupFlags::AllowDeclaredAfter)) {
++        // A default argument looks up at index 0 of its subroutine, and sees none of the
++        // formals and locals there (IEEE 1800-2023 13.5.3), also where a name may be
++        // referenced before its declaration, as `q` in `q.size()`.
++        const bool isDefaultArgScope = location.getIndex() == SymbolIndex(0) &&
++                                       location.getScope() == &scope &&
++                                       (scope.asSymbol().kind == SymbolKind::Subroutine ||
++                                        scope.asSymbol().kind == SymbolKind::MethodPrototype);
++
++        if (locationGood ||
++            (flags.has(LookupFlags::AllowDeclaredAfter) && !isDefaultArgScope)) {
+             // Unwrap the symbol if it's hidden behind an import or hoisted enum member.
+             if (symbol->kind == SymbolKind::TransparentMember) {
+                 do {
+@@ -2347,13 +2361,50 @@ void Lookup::qualified(const ScopedNameSyntax& syntax, const ASTContext& context
+     // We couldn't find anything. originalResult has any diagnostics issued by the first
+     // downward lookup (if any), so it's fine to just return it as is. If we never found any
+     // symbol originally, issue an appropriate error for that.
++    const SourceRange nameRange = result.nameRange;
+     result = originalResult;
++    result.nameRange = nameRange;
+     if (!result.found && !result.hasError()) {
+-        reportUndeclared(scope, name, first.range,
+-                         flags | LookupFlags::NoUndeclaredErrorIfUninstantiated, true, result);
++        if (findEarlierFormal(name, first.range, context, flags, result)) {
++            if (result.found)
++                lookupDownward(nameParts, first, context, flags, result);
++        }
++        else {
++            if (context.defaultArgOf)
++                flags &= ~LookupFlags::AllowDeclaredAfter;
++            reportUndeclared(scope, name, first.range,
++                             flags | LookupFlags::NoUndeclaredErrorIfUninstantiated, true,
++                             result);
++        }
+     }
+ }
+ 
++bool Lookup::findEarlierFormal(std::string_view name, SourceRange range, const ASTContext& context,
++                               bitmask<LookupFlags> flags, LookupResult& result) {
++    // A name in a default argument that does not resolve in the containing scope is taken
++    // as the earlier formal of that name (stock UVM computes `verbosity` from `severity`
++    // so), against IEEE 1800-2023 13.5.3 and with a warning.
++    if (!context.defaultArgOf || flags.has(LookupFlags::Type))
++        return false;
++
++    auto symbol = context.scope->find(name);
++    if (!symbol || symbol->kind != SymbolKind::FormalArgument ||
++        !(LookupLocation::before(*symbol) < LookupLocation::before(*context.defaultArgOf))) {
++        return false;
++    }
++
++    if (symbol->as<FormalArgumentSymbol>().direction == ArgumentDirection::Out) {
++        result.addDiag(*context.scope, diag::DefaultArgOutputFormal, range) << name;
++        return true;
++    }
++
++    auto& diag = result.addDiag(*context.scope, diag::DefaultArgEarlierFormal, range);
++    diag << name;
++    diag.addNote(diag::NoteDeclarationHere, symbol->location);
++    result.found = symbol;
++    return true;
++}
++
+ void Lookup::reportUndeclared(const Scope& initialScope, std::string_view name, SourceRange range,
+                               bitmask<LookupFlags> flags, bool isHierarchical,
+                               LookupResult& result) {
+diff --git a/source/ast/expressions/CallExpression.cpp b/source/ast/expressions/CallExpression.cpp
+index 14dcc690b..1d66b37a3 100644
+--- a/source/ast/expressions/CallExpression.cpp
++++ b/source/ast/expressions/CallExpression.cpp
+@@ -685,6 +685,36 @@ Expression& CallExpression::createSystemCall(
+     return *expr;
+ }
+ 
++// Evaluates a default argument in the caller's frame, where the earlier formals that it
++// reads are locals that hold their arguments' values.
++static ConstantValue evalEarlierDefault(
++    EvalContext& context, const Expression& expr,
++    std::span<const std::pair<const FormalArgumentSymbol*, size_t>> earlier,
++    std::span<const ConstantValue> args) {
++
++    // Pushes a frame for the locals if there is none, and keeps the result from being
++    // cached in the expression, which other calls share.
++    auto guard = context.disableCaching();
++
++    // A recursive call has its own formals there already.
++    SmallVector<ConstantValue, 2> saved;
++    for (auto& [formal, index] : earlier) {
++        auto local = context.findLocal(formal);
++        saved.emplace_back(local ? *local : ConstantValue());
++        context.createLocal(formal, args[index]);
++    }
++
++    ConstantValue result = expr.eval(context);
++
++    for (size_t i = earlier.size(); i-- > 0;) {
++        if (saved[i])
++            context.createLocal(earlier[i].first, std::move(saved[i]));
++        else
++            context.deleteLocal(earlier[i].first);
++    }
++    return result;
++}
++
+ ConstantValue CallExpression::evalImpl(EvalContext& context) const {
+     // If thisClass() is set call eval on it to be sure an error is issued.
+     if (thisClass()) {
+@@ -711,8 +741,15 @@ ConstantValue CallExpression::evalImpl(EvalContext& context) const {
+ 
+     // Evaluate all argument in the current stack frame.
+     SmallVector<ConstantValue, 4> args;
+-    for (auto arg : arguments()) {
+-        ConstantValue v = arg->eval(context);
++    std::span<const FormalArgumentSymbol* const> formals = symbol.getArguments();
++    for (size_t i = 0; i < arguments().size(); i++) {
++        auto arg = arguments()[i];
++        SmallVector<std::pair<const FormalArgumentSymbol*, size_t>, 2> earlier;
++        if (arg == formals[i]->getDefaultValue())
++            FormalArgumentSymbol::findEarlierReferences(formals, i, earlier);
++
++        ConstantValue v = earlier.empty() ? arg->eval(context)
++                                          : evalEarlierDefault(context, *arg, earlier, args);
+         if (!v)
+             return nullptr;
+         args.emplace_back(std::move(v));
+@@ -722,7 +759,6 @@ ConstantValue CallExpression::evalImpl(EvalContext& context) const {
+     if (!context.pushFrame(symbol, sourceRange.start(), lookupLocation))
+         return nullptr;
+ 
+-    std::span<const FormalArgumentSymbol* const> formals = symbol.getArguments();
+     for (size_t i = 0; i < formals.size(); i++)
+         context.createLocal(formals[i], args[i]);
+ 
+diff --git a/source/ast/expressions/MiscExpressions.cpp b/source/ast/expressions/MiscExpressions.cpp
+index 3cca8618b..1d4d7f0ed 100644
+--- a/source/ast/expressions/MiscExpressions.cpp
++++ b/source/ast/expressions/MiscExpressions.cpp
+@@ -193,7 +193,11 @@ Expression& ValueExpressionBase::fromSymbol(const ASTContext& context, const Sym
+                                                            sourceRange);
+     }
+     else {
+-        result = comp.emplace<NamedValueExpression>(value, sourceRange);
++        auto named = comp.emplace<NamedValueExpression>(value, sourceRange);
++        // A default argument finds a formal only as an earlier one (Lookup::findEarlierFormal).
++        named->isEarlierArgument = context.defaultArgOf &&
++                                   symbol.kind == SymbolKind::FormalArgument;
++        result = named;
+     }
+ 
+     if (isUnbounded)
+@@ -203,6 +207,14 @@ Expression& ValueExpressionBase::fromSymbol(const ASTContext& context, const Sym
+ 
+ bool ValueExpressionBase::requireLValueImpl(const ASTContext& context, SourceLocation location,
+                                             bitmask<AssignFlags> flags) const {
++    // A default argument that reads an earlier formal has that argument's value in the
++    // call, which it cannot change.
++    if (kind == ExpressionKind::NamedValue && context.defaultArgOf &&
++        symbol.kind == SymbolKind::FormalArgument) {
++        context.addDiag(diag::DefaultArgWritesFormal, sourceRange) << symbol.name;
++        return false;
++    }
++
+     if (!checkLValue(context, symbol, flags, location, sourceRange))
+         return false;
+ 
+@@ -426,6 +438,11 @@ bool NamedValueExpression::checkConstant(EvalContext& context) const {
+     if (!subroutine)
+         return true;
+ 
++    // An earlier formal that a default argument reads is made a local of the caller's
++    // frame while the default is evaluated (CallExpression).
++    if (symbol.kind == SymbolKind::FormalArgument && context.findLocal(&symbol))
++        return true;
++
+     // Constant functions have a bunch of additional restrictions. See [13.4.4]:
+     // - All parameter values used within the function shall be defined before the use of
+     //   the invoking constant function call.
+@@ -1168,7 +1185,7 @@ struct CheckerArgVisitor : public ASTVisitor<CheckerArgVisitor, VisitFlags::AllG
+ 
+     void handle(const NamedValueExpression& expr) {
+         if (auto var = expr.symbol.as_if<VariableSymbol>();
+-            var && var->lifetime == VariableLifetime::Automatic) {
++            var && var->lifetime == VariableLifetime::Automatic && !expr.isEarlierArgument) {
+             auto& diag = context.addDiag(diag::CheckerAutoVarRef, expr.sourceRange) << var->name;
+             diag.addNote(diag::NoteExpandedHere, argRange);
+         }
+diff --git a/source/ast/symbols/VariableSymbols.cpp b/source/ast/symbols/VariableSymbols.cpp
+index fb194a719..1c7a40308 100644
+--- a/source/ast/symbols/VariableSymbols.cpp
++++ b/source/ast/symbols/VariableSymbols.cpp
+@@ -389,11 +389,39 @@ const Expression* FormalArgumentSymbol::getDefaultValue() const {
+     // and the lookup goes on in the containing scope. The context's scope stays the
+     // subroutine, for the checks on what a static method may name.
+     ASTContext context(*scope, LookupLocation(scope, 0));
++    const auto kind = scope->asSymbol().kind;
++    if (kind == SymbolKind::Subroutine || kind == SymbolKind::MethodPrototype)
++        context.defaultArgOf = this;
+     defaultVal = EvaluatingPlaceholder;
+     defaultVal = &Expression::bindArgument(getType(), direction, flags, *defaultValSyntax, context);
+     return defaultVal;
+ }
+ 
++void FormalArgumentSymbol::findEarlierReferences(
++    std::span<const FormalArgumentSymbol* const> formals, size_t index,
++    SmallVectorBase<std::pair<const FormalArgumentSymbol*, size_t>>& results) {
++
++    auto expr = formals[index]->getDefaultValue();
++    if (!expr)
++        return;
++
++    auto visitor = makeVisitor([&](auto&, const NamedValueExpression& nv) {
++        if (!nv.isEarlierArgument)
++            return;
++
++        // By name: a default copied from a method prototype or from a base class
++        // constructor refers to the formals of that declaration.
++        auto& symbol = nv.symbol.as<FormalArgumentSymbol>();
++        for (size_t i = 0; i < index; i++) {
++            if (formals[i]->name == symbol.name) {
++                results.push_back({&symbol, i});
++                return;
++            }
++        }
++    });
++    expr->visit(visitor);
++}
++
+ FormalArgumentSymbol& FormalArgumentSymbol::clone(Compilation& comp) const {
+     auto result = comp.emplace<FormalArgumentSymbol>(name, location, direction, lifetime);
+     result->flags = flags;
+diff --git a/tests/unittests/ast/ClassTests.cpp b/tests/unittests/ast/ClassTests.cpp
+index 04105bf9c..eb8b0dc5b 100644
+--- a/tests/unittests/ast/ClassTests.cpp
++++ b/tests/unittests/ast/ClassTests.cpp
+@@ -1781,7 +1781,7 @@ endclass
+ 
+     auto& diags = compilation.getAllDiagnostics();
+     REQUIRE(diags.size() == 1);
+-    CHECK(diags[0].code == diag::UsedBeforeDeclared);
++    CHECK(diags[0].code == diag::DefaultArgEarlierFormal);
+ }
+ 
+ TEST_CASE("Return within constructor") {
