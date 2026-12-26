@@ -385,13 +385,15 @@ private:
     // A rand variable of the object that `e` names as a whole: it is a variable of the model
     // only if it is scalar, not randc and not static.
     void check_own_variable(const Expression& e, const slang::ast::Symbol& symbol) {
-        const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
-        if (prop == nullptr || prop->randMode == slang::ast::RandMode::None || prop->getType().isClass() ||
-            l_.rand_domain(prop->getType()).kind == Lowerer::RandDomain::Kind::None) {
-            return;
-        }
         const auto it = prop_index_.find(&symbol);
         if (it == prop_index_.end()) {
+            // Not an own variable of the model: a state property, a rand handle, or a property
+            // with no domain reads state. Any other rand property belongs to another object.
+            const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
+            if (prop == nullptr || prop->randMode == slang::ast::RandMode::None || prop->getType().isClass() ||
+                l_.rand_domain(prop->getType()).kind == Lowerer::RandDomain::Kind::None) {
+                return;
+            }
             refuse(e, "a rand variable of another object in a constraint is not supported");
         }
         const Lowerer::RandProp& p = props_[it->second];
@@ -401,7 +403,7 @@ private:
         if (!p.fields) {
             refuse(e, "a static rand variable in a constraint is not supported");
         }
-        if (prop->getType().getCanonicalType().isUnpackedArray()) {
+        if (p.sym->getType().getCanonicalType().isUnpackedArray()) {
             refuse(e, "a random array in a constraint is not supported");
         }
     }
