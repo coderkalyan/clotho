@@ -9,9 +9,8 @@ use std::collections::HashSet;
 use std::panic::catch_unwind;
 
 use super::*;
-use crate::reference::{Problem, SplitMix64, require};
+use crate::reference::{One, Problem, SplitMix64, require};
 use crate::request::{Request, Value};
-use crate::solver::Solver;
 
 /// The model read back from the bytes of `model`, which has to be equal in every part.
 fn assert_round_trip(model: &Model, description: &str) {
@@ -228,7 +227,7 @@ fn every_one_byte_change_panics_or_gives_a_model() {
                 enabled: &enabled,
             };
             // Only that it returns matters.
-            let _ = Solver::new(model).solve(request, &mut random);
+            let _ = One::new(model).solve(request, &mut random);
             models += 1;
         }
         bytes[position] = original;

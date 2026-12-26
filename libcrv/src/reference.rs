@@ -13,12 +13,36 @@ use std::sync::atomic::Ordering::Relaxed;
 use crate::evaluate::evaluate;
 use crate::model::{BinaryOperator, ConstraintId, Expr, Model, ModelBuilder, Node};
 use crate::narrow::{Group, Narrowed};
-use crate::request::{Request, Value};
+use crate::random::RandomSource;
+use crate::request::{ModelId, Part, Request, Value};
 use crate::settle::{self, Unsettled, Within, settle_within};
+use crate::solver::{SolveError, Solver};
 use crate::width::Width;
 
 /// The most bits the random variables may have together.
 const MAX_RANDOM_BITS: u32 = 20;
+
+/// Panics unless there is one value per variable, each known value fits its variable,
+/// and there is one flag per block.
+fn check(model: &Model, request: Request) {
+    let variables = model.variables();
+    assert_eq!(
+        request.values.len(),
+        variables.len(),
+        "wrong number of values"
+    );
+    for (number, (&expr, &value)) in variables.iter().zip(request.values).enumerate() {
+        if let Value::Known(value) = value {
+            let fits = value <= model.width(expr).max_value();
+            assert!(fits, "value {value} of variable {number} does not fit");
+        }
+    }
+    assert_eq!(
+        request.enabled.len(),
+        model.blocks(),
+        "wrong number of enable flags"
+    );
+}
 
 /// What [`settle_within`] makes of all of `model` for a call: the value of every
 /// expression and what is left to be solved, `None` if a constraint is false.
@@ -26,7 +50,7 @@ pub(crate) fn settle(
     model: &Model,
     request: Request,
 ) -> Result<Option<(Vec<Value>, settle::Open)>, Unsettled> {
-    settle::check(model, request);
+    check(model, request);
     let expressions: Vec<Expr> = (0..model.nodes().len())
         .map(|index| model.expression(index))
         .collect();
@@ -446,6 +470,39 @@ impl Problem {
 pub(crate) fn require(builder: &mut ModelBuilder, expr: Expr) -> ConstraintId {
     let block = builder.block();
     builder.constraint(block, expr)
+}
+
+/// A solver of one model, to call it with a request.
+pub(crate) struct One {
+    solver: Solver,
+    id: ModelId,
+}
+
+impl One {
+    pub(crate) fn new(model: Model) -> One {
+        let mut solver = Solver::new();
+        let id = solver.add(model);
+        One { solver, id }
+    }
+
+    pub(crate) fn model(&self) -> &Model {
+        self.solver.model(self.id)
+    }
+
+    /// [`Solver::solve`] for the one part.
+    pub(crate) fn solve(
+        &mut self,
+        request: Request<'_>,
+        random: &mut impl RandomSource,
+    ) -> Result<Option<&[u64]>, SolveError> {
+        let part = Part {
+            model: self.id,
+            values: request.values,
+            enabled: request.enabled,
+            links: &[],
+        };
+        self.solver.solve(&[part], random)
+    }
 }
 
 /// Makes the expressions of a [`Problem`].

@@ -2463,6 +2463,9 @@ void rt_dpi_oa_free(void* p) {
 }
 
 uint32_t rt_dpi_oa_differs(const void* a, const void* b, uint64_t bytes) {
+    if (bytes == 0 || a == nullptr || b == nullptr) {
+        return 0;
+    }
     return std::memcmp(a, b, bytes) != 0 ? 1 : 0;
 }
 
@@ -2478,6 +2481,27 @@ void rt_dpi_oa_reverse_copy(void*       dst,
         std::memcpy(
           d + static_cast<size_t>(n - 1 - k) * dst_stride, s + static_cast<size_t>(k) * src_stride, elem_bytes);
     }
+}
+
+void* rt_dpi_oa_queue_pack(const rt_queue* q, uint32_t elem_bytes) {
+    if (q == nullptr || q->len == 0) {
+        return nullptr;
+    }
+    void* const buf = rt_dpi_oa_alloc(q->len * elem_bytes);
+    sequence_of(q, elem_bytes).copy_bytes(static_cast<uint8_t*>(buf), 0, q->len);
+    return buf;
+}
+
+void rt_dpi_oa_queue_unpack(rt_queue* q, const void* buf, uint32_t elem_bytes) {
+    if (q == nullptr || q->len == 0 || buf == nullptr) {
+        return;
+    }
+    const auto* src = static_cast<const uint8_t*>(buf);
+    sequence_of(q, elem_bytes).runs(0, q->len, [&](uint8_t* dst, uint64_t count) {
+        const size_t nbytes = static_cast<size_t>(count * elem_bytes);
+        std::memcpy(dst, src, nbytes);
+        src += nbytes;
+    });
 }
 
 void rt_dpi_str_out(rt_string* dst, const char* p, const rt_alloc_site* site) {

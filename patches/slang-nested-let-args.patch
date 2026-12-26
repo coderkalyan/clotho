@@ -1,0 +1,15 @@
+diff --git a/source/ast/expressions/MiscExpressions.cpp b/source/ast/expressions/MiscExpressions.cpp
+index 3cca861..3003fe1 100644
+--- a/source/ast/expressions/MiscExpressions.cpp
++++ b/source/ast/expressions/MiscExpressions.cpp
+@@ -1208,8 +1208,8 @@ Expression& AssertionInstanceExpression::bindPort(const Symbol& symbol, SourceRa
+     }
+ 
+     // When looking up an argument reference from within another expanded
+-    // argument, use that original location's context.
+-    if (inst->argDetails)
++    // argument, follow all wrapper frames back to the enclosing instance (LRM 11.12, 16.8).
++    while (inst->argDetails)
+         inst = inst->argDetails;
+ 
+     // The only way to reference an assertion port should be from within

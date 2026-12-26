@@ -1,0 +1,28 @@
+diff --git a/source/ast/expressions/MiscExpressions.cpp b/source/ast/expressions/MiscExpressions.cpp
+index 3003fe1..7a1f9aa 100644
+--- a/source/ast/expressions/MiscExpressions.cpp
++++ b/source/ast/expressions/MiscExpressions.cpp
+@@ -24,8 +24,7 @@ using namespace parsing;
+ using namespace syntax;
+ 
+ static constexpr bitmask<ASTFlags> DisallowedAutoVarContexts = ASTFlags::NonProcedural |
+-                                                               ASTFlags::StaticInitializer |
+-                                                               ASTFlags::NonBlockingTimingControl;
++                                                               ASTFlags::StaticInitializer;
+ 
+ static std::string_view getNonValueName(const Symbol& symbol) {
+     if (symbol.name.empty()) {
+@@ -72,7 +71,12 @@ Expression& ValueExpressionBase::fromSymbol(const ASTContext& context, const Sym
+             context.addDiag(diag::LocalVarEventExpr, sourceRange) << symbol.name;
+             return badExpr(comp, nullptr);
+         }
+-        else if (!var.flags.has(VariableFlags::RefStatic) && flags.has(DisallowedAutoVarContexts) &&
++        // LRM 13.3.2 bars automatic variables from intra-assignment event controls after `@`,
++        // not from the delay or repeat count, which are read when the statement runs.
++        else if (!var.flags.has(VariableFlags::RefStatic) &&
++                 (flags.has(DisallowedAutoVarContexts) ||
++                  (flags.has(ASTFlags::NonBlockingTimingControl) &&
++                   flags.has(ASTFlags::EventExpression))) &&
+                  var.kind != SymbolKind::PatternVar) {
+             if (flags.has(ASTFlags::NonProcedural)) {
+                 context.addDiag(diag::AutoFromNonProcedural, sourceRange) << symbol.name;
