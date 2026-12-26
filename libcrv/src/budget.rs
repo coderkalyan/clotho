@@ -3,10 +3,10 @@
 //! The work a call may do, in units that do not depend on the machine, and all the
 //! limits on it (DESIGN.md 7.1).
 
-/// The units that drawing the values of a call may spend before it gives up exact
-/// tries: narrowing, the tables of sum steps, the searches and every try. Preparing a
-/// part of a call narrows it within this limit too, and what that took is charged to
-/// the drawing of every call that uses it.
+/// The units that drawing the values of one component of a call may spend before it
+/// gives up exact tries: narrowing, the tables of sum steps, the searches and every
+/// try. Preparing a component narrows it within this limit too, and what that took is
+/// charged to the drawing of every call that uses it.
 pub(crate) const DRAW_LIMIT: u64 = 200_000;
 
 /// The most that one search for a solution spends of the budget it is a part of.

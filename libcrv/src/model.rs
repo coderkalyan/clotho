@@ -842,12 +842,13 @@ impl ModelBuilder {
 
     /// Adds the blocks, constraints, distributions, soft constraints, `disable soft`
     /// items, orderings and declared values of `model` after those here.
-    /// Variable `n` of it becomes variable `same(n)` here, which has to have its
-    /// width, or else a new one. Returns the variable that each became.
+    /// Variable `n` of it becomes variable `same(n, earlier)` here, which has to have
+    /// its width, or else a new one; `earlier` is what the variables before `n` became.
+    /// Returns the variable that each became.
     pub(crate) fn append(
         &mut self,
         model: &Model,
-        mut same: impl FnMut(usize) -> Option<usize>,
+        mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
     ) -> Vec<usize> {
         let first_block = self.model.blocks;
         self.model.blocks += model.blocks;
@@ -855,7 +856,7 @@ impl ModelBuilder {
         let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes.len());
         for (node, width) in &model.nodes {
             let expr = if let Node::Variable(number) = *node {
-                let (number, expr) = match same(number) {
+                let (number, expr) = match same(number, &variables) {
                     Some(there) => (there, self.model.variables[there]),
                     None => {
                         let new = self.variable(*width);

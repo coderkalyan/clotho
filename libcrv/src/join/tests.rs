@@ -33,7 +33,7 @@ struct Side {
 pub(crate) fn with_orderings(model: &Model, seed: u64) -> Model {
     let mut random = SplitMix64(seed.wrapping_add(0x5eed));
     let mut builder = ModelBuilder::new();
-    builder.append(model, |_| None);
+    builder.append(model, |_, _| None);
     for _ in 0..random.next() % 3 {
         let block = builder.block_id((random.next() % model.blocks() as u64) as u32);
         let count = model.variables().len() as u64;
@@ -459,6 +459,95 @@ fn several_parts_share_variables() {
         assert!(a > s && b > s, "{values:?}");
         assert!(a == first && b == second && a + 1 == b, "{values:?}");
     }
+}
+
+/// Two handles of one part that refer to one object, the second also to an object of
+/// an earlier part: the three are one variable, with the constraints of each.
+#[test]
+fn variables_of_one_part_can_be_the_same() {
+    let byte = width(8);
+    let mut m = ModelBuilder::new();
+    let own = m.variable_in(byte, &[10..=30]).expr();
+    let twenty = m.constant(byte, 20);
+    let below = m.less(own, twenty);
+    let block = m.block();
+    m.constraint(block, below);
+    let object = m.finish().unwrap();
+    // p.x, q.x, y: p.x + q.x == y, q.x > 17
+    let mut m = ModelBuilder::new();
+    let [p, q, y] = [(); 3].map(|()| m.variable(byte).expr());
+    let sum = m.add(p, q);
+    let equal = m.equal(sum, y);
+    let low = m.constant(byte, 17);
+    let above = m.less(low, q);
+    let block = m.block();
+    m.constraint(block, equal);
+    m.constraint(block, above);
+    let container = m.finish().unwrap();
+
+    let mut solver = Solver::new();
+    let object = solver.add(object);
+    let container = solver.add(container);
+    let link = |variable, part, other| Link {
+        variable,
+        part,
+        other,
+    };
+    // Alone, q.x is p.x; with the object, p.x is its variable and q.x is p.x.
+    let alone = [link(1, 0, 0)];
+    let with_object = [link(0, 0, 0), link(1, 1, 0)];
+    let values = [Value::Random; 3];
+    let part = |model, count, links| Part {
+        model,
+        values: &values[..count],
+        enabled: &[true],
+        links,
+    };
+    for seed in 0..100 {
+        let values = call(&mut solver, &[part(container, 3, &alone)], seed);
+        let values = values.unwrap().unwrap();
+        let [p, q, y] = values[..] else {
+            panic!("three values, not {values:?}");
+        };
+        assert!(
+            p == q && q > 17 && y == p.wrapping_add(q) & 0xff,
+            "{values:?}"
+        );
+
+        let parts = [part(object, 1, &[][..]), part(container, 3, &with_object)];
+        let values = call(&mut solver, &parts, seed).unwrap().unwrap();
+        let [x, p, q, y] = values[..] else {
+            panic!("four values, not {values:?}");
+        };
+        assert!(
+            x == p && p == q && (18..20).contains(&q) && y == 2 * q,
+            "{values:?}"
+        );
+    }
+}
+
+/// A link to a later variable of its own part has no meaning.
+#[test]
+fn a_link_to_a_later_variable_of_the_same_part_panics() {
+    let mut m = ModelBuilder::new();
+    m.variable(width(8));
+    m.variable(width(8));
+    let mut solver = Solver::new();
+    let id = solver.add(m.finish().unwrap());
+    let part = Part {
+        model: id,
+        values: &[Value::Random; 2],
+        enabled: &[],
+        links: &[Link {
+            variable: 0,
+            part: 0,
+            other: 1,
+        }],
+    };
+    let called = catch_unwind(AssertUnwindSafe(|| {
+        call(&mut solver, &[part], 0).unwrap();
+    }));
+    assert!(called.is_err());
 }
 
 /// The joins of the same models and links are one, and those that the limit drops are

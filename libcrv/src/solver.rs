@@ -405,14 +405,11 @@ fn draw(
     }) {
         return Err(error);
     }
-    // What preparing took, for every component before any is drawn.
-    let mut work = Budget::new(DRAW_LIMIT);
     let mut approximate = false;
     for prepared in outcomes.clone() {
         let Prepared::Open(open) = prepared else {
             return Ok(None);
         };
-        work.spend(open.work);
         approximate |= open.approximate;
     }
 
@@ -432,7 +429,7 @@ fn draw(
         approximate,
         first: None,
         choose: Uniform::new(random),
-        work,
+        work: Budget::new(DRAW_LIMIT),
         buffer,
         solution,
     };
@@ -440,6 +437,10 @@ fn draw(
         let Prepared::Open(open) = prepared else {
             unreachable!("every component has a problem to draw");
         };
+        // Each component has the whole limit, so that a call does not run out of work
+        // for having many of them. What preparing it took is part of it.
+        drawing.work = Budget::new(DRAW_LIMIT);
+        drawing.work.spend(open.work);
         match drawing.component(open) {
             Drawn::Done => {}
             Drawn::NoSolution => return Ok(None),

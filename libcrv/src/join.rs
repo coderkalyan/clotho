@@ -26,12 +26,15 @@ pub(crate) fn join<'a>(model_of: impl Fn(ModelId) -> &'a Model, parts: &[Part]) 
     for part in parts {
         let model = model_of(part.model);
         check(&model_of, &parts[..starts.len()], model, part.links);
-        let appended = builder.append(model, |variable| {
+        let appended = builder.append(model, |variable, own| {
             let at = part
                 .links
                 .binary_search_by_key(&variable, |link| link.variable);
             let link = part.links[at.ok()?];
-            Some(variables[starts[link.part] + link.other])
+            Some(match starts.get(link.part) {
+                Some(start) => variables[start + link.other],
+                None => own[link.other],
+            })
         });
         starts.push(variables.len());
         variables.extend(appended);
@@ -59,10 +62,10 @@ fn check<'a>(
     } in links
     {
         assert!(
-            part < earlier.len(),
-            "a link to part {part}, not an earlier one"
+            part < earlier.len() || part == earlier.len() && other < variable,
+            "a link to part {part}, not to an earlier part or an earlier variable of its own"
         );
-        let target = model_of(earlier[part].model);
+        let target = earlier.get(part).map_or(model, |to| model_of(to.model));
         let (from, to) = (model.variables(), target.variables());
         assert!(
             variable < from.len() && other < to.len(),
