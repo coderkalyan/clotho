@@ -36,8 +36,9 @@ pub(crate) struct Scratch {
     pub(crate) buffer: Vec<Option<u64>>,
     /// What settling gives each expression.
     pub(crate) states: Vec<Value>,
-    /// What the tries of splitting draw, at the variables' numbers.
-    drawn: Vec<u64>,
+    /// The values of the variables while preparing draws, at their numbers. Only
+    /// those of the component being prepared mean something.
+    solution: Vec<u64>,
 }
 
 /// The joint probabilities that [`Drawing::table`] fits for linked distributions: the
@@ -114,14 +115,14 @@ impl FirstStep {
         narrowed: &Narrowed,
         groups: &mut [GroupPlan],
         buffer: &mut [Option<u64>],
+        solution: &mut [u64],
         splitting: &mut Budget,
     ) {
         let model = call.model;
-        // A component of many has its values copied only if it has a use for them.
         if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Stepped(..))) {
             return;
         }
-        let mut solution = call.known_values();
+        call.write_known(solution);
         let mut drawing = Drawing {
             model,
             heights: call.heights,
@@ -129,7 +130,7 @@ impl FirstStep {
             choose: (),
             work: Budget::new(DRAW_LIMIT),
             buffer,
-            solution: &mut solution,
+            solution,
         };
         for plan in groups {
             let GroupPlan::Stepped(group, first) = plan else {
@@ -628,6 +629,7 @@ pub(crate) fn prepare(
                 model,
                 request,
                 heights,
+                within: &component.within,
             };
             Ready::narrow(&call, component, open, scratch)
         }
@@ -660,19 +662,23 @@ struct Call<'a> {
     model: &'a Model,
     request: Request<'a>,
     heights: &'a [usize],
+    /// The expressions of the component.
+    within: &'a [Expr],
 }
 
 impl Call<'_> {
-    /// The known values of the call at their variables' numbers, which weights can
-    /// read, and 0 for the others.
-    fn known_values(&self) -> Vec<u64> {
-        let values = self.request.values.iter();
-        values
-            .map(|&value| match value {
-                Value::Known(value) => value,
-                Value::Random | Value::Error => 0,
-            })
-            .collect()
+    /// Writes into `solution`, at the numbers of the component's variables, their
+    /// known values, which weights can read, and 0 for the others. It takes no time
+    /// in proportion to the rest of the model, which may have many components.
+    fn write_known(&self, solution: &mut [u64]) {
+        for &expr in self.within {
+            if let Node::Variable(number) = *self.model.node(expr) {
+                solution[number] = match self.request.values[number] {
+                    Value::Known(value) => value,
+                    Value::Random | Value::Error => 0,
+                };
+            }
+        }
     }
 }
 
@@ -743,8 +749,8 @@ impl Ready {
         if scratch.buffer.len() < model.nodes().len() {
             scratch.buffer.resize(model.nodes().len(), None);
         }
-        if scratch.drawn.len() < model.variables().len() {
-            scratch.drawn.resize(model.variables().len(), 0);
+        if scratch.solution.len() < model.variables().len() {
+            scratch.solution.resize(model.variables().len(), 0);
         }
         let groups: Option<Vec<GroupPlan>> = (groups.into_iter())
             .map(|group| {
@@ -755,7 +761,7 @@ impl Ready {
                 {
                     Some(GroupPlan::Stepped(group, FirstStep::None))
                 } else {
-                    let buffers = (&mut scratch.buffer[..], &mut scratch.drawn[..]);
+                    let buffers = (&mut scratch.buffer[..], &mut scratch.solution[..]);
                     plain(model, &narrowed, group, &mut splitting, buffers)
                 }
             })
@@ -771,9 +777,17 @@ impl Ready {
             &narrowed,
             &mut groups,
             buffer,
+            &mut scratch.solution,
             &mut splitting,
         );
-        probe(call, &choices, &narrowed, &mut groups, buffer);
+        probe(
+            call,
+            &choices,
+            &narrowed,
+            &mut groups,
+            buffer,
+            &mut scratch.solution,
+        );
         Prepared::Ready(Box::new(Ready {
             work: work.used() + splitting.used(),
             decided,
@@ -796,13 +810,13 @@ fn probe(
     narrowed: &Narrowed,
     groups: &mut [GroupPlan],
     buffer: &mut [Option<u64>],
+    solution: &mut [u64],
 ) {
-    // A component of many has its values copied only if it has a use for them.
     if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Split(..))) {
         return;
     }
     let model = call.model;
-    let mut solution = call.known_values();
+    call.write_known(solution);
     let mut stream = SplitMix64(PROBE_SEED);
     for plan in groups {
         let GroupPlan::Split(_, group) = plan else {
@@ -816,7 +830,7 @@ fn probe(
             choose: Uniform::new(&mut stream),
             work: Budget::probe(PROBE_LIMIT),
             buffer,
-            solution: &mut solution,
+            solution: &mut *solution,
         };
         if drawing.planned_group(narrowed, plan, choices) != Drawn::OutOfWork {
             continue;
