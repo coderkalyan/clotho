@@ -10,9 +10,47 @@
 #include <stdint.h>
 
 /**
+ * How a call ended.
+ */
+enum crv_status
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * There are values.
+   */
+  CRV_STATUS_SOLVED,
+  /**
+   * No values satisfy the constraints.
+   */
+  CRV_STATUS_NO_SOLUTION,
+  /**
+   * Evaluating a constraint fails whatever the random variables are.
+   */
+  CRV_STATUS_INVALID_CONSTRAINT,
+  /**
+   * No solution was found within the limit of work, and none was ruled out.
+   */
+  CRV_STATUS_LIMIT_REACHED,
+  /**
+   * The arguments do not fit the model, or the library failed. The solver can then
+   * only be freed; crv_solver_error says what happened.
+   */
+  CRV_STATUS_INTERNAL_ERROR,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum crv_status crv_status;
+#else
+typedef uint32_t crv_status;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * An operator with one operand.
  */
-enum CrvUnary
+enum crv_unary
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : uint32_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -28,9 +66,9 @@ enum CrvUnary
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
-typedef enum CrvUnary CrvUnary;
+typedef enum crv_unary crv_unary;
 #else
-typedef uint32_t CrvUnary;
+typedef uint32_t crv_unary;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -38,7 +76,7 @@ typedef uint32_t CrvUnary;
  * An operator with two operands, as the method of the same name of the Rust
  * ModelBuilder describes it.
  */
-enum CrvBinary
+enum crv_binary
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : uint32_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -142,16 +180,16 @@ enum CrvBinary
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
-typedef enum CrvBinary CrvBinary;
+typedef enum crv_binary crv_binary;
 #else
-typedef uint32_t CrvBinary;
+typedef uint32_t crv_binary;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
 /**
  * An operator that changes the width.
  */
-enum CrvResize
+enum crv_resize
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
   : uint32_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -171,9 +209,38 @@ enum CrvResize
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
-typedef enum CrvResize CrvResize;
+typedef enum crv_resize crv_resize;
 #else
-typedef uint32_t CrvResize;
+typedef uint32_t crv_resize;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * What a call says about a variable.
+ */
+enum crv_value_kind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint32_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * The solver chooses it.
+   */
+  CRV_VALUE_KIND_RANDOM,
+  /**
+   * It has the given value, which has to fit the width of the variable.
+   */
+  CRV_VALUE_KIND_KNOWN,
+  /**
+   * Evaluating it failed.
+   */
+  CRV_VALUE_KIND_ERROR,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum crv_value_kind crv_value_kind;
+#else
+typedef uint32_t crv_value_kind;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
@@ -186,13 +253,18 @@ typedef uint32_t CrvResize;
  * builder can only be freed. A caller that has to locate the mistake asks
  * crv_builder_error after each call. An array may be null if its count is 0.
  */
-typedef struct CrvBuilder CrvBuilder;
+struct crv_builder;
+
+/**
+ * A solver of the models it has been given. One thread at a time may use it.
+ */
+struct crv_solver;
 
 /**
  * Bytes owned by the caller, to be freed with crv_bytes_free. They are not
  * terminated by a 0.
  */
-typedef struct {
+struct crv_bytes {
   /**
    * The first byte.
    */
@@ -201,22 +273,22 @@ typedef struct {
    * The number of bytes.
    */
   size_t length;
-} CrvBytes;
+};
 
 /**
  * The number of an expression.
  */
-typedef struct {
+struct crv_expr {
   /**
    * From 0 in the order the expressions were made.
    */
   uint32_t number;
-} CrvExpr;
+};
 
 /**
  * A new variable.
  */
-typedef struct {
+struct crv_variable {
   /**
    * The position of its value in the values of a call, from 0.
    */
@@ -224,13 +296,13 @@ typedef struct {
   /**
    * The expression that reads it.
    */
-  CrvExpr expr;
-} CrvVariable;
+  struct crv_expr expr;
+};
 
 /**
  * The unsigned values from `first` to `last`, none if `first` is above `last`.
  */
-typedef struct {
+struct crv_range {
   /**
    * The smallest value.
    */
@@ -239,12 +311,12 @@ typedef struct {
    * The largest value.
    */
   uint64_t last;
-} CrvRange;
+};
 
 /**
  * The signed values from `first` to `last`, none if `first` is above `last`.
  */
-typedef struct {
+struct crv_signed_range {
   /**
    * The smallest value.
    */
@@ -253,7 +325,112 @@ typedef struct {
    * The largest value.
    */
   int64_t last;
-} CrvSignedRange;
+};
+
+/**
+ * One variable's part of a call.
+ */
+struct crv_value {
+  /**
+   * A crv_value_kind.
+   */
+  uint32_t kind;
+  /**
+   * The value of a known variable; ignored otherwise.
+   */
+  uint64_t value;
+};
+
+/**
+ * Makes a variable of a part the same as one before it in the call: of an earlier
+ * part, as an inline constraint refers to a variable of the object, or of the same
+ * part, as two handles can turn out to refer to one object. Both have the same width.
+ *
+ * The two are one variable: the constraints and the declared values of both apply to
+ * it, its value in the call is that of the one before, and what the values say about
+ * the linked one is ignored.
+ */
+struct crv_link {
+  /**
+   * The number of the variable in the part that has the link.
+   */
+  uint32_t variable;
+  /**
+   * The number of the part in the call, from 0: an earlier one, or that of the link
+   * itself, with `other` below `variable`.
+   */
+  uint32_t part;
+  /**
+   * The number of the variable in that part.
+   */
+  uint32_t other;
+};
+
+/**
+ * One of the models that a call solves together, with the call's values for it.
+ */
+struct crv_part {
+  /**
+   * The number that crv_solver_add gave.
+   */
+  uint32_t model;
+  /**
+   * One element per variable, in the order they were made.
+   */
+  const struct crv_value *values;
+  /**
+   * The number of elements of `values`.
+   */
+  size_t value_count;
+  /**
+   * One element per block, in the order they were made; the constraints of a
+   * block are in force if its element is not 0.
+   */
+  const uint8_t *enabled;
+  /**
+   * The number of elements of `enabled`.
+   */
+  size_t enabled_count;
+  /**
+   * The variables that are the same as variables of earlier parts, or as earlier
+   * variables of this one, at most one link for each, in ascending order of
+   * `variable`.
+   */
+  const struct crv_link *links;
+  /**
+   * The number of elements of `links`.
+   */
+  size_t link_count;
+};
+
+/**
+ * The result of crv_solver_solve.
+ */
+struct crv_result {
+  /**
+   * How the call ended.
+   */
+  crv_status status;
+  /**
+   * The number of the part with the invalid constraint, for that status.
+   */
+  uint32_t part;
+  /**
+   * The number of the invalid constraint in that part's model, for that status.
+   */
+  uint32_t constraint;
+  /**
+   * If solved, one value per variable of each part: those of the first part in the
+   * order they were made, then those of the second, and so on. A linked variable
+   * has the value of the one it is. Valid until the next call on the solver; null
+   * otherwise.
+   */
+  const uint64_t *values;
+  /**
+   * The number of elements of `values`.
+   */
+  size_t value_count;
+};
 
 #ifdef __cplusplus
 extern "C" {
@@ -266,12 +443,12 @@ extern "C" {
  *
  * `bytes` is as the library returned it and has not been freed.
  */
-void crv_bytes_free(CrvBytes bytes);
+void crv_bytes_free(struct crv_bytes bytes);
 
 /**
  * A new builder with nothing in it, or null if the library failed.
  */
-CrvBuilder *crv_builder_new(void);
+struct crv_builder *crv_builder_new(void);
 
 /**
  * Frees a builder. Null is allowed.
@@ -280,7 +457,7 @@ CrvBuilder *crv_builder_new(void);
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-void crv_builder_free(CrvBuilder *builder);
+void crv_builder_free(struct crv_builder *builder);
 
 /**
  * Why the builder cannot be used, or null if it can. The text is valid until the
@@ -290,7 +467,7 @@ void crv_builder_free(CrvBuilder *builder);
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-const char *crv_builder_error(const CrvBuilder *builder);
+const char *crv_builder_error(const struct crv_builder *builder);
 
 /**
  * A new variable of `width_bits` bits.
@@ -299,7 +476,7 @@ const char *crv_builder_error(const CrvBuilder *builder);
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-CrvVariable crv_builder_variable(CrvBuilder *builder, uint32_t width_bits);
+struct crv_variable crv_builder_variable(struct crv_builder *builder, uint32_t width_bits);
 
 /**
  * A new variable that takes only the values of the ranges while it is random.
@@ -309,10 +486,10 @@ CrvVariable crv_builder_variable(CrvBuilder *builder, uint32_t width_bits);
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  * `ranges` points to `count` ranges.
  */
-CrvVariable crv_builder_variable_in(CrvBuilder *builder,
-                                    uint32_t width_bits,
-                                    const CrvRange *ranges,
-                                    size_t count);
+struct crv_variable crv_builder_variable_in(struct crv_builder *builder,
+                                            uint32_t width_bits,
+                                            const struct crv_range *ranges,
+                                            size_t count);
 
 /**
  * The constant `value` of `width_bits` bits.
@@ -321,7 +498,9 @@ CrvVariable crv_builder_variable_in(CrvBuilder *builder,
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-CrvExpr crv_builder_constant(CrvBuilder *builder, uint32_t width_bits, uint64_t value);
+struct crv_expr crv_builder_constant(struct crv_builder *builder,
+                                     uint32_t width_bits,
+                                     uint64_t value);
 
 /**
  * A new block without constraints, numbered from 0. A call enables or disables the
@@ -331,7 +510,7 @@ CrvExpr crv_builder_constant(CrvBuilder *builder, uint32_t width_bits, uint64_t 
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-uint32_t crv_builder_block(CrvBuilder *builder);
+uint32_t crv_builder_block(struct crv_builder *builder);
 
 /**
  * Requires the Boolean `condition` to hold while the block is enabled, and returns the
@@ -341,37 +520,44 @@ uint32_t crv_builder_block(CrvBuilder *builder);
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-uint32_t crv_builder_constraint(CrvBuilder *builder, uint32_t block, CrvExpr condition);
+uint32_t crv_builder_constraint(struct crv_builder *builder,
+                                uint32_t block,
+                                struct crv_expr condition);
 
 /**
- * Applies a CrvUnary.
+ * Applies a crv_unary.
  *
  * # Safety
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-CrvExpr crv_builder_unary(CrvBuilder *builder, uint32_t operator_, CrvExpr value);
+struct crv_expr crv_builder_unary(struct crv_builder *builder,
+                                  uint32_t operator_,
+                                  struct crv_expr value);
 
 /**
- * Applies a CrvBinary.
+ * Applies a crv_binary.
  *
  * # Safety
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-CrvExpr crv_builder_binary(CrvBuilder *builder, uint32_t operator_, CrvExpr left, CrvExpr right);
+struct crv_expr crv_builder_binary(struct crv_builder *builder,
+                                   uint32_t operator_,
+                                   struct crv_expr left,
+                                   struct crv_expr right);
 
 /**
- * Applies a CrvResize, which gives `value` the width `width_bits`.
+ * Applies a crv_resize, which gives `value` the width `width_bits`.
  *
  * # Safety
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-CrvExpr crv_builder_resize(CrvBuilder *builder,
-                           uint32_t operator_,
-                           CrvExpr value,
-                           uint32_t width_bits);
+struct crv_expr crv_builder_resize(struct crv_builder *builder,
+                                   uint32_t operator_,
+                                   struct crv_expr value,
+                                   uint32_t width_bits);
 
 /**
  * `then` if the Boolean `condition` is 1 and `otherwise` if it is 0.
@@ -380,7 +566,10 @@ CrvExpr crv_builder_resize(CrvBuilder *builder,
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-CrvExpr crv_builder_select(CrvBuilder *builder, CrvExpr condition, CrvExpr then, CrvExpr otherwise);
+struct crv_expr crv_builder_select(struct crv_builder *builder,
+                                   struct crv_expr condition,
+                                   struct crv_expr then,
+                                   struct crv_expr otherwise);
 
 /**
  * Whether `value` is in one of the unsigned ranges.
@@ -390,10 +579,10 @@ CrvExpr crv_builder_select(CrvBuilder *builder, CrvExpr condition, CrvExpr then,
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  * `ranges` points to `count` ranges.
  */
-CrvExpr crv_builder_inside(CrvBuilder *builder,
-                           CrvExpr value,
-                           const CrvRange *ranges,
-                           size_t count);
+struct crv_expr crv_builder_inside(struct crv_builder *builder,
+                                   struct crv_expr value,
+                                   const struct crv_range *ranges,
+                                   size_t count);
 
 /**
  * Whether `value`, read as a signed number, is in one of the signed ranges.
@@ -403,10 +592,10 @@ CrvExpr crv_builder_inside(CrvBuilder *builder,
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  * `ranges` points to `count` ranges.
  */
-CrvExpr crv_builder_inside_signed(CrvBuilder *builder,
-                                  CrvExpr value,
-                                  const CrvSignedRange *ranges,
-                                  size_t count);
+struct crv_expr crv_builder_inside_signed(struct crv_builder *builder,
+                                          struct crv_expr value,
+                                          const struct crv_signed_range *ranges,
+                                          size_t count);
 
 /**
  * The entry of `width_bits` bits at the unsigned `index`.
@@ -416,11 +605,11 @@ CrvExpr crv_builder_inside_signed(CrvBuilder *builder,
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  * `entries` points to `count` values.
  */
-CrvExpr crv_builder_table(CrvBuilder *builder,
-                          CrvExpr index,
-                          uint32_t width_bits,
-                          const uint64_t *entries,
-                          size_t count);
+struct crv_expr crv_builder_table(struct crv_builder *builder,
+                                  struct crv_expr index,
+                                  uint32_t width_bits,
+                                  const uint64_t *entries,
+                                  size_t count);
 
 /**
  * The number of ones in `value`, as `width_bits` bits.
@@ -429,7 +618,9 @@ CrvExpr crv_builder_table(CrvBuilder *builder,
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-CrvExpr crv_builder_count_ones(CrvBuilder *builder, CrvExpr value, uint32_t width_bits);
+struct crv_expr crv_builder_count_ones(struct crv_builder *builder,
+                                       struct crv_expr value,
+                                       uint32_t width_bits);
 
 /**
  * Whether the operands are pairwise different.
@@ -439,7 +630,9 @@ CrvExpr crv_builder_count_ones(CrvBuilder *builder, CrvExpr value, uint32_t widt
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  * `operands` points to `count` expressions.
  */
-CrvExpr crv_builder_unique(CrvBuilder *builder, const CrvExpr *operands, size_t count);
+struct crv_expr crv_builder_unique(struct crv_builder *builder,
+                                   const struct crv_expr *operands,
+                                   size_t count);
 
 /**
  * The sum of the operands, each of `width_bits` bits.
@@ -449,10 +642,10 @@ CrvExpr crv_builder_unique(CrvBuilder *builder, const CrvExpr *operands, size_t 
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  * `operands` points to `count` expressions.
  */
-CrvExpr crv_builder_sum(CrvBuilder *builder,
-                        uint32_t width_bits,
-                        const CrvExpr *operands,
-                        size_t count);
+struct crv_expr crv_builder_sum(struct crv_builder *builder,
+                                uint32_t width_bits,
+                                const struct crv_expr *operands,
+                                size_t count);
 
 /**
  * Finishes the model and leaves the builder empty. Returns true and the bytes of the
@@ -462,9 +655,69 @@ CrvExpr crv_builder_sum(CrvBuilder *builder,
  * # Safety
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use. `out`
- * points to memory for a CrvBytes.
+ * points to memory for a crv_bytes.
  */
-bool crv_builder_finish(CrvBuilder *builder, CrvBytes *out);
+bool crv_builder_finish(struct crv_builder *builder, struct crv_bytes *out);
+
+/**
+ * A solver without models, or null if the library failed.
+ */
+struct crv_solver *crv_solver_new(void);
+
+/**
+ * Gives the solver the model that crv_builder_finish gave these bytes for, and writes
+ * its number, from 0 in the order of these calls. Returns false, and writes nothing,
+ * if the solver cannot be used. Bytes that are not those of a model are a mistake of
+ * the caller and make it so; crv_solver_error says why.
+ *
+ * # Safety
+ *
+ * `solver` is null or from crv_solver_new, not yet freed and not in use. `bytes`
+ * points to `length` bytes and `model` to memory for a number.
+ */
+bool crv_solver_add(struct crv_solver *solver,
+                    const uint8_t *bytes,
+                    size_t length,
+                    uint32_t *model);
+
+/**
+ * Frees a solver. Null is allowed.
+ *
+ * # Safety
+ *
+ * `solver` is null or from crv_solver_new, not yet freed and not in use.
+ */
+void crv_solver_free(struct crv_solver *solver);
+
+/**
+ * Why the solver cannot be used, or null if it can. The text is valid until the
+ * solver is freed.
+ *
+ * # Safety
+ *
+ * `solver` is null or from crv_solver_new, not yet freed and not in use.
+ */
+const char *crv_solver_error(const struct crv_solver *solver);
+
+/**
+ * Draws values that satisfy the enabled constraints of all parts together, all
+ * solutions equally likely. The parts and their arrays are read before the first call
+ * of `next_random`, which returns 64 uniform random bits. It must not unwind or use
+ * the solver.
+ *
+ * # Safety
+ *
+ * `solver` is null or from crv_solver_new, not yet freed and not in use. `parts`
+ * points to `part_count` parts, whose arrays have as many elements as their counts
+ * say. `next_random` may be called with `random_state`. `result` points to memory for
+ * a crv_result.
+ */
+void crv_solver_solve(struct crv_solver *solver,
+                      const struct crv_part *parts,
+                      size_t part_count,
+                      uint64_t (*next_random)(void*),
+                      void *random_state,
+                      struct crv_result *result);
 
 #ifdef __cplusplus
 }  // extern "C"

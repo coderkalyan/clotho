@@ -6072,6 +6072,8 @@ TEST_CASE("a design the backend refuses is reported where it is refused") {
         { "struct { int a[4]; } s; int b[2]; initial begin refused: s.a[1:2] <= b; #1 $display(s.a[1]); end", slice },
         { "struct { int a[4]; } s; int b[2]; initial if (refused: s.a[1:2] == b) $display(1);", slice },
         { "struct { int a[4]; } s; initial $display(\"%p\", refused: s.a[1:2]);", slice },
+        { "import \"DPI-C\" function void f(input logic [31:0] y[]); logic [31:0] q[$]; initial refused: f(q);",
+          "DPI open-array over a queue supports only byte/shortint/int/longint elements so far" },
         { "int a[4][]; initial refused: $readmemh(\"n\", a);", mem },
         { "int a[int][]; int n; initial n = refused: $fread(a, 0);",
           "$fread target is an array of dynamic arrays, queues or associative arrays, which is not supported" },

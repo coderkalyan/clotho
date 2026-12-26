@@ -216,8 +216,8 @@ std::optional<std::string> inst_refusal(const Module&                     m,
             if (callee.dpi_arg_ctypes[k] != DpiCType::OpenArray) {
                 continue;
             }
-            if (auto refusal =
-                  dpi_open_array_refusal(m.pool, type_of_place(m, fn, ir, args[k]), callee.dpi_arg_elem_ctypes[k])) {
+            const Ref actual = dpi_actual_type(ir, args[k], type_of_place(m, fn, ir, args[k]));
+            if (auto refusal = dpi_open_array_refusal(m.pool, actual, callee.dpi_arg_elem_ctypes[k])) {
                 return refusal;
             }
         }
@@ -293,28 +293,29 @@ std::optional<std::string> mem_target_refusal(const InternPool& pool,
     return std::nullopt;
 }
 
+Ref dpi_actual_type(const Ir& ir, Index a, Ref placed) {
+    return ir.tag(a) == Inst::Tag::ArrSlice ? ir.extra_data<ArrSlice>(ir.payload(a).op_extra.extra).slice_type : placed;
+}
+
 std::optional<std::string> dpi_open_array_refusal(const InternPool& pool, Ref actual, DpiCType elem) {
     const Type& at = types::type_of(pool, actual);
-    if (at.kind == Type::Kind::DynArray) {
-        // LRM 7.5. Packed dynamic arrays are not yet supported.
-        const bool named_scalar =
-          elem == DpiCType::Byte || elem == DpiCType::Shortint || elem == DpiCType::Int || elem == DpiCType::Longint;
-        const Type& et       = types::type_of(pool, at.element);
-        const bool  integral = et.kind != Type::Kind::String && et.kind != Type::Kind::DynArray &&
-                               et.kind != Type::Kind::Queue && et.kind != Type::Kind::Assoc &&
-                               !types::is_aggregate(pool, at.element);
-        if (!named_scalar || (integral && pool.layout(at.element).domain == Domain::Four)) {
-            return "DPI open-array over a dynamic array supports only "
-                   "byte/shortint/int/longint (zero-copy) elements so far";
-        }
+    if (at.kind != Type::Kind::DynArray && at.kind != Type::Kind::Queue) {
         return std::nullopt;
     }
-    if (at.kind != Type::Kind::UnpackedArray) {
-        // TODO: queue open-array actuals.
-        return "DPI open-array actual must be a fixed-size unpacked "
-               "array or dynamic array (queue deferred)";
+    // LRM 7.5, 7.7. Packed dynamic arrays and queues are not yet supported.
+    const bool named_scalar =
+      elem == DpiCType::Byte || elem == DpiCType::Shortint || elem == DpiCType::Int || elem == DpiCType::Longint;
+    const Type& et       = types::type_of(pool, at.element);
+    const bool  integral = et.kind != Type::Kind::String && et.kind != Type::Kind::DynArray &&
+                           et.kind != Type::Kind::Queue && et.kind != Type::Kind::Assoc &&
+                           !types::is_aggregate(pool, at.element);
+    if (named_scalar && !(integral && pool.layout(at.element).domain == Domain::Four)) {
+        return std::nullopt;
     }
-    return std::nullopt;
+    return at.kind == Type::Kind::Queue
+             ? "DPI open-array over a queue supports only byte/shortint/int/longint elements so far"
+             : "DPI open-array over a dynamic array supports only byte/shortint/int/longint (zero-copy) "
+               "elements so far";
 }
 
 std::optional<BackendError> check_backend(const Module& m, const std::optional<VcdPlan>& vcd) {

@@ -1296,3 +1296,94 @@ TEST_CASE("virtual interface: virtual method of a class declared in an interface
         endmodule
     )") == "top.a.K::g\n");
 }
+
+// LRM 25.9: an interface instance and a virtual interface that leave an inline struct, union or
+// enum type parameter at its default have one type when all earlier parameters match. Explicit
+// types stay distinct from the default and from each other.
+TEST_CASE("virtual interface: inline struct, union and enum type parameter defaults match") {
+    CHECK(run_capture(R"(
+        interface I #(type T = struct { int a; });
+            T v;
+        endinterface
+        interface J #(type T = enum { A, B });
+            T v;
+        endinterface
+        interface K #(type T = union { int a; logic [31:0] b; });
+            T v;
+        endinterface
+        interface P #(int N = 4, type T = struct { logic [N-1:0] a; });
+            T v;
+        endinterface
+        interface A #(type T = struct packed { int a; } [1:0]);
+            T v;
+        endinterface
+        interface L;
+            localparam type U = struct { int a; };
+            U v;
+        endinterface
+        module top;
+            I i(); virtual I vi1, vi2;
+            J j(); virtual J vj1, vj2;
+            K k(); virtual K vk1, vk2;
+            P #(4) p4(); virtual P #(4) vp4;
+            A a(); virtual A va;
+            L l(); virtual L vl;
+            initial begin
+                vi1 = i; vi2 = vi1; vi2.v.a = 7;
+                vj1 = j; vj2 = vj1; vj2.v = vj2.v.next();
+                vk1 = k; vk2 = vk1; vk2.v.a = 9;
+                vp4 = p4; vp4.v.a = 4'h5;
+                va = a; va.v[0].a = 11;
+                vl = l; vl.v.a = 13;
+                $display("%0d %0d %0d %0h %0d %0d",
+                         i.v.a, j.v, k.v.a, p4.v.a, a.v[0].a, l.v.a);
+            end
+        endmodule
+    )") == "7 1 9 5 11 13\n");
+
+    // An explicit type that looks identical to the default stays distinct.
+    CHECK(reject(R"(
+        interface I #(type T = struct { int a; }); T v; endinterface
+        module top;
+            typedef struct { int a; } s_t;
+            I i(); virtual I #(s_t) vi;
+            initial vi = i;
+        endmodule
+    )").find("cannot be assigned") != std::string::npos);
+
+    CHECK(reject(R"(
+        interface J #(type T = enum { A, B }); T v; endinterface
+        module top;
+            J j(); virtual J #(enum { A, B }) vj;
+            initial vj = j;
+        endmodule
+    )").find("cannot be assigned") != std::string::npos);
+
+    CHECK(reject(R"(
+        interface K #(type T = union { int a; logic [31:0] b; }); T v; endinterface
+        module top;
+            typedef union { int a; logic [31:0] b; } u_t;
+            K k(); virtual K #(u_t) vk;
+            initial vk = k;
+        endmodule
+    )").find("cannot be assigned") != std::string::npos);
+
+    // Two distinct explicit types stay distinct, and differing earlier parameters stay distinct.
+    CHECK(reject(R"(
+        interface I #(type T = struct { int a; }); T v; endinterface
+        module top;
+            typedef struct { int a; } s1_t;
+            typedef struct { int a; } s2_t;
+            I #(s1_t) i(); virtual I #(s2_t) vi;
+            initial vi = i;
+        endmodule
+    )").find("cannot be assigned") != std::string::npos);
+
+    CHECK(reject(R"(
+        interface P #(int N = 4, type T = struct { logic [N-1:0] a; }); T v; endinterface
+        module top;
+            P #(4) p4(); virtual P #(8) vp8;
+            initial vp8 = p4;
+        endmodule
+    )").find("cannot be assigned") != std::string::npos);
+}

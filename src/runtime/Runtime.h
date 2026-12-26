@@ -2655,6 +2655,11 @@ void rt_dpi_oa_reverse_copy(void*       dst,
                             uint32_t    n,
                             uint32_t    elem_bytes);
 
+// Flatten a queue's ring buffer into a heap buffer for a DPI open-array call (LRM 7.7),
+// and copy the buffer back after an `inout` call. Empty queues return nullptr.
+void* rt_dpi_oa_queue_pack(const rt_queue* q, uint32_t elem_bytes);
+void  rt_dpi_oa_queue_unpack(rt_queue* q, const void* buf, uint32_t elem_bytes);
+
 // Copy a NUL-terminated C string into an SV string handle — the copy-out for a
 // DPI import that returns `string` (LRM 35.5.6). The C retains ownership of `p`;
 // a null `p` yields the empty string. (An SV string argument passed to C needs no

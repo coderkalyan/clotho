@@ -1,0 +1,109 @@
+diff --git a/source/ast/symbols/InstanceSymbols.cpp b/source/ast/symbols/InstanceSymbols.cpp
+index e3f7508..a61a789 100644
+--- a/source/ast/symbols/InstanceSymbols.cpp
++++ b/source/ast/symbols/InstanceSymbols.cpp
+@@ -1140,8 +1140,48 @@ bool InstanceBodySymbol::hasSameType(const InstanceBodySymbol& other) const {
+     if (&definition != &other.definition)
+         return false;
+ 
+-    auto getSym = std::views::transform([](auto& paramBase) { return &paramBase->symbol; });
+-    return ParameterSymbolBase::allMatching(parameters | getSym, other.parameters | getSym);
++    if (parameters.size() != other.parameters.size())
++        return false;
++
++    for (size_t i = 0; i < parameters.size(); i++) {
++        auto& lp = parameters[i]->symbol;
++        auto& rp = other.parameters[i]->symbol;
++        if (lp.kind != rp.kind)
++            return false;
++
++        if (lp.kind == SymbolKind::Parameter) {
++            if (lp.as<ParameterSymbol>().getValue() != rp.as<ParameterSymbol>().getValue())
++                return false;
++            continue;
++        }
++
++        auto& ltp = lp.as<TypeParameterSymbol>();
++        auto& rtp = rp.as<TypeParameterSymbol>();
++        auto& lt = ltp.targetType.getType();
++        auto& rt = rtp.targetType.getType();
++        if (lt.isMatching(rt))
++            continue;
++
++        // Each instance of an interface elaborates an unoverridden inline struct, union or enum
++        // default separately. Earlier parameters already matched, so these are one type (LRM 25.9).
++        if (!ltp.isOverridden() && !rtp.isOverridden()) {
++            const Type* li = &lt.getCanonicalType();
++            const Type* ri = &rt.getCanonicalType();
++            while (li->isPackedArray() && ri->isPackedArray() &&
++                   li->as<PackedArrayType>().range == ri->as<PackedArrayType>().range) {
++                li = &li->getArrayElementType()->getCanonicalType();
++                ri = &ri->getArrayElementType()->getCanonicalType();
++            }
++            if ((li->isStruct() || li->isUnion() || li->isEnum()) && li->kind == ri->kind &&
++                li->getSyntax() && li->getSyntax() == ri->getSyntax() &&
++                li->getParentScope() == this && ri->getParentScope() == &other) {
++                continue;
++            }
++        }
++        return false;
++    }
++
++    return true;
+ }
+ 
+ void InstanceBodySymbol::serializeTo(ASTSerializer& serializer) const {
+diff --git a/source/ast/types/Type.cpp b/source/ast/types/Type.cpp
+index a86288d..d61de10 100644
+--- a/source/ast/types/Type.cpp
++++ b/source/ast/types/Type.cpp
+@@ -875,7 +875,7 @@ bool Type::isSameElaboration(const Type& rhs) const {
+         return true;
+ 
+     // Each use of an interface or module evaluates its parameter defaults, which makes another type
+-    // of an anonymous struct or union written there. These are one declaration and one type.
++    // of an anonymous struct, union or enum written there. These are one declaration and one type.
+     if ((l.isStruct() || l.isUnion()) && l.kind == r.kind && l.getSyntax() &&
+         l.getSyntax() == r.getSyntax()) {
+         return l.isSigned() == r.isSigned() &&
+@@ -883,6 +883,25 @@ bool Type::isSameElaboration(const Type& rhs) const {
+                    return lf.isSameElaboration(rf);
+                });
+     }
++    if (l.isEnum() && r.isEnum() && l.getSyntax() && l.getSyntax() == r.getSyntax()) {
++        auto& le = l.as<EnumType>();
++        auto& re = r.as<EnumType>();
++        if (!le.baseType.isSameElaboration(re.baseType))
++            return false;
++
++        auto rr = re.values();
++        auto rit = rr.begin();
++        for (auto& value : le.values()) {
++            if (rit == rr.end() || value.name != rit->name)
++                return false;
++            auto& lv = value.getValue();
++            auto& rv = rit->getValue();
++            if (lv.bad() || rv.bad() || lv.integer() != rv.integer())
++                return false;
++            ++rit;
++        }
++        return rit == rr.end();
++    }
+ 
+     // Matching types can differ in how $typename spells them.
+     // Structs and unions declared apart do not match (IEEE 1800-2023 6.22.1 d).
+@@ -1209,6 +1228,14 @@ size_t Type::hash() const {
+             hash_combine(h, field->getType().hash());
+         }
+     }
++    else if (ct.kind == SymbolKind::EnumType) {
++        auto& et = ct.as<EnumType>();
++        hash_combine(h, et.baseType.hash());
++        for (auto& value : et.values()) {
++            hash_combine(h, value.name);
++            hash_combine(h, value.getValue().hash());
++        }
++    }
+     else {
+         h = (size_t)slang::hash<const Type*>()(&ct);
+     }

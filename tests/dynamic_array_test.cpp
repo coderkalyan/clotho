@@ -110,20 +110,34 @@ TEST_CASE("nonblocking dynamic array assignment from a literal or another dynami
 // variable declaration initializers and untimed blocking procedural assignment statements.
 TEST_CASE("new and new[] are rejected outside declarations and untimed blocking assignments") {
     for (const char* stmt : { "h <= new;",
+                              "h <= Base'(new);",
+                              "h <= (Base'(new));",
+                              "h <= Base'((new));",
                               "d <= new[2];",
                               "d <= new[2](src);",
                               "g = #5 new;",
+                              "g = #5 Base'(new);",
+                              "g = #5 (Base'(new));",
+                              "g = #5 Base'((new));",
+                              "h = (Base'(new));",
                               "d = #5 new[3];",
                               "h = (new);",
                               "d = (new[2]);",
                               "h <= new g;",
+                              "h <= Base'(new g);",
+                              "cg <= new;",
+                              "cg = #5 new;",
+                              "cg = (new);",
                               "if ((h = new) != null) ;",
                               "f = (d = new[3]);" }) {
         CAPTURE(stmt);
         const LowerResult r = lower_text(std::string(R"(
+            class Base; endclass
+            class C extends Base; endclass
+            covergroup CG; option.per_instance = 1; endgroup
             module t;
-                class C; endclass
-                C h, g;
+                Base h, g;
+                CG cg;
                 int d[], src[], f[];
                 initial begin )") + stmt +
                                          " end\nendmodule");
@@ -133,6 +147,18 @@ TEST_CASE("new and new[] are rejected outside declarations and untimed blocking 
     }
     CHECK_FALSE(lower_text("module t; int d[]; assign d = new[3]; endmodule").ok);
     CHECK_FALSE(lower_text("module t; class C; endclass C h; assign h = new; endmodule").ok);
+    CHECK(lower_text(R"(
+        class Base; endclass
+        covergroup CG; option.per_instance = 1; endgroup
+        module t;
+            Base b = Base'(new);
+            CG c = new;
+            initial begin
+                b = Base'(new);
+                c = new;
+            end
+        endmodule
+    )").ok);
     CHECK(run_capture(R"(
         module t;
             class C; int v = 7; endclass

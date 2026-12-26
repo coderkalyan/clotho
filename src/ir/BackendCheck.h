@@ -41,6 +41,9 @@ struct BackendError {
                                                             Ref               loaded,
                                                             bool              in_agg);
 
+// The type a DPI open array sees of the actual `a`, whose place has type `placed`: a slice's own.
+[[nodiscard]] Ref dpi_actual_type(const Ir& ir, Index a, Ref placed);
+
 // Why an actual of type `actual` cannot be passed to a DPI open array of `elem` (LRM 35.5.6.1).
 [[nodiscard]] std::optional<std::string> dpi_open_array_refusal(const InternPool& pool, Ref actual, DpiCType elem);
 

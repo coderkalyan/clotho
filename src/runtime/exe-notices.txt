@@ -13,3 +13,9 @@ design, it contains:
 - Code from LLVM's libc++ headers and compiler-rt (https://llvm.org), licensed
   under Apache-2.0 WITH LLVM-exception, whose exception waives the notice
   requirements for code embedded in a program by compiling it.
+- libcrv, Clotho's constraint solver (libcrv/ in the Clotho repository), if the
+  program solves constraints, and with it the crate smallvec, the Rust
+  standard library with the crates it contains and its Unicode data
+  (https://www.rust-lang.org), and LLVM's libunwind (Apache-2.0 WITH
+  LLVM-exception, whose exception waives the notice requirements for it).
+  Their notices follow those of unordered_dense and {fmt}.
