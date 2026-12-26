@@ -10,7 +10,10 @@
 // An expression is translated through ordinary lowering: it is lowered into a scratch
 // builder in which the random variables are stand-ins, and the HIR that gives is turned
 // into nodes of the model. Widths, signs and conversions are therefore decided where those
-// of any other expression are.
+// of any other expression are. Casts (LRM 6.24.1) and `$countones`, `$onehot` and `$onehot0`
+// (LRM 20.9) are translated, also over random variables. A bit-vector or size system function
+// that reads no random variable is an input. Every other call, a user function included, is
+// refused.
 
 #include "lower/Lowerer.h"
 

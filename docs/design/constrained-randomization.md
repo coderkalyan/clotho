@@ -128,8 +128,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   the blocks of its whole chain; a later declaration of a name replaces an
   earlier one (18.5.2). Expressions are translated from the HIR that ordinary
   lowering gives them, so widths and signs are decided in one place.
-- The model's variables are the scalar `rand` variables that constraints read.
-  Every largest subexpression without a random variable or a connective is an
+- The model's variables are the scalar `rand` variables that constraints read,
+  named directly or as `this.x` (the object's own variable). Every largest
+  subexpression without a random variable or a connective is an
   input, computed by the generated code of each solve in an `attempt` region: a
   fault or an x or z bit there leaves it without a value, which the solver treats
   as an evaluation error (18.5.12). `&&`, `||`, `!`, `->`, `<->` and `?:` are
@@ -195,11 +196,15 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 
 A constraint form that the solver does not support is refused at its construct by
 `unsupported`: `inside`, `->` and `if`/`else` constraints, `foreach`, `unique`,
-`dist`, `soft`, `disable soft`, `solve … before`, `**`, tolerance ranges, function
-calls, array reductions, random array elements, random indexes, `randc` and
-`static rand` variables in a constraint, variables wider than 64 bits, a `rand`
-variable read through a handle, and `constraint_mode()` and inline `with`
-constraints.
+`dist`, `soft`, `disable soft`, `solve … before`, `**`, tolerance ranges, array
+reductions, random array elements, random indexes, `randc` and `static rand`
+variables in a constraint, variables wider than 64 bits, a `rand` variable read
+through a handle that is not the object's own, and `constraint_mode()` and inline
+`with` constraints. A function call is refused too, except a cast (LRM 6.24.1)
+and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
+over random variables; a bit-vector or size system function that reads no random
+variable is an input, and a user function is refused. `$isunknown`, `$countbits`
+and `$clog2` over a random variable are refused.
 
 Unimplemented `BuiltIn` class
 methods are a **whitelist** in `lower_user_call`, so a new slang built-in fails
