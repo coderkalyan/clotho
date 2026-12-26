@@ -142,7 +142,7 @@ fn solutions_of_two_groups_are_equally_likely() {
     let second = m.not_equal(c, d);
     m.constraint(first);
     m.constraint(second);
-    assert_uniform(m.finish().unwrap(), "a < b, c != d");
+    assert_uniform(m.finish(), "a < b, c != d");
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn solutions_of_an_implication_are_equally_likely() {
     let short = m.less(len, two);
     let constraint = m.implies(is_zero, short);
     m.constraint(constraint);
-    assert_uniform(m.finish().unwrap(), "kind == 0 -> len < 2");
+    assert_uniform(m.finish(), "kind == 0 -> len < 2");
 }
 
 /// Gives the words of a script in order.
@@ -229,7 +229,7 @@ fn draws_of(model: Model) -> Vec<Vec<u64>> {
 fn every_bit_of_a_wide_variable_varies() {
     let mut m = ModelBuilder::new();
     m.variable(width(64));
-    let draws = draws_of(m.finish().unwrap());
+    let draws = draws_of(m.finish());
     let ones = draws.iter().fold(0, |ones, values| ones | values[0]);
     let always = draws
         .iter()
@@ -244,7 +244,7 @@ fn wide_variables_can_differ() {
     let [x, y] = [(); 2].map(|()| m.variable(width(64)).expr());
     let differ = m.not_equal(x, y);
     m.constraint(differ);
-    for values in draws_of(m.finish().unwrap()) {
+    for values in draws_of(m.finish()) {
         assert_ne!(values[0], values[1]);
     }
 }
@@ -257,7 +257,7 @@ fn wide_variables_can_be_ordered() {
     let second = m.less(b, c);
     m.constraint(first);
     m.constraint(second);
-    for values in draws_of(m.finish().unwrap()) {
+    for values in draws_of(m.finish()) {
         assert!(values[0] < values[1] && values[1] < values[2], "{values:?}");
     }
 }
@@ -275,7 +275,7 @@ fn disjoint_values_cannot_be_equal() {
     m.constraint(low);
     m.constraint(high);
     m.constraint(equal);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let (values, enabled) = all_random(&model);
     let request = Request {
         values: &values,
@@ -300,7 +300,7 @@ fn long_lists_without_a_common_value_have_no_solution() {
     let x = m.variable_in(width(32), &even).expr();
     let listed = m.inside(x, &odd);
     m.constraint(listed);
-    let mut solver = Solver::new(m.finish().unwrap());
+    let mut solver = Solver::new(m.finish());
     let request = Request {
         values: &[Value::Random],
         enabled: &[true],
@@ -318,7 +318,7 @@ fn problem_beyond_plain_draws_reaches_the_limit() {
     let target = m.constant(width(64), number);
     let equal = m.equal(product, target);
     m.constraint(equal);
-    let mut solver = Solver::new(m.finish().unwrap());
+    let mut solver = Solver::new(m.finish());
     let request = Request {
         values: &[Value::Random; 2],
         enabled: &[true],
