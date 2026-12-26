@@ -10,10 +10,10 @@ use std::sync::Mutex;
 use super::*;
 use crate::model::{Expr, Model, ModelBuilder, Node};
 use crate::reference::{
-    Answer, Problem, SplitMix64, answer, combinations, evaluate_all, for_seeds, group_solutions,
-    operands, require, variable_number,
+    Answer, One, Problem, SplitMix64, answer, combinations, evaluate_all, for_seeds,
+    group_solutions, operands, require, variable_number,
 };
-use crate::request::Value;
+use crate::request::{Request, Value};
 use crate::width::Width;
 
 /// The expressions that a kept constraint needs and the random variables, ascending:
@@ -270,6 +270,43 @@ fn width(bits: u32) -> Width {
 fn require_range(m: &mut ModelBuilder, expr: Expr, low: u64, high: u64) {
     let inside = m.inside(expr, std::slice::from_ref(&(low..=high)));
     require(m, inside);
+}
+
+/// An expression has one value in a solution, so comparing it with itself decides the
+/// comparison at any width, without trying values.
+#[test]
+fn an_expression_compared_with_itself_is_decided() {
+    type Constrain = fn(&mut ModelBuilder, Expr, Expr) -> Expr;
+    let never: [Constrain; 6] = [
+        |m, x, _| m.not_equal(x, x),
+        |m, x, _| m.less(x, x),
+        |m, x, _| m.less_signed(x, x),
+        |m, x, y| {
+            let sum = m.add(x, y);
+            m.not_equal(sum, sum)
+        },
+        |m, x, _| m.unique(&[x, x]),
+        |m, x, y| m.unique(&[x, y, x]),
+    ];
+    let always: [Constrain; 2] = [|m, x, _| m.equal(x, x), |m, x, _| m.less_equal(x, x)];
+    let cases = never.map(|case| (case, false)).into_iter();
+    for (number, (constrain, holds)) in cases.chain(always.map(|case| (case, true))).enumerate() {
+        let mut m = ModelBuilder::new();
+        let [x, y] = [(); 2].map(|()| m.variable(width(64)).expr());
+        let constraint = constrain(&mut m, x, y);
+        require(&mut m, constraint);
+        let model = m.finish();
+        let narrowed = narrow_random(&model);
+        assert_eq!(narrowed.is_some(), holds, "case {number}");
+        if let Some(narrowed) = narrowed {
+            // Nothing is left to check.
+            let groups = narrowed.groups(&model);
+            assert!(
+                groups.iter().all(|group| group.unsettled.is_empty()),
+                "case {number}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -620,4 +657,80 @@ fn groups_after_requirements_are_those_of_a_fresh_look() {
         }
     }
     assert!(required > 1000, "{required}");
+}
+
+/// A circle of comparisons with a strict one among them is found to have no solution,
+/// which narrowing alone would not get to on 32 bits; signed and unsigned ones are
+/// different orders.
+#[test]
+fn a_circle_of_comparisons_has_no_solution() {
+    type Build = fn(&mut ModelBuilder, [Expr; 3]) -> Vec<Expr>;
+    let circles: [Build; 6] = [
+        |m, [a, b, _]| vec![m.less(a, b), m.less(b, a)],
+        |m, [a, b, c]| vec![m.less(a, b), m.less(b, c), m.less(c, a)],
+        |m, [a, b, c]| vec![m.less_equal(a, b), m.less_equal(b, c), m.less(c, a)],
+        |m, [a, b, _]| vec![m.equal(a, b), m.less(a, b)],
+        |m, [a, b, c]| {
+            vec![
+                m.less_signed(a, b),
+                m.less_equal_signed(b, c),
+                m.equal(c, a),
+            ]
+        },
+        // Behind a condition that the values of the call decide.
+        |m, [a, b, known]| {
+            let zero = m.constant(width(32), 0);
+            let condition = m.not_equal(known, zero);
+            let (first, second) = (m.less(a, b), m.less(b, a));
+            vec![m.implies(condition, first), m.implies(condition, second)]
+        },
+    ];
+    for (number, circle) in circles.iter().enumerate() {
+        let mut m = ModelBuilder::new();
+        let variables = [(); 3].map(|()| m.variable(width(32)).expr());
+        let block = m.block();
+        for constraint in circle(&mut m, variables) {
+            m.constraint(block, constraint);
+        }
+        let model = m.finish();
+        let known = if number == 5 {
+            [Value::Random, Value::Random, Value::Known(1)]
+        } else {
+            [Value::Random; 3]
+        };
+        let mut solver = One::new(model);
+        let request = Request {
+            values: &known,
+            enabled: &[true],
+        };
+        let found = solver
+            .solve(request, &mut || 0)
+            .map(|s| s.map(|s| s.to_vec()));
+        assert_eq!(found, Ok(None), "{number}");
+    }
+}
+
+/// A circle that goes through both orders says nothing.
+#[test]
+fn comparisons_of_two_orders_make_no_circle() {
+    let mut m = ModelBuilder::new();
+    let [a, b] = [(); 2].map(|()| m.variable(width(32)).expr());
+    let block = m.block();
+    let below = m.less(a, b);
+    m.constraint(block, below);
+    let above = m.less_signed(b, a);
+    m.constraint(block, above);
+    let mut solver = One::new(m.finish());
+    let request = Request {
+        values: &[Value::Random; 2],
+        enabled: &[true],
+    };
+    let mut generator = SplitMix64(1);
+    let mut random = move || generator.next();
+    let solution = solver
+        .solve(request, &mut random)
+        .unwrap()
+        .unwrap()
+        .to_vec();
+    assert!(solver.model().accepts(&solution), "{solution:?}");
 }

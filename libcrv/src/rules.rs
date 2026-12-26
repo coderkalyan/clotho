@@ -11,7 +11,7 @@
 //! may keep more than that.
 //!
 //! The same expression may be the operand at two positions, which are then narrowed
-//! independently.
+//! independently. Only [`same_operands`] uses that they have one value.
 
 mod arithmetic;
 mod bits;
@@ -109,9 +109,41 @@ pub(crate) fn forward(node: &Node, width: Width, operands: &[Domain]) -> Domain 
             may_be_undefined: may_be_undefined && possible,
         };
     }
-    let mut result = forward_defined(node, width, operands);
+    let mut result = match same_operands(node) {
+        Some(value) => Domain::only(width, Some(value)),
+        None => forward_defined(node, width, operands),
+    };
     result.may_be_undefined |= may_be_undefined;
     result
+}
+
+/// The value that `node` has whenever it is defined because two of its operands are
+/// one expression, which has one value in a solution: `x == x` is 1, `x < x` is 0,
+/// and a `unique` that lists an expression twice is 0. The builder makes equal
+/// expressions one, so this also covers `a + b != a + b`.
+///
+/// The sets of the operands cannot say this, as each position is narrowed on its own.
+/// Without it, only trying every value of `x` would show that `x != x` has no
+/// solution.
+fn same_operands(node: &Node) -> Option<u64> {
+    match node {
+        Node::Binary {
+            operator,
+            left,
+            right,
+        } if left == right => match operator {
+            BinaryOperator::Equal => Some(1),
+            BinaryOperator::Less | BinaryOperator::LessSigned => Some(0),
+            _ => None,
+        },
+        // The operands are in the order of their expressions, so a repeat is a pair
+        // of neighbors.
+        Node::Unique(operands) => operands
+            .windows(2)
+            .any(|pair| pair[0] == pair[1])
+            .then_some(0),
+        _ => None,
+    }
 }
 
 /// Removes possibilities of the operands that cannot give a possibility of `result`.
