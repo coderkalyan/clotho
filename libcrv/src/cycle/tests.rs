@@ -584,7 +584,7 @@ fn random_condition(
         };
     }
     let k = constant(builder, random);
-    match random.below(10) {
+    match random.below(13) {
         0 => builder.equal(x, k),
         1 => builder.not_equal(k, x),
         2 => builder.less(x, k),
@@ -596,6 +596,29 @@ fn random_condition(
             let low = random.below(bits.max_value());
             let ranges = [0..=random.below(20), low..=bits.max_value().min(low + 99)];
             builder.inside(x, &ranges)
+        }
+        // Bits of a slice, a mask and a remainder.
+        10 => {
+            let at = builder.constant(bits, random.below(u64::from(bits.bits())));
+            let high = builder.shift_right(x, at);
+            let narrow = width(1 + random.below(4) as u32);
+            let slice = builder.truncate(high, narrow);
+            if random.below(3) == 0 && narrow.bits() == 1 {
+                return slice;
+            }
+            let wanted = builder.constant(narrow, random.below(narrow.max_value() + 1));
+            builder.equal(slice, wanted)
+        }
+        11 => {
+            let mask = builder.constant(bits, random.below(bits.max_value() + 1));
+            let low = builder.and(x, mask);
+            builder.equal(k, low)
+        }
+        12 => {
+            let by = builder.constant(bits, 1 << random.below(5));
+            let low = builder.remainder_unsigned(x, by);
+            let wanted = builder.constant(bits, random.below(8));
+            builder.equal(low, wanted)
         }
         // Alignment, checked value by value.
         _ => {
@@ -704,4 +727,30 @@ fn ranges_that_cover_all_values_are_no_restriction() {
     let values = [Value::Random, Value::Known(1000)];
     call(&mut solver, id, &values, &[true], &mut kept, &mut random).unwrap();
     assert_eq!(kept[0].state.permitted, 0);
+}
+
+/// Few bits are fixed out of 32: the permitted values are found without a walk.
+#[test]
+fn a_cycle_of_a_wide_variable_with_fixed_bits() {
+    let word = width(32);
+    let mut builder = ModelBuilder::new();
+    let x = builder.variable(word).expr();
+    let low = builder.truncate(x, width(16));
+    let wanted = builder.constant(width(16), 0x1234);
+    let equal = builder.equal(low, wanted);
+    let block = builder.block();
+    builder.constraint(block, equal);
+    let mut solver = Solver::new();
+    let id = solver.add(builder.finish());
+    let mut random = SplitMix64(21);
+    let mut kept = cycles(1);
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..2000 {
+        let values = [Value::Random];
+        let found = call(&mut solver, id, &values, &[true], &mut kept, &mut random);
+        let value = found.unwrap().unwrap()[0];
+        assert_eq!(value & 0xffff, 0x1234);
+        assert!(seen.insert(value), "{value} comes again");
+    }
+    assert_eq!(kept[0].state.used[0], 2000);
 }

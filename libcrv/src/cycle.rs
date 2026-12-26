@@ -13,9 +13,9 @@
 //!   value is the unused permitted one with the least [`key`].
 //! - With more, `used[0]` is a position in [`permute`], a permutation of the ordinals
 //!   of the permitted values, keyed by the seed: the permitted values are a list of
-//!   ranges, and no value is enumerated. A constraint that is not such a list, as
-//!   `x % 4 == 0`, is checked value by value, and the permutation passes over the
-//!   values that fail it.
+//!   ranges and the bits that they have fixed, as `x[15:0] == 4` or `x % 4 == 0` fix,
+//!   and no value is enumerated. A constraint that is neither, as `x % 3 == 0`, is
+//!   checked value by value, and the permutation passes over the values that fail it.
 //!
 //! Linked variables are few: a call enumerates every combination of their values. Of
 //! the combinations that satisfy the constraints, those are eligible whose set of
@@ -30,9 +30,10 @@ use crate::model::{BinaryOperator, ConstraintId, Expr, Model, Node, UnaryOperato
 use crate::narrow::DisjointSets;
 use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{Request, Value};
-use crate::set::{Range, gaps, overlaps};
+use crate::set::{Range, Set, gaps, overlaps};
 use crate::settle::{Within, settle_within};
 use crate::solver::SolveError;
+use crate::width::Width;
 
 /// The most combinations of values of linked `randc` variables that a call enumerates.
 /// Beyond it, a call ends without an answer.
@@ -252,8 +253,11 @@ struct Group {
     /// counting fastest; the ordinals themselves for one member with a bitmap.
     permitted: Vec<u64>,
     /// For one member with over 256 declared values: the values that the constraints
-    /// that are lists of ranges permit, and the others, which each value has to pass.
+    /// that are lists of ranges permit, the bits that constraints fix to 0 and to 1,
+    /// and the other constraints, which each value has to pass.
     ranges: Vec<Range>,
+    zeros: u64,
+    ones: u64,
     filters: Vec<Expr>,
     /// Whether the constraints permit all that the declarations allow.
     is_free: bool,
@@ -533,6 +537,7 @@ fn permit(
         group.ranges.clear();
         group.ranges.extend_from_slice(&domains[slot]);
         group.filters.clear();
+        (group.zeros, group.ones) = (0, 0);
         let mut pending: Vec<Expr> = group.roots.clone();
         while let Some(expr) = pending.pop() {
             match *model.node(expr) {
@@ -541,14 +546,25 @@ fn permit(
                     left,
                     right,
                 } => pending.extend([right, left]),
-                _ => match ranges_of(model, state, variable, expr) {
-                    Some(ranges) => {
+                _ => {
+                    if let Some((mask, value)) = bits_of(model, state, variable, expr) {
+                        // Bits that two constraints fix to other values, or a value
+                        // that no bits give, leave no value.
+                        let one_value = value & !mask != 0;
+                        let conflict = (group.ones & mask & !value) | (group.zeros & value);
+                        if one_value || conflict != 0 {
+                            group.ranges.clear();
+                        }
+                        group.ones |= value & mask;
+                        group.zeros |= mask & !value;
+                    } else if let Some(ranges) = ranges_of(model, state, variable, expr) {
                         let both = overlaps(&group.ranges, &ranges);
                         group.ranges.clear();
                         group.ranges.extend_from_slice(&both);
+                    } else {
+                        group.filters.push(expr);
                     }
-                    None => group.filters.push(expr),
-                },
+                }
             }
         }
         // Ranges that touch are joined, so that one set has one list.
@@ -556,11 +572,14 @@ fn permit(
         let outside: Vec<Range> = gaps(&group.ranges, max).collect();
         group.ranges.clear();
         group.ranges.extend(gaps(&outside, max));
-        group.is_free = group.filters.is_empty() && group.ranges == domains[slot];
+        group.is_free = group.filters.is_empty()
+            && group.zeros | group.ones == 0
+            && group.ranges == domains[slot];
         let hash = if group.is_free {
             0
         } else {
             let mut hasher = DefaultHasher::new();
+            (group.zeros, group.ones).hash(&mut hasher);
             for range in &group.ranges {
                 (range.low, range.high).hash(&mut hasher);
             }
@@ -570,7 +589,7 @@ fn permit(
             hasher.finish().max(1)
         };
         states[slot].restrict(hash);
-        return Ok(!group.ranges.is_empty());
+        return Ok(permitted_count(model.width(variable), group) != 0);
     }
 
     let mut combinations: u64 = 1;
@@ -606,6 +625,122 @@ fn permit(
         states[slot].restrict(if group.is_free { 0 } else { own.max(1) });
     }
     Ok(found != 0)
+}
+
+/// The bits of `variable`, the only random one that `expr` reads, that are 1 in every
+/// value for which `expr` is 1, as the mask of the bits it fixes and their values, if
+/// `expr` says no more than that: a slice, a mask or a remainder by a power of two
+/// equal to a known value. Bits of the value outside the mask mean no value.
+fn bits_of(model: &Model, state: &[Value], variable: Expr, expr: Expr) -> Option<(u64, u64)> {
+    let slice = |expr: Expr| slice_of(model, state, variable, expr);
+    let one_bit = |expr: Expr| {
+        let (shift, mask) = slice(expr)?;
+        (model.width(expr).bits() == 1 && mask == 1).then_some(shift)
+    };
+    let (shift, mask, value) = match *model.node(expr) {
+        Node::Binary {
+            operator: BinaryOperator::Equal,
+            left,
+            right,
+        } => {
+            let (part, value) = match (known(state, left), known(state, right)) {
+                (None, Some(value)) => (left, value),
+                (Some(value), None) => (right, value),
+                _ => return None,
+            };
+            let (shift, mask) = slice(part)?;
+            (shift, mask, value)
+        }
+        Node::Unary {
+            operator: UnaryOperator::Not,
+            operand,
+        } => (one_bit(operand)?, 1, 0),
+        _ => (one_bit(expr)?, 1, 1),
+    };
+    // A value with bits outside the mask stays outside it, past the variable's bits.
+    let fits = value & !mask == 0;
+    Some(if fits {
+        (mask << shift, value << shift)
+    } else {
+        (0, 1)
+    })
+}
+
+/// `(shift, mask)` if `expr` is `(variable >> shift) & mask`.
+fn slice_of(model: &Model, state: &[Value], variable: Expr, expr: Expr) -> Option<(u32, u64)> {
+    let slice = |expr: Expr| slice_of(model, state, variable, expr);
+    if expr == variable {
+        return Some((0, model.width(variable).max_value()));
+    }
+    match *model.node(expr) {
+        Node::Unary {
+            operator: UnaryOperator::Truncate | UnaryOperator::ZeroExtend,
+            operand,
+        } => {
+            let (shift, mask) = slice(operand)?;
+            Some((shift, mask & model.width(expr).max_value()))
+        }
+        Node::Binary {
+            operator,
+            left,
+            right,
+        } => {
+            let (part, amount) = match (known(state, left), known(state, right)) {
+                (None, Some(amount)) => (left, amount),
+                (Some(amount), None) if operator == BinaryOperator::And => (right, amount),
+                _ => return None,
+            };
+            let (shift, mask) = slice(part)?;
+            match operator {
+                BinaryOperator::ShiftRight => {
+                    // A shift of all the bits there are leaves none.
+                    let by = amount.min(63) as u32;
+                    let left_over = mask.checked_shr(by).filter(|_| amount < 64);
+                    left_over
+                        .filter(|&mask| mask != 0)
+                        .map(|mask| (shift + by, mask))
+                }
+                BinaryOperator::And => Some((shift, mask & amount)),
+                BinaryOperator::RemainderUnsigned if amount.is_power_of_two() => {
+                    Some((shift, mask & (amount - 1)))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The values of one range with the bits that `group` fixes.
+fn with_bits(width: Width, group: &Group, range: Range) -> Set {
+    let range = Set::from_ranges(width, [range]);
+    range.intersect(&Set::from_bits(width, group.zeros, group.ones))
+}
+
+/// The number of values that the ranges and fixed bits of `group` permit.
+fn permitted_count(width: Width, group: &Group) -> u64 {
+    if group.zeros | group.ones == 0 {
+        return count(&group.ranges);
+    }
+    let each = group.ranges.iter();
+    each.map(|&range| with_bits(width, group, range).count() as u64)
+        .sum()
+}
+
+/// The value at `ordinal` of those.
+fn permitted_value(width: Width, group: &Group, mut ordinal: u64) -> u64 {
+    if group.zeros | group.ones == 0 {
+        return nth(&group.ranges, ordinal);
+    }
+    for &range in &group.ranges {
+        let values = with_bits(width, group, range);
+        let here = values.count() as u64;
+        if ordinal < here {
+            return values.nth(ordinal);
+        }
+        ordinal -= here;
+    }
+    unreachable!("an ordinal below the count")
 }
 
 /// The values of `variable`, the only random one that `expr` reads, for which `expr` is
@@ -712,8 +847,8 @@ fn residual(model: &Model, state: &[Value], group: &Group, hasher: &mut DefaultH
 
 /// The next value of the one variable of `group`, of over 256 declared values, or
 /// `None` if no value passes the constraints. The position of its cycle is one in the
-/// permutation of the values of [`Group::ranges`], of which those that fail a filter are
-/// passed over.
+/// permutation of the values that [`Group::ranges`] and the fixed bits permit, of which
+/// those that fail a filter are passed over.
 fn walk(
     model: &Model,
     group: &Group,
@@ -723,13 +858,14 @@ fn walk(
     values: &mut [Option<u64>],
     variables: &mut [u64],
 ) -> Result<Option<u64>, SolveError> {
-    let size = count(&group.ranges);
+    let width = model.width(model.variables()[number]);
+    let size = permitted_count(width, group);
     // After twice the values, one whole cycle has passed without success.
     for passed in 0..(2 * size) {
         if passed == WALK_LIMIT {
             return Err(SolveError::LimitReached);
         }
-        let value = nth(&group.ranges, state.take_position(size, choose));
+        let value = permitted_value(width, group, state.take_position(size, choose));
         variables[number] = value;
         if !group.filters.is_empty() {
             for &expr in &group.nodes {
