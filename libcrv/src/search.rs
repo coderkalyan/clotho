@@ -40,7 +40,13 @@ pub(crate) fn search(
     variables: &[Expr],
     budget: &mut Budget,
 ) -> Found {
-    find(model, state, variables, budget, &mut None)
+    find(
+        model,
+        state,
+        groups_of(model, state, variables),
+        budget,
+        &mut None,
+    )
 }
 
 /// The random words of a search that returns its solution, `None` for one that only
@@ -55,7 +61,8 @@ pub(crate) fn search_random(
     budget: &mut Budget,
     choose: &mut dyn Choose,
 ) -> Found {
-    find(model, state, variables, budget, &mut Some(choose))
+    let groups = groups_of(model, state, variables);
+    find(model, state, groups, budget, &mut Some(choose))
 }
 
 /// The groups of `narrowed` that are made of some of `variables`.
@@ -65,26 +72,29 @@ pub(crate) fn groups_of(model: &Model, narrowed: &Narrowed, variables: &[Expr]) 
     groups
 }
 
-/// Keeps the groups that are made of some of `variables`.
+/// Keeps the groups that have some of `variables`, whole: narrowing can join them
+/// with others, as rules are not monotone once a set has more ranges than it keeps,
+/// and leaving out a joined group would leave out its checks.
 pub(crate) fn keep_of(groups: &mut Vec<Group>, variables: &[Expr]) {
-    groups.retain(|group| {
-        let first = group.variables[0].index();
+    let has = |v: &Expr| {
         variables
-            .binary_search_by_key(&first, |v| v.index())
+            .binary_search_by_key(&v.index(), |each| each.index())
             .is_ok()
-    });
+    };
+    groups.retain(|group| group.variables.iter().any(has));
 }
 
+/// [`search`] of these `groups` of `state`.
 fn find(
     model: &Model,
     state: &Narrowed,
-    variables: &[Expr],
+    groups: Vec<Group>,
     budget: &mut Budget,
     words: &mut Words,
 ) -> Found {
     let mut found = state.clone();
     let mut unknown = false;
-    for group in groups_of(model, state, variables) {
+    for group in groups {
         if group.unsettled.is_empty() {
             continue;
         }
@@ -169,7 +179,10 @@ fn halves(
         if next.require(model, variable, &half, budget).is_none() {
             continue;
         }
-        match find(model, &next, &group.variables, budget, words) {
+        // Only a variable was narrowed, so that this is a box of the group.
+        let mut groups = next.box_groups(model, group);
+        keep_of(&mut groups, &group.variables);
+        match find(model, &next, groups, budget, words) {
             Found::Solution(solution) => return Found::Solution(solution),
             Found::None => {}
             Found::Unknown => unknown = true,

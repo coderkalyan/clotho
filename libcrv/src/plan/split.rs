@@ -62,14 +62,14 @@ const FEW: u128 = 16;
 /// The seed of the stream of the tries that splitting makes.
 const SEED: u64 = 0x5917_7e11_b0c5_2d6f;
 
-/// The groups of a box that are over some of `variables`, ascending, which were in
-/// one group before the box was narrowed: what a leaf of the box draws.
-pub(crate) type GroupsOfBox = fn(&Model, &Narrowed, &[Expr]) -> Vec<Group>;
+/// The groups that the leaves of a box of the group `parent` draw: together they have
+/// each variable of the parent that the box does not decide.
+pub(crate) type GroupsOfBox = fn(&Model, &Narrowed, &Group) -> Vec<Group>;
 
 /// [`GroupsOfBox`] for a draw of all the variables of a group in one step.
-pub(crate) fn groups_of_box(model: &Model, next: &Narrowed, variables: &[Expr]) -> Vec<Group> {
-    let mut groups = next.groups(model);
-    keep_of(&mut groups, variables);
+pub(crate) fn groups_of_box(model: &Model, next: &Narrowed, parent: &Group) -> Vec<Group> {
+    let mut groups = next.box_groups(model, parent);
+    keep_of(&mut groups, &parent.variables);
     groups
 }
 
@@ -363,10 +363,10 @@ impl<'a> Splitter<'a> {
             next.require(model, variable, &half, work)?;
             Some(next)
         });
-        let variables = group.variables.clone();
+        let parent = group.clone();
         let mut children = SmallVec::new();
         for next in boxes.into_iter().flatten() {
-            children.extend(self.part_of_box(at, &next, &variables, work));
+            children.extend(self.part_of_box(at, &next, &parent, work));
         }
         self.split.parts[at].kind = Kind::Or {
             children,
@@ -384,21 +384,27 @@ impl<'a> Splitter<'a> {
         }
     }
 
-    /// Adds the part for the box `next` over `variables`, a child of `parent`, or
+    /// Adds the part for the box `next` of the group `of`, a child of `parent`, or
     /// `None` if the box has no solution.
     fn part_of_box(
         &mut self,
         parent: usize,
         next: &Narrowed,
-        variables: &[Expr],
+        of: &Group,
         work: &mut Budget,
     ) -> Option<usize> {
         let model = self.model;
-        let groups = (self.groups_of)(model, next, variables);
-        let fixed: Vec<(usize, u64)> = variables
-            .iter()
+        let groups = (self.groups_of)(model, next, of);
+        let fixed: Vec<(usize, u64)> = (of.variables.iter())
             .filter_map(|&v| Some((number(model, v), next.decided(v)??)))
             .collect();
+        // A variable that the box lost would not be drawn.
+        let drawn: usize = groups.iter().map(|group| group.variables.len()).sum();
+        assert_eq!(
+            fixed.len() + drawn,
+            of.variables.len(),
+            "a box lost variables"
+        );
         let mut plans = Vec::with_capacity(groups.len());
         for group in groups {
             let plan = Plan::new(model, next, &group)?;

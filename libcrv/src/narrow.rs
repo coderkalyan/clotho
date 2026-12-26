@@ -512,6 +512,25 @@ impl Narrowed {
     /// [`within`](Self::within) are in one group, also where no constraint connects
     /// them.
     pub(crate) fn groups(&self, model: &Model) -> Vec<Group> {
+        self.find_groups(model, |_| true)
+    }
+
+    /// [`groups`](Self::groups) of a box of `parent`: `self` is what `parent` was a
+    /// group of, narrowed further in its variables. Only what was evaluated for the
+    /// parent can be unsettled, as anything else holds for every combination of the
+    /// parent's values. Rules are not monotone once a set has more ranges than it
+    /// keeps, so without this an expression can look unsettled in the box and join
+    /// the parent's variables with others.
+    pub(crate) fn box_groups(&self, model: &Model, parent: &Group) -> Vec<Group> {
+        self.find_groups(model, |expr| {
+            let evaluated = &parent.evaluated;
+            evaluated
+                .binary_search_by_key(&expr.index(), |each| each.index())
+                .is_ok()
+        })
+    }
+
+    fn find_groups(&self, model: &Model, may_be_unsettled: impl Fn(Expr) -> bool) -> Vec<Group> {
         let graph = &*self.graph;
         let length = graph.expressions.len();
         let mut sets = DisjointSets::new(length);
@@ -548,7 +567,8 @@ impl Narrowed {
             if open.peek().is_none() {
                 continue;
             }
-            unsettled[position] = self.is_unsettled(model, position);
+            unsettled[position] =
+                may_be_unsettled(graph.expressions[position]) && self.is_unsettled(model, position);
             if unsettled[position] || reached[position] {
                 evaluated[position] = true;
                 for operand in open {
