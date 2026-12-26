@@ -6564,7 +6564,7 @@ private:
                                 ir::Ref                                                                     return_type,
                                 ankerl::unordered_dense::map<const slang::ast::ClassType*, ir::FunctionId>& map);
 
-    void drain_rand_bodies();
+    void drain_class_bodies();
 
     void emit_rand_hook(const slang::ast::ClassType& clt,
                         std::string_view             name,
@@ -7415,13 +7415,17 @@ private:
     // ordinal in the base and in every class derived from it.
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> rand_ordinal_;
     // Class -> the FunctionIds of its two synthesized bodies. The ids are reserved by
-    // compute_vtable and the bodies are built later, by drain_rand_bodies: a body
+    // compute_vtable and the bodies are built later, by drain_class_bodies: a body
     // dispatches into the classes its `rand` handles point at, and with a cycle
     // (`rand A next`, or a mutual pair) one of those has no vtable numbering yet at
     // the point its holder is being laid out.
     ankerl::unordered_dense::map<const slang::ast::ClassType*, ir::FunctionId> randomize_fn_;
     ankerl::unordered_dense::map<const slang::ast::ClassType*, ir::FunctionId> randops_fn_;
     std::vector<std::pair<const slang::ast::ClassType*, ir::Ref>>              rand_pending_;
+    // Classes whose shallow-copy thunk has an id (copy_thunk_id) and no body yet. The body
+    // copies every field, and a class can be given its vtable while its own fields are still
+    // being laid out: a property's type can need a class derived from it.
+    std::vector<std::pair<const slang::ast::ClassType*, ir::Ref>> copy_pending_;
     // Depth of the lower_class_type recursion; the outermost frame drains the list.
     uint32_t class_depth_ = 0;
     // The built-in `process` class (LRM 9.7): the name of the hidden body field
