@@ -218,6 +218,17 @@ impl Solver {
     pub(crate) fn kept_size(&self) -> usize {
         self.store.size
     }
+
+    /// [`kept_size`](Self::kept_size), counted again from what is here.
+    pub(crate) fn recounted_size(&self) -> usize {
+        let models = self.models.iter().map(|(_, cache)| cache.size());
+        let joins = self
+            .joins
+            .kept
+            .iter()
+            .map(|(key, (joined, cache))| joined.model.size() + key.len() + cache.size());
+        models.sum::<usize>() + joins.sum::<usize>()
+    }
 }
 
 /// The joined models that are kept.
@@ -248,7 +259,7 @@ impl Joins {
         }
         if !self.kept.contains_key(self.key.as_slice()) {
             let joined = join(|id: ModelId| &models[id.0].0, parts);
-            store.size += joined.model.nodes().len() + self.key.len();
+            store.size += joined.model.size() + self.key.len();
             let made = (joined, Cache::default());
             self.kept.insert(self.key.as_slice().into(), made);
         }
