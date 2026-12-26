@@ -311,6 +311,18 @@ impl<'a, C: Choose> Drawing<'a, C> {
             solved.is_some_and(|solved| Some(solved) < step)
         });
         let mut next = state.clone();
+        // Under a condition that the values drawn have as false, the bounds and
+        // weights say nothing, and only the condition is kept: keeping them would
+        // restrict what they are computed from.
+        let off = |guard: Expr| value(self.solution, guard) != Some(1);
+        let off = choice.guard().filter(|&guard| off(guard));
+        if let Some(&(guard, value)) = early.iter().find(|&&(part, _)| Some(part) == off) {
+            let only = Domain::only(model.width(guard), value);
+            return match self.required(&next, guard, &only) {
+                Some(next) => self.next_steps(&next, &group.variables, choices),
+                None => Drawn::NoSolution,
+            };
+        }
         for &(part, value) in &early {
             // The solution drawn has these values.
             let only = Domain::only(model.width(part), value);

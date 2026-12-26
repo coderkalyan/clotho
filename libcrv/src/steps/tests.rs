@@ -1319,3 +1319,46 @@ fn a_decided_condition_still_follows_the_distributions_it_reads() {
     m.dist(block, None, x, &items);
     check_probabilities(m, &[0], &[(&[0], 0.5), (&[1], 0.5)]);
 }
+
+/// Under a condition that the values drawn have as false, the bounds and weights
+/// drawn with it say nothing, so they fix no expression of another distribution.
+#[test]
+fn a_false_condition_leaves_nothing_of_its_bounds_and_weights() {
+    for (weighted, first) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let [g, x, y, z] = [(); 4].map(|()| m.variable(width(1)).expr());
+        let equal = m.equal(x, y);
+        m.constraint(block, equal);
+        let not_g = m.logical_not(g);
+        let one = number(&mut m, 4, 1);
+        let (expr, items) = if weighted {
+            let (zero, high) = (number(&mut m, 1, 0), number(&mut m, 1, 1));
+            (z, vec![item(zero, x), item(high, high)])
+        } else {
+            (y, vec![item(x, one)])
+        };
+        let skewed = one_to_nine(&mut m);
+        if first {
+            m.dist(block, Some(not_g), expr, &items);
+            m.dist(block, Some(g), y, &skewed);
+        } else {
+            m.dist(block, Some(g), y, &skewed);
+            m.dist(block, Some(not_g), expr, &items);
+        }
+        // The values without `g` are uniform. A weight of `x` rules `z == x == 0`
+        // out, so that there is one fewer of them.
+        let (off, on) = if weighted {
+            ([1.0 / 7.0, 2.0 / 7.0], 4.0 / 7.0)
+        } else {
+            ([0.25, 0.25], 0.5)
+        };
+        let shares: [(&[u64], f64); 4] = [
+            (&[0, 0], off[0]),
+            (&[0, 1], off[1]),
+            (&[1, 0], on * 0.1),
+            (&[1, 1], on * 0.9),
+        ];
+        check_probabilities(m, &[0, 2], &shares);
+    }
+}
