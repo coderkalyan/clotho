@@ -29,10 +29,6 @@ struct LeafShape {
     bool              has_z      = false;
 };
 
-struct RecordShape : LeafShape {
-    bool masked = false; // some write to a leaf of this shape selects bits
-};
-
 // A leaf of a signal whose nonblocking updates wait in the shadow (NbaRoute::Shadow).
 struct ShadowLeaf : LeafShape {
     uint32_t              leaf = 0; // NbaPlan::leaf_of
@@ -64,16 +60,8 @@ struct SignalSlot {
     std::vector<uint64_t> undriven_mask;
     bool is_real = false;
     bool     is_array   = false;
-    uint32_t              elem_count    = 0;
-    bool     intra_masked  = false;
-    // LRM 10.4.2. Captures the resolved destination pointer and instance context at arm time.
-    bool     intra_ptr     = false;
-    // Above 1, each record tracks its registered trigger ids so the first trigger removes the rest.
-    uint32_t intra_trigs   = 0;
+    uint32_t                elem_count = 0;
     std::vector<ShadowLeaf> shadow; // by ascending leaf
-    // Of an aggregate, the shapes of the leaves that records of its timed assignments hold. A
-    // record names its leaf's by the place in the list.
-    std::vector<RecordShape> intra_shapes;
     // The signal's fields of the shadow struct are contiguous.
     uint32_t sh_first = 0;
     uint32_t sh_count = 0;
@@ -89,8 +77,6 @@ struct SignalSlot {
     uint32_t anchor = no_anchor;
     // StateLayout::flag.
     uint32_t cflag_base = StateLayout::none;
-    // LRM 25.9, 10.4.2. Every writer takes the record path so commits stay in order.
-    bool vif_rec = false;
 
     // Of a packed variable, or of the elements of an array.
     LeafShape shape() const {

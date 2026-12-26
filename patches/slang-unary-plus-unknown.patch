@@ -1,0 +1,13 @@
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index 7eae550..9e46d24 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -462,7 +462,7 @@ ConstantValue UnaryExpression::evalImpl(EvalContext& context) const {
+     if (cv.isInteger()) {
+         SVInt v = std::move(cv).integer();
+         switch (op) {
+-            OP(Plus, v);
++            OP(Plus, v.hasUnknown() ? SVInt::createFillX(v.getBitWidth(), v.isSigned()) : v);
+             OP(Minus, -v);
+             OP(BitwiseNot, ~v);
+             OP(BitwiseAnd, SVInt(v.reductionAnd()));

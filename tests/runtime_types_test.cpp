@@ -37,9 +37,19 @@ TEST_CASE("a runtime function is declared with the LLVM type of its C declaratio
     CHECK(ex.getFunctionType() == llvm::FunctionType::get(i32, { ptr, ptr, i32 }, false));
 }
 
+namespace {
+
+struct Nested {
+    rt_timer timer;
+    uint32_t count;
+    uint64_t epoch;
+};
+
+} // namespace
+
 TEST_CASE("a struct mirror has the C struct's member types and layout") {
     static_assert(rt_types::member_count<rt_gc_frame>() == 6);
-    static_assert(rt_types::member_count<rt_intra_rec>() == 5, "a struct member counts once");
+    static_assert(rt_types::member_count<Nested>() == 3, "a struct member counts once");
 
     llvm::LLVMContext       ctx;
     const llvm::DataLayout  dl(kLayout);
@@ -51,8 +61,8 @@ TEST_CASE("a struct mirror has the C struct's member types and layout") {
           llvm::ArrayRef<llvm::Type*>({ ptr, ptr, ptr, llvm::Type::getInt64Ty(ctx), i8, i8 }));
     CHECK(dl.getTypeAllocSize(frame) == sizeof(rt_gc_frame));
 
-    llvm::StructType* nested = rt_types::mirror<rt_intra_rec>(ctx, dl, "rec");
+    llvm::StructType* nested = rt_types::mirror<Nested>(ctx, dl, "rec");
     CHECK(nested->getElementType(0) == llvm::StructType::get(ctx, { ptr, ptr }));
-    CHECK(dl.getStructLayout(nested)->getElementOffset(rt_types::field_index<&rt_intra_rec::epoch>) ==
-          offsetof(rt_intra_rec, epoch));
+    CHECK(dl.getStructLayout(nested)->getElementOffset(rt_types::field_index<&Nested::epoch>) ==
+          offsetof(Nested, epoch));
 }

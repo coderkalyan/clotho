@@ -190,10 +190,6 @@ private:
                              const PortPlan&    ports,
                              const RecordPlan&  records);
 
-    void classify_intra_target(const NbaTarget& t);
-
-    void classify_ordered_plain(const Ir& ir);
-
     void nba_classify_ir(const Ir& ir);
 
     void nba_classify();
@@ -403,7 +399,8 @@ private:
     // interface waiter, or a `<= @e` trigger) is subscribed to `edge`.
     bool signal_has_bucket(Signal sig, Edge e) const;
 
-    llvm::Function* event_delay_thunk();
+    // The commit of an update that triggers an event, null if the design has none (LRM 15.5.1).
+    llvm::Constant* event_commit();
 
     void ensure_active_queue();
 
@@ -437,12 +434,8 @@ private:
     // place (a whole-aggregate nonblocking store), else one word.
     uint64_t gc_store_bytes(const LValueInfo& lv) const;
 
-    uint32_t intra_idx(Signal sig) const;
-    bool              is_intra_target(Signal sig) const;
-    llvm::StructType* intra_rec_ty(const SignalSlot& s);
-    uint32_t intra_rec_trigs(const SignalSlot& s);
-    bool intra_rec_rooted(const SignalSlot& s);
-    uint32_t intra_agg_payload(const SignalSlot& s);
+    // The number of a net that a continuous assignment with a delay drives.
+    uint32_t inertial_idx(Signal sig) const;
 
     void build_wheel_global();
 
@@ -485,19 +478,6 @@ private:
     // `count` is the length of an array slice, whose `type` is that of the whole array.
     llvm::Constant* print_type(const std::string& desc, Ref type, std::optional<uint64_t> count);
     llvm::Constant* print_node(PrintDescReader& desc, Ref type, uint32_t width, std::optional<uint64_t> count);
-
-    // Whether a queue has records for a leaf, and whether one of them is for some bits only.
-    struct LeafUse {
-        bool held;
-        bool partial;
-    };
-    void collect_leaf_shapes(Ref                                         type,
-                             std::span<const NbaLeaf>                    plan,
-                             uint32_t&                                   next,
-                             llvm::function_ref<LeafUse(const NbaLeaf&)> use,
-                             std::vector<RecordShape>&                   out);
-
-    void plan_leaf_shapes(Signal sig);
 
     // -- System tasks --
 
@@ -688,16 +668,10 @@ private:
 
     bool                                               design_uses_nb_events_ = false;
     // Some body appends to the log of nonblocking updates.
-    bool uses_nba_log_ = false;
-    // True when the design contains any `->> @(x) e`, so a signal wake also drains
-    // the detached-subscription list for its (signal, edge).
-    bool                                               design_uses_detached_events_ = false;
+    bool uses_nba_log_               = false;
     bool design_uses_event_triggers_ = false;
-    bool design_uses_intra_event_objs_ = false;
 
-    std::vector<Signal>     intra_nba_sigs_;
-
-    // LRM 10.3.3. Commits pre-active, unlike procedural `<= #d`.
+    // LRM 10.3.3. Their updates are performed before the Active region, unlike those of `<= #d`.
     std::vector<Signal>     inertial_sigs_;
 
     // Signal edges with trigger_id_ >= 0 must be watched even with no coroutine waiter.

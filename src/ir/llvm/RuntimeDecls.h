@@ -118,11 +118,6 @@ struct RuntimeDecls {
     // The shared timer callback, built once per module.
     llvm::Function*                     enqueue_fn        = nullptr;
 
-    // JIT-local forwarders for the two native wheel-expiry callbacks.
-    llvm::Function*                     intra_cb_tramp    = nullptr;
-
-    llvm::Function*                     inertial_cb_tramp = nullptr;
-
     llvm::Function*                     active_next_fn    = nullptr;
 
     EventNetFns event_net_fns;
@@ -134,8 +129,8 @@ struct RuntimeDecls {
     // one slot per process is enough.
     ankerl::unordered_dense::map<uint32_t, llvm::GlobalVariable*> expect_queue;
 
-    // One thunk for all detached `->> #d e` events (clotho.ev_delay); the timer node carries the handle.
-    llvm::Function*                                    event_delay_thunk = nullptr;
+    // Performs an update that triggers an event (clotho.nba.event).
+    llvm::Function* event_commit = nullptr;
 
     llvm::Function* run_once_fn = nullptr;
 

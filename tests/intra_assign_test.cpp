@@ -499,22 +499,6 @@ TEST_CASE("an edge control on a select shares the moment of the signal's own") {
     }
 }
 
-// The deferred record cannot encode a runtime-offset select of a vector wider than
-// wide_dyn_select_bits (it stages through rt_wide_ins), so a plain NBA of that shape to a
-// vector that also takes a timed one cannot be ordered against it and is refused. Listed
-// in docs/TODO.md with the timed form of the same shape.
-TEST_CASE("a plain NBA to a runtime-offset select of a very wide vector that takes a timed NBA") {
-    const test::DesignRun run = test::run_design_captured(R"(
-        module m;
-            logic [511:0] v = 0; int i = 3; event e;
-            initial begin
-                v <= @e 512'd1;
-                v[i] <= 1'b1;
-            end
-        endmodule)");
-    CHECK(run.err.find("very wide vector that also takes a timed nonblocking assignment") != std::string::npos);
-}
-
 // `->> e` creates a nonblocking assign update event that triggers the event in the NBA
 // region (15.5.1), and NBA updates are performed in the order their statements executed
 // (4.6 b)). The pending chain was drained newest first, so two `->>` of one instant
