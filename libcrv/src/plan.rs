@@ -209,6 +209,21 @@ impl Plan {
         self.cost
     }
 
+    /// What making the plan took beyond a pass over its group, in units of work: the
+    /// factors of a chain take time quadratic in its length, and `unique` sorts its
+    /// operands.
+    pub(crate) fn building_cost(&self) -> u64 {
+        let direct = self.steps.iter().map(|step| match step {
+            Step::Chain(chain) => {
+                let length = chain.len() as u64;
+                length.saturating_mul(length) / 4
+            }
+            Step::Unique(unique) => unique.len() as u64,
+            _ => 0,
+        });
+        direct.sum()
+    }
+
     /// The number of steps that write several variables.
     #[cfg(test)]
     pub(crate) fn direct(&self) -> usize {

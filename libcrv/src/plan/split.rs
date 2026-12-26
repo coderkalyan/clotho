@@ -426,7 +426,7 @@ impl<'a> Splitter<'a> {
         let mut plans = Vec::with_capacity(groups.len());
         for group in groups {
             let plan = Plan::new(model, &next, &group)?;
-            work.spend(1 + group.evaluated.len() as u64);
+            work.spend(1 + group.evaluated.len() as u64 + plan.building_cost());
             let open = Some(Box::new((Arc::clone(&next), group)));
             let plan = Box::new(plan);
             plans.push(Kind::Leaf { plan, open });
