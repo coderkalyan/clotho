@@ -253,10 +253,7 @@ impl Narrowed {
     /// Requires `expr`, one that [`domain`](Self::domain) accepts, to have a
     /// possibility of `allowed`, and narrows again. `None`: there is no solution, and
     /// the domains are then of no further use.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "splitting is not there yet to require a value")
-    )]
+    #[cfg_attr(not(test), expect(dead_code, reason = "only tests require a value"))]
     pub(crate) fn require(
         &mut self,
         model: &Model,

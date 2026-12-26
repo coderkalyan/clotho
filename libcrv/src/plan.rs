@@ -28,19 +28,29 @@
 mod build;
 mod computed;
 mod direct;
-pub(crate) mod weight;
+mod weight;
 
 use smallvec::{SmallVec, smallvec};
 
 use self::build::Builder;
 use self::computed::Computation;
 use self::direct::{Cuts, Unique};
+use self::weight::Weight;
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model};
 use crate::narrow::{Group, Narrowed};
 use crate::random::Choose;
 use crate::rules::{Domain, inverse};
 use crate::set::{Range, Set};
+
+/// The most sums of a group that are tried as cut, which bounds the work of
+/// planning.
+const MOST_SUMS: usize = 8;
+
+/// Whether the first fraction, numerator and denominator, is below the second.
+fn smaller(a: (Weight, Weight), b: (Weight, Weight)) -> bool {
+    a.0.and(b.1) < b.0.and(a.1)
+}
 
 /// Disjoint nonempty sets, each with the number of members in it and in those before
 /// it.
@@ -85,15 +95,56 @@ impl Plan {
     /// The plan for `group`, one of `narrowed.groups(model)`. `None`: a variable has
     /// no value left, so there is no solution.
     pub(crate) fn new(model: &Model, narrowed: &Narrowed, group: &Group) -> Option<Plan> {
-        let mut builder = Builder::new(model, narrowed, group)?;
-        // Sums claim their variables first, then computations, and then `unique`,
-        // which takes what is left of its operands: an equality gives a value for
-        // certain, where distinct values give it only by chance.
-        builder.cuts();
-        let uniques = builder.unique_operands();
-        let computations = builder.computations(&uniques);
-        builder.uniques(uniques, &computations)?;
-        Some(builder.order(computations))
+        let first = Builder::new(model, narrowed, group)?;
+        let sums = first.cut_steps();
+        let finish = |mut builder: Builder, taken: &[usize]| {
+            // Sums claim their variables first, then computations, and then
+            // `unique`, which takes what is left of its operands: an equality gives
+            // a value for certain, where distinct values give it only by chance.
+            for &number in taken {
+                let (at, cuts) = &sums[number];
+                builder.cut(at, cuts);
+            }
+            let uniques = builder.unique_operands();
+            let computations = builder.computations(&uniques);
+            builder.uniques(uniques, &computations)?;
+            Some(builder.order(computations))
+        };
+        // A sum that takes variables leaves fewer to compute, so it is cut only if
+        // the `U` of the whole plan is smaller with it.
+        let mut best = finish(first, &[])?;
+        let mut taken = Vec::new();
+        for number in 0..sums.len().min(MOST_SUMS) {
+            taken.push(number);
+            let plan = finish(Builder::new(model, narrowed, group)?, &taken)?;
+            match smaller(plan.weight(), best.weight()) {
+                true => best = plan,
+                false => {
+                    taken.pop();
+                }
+            }
+        }
+        Some(best)
+    }
+
+    /// `U` as a numerator and a denominator.
+    fn weight(&self) -> (Weight, Weight) {
+        let mut over = Weight::ONE;
+        let mut under = Weight::ONE;
+        for step in &self.steps {
+            match step {
+                Step::Draw { parts, .. } => over = over.times(count_of(parts)),
+                Step::Unique(unique) => {
+                    over = unique.bounds().fold(over, Weight::times);
+                }
+                Step::Cuts(cuts) => {
+                    let (ways, orders) = cuts.ways();
+                    (over, under) = (over.and(ways), under.and(orders));
+                }
+                Step::Compute { .. } | Step::Evaluate { .. } => {}
+            }
+        }
+        (over, under)
     }
 
     /// The variables of the group, in the order of [`values`](Self::values).

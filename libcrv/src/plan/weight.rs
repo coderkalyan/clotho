@@ -18,7 +18,13 @@ impl Weight {
 
     /// The product with `count`, which is above 0, rounded up.
     pub(crate) fn times(self, count: u128) -> Weight {
-        product([self, round(count, 0)].into_iter())
+        self.and(round(count, 0))
+    }
+
+    /// The product with `other`, rounded up.
+    pub(crate) fn and(self, other: Weight) -> Weight {
+        let value = u128::from(self.mantissa) * u128::from(other.mantissa);
+        round(value, self.exponent + other.exponent)
     }
 }
 
@@ -41,12 +47,4 @@ fn round(value: u128, exponent: u32) -> Weight {
         exponent: exponent + shift,
         mantissa: mantissa as u64,
     }
-}
-
-/// The product of the weights, rounded up.
-fn product(factors: impl Iterator<Item = Weight>) -> Weight {
-    factors.fold(Weight::ONE, |product, factor| {
-        let value = u128::from(product.mantissa) * u128::from(factor.mantissa);
-        round(value, product.exponent + factor.exponent)
-    })
 }
