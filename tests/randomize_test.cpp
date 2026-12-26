@@ -131,6 +131,45 @@ TEST_CASE("constraints are refused, each by its own message") {
             .find("constraint_mode is not supported") != std::string::npos);
 }
 
+// LRM 18.6.1 and 18.6.3: a randomize() call assigns the variables, also when a
+// declaration initializer makes it, so what only the call reaches (a static rand
+// variable, a static a hook uses) is initialized before it and not after.
+TEST_CASE("statics that only randomize() reaches are initialized ahead of an initializer that calls it") {
+    constexpr std::string_view src = R"(
+        package p;
+            class P;
+                static int lim = 10;
+                int got;
+                function void pre_randomize(); got = lim; lim++; endfunction
+            endclass
+            function automatic int f(); P c = new; void'(c.randomize()); return c.got; endfunction
+            int v = f();
+        endpackage
+        module m;
+            class C;
+                static rand bit [3:0] x = 7;
+                static int log[$] = '{1, 2};
+                int got;
+                function void post_randomize();
+                    static int calls = 10;
+                    log.push_back(3);
+                    got = calls++;
+                endfunction
+            endclass
+            int drawn;
+            function automatic int g();
+                C c = new;
+                void'(c.randomize());
+                drawn = C::x;
+                return c.got;
+            endfunction
+            int v = g();
+            initial $display("%0d %0d %0d %0d %0d", p::v, p::P::lim, v, C::log.size(), drawn == C::x);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "10 11 10 3 1\n");
+}
+
 // A constraint block may reference a property declared later in the class (LRM 8.6 /
 // 18.5: a constraint block is bound the way a method body is). The refusal must be
 // the constraint-block one, not a name-resolution error.

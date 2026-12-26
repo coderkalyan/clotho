@@ -1705,13 +1705,12 @@ void Lowerer::emit_rand_hook(const slang::ast::ClassType& clt,
 // middle: the hook calls, the mask intersection and the recursion are
 // constraint-independent.
 void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id) {
-    // The declaring scope, not whichever one this Lowerer reached the class from: a
-    // package class's body names no instance, a module class's names its own.
-    const Restore<const Scope*> decl_scope(scope_, clt.getParentScope());
+    const DeclScope     decl(*this, clt.getParentScope());
     const ir::SourceLoc l   = to_source_loc(clt.location);
     const ir::Ref       u64 = make_int_type(64, false);
     const ir::Ref       i32 = make_int_type(32, false);
-    hir::Builder                b(module_);
+    MethodFrame         frame(*this, class_ref, { u64, u64, u64 });
+    hir::Builder        b(module_);
     // A copy: a static property's initializer is lowered where the property is
     // first declared, which can be in this body, and can lay out a class and so
     // grow class_rand_.
@@ -1753,9 +1752,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     module_.set_function(id,
                          ir::Function{ .name        = std::string(clt.name) + ".randomize",
                                        .return_type = i32,
-                                       .param_types = std::vector<ir::Ref>{ class_ref, u64, u64, u64 },
+                                       .param_types = std::move(frame.param_types),
                                        .arg_dirs    = std::vector<ir::ArgDir>(4, ir::ArgDir::In),
-                                       .local_types = std::vector<ir::Ref>{ class_ref, u64, u64, u64 },
+                                       .local_types = std::move(frame.ctx.local_types),
                                        .span        = span_of(clt),
                                        .ir          = b.finish() });
 }
@@ -1794,20 +1793,15 @@ void Lowerer::emit_rand_assign(const RandProp&  p,
     emit_rand_value(lv, ty, draw, b, l);
 }
 
-// Draw into the lvalue `lv` of type `ty`, recursing structurally.
-void Lowerer::emit_rand_value(ir::Place               lv,
-                              const slang::ast::Type& ty,
-                              const RandDraw&         draw,
-                              hir::Builder&           b,
-                              ir::SourceLoc           l) {
-    if (ty.isClass()) {
-        // A `rand` class handle is not assigned: the object it refers to is
-        // randomized instead, and a null handle is skipped (LRM 18.4). The call
-        // is virtual, so a base-typed handle randomizes the derived object it
-        // actually holds.
-        emit_rand_recurse(lv, ty.as<slang::ast::ClassType>(), b, l);
-        return;
-    }
+// Call `act` with the place and type of each element of `lv`, of type `ty`: of a
+// fixed unpacked array, its elements, recursively, each dimension from its lowest
+// index to its highest; of any other type, `lv` itself. The order is the draw
+// order, which is reproducible (LRM 18.14).
+void Lowerer::for_each_rand_element(ir::Place               lv,
+                                    const slang::ast::Type& ty,
+                                    RandElementAction       act,
+                                    hir::Builder&           b,
+                                    ir::SourceLoc           l) {
     if (const auto* arr = ty.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
         const ir::Ref                aty = lower_type(ty);
         const slang::ConstantRange   r   = arr->range;
@@ -1815,13 +1809,31 @@ void Lowerer::emit_rand_value(ir::Place               lv,
         for (int32_t c = r.lower(); c <= r.upper(); ++c) {
             const ir::Index idx = b.constant(
               module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(c))), l);
-            emit_rand_value(b.elem_select(lv, idx, aty, l), et, draw, b, l);
+            for_each_rand_element(b.elem_select(lv, idx, aty, l), et, act, b, l);
         }
         return;
     }
-    if (const std::optional<ir::Index> value = draw_rand_value(ty, draw, b, l)) {
-        b.assign(lv, *value, l);
-    }
+    act(lv, ty);
+}
+
+// Draw into the lvalue `lv` of type `ty`, element by element.
+void Lowerer::emit_rand_value(ir::Place               lv,
+                              const slang::ast::Type& ty,
+                              const RandDraw&         draw,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l) {
+    const auto draw_element = [&](ir::Place elem, const slang::ast::Type& et) {
+        if (et.isClass()) {
+            // A `rand` class handle is not assigned: the object it refers to is
+            // randomized instead, and a null handle is skipped (LRM 18.4). The call
+            // is virtual, so a base-typed handle randomizes the derived object it
+            // actually holds.
+            emit_rand_recurse(elem, et.as<slang::ast::ClassType>(), b, l);
+        } else if (const std::optional<ir::Index> value = draw_rand_value(et, draw, b, l)) {
+            b.assign(elem, *value, l);
+        }
+    };
+    for_each_rand_element(lv, ty, draw_element, b, l);
 }
 
 // A random value of the singular type `ty`, or none for an enum with no value to take.
@@ -1923,13 +1935,12 @@ ir::Index Lowerer::emit_enum_pick(std::span<const slang::SVInt> values,
 // 18.13.4, 18.13.5), whose words it hands over one at a time. One slot with an
 // opcode rather than four slots: these are rare calls, and the vtable is per class.
 void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id) {
-    // The declaring scope, not whichever one this Lowerer reached the class from: a
-    // package class's body names no instance, a module class's names its own.
-    const Restore<const Scope*> decl_scope(scope_, clt.getParentScope());
+    const DeclScope     decl(*this, clt.getParentScope());
     const ir::SourceLoc l   = to_source_loc(clt.location);
     const ir::Ref       u64 = make_int_type(64, false);
-    hir::Builder                b(module_);
-    const ClassRand             rd = class_rand_.at(&clt); // a copy, as in build_randomize_body
+    MethodFrame         frame(*this, class_ref, { u64, u64 });
+    hir::Builder        b(module_);
+    const ClassRand     rd = class_rand_.at(&clt); // a copy, as in build_randomize_body
     if (rd.present) {
         const ir::Index self    = b.load(b.local(0, class_ref, l), l);
         const ir::Place body    = b.handle_deref(self, class_ref, l);
@@ -1979,11 +1990,9 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
     module_.set_function(id,
                          ir::Function{ .name        = std::string(clt.name) + ".randops",
                                        .return_type = u64,
-                                       .param_types = std::vector<ir::Ref>{ class_ref, u64, u64 },
-                                       .arg_dirs    = std::vector<ir::ArgDir>{ ir::ArgDir::In,
-                                                                               ir::ArgDir::In,
-                                                                               ir::ArgDir::In },
-                                       .local_types = std::vector<ir::Ref>{ class_ref, u64, u64 },
+                                       .param_types = std::move(frame.param_types),
+                                       .arg_dirs    = std::vector<ir::ArgDir>(3, ir::ArgDir::In),
+                                       .local_types = std::move(frame.ctx.local_types),
                                        .span        = span_of(clt),
                                        .ir          = b.finish() });
 }
