@@ -252,6 +252,13 @@ const slang::ast::SubroutineSymbol& called_subroutine(const slang::ast::CallExpr
 
 const slang::ast::ClassPropertySymbol* instance_class_prop(const Expression& e);
 
+// Whether `nv` is a default argument value's read of an earlier formal (note 264). It stands
+// for that argument, which is walked as the call passes it, so a scan of the calling code
+// passes it over: it is no variable there.
+inline bool stands_for_argument(const NamedValueExpression& nv) {
+    return nv.isEarlierArgument;
+}
+
 bool is_notified_container(const slang::ast::Type& ty);
 
 bool is_notified_aggregate(const slang::ast::Type& ty);
@@ -6226,6 +6233,20 @@ private:
         bool names_this = false;
     };
 
+    // The earlier formals that a default argument value reads, each with its argument in the
+    // call being lowered: the value passed, or the storage that holds it (bind_earlier_args).
+    // A call has one or two at most, and an empty one allocates nothing.
+    using EarlierArgs = std::vector<std::pair<const ValueSymbol*, ir::Operand>>;
+
+    // What the names of a default argument value mean where it is lowered, in the caller's
+    // code (LRM 13.5.3): the object, and the earlier arguments of the call. The object is
+    // that of a property initializer too. Its indices belong to the builder it was made
+    // for, so whatever builds another body clears it as a whole.
+    struct DefaultScope {
+        std::optional<ThisObject> this_object;
+        EarlierArgs               earlier_args;
+    };
+
     // The queue handle / type `$` resolves against while lowering the bounds of
     // a queue range-select (`q[a:$]`, `q[$:a]`, `q[$-1:$]` -- LRM 7.10.4/11.5.1).
     // `$` there stands for the queue's last valid index (size - 1), a RUNTIME
@@ -6319,7 +6340,7 @@ private:
     struct MethodFrame {
         MethodFrame(Lowerer& l, ir::Ref cls, std::initializer_list<ir::Ref> formals)
           : param_types{ cls }
-          , no_this(l.this_object_, std::nullopt)
+          , no_default(l.default_scope_, {})
           , fn_scope(l, &ctx) {
             param_types.insert(param_types.end(), formals);
             ctx.local_types = param_types;
@@ -6329,7 +6350,7 @@ private:
 
         std::vector<ir::Ref>                param_types;
         FnCtx                               ctx;
-        Restore<std::optional<ThisObject>> no_this;
+        Restore<DefaultScope>               no_default;
         FnScope                             fn_scope;
     };
 
@@ -7079,10 +7100,10 @@ private:
         ir::Place               temp;
         const Expression*       actual;
         const slang::ast::Type* formal_ty;
-        // this_object_ where the actual was built: a default one is evaluated in the
+        // default_scope_ where the actual was built: a default one is evaluated in the
         // scope of the subroutine's declaration then and now (LRM 13.5.3).
-        std::optional<ThisObject> this_object;
-        bool                      only_if_changed = false; // a container, assigned if it differs
+        DefaultScope scope;
+        bool         only_if_changed = false; // a container, assigned if it differs
     };
 
     std::vector<ir::Operand> build_call_args(std::span<const FormalArgumentSymbol* const> formals,
@@ -7091,6 +7112,17 @@ private:
                                              hir::Builder&                                b,
                                              ir::SourceLoc                                l,
                                              const std::optional<ThisObject>&             recv = std::nullopt);
+
+    // Adds to `bound` the earlier formals that the default value of `formals[i]` reads and
+    // that it does not hold yet, `args` being the operands of the arguments before it.
+    void               bind_earlier_args(std::span<const FormalArgumentSymbol* const> formals,
+                                         std::span<const Expression* const>           actuals,
+                                         std::span<ir::Operand>                       args,
+                                         size_t                                       i,
+                                         hir::Builder&                                b,
+                                         ir::SourceLoc                                l,
+                                         EarlierArgs&                                 bound);
+    const ir::Operand* earlier_arg(const ValueSymbol& vs) const;
 
     ir::Place agg_input_actual(const Expression& src, ir::Ref pty, hir::Builder& b, ir::SourceLoc l);
 
@@ -7670,7 +7702,7 @@ private:
     // value initializes the new object's properties against that object.
     // (ThisObject is defined next to class Restore, ahead of the member-function
     // signatures that name it.)
-    std::optional<ThisObject> this_object_;
+    DefaultScope default_scope_;
     // Accumulates the declaration initializers (LRM 6.8) of the instance being lowered
     // into a run-once pre-init process owned by that instance. lower_instance closes
     // it (finalize_preinit) before descending into a child and at the end of the

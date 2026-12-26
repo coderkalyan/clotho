@@ -1375,13 +1375,14 @@ bool is_embedded(const slang::ast::CovergroupType& cgt) {
 // variables hold it before any declaration initializer runs (6.8), whatever the
 // base constructor or an argument wrote there; then the initializers run in
 // declaration order. An event keeps the object class_new gave it, which code may
-// already hold. `this_object_` carries the object, which makes a bare `f()` in an
+// already hold. `default_scope_` carries the object, which makes a bare `f()` in an
 // initializer an ordinary call on `this`.
 void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b) {
     const ir::Ref class_ref = lower_type(clt);
     // Restored on the throwing path too, so a nested `new` in an initializer (whose
     // own inits run against ITS object) cannot leak the wrong handle back out.
-    const Restore<std::optional<ThisObject>> object(this_object_, ThisObject{ .handle = handle, .cls = class_ref });
+    const Restore<DefaultScope> object(default_scope_,
+                                       { .this_object = ThisObject{ .handle = handle, .cls = class_ref } });
     const auto                               is_static = [](const slang::ast::ClassPropertySymbol& prop) {
         return prop.lifetime == slang::ast::VariableLifetime::Static;
     };

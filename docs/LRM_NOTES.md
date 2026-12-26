@@ -4645,16 +4645,33 @@ Ruled by the LRM judges (Inferred).
 
 ## 264. What a default argument sees (6.19, 13.3.2, 13.5.3, 23.9)
 
-- A default never sees the formals of its subroutine, nor the labels of an enum that a formal
-declares inline: it is "evaluated in the scope containing the subroutine declaration", and both are
-declared in the subroutine. With a module constant `GREEN`, the default in
-`task show(input enum {RED, GREEN} c, input int n = GREEN);` means that constant. Against it, 23.9
-uses the local item where a name is referenced within a task. Deviation: Clotho takes the label
-(#911).
+- A default never sees the formals of its subroutine, its locals, or the labels of an enum that a
+formal declares inline: it is "evaluated in the scope containing the subroutine declaration", and all
+of them are declared in the subroutine. With a module constant `GREEN`, the default in
+`task show(input enum {RED, GREEN} c, input int n = GREEN);` means that constant. (23.9 uses the
+local item where a name is referenced within a task.)
 - If the name does not resolve there, the declaration is the error, also when no call uses the
 default. 13.5.3 calls `task t2 (output o = b)` "illegal, b cannot be resolved".
 
 Ruled by the LRM judges (Inferred; the second point is Text).
+
+Deviation from the second point, decided by the maintainer (#1161): stock uvm-core computes the
+default of `verbosity` from `severity`. A name that the containing scopes do not declare, and that is a
+formal declared before this one, is that formal, with a warning. A name that they declare only later
+is used before its declaration (6.21) and stays the error. It reads the value of that argument
+in the call, converted to the formal's type, and the actual is evaluated once; a `ref` formal is the
+variable that was passed. An `output` formal has no value yet, and a write or a non-`const ref` pass
+would change the argument, so those stay errors, as do a later formal, the formal itself and a local.
+So does such a default in an interface class method, which 8.26.8 requires to be constant.
+
+Where a call is waited on or watched (`wait`, `@`, `@*`, `always_comb`, a continuous assignment,
+`$monitor`, `$strobe`), an omitted argument whose default reads an earlier formal and more than values
+(a class property, a virtual interface member or a virtual interface that it picks, an event's state, a
+user subroutine) is refused,
+and has to be written out (#1182).
+
+Code: `patches/slang-default-argument-scope_formal.patch`, `Lowerer::bind_earlier_args`. Tests:
+`tests/task_test.cpp`.
 
 ## 265. What a method that changes its object may be called on (11.4.11, 13.4.1, 13.5)
 
