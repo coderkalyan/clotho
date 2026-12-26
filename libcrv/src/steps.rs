@@ -352,7 +352,9 @@ impl<C: Choose> Drawing<'_, C> {
         match self.steps(state, group, first) {
             // A step found neither a solution for the values of the earlier ones nor
             // a proof that there is none, so as a last resort those are given up.
-            Drawn::OutOfWork => self.give_up(state, group),
+            Drawn::OutOfWork => self
+                .all_at_once(state, group)
+                .unwrap_or_else(|| self.give_up(state, group)),
             drawn => drawn,
         }
     }
@@ -365,7 +367,32 @@ impl<C: Choose> Drawing<'_, C> {
         if self.work.is_probe() {
             return Drawn::OutOfWork;
         }
+        // Where an order makes values hard to complete, drawing without it is by
+        // far the cheapest way to a solution.
+        if is_ordered(self.model, self.heights, group)
+            && let Some(drawn) = self.all_at_once(state, group)
+        {
+            return drawn;
+        }
         self.approximate_draw(state, group, true)
+    }
+
+    /// A solution of `group` drawn in one step, without its orderings and weights and
+    /// so marked as approximate; `None` if a few tries find none.
+    fn all_at_once(&mut self, state: &Narrowed, group: &Group) -> Option<Drawn> {
+        let plan = Plan::new(self.model, state, group)?;
+        let mut budget = Budget::new(SEARCH_SHARE);
+        while !budget.is_spent() {
+            budget.spend(plan.cost());
+            if plan.attempt(self.model, self.buffer, &mut self.choose) {
+                self.work.spend(budget.used());
+                self.take(&plan);
+                self.inexact.mark(Approximation::GAVE_UP);
+                return Some(Drawn::Done);
+            }
+        }
+        self.work.spend(budget.used());
+        None
     }
 
     /// Values that are not drawn exactly: by guided descents unless `descents` is
