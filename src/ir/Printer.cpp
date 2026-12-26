@@ -269,6 +269,13 @@ private:
             os_ << "}\n";
             return;
         }
+        if (tag == Inst::Tag::Attempt) {
+            os_ << ") {\n";
+            render_region("body", ir_.extra_data<AttemptInfo>(p.extra).body, depth);
+            indent(depth);
+            os_ << "}\n";
+            return;
+        }
         if (tag == Inst::Tag::Loop) {
             const LoopInfo lp = ir_.extra_data<LoopInfo>(p.extra);
             ref(lp.pred);
@@ -474,6 +481,9 @@ private:
                 render_signs(info.signs);
                 if (info.defer != 0) {
                     os_ << ", defer=" << info.defer;
+                }
+                if (info.fault != FaultKind::None) {
+                    os_ << ", fault=" << static_cast<uint32_t>(info.fault);
                 }
                 break;
             }

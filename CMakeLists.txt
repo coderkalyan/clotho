@@ -1416,6 +1416,7 @@ set(CLOTHO_TEST_SOURCES
   tests/ir_test.cpp
   tests/verify_test.cpp
   tests/design_test.cpp
+  tests/attempt_test.cpp
   tests/operands_test.cpp
   tests/sourcemap_test.cpp
   tests/lower_test.cpp

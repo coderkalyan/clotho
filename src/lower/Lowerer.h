@@ -1917,6 +1917,12 @@ private:
     ir::SourceLoc loc(const Statement& s) const;
 
     ir::Index lower_index(const Expression& e, hir::Builder& b);
+    // An index that is the argument of a built-in method, converted to the type `type` of the
+    // formal as an assignment converts (LRM 10.7).
+    ir::Index lower_index_as(const Expression& e, ir::Ref type, hir::Builder& b);
+    // A character's index in a string: the `int` of getc and putc (LRM 6.16.2, 6.16.3), which
+    // `s[i]` is equivalent to.
+    ir::Index lower_string_index(const Expression& e, hir::Builder& b);
 
     // An operand the backend reads as a SIGNED number -- an index, a size, a count.
     // A signed value passes through, and the backend sign-extends it; an unsigned
@@ -1937,7 +1943,8 @@ private:
                      std::string_view            fmt,
                      std::span<const ir::FmtArg> args,
                      ir::SourceLoc               l,
-                     uint32_t                    defer = 0);
+                     uint32_t                    defer = 0,
+                     ir::FaultKind               fault = ir::FaultKind::None);
 
     std::string case_banner(const CaseStatement& c) const;
 
