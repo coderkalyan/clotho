@@ -185,7 +185,8 @@ impl Plan {
             let Some(cuts) = Cuts::new(terms, low, high) else {
                 continue;
             };
-            operands += at.len();
+            // A cut point is drawn and a value written for each.
+            operands += 2 * at.len();
             at.iter().for_each(|&at| claimed[at] = true);
             direct.push((at, Step::Cuts(cuts)));
         }
@@ -243,7 +244,7 @@ impl Plan {
             let Some(chain) = Chain::new(members, flip, max) else {
                 continue;
             };
-            operands += at.len();
+            operands += 2 * at.len();
             at.iter().for_each(|&(at, _)| claimed[at] = true);
             direct.push((at.iter().map(|&(at, _)| at).collect(), Step::Chain(chain)));
         }
@@ -260,7 +261,8 @@ impl Plan {
                 (items[at], choices[at].clone().expect("a variable"))
             });
             let unique = Unique::new(members.collect())?;
-            operands += at.len() + at.len() * at.len() / 64;
+            // Each value is written, after reading those taken before it.
+            operands += at.len() * (at.len() + 1) / 2;
             direct.push((at, Step::Unique(unique)));
         }
 
@@ -336,16 +338,10 @@ impl Plan {
         constants.sort_unstable_by_key(|&(at, _)| at);
         constants.dedup();
         let operands = operands + constants.len();
-        let picks = steps.iter().filter_map(|step| match step {
-            Step::Cuts(cuts) => Some(cuts.try_cost()),
-            Step::Chain(chain) => Some(chain.try_cost()),
-            _ => None,
-        });
-        let pick_cost = picks.sum::<u64>();
         Some(Plan {
             variables: group.variables.clone(),
             constants,
-            cost: 1 + (steps.len() + operands) as u64 / 16 + pick_cost / 16,
+            cost: 1 + (steps.len() + operands) as u64 / 16,
             steps,
         })
     }
@@ -441,8 +437,8 @@ impl Plan {
             .map(|variable| buffer[variable.index()].expect("a variable has a value"))
     }
 
-    /// What a try counts as work: 1, plus 1 for every 16 steps and operands. It is the
-    /// same for every try, whatever the outcome.
+    /// What a try counts as work: 1, plus 1 for every 16 steps and values read or
+    /// written. It is the same for every try, whatever the outcome.
     pub(crate) fn cost(&self) -> u64 {
         self.cost
     }

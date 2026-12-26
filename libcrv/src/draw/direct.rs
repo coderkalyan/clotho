@@ -218,12 +218,6 @@ impl Cuts {
             .try_fold(1u128, u128::checked_mul)
     }
 
-    /// What picking the values counts as work.
-    pub(super) fn try_cost(&self) -> u64 {
-        let parts = self.parts() as u64;
-        8 * parts + parts * parts / 8
-    }
-
     /// The memory the step keeps, in units of about one step.
     pub(super) fn size(&self) -> usize {
         self.terms.len() / 8
@@ -367,12 +361,6 @@ impl Chain {
     /// The variables of the chain.
     pub(super) fn variables(&self) -> impl Iterator<Item = Expr> {
         self.terms.iter().map(|&(variable, ..)| variable)
-    }
-
-    /// What picking the values counts as work.
-    pub(super) fn try_cost(&self) -> u64 {
-        let count = self.terms.len() as u64;
-        8 * count + count * count / 8
     }
 
     /// The memory the step keeps, in units of about one step.
