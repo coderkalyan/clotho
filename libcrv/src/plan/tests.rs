@@ -162,7 +162,7 @@ fn check_group(
     description: &str,
 ) -> Option<usize> {
     let mut buffer = vec![None; model.nodes().len()];
-    let Some(plan) = Plan::new(model, narrowed, group, &mut buffer) else {
+    let Some(plan) = Plan::new(model, narrowed, group) else {
         let solutions = group_solutions(model, narrowed, group);
         assert!(solutions.is_empty(), "{description}");
         return Some(0);
@@ -171,7 +171,7 @@ fn check_group(
     let bound = plan.bound().filter(|&bound| bound <= MAX_LEAVES as u128)?;
     let solutions = group_solutions(model, narrowed, group);
     let tree = walk(|decisions| {
-        plan.attempt(&mut buffer, decisions)
+        plan.attempt(model, &mut buffer, decisions)
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })?;
     if let Err(problem) = check_tree(&tree, &solutions, bound) {
@@ -254,9 +254,9 @@ fn check_listed(model: &Model, constraints: usize, expected: &[u64]) {
         panic!("one group, not {groups:?}");
     };
     let mut buffer = vec![None; model.nodes().len()];
-    let plan = Plan::new(model, &narrowed, group, &mut buffer).expect("values to draw");
+    let plan = Plan::new(model, &narrowed, group).expect("values to draw");
     let tree = walk(|decisions| {
-        plan.attempt(&mut buffer, decisions)
+        plan.attempt(model, &mut buffer, decisions)
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })
     .expect("a small tree");
@@ -364,7 +364,7 @@ fn the_exact_check_finds_faults() {
     };
     let solutions = group_solutions(&model, &narrowed, group);
     let mut buffer = vec![None; model.nodes().len()];
-    let plan = Plan::new(&model, &narrowed, group, &mut buffer).expect("values to draw");
+    let plan = Plan::new(&model, &narrowed, group).expect("values to draw");
     let bound = plan.bound().expect("a small group");
     for fault in [
         Fault::OneChoiceTooFew,
@@ -377,7 +377,7 @@ fn the_exact_check_finds_faults() {
                 fault,
                 first: true,
             };
-            plan.attempt(&mut buffer, &mut faulty)
+            plan.attempt(&model, &mut buffer, &mut faulty)
                 .then(|| plan.values(&buffer).collect::<Vec<_>>())
         })
         .expect("a small tree");
@@ -386,9 +386,9 @@ fn the_exact_check_finds_faults() {
     // A plan that leaves out the check of one node.
     let mut unchecked = group.clone();
     unchecked.unsettled.pop();
-    let plan = Plan::new(&model, &narrowed, &unchecked, &mut buffer).expect("values to draw");
+    let plan = Plan::new(&model, &narrowed, &unchecked).expect("values to draw");
     let tree = walk(|decisions| {
-        plan.attempt(&mut buffer, decisions)
+        plan.attempt(&model, &mut buffer, decisions)
             .then(|| plan.values(&buffer).collect::<Vec<_>>())
     })
     .expect("a small tree");

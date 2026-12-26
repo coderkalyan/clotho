@@ -5,9 +5,9 @@
 use std::error::Error;
 use std::fmt;
 
-use crate::draw::Plan;
 use crate::model::{ConstraintId, Model, Node};
 use crate::narrow::{Narrowed, Work};
+use crate::plan::Plan;
 use crate::random::{Choose, RandomSource, Uniform};
 use crate::request::{Request, Value};
 use crate::settle::{InvalidConstraint, Settled, settle};
@@ -139,11 +139,11 @@ fn draw(
     // The solutions are the combinations of one solution of each group, so drawing
     // each group uniformly and on its own draws them uniformly.
     for group in narrowed.groups(model) {
-        let Some(plan) = Plan::new(model, narrowed, &group, buffer) else {
+        let Some(plan) = Plan::new(model, narrowed, &group) else {
             return Ok(false);
         };
         loop {
-            let found = plan.attempt(buffer, choose);
+            let found = plan.attempt(model, buffer, choose);
             work.spend(plan.cost());
             if found {
                 break;

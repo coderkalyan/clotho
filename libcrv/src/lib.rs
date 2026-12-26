@@ -75,7 +75,6 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-mod draw;
 mod evaluate;
 mod model;
 #[cfg_attr(
@@ -83,6 +82,7 @@ mod model;
     expect(dead_code, reason = "not all of narrowing is used by solving")
 )]
 mod narrow;
+mod plan;
 mod random;
 #[cfg(test)]
 mod reference;
