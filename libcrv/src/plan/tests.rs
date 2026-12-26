@@ -1175,3 +1175,158 @@ fn the_exact_check_finds_faults() {
     .expect("a small tree");
     assert!(check_tree(&tree, &solutions, bound).is_err());
 }
+
+/// Walks every try of a variable between two bounds with the same terms, also where
+/// one of them wraps: `U` is the draws of the terms times the size of the window.
+#[test]
+fn a_window_is_drawn_exactly() {
+    let window = |width, below: fn(&mut ModelBuilder, &[Expr]) -> Vec<Expr>| {
+        let (_, computed, bound) = check_small(width, 2, below);
+        assert_eq!(computed, 1);
+        bound
+    };
+    let inclusive = |m: &mut ModelBuilder, x: &[Expr]| {
+        let two = number(m, x[0], 2);
+        let end = m.add(x[0], two);
+        vec![m.less_equal(x[0], x[1]), m.less_equal(x[1], end)]
+    };
+    assert_eq!(window(3, inclusive), 8 * 3);
+    let strict = |m: &mut ModelBuilder, x: &[Expr]| {
+        let four = number(m, x[0], 4);
+        let end = m.add(x[0], four);
+        vec![m.less(x[0], x[1]), m.less(x[1], end)]
+    };
+    // Narrowing has bounded `a` here: beyond 3, `a + 4` wraps to a value below `a`.
+    assert_eq!(window(3, strict), 4 * 3);
+    let signed = |m: &mut ModelBuilder, x: &[Expr]| {
+        let two = number(m, x[0], 2);
+        let end = m.add(x[0], two);
+        vec![
+            m.less_equal_signed(x[0], x[1]),
+            m.less_equal_signed(x[1], end),
+        ]
+    };
+    assert_eq!(window(3, signed), 8 * 3);
+    let downward = |m: &mut ModelBuilder, x: &[Expr]| {
+        let two = number(m, x[0], 2);
+        let start = m.subtract(x[0], two);
+        vec![m.less_equal(start, x[1]), m.less_equal(x[1], x[0])]
+    };
+    assert_eq!(window(3, downward), 8 * 3);
+    let nearly_all = |m: &mut ModelBuilder, x: &[Expr]| {
+        let six = number(m, x[0], 6);
+        let end = m.add(x[0], six);
+        vec![m.less_equal(x[0], x[1]), m.less_equal(x[1], end)]
+    };
+    assert_eq!(window(3, nearly_all), 8 * 7);
+}
+
+/// SystemVerilog compares `s + 64'd3` and `33'(s) + 3` in the wider width, where the
+/// sum does not wrap, and `s` itself in its own.
+#[test]
+fn a_window_reaches_across_width_conversions() {
+    fn wide() -> Width {
+        Width::new(5).unwrap()
+    }
+    let (_, computed, bound) = check_small(3, 2, |m, x| {
+        let (start, value) = (m.zero_extend(x[0], wide()), m.zero_extend(x[1], wide()));
+        let three = number(m, start, 3);
+        let end = m.add(start, three);
+        vec![m.less_equal(x[0], x[1]), m.less_equal(value, end)]
+    });
+    assert_eq!((computed, bound), (1, 8 * 4));
+    let (_, computed, bound) = check_small(3, 2, |m, x| {
+        let (start, value) = (m.sign_extend(x[0], wide()), m.sign_extend(x[1], wide()));
+        let two = number(m, start, 2);
+        let end = m.add(start, two);
+        vec![
+            m.less_equal_signed(start, value),
+            m.less_equal_signed(value, end),
+        ]
+    });
+    assert_eq!((computed, bound), (1, 8 * 3));
+    // A sum that can wrap in one width and not in the other bounds no window.
+    let (_, computed, _) = check_small(3, 2, |m, x| {
+        let six = number(m, x[0], 6);
+        let start = m.add(x[0], six);
+        let (from, value) = (m.zero_extend(x[0], wide()), m.zero_extend(x[1], wide()));
+        let six = number(m, from, 6);
+        let end = m.add(from, six);
+        vec![m.less_equal(start, x[1]), m.less_equal(value, end)]
+    });
+    assert_eq!(computed, 0);
+}
+
+/// `from < to < from + 3`.
+fn within_three(m: &mut ModelBuilder, from: Expr, to: Expr) -> [Expr; 2] {
+    let three = number(m, from, 3);
+    let end = m.add(from, three);
+    [m.less(from, to), m.less(to, end)]
+}
+
+#[test]
+fn windows_chain_and_combine_with_other_relations() {
+    let (_, computed, bound) = check_small(3, 3, |m, x| {
+        [within_three(m, x[0], x[1]), within_three(m, x[1], x[2])].concat()
+    });
+    assert_eq!((computed, bound), (2, 4 * 2 * 2));
+    let (_, computed, bound) = check_small(3, 3, |m, x| {
+        let one = number(m, x[1], 1);
+        let low = m.and(x[1], one);
+        let mut all = within_three(m, x[0], x[1]).to_vec();
+        all.extend([m.not_equal(x[1], x[2]), m.equal(low, one)]);
+        all
+    });
+    assert_eq!((computed, bound), (1, 5 * 2 * 8));
+    // Bounds with different terms make no window.
+    let (_, computed, _) = check_small(3, 3, |m, x| {
+        let two = number(m, x[2], 2);
+        let end = m.add(x[2], two);
+        vec![m.less_equal(x[0], x[1]), m.less_equal(x[1], end)]
+    });
+    assert_eq!(computed, 0);
+}
+
+/// A comparison that need not hold bounds nothing.
+#[test]
+fn a_window_under_an_open_condition_is_not_used() {
+    let (_, computed, _) = check_small(3, 3, |m, x| {
+        let zero = number(m, x[2], 0);
+        let condition = m.not_equal(x[2], zero);
+        let two = number(m, x[0], 2);
+        let end = m.add(x[0], two);
+        let (from, to) = (m.less_equal(x[0], x[1]), m.less_equal(x[1], end));
+        vec![m.implies(condition, from), m.implies(condition, to)]
+    });
+    assert_eq!(computed, 0);
+}
+
+/// A state value in the bounds is a constant of the call.
+#[test]
+fn a_window_may_have_a_state_value_in_its_terms() {
+    let width = Width::new(3).unwrap();
+    let mut m = ModelBuilder::new();
+    let [a, b, k] = [(); 3].map(|()| m.variable(width).expr());
+    let start = m.add(a, k);
+    let two = number(&mut m, a, 2);
+    let end = m.add(start, two);
+    let constraints = [m.less_equal(start, b), m.less_equal(b, end)];
+    for constraint in constraints {
+        require(&mut m, constraint);
+    }
+    let model = m.finish();
+    for state in 0..8 {
+        let request = Request {
+            values: &[Value::Random, Value::Random, Value::Known(state)],
+            enabled: &[true, true],
+        };
+        let narrowed = narrow(&model, request).expect("there are solutions");
+        let groups = narrowed.groups(&model);
+        let [group] = groups.as_slice() else {
+            panic!("one group, not {groups:?}");
+        };
+        assert!(check_group(&model, &narrowed, group, "state").is_some());
+        let plan = Plan::new(&model, &narrowed, group).expect("values to draw");
+        assert_eq!((plan.computed(), plan.bound()), (1, Some(8 * 3)), "{state}");
+    }
+}
