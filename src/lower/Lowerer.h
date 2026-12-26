@@ -252,11 +252,12 @@ const slang::ast::SubroutineSymbol& called_subroutine(const slang::ast::CallExpr
 
 const slang::ast::ClassPropertySymbol* instance_class_prop(const Expression& e);
 
-// Whether `e` reads an earlier formal from a default argument value, or a member,
-// element or method result of one (NamedValueExpression::isEarlierArgument). The formal
-// is the callee's, so a scan of the code around the call cannot evaluate it there. What
-// is read through it is read as in the callee's body.
-bool reads_earlier_argument(const Expression& e);
+// Whether `nv` is a default argument value's read of an earlier formal (note 264). It stands
+// for that argument, which is walked as the call passes it, so a scan of the calling code
+// passes it over: it is no variable there.
+inline bool stands_for_argument(const NamedValueExpression& nv) {
+    return nv.isEarlierArgument;
+}
 
 bool is_notified_container(const slang::ast::Type& ty);
 
@@ -565,8 +566,7 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
     ankerl::unordered_dense::set<const slang::ast::Symbol*> seen;
 
     void enter(const SubroutineSymbol& sub, const CalleeScope& inner);
-    // `earlier` says that a default argument value reads `sym` through an earlier formal.
-    void take(const slang::ast::Symbol& sym, bool earlier = false);
+    void take(const slang::ast::Symbol& sym);
 
     void handle(const CallExpression& call);
     void handle(const slang::ast::NamedValueExpression& e);
@@ -806,10 +806,6 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
     EnteredBodies entered;
     // Members read through a handle; see HandleReads.
     HandleReads handles;
-    // The outermost call whose arguments are being walked, and one with a default that
-    // reads a class property through an earlier argument, which `always @*` cannot wait on.
-    const Expression* enclosing_call    = nullptr;
-    const Expression* unwatched_default = nullptr;
     // Members of an interface that a function of it assigns by their own names.
     std::vector<VifRead> written_bare;
     // Members of interfaces written, through a handle or by name.
@@ -7121,7 +7117,7 @@ private:
     // that it does not hold yet, `args` being the operands of the arguments before it.
     void               bind_earlier_args(std::span<const FormalArgumentSymbol* const> formals,
                                          std::span<const Expression* const>           actuals,
-                                         std::span<const ir::Operand>                 args,
+                                         std::span<ir::Operand>                       args,
                                          size_t                                       i,
                                          hir::Builder&                                b,
                                          ir::SourceLoc                                l,

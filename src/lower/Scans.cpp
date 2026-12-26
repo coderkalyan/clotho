@@ -513,10 +513,6 @@ void ClassPropReadScan::handle(const VariableDeclStatement& d) {
 static bool names_automatic_variable(const Expression& e);
 
 void ClassPropReadScan::take(const Expression& e) {
-    // CalleeReadScan counts the property; there is no handle to read here.
-    if (reads_earlier_argument(e)) {
-        return;
-    }
     if (const auto* p = instance_class_prop(e);
         p != nullptr && p->getType().getCanonicalType().isEvent()) {
         event_props.push_back(&e);
@@ -543,27 +539,6 @@ void ClassPropReadScan::take(const Expression& e) {
     }
 }
 
-bool reads_earlier_argument(const Expression& e) {
-    switch (e.kind) {
-        case ExpressionKind::NamedValue:
-            return e.as<NamedValueExpression>().isEarlierArgument;
-        case ExpressionKind::ElementSelect:
-            return reads_earlier_argument(e.as<ElementSelectExpression>().value());
-        case ExpressionKind::RangeSelect:
-            return reads_earlier_argument(e.as<RangeSelectExpression>().value());
-        case ExpressionKind::MemberAccess:
-            return reads_earlier_argument(e.as<MemberAccessExpression>().value());
-        case ExpressionKind::Conversion:
-            return reads_earlier_argument(e.as<ConversionExpression>().operand());
-        case ExpressionKind::Call: {
-            const Expression* receiver = e.as<CallExpression>().thisClass();
-            return receiver != nullptr && reads_earlier_argument(*receiver);
-        }
-        default:
-            return false;
-    }
-}
-
 void ClassPropReadScan::handle(const CallExpression& call) {
     if (weak_get_call(call) != nullptr) {
         weak_gets.push_back(&call);
@@ -586,8 +561,7 @@ void ClassPropReadScan::handle(const slang::ast::HierarchicalValueExpression& e)
 static bool roots_at_class_prop(const Expression& e);
 
 void ClassPropReadScan::take_event_place(const Expression& e) {
-    if (e.type->isEvent() && roots_at_class_prop(e) && instance_class_prop(e) == nullptr &&
-        !reads_earlier_argument(e)) {
+    if (e.type->isEvent() && roots_at_class_prop(e) && instance_class_prop(e) == nullptr) {
         event_props.push_back(&e);
         any_prop = true;
     }
@@ -623,7 +597,7 @@ bool prop_can_notify(const slang::ast::Type& ty) {
 }
 
 void WaitLocalScan::handle(const slang::ast::NamedValueExpression& e) {
-    if (e.isEarlierArgument) {
+    if (stands_for_argument(e)) {
         return;
     }
     out->insert(&e.symbol);
@@ -760,8 +734,8 @@ void CalleeReadScan::handle(const VariableDeclStatement& d) {
     visit_run_initializer(d.symbol, *this);
 }
 
-void CalleeReadScan::take(const slang::ast::Symbol& sym, bool earlier) {
-    if (!(scope.in_callee || earlier) || !seen.insert(&sym).second) {
+void CalleeReadScan::take(const slang::ast::Symbol& sym) {
+    if (!scope.in_callee || !seen.insert(&sym).second) {
         return;
     }
     if (const auto* prop = sym.as_if<slang::ast::ClassPropertySymbol>();
@@ -850,7 +824,7 @@ void CalleeReadScan::handle(const MemberAccessExpression& ma) {
     if (const std::optional<VifRead> read = scope.member(ma)) {
         add_vif_read(out->vif, *read);
     } else {
-        take(ma.member, reads_earlier_argument(ma.value()));
+        take(ma.member);
     }
     visitDefault(ma);
 }
@@ -1618,8 +1592,7 @@ void SensitivityCollector::read_value(const Expression& e, const ValueSymbol& sy
 }
 
 void SensitivityCollector::handle(const NamedValueExpression& nv) {
-    // The argument the default reads is read where the call passes it.
-    if (!nv.isEarlierArgument) {
+    if (!stands_for_argument(nv)) {
         read_value(nv, nv.symbol);
     }
 }
@@ -1699,6 +1672,54 @@ void SensitivityCollector::handle(const ForLoopStatement& f) {
     visitDefault(f);
 }
 
+// Whether the default argument value `def` can read more than values: a property or interface
+// member, a passed event's state, or whatever a subroutine that it calls reads.
+static bool reads_object_state(const Expression& def) {
+    bool found = false;
+    auto scan  = slang::ast::makeVisitor(
+      [&](auto& self, const MemberAccessExpression& ma) {
+          const slang::ast::Type& object = ma.value().type->getCanonicalType();
+          found |= object.isClass() || object.isVirtualInterface();
+          self.visitDefault(ma);
+      },
+      [&](auto&, const NamedValueExpression& nv) {
+          found |= nv.symbol.kind == SymbolKind::ClassProperty || (stands_for_argument(nv) && nv.type->isEvent());
+      },
+      [&](auto& self, const CallExpression& call) {
+          if (!call.isSystemCall()) {
+              found = true;
+          } else if (const Expression* clause = std::get<1>(call.subroutine).getIteratorInfo().first) {
+              clause->visit(self);
+          }
+          self.visitDefault(call);
+      });
+    def.visit(scan);
+    return found;
+}
+
+// TODO: #1182. A wait finds what a default reads by the default's expression, which every call
+// that takes it shares, and the formal it reads is the callee's.
+static void refuse_unwatched_default(const CallExpression& call) {
+    if (call.isSystemCall()) {
+        return;
+    }
+    const auto formals = std::get<0>(call.subroutine)->getArguments();
+    for (size_t i = 0; i < formals.size(); ++i) {
+        const Expression&                                                     arg = *call.arguments()[i];
+        slang::SmallVector<std::pair<const FormalArgumentSymbol*, size_t>, 2> read;
+        if (&arg == formals[i]->getDefaultValue()) {
+            FormalArgumentSymbol::findEarlierReferences(formals, i, read);
+        }
+        if (!read.empty() && reads_object_state(arg)) {
+            throw LowerError{ ErrorReason::Unsupported,
+                              "argument '" + std::string(formals[i]->name) +
+                                "' has to be written out here: its default value reads an earlier argument and more "
+                                "than values, which cannot be waited on or watched",
+                              to_source_span(call.sourceRange) };
+        }
+    }
+}
+
 // A called subroutine's argument expressions are always sensitive. So is the object a
 // method is called on under `@*`, `wait` and `@(expr)`, which read it as they read an
 // argument (`wait (w.get() == null)` is tested again when `w` is pointed at another
@@ -1724,11 +1745,12 @@ void SensitivityCollector::handle(const CallExpression& c) {
     } else if (receiver != nullptr) {
         receiver->visit(*this);
     }
+    // In a callee's body the reads are not found by expression.
+    if (!scope.in_callee) {
+        refuse_unwatched_default(c);
+    }
     for (const Expression* arg : c.arguments()) {
-        const Expression* const outer = enclosing_call;
-        enclosing_call                = outer != nullptr ? outer : &c;
         arg->visit(*this);
-        enclosing_call = outer;
     }
     if (c.isSystemCall()) {
         // An array method's `with` clause (LRM 7.12) is read by the call. Its iterator is
@@ -1894,9 +1916,8 @@ HandleRef CalleeScope::resolve(const Expression& e) const {
     if (names_iterator(h)) {
         return {};
     }
-    // A formal that a default reads is the callee's; the code around the call has no
-    // such variable.
-    if (!in_callee && h.kind == ExpressionKind::NamedValue && h.as<NamedValueExpression>().isEarlierArgument) {
+    // A handle that a default passes on as it is.
+    if (!in_callee && h.kind == ExpressionKind::NamedValue && stands_for_argument(h.as<NamedValueExpression>())) {
         return {};
     }
     // The park evaluates the base of a path again, so only one that can be.
@@ -2045,10 +2066,9 @@ std::optional<VifRead> CalleeScope::member(const MemberAccessExpression& ma) con
         kind == SymbolKind::Specparam || kind == SymbolKind::EnumValue || (inferred && ma.type->isEvent())) {
         return std::nullopt;
     }
-    const bool callees = in_callee || reads_earlier_argument(ma.value());
-    return VifRead{ .handle    = callees ? resolve(ma.value()) : HandleRef{ .base = &ma.value() },
+    return VifRead{ .handle    = in_callee ? resolve(ma.value()) : HandleRef{ .base = &ma.value() },
                     .member    = &ma.member,
-                    .in_callee = callees };
+                    .in_callee = in_callee };
 }
 
 std::optional<VifRead> CalleeScope::bare_member(const slang::ast::Symbol& sym) const {
@@ -2157,12 +2177,8 @@ void SensitivityCollector::handle(const MemberAccessExpression& ma) {
             read_object(ma.value());
             return;
         }
-        if (level_waited_prop(ma) != nullptr) {
-            if (reads_earlier_argument(ma)) {
-                unwatched_default = enclosing_call;
-            } else if (!unnameable(ma.value())) {
-                (in_inner_expression ? inner_props : handles.props).push_back(&ma);
-            }
+        if (level_waited_prop(ma) != nullptr && !unnameable(ma.value())) {
+            (in_inner_expression ? inner_props : handles.props).push_back(&ma);
         }
     }
     visitDefault(ma);
@@ -2880,7 +2896,7 @@ void LocalRefDetector::check(const slang::ast::ValueSymbol& sym) {
 }
 
 void LocalRefDetector::handle(const NamedValueExpression& nv) {
-    if (!nv.isEarlierArgument) {
+    if (!stands_for_argument(nv)) {
         check(nv.symbol);
     }
 }
@@ -2926,7 +2942,7 @@ void ValueRefScan::handle(const CallExpression& call) {
 }
 
 void ValueRefScan::handle(const NamedValueExpression& nv) {
-    if (!nv.isEarlierArgument) {
+    if (!stands_for_argument(nv)) {
         take(nv.symbol);
     }
 }
@@ -2994,7 +3010,7 @@ void ForkCaptureDetector::check(const slang::ast::ValueSymbol& sym) {
 }
 
 void ForkCaptureDetector::handle(const NamedValueExpression& nv) {
-    if (!nv.isEarlierArgument) {
+    if (!stands_for_argument(nv)) {
         check(nv.symbol);
     }
 }

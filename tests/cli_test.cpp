@@ -1137,11 +1137,12 @@ TEST_CASE("cli: a default that reads an earlier formal runs, with a warning on s
     const fs::path top =
       s.write("t.sv",
               "package p;\n"
-              "  function automatic int f(int severity, int verbosity = (severity == 1) ? 10 : 20);\n"
+              "  typedef enum bit [1:0] { INFO, ERROR } sev_t;\n"
+              "  function automatic int f(sev_t severity, int verbosity = (severity == sev_t'(ERROR)) ? 10 : 20);\n"
               "    return verbosity;\n"
               "  endfunction\n"
               "  class C;\n"
-              "    function int m(int severity, int verbosity = (severity == 1) ? 10 : 20);\n"
+              "    function int m(sev_t severity, int verbosity = (severity == sev_t'(ERROR)) ? 10 : 20);\n"
               "      return verbosity;\n"
               "    endfunction\n"
               "  endclass\n"
@@ -1149,7 +1150,7 @@ TEST_CASE("cli: a default that reads an earlier formal runs, with a warning on s
               "module t;\n"
               "  import p::*;\n"
               "  C c = new;\n"
-              "  initial $display(\"%0d %0d %0d %0d\", f(1), f(2), c.m(1), c.m(2));\n"
+              "  initial $display(\"%0d %0d %0d %0d\", f(ERROR), f(INFO), c.m(ERROR), c.m(INFO));\n"
               "endmodule\n");
     const Result r = s.run(std::format("run \"{}\"", top.string()));
     CHECK_MESSAGE(r.code == 0, r.err);

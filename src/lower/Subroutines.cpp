@@ -1819,6 +1819,12 @@ ir::FunctionId Lowerer::build_deferred_body(std::span<const Expression* const> a
                                             ir::SourceLoc                      l,
                                             bool                               fd_arg,
                                             bool                               monitor) {
+    // `$strobe` and `$monitor` watch what their arguments read, so the sensitivity walk's
+    // refusals are theirs too.
+    std::vector<ir::WaitEvent> unused;
+    for (const Expression* arg : args) {
+        collect_expr_reads(*arg, unused);
+    }
     const ir::FunctionId id = module_.reserve_function(module_.pool.void_type);
 
     FnCtx ctx;
@@ -2697,10 +2703,11 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
 // the formal, and the actual is not evaluated again. A `ref` formal stands for the variable
 // that was passed, and a value that is passed as it is stands for itself. What is passed by
 // pointer, and a string, is copied to a temp, so that the default reads the value as passed
-// (a bounded queue formal truncates, 7.10.5) whatever is written in between.
+// (a bounded queue formal truncates, 7.10.5) whatever is written in between. An `input` formal
+// is then passed the copy, so that it and the default agree.
 void Lowerer::bind_earlier_args(std::span<const FormalArgumentSymbol* const> formals,
                                 std::span<const Expression* const>           actuals,
-                                std::span<const ir::Operand>                 args,
+                                std::span<ir::Operand>                       args,
                                 size_t                                       i,
                                 hir::Builder&                                b,
                                 ir::SourceLoc                                l,
@@ -2731,6 +2738,9 @@ void Lowerer::bind_earlier_args(std::span<const FormalArgumentSymbol* const> for
             emit_place_copy(temp, std::get<ir::Place>(args[j]), ty, b, l);
         }
         bound.emplace_back(formal, temp);
+        if (formals[j]->direction == slang::ast::ArgumentDirection::In) {
+            args[j] = value != nullptr ? ir::Operand{ b.load(temp, l) } : ir::Operand{ temp };
+        }
     }
 }
 

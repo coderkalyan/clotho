@@ -4662,6 +4662,12 @@ is used before its declaration (6.21) and stays the error. It reads the value of
 in the call, converted to the formal's type, and the actual is evaluated once; a `ref` formal is the
 variable that was passed. An `output` formal has no value yet, and a write or a non-`const ref` pass
 would change the argument, so those stay errors, as do a later formal, the formal itself and a local.
+So does such a default in an interface class method, which 8.26.8 requires to be constant.
+
+Where a call is waited on or watched (`wait`, `@`, `@*`, `always_comb`, a continuous assignment,
+`$monitor`, `$strobe`), an omitted argument whose default reads an earlier formal and more than values
+(a class property, a virtual interface member, a passed event's state, a user subroutine) is refused,
+and has to be written out (#1182).
 
 Code: `patches/slang-default-argument-scope_formal.patch`, `Lowerer::bind_earlier_args`. Tests:
 `tests/task_test.cpp`.

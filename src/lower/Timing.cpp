@@ -168,12 +168,6 @@ void Lowerer::collect_inferred_sensitivity(const Statement&            body,
     const auto           declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
     SensitivityCollector c(sigmap_, mode, declare_static);
     body.visit(c);
-    if (c.unwatched_default != nullptr) {
-        // TODO: the park has the callee's formal, not the handle that was passed for it.
-        cur_range_ = c.unwatched_default->sourceRange;
-        unsupported("`always @*` is not supported over a call whose default argument value reads a class "
-                    "property through an earlier argument");
-    }
     if (handles != nullptr) {
         c.mark_stable_handles();
         *handles = std::move(c.handles);
@@ -1873,7 +1867,7 @@ Lowerer::ExprWaitDeps Lowerer::expr_wait_deps(const Expression& e) {
             ankerl::unordered_dense::set<const slang::ast::ValueSymbol*> seen;
             std::vector<const Expression*>*                              out;
             void handle(const slang::ast::NamedValueExpression& nv) {
-                if (!nv.isEarlierArgument && nv.type->isEvent() && self->is_boxed_symbol(nv.symbol) &&
+                if (!stands_for_argument(nv) && nv.type->isEvent() && self->is_boxed_symbol(nv.symbol) &&
                     seen.insert(&nv.symbol).second) {
                     out->push_back(&nv);
                 }
