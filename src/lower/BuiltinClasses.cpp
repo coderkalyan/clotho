@@ -42,9 +42,6 @@ ir::Ref Lowerer::lower_process_class(const slang::ast::ClassType& clt) {
     register_shared_notifier(clt, ref, 0, /*container=*/false);
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
-    if (class_depth_ == 1) {
-        drain_class_bodies();
-    }
     return ref;
 }
 
@@ -77,9 +74,6 @@ ir::Ref Lowerer::lower_semaphore_class(const slang::ast::ClassType& clt) {
     // outermost frame drains the ids compute_vtable reserved.
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
-    if (class_depth_ == 1) {
-        drain_class_bodies();
-    }
     return ref;
 }
 
@@ -239,9 +233,6 @@ ir::Ref Lowerer::lower_mailbox_class(const slang::ast::ClassType& clt) {
     register_sync_notifier(clt, ref);
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
-    if (class_depth_ == 1) {
-        drain_class_bodies();
-    }
     return ref;
 }
 
@@ -322,9 +313,6 @@ ir::Ref Lowerer::lower_weak_class(const slang::ast::ClassType& clt) {
     // reserved randomization slots, and the outermost frame's drain.
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
-    if (class_depth_ == 1) {
-        drain_class_bodies();
-    }
     abandon.committed = true;
     return ref;
 }

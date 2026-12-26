@@ -100,9 +100,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         return cached->second;
     }
     // The synthesized class bodies (compute_vtable reserves their ids) are built by
-    // the OUTERMOST frame of this recursion, once every class it reached has its
-    // fields and vtable numbering. See copy_pending_ and rand_pending_.
-    const Restore<uint32_t> depth(class_depth_, class_depth_ + 1);
+    // drain_pending_bodies, at the phase boundary. See copy_pending_ and rand_pending_.
     // `semaphore` (LRM 15.3), `mailbox #(T)` (LRM 15.4) and
     // `std::weak_reference #(T)` (LRM 8.30) are built-in classes slang synthesizes
     // into the `std` package. Slang builds their *signatures* only -- every
@@ -197,21 +195,8 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         // set_class_desc -- leaving a structurally valid but never-registered Ref
         // that crashes the backend the first time codegen needs its descriptor.
         if (const auto cached = class_type_cache_.find(&clt); cached != class_type_cache_.end()) {
-            // The reentrant frame that fully registered `clt` ran its OWN
-            // compute_vtable (as part of completing before it could return),
-            // which may have reserved -- via rand_body_id -- randomize/randops
-            // FunctionIds now sitting undrained in rand_pending_: it was not at
-            // class_depth_ == 1, so it correctly deferred draining to the
-            // outermost frame. That outermost frame IS this one whenever
-            // class_depth_ == 1 here, so it must drain before returning early,
-            // exactly like the ordinary (non-reentrant) return points below --
-            // otherwise those ids are reserved but never module_.set_function'd,
-            // and the backend segfaults on their Ref::Invalid return type the
-            // first time codegen reaches them (ir/llvm/Subroutines.cpp declare_function
-            // -> fn_return_ty -> width_of -> an invalid-Ref layout lookup).
-            if (class_depth_ == 1) {
-                drain_class_bodies();
-            }
+            // The frame that registered `clt` reserved its randomization and copy bodies in
+            // the queues that drain_pending_bodies builds at the phase boundary.
             return cached->second;
         }
     }
@@ -406,10 +391,6 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     // Build the class's runtime descriptor: its dispatch table (LRM 8.20) and
     // its type identity (LRM 8.16). Every class gets one.
     compute_vtable(clt, ref);
-
-    if (class_depth_ == 1) {
-        drain_class_bodies();
-    }
     intern_guard.committed = true;
     return ref;
 }
@@ -751,7 +732,7 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
     const uint32_t copy_slot = slots.at(kCopySlot);
     table[copy_slot]         = copy_thunk_id(clt, class_ref);
     filled[copy_slot]        = true;
-    // The ids only; the bodies are built by drain_class_bodies once every class in
+    // The ids only; the bodies are built by drain_pending_bodies once every class in
     // this lowering has its vtable numbering (a `rand` handle can point back at a
     // class still laying itself out below this frame).
     const uint32_t randomize_slot = slots.at(kRandomizeSlot);
@@ -994,25 +975,9 @@ const Lowerer::VtableSlots& Lowerer::ensure_vtable(const slang::ast::ClassType& 
         // recurses into bodies). Number it here; compute_vtable is idempotent, so
         // that frame's own call becomes a no-op.
         //
-        // This call bypasses lower_class_type entirely, so it needs the SAME
-        // class_depth_ bookkeeping that function tracks around its own
-        // compute_vtable call -- otherwise a FunctionId compute_vtable reserves
-        // here (copy_thunk_id, rand_body_id) sits in copy_pending_ or rand_pending_
-        // with no lower_class_type frame above us ever reaching class_depth_==1
-        // to drain it: reserved but never module_.set_function'd, which
-        // segfaults the backend on its Ref::Invalid return type the first time
-        // codegen reaches it. Most calls here land at class_depth_ 0 (this runs
-        // from body lowering, on demand, well after any lower_class_type
-        // recursion that reached `clt` has already returned) -- this frame IS
-        // then the outermost one and must drain itself; a genuinely nested call
-        // (a class's own field layout virtual-dispatching into a sibling
-        // method's vtable) leaves the draining to whichever frame is actually
-        // at depth 1, exactly as it already does for lower_class_type's callers.
-        const Restore<uint32_t> depth(class_depth_, class_depth_ + 1);
+        // The FunctionIds that compute_vtable reserves here (copy_thunk_id, rand_body_id) wait
+        // in their queues for drain_pending_bodies, like the bodies of ordinary methods.
         compute_vtable(clt, cached->second);
-        if (class_depth_ == 1) {
-            drain_class_bodies();
-        }
     } else {
         lower_class_type(clt);
     }

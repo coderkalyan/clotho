@@ -1387,7 +1387,7 @@ void Lowerer::build_foreign_subroutines(const InstanceSymbol& top) {
 }
 
 bool Lowerer::has_pending_bodies() const {
-    return !body_pending_.empty();
+    return !body_pending_.empty() || !rand_pending_.empty() || !copy_pending_.empty();
 }
 
 // Build every body reserved but not yet built, until none is left: a body reaches
@@ -1414,6 +1414,10 @@ void Lowerer::drain_pending_bodies() {
             const auto [sub, id] = body_pending_.back();
             body_pending_.pop_back();
             build_reserved_body(*sub, id);
+            continue;
+        }
+        if (!rand_pending_.empty() || !copy_pending_.empty()) {
+            drain_class_bodies();
             continue;
         }
         if (globals_ != nullptr && globals_ != this && globals_->has_pending_bodies()) {

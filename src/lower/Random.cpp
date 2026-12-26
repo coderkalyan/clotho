@@ -1611,9 +1611,9 @@ ir::Place Lowerer::result_slot(const RsProdItem&      item,
 }
 
 // Reserve the FunctionId of one of class `clt`'s two synthesized randomization
-// bodies, recording the class for drain_class_bodies. The id has to exist now
-// (compute_vtable is filling the slot with it) and the body cannot be built now
-// (see rand_pending_).
+// bodies, recording the class for drain_pending_bodies. The id has to exist now
+// (compute_vtable is filling the slot with it) and the body cannot be built now:
+// it is built once the design's interface instances are known (see rand_pending_).
 ir::FunctionId Lowerer::rand_body_id(const slang::ast::ClassType& clt,
                                      ir::Ref                      class_ref,
                                      ir::Ref                      return_type,
@@ -1631,10 +1631,20 @@ ir::FunctionId Lowerer::rand_body_id(const slang::ast::ClassType& clt,
     return id;
 }
 
+// Build the randomization and copy bodies that a call of randomize() may reach, once the
+// code that makes the call is lowered outside class layout (defer_bodies_ is false). An
+// ordinary method body is built when a call reaches it in the same way, so a body that
+// reads a virtual interface finds the design's instances (LRM 25.9).
+void Lowerer::ensure_class_bodies() {
+    if (!defer_bodies_) {
+        drain_class_bodies();
+    }
+}
+
 // Build the copy thunks and randomization bodies that compute_vtable deferred. Runs from
-// the outermost lower_class_type frame, where every class this lowering reached has its
-// fields and its vtable numbering; a body built here can reach a further class, whose own
-// bodies join the lists and are drained by the same loop.
+// drain_pending_bodies, at the phase boundary, where every class has its fields and vtable
+// numbering and the design's instances are recorded; a body built here can reach a further
+// class, whose own bodies join the lists and are drained by the same loop.
 void Lowerer::drain_class_bodies() {
     while (!copy_pending_.empty() || !rand_pending_.empty()) {
         if (!copy_pending_.empty()) {
@@ -2880,6 +2890,7 @@ ir::Index Lowerer::emit_randops_dispatch(const slang::ast::ClassType& clt,
                                          hir::Builder&                b,
                                          ir::SourceLoc                l) {
     const ir::Ref                  ref = lower_class_type(clt);
+    ensure_class_bodies();
     const std::array<ir::Operand, 3> args{ self, op, arg };
     if (clt.isInterface) {
         // Through an interface handle the reserved slot is unreachable by index
@@ -2900,6 +2911,7 @@ ir::Index Lowerer::emit_randomize_dispatch(const slang::ast::ClassType& clt,
                                            hir::Builder&                b,
                                            ir::SourceLoc                l) {
     const ir::Ref                    ref = lower_class_type(clt);
+    ensure_class_bodies();
     const ir::Ref                    u64 = make_int_type(64, false);
     const std::array<ir::Operand, 3> args{ self, names, b.constant(module_.pool.put_int(u64, step), l) };
     if (clt.isInterface) {
