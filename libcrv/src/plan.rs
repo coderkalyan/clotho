@@ -122,6 +122,12 @@ impl Plan {
         Some(builder.order(computations))
     }
 
+    /// What the plan holds, in units of about one expression, as
+    /// [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it.
+    pub(crate) fn size(&self) -> usize {
+        self.variables.len() + self.constants.len() + self.steps.len()
+    }
+
     /// The variables of the group, in the order of [`values`](Self::values).
     pub(crate) fn variables(&self) -> &[Expr] {
         &self.variables

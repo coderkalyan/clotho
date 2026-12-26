@@ -99,15 +99,6 @@ impl FirstStep {
         }
     }
 
-    /// The work that the items and the table took.
-    fn work(&self) -> u64 {
-        match self {
-            FirstStep::Items(_, items) => items.iter().map(|item| item.work).sum(),
-            FirstStep::Table(_, _, work) => *work,
-            FirstStep::None | FirstStep::Plan(..) => 0,
-        }
-    }
-
     /// Fills in the first step of each group that is solved in steps.
     fn prepare(
         call: &Call,
@@ -603,6 +594,30 @@ pub(crate) enum GroupPlan {
     Approximate(Group, bool),
 }
 
+impl GroupPlan {
+    /// What is held beside the narrowed problem and the places for values, as
+    /// [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it. The work that finding
+    /// this took leaves nothing behind.
+    fn size(&self) -> usize {
+        match self {
+            GroupPlan::Plain(plan, _) => plan.size(),
+            GroupPlan::Split(split, _) => split.size(),
+            GroupPlan::Weighted(_, items) => items.len(),
+            GroupPlan::Approximate(..) => 0,
+            GroupPlan::Stepped(_, first) => match first {
+                FirstStep::None => 0,
+                FirstStep::Items(_, items) => items.len(),
+                FirstStep::Table(_, table, _) => {
+                    table.as_ref().map_or(0, |(tuples, _)| tuples.len())
+                }
+                FirstStep::Plan(plan, split) => {
+                    plan.size() + split.as_ref().map_or(0, |split| split.size())
+                }
+            },
+        }
+    }
+}
+
 /// Prepares a component for a call with these values and `heights`. What is random in
 /// it comes from streams of its own, never from the caller's.
 pub(crate) fn prepare(
@@ -643,17 +658,13 @@ impl Prepared {
         let Prepared::Ready(open) = self else {
             return 2;
         };
-        let first = open.groups.iter().map(|group| match group {
-            GroupPlan::Stepped(_, first) => first.work(),
-            _ => 0,
-        });
-        let work = (open.work + first.sum::<u64>()) / 8;
         // What a call adds later is counted now, as the largest it can get.
         let places = open.groups.iter().map(|group| match group {
             GroupPlan::Stepped(_, first) => first.places(),
             _ => 0,
         });
-        2 + (1 + places.sum::<usize>()) * open.narrowed.len() + work as usize
+        let held = open.groups.iter().map(GroupPlan::size);
+        2 + (1 + places.sum::<usize>()) * open.narrowed.len() + held.sum::<usize>()
     }
 }
 

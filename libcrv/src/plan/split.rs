@@ -208,6 +208,16 @@ impl Split {
         }
     }
 
+    /// What the split holds, as [`Plan::size`] counts it.
+    pub(crate) fn size(&self) -> usize {
+        let parts = self.parts.iter().map(|part| match &part.kind {
+            Kind::Leaf { plan, .. } => 1 + plan.size(),
+            Kind::Or { branches, .. } => 1 + branches.len(),
+            Kind::And { fixed, children } => 1 + fixed.len() + children.len(),
+        });
+        parts.sum()
+    }
+
     /// One try. On success, `solution` has the value of each variable of the group at
     /// its number. The `model` is the one the split was made for. Spends what the try
     /// costs, which depends on the parts it goes through.
