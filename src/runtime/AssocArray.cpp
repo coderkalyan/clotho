@@ -384,6 +384,11 @@ extern "C" int rt_assoc_exists(rt_assoc* h, const uint8_t* kptr, uint32_t klen) 
              : 0;
 }
 
+extern "C" int rt_assoc_default_given(const rt_assoc* h) {
+    const AssocMap* m = assoc_impl(const_cast<rt_assoc*>(h));
+    return m != nullptr && m->default_given ? 1 : 0;
+}
+
 extern "C" void rt_assoc_delete_key(rt_assoc* h, const rt_elem_ops* ops, const uint8_t* kptr,
                                     uint32_t klen) {
     AssocMap* m = assoc_impl(h);
