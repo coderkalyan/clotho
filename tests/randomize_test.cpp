@@ -310,6 +310,35 @@ TEST_CASE("circular orderings are reported with a block of the circle") {
     CHECK(run.err.find("orderings of randomize() of class C are circular, through block") != std::string::npos);
 }
 
+// Factoring the product of two 32-bit primes is past the work of an exact draw, and
+// ruling out other factors of it is past all the work of a call.
+TEST_CASE("approximate values are warned of once, and a call that cannot be decided is fatal") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand bit [63:0] a, b;
+                constraint k { a * b == 64'd9223372021822390277; a > 1; b > 1;
+                               a < 64'h1_0000_0000; b < 64'h1_0000_0000; }
+            endclass
+            initial begin
+                automatic C c = new();
+                $display("%0d", c.randomize());
+                $display("%0d", c.randomize());
+                $display("%0d", c.randomize() with { a != 64'd2147483647; a != 64'd4294967291;
+                                                      b != 64'd2147483647; b != 64'd4294967291; });
+                $display("after");
+            end
+        endmodule
+    )");
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.out == "1\n1\n");
+    const size_t warned = run.err.find("class C: the solver gave up drawing");
+    CHECK(warned != std::string::npos);
+    CHECK(run.err.find("class C: the solver gave up drawing", warned + 1) == std::string::npos);
+    CHECK(run.err.find("reached its limit") != std::string::npos);
+    CHECK(run.err.find("a constraint of block 'k' at ") != std::string::npos);
+}
+
 TEST_CASE("constraint_mode() through a class scope on a replaced constraint is a run-time fatal") {
     const test::DesignRun run = test::run_design_captured(R"(
         module m;

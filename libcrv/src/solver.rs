@@ -118,6 +118,8 @@ pub struct Solver {
     values: Vec<Value>,
     enabled: Vec<bool>,
     joint: Vec<u64>,
+    /// Why the values of the last call of [`solve`](Self::solve) are approximate.
+    inexact: Inexact,
     cycles: cycle::Scratch,
     /// The variable of each cycle of a call.
     numbers: Vec<usize>,
@@ -141,9 +143,18 @@ impl Solver {
             values: Vec::new(),
             enabled: Vec::new(),
             joint: Vec::new(),
+            inexact: Inexact::default(),
             cycles: cycle::Scratch::default(),
             numbers: Vec::new(),
         }
+    }
+
+    /// Why the values of the last call of [`solve`](Self::solve) that found some are
+    /// approximate: bit 0 drawing gave up and took a solution that a search found, bit 1
+    /// a distribution may not have its weights, bit 2 a soft constraint was dropped
+    /// without a proof that it cannot be kept. 0 if they are exact.
+    pub fn approximate_causes(&self) -> u8 {
+        self.inexact.bits()
     }
 
     /// Takes `model`, to be solved in later calls.
@@ -200,9 +211,10 @@ impl Solver {
                 &mut self.scratch.buffer,
                 &mut self.solution,
             )?;
-            return Ok(approximate.map(|approximate| Solution {
+            self.inexact = approximate.unwrap_or_default();
+            return Ok(approximate.map(|inexact| Solution {
                 values: &self.solution,
-                approximate,
+                approximate: inexact.any(),
             }));
         }
         let (joined, cache) = self.joins.get(&self.models, parts, &mut self.store);
@@ -225,9 +237,10 @@ impl Solver {
             let joint = joined.variables.iter().map(|&number| self.joint[number]);
             self.solution.extend(joint);
         }
-        Ok(approximate.map(|approximate| Solution {
+        self.inexact = approximate.unwrap_or_default();
+        Ok(approximate.map(|inexact| Solution {
             values: &self.solution,
-            approximate,
+            approximate: inexact.any(),
         }))
     }
 
@@ -466,7 +479,7 @@ fn draw(
     random: &mut impl RandomSource,
     buffer: &mut Vec<Option<u64>>,
     solution: &mut Vec<u64>,
-) -> Result<Option<bool>, SolveError> {
+) -> Result<Option<Inexact>, SolveError> {
     let model = found.model;
     let outcomes = found.prepared();
     // Of the errors and the proofs that there is no solution, the first in this order
@@ -556,7 +569,7 @@ fn draw(
             Drawn::OutOfWork => return Err(SolveError::LimitReached),
         }
     }
-    Ok(Some(drawing.inexact.any()))
+    Ok(Some(drawing.inexact))
 }
 
 #[cfg(test)]

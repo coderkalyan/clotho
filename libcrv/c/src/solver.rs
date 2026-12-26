@@ -247,6 +247,20 @@ pub unsafe extern "C" fn crv_solver_error(solver: *const CrvSolver) -> *const c_
     }
 }
 
+/// Why the values of the last crv_solver_solve that found some are approximate, a sum
+/// of 1 if drawing gave up and took a solution that a search found, 2 if a distribution
+/// may not have its weights, and 4 if a soft constraint was dropped without a proof that
+/// it cannot be kept. 0 if they are exact, or there is no solver.
+///
+/// # Safety
+///
+/// `solver` is null or from crv_solver_new, not yet freed and not in use.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_solver_approximate_cause(solver: *const CrvSolver) -> u32 {
+    // SAFETY: the caller's guarantee.
+    unsafe { solver.as_ref() }.map_or(0, |solver| solver.solver.approximate_causes().into())
+}
+
 /// Draws values that satisfy the enabled constraints of all parts together, all
 /// solutions equally likely. The parts and their arrays are read before the first call
 /// of `next_random`, which returns 64 uniform random bits. It must not unwind or use

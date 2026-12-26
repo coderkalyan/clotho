@@ -147,6 +147,11 @@ impl Inexact {
         self.0 |= cause.0;
     }
 
+    /// A bit for each cause, in the order of the constants.
+    pub(crate) fn bits(self) -> u8 {
+        self.0
+    }
+
     /// Whether there is any cause.
     pub(crate) fn any(self) -> bool {
         self.0 != 0

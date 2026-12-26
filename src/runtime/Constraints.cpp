@@ -49,6 +49,8 @@ struct Inline {
     bool                                   solved = false;
 };
 std::vector<Inline> g_inline;
+// The causes of approximate values that have been warned of, by model.
+ankerl::unordered_dense::map<const rt_crv_model*, uint32_t> g_warned;
 std::vector<crv::Link> g_links;
 
 // The run's one solver and the models it has been given.
@@ -70,6 +72,7 @@ std::vector<uint64_t>& results_of(uint64_t session) {
 void drop_solver() {
     g_solver.reset();
     g_models.clear();
+    g_warned.clear();
 }
 
 void set_value(uint32_t variable, crv::Value value) {
@@ -134,11 +137,51 @@ std::string call_of(const rt_crv_model& model) {
                                      : fmt::format("randomize() of class {}", model.class_name);
 }
 
+// Say once for each model and cause that a call's values may not be as likely as the
+// constraints ask (they are legal in any case).
+void warn_approximate(const rt_crv_model& model) {
+    const uint32_t causes = g_solver->approximate_cause();
+    uint32_t&      warned = g_warned[&model];
+    static constexpr std::string_view why[] = {
+        "the solver gave up drawing and took a solution that it searched for, so orderings and uniformity do "
+        "not hold for it",
+        "a dist may not have its weights",
+        "a soft constraint was dropped without a proof that it cannot be kept",
+    };
+    for (uint32_t k = 0; k < std::size(why); ++k) {
+        const uint32_t cause = 1U << k;
+        if ((causes & cause & ~warned) != 0) {
+            print_report({ .kind     = ReportKind::Warning,
+                           .headline = fmt::format("{}: {}", call_of(model), why[k]),
+                           .notes    = { "reported once for these constraints" } });
+        }
+    }
+    warned |= causes;
+}
+
+// Where the constraints of `models` are, each place once.
+std::vector<std::string> constraints_of(std::span<const rt_crv_model* const> models) {
+    std::vector<std::string>             notes;
+    ankerl::unordered_dense::set<const char*> seen;
+    for (const rt_crv_model* model : models) {
+        for (uint32_t k = 0; k < model->constraint_count; ++k) {
+            const rt_crv_constraint& c = model->constraints[k];
+            if (seen.insert(c.at->where).second) {
+                notes.push_back(fmt::format("a constraint of block '{}' at {}", c.block, c.at->where));
+            }
+        }
+    }
+    return notes;
+}
+
 // Report what a solve of `models`, one per part, came to; true if it has values.
 bool solved(const crv::SolveResult& result, std::span<const rt_crv_model* const> models) {
     const rt_crv_model* const model = models.front();
     switch (result.status) {
         case crv::Status::Solved:
+            if (result.approximate) {
+                warn_approximate(*model);
+            }
             return true;
         case crv::Status::NoSolution:
             return false;
@@ -182,7 +225,8 @@ bool solved(const crv::SolveResult& result, std::span<const rt_crv_model* const>
             fatal_report({ .kind     = ReportKind::Fatal,
                            .headline = fmt::format("{}: the solver reached its limit without finding or "
                                                    "ruling out a solution",
-                                                   call_of(*model)) });
+                                                   call_of(*model)),
+                           .notes    = constraints_of(models) });
         case crv::Status::InternalError:
             break;
     }

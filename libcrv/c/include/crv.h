@@ -882,6 +882,18 @@ void crv_solver_free(CrvSolver *solver);
 const char *crv_solver_error(const CrvSolver *solver);
 
 /**
+ * Why the values of the last crv_solver_solve that found some are approximate, a sum
+ * of 1 if drawing gave up and took a solution that a search found, 2 if a distribution
+ * may not have its weights, and 4 if a soft constraint was dropped without a proof that
+ * it cannot be kept. 0 if they are exact, or there is no solver.
+ *
+ * # Safety
+ *
+ * `solver` is null or from crv_solver_new, not yet freed and not in use.
+ */
+uint32_t crv_solver_approximate_cause(const CrvSolver *solver);
+
+/**
  * Draws values that satisfy the enabled constraints of all parts together, all
  * solutions equally likely. The parts and their arrays are read before the first call
  * of `next_random`, which returns 64 uniform random bits. It must not unwind or use
