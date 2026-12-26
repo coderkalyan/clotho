@@ -89,13 +89,13 @@ mod bytes;
 mod cache;
 mod cycle;
 mod dist;
-mod draw;
 mod evaluate;
 mod guided;
 mod join;
 mod linked;
 mod model;
 mod narrow;
+mod plan;
 mod prepare;
 mod random;
 #[cfg(test)]

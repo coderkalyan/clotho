@@ -43,11 +43,11 @@ use std::borrow::Cow;
 
 use crate::budget::{Budget, FINAL_LIMIT, GUIDED_FIRST_LIMIT, RANDOM_SEARCH_LIMIT, SEARCH_SHARE};
 use crate::dist::{self, Choice, Item, value_with};
-use crate::draw::split::{Outcome, Split};
-use crate::draw::{Plan, count_of, member};
 use crate::guided;
 use crate::model::{BlockId, Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
+use crate::plan::split::{Outcome, Split};
+use crate::plan::{Plan, count_of, member};
 use crate::prepare::{FirstStep, GroupPlan, Open};
 use crate::random::Choose;
 use crate::request::{Request, Value};

@@ -10,11 +10,11 @@
 
 use crate::budget::{Budget, DRAW_LIMIT, GUIDED_FIRST_LIMIT, PROBE_LIMIT, SPLIT_LIMIT};
 use crate::dist::{self, Choice};
-use crate::draw::split::{Outcome, Split, groups_of_box};
-use crate::draw::{Parts, Plan, parts};
 use crate::guided;
 use crate::model::{BlockId, ConstraintId, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Group, Narrowed};
+use crate::plan::split::{Outcome, Split, groups_of_box};
+use crate::plan::{Parts, Plan, parts};
 use crate::random::{SplitMix64, Uniform};
 use crate::request::{Request, Value};
 use crate::settle::{self, InvalidConstraint, Unsettled, Within, settle_within};

@@ -8,8 +8,9 @@ use std::sync::Mutex;
 
 use super::*;
 use crate::budget::SPLIT_LIMIT;
-use crate::draw::tests::{check_tree, walk};
 use crate::model::{Model, ModelBuilder};
+use crate::plan::tests::{check_tree, walk};
+use crate::plan::weight::{product, round};
 use crate::reference::{Problem, for_seeds, group_solutions, require};
 use crate::request::{Request, Value};
 use crate::settle::{Settled, settle};

@@ -20,9 +20,9 @@
 use smallvec::SmallVec;
 
 use crate::budget::{Budget, GUIDED_CANDIDATES, GUIDED_LIMIT};
-use crate::draw::split::Weight;
 use crate::model::{Expr, Model};
 use crate::narrow::Narrowed;
+use crate::plan::weight::Weight;
 use crate::random::Choose;
 use crate::rules::Domain;
 use crate::set::Set;

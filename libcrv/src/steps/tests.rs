@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::budget::Budget;
-use crate::draw::tests::{Decisions, check_tree, walk};
 use crate::model::{DistItem, DistRange, ModelBuilder, Per, Variable};
+use crate::plan::tests::{Decisions, check_tree, walk};
 use crate::prepare::FirstStep;
 use crate::random::Uniform;
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, group_solutions};

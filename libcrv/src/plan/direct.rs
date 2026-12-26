@@ -12,8 +12,8 @@
 use smallvec::SmallVec;
 
 use super::{Parts, count_of, holds, index_of, member};
-use crate::draw::split::Weight;
 use crate::model::Expr;
+use crate::plan::weight::Weight;
 use crate::random::Choose;
 use crate::set::Set;
 
