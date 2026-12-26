@@ -10,6 +10,8 @@
 //! gives one that fails a later check. A step takes the place of the draws of its
 //! variables, so the `U` of a plan stays the product over its steps.
 
+use std::ops::Range;
+
 use smallvec::SmallVec;
 
 use super::{Parts, count_of, holds, index_of, member};
@@ -285,6 +287,14 @@ fn choose_sorted(points: u128, count: usize, choose: &mut impl Choose) -> SmallV
     chosen
 }
 
+/// The most runs of equal sets that a piece of a chain spans, unless it is all.
+const MOST_RUNS: usize = 8;
+
+/// Whether the first fraction, numerator and denominator, is below the second.
+fn smaller(a: (Weight, Weight), b: (Weight, Weight)) -> bool {
+    a.0.and(b.1) < b.0.and(a.1)
+}
+
 /// Values for the variables of a chain of `<` and `<=`, each at most as large as the
 /// next, or below it, as their links require.
 ///
@@ -311,61 +321,124 @@ pub(super) struct Chain {
 }
 
 impl Chain {
-    /// The step for the `variables` of a chain, each with its set and whether the link
-    /// to the next one is strict, for values of at most `max` that are keys after
-    /// `flip`. `None`: drawing each variable from its set has a smaller `U`, or there
-    /// are too many numbers to choose from.
-    pub(super) fn new(
+    /// The steps for the `variables` of a chain, each with its set and whether the
+    /// link to the next one is strict, for values of at most `max` that are keys
+    /// after `flip`, each with the positions of its variables.
+    ///
+    /// The chain is cut where the sets change, and each piece of at least two
+    /// variables is drawn as a chain over its own range, where that has a smaller `U`
+    /// than drawing them apart. The links between pieces are then checks, and `U` is
+    /// the product over the pieces, which the choice of cuts keeps small: one piece
+    /// where all sets are alike, and the first variable alone where its set is a
+    /// small part of the others'. The variables in no step are drawn from their sets.
+    pub(super) fn pieces(
         variables: impl Iterator<Item = (Expr, Parts, bool)>,
         flip: u64,
         max: u64,
-    ) -> Option<Chain> {
+    ) -> Vec<(Range<usize>, Chain)> {
         let mut terms = Vec::new();
         // The bounds of the keys, which the links move along the chain: narrowing
         // may have stopped before doing so.
         let (mut lows, mut highs) = (Vec::new(), Vec::new());
+        // Where the sets change, and both ends.
+        let mut cuts = vec![0];
         let mut strict_before = 0u64;
+        let mut strict_link = false;
         for (variable, parts, strict) in variables {
             let (low, high) = key_bounds(&parts, flip, max);
-            let below = lows.last().map_or(i128::MIN, |&low: &i128| {
-                let strict = strict_before > terms.last().map_or(0, |&(_, _, before)| before);
-                low + i128::from(strict)
-            });
+            let below = lows
+                .last()
+                .map_or(i128::MIN, |&low: &i128| low + i128::from(strict_link));
             lows.push(below.max(i128::from(low)));
             highs.push(i128::from(high));
+            if terms.last().is_some_and(|(_, before, _)| *before != parts) {
+                cuts.push(terms.len());
+            }
             terms.push((variable, parts, strict_before));
             strict_before += u64::from(strict);
+            strict_link = strict;
         }
+        cuts.push(terms.len());
         for at in (1..terms.len()).rev() {
             let strict = i128::from(terms[at].2 - terms[at - 1].2);
             highs[at - 1] = highs[at - 1].min(highs[at] - strict);
         }
-        let (mut least, mut greatest) = (i128::MAX, i128::MIN);
-        for ((_, _, before), (low, high)) in terms.iter().zip(lows.into_iter().zip(highs)) {
-            if low > high {
-                // No values are in order, which the checks find.
-                return None;
-            }
-            least = least.min(low - i128::from(*before));
-            greatest = greatest.max(high - i128::from(*before));
+        // No values are in order, which the checks find.
+        if lows.iter().zip(&highs).any(|(low, high)| low > high) {
+            return Vec::new();
         }
-        // `M + n - 1`; `M` is at least 1, as every set has a value.
-        let points = (greatest - least) as u128 + terms.len() as u128;
-        let chain = Chain {
-            terms,
-            flip,
-            least,
-            points,
+
+        // The least `b_i` of a piece and the number of numbers it chooses from.
+        let range = |piece: Range<usize>| {
+            let shifted = |bounds: &[i128], at: usize| bounds[at] - i128::from(terms[at].2);
+            let least = piece.clone().map(|at| shifted(&lows, at)).min();
+            let greatest = piece.clone().map(|at| shifted(&highs, at)).max();
+            let (least, greatest) = (least.expect("a term"), greatest.expect("a term"));
+            // `M + n - 1`; `M` is at least 1, as every set has a value.
+            (least, (greatest - least) as u128 + piece.len() as u128)
         };
-        // `C(M + n - 1, n) < apart` as `M (M + 1) ... (M + n - 1) < apart * n!`,
-        // which needs no division.
-        let count = chain.terms.len() as u128;
-        let choices = chain.points - count;
-        let rising = (1..=count).map(|i| choices + i);
-        let together = rising.fold(Weight::ONE, Weight::times);
-        let apart = chain.terms.iter().map(|(_, parts, _)| count_of(parts));
-        let apart = apart.chain(1..=count).fold(Weight::ONE, Weight::times);
-        (together < apart).then_some(chain)
+        // `U` of a piece as a numerator and a denominator, so that no division is
+        // needed to compare: `C(M + n - 1, n)` is `M (M + 1) ... (M + n - 1) / n!`.
+        let cost = |piece: Range<usize>| {
+            let count = piece.len() as u128;
+            let times =
+                |factors: &mut dyn Iterator<Item = u128>| factors.fold(Weight::ONE, Weight::times);
+            let sets = terms[piece.clone()]
+                .iter()
+                .map(|(_, parts, _)| count_of(parts));
+            let apart = (times(&mut sets.into_iter()), Weight::ONE);
+            if count < 2 {
+                return (apart, false);
+            }
+            let choices = range(piece).1 - count;
+            let together = (
+                times(&mut (1..=count).map(|i| choices + i)),
+                times(&mut (1..=count)),
+            );
+            match smaller(together, apart) {
+                true => (together, true),
+                false => (apart, false),
+            }
+        };
+        // The cheapest way to draw what is before each cut: the cut before the last
+        // piece, `U` so far, and whether that piece is a chain.
+        let mut best = vec![(0, (Weight::ONE, Weight::ONE), false)];
+        for end in 1..cuts.len() {
+            // A piece spans few of the runs of equal sets, or all, which bounds the
+            // work for many runs.
+            let starts = (0..1).chain(end.saturating_sub(MOST_RUNS).max(1)..end);
+            let found = starts.map(|start| {
+                let (piece, chain) = cost(cuts[start]..cuts[end]);
+                let so_far = best[start].1;
+                let total = (so_far.0.and(piece.0), so_far.1.and(piece.1));
+                (start, total, chain)
+            });
+            let cheapest = found.reduce(|a, b| if smaller(b.1, a.1) { b } else { a });
+            best.push(cheapest.expect("a piece"));
+        }
+
+        let mut pieces = Vec::new();
+        let mut end = cuts.len() - 1;
+        while end > 0 {
+            let (start, _, chain) = best[end];
+            if chain {
+                let piece = cuts[start]..cuts[end];
+                let (least, points) = range(piece.clone());
+                let terms = terms[piece.clone()].to_vec();
+                pieces.push((
+                    piece,
+                    Chain {
+                        terms,
+                        flip,
+                        least,
+                        points,
+                    },
+                ));
+            }
+            end = start;
+        }
+        pieces.reverse();
+        pieces
     }
 
     /// Numbers whose product is `U`.
