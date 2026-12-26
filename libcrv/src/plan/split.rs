@@ -38,7 +38,7 @@ use smallvec::SmallVec;
 
 use super::Plan;
 use super::weight::{Weight, product, round};
-use crate::budget::Budget;
+use crate::budget::{Budget, SPLIT_LIMIT};
 use crate::model::{Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::random::{Choose, SplitMix64, Uniform};
@@ -46,14 +46,17 @@ use crate::rules::Domain;
 use crate::search::keep_of;
 use crate::set::Set;
 
-/// The work of tries of the unsplit plan without enough hits after which it is split.
-const TRIGGER: u64 = 4_000;
+/// The work of tries of the unsplit plan without [`HITS`] hits after which it is
+/// split: a sixteenth of what the split may cost, so that trying the plan adds little
+/// to a split and a plan that is kept hits every `SPLIT_LIMIT / 64` units or so.
+const TRIGGER: u64 = SPLIT_LIMIT / 16;
 
-/// Splitting stops once [`HITS`] of at most [`TRIALS`] tries in a row hit.
+/// Splitting stops once [`HITS`] of at most [`TRIALS`] tries in a row hit, as does
+/// the trial of the unsplit plan (DESIGN.md 6.4).
 const HITS: u32 = 4;
 const TRIALS: u32 = 16;
 
-/// The most values of a variable that is split before any with more.
+/// The most values of a variable that is split before any with more (DESIGN.md 6.4).
 const FEW: u128 = 16;
 
 /// The seed of the stream of the tries that splitting makes.
