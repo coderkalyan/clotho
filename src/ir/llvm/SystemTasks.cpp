@@ -672,7 +672,7 @@ void BodyEmitter::lower_rand(Index i) {
             call(RUNTIME_FN(rt_rand_flipped), { container(0), word(1), word(2) });
             return;
         case RandOp::Flip:
-            call(RUNTIME_FN(rt_rand_flip), { container(0), word(1), word(2), word(3) });
+            call(RUNTIME_FN(rt_rand_flip), { container(0), word(1), word(2), word(3), word(4) });
             return;
         case RandOp::Unflip:
             call(RUNTIME_FN(rt_rand_unflip), { container(0), word(1) });

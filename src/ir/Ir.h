@@ -1315,7 +1315,7 @@ enum class RandOp : uint32_t {
     Root,     // (session, object): an object the call starts from
     Link,     // (session, object, key, element): a handle of the current object
     Step,     // (session, index): one of the indices to the handle of the next Link
-    Flip,     // (container's lvalue, queue?, i, flipped): rt_rand_flip
+    Flip,     // (container's lvalue, queue?, entry, flipped, stride): rt_rand_flip
     Unflip,   // (container's lvalue, queue?): rt_rand_unflip
     Answer,   // (session, object): what the handle asked about leads to
     LeaveOut, // (session, static variable's lvalue): no argument names it

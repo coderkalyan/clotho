@@ -6832,10 +6832,14 @@ private:
             uint64_t          bit   = 0;
             bool              dynamic = false;
             std::vector<Step> path;
-
-            // Whether the elements of its container have modes of their own, which the
-            // container keeps: it is the only dynamic array or queue on the way to them.
-            bool element_modes() const;
+            // For a dynamic group: the innermost dynamic step, whose container keeps the
+            // modes of the elements, `stride` entries to each of its elements, those of
+            // this group from entry `slot` on; and how many elements of the group each of
+            // them has.
+            size_t   inner  = 0;
+            uint64_t slot   = 0;
+            uint64_t stride = 1;
+            uint64_t leaves = 1;
         };
         uint64_t           count = 0;
         std::vector<Group> groups;

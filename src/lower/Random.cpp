@@ -2585,11 +2585,6 @@ bool Lowerer::RandShape::has_values() const {
     return std::ranges::any_of(groups, [](const Group& g) { return !g.leaf->isClass(); });
 }
 
-bool Lowerer::RandShape::Group::element_modes() const {
-    return dynamic && path.back().dynamic &&
-           std::ranges::count_if(path, [](const Step& step) { return step.dynamic; }) == 1;
-}
-
 bool Lowerer::RandShape::dynamic() const {
     return std::ranges::any_of(groups, [](const Group& g) { return g.dynamic; });
 }
@@ -2636,6 +2631,18 @@ void Lowerer::RandShape::add(const slang::ast::Type& ty, std::vector<Step>& path
     group.dynamic = std::ranges::any_of(path, [](const Step& step) { return step.dynamic; });
     if (group.dynamic) {
         group.count = 0;
+        // The dimensions within an element of the innermost dynamic array or queue.
+        for (size_t d = path.size(); d-- > 0;) {
+            Step& step = group.path[d];
+            if (step.dynamic) {
+                group.inner = d;
+                break;
+            }
+            if (step.member == nullptr) {
+                step.stride = group.leaves;
+                group.leaves *= step.width;
+            }
+        }
         groups.push_back(std::move(group));
         return;
     }
@@ -2654,11 +2661,30 @@ Lowerer::RandShape Lowerer::rand_shape(const slang::ast::Type& ty) {
     RandShape                    shape;
     std::vector<RandShape::Step> path;
     shape.add(ty, path);
-    // The mode bits of the dynamic groups follow those of the elements.
+    // The mode bits of the dynamic groups follow those of the elements. Groups with the
+    // same way to their innermost container share its entries.
+    const auto same_container = [](const RandShape::Group& a, const RandShape::Group& b) {
+        return a.inner == b.inner && std::ranges::equal(std::span(a.path).first(a.inner + 1),
+                                                        std::span(b.path).first(b.inner + 1),
+                                                        [](const RandShape::Step& x, const RandShape::Step& y) {
+                                                            return x.type == y.type && x.member == y.member &&
+                                                                   x.dynamic == y.dynamic;
+                                                        });
+    };
     uint64_t bit = shape.count;
     for (RandShape::Group& group : shape.groups) {
-        if (group.dynamic) {
-            group.bit = bit++;
+        if (!group.dynamic) {
+            continue;
+        }
+        group.bit    = bit++;
+        group.stride = 0;
+        for (const RandShape::Group& other : shape.groups) {
+            if (other.dynamic && same_container(group, other)) {
+                if (&other == &group) {
+                    group.slot = group.stride;
+                }
+                group.stride += other.leaves;
+            }
         }
     }
     return shape;
@@ -2779,33 +2805,47 @@ void Lowerer::for_each_rand_element(ir::Place               lv,
             continue;
         }
         // A group with a dynamic step: a loop for each dimension.
-        const auto descend = [&](const auto& self, size_t d, ir::Place at, std::optional<ir::Index> flipped) -> void {
+        // `owner` is the innermost container, once reached, and `entry` that of the
+        // element's mode in it.
+        struct Owner {
+            ir::Place               at;
+            const slang::ast::Type* type;
+            std::optional<TempCell> any;
+        };
+        std::optional<Owner> owner;
+        const auto           descend = [&](const auto& self, size_t d, ir::Place at, ir::Index entry) -> void {
             if (d == group.path.size()) {
+                std::optional<ir::Index> flipped;
+                if (owner && owner->any) {
+                    const ir::Index some = b.binary(hir::Inst::Tag::Ne, b.load(owner->any->lv(b, l), l), word(0), l);
+                    b.open_region();
+                    const ir::Index      own         = rand_flipped(owner->at, *owner->type, entry, b, l);
+                    const ir::ExtraSlice then_region = b.close_region();
+                    b.open_region();
+                    const ir::ExtraSlice else_region = b.close_region();
+                    flipped = b.select_lazy(some, then_region, own, else_region, word(0), l);
+                }
                 act(at, word(0), word(group.bit), flipped, *group.leaf);
                 return;
             }
             const RandShape::Step& step = group.path[d];
             if (step.member != nullptr) {
-                self(self, d + 1, b.member_select(at, step.member->fieldIndex, lower_type(*step.type), l), flipped);
+                self(self, d + 1, b.member_select(at, step.member->fieldIndex, lower_type(*step.type), l), entry);
                 return;
             }
             const ir::Index size = step.dynamic ? b.convert(b.container_size(at, l), u64, false, l) : word(step.width);
             // Whether any element of the container has a mode of its own is asked once.
-            std::optional<TempCell> any;
-            if (modes && step.dynamic && group.element_modes()) {
-                any = make_temp_cell(u64, "rand_modes");
-                b.assign(any->lv(b, l), rand_flipped(at, *step.type, word(~uint64_t{ 0 }), b, l), l);
+            const bool innermost = modes && d == group.inner;
+            if (innermost) {
+                owner = Owner{ .at = at, .type = step.type, .any = make_temp_cell(u64, "rand_modes") };
+                b.assign(owner->any->lv(b, l), rand_flipped(at, *step.type, word(~uint64_t{ 0 }), b, l), l);
             }
             loop(size, [&](ir::Index i) {
-                std::optional<ir::Index> element = flipped;
-                if (any) {
-                    const ir::Index some = b.binary(hir::Inst::Tag::Ne, b.load(any->lv(b, l), l), word(0), l);
-                    b.open_region();
-                    const ir::Index      own         = rand_flipped(at, *step.type, i, b, l);
-                    const ir::ExtraSlice then_region = b.close_region();
-                    b.open_region();
-                    const ir::ExtraSlice else_region = b.close_region();
-                    element = b.select_lazy(some, then_region, own, else_region, word(0), l);
+                ir::Index within = entry;
+                if (d == group.inner) {
+                    within = add(b.binary(hir::Inst::Tag::Mul, i, word(group.stride), l), word(group.slot));
+                } else if (d > group.inner) {
+                    within = add(entry, b.binary(hir::Inst::Tag::Mul, i, word(step.stride), l));
                 }
                 const ir::Index index =
                   step.dynamic ? i : add(i, word(static_cast<uint64_t>(static_cast<int64_t>(step.lower))));
@@ -2816,13 +2856,16 @@ void Lowerer::for_each_rand_element(ir::Place               lv,
                      d + 1,
                      b.elem_select(
                        at, b.convert(index, make_int_type(32, false), false, l), lower_type(*step.type), l),
-                     element);
+                     within);
                 if (path != nullptr) {
                     path->pop_back();
                 }
             });
+            if (innermost) {
+                owner.reset();
+            }
         };
-        descend(descend, 0, lv, std::nullopt);
+        descend(descend, 0, lv, word(0));
     }
 }
 
@@ -2857,19 +2900,20 @@ void Lowerer::for_rand_element_at(ir::Place                                lv,
                  [&] { act(rand_element(lv, group, j, b, l), k, k, std::nullopt, *group.leaf); });
             continue;
         }
-        const auto descend = [&](const auto&              self,
-                                 size_t                   d,
-                                 uint32_t                 entry,
-                                 ir::Place                at,
-                                 std::optional<ir::Index> flipped) -> void {
+        std::optional<std::pair<ir::Place, const slang::ast::Type*>> owner;
+        const auto descend = [&](const auto& self, size_t d, uint32_t entry, ir::Place at, ir::Index within) -> void {
             if (d == group.path.size()) {
+                std::optional<ir::Index> flipped;
+                if (owner) {
+                    flipped = rand_flipped(owner->first, *owner->second, within, b, l);
+                }
                 act(at, word(0), word(group.bit), flipped, *group.leaf);
                 return;
             }
             const RandShape::Step& step = group.path[d];
             if (step.member != nullptr) {
                 self(
-                  self, d + 1, entry, b.member_select(at, step.member->fieldIndex, lower_type(*step.type), l), flipped);
+                  self, d + 1, entry, b.member_select(at, step.member->fieldIndex, lower_type(*step.type), l), within);
                 return;
             }
             const ir::Index i     = path_at(entry);
@@ -2879,20 +2923,28 @@ void Lowerer::for_rand_element_at(ir::Place                                lv,
                   step.dynamic
                     ? i
                     : b.binary(hir::Inst::Tag::Add, i, word(static_cast<uint64_t>(static_cast<int64_t>(step.lower))), l);
-                if (step.dynamic && group.element_modes()) {
-                    flipped = rand_flipped(at, *step.type, i, b, l);
+                ir::Index next = within;
+                if (d == group.inner) {
+                    owner = std::pair(at, step.type);
+                    next  = b.binary(hir::Inst::Tag::Add,
+                                    b.binary(hir::Inst::Tag::Mul, i, word(group.stride), l),
+                                    word(group.slot),
+                                    l);
+                } else if (d > group.inner) {
+                    next = b.binary(
+                      hir::Inst::Tag::Add, within, b.binary(hir::Inst::Tag::Mul, i, word(step.stride), l), l);
                 }
                 self(self,
                      d + 1,
                      entry + 1,
                      b.elem_select(
                        at, b.convert(index, make_int_type(32, false), false, l), lower_type(*step.type), l),
-                     flipped);
+                     next);
             });
         };
         when(b.binary(hir::Inst::Tag::Eq, path_at(0), word(g), l), [&] {
             if (group.dynamic) {
-                descend(descend, 0, 1, lv, std::nullopt);
+                descend(descend, 0, 1, lv, word(0));
                 return;
             }
             const ir::Index j = path_at(1);
@@ -2919,7 +2971,7 @@ void Lowerer::unflip_rand_elements(ir::Place               property,
     const ir::Ref u64     = make_int_type(64, false);
     const auto    descend = [&](const auto& self, size_t d, ir::Place at) -> void {
         const RandShape::Step& step = group.path[d];
-        if (step.dynamic) {
+        if (d == group.inner) {
             const std::array<ir::Operand, 2> args{ at, iconst(u64, step.type->isQueue() ? 1 : 0, b, l) };
             b.rand_ctl(ir::RandOp::Unflip, args, l);
             return;
@@ -2928,15 +2980,31 @@ void Lowerer::unflip_rand_elements(ir::Place               property,
             self(self, d + 1, b.member_select(at, step.member->fieldIndex, lower_type(*step.type), l));
             return;
         }
-        for (uint32_t i = 0; i < step.width; ++i) {
-            const auto index = static_cast<uint64_t>(int64_t{ step.lower } + i);
-            self(self,
-                 d + 1,
-                 b.elem_select(at,
-                               b.constant(module_.pool.put_int(make_int_type(32, false), index), l),
-                               lower_type(*step.type),
-                               l));
+        const TempCell i     = make_temp_cell(u64, "rand_unflip");
+        const TempCell bound = make_temp_cell(u64, "rand_unflip_size");
+        b.assign(i.lv(b, l), iconst(u64, 0, b, l), l);
+        b.assign(bound.lv(b, l),
+                 step.dynamic ? b.convert(b.container_size(at, l), u64, false, l) : iconst(u64, step.width, b, l),
+                 l);
+        b.open_region();
+        const ir::Index more =
+          b.binary(hir::Inst::Tag::ULt, b.load(i.lv(b, l), l), b.load(bound.lv(b, l), l), l);
+        const ir::ExtraSlice cond = b.close_region();
+        b.open_region();
+        ir::Index index = b.load(i.lv(b, l), l);
+        if (!step.dynamic) {
+            index = b.binary(
+              hir::Inst::Tag::Add, index, iconst(u64, static_cast<uint64_t>(int64_t{ step.lower }), b, l), l);
         }
+        self(self,
+             d + 1,
+             b.elem_select(at, b.convert(index, make_int_type(32, false), false, l), lower_type(*step.type), l));
+        const ir::ExtraSlice body = b.close_region();
+        b.open_region();
+        const ir::Place next = i.lv(b, l);
+        b.assign(next, b.binary(hir::Inst::Tag::Add, b.load(i.lv(b, l), l), iconst(u64, 1, b, l), l), l);
+        const ir::ExtraSlice step_region = b.close_region();
+        b.loop(cond, more, body, step_region, /*bottom_test=*/false, l);
     };
     descend(descend, 0, property);
 }
@@ -3089,7 +3157,7 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
             for (const RandProp& p : rd.props) {
                 const RandShape shape = rand_shape(p.sym->getType());
                 for (const RandShape::Group& group : shape.groups) {
-                    if (group.element_modes()) {
+                    if (group.dynamic) {
                         unflip_rand_elements(rand_places(p, rd, body, class_ref, b, l).value, group, b, l);
                     }
                 }
@@ -3583,12 +3651,14 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
     // Elements of dynamic arrays and queues have no modes of their own, and an element
     // on the way to one none either.
     const bool resizable = std::ranges::any_of(selected, [](const RandShape::Group* g) { return g->dynamic; });
-    // An element of a container that keeps its own modes.
-    const bool of_container = !selects.empty() && resizable && selects.back()->kind == ExpressionKind::ElementSelect &&
-                              selected.front()->element_modes() && selects.size() == selected.front()->path.size();
-    if (resizable && !of_container &&
-        std::ranges::any_of(selects, [](const Expression* s) { return s->kind == ExpressionKind::ElementSelect; })) {
-        unsupported("rand_mode on this element of a dynamic array or queue is not supported yet");
+    // Elements that a container keeps modes for: the selects reach into the innermost
+    // container of each group they name.
+    const bool of_container =
+      resizable && std::ranges::any_of(selects, [](const Expression* e) { return e->kind == ExpressionKind::ElementSelect; });
+    if (of_container && std::ranges::any_of(selected, [&](const RandShape::Group* g) {
+            return !g->dynamic || selects.size() <= g->inner;
+        })) {
+        unsupported("rand_mode on a whole dynamic array or queue inside another is not supported yet");
     }
     if ((selected.empty() && !selects.empty()) || target->kind == ExpressionKind::RangeSelect) {
         unsupported("rand_mode is supported on a rand variable, its elements and its rand members only");
@@ -3672,46 +3742,77 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
         return rand_places(*p, rd, b.handle_deref(self, class_ref, l), class_ref, b, l).value;
     };
     if (of_container) {
-        const RandShape::Group& group = *selected.front();
-        // The array's mode, which its elements have unless they say otherwise.
-        const ir::Index  bit   = word(first + group.bit);
-        const uint32_t   words = static_cast<uint32_t>((shape.element_bits() + (shape.plain() ? 0 : 1) + 63) / 64);
-        const ir::Index  array =
-          fixed ? get_mode(mode_at(b.signal(static_rand_state(*prop, false), l), words, bit, b, l), b, l)
-                : emit_randops_dispatch(*clt, self, word(kRandOpModeQuery), bit, b, l);
         const bool      query = args.size() == 1;
         const ir::Index on    = query ? ir::Index{} : rand_mode_on(*args[1], b, l);
         const TempCell  mode  = make_temp_cell(u64, "rand_mode");
-        b.assign(mode.lv(b, l), query ? array : word(0), l);
-        // An element that is not there is left alone, and reads as the array does.
-        when(inside, [&] {
-            ir::Place at = variable();
-            for (size_t d = 0; d + 1 < group.path.size(); ++d) {
-                const RandShape::Step& step = group.path[d];
-                if (step.member != nullptr) {
-                    at = b.member_select(at, step.member->fieldIndex, lower_type(*step.type), l);
-                    continue;
-                }
-                const ir::Index index =
-                  b.binary(T::Add, offsets[d], word(static_cast<uint64_t>(int64_t{ step.lower })), l);
-                at = b.elem_select(at, b.convert(index, make_int_type(32, false), false, l), lower_type(*step.type), l);
+        for (const RandShape::Group* group : selected) {
+            // The array's mode, which its elements have unless they say otherwise.
+            const ir::Index  bit   = word(first + group->bit);
+            const uint32_t   words = static_cast<uint32_t>((shape.element_bits() + (shape.plain() ? 0 : 1) + 63) / 64);
+            const ir::Index  array =
+              fixed ? get_mode(mode_at(b.signal(static_rand_state(*prop, false), l), words, bit, b, l), b, l)
+                    : emit_randops_dispatch(*clt, self, word(kRandOpModeQuery), bit, b, l);
+            if (query) {
+                b.assign(mode.lv(b, l), array, l);
             }
-            const slang::ast::Type& container = *group.path.back().type;
-            const ir::Index         i         = offsets.back();
-            const ir::Index         size      = b.convert(b.container_size(at, l), u64, false, l);
-            when(b.binary(T::ULt, i, size, l), [&] {
-                if (query) {
-                    const ir::Index flipped = rand_flipped(at, container, i, b, l);
-                    b.assign(mode.lv(b, l), b.binary(T::Bxor, array, flipped, l), l);
+            // The elements the selects name within an element of the innermost
+            // container, from the first of them.
+            ir::Index offset = word(group->slot);
+            uint64_t  count  = group->leaves;
+            for (size_t d = group->inner + 1; d < selects.size(); ++d) {
+                const RandShape::Step& step = group->path[d];
+                if (step.member == nullptr) {
+                    offset = b.binary(T::Add, offset, b.binary(T::Mul, offsets[d], word(step.stride), l), l);
+                    count  = step.stride;
+                }
+            }
+            // An element that is not there is left alone, and reads as the array does.
+            const auto descend = [&](const auto& walk, size_t d, ir::Place at) -> void {
+                const RandShape::Step& step = group->path[d];
+                if (step.member != nullptr) {
+                    walk(walk, d + 1, b.member_select(at, step.member->fieldIndex, lower_type(*step.type), l));
                     return;
                 }
-                const std::array<ir::Operand, 4> flip{
-                    at, word(container.isQueue() ? 1 : 0), i, b.binary(T::Bxor, on, array, l)
+                const auto element = [&](ir::Index index) {
+                    return b.elem_select(
+                      at, b.convert(index, make_int_type(32, false), false, l), lower_type(*step.type), l);
                 };
-                b.rand_ctl(ir::RandOp::Flip, flip, l);
-            });
-        });
-        return b.convert(b.load(mode.lv(b, l), l), lower_type(*call.type), call.type->isSigned(), l);
+                if (!step.dynamic) {
+                    walk(walk,
+                         d + 1,
+                         element(b.binary(
+                           T::Add, offsets[d], word(static_cast<uint64_t>(int64_t{ step.lower })), l)));
+                    return;
+                }
+                const ir::Index size = b.convert(b.container_size(at, l), u64, false, l);
+                when(b.binary(T::ULt, offsets[d], size, l), [&] {
+                    if (d != group->inner) {
+                        walk(walk, d + 1, element(offsets[d]));
+                        return;
+                    }
+                    const ir::Index first_entry =
+                      b.binary(T::Add, b.binary(T::Mul, offsets[d], word(group->stride), l), offset, l);
+                    if (query) {
+                        const ir::Index flipped = rand_flipped(at, *step.type, first_entry, b, l);
+                        b.assign(mode.lv(b, l), b.binary(T::Bxor, array, flipped, l), l);
+                        return;
+                    }
+                    for (uint64_t k = 0; k < count; ++k) {
+                        const std::array<ir::Operand, 5> flip{ at,
+                                                               word(step.type->isQueue() ? 1 : 0),
+                                                               b.binary(T::Add, first_entry, word(k), l),
+                                                               b.binary(T::Bxor, on, array, l),
+                                                               word(group->stride) };
+                        b.rand_ctl(ir::RandOp::Flip, flip, l);
+                    }
+                });
+            };
+            when(inside, [&] { descend(descend, 0, variable()); });
+        }
+        return b.convert(query ? b.load(mode.lv(b, l), l) : word(0),
+                         lower_type(*call.type),
+                         call.type->isSigned(),
+                         l);
     }
 
     // The bit ranges named: all of the variable's, or in each selected group the
@@ -3773,7 +3874,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
     // Setting the modes of a whole array gives all its elements that mode again.
     if (!query) {
         for (const RandShape::Group& group : shape.groups) {
-            if (group.element_modes() && (selects.empty() || std::ranges::find(selected, &group) != selected.end())) {
+            if (group.dynamic && (selects.empty() || std::ranges::find(selected, &group) != selected.end())) {
                 unflip_rand_elements(variable(), group, b, l);
             }
         }

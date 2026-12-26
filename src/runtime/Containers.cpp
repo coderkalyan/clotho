@@ -60,8 +60,10 @@ bool elem_makes_events(const rt_elem_ops* o) {
 } // namespace
 
 struct rt_rand_modes {
-    // Nonzero for an element whose mode is the opposite of its array's. Elements past
-    // the end have the array's.
+    // Entries to each element of the container.
+    uint64_t stride = 1;
+    // Nonzero for an entry whose mode is the opposite of its array's. Entries past the
+    // end have the array's.
     std::vector<uint8_t> flipped;
 };
 
@@ -74,20 +76,22 @@ rt_rand_modes*& modes_of(void* h, uint64_t queue) {
 } // namespace
 
 extern "C" void rt_rand_modes_insert(rt_rand_modes* m, uint64_t i) {
-    if (i < m->flipped.size()) {
-        m->flipped.insert(m->flipped.begin() + static_cast<ptrdiff_t>(i), 0);
+    if (i * m->stride < m->flipped.size()) {
+        m->flipped.insert(m->flipped.begin() + static_cast<ptrdiff_t>(i * m->stride), m->stride, 0);
     }
 }
 
 extern "C" void rt_rand_modes_erase(rt_rand_modes* m, uint64_t i) {
-    if (i < m->flipped.size()) {
-        m->flipped.erase(m->flipped.begin() + static_cast<ptrdiff_t>(i));
+    if (i * m->stride < m->flipped.size()) {
+        const auto first = m->flipped.begin() + static_cast<ptrdiff_t>(i * m->stride);
+        const auto rest  = static_cast<uint64_t>(m->flipped.end() - first);
+        m->flipped.erase(first, first + static_cast<ptrdiff_t>(std::min(m->stride, rest)));
     }
 }
 
 extern "C" void rt_rand_modes_truncate(rt_rand_modes* m, uint64_t n) {
-    if (n < m->flipped.size()) {
-        m->flipped.resize(n);
+    if (n * m->stride < m->flipped.size()) {
+        m->flipped.resize(n * m->stride);
     }
 }
 
@@ -106,7 +110,7 @@ extern "C" uint64_t rt_rand_flipped(const void* h, uint64_t queue, uint64_t i) {
     return i < m->flipped.size() ? m->flipped[i] : 0;
 }
 
-extern "C" void rt_rand_flip(void* h, uint64_t queue, uint64_t i, uint64_t flipped) {
+extern "C" void rt_rand_flip(void* h, uint64_t queue, uint64_t i, uint64_t flipped, uint64_t stride) {
     if (h == nullptr) {
         return;
     }
@@ -115,7 +119,7 @@ extern "C" void rt_rand_flip(void* h, uint64_t queue, uint64_t i, uint64_t flipp
         if (flipped == 0) {
             return;
         }
-        m = new rt_rand_modes;
+        m = new rt_rand_modes{ .stride = stride };
     }
     if (i >= m->flipped.size()) {
         if (flipped == 0) {

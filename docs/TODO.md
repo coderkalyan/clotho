@@ -364,7 +364,7 @@ milestones its shapes fall in:
   - [ ] **Constraints across objects** — a handle that a random variable selects in a
     constraint.
   - [ ] **`rand` dynamic arrays and queues** — no constraint reads their size, `foreach` or
-    elements; nested and structure elements have no modes.
+    elements, and a container inside another takes no `rand_mode` as a whole.
   - [ ] **`rand` associative arrays** — not accepted as random variables. `randc` members, and
     `std::randomize` constraints over a structure argument, are refused too.
   - [ ] **`rand real`** — a real-typed random variable.

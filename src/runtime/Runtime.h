@@ -1712,8 +1712,9 @@ void rt_rand_modes_free(void* h, uint64_t queue);
 // Whether element `i` of the container has the mode opposite to the array's, or, with `i`
 // UINT64_MAX, whether any does.
 uint64_t rt_rand_flipped(const void* h, uint64_t queue, uint64_t i);
-// Set that of element `i`, which the container has.
-void rt_rand_flip(void* h, uint64_t queue, uint64_t i, uint64_t flipped);
+// Set that of entry `i`, which the container has: it has `stride` of them to each of
+// its elements, which the operations on it keep together.
+void rt_rand_flip(void* h, uint64_t queue, uint64_t i, uint64_t flipped, uint64_t stride);
 // Every element has the array's mode again.
 void rt_rand_unflip(void* h, uint64_t queue);
 
