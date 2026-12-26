@@ -138,6 +138,11 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // signals are collected (the two-pass lowering below) it flows
             // through the ordinary signal_of path.
             const ValueSymbol& sym = expr.as<ValueExpressionBase>().symbol;
+            if (const auto it = earlier_args_.find(&sym); it != earlier_args_.end()) {
+                if (const auto* value = std::get_if<ir::Index>(&it->second)) {
+                    return *value;
+                }
+            }
             // An event is a plane-typed handle value (LRM 15.5.5), so it needs
             // no special case here: `e2 = e1` merges by copying the handle,
             // `e == null` is an identity compare, and passing one is a scalar
@@ -2611,6 +2616,17 @@ ir::Index Lowerer::packed_bit_index(const ElementSelectExpression& es, hir::Buil
 // symbol is one of the current function's locals, else a module Signal (which
 // a function may also reference directly). signal_of fails loudly if unknown.
 ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::SourceLoc l) {
+    // An earlier formal that a default argument value reads is the argument of the call
+    // being lowered, ahead of the frame, which in a recursive call holds the same symbol.
+    if (const auto it = earlier_args_.find(&vs); it != earlier_args_.end()) {
+        if (const auto* place = std::get_if<ir::Place>(&it->second)) {
+            return *place;
+        }
+        // A select or a method needs storage; lower_expr takes the value itself.
+        const ir::Place temp = make_arg_temp(lower_type(vs.getType()), b, l);
+        b.assign(temp, std::get<ir::Index>(it->second), l);
+        return temp;
+    }
     if (sva_sampled_) {
         // Inside a sampled assertion atom (LRM 16.5): an assertion expression
         // reads the value each variable held before this time step's updates,

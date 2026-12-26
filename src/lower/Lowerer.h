@@ -252,6 +252,12 @@ const slang::ast::SubroutineSymbol& called_subroutine(const slang::ast::CallExpr
 
 const slang::ast::ClassPropertySymbol* instance_class_prop(const Expression& e);
 
+// Whether `e` reads an earlier formal from a default argument value, or a member,
+// element or method result of one (NamedValueExpression::isEarlierArgument). The formal
+// is the callee's, so a scan of the code around the call cannot evaluate it there. What
+// is read through it is read as in the callee's body.
+bool reads_earlier_argument(const Expression& e);
+
 bool is_notified_container(const slang::ast::Type& ty);
 
 bool is_notified_aggregate(const slang::ast::Type& ty);
@@ -559,7 +565,8 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
     ankerl::unordered_dense::set<const slang::ast::Symbol*> seen;
 
     void enter(const SubroutineSymbol& sub, const CalleeScope& inner);
-    void take(const slang::ast::Symbol& sym);
+    // `earlier` says that a default argument value reads `sym` through an earlier formal.
+    void take(const slang::ast::Symbol& sym, bool earlier = false);
 
     void handle(const CallExpression& call);
     void handle(const slang::ast::NamedValueExpression& e);
@@ -7073,6 +7080,10 @@ private:
       "binding a dynamic array or queue to a fixed-size array formal, or a fixed-size array to an output "
       "or inout dynamic array or queue formal, is not supported";
 
+    // The earlier formals that a default argument value reads, each with its argument in the
+    // call being lowered: the value passed, or the storage that holds it (bind_earlier_args).
+    using EarlierArgs = ankerl::unordered_dense::map<const ValueSymbol*, ir::Operand>;
+
     // One output / inout argument's copy-back record: the caller temp holding the
     // formal's value, the actual to assign it to at completion, and the formal's type.
     struct CopyOutArg {
@@ -7082,6 +7093,7 @@ private:
         // this_object_ where the actual was built: a default one is evaluated in the
         // scope of the subroutine's declaration then and now (LRM 13.5.3).
         std::optional<ThisObject> this_object;
+        EarlierArgs               earlier_args;            // earlier_args_ there, likewise
         bool                      only_if_changed = false; // a container, assigned if it differs
     };
 
@@ -7091,6 +7103,15 @@ private:
                                              hir::Builder&                                b,
                                              ir::SourceLoc                                l,
                                              const std::optional<ThisObject>&             recv = std::nullopt);
+
+    // Makes the earlier formals that the default value of `formals[i]` reads stand for
+    // their arguments in the call, `args` being the operands of the arguments before it.
+    void bind_earlier_args(std::span<const FormalArgumentSymbol* const> formals,
+                           std::span<const Expression* const>           actuals,
+                           std::span<const ir::Operand>                 args,
+                           size_t                                       i,
+                           hir::Builder&                                b,
+                           ir::SourceLoc                                l);
 
     ir::Place agg_input_actual(const Expression& src, ir::Ref pty, hir::Builder& b, ir::SourceLoc l);
 
@@ -7671,6 +7692,9 @@ private:
     // (ThisObject is defined next to class Restore, ahead of the member-function
     // signatures that name it.)
     std::optional<ThisObject> this_object_;
+    // The earlier formals of the call whose default value is being lowered (value_lvalue).
+    // Scoped by Restore; empty outside such a default.
+    EarlierArgs earlier_args_;
     // Accumulates the declaration initializers (LRM 6.8) of the instance being lowered
     // into a run-once pre-init process owned by that instance. lower_instance closes
     // it (finalize_preinit) before descending into a child and at the end of the

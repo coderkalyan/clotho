@@ -2471,6 +2471,10 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
         const bool is_default =
           recv.has_value() && actuals[i] == formals[i]->getDefaultValue();
         const Restore<std::optional<ThisObject>> dflt(this_object_, is_default ? recv : this_object_);
+        const Restore<EarlierArgs>               earlier(earlier_args_);
+        if (actuals[i] == formals[i]->getDefaultValue()) {
+            bind_earlier_args(formals, actuals, args, i, b, l);
+        }
         const auto dir = formals[i]->direction;
         const slang::ast::Type* formal_ty = &formals[i]->getType();
         // A DPI open-array formal is an ordinary formal of its actual's type (LRM 35.6.1.1):
@@ -2544,7 +2548,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
                 const ir::Place temp = make_canonical_agg_temp(pty, b, l);
                 args.push_back(temp);
-                outs.push_back(CopyOutArg{ temp, &src, formal_ty, this_object_ });
+                outs.push_back(CopyOutArg{ temp, &src, formal_ty, this_object_, earlier_args_ });
                 continue;
             }
             // A slice is a legal whole-array actual (LRM 7.4.5): same element
@@ -2587,7 +2591,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 }
             }
             if (dir != slang::ast::ArgumentDirection::In) {
-                outs.push_back(CopyOutArg{ temp, &src, formal_ty, this_object_ });
+                outs.push_back(CopyOutArg{ temp, &src, formal_ty, this_object_, earlier_args_ });
             }
             args.push_back(temp);
             continue;
@@ -2642,8 +2646,8 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 // LRM 35.6.2: C's array is assigned on return, and waiters see a change. An
                 // assignment that could also create an associative entry is always made.
                 // TODO: #448, an assignment of an equal array wakes them.
-                outs.push_back(
-                  CopyOutArg{ temp, &src, formal_ty, this_object_, caller_copies && !selects_entry(src) });
+                outs.push_back(CopyOutArg{
+                  temp, &src, formal_ty, this_object_, earlier_args_, caller_copies && !selects_entry(src) });
                 continue;
             }
             args.push_back(lower_lvalue(src, b, Access::Write));
@@ -2682,9 +2686,47 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             b.assign(temp, in, l);
         }
         args.push_back(temp);
-        outs.push_back(CopyOutArg{ temp, actual, &formals[i]->getType(), this_object_ });
+        outs.push_back(CopyOutArg{ temp, actual, &formals[i]->getType(), this_object_, earlier_args_ });
     }
     return args;
+}
+
+// A default argument value that reads an earlier formal is illegal (LRM 13.5.3), and
+// accepted with a warning: it reads the value of that argument in this call, in the type of
+// the formal, and the actual is not evaluated again. A `ref` formal stands for the variable
+// that was passed, and a value that is passed as it is stands for itself. What is passed by
+// pointer, and a string, is copied to a temp, so that the default reads the value as passed
+// (a bounded queue formal truncates, 7.10.5) whatever is written in between.
+void Lowerer::bind_earlier_args(std::span<const FormalArgumentSymbol* const> formals,
+                                std::span<const Expression* const>           actuals,
+                                std::span<const ir::Operand>                 args,
+                                size_t                                       i,
+                                hir::Builder&                                b,
+                                ir::SourceLoc                                l) {
+    slang::SmallVector<std::pair<const FormalArgumentSymbol*, size_t>, 2> read;
+    FormalArgumentSymbol::findEarlierReferences(formals, i, read);
+    for (const auto& [formal, j] : read) {
+        if (formals[j]->direction == slang::ast::ArgumentDirection::Ref) {
+            earlier_args_.insert_or_assign(formal, std::get<ir::Place>(args[j]));
+            continue;
+        }
+        // A DPI open-array formal has its actual's type (build_call_args).
+        const slang::ast::Type& type = formals[j]->getType();
+        const ir::Ref           ty   = lower_type(
+          type.getCanonicalType().kind == SymbolKind::DPIOpenArrayType ? *argument_source(*actuals[j]).type : type);
+        const auto* value = std::get_if<ir::Index>(&args[j]);
+        if (value != nullptr && !is_string_ref(ty)) {
+            earlier_args_.insert_or_assign(formal, *value);
+            continue;
+        }
+        const ir::Place temp = is_agg_abi_ref(ty) ? make_canonical_agg_temp(ty, b, l) : make_arg_temp(ty, b, l);
+        if (value != nullptr) {
+            b.assign(temp, *value, l);
+        } else {
+            emit_place_copy(temp, std::get<ir::Place>(args[j]), ty, b, l);
+        }
+        earlier_args_.insert_or_assign(formal, temp);
+    }
 }
 
 // A non-lvalue aggregate actual bound to an `input` formal, as the pointer
@@ -2799,6 +2841,7 @@ bool Lowerer::import_may_take_storage(std::span<const FormalArgumentSymbol* cons
 void Lowerer::emit_call_copyouts(const std::vector<CopyOutArg>& outs, hir::Builder& b, ir::SourceLoc l) {
     for (const CopyOutArg& oc : outs) {
         const Restore<std::optional<ThisObject>> scope(this_object_, oc.this_object);
+        const Restore<EarlierArgs>               earlier(earlier_args_, oc.earlier_args);
         const AssignTarget                       target = bind_target(*oc.actual, b);
         if (!oc.only_if_changed) {
             write_target_from(target, oc.temp, *oc.formal_ty, b, l);
