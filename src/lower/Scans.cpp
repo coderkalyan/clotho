@@ -1725,7 +1725,10 @@ void SensitivityCollector::handle(const CallExpression& c) {
         receiver->visit(*this);
     }
     for (const Expression* arg : c.arguments()) {
+        const Expression* const outer = enclosing_call;
+        enclosing_call                = outer != nullptr ? outer : &c;
         arg->visit(*this);
+        enclosing_call = outer;
     }
     if (c.isSystemCall()) {
         // An array method's `with` clause (LRM 7.12) is read by the call. Its iterator is
@@ -2154,8 +2157,12 @@ void SensitivityCollector::handle(const MemberAccessExpression& ma) {
             read_object(ma.value());
             return;
         }
-        if (level_waited_prop(ma) != nullptr && !unnameable(ma.value()) && !reads_earlier_argument(ma)) {
-            (in_inner_expression ? inner_props : handles.props).push_back(&ma);
+        if (level_waited_prop(ma) != nullptr) {
+            if (reads_earlier_argument(ma)) {
+                unwatched_default = enclosing_call;
+            } else if (!unnameable(ma.value())) {
+                (in_inner_expression ? inner_props : handles.props).push_back(&ma);
+            }
         }
     }
     visitDefault(ma);
@@ -2873,7 +2880,9 @@ void LocalRefDetector::check(const slang::ast::ValueSymbol& sym) {
 }
 
 void LocalRefDetector::handle(const NamedValueExpression& nv) {
-    check(nv.symbol);
+    if (!nv.isEarlierArgument) {
+        check(nv.symbol);
+    }
 }
 
 void LocalRefDetector::handle(const HierarchicalValueExpression& hv) {
@@ -2985,7 +2994,9 @@ void ForkCaptureDetector::check(const slang::ast::ValueSymbol& sym) {
 }
 
 void ForkCaptureDetector::handle(const NamedValueExpression& nv) {
-    check(nv.symbol);
+    if (!nv.isEarlierArgument) {
+        check(nv.symbol);
+    }
 }
 
 void ForkCaptureDetector::handle(const HierarchicalValueExpression& hv) {

@@ -4656,8 +4656,9 @@ default. 13.5.3 calls `task t2 (output o = b)` "illegal, b cannot be resolved".
 Ruled by the LRM judges (Inferred; the second point is Text).
 
 Deviation from the second point, decided by the maintainer (#1161): stock uvm-core computes the
-default of `verbosity` from `severity`. A name that does not resolve in the containing scope and is a
-formal declared before this one is that formal, with a warning. It reads the value of that argument
+default of `verbosity` from `severity`. A name that the containing scopes do not declare, and that is a
+formal declared before this one, is that formal, with a warning. A name that they declare only later
+is used before its declaration (6.21) and stays the error. It reads the value of that argument
 in the call, converted to the formal's type, and the actual is evaluated once; a `ref` formal is the
 variable that was passed. An `output` formal has no value yet, and a write or a non-`const ref` pass
 would change the argument, so those stay errors, as do a later formal, the formal itself and a local.

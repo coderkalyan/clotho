@@ -1130,6 +1130,33 @@ TEST_CASE("cli: a library file does not rename the variables of the design's own
     CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit_1 \$end\n\$var integer 32 \S+ h \$end)")));
 }
 
+// The shape of uvm_report's `verbosity` in a package function and in a class method, through
+// the driver, which makes errors of some warnings.
+TEST_CASE("cli: a default that reads an earlier formal runs, with a warning on stderr") {
+    const Scratch  s;
+    const fs::path top =
+      s.write("t.sv",
+              "package p;\n"
+              "  function automatic int f(int severity, int verbosity = (severity == 1) ? 10 : 20);\n"
+              "    return verbosity;\n"
+              "  endfunction\n"
+              "  class C;\n"
+              "    function int m(int severity, int verbosity = (severity == 1) ? 10 : 20);\n"
+              "      return verbosity;\n"
+              "    endfunction\n"
+              "  endclass\n"
+              "endpackage\n"
+              "module t;\n"
+              "  import p::*;\n"
+              "  C c = new;\n"
+              "  initial $display(\"%0d %0d %0d %0d\", f(1), f(2), c.m(1), c.m(2));\n"
+              "endmodule\n");
+    const Result r = s.run(std::format("run \"{}\"", top.string()));
+    CHECK_MESSAGE(r.code == 0, r.err);
+    CHECK(r.out == "10 20 10 20\n");
+    CHECK(contains(r.err, "warning: a default argument cannot see the earlier formal 'severity'"));
+}
+
 TEST_CASE("cli: --libmap assigns sources to libraries and -L orders the lookup") {
     const Scratch s;
     s.write("la/leaf.sv", "module leaf; initial $display(\"leaf from la\"); endmodule\n");

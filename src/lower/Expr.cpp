@@ -138,8 +138,8 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // signals are collected (the two-pass lowering below) it flows
             // through the ordinary signal_of path.
             const ValueSymbol& sym = expr.as<ValueExpressionBase>().symbol;
-            if (const auto it = earlier_args_.find(&sym); it != earlier_args_.end()) {
-                if (const auto* value = std::get_if<ir::Index>(&it->second)) {
+            if (const ir::Operand* arg = earlier_arg(sym)) {
+                if (const auto* value = std::get_if<ir::Index>(arg)) {
                     return *value;
                 }
             }
@@ -175,9 +175,10 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // subroutine is called on (LRM 8.11, 13.5.3), which the caller's frame
             // does not hold. slang binds it to a `this` it declares itself: the
             // subroutine's, or the class's for a default on an `extern` prototype.
-            if (this_object_ && this_object_->names_this && sym.kind == SymbolKind::Variable && sym.name == "this" &&
+            if (default_scope_.this_object && default_scope_.this_object->names_this &&
+                sym.kind == SymbolKind::Variable && sym.name == "this" &&
                 sym.as<VariableSymbol>().flags.has(slang::ast::VariableFlags::CompilerGenerated)) {
-                return this_object_->handle;
+                return default_scope_.this_object->handle;
             }
             return b.load(value_lvalue(sym, b, l), l);
         }
@@ -2618,13 +2619,13 @@ ir::Index Lowerer::packed_bit_index(const ElementSelectExpression& es, hir::Buil
 ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::SourceLoc l) {
     // An earlier formal that a default argument value reads is the argument of the call
     // being lowered, ahead of the frame, which in a recursive call holds the same symbol.
-    if (const auto it = earlier_args_.find(&vs); it != earlier_args_.end()) {
-        if (const auto* place = std::get_if<ir::Place>(&it->second)) {
+    if (const ir::Operand* arg = earlier_arg(vs)) {
+        if (const auto* place = std::get_if<ir::Place>(arg)) {
             return *place;
         }
         // A select or a method needs storage; lower_expr takes the value itself.
         const ir::Place temp = make_arg_temp(lower_type(vs.getType()), b, l);
-        b.assign(temp, std::get<ir::Index>(it->second), l);
+        b.assign(temp, std::get<ir::Index>(*arg), l);
         return temp;
     }
     if (sva_sampled_) {
@@ -2645,12 +2646,13 @@ ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::Sour
             return b.signal(declare_static_prop(*prop), l);
         }
     }
-    if (this_object_) {
+    if (default_scope_.this_object) {
         if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
             // A bare property reference in a default argument value or a property
             // initializer belongs to that context's object (current_object), ahead of
             // the frame path below, whose `this` is the enclosing method's.
-            return class_member_lvalue(this_object_->handle, *prop, this_object_->cls, b, l);
+            return class_member_lvalue(
+              default_scope_.this_object->handle, *prop, default_scope_.this_object->cls, b, l);
         }
     }
     if (fn_ctx_ != nullptr) {
