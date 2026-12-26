@@ -86,6 +86,7 @@
 
 mod budget;
 mod bytes;
+mod cache;
 mod evaluate;
 mod join;
 mod model;

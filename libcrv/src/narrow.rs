@@ -232,6 +232,11 @@ impl Narrowed {
         Some(narrowed)
     }
 
+    /// The number of expressions.
+    pub(crate) fn len(&self) -> usize {
+        self.graph.expressions.len()
+    }
+
     /// [`within`](Self::within) the whole model.
     #[cfg(test)]
     pub(crate) fn new(

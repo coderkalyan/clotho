@@ -257,6 +257,12 @@ fn split_problems_have_the_solutions_of_the_whole() {
                 (Err(SolveError::LimitReached), Some(solutions)) if solutions.is_empty() => {}
                 _ => panic!("{result:?} where {expected:?}\n{description}"),
             }
+            // Neither a kept join nor its absence changes the result.
+            let (mut fresh, ids) = solver_of(&sides);
+            fresh.keep_at_most(0);
+            let call_parts = parts(&sides, ids, &problem.enabled);
+            assert_eq!(call(&mut fresh, &call_parts, draw), result, "{description}");
+            assert_eq!(call(&mut fresh, &call_parts, draw), result, "{description}");
         }
     });
     let [invalid, disabled] = [invalid, disabled].map(|sides| sides.map(AtomicUsize::into_inner));
@@ -417,6 +423,51 @@ fn a_link_to_a_later_variable_of_the_same_part_panics() {
         call(&mut solver, &[part], 0).unwrap();
     }));
     assert!(called.is_err());
+}
+
+/// The joins of the same models and links are one, and those that the limit drops are
+/// made again.
+#[test]
+fn joins_are_kept_within_the_limit() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(8)).expr();
+    let y = m.variable(width(8)).expr();
+    let below = m.less(x, y);
+    let block = m.block();
+    m.constraint(block, below);
+    let mut solver = Solver::new();
+    let id = solver.add(m.finish());
+    let values = [Value::Random; 2];
+    let links = [0, 1].map(|variable| {
+        [Link {
+            variable,
+            part: 0,
+            other: variable,
+        }]
+    });
+    let call_parts = |links| {
+        let part = |links| Part {
+            model: id,
+            values: &values,
+            enabled: &[true],
+            links,
+        };
+        [part(&[]), part(links)]
+    };
+    for (links, kept) in links.iter().chain(&links).zip([1, 2, 2, 2]) {
+        call(&mut solver, &call_parts(links), 0).unwrap();
+        assert_eq!(solver.kept(), kept);
+    }
+    // A new join beyond the limit leaves only itself, and one that was dropped is
+    // made again with the same result.
+    let both = [links[0][0], links[1][0]];
+    let before = call(&mut solver, &call_parts(&links[0]), 0);
+    solver.keep_at_most(0);
+    for links in [&both[..], &links[0]] {
+        let result = call(&mut solver, &call_parts(links), 0);
+        assert_eq!(solver.kept(), 1);
+        assert!(links.len() == 2 || result == before);
+    }
 }
 
 #[test]
