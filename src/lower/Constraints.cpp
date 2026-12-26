@@ -152,6 +152,7 @@ public:
         const slang::ast::ClassPropertySymbol* prop;
         Lowerer::TempCell                      held; // the handle when the call runs, or null
         Term                                   in_call;
+        std::vector<int32_t>                   loops; // those of `handle` (InputKey)
     };
     const std::vector<Member>& members_read() const { return members_; }
 
@@ -251,7 +252,8 @@ public:
         }
         // A loop variable of an unrolled foreach is a constant, in either builder.
         if (!loops_.empty() && e.type->isIntegral()) {
-            if (const slang::ConstantValue value = fold(e); value.isInteger()) {
+            if (const slang::ConstantValue value = constant_of(e);
+                value.isInteger() && !value.integer().hasUnknown()) {
                 return b.constant(l_.svint_to_ref(value.integer(), l_.lower_type(*e.type)), l_.loc(e));
             }
         }
@@ -262,10 +264,14 @@ public:
             return scratch->load(array_stand_in(*what, *e.type, l_.loc(e)), l_.loc(e));
         }
         if (!reads_random(e)) {
-            if (fold(e)) {
+            const uint32_t width = e.type->getBitWidth();
+            if (const slang::ConstantValue value = constant_of(e)) {
+                if (value.isInteger() && value.integer().hasUnknown()) {
+                    check_width(width, e);
+                    return stand_in(error(width), l_.make_int_type(width, e.type->isFourState()), l_.loc(e));
+                }
                 return std::nullopt;
             }
-            const uint32_t width = e.type->getBitWidth();
             return stand_in(new_input(e, width), l_.make_int_type(width, e.type->isFourState()), l_.loc(e));
         }
         // The connectives are nodes of the model wherever a random variable is below
@@ -358,8 +364,12 @@ private:
     }
 
     Term new_input(const Expression& e, uint32_t width) {
+        const auto [it, fresh] = inputs_.try_emplace(key_of(e, 0));
+        if (!fresh) {
+            return it->second;
+        }
         check_width(width, e);
-        const Term          t      = new_variable(width);
+        const Term          t      = it->second = new_variable(width);
         const uint32_t      number = variables_ - 1;
         const ir::SourceLoc l      = l_.loc(e);
         out_.open_region();
@@ -639,7 +649,7 @@ private:
         for (size_t m = 0; m < members_.size(); ++m) {
             const auto* other = members_[m].handle->as_if<slang::ast::ValueExpressionBase>();
             if (members_[m].prop == &prop &&
-                (members_[m].handle == &read.value() ||
+                ((members_[m].handle == &read.value() && members_[m].loops == key_of(read.value(), 0).loops) ||
                  (handle != nullptr && other != nullptr && &handle->symbol == &other->symbol))) {
                 return StandIn{ .prop  = static_cast<uint32_t>(args_->size() + m),
                                 .state = &read,
@@ -658,7 +668,8 @@ private:
         const ir::Index in = out_.rand_query(ir::RandOp::InCall, args, l_.make_int_type(64, false), l);
         give(number, out_.binary(hir::Inst::Tag::Ne, in, word(0, l), l), l);
         out_.attempt(out_.close_region(), l);
-        members_.push_back({ .handle = &read.value(), .prop = &prop, .held = held, .in_call = t });
+        members_.push_back(
+          { .handle = &read.value(), .prop = &prop, .held = held, .in_call = t, .loops = key_of(read.value(), 0).loops });
         vars.emplace_back();
         return StandIn{ .prop = static_cast<uint32_t>(vars.size() - 1), .state = &read, .same = t };
     }
@@ -753,6 +764,27 @@ private:
         e.visit(scan);
         return found;
     }
+
+    // The value of `e` if it is the same in every call and can be computed here. An
+    // element that an index does not reach is an evaluation error (LRM 18.5.7.1), which
+    // slang folds to the default of the element type, so a select of an unpacked array
+    // is left to the call. x or z bits in the value are such an error too (18.3).
+    slang::ConstantValue constant_of(const Expression& e) {
+        bool selects = false;
+        auto scan    = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              selects |= n.value().type->isUnpackedArray();
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::RangeSelectExpression& n) {
+              selects |= n.value().type->isUnpackedArray();
+              v.visitDefault(n);
+          });
+        e.visit(scan);
+        return selects ? slang::ConstantValue() : fold(e);
+    }
+    // A node that no call gives a value: an evaluation error.
+    Term error(uint32_t width) { return new_variable(width); }
 
     slang::ConstantValue fold(const Expression& e) {
         const slang::ast::ASTContext context(*l_.scope_, slang::ast::LookupLocation::max);
@@ -897,8 +929,8 @@ private:
         }
         const uint32_t width = e.type->getBitWidth();
         check_width(width, e);
-        if (const slang::ConstantValue value = fold(e); value.isInteger()) {
-            return constant(width, *value.integer().getRawPtr());
+        if (const slang::ConstantValue value = constant_of(e); value.isInteger()) {
+            return value.integer().hasUnknown() ? error(width) : constant(width, *value.integer().getRawPtr());
         }
         if (const auto* c = e.as_if<slang::ast::ConditionalExpression>(); c != nullptr && reads_random(e)) {
             if (c->conditions.size() != 1 || c->conditions[0].pattern != nullptr) {
@@ -1329,9 +1361,31 @@ private:
         return state_element(what, ordinal, width);
     }
 
+    // What an input is the value of: an expression, as far as the loop variables in it
+    // tell the iterations of a `foreach` apart.
+    struct InputKey {
+        const Expression*    expr    = nullptr;
+        uint32_t             element = 0;
+        std::vector<int32_t> loops;
+
+        auto operator<=>(const InputKey&) const = default;
+    };
+    InputKey key_of(const Expression& e, uint32_t element) const {
+        InputKey key{ .expr = &e, .element = element, .loops = {} };
+        if (!loops_.empty()) {
+            auto scan = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) {
+                if (const auto it = loops_.find(&n.symbol); it != loops_.end()) {
+                    key.loops.push_back(it->second);
+                }
+            });
+            e.visit(scan);
+        }
+        return key;
+    }
+
     // The input that holds element `ordinal` of the value that `what.state` reads.
     Term state_element(const StandIn& what, uint32_t ordinal, uint32_t width) {
-        const auto [it, fresh] = state_elements_.try_emplace({ what.state, ordinal });
+        const auto [it, fresh] = state_elements_.try_emplace(key_of(*what.state, ordinal));
         if (fresh) {
             const ir::SourceLoc l = l_.loc(*what.state);
             it->second            = new_variable(width);
@@ -1911,7 +1965,8 @@ private:
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> prop_index_;
     std::vector<StandIn>                                              standins_;
     // The inputs that stand for elements of arrays that are not random.
-    std::map<std::pair<const Expression*, uint32_t>, Term> state_elements_;
+    std::map<InputKey, Term> state_elements_;
+    std::map<InputKey, Term> inputs_;
     // The loop variables of the foreach constraints being unrolled.
     std::map<const slang::ast::ValueSymbol*, int32_t> loops_;
     // The source extent and block name of each constraint, in the order they were made.
@@ -2220,14 +2275,9 @@ ir::Index Lowerer::lower_constraint_mode_call(const CallExpression& call, hir::B
         internal_error("internal: a constraint_mode call that does not name a constraint block");
     }
     const bool shared = block->flags.has(slang::ast::ConstraintBlockFlags::Static);
-    // slang keeps no syntax for this argument, so the class scope is read from its text.
-    const slang::SourceManager* sm    = scope_->getCompilation().getSourceManager();
-    const slang::SourceLocation start = sm->getFullyOriginalLoc(target.sourceRange.start());
-    const slang::SourceLocation end   = sm->getFullyOriginalLoc(target.sourceRange.end());
-    const bool                  scoped =
-      start.buffer() == end.buffer() && end.offset() > start.offset() &&
-      sm->getSourceText(start.buffer()).substr(start.offset(), end.offset() - start.offset()).find("::") !=
-        std::string_view::npos;
+    // `A::c` and `super.c` are a class's block; `h.c` and a bare `c` are the one that
+    // the object has under that name.
+    const bool scoped = call.namesClassReceiver;
     const ir::Ref u64    = make_int_type(64, false);
     const auto    number = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
     const auto    result = [&](ir::Index v) { return b.convert(v, lower_type(*call.type), call.type->isSigned(), l); };
@@ -2243,7 +2293,7 @@ ir::Index Lowerer::lower_constraint_mode_call(const CallExpression& call, hir::B
     }
     ir::Index                    self{};
     const slang::ast::ClassType* clt = nullptr;
-    if (const auto* member = target.as_if<slang::ast::MemberAccessExpression>()) {
+    if (const auto* member = scoped ? nullptr : target.as_if<slang::ast::MemberAccessExpression>()) {
         self = lower_expr(member->value(), b);
         clt  = &member->value().type->getCanonicalType().as<slang::ast::ClassType>();
     } else {
