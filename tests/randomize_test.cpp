@@ -180,6 +180,32 @@ TEST_CASE("an invalid constraint is reported with its block and item") {
     CHECK(run.err.find("x % n == 0;") != std::string::npos);
     CHECK(run.err.find("block 'none'") == std::string::npos);
 }
+
+// A null handle that a false side of `||` does not discard is an evaluation error of its block
+// (LRM 18.5.12): the call returns 0, and the report names the block and the item.
+TEST_CASE("a null handle that a false side of || does not discard is reported with its block") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class H;
+                int v = 1;
+            endclass
+            class C;
+                rand bit [3:0] y;
+                H h;
+                bit t = 0;
+                constraint guard { (h.v == 1) || t; }
+            endclass
+            initial begin
+                automatic C c = new();
+                c.y = 7;
+                $display("%0d %0d", c.randomize(), c.y);
+            end
+        endmodule
+    )");
+    CHECK(run.out == "0 7\n");
+    CHECK(run.err.find("block 'guard' of class C cannot be evaluated") != std::string::npos);
+    CHECK(run.err.find("(h.v == 1) || t;") != std::string::npos);
+}
 #endif
 
 // Clotho's choice (the LRM does not say): a division by a random zero that a connective
