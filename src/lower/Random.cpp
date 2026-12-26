@@ -3015,6 +3015,12 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
         cur_range_ = call.sourceRange;
         illegal("rand_mode() query only accepts singular variables (LRM 18.8)");
     }
+    // TODO: rand_mode on a SUBELEMENT of a rand property (LRM 18.8) — it needs a
+    // per-element enable, not one bit per property. An element refers to its array's
+    // symbol, so it is told apart here.
+    if (target.kind == ExpressionKind::ElementSelect || target.kind == ExpressionKind::RangeSelect) {
+        unsupported("rand_mode is supported on a whole rand property only");
+    }
     const slang::ast::Symbol* sym    = target.getSymbolReference();
     const auto*               prop   = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
     const bool                shared = prop != nullptr && prop->lifetime == slang::ast::VariableLifetime::Static;
@@ -3041,8 +3047,6 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
     }
     const auto it = sym != nullptr ? rand_ordinal_.find(sym) : rand_ordinal_.end();
     if (it == rand_ordinal_.end() || shared) {
-        // TODO: rand_mode on a SUBELEMENT of a rand property (LRM 18.8) — it
-        // needs a per-element enable, not one bit per property.
         unsupported("rand_mode is supported on a whole rand property only");
     }
     const uint32_t               ordinal = it->second;

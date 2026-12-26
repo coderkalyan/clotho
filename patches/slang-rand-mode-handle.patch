@@ -1,0 +1,29 @@
+`rand_mode` on a `rand` or `randc` handle (IEEE 1800-2023 18.8).
+
+The mode of a random variable that is a handle belongs to the variable, so
+`h.rand_mode(on)` and `h.rand_mode()` are the forms of the variable `h` and leave
+the random variables of the object alone. A member access on a class looks up the
+built-in `rand_mode` method of the class first, which acts on the whole object and
+takes an argument. On a handle that is not random it still does.
+
+diff --git a/source/ast/expressions/SelectExpressions.cpp b/source/ast/expressions/SelectExpressions.cpp
+--- a/source/ast/expressions/SelectExpressions.cpp
++++ b/source/ast/expressions/SelectExpressions.cpp
+@@ -930,6 +930,17 @@
+             if (auto base = ct.getBaseClass(); base && base->isError())
+                 return badExpr(comp, &expr);
+ 
++            // On a random handle rand_mode is that of the variable which holds the
++            // handle, ahead of the built-in method of the object's class (18.8).
++            if (selector.name == "rand_mode"sv) {
++                if (auto sym = expr.getSymbolReference(); sym && sym->getRandMode() != RandMode::None) {
++                    if (auto result = tryBindSpecialMethod(comp, expr, selector, invocation,
++                                                           withClause, context)) {
++                        return *result;
++                    }
++                }
++            }
++
+             scope = &ct;
+             break;
+         }
