@@ -1038,3 +1038,196 @@ fn a_candidate_that_is_rarely_completable_is_kept_only_if_it_is() {
         }
     }
 }
+
+/// Whether every draw of the model is marked as approximate.
+fn is_marked(model: ModelBuilder) -> bool {
+    let model = model.finish().unwrap();
+    let (values, enabled) = call(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut generator = SplitMix64(19);
+    let mut random = move || generator.next();
+    (0..50).all(|_| {
+        solver
+            .solve(request, &mut random)
+            .unwrap()
+            .unwrap()
+            .approximate
+    })
+}
+
+/// `0 := 1, 1 := 3`.
+fn one_to_three(m: &mut ModelBuilder) -> [DistItem; 2] {
+    let (first, second) = (number(m, 4, 1), number(m, 4, 3));
+    two_items(m, first, second)
+}
+
+/// A `disable soft` finds nothing in a disabled block, and does not fail for it.
+#[test]
+fn disabling_a_soft_constraint_of_a_disabled_block_does_nothing() {
+    let mut m = ModelBuilder::new();
+    let (on, off) = (m.block(), m.block());
+    let c = m.variable(Width::BOOLEAN);
+    m.soft(off, None, c.expr());
+    m.disable_soft(on, None, &[c]);
+    let mut solver = One::new(m.finish().unwrap());
+    let request = Request {
+        values: &[Value::Random],
+        enabled: &[true, false],
+    };
+    let mut generator = SplitMix64(2);
+    let mut random = move || generator.next();
+    assert!(solver.solve(request, &mut random).unwrap().is_some());
+}
+
+/// A distribution whose weights cannot act yet does not decide its expression before
+/// another one that can has chosen: `solve x before g; if (g) x dist {0 := 1, 1 := 9};
+/// x dist {0 := 1, 1 := 3}`, and the same with the second on `y == x`.
+#[test]
+fn a_waiting_distribution_leaves_the_others_their_weights() {
+    for swapped in [false, true] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let [x, g] = [(); 2].map(|()| m.variable(Width::BOOLEAN));
+        let (first, second) = (one_to_nine(&mut m), one_to_three(&mut m));
+        let mut dists = [(Some(g.expr()), first), (None, second)];
+        if swapped {
+            dists.reverse();
+        }
+        for (guard, items) in dists {
+            m.dist(block, guard, x.expr(), &items);
+        }
+        m.solve_before(block, &[x], &[g]);
+        check_probabilities(m, &[0], &[(&[0], 0.25), (&[1], 0.75)]);
+    }
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let [x, y, g] = [(); 3].map(|()| m.variable(Width::BOOLEAN));
+    let equal = m.equal(x.expr(), y.expr());
+    m.constraint(block, equal);
+    let (first, second) = (one_to_nine(&mut m), one_to_three(&mut m));
+    m.dist(block, Some(g.expr()), x.expr(), &first);
+    m.dist(block, None, y.expr(), &second);
+    m.solve_before(block, &[x, y], &[g]);
+    check_probabilities(m, &[1], &[(&[0], 0.25), (&[1], 0.75)]);
+}
+
+/// A distribution that a constraint links with the condition of another acts before
+/// the condition is drawn: `y == g; if (g) x dist {0 := 1, 1 := 9}; y dist {0 := 1, 1
+/// := 9}`, and the same through a weight.
+#[test]
+fn a_link_through_a_constraint_orders_distributions() {
+    for swapped in [false, true] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let [g, y, x] = [(); 3].map(|()| m.variable(Width::BOOLEAN).expr());
+        let equal = m.equal(y, g);
+        m.constraint(block, equal);
+        let items = one_to_nine(&mut m);
+        let mut dists = [(Some(g), x), (None, y)];
+        if swapped {
+            dists.reverse();
+        }
+        for (guard, expr) in dists {
+            m.dist(block, guard, expr, &items);
+        }
+        check_probabilities(m, &[1], &[(&[0], 0.1), (&[1], 0.9)]);
+    }
+    // `y != w[0]; x dist {0 := w, 1 := 1}; y dist {0 := 9, 1 := 1}`
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let w = m.variable(width(2)).expr();
+    let [y, x] = [(); 2].map(|()| m.variable(Width::BOOLEAN).expr());
+    let low = m.truncate(w, Width::BOOLEAN);
+    let differs = m.not_equal(y, low);
+    m.constraint(block, differs);
+    let one = number(&mut m, 1, 1);
+    let items = two_items(&mut m, w, one);
+    m.dist(block, None, x, &items);
+    let (nine, light) = (number(&mut m, 4, 9), number(&mut m, 4, 1));
+    let items = two_items(&mut m, nine, light);
+    m.dist(block, None, y, &items);
+    check_probabilities(m, &[1], &[(&[0], 0.9), (&[1], 0.1)]);
+}
+
+/// A weight that is chosen in the step of the expression has its value when the
+/// weights act, also where the condition is solved later: `solve x, v before g; x < 3;
+/// g == (x != 0); if (g) x dist {1 := v, 2 := 1}`.
+#[test]
+fn a_weight_of_the_same_step_does_not_wait_for_a_later_condition() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let x = m.variable(width(2));
+    let v = m.variable(width(2));
+    let g = m.variable(Width::BOOLEAN);
+    let [zero, one, two, three] = [0, 1, 2, 3].map(|value| number(&mut m, 2, value));
+    let below = m.less(x.expr(), three);
+    m.constraint(block, below);
+    let nonzero = m.not_equal(x.expr(), zero);
+    let equal = m.equal(g.expr(), nonzero);
+    m.constraint(block, equal);
+    let items = [item(one, v.expr()), item(two, one)];
+    m.dist(block, Some(g.expr()), x.expr(), &items);
+    m.solve_before(block, &[x, v], &[g]);
+    // `x` is 0 in 4 of the 11 solutions without the weights. In the others `v` is 0
+    // with 1/7 and each other value with 2/7.
+    let taken = 7.0 / 11.0 * 2.0 / 7.0 * (1.0 / 2.0 + 2.0 / 3.0 + 3.0 / 4.0);
+    let expected: [(&[u64], f64); 3] = [
+        (&[0], 4.0 / 11.0),
+        (&[1], taken),
+        (&[2], 7.0 / 11.0 - taken),
+    ];
+    check_probabilities(m, &[0], &expected);
+}
+
+/// Where the probabilities cannot be given, the call says so: weights that use each
+/// other's expressions, and a soft distribution under a `disable soft` whose condition
+/// can be undefined.
+#[test]
+fn weights_that_cannot_be_met_are_marked() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let [x, y] = [(); 2].map(|()| m.variable(width(2)).expr());
+    let [zero, one] = [0, 1].map(|value| number(&mut m, 2, value));
+    m.dist(block, None, x, &[item(zero, y), item(one, one)]);
+    m.dist(block, None, y, &[item(zero, x), item(one, one)]);
+    assert!(is_marked(m));
+
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let x = m.variable(Width::BOOLEAN);
+    let d = m.variable(width(2)).expr();
+    let items = one_to_nine(&mut m);
+    m.soft_dist(block, None, x.expr(), &items);
+    let one = number(&mut m, 2, 1);
+    let quotient = m.divide_unsigned(one, d);
+    let guard = m.equal(quotient, one);
+    m.disable_soft(block, Some(guard), &[x]);
+    assert!(is_marked(m));
+}
+
+/// A weight that the constraints give one value does not count as solved after the
+/// expression, so the condition that is drawn first stays uniform: `w == 1; if (g) x
+/// dist {0 := w, 1 := 7}`.
+#[test]
+fn a_decided_weight_beside_a_drawn_condition_keeps_it_uniform() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let [x, g] = [(); 2].map(|()| m.variable(Width::BOOLEAN).expr());
+    let w = m.variable(width(3)).expr();
+    let [one, seven] = [1, 7].map(|value| number(&mut m, 3, value));
+    let equal = m.equal(w, one);
+    m.constraint(block, equal);
+    let items = two_items(&mut m, w, seven);
+    m.dist(block, Some(g), x, &items);
+    let expected: [(&[u64], f64); 4] = [
+        (&[0, 0], 0.25),
+        (&[0, 1], 0.25),
+        (&[1, 0], 0.5 / 8.0),
+        (&[1, 1], 0.5 * 7.0 / 8.0),
+    ];
+    check_probabilities(m, &[1, 0], &expected);
+}

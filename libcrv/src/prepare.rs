@@ -194,7 +194,12 @@ impl Layout {
             .filter(|(_, disable)| request.enabled[disable.block.index()])
             .map(|(at, disable)| {
                 let mut mentions = Vec::new();
-                soft::mentioned(model, disable, |id| mentions.push(id));
+                // A constraint of a disabled block is not there to be discarded.
+                soft::mentioned(model, disable, |id| {
+                    if request.enabled[model.block(id).index()] {
+                        mentions.push(id);
+                    }
+                });
                 (at, mentions)
             })
             .collect();
@@ -602,6 +607,16 @@ impl Open {
             Ok(choices) => choices,
             Err(InvalidConstraint(constraint)) => return Prepared::InvalidWeight(constraint),
         };
+        // Under a `disable soft` whose condition can be undefined, the condition of
+        // a soft distribution cannot say when exactly its weights apply.
+        let unsure = choices.iter().any(|choice| {
+            let guard = model.dist(choice.constraint).guard;
+            model.is_soft(choice.constraint)
+                && guard.is_some_and(|guard| model.can_be_undefined(guard))
+        });
+        if unsure {
+            inexact.mark(Inexact::WEIGHTS);
+        }
         // What drawing asks about, beside what the constraints need.
         let links = steps::links(model, &choices);
         let mut work = Budget::new(DRAW_LIMIT);

@@ -692,6 +692,31 @@ impl Model {
             .all(|(expr, _)| results[expr.index()] == Some(1))
     }
 
+    /// Whether `expr` divides by what may be 0 or reads past the end of a table.
+    pub(crate) fn can_be_undefined(&self, expr: Expr) -> bool {
+        use BinaryOperator::{DivideSigned, DivideUnsigned, RemainderSigned, RemainderUnsigned};
+        let mut seen = HashSet::new();
+        let mut left = vec![expr];
+        while let Some(expr) = left.pop() {
+            if !seen.insert(expr.index()) {
+                continue;
+            }
+            let node = self.node(expr);
+            match *node {
+                Node::Binary {
+                    operator: DivideUnsigned | DivideSigned | RemainderUnsigned | RemainderSigned,
+                    right,
+                    ..
+                } if !matches!(*self.node(right), Node::Constant(value) if value != 0) => {
+                    return true;
+                }
+                Node::Table { .. } => return true,
+                _ => left.extend(node.operands()),
+            }
+        }
+        false
+    }
+
     /// The values of the first `count` expressions when the variables have the values
     /// of `values`, except for those of which `decided` has it. `None` is undefined.
     pub(crate) fn values_up_to(
@@ -1240,36 +1265,11 @@ impl ModelBuilder {
     /// `boolean`, and that `part` is defined if the values of variables can make it
     /// undefined. An error of a state value is found by settling instead.
     fn and_defined(&mut self, boolean: Expr, part: Expr) -> Expr {
-        if !self.can_be_undefined(part) {
+        if !self.model.can_be_undefined(part) {
             return boolean;
         }
         let defined = self.equal(part, part);
         self.logical_and(boolean, defined)
-    }
-
-    /// Whether `expr` divides by what may be 0 or reads past the end of a table.
-    fn can_be_undefined(&self, expr: Expr) -> bool {
-        use BinaryOperator::{DivideSigned, DivideUnsigned, RemainderSigned, RemainderUnsigned};
-        let mut seen = HashSet::new();
-        let mut left = vec![expr];
-        while let Some(expr) = left.pop() {
-            if !seen.insert(expr.index()) {
-                continue;
-            }
-            let node = self.model.node(expr);
-            match *node {
-                Node::Binary {
-                    operator: DivideUnsigned | DivideSigned | RemainderUnsigned | RemainderSigned,
-                    right,
-                    ..
-                } if !matches!(*self.model.node(right), Node::Constant(value) if value != 0) => {
-                    return true;
-                }
-                Node::Table { .. } => return true,
-                _ => left.extend(node.operands()),
-            }
-        }
-        false
     }
 
     fn either(&mut self, so_far: Option<Expr>, part: Expr) -> Expr {
