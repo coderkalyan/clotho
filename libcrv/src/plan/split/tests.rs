@@ -259,6 +259,8 @@ fn split_of(model: &Model, limit: u64) -> (Narrowed, Group, Plan, Outcome) {
     let narrowed = narrow_random(model).expect("narrowing proves nothing");
     let group = narrowed.groups(model).swap_remove(0);
     let plan = Plan::new(model, &narrowed, &group).expect("values to draw");
+    let mut buffer = vec![None; model.nodes().len()];
+    let mut solution = vec![0; model.variables().len()];
     let outcome = Split::of(
         model,
         &narrowed,
@@ -266,6 +268,7 @@ fn split_of(model: &Model, limit: u64) -> (Narrowed, Group, Plan, Outcome) {
         &plan,
         &mut Budget::new(limit),
         groups_of_box,
+        (&mut buffer, &mut solution),
     );
     (narrowed, group, plan, outcome)
 }

@@ -36,6 +36,8 @@ pub(crate) struct Scratch {
     pub(crate) buffer: Vec<Option<u64>>,
     /// What settling gives each expression.
     pub(crate) states: Vec<Value>,
+    /// What the tries of splitting draw, at the variables' numbers.
+    drawn: Vec<u64>,
 }
 
 /// The joint probabilities that [`Drawing::table`] fits for linked distributions: the
@@ -111,13 +113,10 @@ impl FirstStep {
         choices: &[Choice],
         narrowed: &Narrowed,
         groups: &mut [GroupPlan],
-        buffer: &mut Vec<Option<u64>>,
+        buffer: &mut [Option<u64>],
         splitting: &mut Budget,
     ) {
         let model = call.model;
-        if buffer.len() < model.nodes().len() {
-            buffer.resize(model.nodes().len(), None);
-        }
         // A component of many has its values copied only if it has a use for them.
         if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Stepped(..))) {
             return;
@@ -142,7 +141,10 @@ impl FirstStep {
                 if let Some(plan) = Plan::new(model, narrowed, &checks) {
                     // A step with no later one is drawn as a group of one step.
                     let split = (!rest.is_empty())
-                        .then(|| steps::split_first(model, narrowed, &checks, &plan, splitting))
+                        .then(|| {
+                            let buffers = (&mut *drawing.buffer, &mut *drawing.solution);
+                            steps::split_first(model, narrowed, &checks, &plan, splitting, buffers)
+                        })
                         .flatten();
                     *first = FirstStep::Plan(Box::new(plan), split.map(Box::new));
                 }
@@ -738,6 +740,12 @@ impl Ready {
         let groups = narrowed.groups(model);
         // The groups share the work of splitting, in their order.
         let mut splitting = Budget::new(SPLIT_LIMIT);
+        if scratch.buffer.len() < model.nodes().len() {
+            scratch.buffer.resize(model.nodes().len(), None);
+        }
+        if scratch.drawn.len() < model.variables().len() {
+            scratch.drawn.resize(model.variables().len(), 0);
+        }
         let groups: Option<Vec<GroupPlan>> = (groups.into_iter())
             .map(|group| {
                 if let Some(kept) = weighted_alone(model, &narrowed, &choices, &group) {
@@ -747,7 +755,8 @@ impl Ready {
                 {
                     Some(GroupPlan::Stepped(group, FirstStep::None))
                 } else {
-                    plain(model, &narrowed, group, &mut splitting)
+                    let buffers = (&mut scratch.buffer[..], &mut scratch.drawn[..]);
+                    plain(model, &narrowed, group, &mut splitting, buffers)
                 }
             })
             .collect();
@@ -826,13 +835,23 @@ fn plain(
     narrowed: &Narrowed,
     group: Group,
     splitting: &mut Budget,
+    buffers: (&mut [Option<u64>], &mut [u64]),
 ) -> Option<GroupPlan> {
     let plan = Plan::new(model, narrowed, &group)?;
     // Without a check, a try that misses has no box that would miss less.
     if group.unsettled.is_empty() {
         return Some(GroupPlan::Plain(plan, group));
     }
-    match Split::of(model, narrowed, &group, &plan, splitting, groups_of_box) {
+    let outcome = Split::of(
+        model,
+        narrowed,
+        &group,
+        &plan,
+        splitting,
+        groups_of_box,
+        buffers,
+    );
+    match outcome {
         Outcome::Keep => Some(GroupPlan::Plain(plan, group)),
         Outcome::Split(split) => Some(GroupPlan::Split(Box::new(split), group)),
         Outcome::NoSolution => None,

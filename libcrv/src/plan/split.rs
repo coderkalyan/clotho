@@ -143,6 +143,10 @@ impl Split {
     /// Splits `group`, of which `plan` is the plan, if tries of the plan hit too
     /// rarely; `groups_of` gives the groups of its boxes. All that it does is spent
     /// from `work`.
+    ///
+    /// Tries write `buffer`, one value per expression of the model, and `solution`,
+    /// one per variable. They are given so that splitting each of many groups takes
+    /// no time in proportion to the model.
     pub(crate) fn of(
         model: &Model,
         narrowed: &Narrowed,
@@ -150,8 +154,8 @@ impl Split {
         plan: &Plan,
         work: &mut Budget,
         groups_of: GroupsOfBox,
+        (buffer, solution): (&mut [Option<u64>], &mut [u64]),
     ) -> Outcome {
-        let mut buffer = vec![None; model.nodes().len()];
         let mut stream = SplitMix64(SEED);
         let mut choose = Uniform::new(&mut stream);
         let mut hits = 0;
@@ -162,7 +166,7 @@ impl Split {
             }
             spent += plan.cost();
             work.spend(plan.cost());
-            hits += u32::from(plan.attempt(model, &mut buffer, &mut choose));
+            hits += u32::from(plan.attempt(model, buffer, &mut choose));
             if hits == HITS {
                 return Outcome::Keep;
             }
@@ -171,8 +175,6 @@ impl Split {
         let mut splitter = Splitter::new(model, narrowed, group, plan.clone());
         splitter.groups_of = groups_of;
         let plain = splitter.split.parts[0].weight;
-        // Every variable of the model has a number below the number of expressions.
-        let mut solution = vec![0; model.nodes().len()];
         let (mut hits, mut trials) = (0, 0);
         while hits < HITS && !work.is_spent() {
             if splitter.split.parts[0].weight == Weight::default() {
@@ -183,7 +185,7 @@ impl Split {
             }
             trials += 1;
             let split = &splitter.split;
-            match split.attempt(model, &mut buffer, &mut choose, &mut solution, work) {
+            match split.attempt(model, buffer, &mut choose, solution, work) {
                 Ok(()) => hits += 1,
                 Err(Miss::Leaf(leaf)) => splitter.split_leaf(leaf, work),
                 Err(Miss::Empty) => {}

@@ -1111,11 +1111,12 @@ pub(crate) fn split_first(
     checks: &Group,
     plan: &Plan,
     budget: &mut Budget,
+    buffers: (&mut [Option<u64>], &mut [u64]),
 ) -> Option<Split> {
     if checks.unsettled.is_empty() {
         return None;
     }
-    match Split::of(model, state, checks, plan, budget, step_box) {
+    match Split::of(model, state, checks, plan, budget, step_box, buffers) {
         Outcome::Split(split) => Some(split),
         Outcome::Keep | Outcome::NoSolution => None,
     }
