@@ -2,7 +2,7 @@
 
 //! The models of the parts of a call as one model.
 
-use crate::model::{BlockId, Expr, Model, ModelBuilder, Node};
+use crate::model::{BlockId, Expr, Model, ModelBuilder, Node, VariableOrdering};
 use crate::request::{Link, ModelId, Part};
 
 /// What joining the parts of a call gives. It depends only on the models and the links
@@ -90,11 +90,12 @@ fn check<'a>(
 }
 
 impl ModelBuilder {
-    /// Adds the blocks, constraints and declared values of `model` after those here.
+    /// Adds the blocks, constraints, orderings and declared values of `model` after
+    /// those here.
     /// Variable `n` of it becomes variable `same(n, earlier)` here, which has to have
     /// its width, or else a new one; `earlier` is what the variables before `n` became.
     /// Returns the variable that each became.
-    fn append(
+    pub(crate) fn append(
         &mut self,
         model: &Model,
         mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
@@ -123,6 +124,20 @@ impl ModelBuilder {
         let declared = declared.map(|&(number, inside)| (variables[number], exprs[inside.index()]));
         self.model.declared.extend(declared);
         self.model.declared.sort_by_key(|&(number, _)| number);
+        let renumber = |list: &[u32]| {
+            list.iter()
+                .map(|&v| {
+                    u32::try_from(variables[v as usize]).expect("fewer variables than expressions")
+                })
+                .collect()
+        };
+        for ordering in model.orderings() {
+            self.model.orderings.push(VariableOrdering {
+                block: BlockId(first_block + ordering.block.index()),
+                before: renumber(&ordering.before),
+                after: renumber(&ordering.after),
+            });
+        }
         for (id, expr) in model.constraints() {
             let block = BlockId(first_block + model.block(id).index());
             self.constraint(block, exprs[expr.index()]);
@@ -132,4 +147,4 @@ impl ModelBuilder {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

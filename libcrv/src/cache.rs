@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 
-use crate::model::Model;
+use crate::model::{BlockId, Model};
 use crate::prepare::{Component, Layout, Prepared, Scratch, prepare};
 use crate::request::Request;
 
@@ -104,6 +104,8 @@ struct Slot {
 
 /// A call, prepared.
 pub(crate) struct PreparedCall<'a> {
+    /// [`steps::heights`](crate::steps::heights) of the call.
+    pub(crate) heights: &'a Result<Vec<usize>, BlockId>,
     slots: &'a [Slot],
 }
 
@@ -136,11 +138,23 @@ impl Cache {
             layout,
             slots,
         } = &mut self.layouts[at];
+        let heights = layout.heights.as_deref().unwrap_or(&[]);
         let components = layout.components.iter().zip(slots.iter_mut());
         for (number, (component, slot)) in components.enumerate() {
-            slot.fill(model, request, component, (*serial, number), store, scratch);
+            slot.fill(
+                model,
+                request,
+                heights,
+                component,
+                (*serial, number),
+                store,
+                scratch,
+            );
         }
-        PreparedCall { slots }
+        PreparedCall {
+            heights: &layout.heights,
+            slots,
+        }
     }
 
     /// The position of the layout for `request`, which is made unless it is kept.
@@ -178,10 +192,12 @@ impl Cache {
 
 impl Slot {
     /// Makes the entry of the call that of the component.
+    #[expect(clippy::too_many_arguments, reason = "the parts of one call")]
     fn fill(
         &mut self,
         model: &Model,
         request: Request,
+        heights: &[usize],
         component: &Component,
         number: (u64, usize),
         store: &mut Store,
@@ -196,7 +212,7 @@ impl Slot {
             self.current = at;
             return;
         }
-        let prepared = prepare(model, request, component, scratch);
+        let prepared = prepare(model, request, heights, component, scratch);
         let (serial, component_number) = number;
         let words = [component_number as u64]
             .into_iter()

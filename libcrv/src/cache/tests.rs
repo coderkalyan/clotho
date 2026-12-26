@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use crate::budget::with_limits_divided;
+use crate::join::tests::with_orderings;
 use crate::model::{Model, ModelBuilder};
 use crate::reference::{Problem, SplitMix64, for_seeds, require};
 use crate::request::{Link, ModelId, Part, Value};
@@ -74,6 +75,7 @@ impl Seen {
             Ok(Some(_)) => "solved",
             Ok(None) => "no solution",
             Err(SolveError::InvalidConstraint { .. }) => "invalid",
+            Err(SolveError::CircularOrder { .. }) => "circular",
             Err(SolveError::LimitReached) => "limit",
         };
         *self.0.entry(kind).or_default() += 1;
@@ -126,7 +128,7 @@ fn keeping_changes_no_call() {
     for_seeds(0..200, |number| {
         let mut seen = Seen::default();
         let problem = Problem::generate(number);
-        let model = problem.model.clone();
+        let model = with_orderings(&problem.model, number);
         let base = Arguments {
             values: problem.values.clone(),
             enabled: problem.enabled.clone(),
@@ -173,7 +175,7 @@ fn keeping_changes_no_call() {
     });
     let seen = total.into_inner().expect("no panic with the lock held");
     println!("{seen:?}");
-    for kind in ["solved", "no solution", "invalid"] {
+    for kind in ["solved", "no solution", "invalid", "circular"] {
         assert!(
             seen.0.get(kind).is_some_and(|&count| count > 200),
             "{seen:?}"

@@ -4,7 +4,7 @@
 //!
 //! The bytes are [`FORMAT`], the number of expressions, the expressions in the order
 //! they were made, the declarations of variables, the number of blocks, and the
-//! constraints with their blocks. Integers are little-endian, and a list is its
+//! constraints with their blocks, and the variable orderings. Integers are little-endian, and a list is its
 //! length followed by its elements.
 //!
 //! Reading makes the model again with a [`ModelBuilder`] and requires each call to
@@ -14,12 +14,14 @@
 //! The bytes are only passed from the library to itself, so wrong ones are a mistake
 //! of the caller and reading them panics.
 
-use crate::model::{BinaryOperator, Expr, Model, ModelBuilder, Node, UnaryOperator};
+use crate::model::{
+    BinaryOperator, Expr, Model, ModelBuilder, Node, UnaryOperator, VariableOrdering,
+};
 use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
@@ -113,6 +115,16 @@ impl Model {
             put_u32(&mut out, self.block(id).index() as u32);
             put_expr(&mut out, expr);
         }
+        put_length(&mut out, self.orderings().len());
+        for ordering in self.orderings() {
+            put_u32(&mut out, ordering.block.index() as u32);
+            for variables in [&ordering.before, &ordering.after] {
+                put_length(&mut out, variables.len());
+                for &variable in variables {
+                    put_u32(&mut out, variable);
+                }
+            }
+        }
         out
     }
 
@@ -141,6 +153,14 @@ impl Model {
             let block = builder.block_id(input.u32()).expect(NOT_A_MODEL);
             let expr = input.operand(&builder);
             builder.constraint(block, expr);
+        }
+        for _ in 0..input.u32() {
+            let ordering = VariableOrdering {
+                block: builder.block_id(input.u32()).expect(NOT_A_MODEL),
+                before: input.list(Reader::u32),
+                after: input.list(Reader::u32),
+            };
+            require(builder.order(ordering));
         }
         require(input.0.is_empty());
         builder.finish()

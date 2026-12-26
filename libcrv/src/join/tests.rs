@@ -15,6 +15,7 @@ use crate::reference::for_seeds;
 use crate::reference::{Answer, Problem, SplitMix64, answer, operands, state_value};
 use crate::request::{ModelId, Request, Value};
 use crate::solver::{SolveError, Solver};
+use crate::steps::heights;
 use crate::width::Width;
 
 /// One part of a split problem.
@@ -28,7 +29,28 @@ struct Side {
     links: Vec<Link>,
 }
 
-/// A problem in two parts: each constraint goes to one, a variable that
+/// `model` with up to two orderings between random variables, circles among them.
+pub(crate) fn with_orderings(model: &Model, seed: u64) -> Model {
+    let mut random = SplitMix64(seed.wrapping_add(0x5eed));
+    let mut builder = ModelBuilder::new();
+    builder.append(model, |_, _| None);
+    for _ in 0..random.next() % 3 {
+        let block = builder.block_id((random.next() % model.blocks() as u64) as u32);
+        let count = model.variables().len() as u64;
+        let mut some = || {
+            let variables = 0..1 + random.next() % 2;
+            variables
+                .map(|_| builder.variable_at((random.next() % count) as u32))
+                .collect::<Option<Vec<_>>>()
+                .expect("a variable of the model")
+        };
+        let (before, after) = (some(), some());
+        builder.solve_before(block.expect("a block of the model"), &before, &after);
+    }
+    builder.finish()
+}
+
+/// A problem in two parts: each constraint and ordering goes to one, a variable that
 /// both use is linked, and a declaration of such a variable goes to either or both.
 fn split(problem: &Problem, seed: u64) -> [Side; 2] {
     let model = &problem.model;
@@ -51,6 +73,16 @@ fn split(problem: &Problem, seed: u64) -> [Side; 2] {
         }
         used
     });
+    let ordered: Vec<u64> = model
+        .orderings()
+        .iter()
+        .map(|_| random.next() % 2)
+        .collect();
+    for (ordering, &side) in model.orderings().iter().zip(&ordered) {
+        for &number in ordering.before.iter().chain(&ordering.after) {
+            used[side as usize][model.variables()[number as usize].index()] = true;
+        }
+    }
     for &variable in model.variables() {
         let at = variable.index();
         if !used[0][at] && !used[1][at] {
@@ -115,6 +147,20 @@ fn split(problem: &Problem, seed: u64) -> [Side; 2] {
             builder.constraint(block, at(expr));
             constraints.push(id);
         }
+        for (ordering, &at) in model.orderings().iter().zip(&ordered) {
+            if at != side as u64 {
+                continue;
+            }
+            let here = |list: &[u32]| {
+                let numbers = list.iter().map(|&number| {
+                    let here = variables.iter().position(|&each| each == number as usize);
+                    builder.variable_at(here.expect("used") as u32)
+                });
+                numbers.collect::<Option<Vec<_>>>().expect("a variable")
+            };
+            let (before, after) = (here(&ordering.before), here(&ordering.after));
+            builder.solve_before(blocks[ordering.block.index()], &before, &after);
+        }
         let values = variables.iter().map(|&number| problem.values[number]);
         Side {
             values: values.collect(),
@@ -173,9 +219,10 @@ fn flat(joined: &Joined, solution: &[u64]) -> Vec<u64> {
 fn split_problems_have_the_solutions_of_the_whole() {
     let count = || AtomicUsize::new(0);
     let [invalid, disabled] = [(); 2].map(|()| [count(), count()]);
-    let [links, without] = [(); 2].map(|()| count());
+    let [links, without, ordered, circles] = [(); 4].map(|()| count());
     for_seeds(0..1000, |seed| {
-        let problem = Problem::generate(seed);
+        let mut problem = Problem::generate(seed);
+        problem.model = with_orderings(&problem.model, seed);
         let sides = split(&problem, seed);
         let description = &problem.description;
         let whole = &problem.model;
@@ -236,7 +283,30 @@ fn split_problems_have_the_solutions_of_the_whole() {
             solutions.sort();
             assert_eq!(&solutions, expected, "{description}");
             without.fetch_add(usize::from(expected.is_empty()), Relaxed);
+
+            // The orderings of the parts are those of the whole: each variable is
+            // solved in the same step.
+            let whole_heights = heights(whole, problem.request());
+            let joined_heights = heights(&joined.model, request);
+            assert_eq!(
+                whole_heights.is_ok(),
+                joined_heights.is_ok(),
+                "{description}"
+            );
+            if let (Ok(whole_heights), Ok(joined_heights)) = (&whole_heights, &joined_heights) {
+                let numbers = sides.iter().flat_map(|side| &side.variables);
+                for (&number, &here) in numbers.zip(&joined.variables) {
+                    assert_eq!(
+                        whole_heights.get(number).unwrap_or(&0),
+                        joined_heights.get(here).unwrap_or(&0),
+                        "{description}"
+                    );
+                }
+                ordered.fetch_add(usize::from(!whole_heights.is_empty()), Relaxed);
+            }
         }
+        let circular = expected.is_some() && heights(whole, problem.request()).is_err();
+
         for draw in 0..3 {
             let result = call(&mut solver, &call_parts, draw);
             match (&result, &expected) {
@@ -245,16 +315,26 @@ fn split_problems_have_the_solutions_of_the_whole() {
                     assert_eq!(Some(found), error, "{description}");
                     invalid[*part].fetch_add(1, Relaxed);
                 }
-                (Ok(None), Some(solutions)) => {
+                (Err(SolveError::CircularOrder { part, block }), Some(_)) if circular => {
+                    let orderings = sides[*part].model.orderings();
+                    assert!(
+                        orderings.iter().any(|each| each.block == *block),
+                        "{description}"
+                    );
+                    assert!(problem.enabled[block.index()], "{description}");
+                    circles.fetch_add(1, Relaxed);
+                }
+                (Ok(None), Some(solutions)) if !circular => {
                     assert!(solutions.is_empty(), "there are solutions\n{description}");
                 }
-                (Ok(Some(values)), Some(solutions)) => {
+                (Ok(Some(values)), Some(solutions)) if !circular => {
                     assert!(
                         solutions.contains(values),
                         "{values:?} is no solution\n{description}"
                     );
                 }
-                (Err(SolveError::LimitReached), Some(solutions)) if solutions.is_empty() => {}
+                (Err(SolveError::LimitReached), Some(solutions))
+                    if solutions.is_empty() && !circular => {}
                 _ => panic!("{result:?} where {expected:?}\n{description}"),
             }
             // Neither a kept join nor its absence changes the result.
@@ -266,12 +346,17 @@ fn split_problems_have_the_solutions_of_the_whole() {
         }
     });
     let [invalid, disabled] = [invalid, disabled].map(|sides| sides.map(AtomicUsize::into_inner));
-    let [links, without] = [links, without].map(AtomicUsize::into_inner);
+    let [links, without, ordered, circles] =
+        [links, without, ordered, circles].map(AtomicUsize::into_inner);
     // Otherwise the problems would say little about parts.
     assert!(links > 500, "{links} links");
     assert!(invalid.iter().all(|&count| count > 50), "{invalid:?}");
     assert!(disabled.iter().all(|&count| count > 50), "{disabled:?}");
     assert!(without > 50, "{without} without solution");
+    assert!(
+        ordered > 100 && circles > 50,
+        "{ordered} ordered, {circles} circles"
+    );
 }
 
 fn width(bits: u32) -> Width {

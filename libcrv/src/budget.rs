@@ -3,6 +3,9 @@
 //! The work a call may do, in units that do not depend on the machine, and the limit
 //! on it.
 
+/// The most that one search for a solution spends of the budget it is a part of.
+pub(crate) const SEARCH_SHARE: u64 = 15_000;
+
 /// The units that splitting the groups of one component may spend: narrowing,
 /// building plans, tries and the size of what is made. What it took counts toward the
 /// drawing of every call that uses the split.
@@ -74,5 +77,15 @@ impl Budget {
     /// that starts now stops.
     pub(crate) fn stop(&self, size: u64) -> u64 {
         self.limit.min(self.used + 4 * size + 64)
+    }
+
+    /// Runs `part` with at most `most` of what is left. What it spends is spent of
+    /// this budget.
+    pub(crate) fn share<T>(&mut self, most: u64, part: impl FnOnce(&mut Budget) -> T) -> T {
+        let limit = self.limit;
+        self.limit = limit.min(self.used.saturating_add(scaled(most)));
+        let result = part(self);
+        self.limit = limit;
+        result
     }
 }

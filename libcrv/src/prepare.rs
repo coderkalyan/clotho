@@ -8,12 +8,13 @@
 //! is done, and can be kept (see [`cache`](crate::cache)).
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
-use crate::model::{ConstraintId, Expr, Model, Node};
+use crate::model::{BlockId, ConstraintId, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::Plan;
 use crate::plan::split::{Outcome, Split, groups_of_box};
 use crate::request::{Request, Value};
 use crate::settle::{self, Unsettled, Within, settle_within};
+use crate::steps::{self, Drawing, is_ordered};
 
 /// What preparing and drawing work in, kept to reuse the allocations.
 #[derive(Clone, Debug, Default)]
@@ -47,6 +48,8 @@ fn kind(value: Value) -> Kind {
 pub(crate) struct Layout {
     enabled: Box<[bool]>,
     kinds: Box<[Kind]>,
+    /// [`steps::heights`] of the calls.
+    pub(crate) heights: Result<Vec<usize>, BlockId>,
     /// The constraints without a random variable first, if there are any, then those
     /// of each set of random variables that constraints connect, in the order of its
     /// first variable, then the random variables without constraints.
@@ -59,6 +62,7 @@ impl Layout {
         Layout {
             enabled: request.enabled.into(),
             kinds: request.values.iter().map(|&value| kind(value)).collect(),
+            heights: steps::heights(model, request),
             components: connections.components(model, request),
         }
     }
@@ -290,23 +294,91 @@ pub(crate) struct Ready {
     /// The number and value of each random variable with one possible value.
     pub(crate) decided: Vec<(usize, u64)>,
     pub(crate) groups: Vec<GroupPlan>,
-    /// The number of expressions that were narrowed.
-    expressions: usize,
+    /// Which drawing in steps narrows further.
+    pub(crate) narrowed: Narrowed,
+}
+
+/// What the first step of a group that is solved in steps takes, worked out ahead.
+/// It holds for the narrowed component itself, before anything is chosen, so it is
+/// passed only along the draw of that state.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum FirstStep {
+    #[default]
+    None,
+    /// The step's plan, and the split if the plan hits too rarely.
+    Plan(Box<Plan>, Option<Box<Split>>),
+}
+
+impl FirstStep {
+    /// Fills in the first step of each group that is solved in steps.
+    fn prepare(
+        model: &Model,
+        request: Request,
+        heights: &[usize],
+        narrowed: &Narrowed,
+        groups: &mut [GroupPlan],
+        (buffer, drawn): (&mut [Option<u64>], &mut [u64]),
+        splitting: &mut Budget,
+    ) {
+        // A component of many has its values copied only if it has a use for them.
+        if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Stepped(..))) {
+            return;
+        }
+        let mut solution = known_values(request);
+        let drawing = Drawing {
+            model,
+            heights,
+            choose: (),
+            work: Budget::new(DRAW_LIMIT),
+            buffer,
+            solution: &mut solution,
+        };
+        for plan in groups {
+            let GroupPlan::Stepped(group, first) = plan else {
+                continue;
+            };
+            let (checks, rest) = drawing.split_step(narrowed, group);
+            if let Some(plan) = Plan::new(model, narrowed, &checks) {
+                // A step with no later one is drawn as a group of one step.
+                let split = (!rest.is_empty())
+                    .then(|| {
+                        let buffers = (&mut *drawing.buffer, &mut *drawn);
+                        steps::split_first(model, narrowed, &checks, &plan, splitting, buffers)
+                    })
+                    .flatten();
+                *first = FirstStep::Plan(Box::new(plan), split.map(Box::new));
+            }
+        }
+    }
+}
+
+/// The known values of the call at their variables' numbers, and 0 for the others.
+fn known_values(request: Request) -> Vec<u64> {
+    let values = request.values.iter();
+    values
+        .map(|&value| match value {
+            Value::Known(value) => value,
+            Value::Random | Value::Error => 0,
+        })
+        .collect()
 }
 
 /// How a group is drawn.
 #[derive(Clone, Debug)]
 pub(crate) enum GroupPlan {
     /// A group drawn in one step, with its plan.
-    Plain(Plan),
+    Plain(Plan, Group),
     /// A group drawn in one step whose plan hits too rarely, split.
     Split(Box<Split>),
+    /// A group that orderings solve in steps.
+    Stepped(Group, FirstStep),
 }
 
 /// Prepares a component for a call with these values.
 pub(crate) fn prepare(
     model: &Model,
     request: Request,
+    heights: &[usize],
     component: &Component,
     scratch: &mut Scratch,
 ) -> Prepared {
@@ -321,7 +393,7 @@ pub(crate) fn prepare(
     match settle_within(model, request.values, &within, &mut scratch.states) {
         Err(failed) => Prepared::Failed(failed),
         Ok(None) => Prepared::Unsatisfiable,
-        Ok(Some(open)) => Ready::narrow(model, request, component, open, scratch),
+        Ok(Some(open)) => Ready::narrow(model, request, heights, component, open, scratch),
     }
 }
 
@@ -332,7 +404,7 @@ impl Prepared {
         let Prepared::Ready(open) = self else {
             return 2;
         };
-        2 + open.expressions + (open.work / 8) as usize
+        2 + open.narrowed.len() + (open.work / 8) as usize
     }
 }
 
@@ -342,6 +414,7 @@ impl Ready {
     fn narrow(
         model: &Model,
         request: Request,
+        heights: &[usize],
         component: &Component,
         open: settle::Open,
         scratch: &mut Scratch,
@@ -374,19 +447,32 @@ impl Ready {
         }
         let groups: Option<Vec<GroupPlan>> = (groups.into_iter())
             .map(|group| {
+                if is_ordered(model, heights, &group) {
+                    return Some(GroupPlan::Stepped(group, FirstStep::None));
+                }
                 let buffers = (&mut scratch.buffer[..], &mut scratch.drawn[..]);
                 plain(model, &narrowed, group, &mut splitting, buffers)
             })
             .collect();
         // Planning can prove what narrowing does not.
-        let Some(groups) = groups else {
+        let Some(mut groups) = groups else {
             return Prepared::Unsatisfiable;
         };
+        let buffers = (&mut scratch.buffer[..], &mut scratch.drawn[..]);
+        FirstStep::prepare(
+            model,
+            request,
+            heights,
+            &narrowed,
+            &mut groups,
+            buffers,
+            &mut splitting,
+        );
         Prepared::Ready(Box::new(Ready {
             work: work.used() + splitting.used(),
             decided,
             groups,
-            expressions: narrowed.len(),
+            narrowed,
         }))
     }
 }
@@ -403,7 +489,7 @@ fn plain(
     let plan = Plan::new(model, narrowed, &group)?;
     // Without a check, a try that misses has no box that would miss less.
     if group.unsettled.is_empty() {
-        return Some(GroupPlan::Plain(plan));
+        return Some(GroupPlan::Plain(plan, group));
     }
     let outcome = Split::of(
         model,
@@ -415,7 +501,7 @@ fn plain(
         buffers,
     );
     match outcome {
-        Outcome::Keep => Some(GroupPlan::Plain(plan)),
+        Outcome::Keep => Some(GroupPlan::Plain(plan, group)),
         Outcome::Split(split) => Some(GroupPlan::Split(Box::new(split))),
         Outcome::NoSolution => None,
     }

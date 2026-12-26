@@ -227,6 +227,26 @@ fn exprs(model: &ModelBuilder, operator: &str, operands: &[CrvExpr]) -> Vec<Expr
         .collect()
 }
 
+/// The block with this number.
+fn block(model: &ModelBuilder, operator: &str, number: u32) -> BlockId {
+    model
+        .block_id(number)
+        .unwrap_or_else(|| panic!("`{operator}`: no block has the number {number}"))
+}
+
+/// The variables with the indices of these.
+fn variables(model: &ModelBuilder, operator: &str, list: &[CrvVariable]) -> Vec<crv::Variable> {
+    let variables = list.iter().enumerate();
+    variables
+        .map(|(position, variable)| {
+            let number = variable.index;
+            model.variable_at(number).unwrap_or_else(|| {
+                panic!("`{operator}`, operand {position}: no variable has the number {number}")
+            })
+        })
+        .collect()
+}
+
 /// Panics for a number that stands for no operator.
 fn unknown(operator: &str, number: u32) -> ! {
     panic!("`{operator}`: no operator has the number {number}")
@@ -649,4 +669,32 @@ pub unsafe extern "C" fn crv_builder_finish(builder: *mut CrvBuilder, out: *mut 
     // SAFETY: the caller gives memory for the bytes, which may be uninitialized.
     unsafe { out.write(CrvBytes::new(bytes)) };
     ok
+}
+
+/// While the block is enabled, the variables of `before` are solved before those of
+/// `after` (`solve ... before`). This changes how likely each solution is, never which
+/// values are solutions.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `before`
+/// and `after` point to as many variables as their counts say.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_solve_before(
+    builder: *mut CrvBuilder,
+    block: u32,
+    before: *const CrvVariable,
+    before_count: usize,
+    after: *const CrvVariable,
+    after_count: usize,
+) {
+    // SAFETY: the caller's guarantee about the builder and the arrays.
+    unsafe {
+        build(builder, |m| {
+            let before = variables(m, "solve_before", array(before, before_count));
+            let after = variables(m, "solve_before", array(after, after_count));
+            let block = self::block(m, "solve_before", block);
+            m.solve_before(block, &before, &after);
+        })
+    }
 }
