@@ -230,12 +230,14 @@ llvm::Value* BodyEmitter::build_dpi_dynarray_desc(const LValue&              lv,
     const DynElem e            = design_.dynarr_elem(lv.type);
     const bool    named_scalar = elem_ct == DpiCType::Byte || elem_ct == DpiCType::Shortint ||
                               elem_ct == DpiCType::Int || elem_ct == DpiCType::Longint;
+    const bool is_queue     = std::get<Type>(mod_.pool.get(lv.type)).kind == Type::Kind::Queue;
     if (!named_scalar || e.four_state) {
         throw BackendError{ ErrorReason::Unsupported,
-                            "DPI open-array over a dynamic array or queue supports only "
-                            "byte/shortint/int/longint elements so far" };
+                            is_queue ? "DPI open-array over a queue supports only "
+                                       "byte/shortint/int/longint elements so far"
+                                     : "DPI open-array over a dynamic array supports only "
+                                       "byte/shortint/int/longint (zero-copy) elements so far" };
     }
-    const bool           is_queue = std::get<Type>(mod_.pool.get(lv.type)).kind == Type::Kind::Queue;
     llvm::Value* const   handle   = container_ptr(lv, lv.type,
                                                 is_queue && dir != ArgDir::In ? HandleUse::Mutate : HandleUse::Read);
     const SequenceFields seq      = load_sequence(handle, lv.type);
