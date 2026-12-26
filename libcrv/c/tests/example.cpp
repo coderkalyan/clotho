@@ -328,7 +328,7 @@ void solve_before() {
   std::uint64_t ones = 0;
   for (int i = 0; i < 1000; ++i) {
     const crv::SolveResult result = solver.solve(call, random);
-    CHECK(result.status == Status::Solved);
+    CHECK(result.status == Status::Solved && !result.approximate);
     ones += result.values[0];
   }
   CHECK(ones > 400 && ones < 600);

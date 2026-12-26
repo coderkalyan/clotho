@@ -85,6 +85,10 @@ struct SolveResult {
   std::span<const std::uint64_t> values;
   // For a circular order, a block of that part with an ordering on the cycle.
   BlockId block;
+  // If solved, why the values may be drawn with other probabilities than asked
+  // for, as crv_solver_approximate_cause says it: 0 if they are exact. They are legal
+  // in any case.
+  std::uint32_t approximate;
 };
 
 // The bytes of a model, or why the builder cannot be used.
@@ -283,8 +287,10 @@ public:
     if (result.values != nullptr) {
       solution = {result.values, result.value_count};
     }
+    const std::uint32_t approximate =
+        result.approximate ? crv_solver_approximate_cause(handle_.get()) : 0;
     return {detail::status(result.status), result.part, {result.constraint}, solution,
-            {result.block}};
+            {result.block}, approximate};
   }
 
   // Why the solver cannot be used, or null if it can.

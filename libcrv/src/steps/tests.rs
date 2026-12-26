@@ -9,9 +9,12 @@ use super::*;
 use crate::budget::Budget;
 use crate::model::{Model, ModelBuilder, Variable};
 use crate::plan::tests::{Decisions, check_tree, walk};
+use crate::prepare::FirstStep;
+use crate::random::Uniform;
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, group_solutions, settle};
 use crate::search::{Found, groups_of, search};
 use crate::settle::Open;
+use crate::solver::Approximation;
 use crate::solver::SolveError;
 use crate::width::Width;
 
@@ -63,6 +66,7 @@ fn check_step(
         let mut drawing = Drawing {
             model,
             heights: &[],
+            inexact: Approximation::default(),
             choose: decisions,
             work: Budget::default(),
             buffer: &mut buffer,
@@ -215,6 +219,7 @@ fn check_frequencies(model: Model, request: Request, heights: &[usize]) {
     let mut random = move || generator.next();
     for _ in 0..CALLS {
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        assert!(!solution.approximate.any());
         *counts.entry(solution.to_vec()).or_default() += 1;
     }
     assert!(counts.keys().all(|values| expected.contains_key(values)));
@@ -439,4 +444,119 @@ fn a_circular_order_is_an_error_while_it_is_in_force() {
         enabled: &[true, false],
     };
     assert!(solver.solve(request, &mut random).is_ok());
+}
+
+/// No search of the limit's size decides which 32-bit values are squares, so the
+/// ordering is given up and the call says so.
+#[test]
+fn an_order_that_costs_too_much_is_given_up() {
+    let mut m = ModelBuilder::new();
+    let a = m.variable(width(32));
+    let b = m.variable(width(32));
+    let square = m.multiply(b.expr(), b.expr());
+    let equal = m.equal(square, a.expr());
+    let block = m.block();
+    m.constraint(block, equal);
+    m.solve_before(block, &[a], &[b]);
+    let mut solver = One::new(m.finish());
+    let mut generator = SplitMix64(1);
+    let mut random = move || generator.next();
+    let request = Request {
+        values: &[Value::Random; 2],
+        enabled: &[true],
+    };
+    let mut approximate = 0;
+    for _ in 0..20 {
+        let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        approximate += u32::from(solution.approximate.any());
+        let values = solution.to_vec();
+        assert!(solver.model().accepts(&values));
+    }
+    assert!(approximate > 0);
+}
+
+/// `solve a before x; a -> x[0] < ... < x[n-1]` with 4-bit `x`: `a` is 1 in half of
+/// the calls, however hard the later step is, because it keeps the values of the
+/// earlier one.
+#[test]
+fn a_hard_later_step_keeps_the_earlier_values() {
+    for elements in [8, 10, 12, 16] {
+        let mut m = ModelBuilder::new();
+        let a = m.variable(Width::BOOLEAN);
+        let x: Vec<Variable> = (0..elements).map(|_| m.variable(width(4))).collect();
+        let block = m.block();
+        for pair in x.windows(2) {
+            let ordered = m.less(pair[0].expr(), pair[1].expr());
+            let implies = m.implies(a.expr(), ordered);
+            m.constraint(block, implies);
+        }
+        m.solve_before(block, &[a], &x);
+        let mut solver = One::new(m.finish());
+        let mut generator = SplitMix64(9);
+        let mut random = move || generator.next();
+        let values = vec![Value::Random; elements + 1];
+        let request = Request {
+            values: &values,
+            enabled: &[true],
+        };
+        let mut ones = 0;
+        for _ in 0..400 {
+            let solution = solver.solve(request, &mut random).unwrap().unwrap();
+            ones += solution[0];
+            let values = solution.to_vec();
+            assert!(solver.model().accepts(&values));
+        }
+        assert!((160..=240).contains(&ones), "{elements}: {ones}");
+    }
+}
+
+/// The same where the call may spend little: wherever the work runs out, `a` has
+/// been drawn as it is with enough of it.
+#[test]
+fn a_small_limit_keeps_the_earlier_values() {
+    const ELEMENTS: usize = 12;
+    let mut m = ModelBuilder::new();
+    let a = m.variable(Width::BOOLEAN);
+    let x: Vec<Variable> = (0..ELEMENTS).map(|_| m.variable(width(4))).collect();
+    let block = m.block();
+    for pair in x.windows(2) {
+        let ordered = m.less(pair[0].expr(), pair[1].expr());
+        let implies = m.implies(a.expr(), ordered);
+        m.constraint(block, implies);
+    }
+    m.solve_before(block, &[a], &x);
+    let model = m.finish();
+    let (values, enabled) = call(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let narrowed = narrow(&model, request).unwrap();
+    let heights = heights(&model, request).unwrap();
+    let group = narrowed.groups(&model).remove(0);
+    let mut buffer = vec![None; model.nodes().len()];
+    let mut solution = vec![0; ELEMENTS + 1];
+    let mut generator = SplitMix64(11);
+    let mut random = move || generator.next();
+    for limit in [1, 300, 3_000, 30_000] {
+        let mut ones = 0;
+        for _ in 0..400 {
+            let mut drawing = Drawing {
+                model: &model,
+                heights: &heights,
+                inexact: Approximation::default(),
+                choose: Uniform::new(&mut random),
+                work: Budget::new(limit),
+                buffer: &mut buffer,
+                solution: &mut solution,
+            };
+            assert_eq!(
+                drawing.group(&narrowed, &group, &FirstStep::None),
+                Drawn::Done
+            );
+            assert!(model.accepts(&solution));
+            ones += solution[0];
+        }
+        assert!((160..=240).contains(&ones), "{limit}: {ones}");
+    }
 }
