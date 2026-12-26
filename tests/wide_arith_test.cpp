@@ -733,3 +733,32 @@ TEST_CASE("an operation above 128 bits calls the runtime and one at or below it 
     CHECK(wide.find("rt_wide_umod") != std::string::npos);
     CHECK(wide.find("mul i129") == std::string::npos);
 }
+
+// LRM 11.4.3 (inferred ruling, note 95): unary + yields all x when any bit
+// of a 4-state operand is x or z, at elaboration and at run time.
+TEST_CASE("unary plus turns an operand with x or z into all x") {
+    const std::string out = test::run_capture(R"(
+        module m;
+          logic x1 = 1'bx, z1 = 1'bz, a1 = 1'b1;
+          logic [3:0] x4 = 4'bx000, z4 = 4'bz000, ok4 = 4'b0101;
+          logic signed [3:0] sx4 = 4'sb100z;
+          logic [79:0] w = 80'd5;
+          bit [3:0] b4 = 4'b1010;
+          real r = -2.5;
+          localparam logic PX1 = +1'bx, PZ1 = +1'bz;
+          localparam logic [3:0] PX4 = +4'bx000, PZ4 = +4'bz000, POK4 = +4'b0101;
+          localparam logic signed [3:0] PSX4 = +4'sb100z;
+          localparam logic [79:0] PW = +80'h0000_0000_0000_0000_x005;
+          initial begin
+            w[70] = 1'bx;
+            $display("%b %b %b | %b %b %b", +x1, +z1, +a1, PX1, PZ1, +1'b0);
+            $display("%b %b %b %b | %b %b %b %b", +x4, +z4, +sx4, +ok4, PX4, PZ4, PSX4, POK4);
+            $display("%b | %b | %b %g", +w === 80'bx, PW === 80'bx, +b4, +r);
+          end
+        endmodule
+    )");
+    CHECK(out ==
+          "x x 1 | x x 0\n"
+          "xxxx xxxx xxxx 0101 | xxxx xxxx xxxx 0101\n"
+          "1 | 1 | 1010 -2.5\n");
+}

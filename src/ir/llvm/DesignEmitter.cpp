@@ -271,14 +271,10 @@ llvm::Value* BodyEmitter::id_value(Signal sig, IdFamily family, uint32_t id) {
     return b_.getInt32(id);
 }
 
-llvm::Value* BodyEmitter::intra_id_value(const LValue& lv) {
-    // Every write through a handle files its record in the list of the member the statement
-    // names, whichever instance the handle names: the same number in all code that writes,
-    // and no instance's own.
-    if (lv.vif_ctx != nullptr) {
-        return b_.getInt32(design_.intra_idx(lv.sig));
-    }
-    return id_value(lv.sig, IdFamily::Intra, design_.intra_idx(lv.sig));
+uint32_t DesignEmitter::inertial_idx(Signal sig) const {
+    const auto it = std::ranges::find(inertial_sigs_, sig);
+    assert(it != inertial_sigs_.end() && "the net has a delayed driver");
+    return static_cast<uint32_t>(it - inertial_sigs_.begin());
 }
 
 // LRM 15.5.5.1. Assigned on first use for declared events.

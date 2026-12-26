@@ -2002,11 +2002,11 @@ std::vector<std::vector<Signal>> unit_twins(const Module& m) {
     return twins;
 }
 
-// DesignFacts::releases_update and triggers_event.
+// DesignFacts::releasing_edges and releasing.
 void collect_releasing_edges(const Module& m, DesignFacts& facts) {
-    facts.releases_update.assign(m.signals().size(), {});
-    facts.triggers_event.assign(m.signals().size(), {});
-    const auto add = [&](std::vector<std::array<bool, 3>>& edges, Signal sig, uint32_t edge) {
+    std::vector<std::array<bool, 3>>& edges = facts.releasing_edges;
+    edges.assign(m.signals().size(), {});
+    const auto add = [&](Signal sig, uint32_t edge) {
         if (!m.signal(sig).is_event) {
             edges[static_cast<uint32_t>(sig)][edge] = true;
         }
@@ -2016,11 +2016,11 @@ void collect_releasing_edges(const Module& m, DesignFacts& facts) {
             const auto i = static_cast<Index>(k);
             if (ir.tag(i) == Inst::Tag::StoreNbEvent) {
                 for (const IntraTrigger& t : ir.intra_trigs(ir.payload(i).op_extra.extra)) {
-                    add(facts.releases_update, t.signal, t.edge);
+                    add(t.signal, t.edge);
                 }
             } else if (ir.tag(i) == Inst::Tag::EventTriggerNbEvent) {
                 const auto info = ir.extra_data<EventDetachInfo>(ir.payload(i).op_extra.extra);
-                add(facts.triggers_event, info.signal, info.edge);
+                add(info.signal, info.edge);
             }
         }
     };
@@ -2030,17 +2030,25 @@ void collect_releasing_edges(const Module& m, DesignFacts& facts) {
     for (uint32_t f = 0; f < m.function_count(); ++f) {
         scan(m.function(static_cast<FunctionId>(f)).ir);
     }
-    for (std::vector<std::array<bool, 3>>* edges : { &facts.releases_update, &facts.triggers_event }) {
-        for (const std::vector<Signal>& twins : facts.unit_twins) {
-            for (uint32_t e = 0; e < 3; ++e) {
-                const bool any =
-                  std::ranges::any_of(twins, [&](Signal s) { return (*edges)[static_cast<uint32_t>(s)][e]; });
-                for (const Signal s : twins) {
-                    (*edges)[static_cast<uint32_t>(s)][e] = any;
-                }
+    using Edges = std::array<bool, 3>;
+    join_instances_of_code(m, facts.unit_twins, edges, [](Edges x, const Edges& y) {
+        return Edges{ x[0] || y[0], x[1] || y[1], x[2] || y[2] };
+    });
+    // An event control on an expression waits for a net, which changes with the operands.
+    facts.releasing.assign(m.signals().size(), false);
+    for (size_t s = 0; s < facts.releasing.size(); ++s) {
+        facts.releasing[s] = edges[s] != std::array<bool, 3>{};
+    }
+    for (size_t k = 0; k < m.processes().size(); ++k) {
+        const Process& p = m.processes()[k];
+        if (p.event_net && std::ranges::any_of(facts.processes[k].body.writes,
+                                               [&](Signal s) { return facts.releasing[static_cast<uint32_t>(s)]; })) {
+            for (const WaitEvent& w : p.wait_events) {
+                facts.releasing[static_cast<uint32_t>(w.signal)] = true;
             }
         }
     }
+    join_instances_of_code(m, facts.unit_twins, facts.releasing, [](bool x, bool y) { return x || y; });
 }
 
 // Join the per-instruction bits of the bodies a unit's instances may run as one

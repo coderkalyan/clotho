@@ -295,8 +295,8 @@ bool Lowerer::event_expr_on_heap(const Expression& e) {
 }
 
 // An event control that cannot host a wait of its own: the intra-assignment `lhs <= @(...) rhs`
-// and the nonblocking trigger `->> @(...) e` register a detached subscription on a signal and
-// edge, which a class property or a virtual-interface member does not have.
+// and the nonblocking trigger `->> @(...) e` wait for an edge of a signal, which a class property or a
+// virtual-interface member does not have.
 //
 // TODO: these over a member term need a watcher that runs the sampling loop of
 // lower_sampled_event_wait, or a per-registration fired marker in the wait node. They never
@@ -931,7 +931,7 @@ void Lowerer::emit_guarded_wait(const std::vector<ir::WaitEdge>& edges,
 // delay/event, after which the caller stores the sampled value. A repeat
 // event control waits for its child event N times (count evaluated once,
 // N <= 0 falls through with no wait). The nonblocking form is not routed
-// here — it needs a detached scheduled update (see lower_assign).
+// here — its update waits on its own (see lower_assign).
 void Lowerer::lower_intra_timing(const TimingControl& tc, hir::Builder& b, ir::SourceLoc l) {
     switch (tc.kind) {
         case TimingControlKind::Delay:
@@ -1058,8 +1058,7 @@ std::optional<uint64_t> Lowerer::const_repeat_count(const Expression& e) {
 void Lowerer::lower_event_trigger(const EventTriggerStatement& ev, hir::Builder& b) {
     if (ev.timing != nullptr) {
         // Only `->>` carries a timing control (grammar), so a delayed trigger
-        // is always nonblocking. A fixed delay `->> #d e` schedules a detached
-        // wheel timer; the event-controlled form is not yet lowered.
+        // is always nonblocking.
         if (ev.timing->kind == slang::ast::TimingControlKind::Delay) {
             const Expression& amount = ev.timing->as<slang::ast::DelayControl>().expr;
             // Evaluate the delay first, then the target: the LRM leaves the order
@@ -1068,11 +1067,8 @@ void Lowerer::lower_event_trigger(const EventTriggerStatement& ev, hir::Builder&
             b.event_trigger_nb_delayed(event_handle(ev.target, b), ticks, loc(ev));
             return;
         }
-        // `->> @(x) e` / `->> repeat(n) @(x) e` (LRM 15.5.1): register a
-        // DETACHED one-shot subscription on the edge and fall through. No
-        // coroutine hosts the wait, so the process does not block; when the
-        // edge matures the subscription, the event is triggered in the NBA
-        // region, which is what `->>` means.
+        // `->> @(x) e` / `->> repeat(n) @(x) e` (LRM 15.5.1): the update that
+        // triggers the event waits for the edge, and the process goes on.
         const TimingControl* inner = &*ev.timing;
         uint32_t             count = 1;
         if (inner->kind == slang::ast::TimingControlKind::RepeatedEvent) {
@@ -1101,14 +1097,12 @@ void Lowerer::lower_event_trigger(const EventTriggerStatement& ev, hir::Builder&
         refuse_detached_member_event(*inner);
         std::vector<ir::WaitEvent> evs;
         if (collect_wait_events(*inner, evs) != nullptr) {
-            // TODO: `iff` on the controlling edge of a detached trigger.
+            // TODO: `iff` on the control of a nonblocking trigger.
             unsupported("an iff qualifier on an event-controlled nonblocking trigger is "
                         "not supported");
         }
         if (evs.size() != 1) {
-            // TODO: a multi-edge control (`->> @(a or b) e`) needs one
-            // registration per edge plus a shared one-shot claim, so the first
-            // edge to mature cancels the others.
+            // TODO: a multi-edge control (`->> @(a or b) e`): the instruction names one edge.
             unsupported("an event-controlled nonblocking trigger on a multi-event "
                         "control is not supported");
         }

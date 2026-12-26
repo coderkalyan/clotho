@@ -251,6 +251,48 @@ TEST_CASE("$typename skips non-field members of a struct or union") {
     CHECK(out.find("struct{int a;}m.s$") != std::string::npos);
 }
 
+// LRM 20.6.1: a type inside a parameterized class prints the class's parameters with
+// typenameStyle (reg as logic, realtime as real, package-qualified class names).
+TEST_CASE("$typename prints parameterized class scope arguments in typename style") {
+    const std::string out = run_capture(R"(
+        package p;
+          class D; endclass
+          class C #(type T = int);
+            typedef struct { T x; } s_t;
+          endclass
+          class Outer #(type T = int);
+            class Inner #(type U = int);
+              typedef struct { T a; U b; } t_t;
+            endclass
+          endclass
+          class Nested #(type T = int);
+            struct { struct { T a; } inner; } x;
+          endclass
+        endpackage
+        module top;
+          p::C#(reg)::s_t b;
+          p::C#(p::D)::s_t d;
+          p::Outer#(reg)::Inner#(realtime)::t_t o;
+          p::Nested#(reg) n;
+          initial begin
+            $display("%s", $typename(p::C#(reg)));
+            $display("%s", $typename(b));
+            $display("%s", $typename(p::C#(p::D)));
+            $display("%s", $typename(d));
+            $display("%s", $typename(o));
+            $display("%s", $typename(n.x));
+          end
+        endmodule
+    )");
+    CHECK(out.find("p::C#(logic)\n"
+                   "struct{logic x;}p::C#(logic)::s_t\n"
+                   "p::C#(p::D)\n"
+                   "struct{p::D x;}p::C#(p::D)::s_t\n"
+                   "struct{logic a;real b;}p::Outer#(logic)::Inner#(real)::t_t\n") == 0);
+    CHECK(out.find("p::Nested#(logic).s$") != std::string::npos);
+    CHECK(out.find("p::Nested#(reg)") == std::string::npos);
+}
+
 // -- $random(seed) / $dist_* / $urandom (LRM 20.15, 18.13) ------------------
 //
 // The $dist_* routines and seeded $random are the IEEE reference algorithm

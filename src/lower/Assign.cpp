@@ -37,49 +37,11 @@ void Lowerer::assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::S
         b.assign(lv, v, l, when.at);
         return;
     }
-    if (!t->is_event) {
-        if (!t->zero) {
-            b.store_nb_delay(lv, v, t->delay, l);
-            return;
-        }
-        // A delay that is zero at run time lands in the current instant's NBA
-        // region, ordered with the other `<=` by execution order (LRM 10.4.2,
-        // 4.9.4), so it takes the plain `<=` path exactly as a compile-time `#0`
-        // does (intra_nb_delay_is_const_zero). The deferred record's commit order
-        // is fixed instead, which put it after a later `<=` to the same signal.
-        // Per leaf, like the repeat count below: the delay is evaluated once.
-        b.open_region();
-        b.assign(lv, v, l, hir::When::Nonblocking);
-        const ir::ExtraSlice now_r = b.close_region();
-
-        b.open_region();
-        b.store_nb_delay(lv, v, t->delay, l);
-        const ir::ExtraSlice later_r = b.close_region();
-
-        b.cond(*t->zero, now_r, later_r, l);
-        return;
-    }
-    if (!t->nonpos) {
+    if (t->is_event) {
         b.store_nb_event(lv, v, t->count, t->trigs, l);
-        return;
+    } else {
+        b.store_nb_delay(lv, v, t->delay, l);
     }
-    // A count that leaves no repeat construct (LRM 9.4.5, const_repeat_count) stores
-    // with no wait, which for the nonblocking form is a plain `<=`: the current
-    // instant's NBA region.
-    //
-    // Per leaf rather than around the whole walk: `count` is evaluated exactly
-    // once, before the walk, and re-testing that one SSA value at each leaf is
-    // free, whereas wrapping the walk would re-lower every leaf's RHS inside
-    // both arms and break 9.4.5's single evaluation.
-    b.open_region();
-    b.assign(lv, v, l, hir::When::Nonblocking);
-    const ir::ExtraSlice now_r = b.close_region();
-
-    b.open_region();
-    b.store_nb_event(lv, v, t->count, t->trigs, l);
-    const ir::ExtraSlice wait_r = b.close_region();
-
-    b.cond(*t->nonpos, now_r, wait_r, l);
 }
 
 // Store a whole unpacked struct. `lhs_base`
@@ -1412,8 +1374,8 @@ bool Lowerer::intra_nb_target_path(const Expression& e) {
                 // SIGNAL and the handle picks which INSTANCE's storage it names,
                 // so the record cannot re-derive the destination at commit from
                 // the representative instance's static address. It carries the
-                // resolved destination pointer and instance context instead
-                // (SignalSlot::intra_ptr), captured when the statement executes
+                // resolved destination pointer and instance context instead,
+                // captured when the statement executes
                 // -- which is not a convenience but the rule, LRM 10.4.2: "If
                 // variable_lvalue requires an evaluation, such as an index
                 // expression, class handle, or virtual interface reference, it
@@ -1474,10 +1436,7 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const Assign
     t.is_event = true;
     if (tc.kind == TimingControlKind::RepeatedEvent) {
         const RepeatedEventControl& rec = tc.as<RepeatedEventControl>();
-        evt = &rec.event;
-        // A count that leaves no repeat construct (const_repeat_count) must not reach
-        // the record: its countdown is a uint32_t that rt_intra_event_fire decrements
-        // to zero, so 0 would wait 2**32 occurrences.
+        evt                             = &rec.event;
         const ir::Ref cty = rec.expr.type->isFloating() ? make_int_type(64, false) : lower_type(*rec.expr.type);
         const std::optional<uint64_t> n = const_repeat_count(rec.expr);
         if (n == uint64_t{ 0 }) {
@@ -1505,11 +1464,11 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const Assign
                                    t.count,
                                    l);
             }
-            t.nonpos = b.binary(rec.expr.type->isFloating() || rec.expr.type->isSigned() ? hir::Inst::Tag::SLt
-                                                                                         : hir::Inst::Tag::ULt,
-                                t.count,
-                                b.constant(module_.pool.put_int(cty, 1), l),
-                                l);
+            // Nor does a negative one wait. The store takes a count of zero for no wait.
+            if (rec.expr.type->isFloating() || rec.expr.type->isSigned()) {
+                const ir::Index zero = b.constant(module_.pool.put_int(cty, 0), l);
+                t.count              = b.select(b.binary(hir::Inst::Tag::SLt, t.count, zero, l), zero, t.count, l);
+            }
         }
     } else {
         // Plain `@e` waits for one occurrence.
@@ -1550,10 +1509,7 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const Assign
 
 // Lower a nonblocking intra-assignment's whole timing control once, for a
 // target that decomposes into N leaves. Empty means the timing folded away and
-// the statement is an ordinary `<=`: a compile-time `#0` (already the current
-// instant's NBA region -- keeping it on the block-commit path preserves
-// execution-order tie-breaking, see the scalar `#0` note in lower_assign), or a
-// compile-time non-positive repeat count.
+// the statement is an ordinary `<=`: a compile-time `#0` or non-positive repeat count.
 std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_timing(const AssignmentExpression& a, hir::Builder& b) {
     const TimingControl& tc = *a.timingControl;
     if (tc.kind != TimingControlKind::Delay) {
@@ -1566,32 +1522,13 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_timing(const Assig
     return lower_intra_nb_delay(delay_expr, b);
 }
 
-// Lower an intra-assignment `#d` that is not a compile-time zero into its
-// timing. `zero` is set unless `d` is an integer constant known to be nonzero:
-// anything else (a variable, a real that may round to zero ticks) can be zero at
-// run time, and then the store is a plain `<=` (assign_place). A known nonzero
-// constant, the usual `<= #5`, adds nothing to the IR.
 Lowerer::IntraNbTiming Lowerer::lower_intra_nb_delay(const Expression& delay_expr, hir::Builder& b) {
-    IntraNbTiming t;
-    t.delay = scaled_delay(delay_expr, b);
-    const slang::ConstantValue cv = fold_const(delay_expr, Fold::Runtime);
-    const bool                 nonzero_const =
-      cv.isInteger() && !cv.integer().hasUnknown() && cv.integer().as<uint64_t>().value_or(0) != 0;
-    if (!nonzero_const) {
-        const ir::SourceLoc l = loc(delay_expr);
-        t.zero =
-          b.binary(hir::Inst::Tag::Eq, t.delay, b.constant(module_.pool.put_int(make_int_type(64, false), 0), l), l);
-    }
-    return t;
+    return { .delay = scaled_delay(delay_expr, b) };
 }
 
-// Whether an intra-assignment `#d` is a COMPILE-TIME zero, a delay that is 0 or
-// has an x or z bit (LRM 9.4.1, see scaled_delay). Such a store lands
-// in the current instant's NBA region either way, so it is lowered as a plain
-// `<=`: that keeps its ordering against the same signal's other NBAs by
-// statement-execution order (LRM 10.4.2) through the one block-commit path,
-// instead of splitting the signal across block-commit and the deferred record
-// path, whose commit order is fixed rather than execution order.
+// Whether an intra-assignment `#d` is a COMPILE-TIME zero, a delay that is 0 or has an x or z bit
+// (LRM 9.4.1, see scaled_delay). Such an assignment is a plain `<=`. One that turns out to be zero
+// at run time is performed in the same order, but its record costs the variable its shadow.
 bool Lowerer::intra_nb_delay_is_const_zero(const Expression& delay_expr) {
     const slang::ConstantValue cv = fold_const(delay_expr, Fold::Runtime);
     if (!cv.isInteger()) {
@@ -1813,8 +1750,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             // destination pointer resolved at statement-execution time):
             // a whole integral or real scalar, a bit/part-select of one
             // (constant or variable), an unpacked-array element, and a packed
-            // or unpacked struct field. A real rides its IEEE pattern through
-            // the same narrow record (intra_pack_mm).
+            // or unpacked struct field. A real is stored as
+            // its IEEE pattern.
             if (!intra_nb_target_supported(a.left())) {
                 unsupported("nonblocking intra-assignment timing is only supported for a whole "
                             "integral or real scalar, a bit/part-select of one, an "
@@ -1824,9 +1761,6 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             if (tc.kind == TimingControlKind::Delay) {
                 const Expression& delay_expr = tc.as<DelayControl>().expr;
                 if (intra_nb_delay_is_const_zero(delay_expr)) {
-                    // A compile-time `#0` is identical to a plain `<=`; see
-                    // intra_nb_delay_is_const_zero for why it stays on the
-                    // block-commit path rather than the deferred record's.
                     const ir::Index val0 = lower_expr(a.right(), b);
                     const ir::Place lv0  = lower_lvalue(a.left(), b, Access::Write);
                     assign_place(lv0, val0, b, loc(a), { hir::When::Nonblocking, nullptr });

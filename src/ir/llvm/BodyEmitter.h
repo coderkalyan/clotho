@@ -37,9 +37,15 @@ public:
     void emit_block_commit_fn(BlockCommit& block, const std::string& name);
 
     LogLeaf      log_leaf(const LValueInfo& lv, LogLeaf leaf, const NbaHold& hold);
-    llvm::Value* log_append(const LogLeaf& leaf, const LValueInfo& lv, llvm::Value* dest);
+    llvm::Value* log_append(const LogLeaf& leaf);
+    void         log_target(llvm::Value* rec, const LogLeaf& leaf, const LValueInfo& lv, llvm::Value* dest);
     bool         written_by_handle(const LValueInfo& lv);
     void         log_bits(const LValue& lv, Plane rhs, const NbaHold& hold);
+    llvm::Value* wait_bits(const LValue& lv, Plane rhs, uint32_t events);
+    llvm::Value* fill_bits(const LValue&                                    lv,
+                           Plane                                            rhs,
+                           const NbaHold&                                   hold,
+                           llvm::function_ref<llvm::Value*(const LogLeaf&)> make);
     void         log_string(const LValue& lv, Index rhs);
     void         log_container(Index i);
     // How the readers of the signal a record writes learn of its update.
@@ -72,7 +78,7 @@ public:
 
     void finalize_block_nba();
 
-    void build_event_delay_thunk();
+    void build_event_commit();
 
     void build_enqueue_trampoline();
 
@@ -101,8 +107,6 @@ private:
     // The id as an IR value: from the record of the owning instance, or an immediate when
     // no record describes the signal (code outside a group, signal of no instance).
     llvm::Value* id_value(Signal sig, IdFamily family, uint32_t id);
-
-    llvm::Value* intra_id_value(const LValue& lv);
 
     llvm::Value* trigger_id_value(Signal sig, uint32_t edge);
 
@@ -299,13 +303,6 @@ private:
 
     llvm::Value* awaiter();
 
-    llvm::Function* native_cb_trampoline(const char* name, llvm::FunctionCallee target,
-                                         llvm::Function*& cache);
-
-    llvm::Function* intra_cb_trampoline();
-
-    llvm::Function* inertial_cb_trampoline();
-
     // -- The scheduler trace --
 
     struct TracePark {
@@ -426,7 +423,6 @@ private:
 
     void emit_trace_nba_pass(bool begin, uint32_t region);
 
-    void emit_trace_pend(llvm::Value* obj);
     void emit_trace_trigger(llvm::Value* obj, uint32_t kind);
 
     void emit_trace_override(Index store, const OverrideMark& mark, const Guarded& lv);
@@ -718,12 +714,6 @@ private:
 
     void service_dynamic_queue(Signal sig, uint32_t edge);
 
-    void emit_event_pend_guarded(llvm::Value* handle);
-
-    void emit_event_pend(llvm::Value* obj);
-
-    void emit_event_pend_drain(llvm::Value* wheel);
-
     // `trigger` is RT_TRACE_TRIGGER_NOW for `-> e` and RT_TRACE_TRIGGER_NB for every form of `->>`.
     void emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t trigger);
 
@@ -753,11 +743,15 @@ private:
 
     void emit_event_net_visit(llvm::Value* wake, llvm::Value* old, llvm::BasicBlock* cont);
 
-    void emit_event_net_hold();
+    // Each holds the nets back until emit_event_net_release. A pass does not hold those that release
+    // an update.
+    enum class NetHold : uint32_t { Change = 1, Pass = 2 };
+    void emit_event_net_hold(NetHold by);
 
-    void emit_event_net_release();
+    void emit_event_net_release(NetHold by);
 
-    void emit_event_net_seed(const std::vector<llvm::Constant*>& nets);
+    // By process, the wake record of each net.
+    void emit_event_net_seed(const std::vector<std::pair<uint32_t, llvm::Constant*>>& nets);
 
     void emit_ring_full_check(LlvmBuilder& b, llvm::Value* head_ptr, llvm::Value* tail, llvm::Value* ring);
 
@@ -845,7 +839,7 @@ private:
     llvm::Value* emit_nba_any_staged();
 
     // `region` is RT_TRACE_REG_NBA or RT_TRACE_REG_RE_NBA, the pass the commit is.
-    void emit_nba_commit(llvm::Value* wheel, uint32_t region);
+    void emit_nba_commit(uint32_t region);
 
     void emit_active_run(llvm::Value* state, llvm::Value* wheel, const std::vector<llvm::Function*>& procs);
 
@@ -1163,45 +1157,15 @@ private:
 
     llvm::Value* agg_arg_ptr(const Guarded& lv, Ref type, ArgDir dir);
 
-    void stage_leaf(std::span<const RecordShape> shapes,
-                    const LValue&                lv,
-                    const Plane&                 rhs,
-                    llvm::Value*                 dest,
-                    llvm::Value*                 shape_no,
-                    llvm::Value*                 value,
-                    llvm::Value*                 mask);
+    void store_nb_after(const LValue& lv, Plane rhs, llvm::Value* ticks);
 
-    llvm::Value* commit_staged_leaf(std::span<const RecordShape> shapes,
-                                    llvm::Value*                 dest,
-                                    llvm::Value*                 shape_no,
-                                    llvm::Value*                 value,
-                                    llvm::Value*                 mask);
-
-    llvm::Value* intra_pack_mm(const SignalSlot& s, Plane& rhs);
-
-    void fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec);
-
-    // The address of member `M` of the header of the deferred store's record at `rec`.
-    template<auto M>
-    llvm::Value* intra_header(llvm::Value* rec) {
-        return b_.CreateStructGEP(rt_mirror_literal<rt_intra_rec>(), rec, rt_types::field_index<M>);
-    }
-
-    void fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec);
-
-    // `restates`: the arm copies a plain NBA that already created its update (emit_intra_nba_ordered).
-    void emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks, bool restates);
-
-    void emit_intra_nba_ordered(const LValue& lv, Plane rhs);
+    void store_nb_on(const LValue&                lv,
+                     Plane                        rhs,
+                     llvm::Value*                 count,
+                     llvm::ArrayRef<llvm::Value*> trig_ids,
+                     llvm::ArrayRef<TraceTrigger> traced);
 
     void emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks);
-
-    void emit_intra_event_arm(const LValue& lv, Plane rhs, llvm::Value* count,
-                              llvm::ArrayRef<llvm::Value*> trig_ids, llvm::ArrayRef<TraceTrigger> traced);
-
-    void emit_intra_commit(Signal sig);
-
-    void emit_intra_agg_commit(Signal sig);
 
     llvm::Value* merge_bits(llvm::Value* old, llvm::Value* ins, llvm::Value* off, llvm::Value* mask,
                             llvm::Value* nmask);

@@ -4,7 +4,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Simulation kernel: time wheel, run loop, processes, NBA and intra-assignment staging, finish.
+// Simulation kernel: time wheel, run loop, processes, nonblocking updates, finish.
 
 #include "Gc.h"
 #include "Trace.h"
@@ -86,7 +86,27 @@ extern "C" void* rt_nba_grow(uint32_t size) {
     return rec;
 }
 
+namespace {
+
+// The end of a pass: what rt_nba_wake_later was asked for, and the released updates it performed.
+void run_nba_wakes() {
+    // Clearing the set takes time in its capacity, which one large pass can leave big.
+    if (!nba_wakes.empty()) {
+        for (const auto& [wake, owner] : nba_wakes) {
+            wake(owner);
+        }
+        nba_wakes.clear();
+        ++nba_pass;
+    }
+}
+
+void forget_performed_updates();
+void close_nba_batch();
+
+} // namespace
+
 extern "C" void rt_nba_commit(void* to) {
+    close_nba_batch();
     uint8_t* const stop = static_cast<uint8_t*>(to);
     size_t         done = 0; // chunks with nothing left
     for (uint8_t* rec = rt_nba_log.start;; rec = nba_chunks[done].bytes.get()) {
@@ -116,14 +136,8 @@ extern "C" void rt_nba_commit(void* to) {
         }
     }
     nba_chunks.erase(nba_chunks.begin(), nba_chunks.begin() + static_cast<ptrdiff_t>(done));
-    // Clearing the set takes time in its capacity, which one large pass can leave big.
-    if (!nba_wakes.empty()) {
-        for (const auto& [wake, owner] : nba_wakes) {
-            wake(owner);
-        }
-        nba_wakes.clear();
-        ++nba_pass;
-    }
+    forget_performed_updates();
+    run_nba_wakes();
 }
 
 extern "C" void rt_nba_wake_later(void (*wake)(void* owner), void* owner) {
@@ -138,59 +152,226 @@ extern "C" void rt_nba_wake_later(void (*wake)(void* owner), void* owner) {
     nba_wakes.insert(request);
 }
 
-extern "C" void rt_nba_reset(void) {
-    nba_chunks.clear();
-    nba_spare.clear();
-    nba_wakes.clear();
-    ++nba_pass;
-    rt_nba_log = {};
-}
-
-void rt_internal::nba_log_visit(void (*visit)(rt_nba_rec* rec)) {
-    uint8_t* rec = rt_nba_log.start;
-    for (size_t c = 0; c < nba_chunks.size(); ++c) {
-        uint8_t* const end = c + 1 == nba_chunks.size() ? rt_nba_log.at : nba_chunks[c].used;
-        for (rec = c == 0 ? rec : nba_chunks[c].bytes.get(); rec != end;) {
-            auto* const header = reinterpret_cast<rt_nba_rec*>(rec);
-            visit(header);
-            rec += header->kind->size;
-        }
-    }
-}
-
-extern "C" {
-uint32_t rt_intra_total = 0;
-}
 namespace {
 
-// One deferred nonblocking-intra-assignment site (a target signal). `pool` owns
-// every record ever allocated for the site (stable addresses — the wheel holds
-// pointers into them across time); `freelist` holds the currently-free ones;
-// `ready` holds records that have fired and await the NBA-region commit. A record
-// cycles pool-backed: freelist -> (armed on wheel) -> ready -> freelist.
-struct IntraSite {
-    std::vector<std::unique_ptr<unsigned char[]>> pool;
-    std::vector<void*>                             freelist;
-    std::vector<void*>                             ready;
-    // Byte size every record in `pool` was allocated at. The backend monomorphizes
-    // the record per target signal, so this is constant for the life of a design --
-    // but `intra_sites` is process-global and outlives one, and a dense site id is
-    // reused from zero by the next design. Reusing a pooled block for a WIDER
-    // record would let the fill run off its end, so a changed stride retires the
-    // pool (see rt_intra_alloc).
-    uint32_t stride = 0;
-    // The batch at the end of `ready`: the records one release moment (rt_intra_moment)
-    // put there, from index `batch_start`. See intra_ready_push.
-    size_t   batch_start  = 0;
-    uint32_t batch_moment = 0;
-    // Whether the site's records stage a handle and are conservative roots while they
-    // wait (rt_intra_alloc_rooted). The type's, so every record of the site agrees.
-    bool rooted = false;
-};
+// A record of the log on its own, from the statement that fills it to its release (Runtime.h,
+// rt_nba_wait). The record follows, and then the ids of the triggers it waits for.
+struct NbaWaiting {
+    rt_timer timer; // first: the wheel hands it back
+    union {
+        // Of the list of records that are roots of the collector.
+        struct {
+            NbaWaiting* prev;
+            NbaWaiting* next;
+        } root;
+        // Of a continuous assignment (LRM 10.3.3), which is never a root.
+        struct {
+            uint64_t epoch;
+            uint32_t site;
+        } inertial;
+    };
+    uint64_t count;       // of the occurrences left
+    uint32_t bytes;       // of the block
+    uint32_t seq;         // the order the statements executed in
+    uint32_t n_ids  : 31; // of the triggers
+    uint32_t rooted : 1;  // on the list
 
-std::vector<IntraSite> intra_sites; // indexed by dense intra-nba id
-uint32_t               intra_seq    = 0; // monotonic arm-order stamp
-uint32_t               intra_moment = 0; // release-moment counter (rt_intra_moment)
+    rt_nba_rec* update() {
+        return reinterpret_cast<rt_nba_rec*>(this + 1);
+    }
+    uint32_t* ids() {
+        return reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(this + 1) + update()->kind->size);
+    }
+    static NbaWaiting* of(void* rec) {
+        return static_cast<NbaWaiting*>(rec) - 1;
+    }
+};
+static_assert(sizeof(NbaWaiting) % 8 == 0, "the record is aligned as in the log");
+
+constexpr size_t nba_block_step = 16;
+
+std::vector<std::unique_ptr<uint8_t[]>> nba_blocks;      // all ever made in the run
+std::vector<std::vector<NbaWaiting*>>   nba_blocks_free; // by size in steps
+NbaWaiting*                             nba_rooted = nullptr;
+uint32_t                                nba_seq    = 0;
+uint32_t                                nba_moments    = 0; // how many there were
+uint32_t                                nba_moment     = 0; // the present one
+uint32_t                                nba_net_moment = 0; // the one the event net being evaluated belongs to
+
+// The updates released at one moment are one record of the log, a batch of members of
+// `nba_released`, so that they can be put in order when it is performed.
+struct NbaBatch {
+    rt_nba_rec header;
+    uint64_t   first;
+    uint32_t   count;
+    uint32_t   sorted;
+};
+std::vector<NbaWaiting*> nba_released;
+uint64_t                 nba_released_base = 0; // the number of its first
+uint64_t                 nba_performed     = 0; // the number after the last one performed
+
+// The batch that a release of the same moment joins, while it is the last record of the log.
+struct OpenBatch {
+    NbaBatch* batch;
+    uint32_t  moment;
+};
+std::optional<OpenBatch> nba_open;
+
+void* perform_batch(void* rec, void* end);
+
+const rt_nba_kind nba_batch_kind{ .commit         = perform_batch,
+                                  .size           = sizeof(NbaBatch),
+                                  .leaf           = 0,
+                                  .roots          = RT_NBA_NO_ROOTS,
+                                  .offset         = 0,
+                                  .container_kind = 0,
+                                  .ops            = nullptr };
+
+// Its commit is the design's (rt_run_init).
+rt_nba_kind nba_event_kind{ .commit         = nullptr,
+                            .size           = sizeof(rt_nba_rec),
+                            .leaf           = 0,
+                            .roots          = RT_NBA_EVENT,
+                            .offset         = 0,
+                            .container_kind = 0,
+                            .ops            = nullptr };
+
+void* nba_append(uint32_t size) {
+    if (static_cast<size_t>(rt_nba_log.end - rt_nba_log.at) < size) {
+        return rt_nba_grow(size);
+    }
+    void* const rec = rt_nba_log.at;
+    rt_nba_log.at += size;
+    return rec;
+}
+
+void nba_root(NbaWaiting* w) {
+    w->rooted    = 1;
+    w->root.prev = nullptr;
+    w->root.next = nba_rooted;
+    if (nba_rooted != nullptr) {
+        nba_rooted->root.prev = w;
+    }
+    nba_rooted = w;
+}
+
+void nba_unroot(NbaWaiting* w) {
+    if (w->rooted == 0) {
+        return;
+    }
+    const auto [prev, next]                          = w->root;
+    (prev != nullptr ? prev->root.next : nba_rooted) = next;
+    if (next != nullptr) {
+        next->root.prev = prev;
+    }
+    w->rooted = 0;
+}
+
+void nba_free(NbaWaiting* w) {
+    nba_unroot(w);
+    nba_blocks_free[w->bytes / nba_block_step].push_back(w);
+}
+
+#ifdef CLOTHO_EXTRA_ASSERTS
+void trace_release(NbaWaiting* w, uint32_t path, uint32_t moment) {
+    rt_nba_rec* const rec = w->update();
+    if (rec->kind == &nba_event_kind) {
+        rt_trace_pend(rec->owner, w->seq, moment);
+    } else {
+        rt_trace_nba_release(rec, path, moment);
+    }
+}
+#endif
+
+// Creates the update of `w`. `moment` is 0 for one that is a moment of its own.
+void nba_release(NbaWaiting* w, uint32_t moment) {
+    nba_unroot(w); // the log keeps what its records hold
+    if (nba_open && nba_open->moment == moment && rt_nba_log.at == reinterpret_cast<uint8_t*>(nba_open->batch + 1)) {
+        NbaBatch& b = *nba_open->batch;
+        if (nba_released.back()->seq > w->seq) {
+            b.sorted = 0;
+        }
+        ++b.count;
+    } else {
+        auto* const b = static_cast<NbaBatch*>(nba_append(sizeof(NbaBatch)));
+        *b            = { .header = { .kind = &nba_batch_kind, .owner = nullptr },
+                          .first  = nba_released_base + nba_released.size(),
+                          .count  = 1,
+                          .sorted = 1 };
+        nba_open.reset();
+        if (moment != 0) {
+            nba_open = OpenBatch{ .batch = b, .moment = moment };
+        }
+    }
+    nba_released.push_back(w);
+}
+
+// Performs the update of `w` and ends its life.
+void nba_perform(NbaWaiting* w) {
+    rt_nba_rec* const rec  = w->update();
+    const uint32_t    size = rec->kind->size;
+    rec->kind->commit(rec, reinterpret_cast<uint8_t*>(rec) + size);
+#ifdef CLOTHO_EXTRA_ASSERTS
+    rt_trace_inertial_applied(rec);
+#endif
+    nba_free(w);
+}
+
+void sort_by_statement(std::span<NbaWaiting*> updates) {
+    std::ranges::sort(updates, {}, &NbaWaiting::seq);
+}
+
+void* perform_batch(void* rec, void*) {
+    auto* const batch = static_cast<NbaBatch*>(rec);
+    const auto  first = static_cast<size_t>(batch->first - nba_released_base);
+    if (batch->sorted == 0) {
+        sort_by_statement(std::span(nba_released).subspan(first, batch->count));
+    }
+    for (uint32_t k = 0; k < batch->count; ++k) {
+        // An update can release others, which grows the list.
+        NbaWaiting* const w = nba_released[first + k];
+        ++nba_performed;
+        nba_perform(w);
+    }
+    return batch + 1;
+}
+
+// Those released from now on belong to a later pass.
+void close_nba_batch() {
+    nba_open.reset();
+}
+
+void forget_performed_updates() {
+    const auto done = static_cast<ptrdiff_t>(nba_performed - nba_released_base);
+    nba_released.erase(nba_released.begin(), nba_released.begin() + done);
+    nba_released_base = nba_performed;
+}
+
+// One occurrence of an event is counted by every record that waits for its trigger.
+struct NbaWait {
+    NbaWaiting* waiting;
+    // It waits for event objects alone, so the collector reaches it from them and not as a root.
+    bool weak;
+};
+// A dense (signal, edge) id indexes the first, and one with RT_TRIG_EVENT, by the rest, the second.
+std::vector<std::vector<NbaWait>> nba_waits;
+std::vector<std::vector<NbaWait>> nba_waits_event;
+
+std::vector<NbaWait>& nba_waits_of(uint32_t id) {
+    auto&          v   = (id & RT_TRIG_EVENT) != 0 ? nba_waits_event : nba_waits;
+    const uint32_t idx = id & ~static_cast<uint32_t>(RT_TRIG_EVENT);
+    if (idx >= v.size()) {
+        v.resize(idx + 1);
+    }
+    return v[idx];
+}
+
+// Whether `w` waits for a trigger other than `id`.
+bool nba_waits_elsewhere(NbaWaiting* w, uint32_t id) {
+    return std::ranges::any_of(std::span(w->ids(), w->n_ids), [&](uint32_t other) {
+        return other != id && std::ranges::contains(nba_waits_of(other), w, &NbaWait::waiting);
+    });
+}
 
 // Per inertial continuous-assignment site (LRM 10.3.3): the current deschedule
 // epoch and whether a store is currently in flight (so a same-value change
@@ -201,196 +382,171 @@ struct InertialState {
     uint64_t epoch   = 0;
     bool     pending = false;
 };
-std::vector<InertialState> inertial_states; // indexed by dense intra-nba id
+std::vector<InertialState> inertial_states; // indexed by dense site id
 
 // Per inertial site, the persistent byte buffer holding the last value armed
 // (rt_inertial_buf). Sized once, on the site's first call — a site's width is
 // fixed after elaboration, so this never resizes again. The backend owns the
 // byte layout (mm plane [+ z plane]) and does every value compare itself via
 // `icmp` on values loaded from this buffer; the runtime never interprets these
-// bytes, exactly like the general rt_intra_rec pool.
-std::vector<std::unique_ptr<unsigned char[]>> inertial_bufs;      // indexed by dense intra-nba id
+// bytes.
+std::vector<std::unique_ptr<unsigned char[]>> inertial_bufs;      // indexed by dense site id
 std::vector<uint32_t>                         inertial_buf_bytes; // allocated size of each, parallel
+std::vector<NbaWaiting*>                      inertial_due;       // of this tick
 
-// Per trigger id (dense (trigger-signal, edge)): records armed on `x <= @e y`
-// waiting for that edge. Growable — an unbounded number can arm between two edges.
-// One record's registration on one trigger list. `ids` / `n` describe the WHOLE
-// set of triggers the record was registered on -- a compile-time constant array
-// the backend emitted for the statement -- so that when this record matures the
-// fire path can take it off the other lists. `ids` is null for the single-trigger
-// case, which has nothing to remove.
-struct IntraPending {
-    void*           rec;
-    const uint32_t* ids;
-    uint32_t        n;
-    // The record gave up its conservative root to wait (intra_wait_weakly): the
-    // collector reaches it from this list's event while that event is reachable.
-    bool weak;
-};
+} // namespace
 
-// Pending lists by trigger id. A dense (signal, edge) id indexes `intra_event_pending`;
-// an RT_TRIG_EVENT id indexes `intra_event_pending_obj` by event slot, so the sparse
-// high bit never sizes a vector.
-std::vector<std::vector<IntraPending>> intra_event_pending;
-std::vector<std::vector<IntraPending>> intra_event_pending_obj;
-
-// The list for `id`, or null when nothing was ever registered on it. Callers must not
-// hold the pointer across a call that can register or drop on another id.
-std::vector<IntraPending>* intra_list_find(uint32_t id) {
-    auto&          v   = (id & RT_TRIG_EVENT) != 0 ? intra_event_pending_obj : intra_event_pending;
-    const uint32_t idx = id & ~static_cast<uint32_t>(RT_TRIG_EVENT);
-    return idx < v.size() ? &v[idx] : nullptr;
+extern "C" void* rt_nba_wait(uint32_t size, uint32_t events) {
+    const size_t need = sizeof(NbaWaiting) + size + events * sizeof(uint32_t);
+    const size_t step = (need + nba_block_step - 1) / nba_block_step;
+    if (step >= nba_blocks_free.size()) {
+        nba_blocks_free.resize(step + 1);
+    }
+    std::vector<NbaWaiting*>& free = nba_blocks_free[step];
+    void*                     block;
+    if (free.empty()) {
+        nba_blocks.push_back(std::make_unique_for_overwrite<uint8_t[]>(step * nba_block_step));
+        block = nba_blocks.back().get();
+    } else {
+        block = free.back();
+        free.pop_back();
+    }
+    auto* const w = new (block) NbaWaiting{};
+    w->bytes      = static_cast<uint32_t>(step * nba_block_step);
+    w->seq        = nba_seq++;
+    return w->update();
 }
 
-std::vector<IntraPending>& intra_list_get(uint32_t id) {
-    auto&          v   = (id & RT_TRIG_EVENT) != 0 ? intra_event_pending_obj : intra_event_pending;
-    const uint32_t idx = id & ~static_cast<uint32_t>(RT_TRIG_EVENT);
-    if (idx >= v.size()) {
-        v.resize(idx + 1);
-    }
-    return v[idx];
-}
+namespace {
 
-// Drop `rec` from trigger `trig_id`'s pending list by pointer identity, keeping
-// the survivors' order. Used for first-fire-wins removal across a multi-signal
-// trigger: the record has matured on another of its triggers and must not be
-// counted down again -- and cannot merely be MARKED, because a committed record
-// returns to its site freelist and a stale pointer would later match a reused one.
-void intra_event_drop(uint32_t trig_id, const void* rec) {
-    std::vector<IntraPending>* list = intra_list_find(trig_id);
-    if (list == nullptr) {
-        return;
-    }
-    size_t w = 0;
-    for (const IntraPending& e : *list) {
-        if (e.rec != rec) {
-            (*list)[w++] = e;
-        }
-    }
-    list->resize(w);
-}
-
-// Whether `rec` waits on any trigger of `ids` other than `skip`.
-bool intra_listed_elsewhere(const void* rec, const uint32_t* ids, uint32_t n, uint32_t skip) {
-    for (uint32_t k = 0; k < n; ++k) {
-        const std::vector<IntraPending>* list = ids[k] == skip ? nullptr : intra_list_find(ids[k]);
-        if (list == nullptr) {
-            continue;
-        }
-        for (const IntraPending& e : *list) {
-            if (e.rec == rec) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-// A record that stages a handle is a conservative root from the moment it is
-// allocated (rt_intra_alloc_rooted). One that waits on event objects alone can only
-// be released through one of them, so it is reachable exactly while one of them is.
-// Its root is given up here and the collector reaches it from its reachable controls
-// instead (event_gc_waiting); kept as a root, a record whose value leads back to its
-// own control would hold both for the rest of the run. A record that also waits on a
-// signal stays a root: a signal can always change. Returns whether the root was
-// given up.
-bool intra_wait_weakly(void* rec, const uint32_t* ids, uint32_t n) {
-    if (!intra_sites[static_cast<rt_intra_rec*>(rec)->idx].rooted) {
-        return false;
-    }
-    for (uint32_t k = 0; k < n; ++k) {
-        if ((ids[k] & RT_TRIG_EVENT) == 0) {
-            return false;
-        }
-    }
-    rt_gc_range_remove(rec);
-    return true;
-}
-
-// Move a record whose delay or event just completed onto its target's ready list. The
-// list is in the order its updates were created (LRM 4.6 b), 15.5.1; docs/LRM_NOTES.md,
-// note 51): the records one release moment puts there are a batch, and a batch goes
-// behind every earlier one, so a record released by a later occurrence never commits
-// before one released by an earlier occurrence, and never before a plain NBA copied there
-// in between (rt_intra_now). Inside a batch -- the records of one wheel tick, of one
-// occurrence of an event, the leaves of one statement -- the updates were created
-// together, and go in the order their statements executed (ascending seq; LRM 4.6 b),
-// 10.4.2 Examples 4 and 6). Same-moment counts are small, so the linear insert is cheap.
-// The wheel does not count moments: all of a tick's records are one batch, and the list
-// is empty when a tick begins.
-void intra_ready_push(rt_intra_rec* rec) {
-    IntraSite&          site  = intra_sites[rec->idx];
-    std::vector<void*>& ready = site.ready;
-    if (ready.empty() || site.batch_moment != intra_moment) {
-        site.batch_start  = ready.size();
-        site.batch_moment = intra_moment;
-    }
-    size_t pos = ready.size();
-    while (pos > site.batch_start && reinterpret_cast<rt_intra_rec*>(ready[pos - 1])->seq > rec->seq) {
-        --pos;
-    }
-    ready.insert(ready.begin() + static_cast<std::ptrdiff_t>(pos), rec);
-    rt_intra_total++;
+void nba_timer_fired(rt_timer* timer, void*) {
+    auto* const w = reinterpret_cast<NbaWaiting*>(timer);
+#ifdef CLOTHO_EXTRA_ASSERTS
+    trace_release(w, RT_TRACE_NBA_TIMER, nba_moment);
+#endif
+    nba_release(w, nba_moment);
 }
 
 } // namespace
 
-extern "C" void* rt_intra_alloc(uint32_t idx, uint32_t stride) {
-    if (idx >= intra_sites.size()) {
-        intra_sites.resize(idx + 1);
-    }
-    IntraSite& site = intra_sites[idx];
-    site.rooted     = false;
-    if (site.stride != stride) {
-        // A different design (or a differently monomorphized signal) now owns this
-        // dense id: its records are a different size, so nothing pooled here can be
-        // reused. Within one design the stride never changes, so this fires only at
-        // a run boundary -- where rt_intra_reset has already emptied `ready`, making
-        // the drop safe. Without it, a run whose record is wider than the previous
-        // run's silently writes past the end of a recycled block; an embedder that
-        // runs two designs in one process (the test runner does) hits it.
-        rt_intra_total -= static_cast<uint32_t>(site.ready.size());
-        site.ready.clear();
-        site.batch_start = 0;
-        site.freelist.clear();
-        site.pool.clear();
-        site.stride = stride;
-    }
-    void* p;
-    if (!site.freelist.empty()) {
-        p = site.freelist.back();
-        site.freelist.pop_back();
-    } else {
-        site.pool.push_back(std::make_unique<unsigned char[]>(stride));
-        p = site.pool.back().get();
-    }
-    // Stamp arm order: it orders the records of one release batch (intra_ready_push).
-    reinterpret_cast<rt_intra_rec*>(p)->seq = intra_seq++;
-    return p;
-}
-
-extern "C" void rt_intra_cb(rt_timer* timer, void* /*ctx*/) {
-    // The record base is the timer (timer at offset 0), so recover it by cast.
+extern "C" void rt_nba_after(rt_wheel* wheel, void* rec, uint64_t ticks) {
+    NbaWaiting* const w = NbaWaiting::of(rec);
+    if (ticks == 0) {
 #ifdef CLOTHO_EXTRA_ASSERTS
-    // The update this record armed is created now (docs/design/scheduler-trace.md, `nba_create`).
-    rt_trace_nba_release(timer, RT_TRACE_NBA_TIMER, 0);
+        trace_release(w, RT_TRACE_NBA_TIMER, 0);
 #endif
-    intra_ready_push(reinterpret_cast<rt_intra_rec*>(timer));
+        nba_release(w, 0);
+        return;
+    }
+    if (w->update()->kind->roots != RT_NBA_NO_ROOTS) {
+        nba_root(w);
+    }
+    rt_wheel_schedule_rel(wheel, &w->timer, ticks, nba_timer_fired);
 }
 
-extern "C" void rt_intra_now(void* rec) {
-    // The record's update is created by the statement that filled it, so it is later than
-    // everything already on the list (its seq is the newest stamp) and a batch of its own:
-    // whatever is released later goes behind it.
-    IntraSite& site = intra_sites[static_cast<rt_intra_rec*>(rec)->idx];
-    site.ready.push_back(rec);
-    site.batch_start  = site.ready.size();
-    site.batch_moment = intra_moment;
-    rt_intra_total++;
+extern "C" void rt_nba_on_any(void* rec, uint64_t count, const uint32_t* ids, uint32_t n) {
+    NbaWaiting* const w = NbaWaiting::of(rec);
+    w->count            = count;
+    if (count == 0) {
+#ifdef CLOTHO_EXTRA_ASSERTS
+        trace_release(w, RT_TRACE_NBA_EVENT, 0);
+#endif
+        nba_release(w, 0);
+        return;
+    }
+    // Two listed events can be one object (LRM 15.5.5.1), whose occurrence counts once.
+    for (const uint32_t id : std::span(ids, n)) {
+        if (!std::ranges::contains(std::span(w->ids(), w->n_ids), id)) {
+            w->ids()[w->n_ids++] = id;
+        }
+    }
+    const std::span<const uint32_t> waits(w->ids(), w->n_ids);
+    // One that waits for event objects alone can only be released through one of them. As a root,
+    // a record whose value leads back to its own event would hold both for the rest of the run.
+    const bool weak = std::ranges::all_of(waits, [](uint32_t id) { return (id & RT_TRIG_EVENT) != 0; });
+    if (!weak && w->update()->kind->roots != RT_NBA_NO_ROOTS) {
+        nba_root(w);
+    }
+    for (const uint32_t id : waits) {
+        nba_waits_of(id).push_back({ w, weak });
+    }
 }
 
-extern "C" void rt_intra_moment(void) {
-    intra_moment++;
+extern "C" void rt_nba_on(void* rec, uint64_t count, uint32_t id) {
+    rt_nba_on_any(rec, count, &id, 1);
+}
+
+extern "C" void rt_nba_trigger(uint32_t id) {
+    size_t kept = 0;
+    // A release takes the record off its other lists, never off this one.
+    for (size_t k = 0; k < nba_waits_of(id).size(); ++k) {
+        const NbaWait     wait = nba_waits_of(id)[k];
+        NbaWaiting* const w    = wait.waiting;
+        if (--w->count != 0) {
+            nba_waits_of(id)[kept++] = wait;
+            continue;
+        }
+#ifdef CLOTHO_EXTRA_ASSERTS
+        trace_release(w, RT_TRACE_NBA_EVENT, nba_moment);
+#endif
+        nba_release(w, nba_moment);
+        for (const uint32_t other : std::span(w->ids(), w->n_ids)) {
+            if (other != id) {
+                std::erase_if(nba_waits_of(other), [&](const NbaWait& o) { return o.waiting == w; });
+            }
+        }
+    }
+    nba_waits_of(id).resize(kept);
+}
+
+extern "C" void rt_nba_moment(void) {
+    nba_moment = ++nba_moments;
+}
+
+extern "C" uint32_t rt_nba_net_enter(void) {
+    return std::exchange(nba_net_moment, nba_moment);
+}
+
+extern "C" void rt_nba_net_changed(void) {
+    nba_moment = nba_net_moment;
+}
+
+extern "C" void rt_nba_net_leave(uint32_t outer) {
+    nba_moment     = nba_net_moment;
+    nba_net_moment = outer;
+}
+
+extern "C" void rt_nba_event(uint64_t event) {
+    if (event == 0) {
+        return;
+    }
+#ifdef CLOTHO_EXTRA_ASSERTS
+    rt_trace_pend(reinterpret_cast<const void*>(event), 0, 0);
+#endif
+    *static_cast<rt_nba_rec*>(nba_append(sizeof(rt_nba_rec))) = { .kind  = &nba_event_kind,
+                                                                  .owner = reinterpret_cast<void*>(event) };
+}
+
+extern "C" void rt_nba_event_after(rt_wheel* wheel, uint64_t event, uint64_t ticks) {
+    if (ticks == 0) {
+        rt_nba_event(event);
+        return;
+    }
+    if (event == 0) {
+        return;
+    }
+    auto* const rec = static_cast<rt_nba_rec*>(rt_nba_wait(sizeof(rt_nba_rec), 0));
+    *rec            = { .kind = &nba_event_kind, .owner = reinterpret_cast<void*>(event) };
+    rt_nba_after(wheel, rec, ticks);
+}
+
+extern "C" void rt_nba_event_on(uint64_t event, uint64_t count, uint32_t id) {
+    if (event == 0) {
+        return;
+    }
+    auto* const rec = static_cast<rt_nba_rec*>(rt_nba_wait(sizeof(rt_nba_rec), 1));
+    *rec            = { .kind = &nba_event_kind, .owner = reinterpret_cast<void*>(event) };
+    rt_nba_on(rec, count, id);
 }
 
 extern "C" void* rt_inertial_buf(uint32_t idx, uint32_t nbytes) {
@@ -399,7 +555,7 @@ extern "C" void* rt_inertial_buf(uint32_t idx, uint32_t nbytes) {
         inertial_buf_bytes.resize(inertial_bufs.size(), 0);
     }
     if (!inertial_bufs[idx] || inertial_buf_bytes[idx] < nbytes) {
-        // Same process-global-outlives-a-design hazard as rt_intra_alloc: the buffer
+        // The buffers outlive a design: one
         // is sized to the site's monomorphized pending-value width, and the next
         // design reuses the dense id for a possibly wider one.
         inertial_bufs[idx]     = std::make_unique<unsigned char[]>(nbytes);
@@ -422,7 +578,7 @@ uint64_t inertial_decide(uint32_t idx, uint32_t same_as_pending, uint32_t same_a
         return 0;
     }
     // Any other change deschedules the pending store: bump the epoch so a stale
-    // record still on the wheel is dropped when it fires (rt_inertial_cb).
+    // record still on the wheel is dropped when it fires (inertial_fired).
     s.epoch++;
     // LRM 10.3.3 step c: the new RHS already equals the current net value, so
     // schedule nothing (and there is no longer a pending store).
@@ -447,242 +603,87 @@ extern "C" uint64_t rt_inertial_decide(uint32_t idx, uint32_t same_as_pending, u
     return epoch;
 }
 
-extern "C" void rt_inertial_cb(rt_timer* timer, void* /*ctx*/) {
-    auto*      rec     = reinterpret_cast<rt_intra_rec*>(timer);
-    const bool current = rec->idx < inertial_states.size() && rec->epoch == inertial_states[rec->idx].epoch;
-#ifdef CLOTHO_EXTRA_ASSERTS
-    rt_trace_inertial_fire(rec, current ? 1 : 0);
-#endif
-    if (current) {
-        intra_ready_push(rec); // still current -> commit this instant (pre-active for CA)
-        return;
-    }
-    // Descheduled by a later RHS change: reclaim the record unfired.
-    intra_sites[rec->idx].freelist.push_back(rec);
-}
 namespace {
 
-// -- Detached event subscriptions: `->> @(x) e` (LRM 15.5.1) --
-//
-// A one-shot registration keyed by the same dense (signal, edge) trigger id the
-// intra-assignment event mechanism uses. Growable, because the number of live
-// registrations is what a static wait bucket cannot bound -- a `->> @(x) e` in a
-// loop makes one per pass, all waiting on the same edge.
-//
-// Each record is a handle plus a countdown, so `->> repeat(n) @(x) e` is the same
-// thing with n > 1: the edge decrements, and only the record reaching zero fires.
-
-struct EventDetach {
-    uint64_t handle;
-    uint32_t count;
-};
-
-// Indexed like intra_event_pending: dense (signal, edge) ids in one vector, event-object
-// ids (RT_TRIG_EVENT | rt_event::trig) in the other by that id. Every `handle` here is a
-// root (event_gc_roots).
-std::vector<std::vector<EventDetach>> event_detach_pending;
-std::vector<std::vector<EventDetach>> event_detach_pending_obj;
-std::vector<uint64_t>                 event_detach_ready;
-
-std::vector<EventDetach>* detach_list_find(uint32_t id) {
-    auto&          v   = (id & RT_TRIG_EVENT) != 0 ? event_detach_pending_obj : event_detach_pending;
-    const uint32_t idx = id & ~static_cast<uint32_t>(RT_TRIG_EVENT);
-    return idx < v.size() ? &v[idx] : nullptr;
-}
-
-std::vector<EventDetach>& detach_list_get(uint32_t id) {
-    auto&          v   = (id & RT_TRIG_EVENT) != 0 ? event_detach_pending_obj : event_detach_pending;
-    const uint32_t idx = id & ~static_cast<uint32_t>(RT_TRIG_EVENT);
-    if (idx >= v.size()) {
-        v.resize(idx + 1);
+void inertial_fired(rt_timer* timer, void*) {
+    auto* const w       = reinterpret_cast<NbaWaiting*>(timer);
+    const bool  current = w->inertial.epoch == inertial_states[w->inertial.site].epoch;
+#ifdef CLOTHO_EXTRA_ASSERTS
+    rt_trace_inertial_fire(w->update(), current ? 1 : 0);
+#endif
+    if (current) {
+        inertial_due.push_back(w);
+    } else {
+        nba_free(w); // descheduled by a later change
     }
-    return v[idx];
 }
 
 } // namespace
 
-extern "C" void rt_event_detach_register(uint32_t trig_id, uint64_t handle, uint32_t count) {
-    detach_list_get(trig_id).push_back(EventDetach{ handle, count == 0 ? 1u : count });
-}
-
-// The edge fired: decrement every record on this id, move the matured ones to the
-// ready list and compact the rest. Returns how many matured.
-extern "C" uint32_t rt_event_detach_fire(uint32_t trig_id) {
-    event_detach_ready.clear();
-    std::vector<EventDetach>* found = detach_list_find(trig_id);
-    if (found == nullptr) {
-        return 0;
-    }
-    auto&  list = *found;
-    size_t w    = 0;
-    for (size_t i = 0; i < list.size(); ++i) {
-        if (--list[i].count == 0) {
-            event_detach_ready.push_back(list[i].handle);
-        } else {
-            list[w++] = list[i];
-        }
-    }
-    list.resize(w);
-    return static_cast<uint32_t>(event_detach_ready.size());
-}
-
-extern "C" uint64_t rt_event_detach_ready(uint32_t i) {
-    return i < event_detach_ready.size() ? event_detach_ready[i] : 0;
-}
-
-extern "C" void rt_intra_event_register(uint32_t trig_id, void* rec) {
-    const bool weak = intra_wait_weakly(rec, &trig_id, 1);
-    intra_list_get(trig_id).push_back(IntraPending{ rec, nullptr, 0, weak });
-}
-
-extern "C" void rt_intra_event_register_group(const uint32_t* ids, uint32_t n, void* rec) {
-    const bool weak = intra_wait_weakly(rec, ids, n);
-    for (uint32_t k = 0; k < n; ++k) {
-        // Two listed events can be the SAME object (LRM 15.5.5.1: `event b = a;`, or
-        // `b = a`), and one occurrence must count the record down once, not once per
-        // name. The second entry would wrap its countdown below zero and later mature a
-        // reused record of the same target early.
-        bool seen = false;
-        for (uint32_t j = 0; j < k; ++j) {
-            seen = seen || ids[j] == ids[k];
-        }
-        if (!seen) {
-            intra_list_get(ids[k]).push_back(IntraPending{ rec, ids, n, weak });
-        }
-    }
-}
-
-extern "C" void rt_intra_event_fire(uint32_t trig_id) {
-    if (intra_list_find(trig_id) == nullptr) {
-        return;
-    }
-    size_t w = 0; // survivors compacted in place
-    // Indexed, and the list re-found each step: a maturing multi-trigger record drops
-    // itself from its OTHER lists, and while that never touches this one (the removal
-    // skips trig_id), a reference held across it would depend on which vector got
-    // touched. Re-finding keeps the invariant local.
-    for (size_t i = 0; i < intra_list_find(trig_id)->size(); ++i) {
-        const IntraPending e   = (*intra_list_find(trig_id))[i];
-        auto*              rec = reinterpret_cast<rt_intra_rec*>(e.rec);
-        if (--rec->count != 0) {
-            (*intra_list_find(trig_id))[w++] = e; // more edges to wait for
-            continue;
-        }
-        // Released: a root again until its commit (rt_intra_release_rooted), which no
-        // event has to stay reachable for.
-        if (e.weak) {
-            rt_gc_range_add(rec, intra_sites[rec->idx].stride);
-        }
+extern "C" void rt_inertial_after(rt_wheel* wheel, void* rec, uint64_t ticks, uint32_t idx, uint64_t epoch) {
+    NbaWaiting* const w = NbaWaiting::of(rec);
+    w->inertial         = { .epoch = epoch, .site = idx };
+    assert(w->update()->kind->roots == RT_NBA_NO_ROOTS && "a net holds no handle");
+    if (ticks == 0) {
 #ifdef CLOTHO_EXTRA_ASSERTS
-        // The occurrence that matured the record is a moment of its own (rt_intra_moment).
-        rt_trace_nba_release(rec, RT_TRACE_NBA_EVENT, intra_moment);
+        rt_trace_inertial_fire(rec, 1);
 #endif
-        intra_ready_push(rec); // last awaited edge -> commit this instant
-        // First fire wins: this record is done, so take it off every OTHER trigger
-        // it was listed on. Skipping `trig_id` is what keeps the loop above stable.
-        for (uint32_t k = 0; k < e.n; ++k) {
-            if (e.ids[k] != trig_id) {
-                intra_event_drop(e.ids[k], e.rec);
-            }
-        }
-    }
-    intra_list_find(trig_id)->resize(w);
-}
-
-extern "C" void* rt_intra_ready_base(uint32_t idx) {
-    return idx < intra_sites.size() ? intra_sites[idx].ready.data() : nullptr;
-}
-
-extern "C" uint32_t rt_intra_ready_count(uint32_t idx) {
-    return idx < intra_sites.size() ? static_cast<uint32_t>(intra_sites[idx].ready.size()) : 0;
-}
-
-extern "C" uint32_t rt_intra_any(void) {
-    return rt_intra_total;
-}
-
-// Return the first `n` records of site `idx`'s ready list -- the ones its commit loop has
-// just applied -- to the freelist. Records released after the loop took its count (the
-// commit's own wake can satisfy a `<= @` control of the same site) are an update created
-// in the NBA region: they stay for the next pass instead of being freed uncommitted.
-extern "C" void rt_intra_release(uint32_t idx, uint32_t n) {
-    if (idx >= intra_sites.size()) {
+        nba_release(w, 0);
         return;
     }
-    IntraSite&   site  = intra_sites[idx];
-    const size_t total = site.ready.size();
-    assert(n <= total && "a commit releases only what its loop applied");
-    rt_intra_total -= n;
-    void* const* recs = site.ready.data();
-    for (uint32_t i = 0; i < n; ++i) {
-#ifdef CLOTHO_EXTRA_ASSERTS
-        // An inertial record this commit applied (docs/design/scheduler-trace.md, R16).
-        rt_trace_inertial_applied(recs[i]);
-#endif
-        site.freelist.push_back(recs[i]);
-    }
-    if (n == total) { // the usual case: nothing was released during the commit
-        site.ready.clear();
-        site.batch_start = 0;
+    rt_wheel_schedule_rel(wheel, &w->timer, ticks, inertial_fired);
+}
+
+extern "C" void rt_inertial_commit(void) {
+    if (inertial_due.empty()) {
         return;
     }
-    site.ready.erase(site.ready.begin(), site.ready.begin() + static_cast<std::ptrdiff_t>(n));
-    site.batch_start = site.batch_start > n ? site.batch_start - n : 0;
+    sort_by_statement(inertial_due);
+    for (NbaWaiting* const w : inertial_due) {
+        nba_perform(w);
+    }
+    inertial_due.clear();
+    run_nba_wakes();
 }
 
-// The pair for a site whose records stage a class handle (an aggregate or an array with a
-// handle leaf, LRM 9.4.5). Until its delay elapses a record may hold the ONLY reference to
-// the object it carries -- the program can drop every other one in between -- and a record
-// is native memory no root table describes, so from alloc to release it is a conservative
-// GC root -- except while it waits on event objects alone, when it is reached from them
-// instead (intra_wait_weakly). Everything else is rt_intra_alloc / rt_intra_release.
-//
-// A record still in flight when the run ends is never released here; its range goes with
-// the rest of the heap's registrations at rt_gc_shutdown (Gc.cpp, release_heap).
-extern "C" void* rt_intra_alloc_rooted(uint32_t idx, uint32_t stride) {
-    void* rec = rt_intra_alloc(idx, stride);
-    intra_sites[idx].rooted = true;
-    rt_gc_range_add(rec, stride);
-    return rec;
+extern "C" void rt_nba_reset(void) {
+    nba_chunks.clear();
+    nba_spare.clear();
+    nba_wakes.clear();
+    ++nba_pass;
+    rt_nba_log = {};
+    nba_blocks_free.clear();
+    nba_blocks.clear();
+    nba_rooted = nullptr;
+    nba_seq    = 0;
+    nba_moments    = 0;
+    nba_moment     = 0;
+    nba_net_moment = 0;
+    nba_released.clear();
+    nba_released_base = 0;
+    nba_performed     = 0;
+    nba_open.reset();
+    nba_waits.clear();
+    nba_waits_event.clear();
+    inertial_states.clear();
+    inertial_due.clear();
 }
 
-extern "C" void rt_intra_release_rooted(uint32_t idx, uint32_t n) {
-    if (idx < intra_sites.size()) {
-        for (uint32_t i = 0; i < n; ++i) {
-            rt_gc_range_remove(intra_sites[idx].ready[i]);
+void rt_internal::nba_visit(void (*visit)(rt_nba_rec* rec)) {
+    for (size_t c = 0; c < nba_chunks.size(); ++c) {
+        uint8_t* const end = c + 1 == nba_chunks.size() ? rt_nba_log.at : nba_chunks[c].used;
+        for (uint8_t* rec = c == 0 ? rt_nba_log.start : nba_chunks[c].bytes.get(); rec != end;) {
+            auto* const header = reinterpret_cast<rt_nba_rec*>(rec);
+            visit(header);
+            rec += header->kind->size;
         }
     }
-    rt_intra_release(idx, n);
-}
-
-extern "C" void rt_intra_reset(void) {
-    // A fresh simulation has nothing scheduled, so every pooled record is free —
-    // including any this-process left armed on the wheel at a prior $finish.
-    for (IntraSite& site : intra_sites) {
-        site.freelist.clear();
-        for (const auto& rec : site.pool) {
-            site.freelist.push_back(rec.get());
-        }
-        site.ready.clear();
-        site.batch_start  = 0;
-        site.batch_moment = 0;
+    for (size_t k = static_cast<size_t>(nba_performed - nba_released_base); k < nba_released.size(); ++k) {
+        visit(nba_released[k]->update());
     }
-    // `stride` is deliberately kept: it is what lets the next design's first
-    // rt_intra_alloc notice that this site's pooled records are the wrong size and
-    // retire them, instead of filling a narrower block.
-    for (std::vector<IntraPending>& pend : intra_event_pending) {
-        pend.clear();
+    for (NbaWaiting* w = nba_rooted; w != nullptr; w = w->root.next) {
+        visit(w->update());
     }
-    for (std::vector<IntraPending>& pend : intra_event_pending_obj) {
-        pend.clear();
-    }
-    // A fresh simulation has no pending inertial store and starts at epoch 0.
-    for (InertialState& s : inertial_states) {
-        s = {};
-    }
-    rt_intra_total = 0;
-    intra_seq      = 0;
-    intra_moment   = 0;
 }
 
 extern "C" void rt_wheel_init(rt_wheel* wheel) {
@@ -724,6 +725,7 @@ extern "C" void rt_wheel_schedule_rel(rt_wheel* wheel, rt_timer* timer, uint64_t
 }
 
 extern "C" void rt_wheel_tick(rt_wheel* wheel, void* ctx) {
+    rt_nba_moment(); // what one tick releases
     unwrap(wheel)->tick(ctx);
 }
 namespace {
@@ -802,6 +804,7 @@ extern "C" int rt_wheel_advance(rt_wheel* wheel, void* ctx) {
         rt_trace_slot(next);
     }
 #endif
+    rt_nba_moment(); // what one tick releases
     return w.advance(ctx) ? 1 : 0;
 }
 namespace rt_internal {
@@ -1019,7 +1022,6 @@ void sim_teardown() {
     g_strobe_read = 0;
     deferred_reset();
     rt_nba_reset();
-    rt_intra_reset();
     // A stop time belongs to the run it was armed for.
     g_stop_tick = kNoStopTick;
     g_step_hook = nullptr;
@@ -1282,9 +1284,8 @@ void* alloc_pool_chunk(size_t bytes) {
 // An event object is a collected object that only the runtime allocates, so the
 // runtime owns its descriptor: the word a handle points at leads to the trace map
 // exactly as a class object's vptr does (Gc.cpp, map_probe). The map lists no
-// handle. `next_pend` links objects only while they are on the NBA pending chain,
-// and every object on the chain is a root (event_gc_roots), so the collector does
-// not follow the link and `->> e` needs no write barrier.
+// handle. `next_pend` links the events a collection triggers, only from that collection
+// to the end of the safepoint that ran it (event_pend).
 
 constexpr uint64_t kEventBytes = (sizeof(rt_event) + RT_GC_ALIGN - 1) / RT_GC_ALIGN * RT_GC_ALIGN;
 constexpr rt_gc_map kEventMap   = { kEventBytes, 0, 0, nullptr, nullptr, nullptr, 0, 0, nullptr };
@@ -1294,7 +1295,8 @@ constexpr rt_gc_map kEventMap   = { kEventBytes, 0, 0, nullptr, nullptr, nullptr
 alignas(void*) uint8_t g_event_desc[128];
 const void*            g_event_vptr = nullptr;
 
-// The address of the design's NBA pending-chain head; null before the first run.
+// The address of the head of the design's chain of events a collection triggers; null before
+// the first run.
 void** g_event_pend_head = nullptr;
 // The events that are a control, by trigger id (rt_event::trig). Weak: the collector
 // clears the entry of an event it did not reach and hands the id out again
@@ -1303,16 +1305,6 @@ std::vector<rt_event*> g_event_controls;
 std::vector<uint32_t>  g_event_trig_free;
 // The events a dump watches, kept for the run (event_keep).
 std::vector<void*> g_event_kept;
-
-// A `->> #d e` timer: the wheel's node, the event to trigger, and the links of the
-// list of unexpired timers, which is how the collector finds `handle`.
-struct EventTimer {
-    rt_timer    base;
-    uint64_t    handle;
-    EventTimer* prev;
-    EventTimer* next;
-};
-EventTimer* g_event_timers = nullptr;
 
 rt_event* event_init(void* body) {
     assert(g_event_vptr != nullptr && "rt_run_init builds the event descriptor before any event exists");
@@ -1360,84 +1352,30 @@ extern "C" uint32_t rt_event_control_count(void) {
              : static_cast<uint32_t>(g_event_controls.size() - 1 - g_event_trig_free.size());
 }
 
-extern "C" void* rt_event_timer_new(uint64_t handle) {
-    auto* t = static_cast<EventTimer*>(std::malloc(sizeof(EventTimer)));
-    if (t == nullptr) {
-        format_fatal("out of memory: the system refused a `->> #d` timer");
-    }
-    t->handle = handle;
-    t->prev   = nullptr;
-    t->next   = g_event_timers;
-    if (g_event_timers != nullptr) {
-        g_event_timers->prev = t;
-    }
-    g_event_timers = t;
-    return &t->base;
-}
-
-extern "C" uint64_t rt_event_timer_take(void* timer) {
-    auto* t = reinterpret_cast<EventTimer*>(timer);
-    if (t->prev != nullptr) {
-        t->prev->next = t->next;
-    } else {
-        assert(g_event_timers == t && "a timer with no predecessor is the head of the list");
-        g_event_timers = t->next;
-    }
-    if (t->next != nullptr) {
-        t->next->prev = t->prev;
-    }
-    const uint64_t handle = t->handle;
-    std::free(t);
-    return handle;
-}
-
 namespace rt_internal {
 
 void event_gc_roots(void (*visit)(void* handle)) {
-    const auto visit_word = [&](uint64_t handle) { visit(reinterpret_cast<void*>(handle)); };
-    // The NBA pending chain. Its head is a JIT global and its links are in the
-    // objects, which the trace map does not list.
+    // The head of the chain is a JIT global and its links are in the objects, which the trace
+    // map does not list.
     if (g_event_pend_head != nullptr) {
         for (void* p = *g_event_pend_head; p != nullptr; p = static_cast<rt_event*>(p)->next_pend) {
             visit(p);
         }
-    }
-    for (const EventTimer* t = g_event_timers; t != nullptr; t = t->next) {
-        visit_word(t->handle);
-    }
-    // The subscriptions on a signal. Those on an event object are reached from that
-    // event (event_gc_waiting).
-    for (const std::vector<EventDetach>& list : event_detach_pending) {
-        for (const EventDetach& d : list) {
-            visit_word(d.handle);
-        }
-    }
-    // Matured by rt_event_detach_fire and not yet read back by the caller's loop.
-    for (const uint64_t handle : event_detach_ready) {
-        visit_word(handle);
     }
     for (void* e : g_event_kept) {
         visit(e);
     }
 }
 
-void event_gc_waiting(bool (*reached)(void* handle), void (*visit)(void* handle),
-                      void (*scan)(const uint8_t* base, uint64_t bytes)) {
-    for (uint32_t trig = 1; trig < g_event_controls.size(); ++trig) {
+void event_gc_waiting(bool (*reached)(void* handle), void (*visit)(rt_nba_rec* rec)) {
+    const size_t n = std::min(g_event_controls.size(), nba_waits_event.size());
+    for (size_t trig = 1; trig < n; ++trig) {
         if (g_event_controls[trig] == nullptr || !reached(g_event_controls[trig])) {
             continue;
         }
-        if (trig < event_detach_pending_obj.size()) {
-            for (const EventDetach& d : event_detach_pending_obj[trig]) {
-                visit(reinterpret_cast<void*>(d.handle));
-            }
-        }
-        if (trig < intra_event_pending_obj.size()) {
-            for (const IntraPending& p : intra_event_pending_obj[trig]) {
-                if (p.weak) {
-                    const uint32_t idx = static_cast<const rt_intra_rec*>(p.rec)->idx;
-                    scan(static_cast<const uint8_t*>(p.rec), intra_sites[idx].stride);
-                }
+        for (const NbaWait& wait : nba_waits_event[trig]) {
+            if (wait.weak) {
+                visit(wait.waiting->update());
             }
         }
     }
@@ -1448,23 +1386,15 @@ void event_gc_release_dead(bool (*reached)(void* handle)) {
         if (g_event_controls[trig] == nullptr || reached(g_event_controls[trig])) {
             continue;
         }
-        // Nothing can trigger this event again, so nothing waiting on it alone can be
-        // released. A subscription lets go of the event it would have triggered.
-        if (trig < event_detach_pending_obj.size()) {
-            event_detach_pending_obj[trig].clear();
-        }
-        if (trig < intra_event_pending_obj.size()) {
-            // Emptied first: a record on several dead events is freed by the last of
-            // them, which is the one that finds it on no other list.
-            const std::vector<IntraPending> waiting = std::move(intra_event_pending_obj[trig]);
-            intra_event_pending_obj[trig].clear();
-            for (const IntraPending& p : waiting) {
-                if (intra_listed_elsewhere(p.rec, p.ids, p.n, RT_TRIG_EVENT | trig)) {
-                    continue;
-                }
-                IntraSite& site = intra_sites[static_cast<const rt_intra_rec*>(p.rec)->idx];
-                assert((p.weak || !site.rooted) && "a record that is still a root waits on a signal too");
-                site.freelist.push_back(p.rec);
+        // Nothing can trigger this event again, so what waits for it alone is never released.
+        // Emptied first: a record on several dead events is freed by the last of them, which is
+        // the one that finds it on no other list.
+        const std::vector<NbaWait> waits = std::move(nba_waits_of(RT_TRIG_EVENT | trig));
+        nba_waits_of(RT_TRIG_EVENT | trig).clear();
+        for (const NbaWait& wait : waits) {
+            if (!nba_waits_elsewhere(wait.waiting, RT_TRIG_EVENT | trig)) {
+                assert(wait.waiting->rooted == 0 && "a record that is still a root waits for a signal too");
+                nba_free(wait.waiting);
             }
         }
         g_event_controls[trig] = nullptr;
@@ -1609,7 +1539,7 @@ void proc_retire(rt_proc* p) {
 // host-armed configuration -- g_plusargs, g_system_access, g_ref_stale_warn -- is
 // installed by the embedder BEFORE the module runs (src/ir/Jit.cpp:681/686/692),
 // so touching it here would discard the run's own options.
-extern "C" void rt_run_init(void* event_pend_head) {
+extern "C" void rt_run_init(void* event_pend_head, void* (*trigger_event)(void* rec, void* end)) {
     // 1. Process control blocks, first: the only pool that can hold pointers into
     // the outgoing module, since rt_proc::parent chains through blocks a dead
     // design's fork tree linked. proc_take (:5824) allocates chunks and never
@@ -1627,9 +1557,8 @@ extern "C" void rt_run_init(void* event_pend_head) {
 
     // 2. Event objects. They are the collector's, which rt_gc_init (emitted just
     // before this call) has already reset, so what is left is the runtime's own
-    // record of them: the descriptor every object names, the pending-chain head
-    // of the incoming module, the trigger ids, the dump's list and any `->> #d e`
-    // timer a finished run left unexpired.
+    // record of them: the descriptor every object names, the head of the incoming
+    // module's chain, the trigger ids and the dump's list.
     const auto map_off = static_cast<size_t>(-rt_gc_map_vptr_offset());
     assert(map_off + sizeof(void*) <= sizeof(g_event_desc) && "the event descriptor has room for a vptr word");
     const rt_gc_map* const map = &kEventMap;
@@ -1639,27 +1568,13 @@ extern "C" void rt_run_init(void* event_pend_head) {
     g_event_controls.assign(1, nullptr);
     g_event_trig_free.clear();
     g_event_kept.clear();
-    while (g_event_timers != nullptr) {
-        EventTimer* next = g_event_timers->next;
-        std::free(g_event_timers);
-        g_event_timers = next;
-    }
 
-    // 3. Detached `->> @(x) e` subscriptions, keyed by the dense trigger id the
-    // next design reuses from zero. A record surviving a $finish would let
-    // rt_event_detach_fire (:2594) hand rt_event_detach_ready a handle minted by
-    // the destroyed module.
-    event_detach_pending.clear();
-    event_detach_pending_obj.clear();
-    event_detach_ready.clear();
-
-    // 4, 5. The two queues the drain prologue also resets, conditionally
-    // (docs/design/cooperative-finish.md). Doing it from here as well covers
-    // the runs that take a fatal exit or never enter a drain at all.
+    // 3. The nonblocking updates. The end of a run drops them as well (sim_teardown), but a run
+    // that takes a fatal exit does not get there.
     rt_nba_reset();
-    rt_intra_reset();
+    nba_event_kind.commit = trigger_event;
 
-    // 6. File I/O. An unclosed $fopen holds its channel forever and the MCD space
+    // 4. File I/O. An unclosed $fopen holds its channel forever and the MCD space
     // is 30 wide, so ~30 leaky designs in one process make $fopen return 0 for
     // every design after them. Close what the design left open, then return both
     // tables to power-on so io_ensure_init (:539) re-primes them lazily -- which
@@ -1681,12 +1596,12 @@ extern "C" void rt_run_init(void* event_pend_head) {
     fd_streams.clear();
     zero_fd_error = 0;
 
-    // 7. Per-site diagnostic suppression. Both are keyed on the addresses of JIT
+    // 5. Per-site diagnostic suppression. Both are keyed on the addresses of JIT
     // globals, so carrying them across runs grows them without bound AND charges a
     // new design's first report against a dead design's count.
     g_report_hits.clear();
 
-    // 8. The unseeded $random stream, back to the 0 that :4904-4906 says makes an
+    // 6. The unseeded $random stream, back to the 0 that :4904-4906 says makes an
     // unseeded run draw the same sequence every time -- which held only for the
     // first design in a process, since rt_random (:4937) mutates the state in
     // place and nothing else ever writes it.
