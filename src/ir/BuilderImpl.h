@@ -1269,6 +1269,18 @@ Index BasicBuilder<I>::obj_rand_seed(Place rng_lv, Index seed, SourceLoc loc) {
 }
 
 template<class I>
+Index BasicBuilder<I>::rand_query(RandOp op, std::span<const Operand> args, Ref type, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(RandInfo{ add_slice(args), type, op });
+    return emit({ Tag::RandQuery, builder_detail::pay(&InstPayload::extra, extra) }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::rand_ctl(RandOp op, std::span<const Operand> args, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(RandInfo{ add_slice(args), Ref::Invalid, op });
+    return emit({ Tag::RandCtl, builder_detail::pay(&InstPayload::extra, extra) }, loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::randc_next(Place seen_lv, Place rng_lv, uint32_t nvals, SourceLoc loc) {
     const ExtraIndex extra = add_extra(RandcInfo{ rng_lv.i_, nvals });
     return emit({ Tag::RandcNext, InstPayload{ .op_extra = { seen_lv.i_, extra } } }, loc);

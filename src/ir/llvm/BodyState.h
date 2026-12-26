@@ -104,6 +104,17 @@ struct MemberState {
     bool       checks_schedule = false;
 };
 
+// A randomize() session open in the body (RandOp::Begin to RandOp::End), which an
+// exit ends. `token` holds 0 where the Begin was not reached.
+struct OpenSession {
+    llvm::AllocaInst* token;
+    struct Landing {
+        llvm::BasicBlock* to;
+        llvm::BasicBlock* landing;
+    };
+    std::vector<Landing> leave = {};
+};
+
 // `remote` is kNoDisableTarget for purely lexical targets.
 struct OpenNamedBlock {
     uint32_t          label;

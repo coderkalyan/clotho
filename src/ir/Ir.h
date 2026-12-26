@@ -709,6 +709,13 @@ struct TaskCallInfo {
 // virtual call, which resolves through the receiver's vtable slot instead.
 inline constexpr uint32_t kNoIface = UINT32_MAX;
 
+// The vtable slot of `$randomize`, the same in every class.
+inline constexpr uint32_t kRandomizeVslot = 0;
+
+// VirtualCallInfo::iface_index of a call whose receiver can be an object of any class: the
+// vtable slot is one that every class numbers alike, as `$randomize` is.
+inline constexpr uint32_t kAnyClass = UINT32_MAX - 2;
+
 // VirtualCallInfo::iface_index of a call of an interface's subroutine through a virtual
 // interface handle (LRM 25.9).
 inline constexpr uint32_t kViaHandle = UINT32_MAX - 1;
@@ -746,6 +753,11 @@ struct VirtualCallInfo {
 
     bool via_handle() const {
         return iface_index == kViaHandle;
+    }
+
+    // Whether `iface_index` is the index of an interface-class method.
+    bool via_iface() const {
+        return iface_index < kAnyClass;
     }
 
     // The operands of the formals of `func`, in formal order.
@@ -1261,6 +1273,46 @@ struct ClassResetInfo {
     uint32_t count;
 
     static constexpr auto fields = std::tuple{ &ClassResetInfo::first, &ClassResetInfo::count };
+};
+
+// Which step of a randomize() session a rand_query / rand_ctl performs (LRM 18.5.8,
+// runtime/Randomize.cpp). A session token is the 64-bit result of Begin or BeginScope;
+// every other op but Names takes it first. A body ends its sessions in the reverse order
+// of their Begin, and the backend ends them too on every other way out of it. u32-wide so RandInfo
+// has no padding.
+enum class RandOp : uint32_t {
+    // RandQuery.
+    Names,      // (constant words) -> their address, for Begin (rt_rand_begin's `names`)
+    Begin,      // (names or 0, called object, its generator's lvalue) -> session
+    BeginScope, // (seed) -> a session whose objects Root gives
+    Next,       // (session) -> the next object of the walk, null when it is complete
+    Ask,        // (session) -> the next object to ask about a handle, null when done
+    Key,        // (session) -> the variable of the handle asked about
+    Index,      // (session) -> its element
+    Hook,       // (session) -> whether to run the pre_randomize of the current object
+    Rewalk,     // (session) -> whether another walk is needed, which this one then starts
+    At,         // (session, k) -> the k-th object of the call, null past the last
+    Named,      // (session, object) -> whether the call's arguments apply to the object
+    NameWord,   // (session, static?, k) -> word k of what they name
+    LeftOut,    // (session, static variable's lvalue) -> whether no argument names it
+    Take,       // (session, static variable's lvalue) -> 1 the first time in the session
+    // RandCtl.
+    Root,     // (session, object): an object the call starts from
+    Link,     // (session, object, key, element): a handle of the current object
+    Answer,   // (session, object): what the handle asked about leads to
+    LeaveOut, // (session, static variable's lvalue): no argument names it
+    SwapRng,  // (session, generator's lvalue): exchange with the call's
+    End,      // (session): end the session the body began last
+};
+
+// Extra payload for the two randomization session tags.
+struct RandInfo {
+    ExtraRun<Index> args;
+    // Result type, for RandQuery only.
+    Ref    type = Ref::Invalid;
+    RandOp op   = RandOp::Begin;
+
+    static constexpr auto fields = std::tuple{ &RandInfo::args, &RandInfo::type, &RandInfo::op };
 };
 
 // Extra payload for `randc_next`: the state of one `randc` property's cycle (LRM

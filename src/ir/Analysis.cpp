@@ -1668,6 +1668,8 @@ struct ValueSweep {
                 case Inst::Tag::ObjRandSeed:
                 case Inst::Tag::ClassReset:
                 case Inst::Tag::RandcNext:
+                case Inst::Tag::RandQuery:
+                case Inst::Tag::RandCtl:
                 case Inst::Tag::EventTrigger:
                 case Inst::Tag::EventTriggerNb:
                 case Inst::Tag::EventTriggerNbDelayed:

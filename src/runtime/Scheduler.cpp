@@ -1572,6 +1572,7 @@ extern "C" void rt_run_init(void* event_pend_head, void* (*trigger_event)(void* 
     // 3. The nonblocking updates. The end of a run drops them as well (sim_teardown), but a run
     // that takes a fatal exit does not get there.
     rt_nba_reset();
+    rt_internal::rand_reset();
     nba_event_kind.commit = trigger_event;
 
     // 4. File I/O. An unclosed $fopen holds its channel forever and the MCD space

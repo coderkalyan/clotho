@@ -494,6 +494,10 @@ OPCODE(ObjRandSeed,           "obj_rand_seed",            Binary,      fx::none,
 // op is the property's used-this-cycle bitmap: picks a clear bit and sets it, clearing the bitmap
 // when full, so each cycle is a permutation (LRM 18.6).
 OPCODE(RandcNext,             "randc_next",               OpExtra,     fx::none,    ty::i32,       RandcInfo)
+// The session of a randomize() call over the objects its rand handles reach (RandOp). The
+// state is the runtime's, not the frame's.
+OPCODE(RandQuery,             "rand_query",               Extra,       fx::none,    ty::custom,    RandInfo)
+OPCODE(RandCtl,               "rand_ctl",                 Extra,       fx::none,    ty::none,      RandInfo)
 
 // -- The `process` class (LRM 9.7) --
 // All block thunk elision: each needs the calling thread's control block, which a thunk group does
