@@ -7,10 +7,11 @@
 //! None of it takes the caller's random words, so that it is the same however often it
 //! is done, and can be kept (see [`cache`](crate::cache)).
 
-use crate::budget::{Budget, DRAW_LIMIT};
+use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
 use crate::model::{ConstraintId, Expr, Model, Node};
-use crate::narrow::{DisjointSets, Narrowed};
+use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::Plan;
+use crate::plan::split::{Outcome, Split, groups_of_box};
 use crate::request::{Request, Value};
 use crate::settle::{self, Unsettled, Within, settle_within};
 
@@ -21,6 +22,8 @@ pub(crate) struct Scratch {
     pub(crate) buffer: Vec<Option<u64>>,
     /// What settling gives each expression.
     states: Vec<Value>,
+    /// What the tries of splitting draw, at the variables' numbers.
+    drawn: Vec<u64>,
 }
 
 /// What a call says about a variable, apart from its value.
@@ -286,10 +289,18 @@ pub(crate) struct Ready {
     pub(crate) work: u64,
     /// The number and value of each random variable with one possible value.
     pub(crate) decided: Vec<(usize, u64)>,
-    /// The plan of each group.
-    pub(crate) groups: Vec<Plan>,
+    pub(crate) groups: Vec<GroupPlan>,
     /// The number of expressions that were narrowed.
     expressions: usize,
+}
+
+/// How a group is drawn.
+#[derive(Clone, Debug)]
+pub(crate) enum GroupPlan {
+    /// A group drawn in one step, with its plan.
+    Plain(Plan),
+    /// A group drawn in one step whose plan hits too rarely, split.
+    Split(Box<Split>),
 }
 
 /// Prepares a component for a call with these values.
@@ -353,16 +364,59 @@ impl Ready {
             })
             .collect();
         let groups = narrowed.groups(model);
-        let plans = (groups.into_iter()).map(|group| Plan::new(model, &narrowed, &group));
+        // The groups share the work of splitting, in their order.
+        let mut splitting = Budget::new(SPLIT_LIMIT);
+        if scratch.buffer.len() < model.nodes().len() {
+            scratch.buffer.resize(model.nodes().len(), None);
+        }
+        if scratch.drawn.len() < model.variables().len() {
+            scratch.drawn.resize(model.variables().len(), 0);
+        }
+        let groups: Option<Vec<GroupPlan>> = (groups.into_iter())
+            .map(|group| {
+                let buffers = (&mut scratch.buffer[..], &mut scratch.drawn[..]);
+                plain(model, &narrowed, group, &mut splitting, buffers)
+            })
+            .collect();
         // Planning can prove what narrowing does not.
-        let Some(groups) = plans.collect() else {
+        let Some(groups) = groups else {
             return Prepared::Unsatisfiable;
         };
         Prepared::Ready(Box::new(Ready {
-            work: work.used(),
+            work: work.used() + splitting.used(),
             decided,
             groups,
             expressions: narrowed.len(),
         }))
+    }
+}
+
+/// The plan of a group drawn in one step, split if it hits too rarely; `None` if it
+/// has no solution.
+fn plain(
+    model: &Model,
+    narrowed: &Narrowed,
+    group: Group,
+    splitting: &mut Budget,
+    buffers: (&mut [Option<u64>], &mut [u64]),
+) -> Option<GroupPlan> {
+    let plan = Plan::new(model, narrowed, &group)?;
+    // Without a check, a try that misses has no box that would miss less.
+    if group.unsettled.is_empty() {
+        return Some(GroupPlan::Plain(plan));
+    }
+    let outcome = Split::of(
+        model,
+        narrowed,
+        &group,
+        &plan,
+        splitting,
+        groups_of_box,
+        buffers,
+    );
+    match outcome {
+        Outcome::Keep => Some(GroupPlan::Plain(plan)),
+        Outcome::Split(split) => Some(GroupPlan::Split(Box::new(split))),
+        Outcome::NoSolution => None,
     }
 }

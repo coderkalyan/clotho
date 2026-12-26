@@ -98,6 +98,7 @@ mod random;
 mod reference;
 mod request;
 mod rules;
+mod search;
 mod set;
 mod settle;
 mod solver;

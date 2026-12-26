@@ -207,6 +207,47 @@ fn products_and_large_sums_are_solved() {
     }
 }
 
+/// `a` a power of two or 0, which values drawn one by one almost never are, and
+/// `a <= b`: drawn by a split, so that a solver that has kept the split draws what a
+/// new one does.
+#[test]
+fn a_split_group_is_drawn_exactly_and_the_same_from_a_kept_split() {
+    let word = width(32);
+    let mut m = ModelBuilder::new();
+    let [a, b] = [(); 2].map(|()| m.variable(word));
+    let one = m.constant(word, 1);
+    let below = m.subtract(a.expr(), one);
+    let and = m.and(a.expr(), below);
+    let zero = m.constant(word, 0);
+    let power = m.equal(and, zero);
+    let block = m.block();
+    m.constraint(block, power);
+    let at_most = m.less_equal(a.expr(), b.expr());
+    m.constraint(block, at_most);
+    let model = m.finish();
+    let request = Request {
+        values: &[Value::Random; 2],
+        enabled: &[true],
+    };
+    let mut kept = One::new(model.clone());
+    let mut random = seeded(1);
+    // The same words, for solvers that have kept nothing.
+    let mut twin = seeded(1);
+    let draws = 20;
+    let solve = |solver: &mut One, random: &mut _| {
+        let drawn = solver.solve(request, random).expect("within the limit");
+        let drawn = drawn.expect("there are solutions");
+        drawn.to_vec()
+    };
+    for call in 0..draws {
+        let drawn = solve(&mut kept, &mut random);
+        assert!(model.accepts(&drawn), "{drawn:?}");
+        if call < 5 {
+            assert_eq!(solve(&mut One::new(model.clone()), &mut twin), drawn);
+        }
+    }
+}
+
 /// Sorted arrays of 32-bit values: tries of values drawn one by one hit once in the
 /// factorial of the length, but the chain is drawn in one.
 #[test]

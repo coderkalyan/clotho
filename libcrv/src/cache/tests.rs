@@ -239,7 +239,7 @@ fn keeping_changes_no_call_at_the_limit_of_work() {
             let count = near.variables().len();
             let enabled = vec![true; near.blocks()];
             let mut random = SplitMix64(part_number + 1);
-            for step in 30 * part_number..30 * (part_number + 1) {
+            for step in 60 * part_number..60 * (part_number + 1) {
                 let mut values = vec![Value::Random; count];
                 values[0] = Value::Known([1, 12_345, 40_001][step as usize % 3]);
                 values[1] = Value::Known(random.next() % 2);

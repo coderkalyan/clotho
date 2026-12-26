@@ -43,6 +43,7 @@
 mod build;
 mod computed;
 mod direct;
+pub(crate) mod split;
 pub(crate) mod weight;
 
 use smallvec::{SmallVec, smallvec};
@@ -208,25 +209,42 @@ impl Plan {
         self.steps.iter().filter(computes).count()
     }
 
-    /// `U`, the product of the numbers of values that the steps choose from, or `None`
-    /// if it does not fit: each solution comes out of a try with probability `1 / U`.
+    /// The numbers whose product is `U`: each solution comes out of a try with
+    /// probability `1 / U`.
+    pub(crate) fn factors(&self) -> impl Iterator<Item = u128> {
+        self.steps.iter().flat_map(|step| {
+            let mut factors = SmallVec::<[u128; 1]>::new();
+            match step {
+                Step::Draw { parts, .. } => factors.push(count_of(parts)),
+                Step::Unique(unique) => factors.extend(unique.bounds()),
+                Step::Cuts(cuts) => factors.extend(cuts.factors()),
+                Step::Chain(chain) => factors.extend(chain.factors()),
+                Step::Compute { computation, .. } => {
+                    factors.extend(computation.factor.map(|k| 1 << k));
+                }
+                Step::Evaluate { .. } => {}
+            }
+            factors
+        })
+    }
+
+    /// The variables whose own set is no factor of `U`, so that halving it need not
+    /// lower `U`: the computed ones and those of a chain.
+    pub(crate) fn variables_without_factor(&self) -> impl Iterator<Item = Expr> {
+        self.steps.iter().flat_map(|step| {
+            let (computed, chain) = match step {
+                Step::Compute { variable, .. } => (Some(*variable), None),
+                Step::Chain(chain) => (None, Some(chain.variables())),
+                _ => (None, None),
+            };
+            computed.into_iter().chain(chain.into_iter().flatten())
+        })
+    }
+
+    /// The product of [`factors`](Self::factors), or `None` if it does not fit.
     #[cfg(test)]
     pub(crate) fn bound(&self) -> Option<u128> {
-        self.steps
-            .iter()
-            .try_fold(1u128, |product, step| match step {
-                Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
-                Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
-                Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
-                Step::Chain(chain) => {
-                    let mut factors = chain.factors().into_iter();
-                    factors.try_fold(product, u128::checked_mul)
-                }
-                Step::Compute { computation, .. } => {
-                    product.checked_mul(1 << computation.factor.unwrap_or(0))
-                }
-                Step::Evaluate { .. } => Some(product),
-            })
+        self.factors().try_fold(1u128, u128::checked_mul)
     }
 }
 
