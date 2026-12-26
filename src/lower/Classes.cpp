@@ -314,7 +314,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
                                       to_source_span(
                                         slang::SourceRange{ prop.location, prop.location + prop.name.size() }) };
                 }
-                if (prop.getType().getCanonicalType().isUnpackedArray()) {
+                if (!rand_shape(prop.getType()).plain()) {
                     mode_bits = (mode_bits + 63) / 64 * 64;
                 }
                 rand.props.push_back(admit_rand_prop(prop, idx, object_rands++, static_cast<uint32_t>(mode_bits)));

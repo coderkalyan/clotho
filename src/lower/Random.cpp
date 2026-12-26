@@ -97,7 +97,7 @@ ir::Signal Lowerer::static_rand_state(const slang::ast::ClassPropertySymbol& pro
 
 uint64_t Lowerer::rand_mode_bits(const slang::ast::Type& ty) {
     const RandShape shape = rand_shape(ty);
-    return shape.count + (shape.dims.empty() ? 0 : 1);
+    return shape.count + (shape.plain() ? 0 : 1);
 }
 
 // Where bit `bit` is in the `count` mode words.
@@ -208,11 +208,29 @@ Lowerer::RandPlaces Lowerer::rand_places(const RandProp&  p,
 // statically. Both callers (a class property, `std::randomize`) refuse at
 // compile time.
 const char* Lowerer::rand_type_unsupported(const slang::ast::Type& ty) {
-    const slang::ast::Type* ct = rand_shape(ty).leaf;
-    if (ct->isIntegral() || ct->isClass()) {
+    const slang::ast::Type& ct = ty.getCanonicalType();
+    if (const auto* array = ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+        return rand_type_unsupported(array->elementType);
+    }
+    if (const auto* st = ct.as_if<slang::ast::UnpackedStructType>()) {
+        for (const slang::ast::FieldSymbol& f : st->membersOfType<slang::ast::FieldSymbol>()) {
+            if (f.randMode == slang::ast::RandMode::None) {
+                continue;
+            }
+            // TODO(#139): randc elements and members (LRM 18.4.2).
+            if (f.randMode == slang::ast::RandMode::RandC) {
+                return "randc members of a structure are not supported";
+            }
+            if (const char* why = rand_type_unsupported(f.getType())) {
+                return why;
+            }
+        }
         return nullptr;
     }
-    if (ct->isFloating()) {
+    if (ct.isIntegral() || ct.isClass()) {
+        return nullptr;
+    }
+    if (ct.isFloating()) {
         return "rand real properties are not supported";
     }
     return "rand properties of this type are not supported";
@@ -1719,8 +1737,12 @@ void Lowerer::emit_rand_hook(const slang::ast::ClassType& clt,
 
 // Whether the variable is a class handle, or an array of them: what randomize()
 // follows to further objects instead of assigning (LRM 18.4).
-bool Lowerer::is_rand_handle(const RandProp& p) {
-    return rand_shape(p.sym->getType()).leaf->isClass();
+bool Lowerer::has_rand_handles(const RandProp& p) {
+    return rand_shape(p.sym->getType()).has_handles();
+}
+
+bool Lowerer::has_rand_values(const RandProp& p) {
+    return rand_shape(p.sym->getType()).has_values();
 }
 
 // The key of a random variable among those of one object, object and static variables
@@ -2019,7 +2041,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         finish();
         return;
     }
-    const bool      has_handles = std::ranges::any_of(rd.props, [&](const RandProp& p) { return is_rand_handle(p); });
+    const bool      has_handles = std::ranges::any_of(rd.props, [&](const RandProp& p) { return has_rand_handles(p); });
     const ir::Index self        = b.load(b.local(0, class_ref, l), l);
     const auto      word        = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
     const auto      one_result  = [&] { b.ret(b.constant(module_.pool.put_int(i32, 1), l), l); };
@@ -2195,8 +2217,8 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         when(is_nonzero(active(p, r)),
              [&] { act(rand_places(p, rd, *block, class_ref, b, l).value, p.sym->getType().getCanonicalType()); });
     };
-    const auto is_handle = [&](const RandProp& p) { return is_rand_handle(p); };
-    const auto is_value  = [&](const RandProp& p) { return !is_rand_handle(p); };
+    const auto is_handle = [&](const RandProp& p) { return has_rand_handles(p); };
+    const auto is_value  = [&](const RandProp& p) { return has_rand_values(p); };
 
     // Bind: the call site has begun the session of a call with inline constraints and
     // made this object its first (lower_inline_randomize).
@@ -2251,7 +2273,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         if (has_handles) {
             const Random random = random_variables(is_handle);
             for (const RandProp& p : rd.props) {
-                if (!is_rand_handle(p)) {
+                if (!has_rand_handles(p)) {
                     continue;
                 }
                 if_followed(p, random, [&](ir::Place value, const slang::ast::Type& ty) {
@@ -2259,9 +2281,10 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                     for_each_rand_element(
                       value,
                       shape,
-                      [&](ir::Place elem, ir::Index element) {
+                      RandLeaves::Handles,
+                      [&](ir::Place elem, ir::Index element, const slang::ast::Type&) {
                           ir::Index handle = b.load(elem, l);
-                          if (!shape.dims.empty()) {
+                          if (!shape.plain()) {
                               handle = b.select(is_nonzero(element_random(p, random, element)), handle, word(0), l);
                           }
                           when(is_nonzero(handle), [&] {
@@ -2289,7 +2312,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
             const Random    random = random_variables(is_handle);
             const ir::Index asked  = ask(ir::RandOp::Key);
             for (const RandProp& p : rd.props) {
-                if (!is_rand_handle(p)) {
+                if (!has_rand_handles(p)) {
                     continue;
                 }
                 when(b.binary(hir::Inst::Tag::Eq, asked, key(p), l), [&] {
@@ -2299,13 +2322,21 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                             const std::array<ir::Operand, 2> args{ session(), b.load(elem, l) };
                             b.rand_ctl(ir::RandOp::Answer, args, l);
                         };
-                        if (shape.dims.empty()) {
+                        if (shape.plain()) {
                             answer(value);
                             return;
                         }
                         const ir::Index element = ask(ir::RandOp::Index);
-                        when(is_nonzero(element_random(p, random, element)),
-                             [&] { answer(rand_element(value, shape, element, b, l)); });
+                        when(is_nonzero(element_random(p, random, element)), [&] {
+                            for_rand_element_at(
+                              value,
+                              shape,
+                              element,
+                              RandLeaves::Handles,
+                              [&](ir::Place elem, ir::Index, const slang::ast::Type&) { answer(elem); },
+                              b,
+                              l);
+                        });
                     });
                     one_result();
                 });
@@ -2333,7 +2364,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 if (actives) {
                     when(step_is(hir::Inst::Tag::Eq, kRandStepSolve), [&] {
                         for (const RandProp& p : rd.props) {
-                            if (is_rand_handle(p)) {
+                            if (!has_rand_values(p)) {
                                 continue;
                             }
                             const RandShape shape  = rand_shape(p.sym->getType());
@@ -2403,7 +2434,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         std::vector<std::pair<const RandProp*, ir::Index>> chosen;
         chosen.reserve(rd.props.size());
         for (const RandProp& p : rd.props) {
-            if (!is_rand_handle(p)) {
+            if (has_rand_values(p)) {
                 chosen.emplace_back(&p, active(p, random));
             }
         }
@@ -2414,7 +2445,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 // Elements that no constraint reads are drawn.
                 if (variables.empty() || std::ranges::any_of(variables, [](const auto& v) { return !v; })) {
                     const auto only = [&](ir::Index k) { return element_random(*p, random, k); };
-                    const bool array = !rand_shape(p->sym->getType()).dims.empty();
+                    const bool array = !rand_shape(p->sym->getType()).plain();
                     emit_rand_assign(*p,
                                      rd,
                                      *block,
@@ -2434,7 +2465,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                     }
                     const std::array<ir::Operand, 2> args{ session(), word(*variables[e]) };
                     const ir::Index                  value = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
-                    b.assign(rand_element(place, shape, uint64_t{ e }, b, l), b.convert(value, lower_type(*shape.leaf), false, l), l);
+                    b.assign(rand_element(place, shape, uint64_t{ e }, b, l),
+                             b.convert(value, lower_type(*shape.group_of(e).leaf), false, l),
+                             l);
                 }
             };
             when(is_nonzero(on), [&] {
@@ -2454,7 +2487,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         swap_rng();
     };
     when(step_is(hir::Inst::Tag::Ne, kRandStepPost), [&] {
-        if (!std::ranges::all_of(rd.props, [&](const RandProp& p) { return is_rand_handle(p); })) {
+        if (std::ranges::any_of(rd.props, [&](const RandProp& p) { return has_rand_values(p); })) {
             assign_step();
         }
     });
@@ -2503,79 +2536,168 @@ void Lowerer::emit_rand_assign(const RandProp&                  p,
     emit_rand_value(lv, ty, draw, only, b, l);
 }
 
+bool Lowerer::RandShape::has_handles() const {
+    return std::ranges::any_of(groups, [](const Group& g) { return g.leaf->isClass(); });
+}
+
+bool Lowerer::RandShape::has_values() const {
+    return std::ranges::any_of(groups, [](const Group& g) { return !g.leaf->isClass(); });
+}
+
+const Lowerer::RandShape::Group& Lowerer::RandShape::group_of(uint64_t k) const {
+    for (const Group& g : groups) {
+        if (k - g.base < g.count) {
+            return g;
+        }
+    }
+    assert(!"an element number of the shape");
+    return groups.back();
+}
+
+void Lowerer::RandShape::add(const slang::ast::Type& ty, std::vector<Step>& path) {
+    const slang::ast::Type& ct = ty.getCanonicalType();
+    if (const auto* array = ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+        path.push_back({ .type = &ct, .lower = array->range.lower(), .width = array->range.width() });
+        add(array->elementType, path);
+        path.pop_back();
+        return;
+    }
+    if (const auto* st = ct.as_if<slang::ast::UnpackedStructType>()) {
+        for (const slang::ast::FieldSymbol& f : st->membersOfType<slang::ast::FieldSymbol>()) {
+            if (f.randMode != slang::ast::RandMode::None) {
+                path.push_back({ .type = &ct, .member = &f });
+                add(f.getType(), path);
+                path.pop_back();
+            }
+        }
+        return;
+    }
+    Group group{ .leaf = &ct, .base = count, .path = path };
+    for (Step& step : std::views::reverse(group.path)) {
+        if (step.member == nullptr) {
+            step.stride = group.count;
+            group.count *= step.width;
+        }
+    }
+    count += group.count;
+    groups.push_back(std::move(group));
+}
+
 // The shape of a random variable of type `ty`.
 Lowerer::RandShape Lowerer::rand_shape(const slang::ast::Type& ty) {
-    RandShape shape{ .leaf = &ty.getCanonicalType() };
-    while (const auto* arr = shape.leaf->as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
-        shape.dims.push_back({ .array = shape.leaf, .lower = arr->range.lower(), .width = arr->range.width() });
-        shape.count *= arr->range.width();
-        shape.leaf = &arr->elementType.getCanonicalType();
-    }
-    uint64_t stride = 1;
-    for (RandShape::Dim& d : std::views::reverse(shape.dims)) {
-        d.stride = stride;
-        stride *= d.width;
-    }
+    RandShape                    shape;
+    std::vector<RandShape::Step> path;
+    shape.add(ty, path);
     return shape;
 }
 
-// Element `k` of `lv`, as RandShape numbers them.
-ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, uint64_t k, hir::Builder& b, ir::SourceLoc l) {
-    for (const RandShape::Dim& d : shape.dims) {
-        const int64_t at = d.lower + static_cast<int64_t>(k / d.stride);
-        k %= d.stride;
+// Element `j` of a group of `lv`.
+ir::Place Lowerer::rand_element(ir::Place               lv,
+                                const RandShape::Group& group,
+                                uint64_t                j,
+                                hir::Builder&           b,
+                                ir::SourceLoc           l) {
+    for (const RandShape::Step& s : group.path) {
+        if (s.member != nullptr) {
+            lv = b.member_select(lv, s.member->fieldIndex, lower_type(*s.type), l);
+            continue;
+        }
+        const int64_t at = s.lower + static_cast<int64_t>(j / s.stride);
+        j %= s.stride;
         lv = b.elem_select(lv,
                            b.constant(module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(at)), l),
-                           lower_type(*d.array),
+                           lower_type(*s.type),
                            l);
     }
     return lv;
 }
 
-// The same for a `k` computed at run time.
-ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l) {
+ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, uint64_t k, hir::Builder& b, ir::SourceLoc l) {
+    const RandShape::Group& group = shape.group_of(k);
+    return rand_element(lv, group, k - group.base, b, l);
+}
+
+// The same for a `j` computed at run time.
+ir::Place Lowerer::rand_element(ir::Place               lv,
+                                const RandShape::Group& group,
+                                ir::Index               j,
+                                hir::Builder&           b,
+                                ir::SourceLoc           l) {
     const ir::Ref u64  = make_int_type(64, false);
     const auto    word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
-    for (const RandShape::Dim& d : shape.dims) {
+    for (const RandShape::Step& s : group.path) {
+        if (s.member != nullptr) {
+            lv = b.member_select(lv, s.member->fieldIndex, lower_type(*s.type), l);
+            continue;
+        }
         const ir::Index at = b.binary(hir::Inst::Tag::Add,
-                                      b.binary(hir::Inst::Tag::UDiv, k, word(d.stride), l),
-                                      word(static_cast<uint64_t>(static_cast<int64_t>(d.lower))),
+                                      b.binary(hir::Inst::Tag::UDiv, j, word(s.stride), l),
+                                      word(static_cast<uint64_t>(static_cast<int64_t>(s.lower))),
                                       l);
-        k                  = b.binary(hir::Inst::Tag::UMod, k, word(d.stride), l);
-        lv = b.elem_select(lv, b.convert(at, make_int_type(32, false), false, l), lower_type(*d.array), l);
+        j                  = b.binary(hir::Inst::Tag::UMod, j, word(s.stride), l);
+        lv = b.elem_select(lv, b.convert(at, make_int_type(32, false), false, l), lower_type(*s.type), l);
     }
     return lv;
 }
 
-// Call `act` with the place and number of each element of `lv`, in the order
-// rand_element counts them: of a fixed unpacked array, its elements; of any other
-// type, `lv` itself. The order is the draw order, which is reproducible (LRM 18.14).
-// `act` is lowered once, in a loop, so that compile time does not grow with the number
-// of elements.
+// Call `act` for each element of `lv` that `which` names, in the order of their
+// numbers: the draw order, which is reproducible (LRM 18.14). `act` is lowered once for
+// each group, in a loop, so that compile time does not grow with the number of
+// elements.
 void Lowerer::for_each_rand_element(ir::Place         lv,
                                     const RandShape&  shape,
+                                    RandLeaves        which,
                                     RandElementAction act,
                                     hir::Builder&     b,
                                     ir::SourceLoc     l) {
     const ir::Ref u64 = make_int_type(64, false);
-    if (shape.dims.empty()) {
-        act(lv, iconst(u64, 0, b, l));
-        return;
+    for (const RandShape::Group& group : shape.groups) {
+        if (group.leaf->isClass() != (which == RandLeaves::Handles)) {
+            continue;
+        }
+        if (std::ranges::all_of(group.path, [](const RandShape::Step& s) { return s.member != nullptr; })) {
+            act(rand_element(lv, group, uint64_t{ 0 }, b, l), iconst(u64, group.base, b, l), *group.leaf);
+            continue;
+        }
+        const TempCell at = make_temp_cell(u64, "rand_element");
+        b.assign(at.lv(b, l), iconst(u64, 0, b, l), l);
+        b.open_region();
+        const ir::Index more =
+          b.binary(hir::Inst::Tag::ULt, b.load(at.lv(b, l), l), iconst(u64, group.count, b, l), l);
+        const ir::ExtraSlice cond = b.close_region();
+        b.open_region();
+        const ir::Index j = b.load(at.lv(b, l), l);
+        const ir::Index k = group.base == 0 ? j : b.binary(hir::Inst::Tag::Add, j, iconst(u64, group.base, b, l), l);
+        act(rand_element(lv, group, j, b, l), k, *group.leaf);
+        const ir::ExtraSlice body = b.close_region();
+        b.open_region();
+        const ir::Place next = at.lv(b, l);
+        b.assign(next, b.binary(hir::Inst::Tag::Add, b.load(at.lv(b, l), l), iconst(u64, 1, b, l), l), l);
+        const ir::ExtraSlice step = b.close_region();
+        b.loop(cond, more, body, step, /*bottom_test=*/false, l);
     }
-    const TempCell at = make_temp_cell(u64, "rand_element");
-    b.assign(at.lv(b, l), iconst(u64, 0, b, l), l);
-    b.open_region();
-    const ir::Index      more = b.binary(hir::Inst::Tag::ULt, b.load(at.lv(b, l), l), iconst(u64, shape.count, b, l), l);
-    const ir::ExtraSlice cond = b.close_region();
-    b.open_region();
-    const ir::Index k = b.load(at.lv(b, l), l);
-    act(rand_element(lv, shape, k, b, l), k);
-    const ir::ExtraSlice body = b.close_region();
-    b.open_region();
-    const ir::Place next = at.lv(b, l);
-    b.assign(next, b.binary(hir::Inst::Tag::Add, b.load(at.lv(b, l), l), iconst(u64, 1, b, l), l), l);
-    const ir::ExtraSlice step = b.close_region();
-    b.loop(cond, more, body, step, /*bottom_test=*/false, l);
+}
+
+void Lowerer::for_rand_element_at(ir::Place         lv,
+                                  const RandShape&  shape,
+                                  ir::Index         k,
+                                  RandLeaves        which,
+                                  RandElementAction act,
+                                  hir::Builder&     b,
+                                  ir::SourceLoc     l) {
+    const ir::Ref u64 = make_int_type(64, false);
+    for (const RandShape::Group& group : shape.groups) {
+        if (group.leaf->isClass() != (which == RandLeaves::Handles)) {
+            continue;
+        }
+        const ir::Index j = b.binary(hir::Inst::Tag::Sub, k, iconst(u64, group.base, b, l), l);
+        b.open_region();
+        act(rand_element(lv, group, j, b, l), k, *group.leaf);
+        const ir::ExtraSlice then_region = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice else_region = b.close_region();
+        b.cond(b.binary(hir::Inst::Tag::ULt, j, iconst(u64, group.count, b, l), l), then_region, else_region, l);
+    }
 }
 
 // Draw into the lvalue `lv` of type `ty`, element by element. `ty` holds no class
@@ -2586,27 +2708,27 @@ void Lowerer::emit_rand_value(ir::Place                        lv,
                               std::optional<RandElementFilter> only,
                               hir::Builder&                    b,
                               ir::SourceLoc                    l) {
-    const RandShape shape        = rand_shape(ty);
-    const auto      assign_one   = [&](ir::Place elem) {
-        if (const std::optional<ir::Index> value = draw_rand_value(*shape.leaf, draw, b, l)) {
+    const RandShape shape      = rand_shape(ty);
+    const auto      assign_one = [&](ir::Place elem, const slang::ast::Type& leaf) {
+        if (const std::optional<ir::Index> value = draw_rand_value(leaf, draw, b, l)) {
             b.assign(elem, *value, l);
         }
     };
     // An element that is left out takes no draw.
-    const auto draw_element = [&](ir::Place elem, ir::Index k) {
+    const auto draw_element = [&](ir::Place elem, ir::Index k, const slang::ast::Type& leaf) {
         if (!only) {
-            assign_one(elem);
+            assign_one(elem, leaf);
             return;
         }
         const ir::Index chosen = b.binary(hir::Inst::Tag::Ne, (*only)(k), iconst(make_int_type(64, false), 0, b, l), l);
         b.open_region();
-        assign_one(elem);
+        assign_one(elem, leaf);
         const ir::ExtraSlice then_region = b.close_region();
         b.open_region();
         const ir::ExtraSlice else_region = b.close_region();
         b.cond(chosen, then_region, else_region, l);
     };
-    for_each_rand_element(lv, shape, draw_element, b, l);
+    for_each_rand_element(lv, shape, RandLeaves::Values, draw_element, b, l);
 }
 
 // A random value of the singular type `ty`, or none for an enum with no value to take.
@@ -2946,7 +3068,7 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
                         const ir::Place place = rand_places(p, rd, body, class_ref, b, l).value;
                         const ir::Index value = b.rand_query(ir::RandOp::CrvInline, what, u64, l);
                         b.assign(rand_element(place, shape, uint64_t{ e }, b, l),
-                                 b.convert(value, lower_type(*shape.leaf), false, l),
+                                 b.convert(value, lower_type(*shape.group_of(e).leaf), false, l),
                                  l);
                     });
                 }
@@ -2976,7 +3098,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
     const std::function<ir::Index()> drawer = draw;
     const auto assign = [&](const Expression& target, const AssignTarget& bound) {
         const slang::ast::Type& ty = target.type->getCanonicalType();
-        if (ty.isUnpackedArray()) {
+        if (ty.isUnpackedArray() || ty.isUnpackedStruct()) {
             emit_rand_value(std::get<ir::Place>(bound.storage), ty, drawer, std::nullopt, b, loc(target));
         } else if (const std::optional<ir::Index> value = draw_rand_value(ty, drawer, b, loc(target))) {
             write_target(bound, *value, b, loc(target));
@@ -3004,16 +3126,23 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
             unsupported(why);
         }
         RandShape shape = rand_shape(ty);
-        if (!shape.leaf->isClass()) {
+        if (shape.plain() && !shape.groups.front().leaf->isClass()) {
             values.emplace_back(&target, bind_place(target, b));
             continue;
         }
-        any_ref = lower_type(*shape.leaf);
-        if (shape.dims.empty()) {
+        if (shape.plain()) {
+            any_ref = lower_type(*shape.groups.front().leaf);
             roots.push_back({ .handle = lower_expr(target, b), .shape = std::move(shape) });
-        } else {
-            roots.push_back(
-              { .handle = std::get<ir::Place>(bind_place(target, b).storage), .shape = std::move(shape) });
+            continue;
+        }
+        const AssignTarget bound = bind_place(target, b);
+        if (shape.has_values() || shape.groups.empty()) {
+            values.emplace_back(&target, bound);
+        }
+        if (shape.has_handles()) {
+            const auto first = std::ranges::find_if(shape.groups, [](const auto& g) { return g.leaf->isClass(); });
+            any_ref          = lower_type(*first->leaf);
+            roots.push_back({ .handle = std::get<ir::Place>(bound.storage), .shape = std::move(shape) });
         }
     }
     // Inline constraints are solved in a session too, which has the generator.
@@ -3037,7 +3166,8 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
         for_each_rand_element(
           std::get<ir::Place>(given.handle),
           given.shape,
-          [&](ir::Place elem, ir::Index) { add(b.load(elem, l)); },
+          RandLeaves::Handles,
+          [&](ir::Place elem, ir::Index, const slang::ast::Type&) { add(b.load(elem, l)); },
           b,
           l);
     }
@@ -3117,9 +3247,9 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
                     if (!numbers[e]) {
                         continue;
                     }
-                    const ir::Index value =
-                      b.convert(about(ir::RandOp::CrvInline, *numbers[e]), lower_type(*shape.leaf), false, l);
-                    if (shape.dims.empty()) {
+                    const ir::Index value = b.convert(
+                      about(ir::RandOp::CrvInline, *numbers[e]), lower_type(*shape.group_of(e).leaf), false, l);
+                    if (shape.plain()) {
                         write_target(bound, value, b, loc(*target));
                     } else {
                         const ir::Place array = std::get<ir::Place>(bound.storage);
@@ -3138,8 +3268,10 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
                         const RandShape   shape = rand_shape(p.sym->getType());
                         const ir::Place   body  = b.handle_deref(b.load(member.handle.lv(b, l), l), ref, l);
                         const ir::Place   place = rand_places(p, rd, body, ref, b, l).value;
-                        const ir::Index   value =
-                          b.convert(about(ir::RandOp::CrvInline, member.variable), lower_type(*shape.leaf), false, l);
+                        const ir::Index   value = b.convert(about(ir::RandOp::CrvInline, member.variable),
+                                                          lower_type(*shape.group_of(member.element).leaf),
+                                                          false,
+                                                          l);
                         b.assign(rand_element(place, shape, uint64_t{ member.element }, b, l), value, l);
                     });
                 }
@@ -3175,18 +3307,44 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
         cur_range_ = call.sourceRange;
         illegal("rand_mode() query only accepts singular variables (LRM 18.8)");
     }
-    // The selects of elements, innermost last, down to the variable.
-    std::vector<const slang::ast::ElementSelectExpression*> selects;
-    while (target->kind == ExpressionKind::ElementSelect) {
-        selects.push_back(&target->as<slang::ast::ElementSelectExpression>());
-        target = &selects.back()->value();
+    // The selects of elements and of structure members, innermost last, down to the
+    // variable.
+    std::vector<const Expression*> selects;
+    while (true) {
+        if (const auto* element = target->as_if<slang::ast::ElementSelectExpression>()) {
+            selects.push_back(target);
+            target = &element->value();
+        } else if (const auto* member = target->as_if<slang::ast::MemberAccessExpression>();
+                   member != nullptr && member->value().type->getCanonicalType().isUnpackedStruct()) {
+            selects.push_back(target);
+            target = &member->value();
+        } else {
+            break;
+        }
     }
+    std::ranges::reverse(selects);
     const slang::ast::Symbol* sym    = target->getSymbolReference();
     const auto*               prop   = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
     const bool                shared = prop != nullptr && prop->lifetime == slang::ast::VariableLifetime::Static;
     const RandShape           shape  = prop != nullptr ? rand_shape(prop->getType()) : RandShape{};
-    if (selects.size() > shape.dims.size() || target->kind == ExpressionKind::RangeSelect) {
-        unsupported("rand_mode is supported on a rand variable and on elements of one only");
+    // The groups that the selects are into, all of which begin with them.
+    std::vector<const RandShape::Group*> selected;
+    for (const RandShape::Group& group : shape.groups) {
+        const auto into = [&](size_t d) {
+            const RandShape::Step& step = group.path[d];
+            const auto*            member = selects[d]->as_if<slang::ast::MemberAccessExpression>();
+            return member != nullptr ? step.member == &member->member : step.member == nullptr;
+        };
+        bool matches = group.path.size() >= selects.size();
+        for (size_t d = 0; matches && d < selects.size(); ++d) {
+            matches = into(d);
+        }
+        if (matches) {
+            selected.push_back(&group);
+        }
+    }
+    if ((selected.empty() && !selects.empty()) || target->kind == ExpressionKind::RangeSelect) {
+        unsupported("rand_mode is supported on a rand variable, its elements and its rand members only");
     }
     // A static property's rand_mode is one for all instances (LRM 18.8), so it is read
     // and written where it lives, whatever object names it, and needs no class layout: a
@@ -3205,7 +3363,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
     } else {
         const auto it = sym != nullptr ? rand_ordinal_.find(sym) : rand_ordinal_.end();
         if (it == rand_ordinal_.end() || shared) {
-            unsupported("rand_mode is supported on a rand variable and on elements of one only");
+            unsupported("rand_mode is supported on a rand variable, its elements and its rand members only");
         }
         first = it->second.mode_bit;
         if (target->kind == ExpressionKind::MemberAccess) {
@@ -3222,59 +3380,90 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
     const ir::Ref u64  = make_int_type(64, false);
     const auto    word = [&](uint64_t v) { return iconst(u64, v, b, l); };
 
-    // The bits named: all of the variable's, or those of the elements the indices
-    // select. `inside` is whether every index is one of the array's; an index that is
-    // not, or has an x or z bit, reaches no element.
-    const uint64_t bits   = shape.count + (shape.dims.empty() ? 0 : 1);
-    ir::Index      bit    = word(first);
-    uint64_t       n      = bits;
-    ir::Index      inside = b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
+    // The indices, each as the offset from the lowest one of its dimension. `inside` is
+    // whether every index is one of the array's; an index that is not, or has an x or z
+    // bit, reaches no element.
+    std::vector<ir::Index> offsets(selects.size());
+    ir::Index              inside = b.constant(module_.pool.put_int(make_int_type(1, false), 1), l);
     for (size_t d = 0; d < selects.size(); ++d) {
-        const RandShape::Dim& dim   = shape.dims[d];
-        const Expression&     index = selects[selects.size() - 1 - d]->selector();
-        const ir::Index       value = lower_expr(index, b);
-        const ir::Index       at    = b.convert(value, make_int_type(64, true), index.type->isSigned(), l);
-        const ir::Index       off   = b.binary(T::Sub, b.convert(at, u64, false, l), word(static_cast<uint64_t>(int64_t{ dim.lower })), l);
-        inside = b.binary(T::Band, inside, b.binary(T::ULt, off, word(dim.width), l), l);
+        const auto* element = selects[d]->as_if<slang::ast::ElementSelectExpression>();
+        if (element == nullptr) {
+            continue;
+        }
+        const RandShape::Step& step  = selected.front()->path[d];
+        const Expression&      index = element->selector();
+        const ir::Index        value = lower_expr(index, b);
+        const ir::Index        at    = b.convert(value, make_int_type(64, true), index.type->isSigned(), l);
+        offsets[d] =
+          b.binary(T::Sub, b.convert(at, u64, false, l), word(static_cast<uint64_t>(int64_t{ step.lower })), l);
+        inside = b.binary(T::Band, inside, b.binary(T::ULt, offsets[d], word(step.width), l), l);
         if (index.type->isFourState()) {
             inside = b.binary(T::Band, inside, b.unary(T::Bnot, b.unary(T::IsUnknown, value, l), l), l);
         }
-        bit = b.binary(T::Add, bit, b.binary(T::Mul, off, word(dim.stride), l), l);
-        n   = dim.stride;
     }
-    const bool    query  = args.size() == 1;
-    ir::Index     result = word(0);
-    const ir::Index on   = query ? ir::Index{} : rand_mode_on(*args[1], b, l);
+
+    // The bit ranges named: all of the variable's, or in each selected group the
+    // elements that the selects lead to.
+    const uint64_t bits = shape.count + (shape.plain() ? 0 : 1);
+    struct Range {
+        ir::Index first;
+        uint64_t  n;
+    };
+    std::vector<Range> ranges;
+    if (selects.empty()) {
+        ranges.push_back({ word(first), bits });
+    }
+    for (const RandShape::Group* group : selects.empty() ? std::vector<const RandShape::Group*>{} : selected) {
+        ir::Index bit = word(first + group->base);
+        uint64_t  n   = group->count;
+        for (size_t d = 0; d < selects.size(); ++d) {
+            const RandShape::Step& step = group->path[d];
+            if (step.member == nullptr) {
+                bit = b.binary(T::Add, bit, b.binary(T::Mul, offsets[d], word(step.stride), l), l);
+                n   = step.stride;
+            }
+        }
+        ranges.push_back({ bit, n });
+    }
+    const bool      query  = args.size() == 1;
+    ir::Index       result = word(0);
+    const ir::Index on     = query ? ir::Index{} : rand_mode_on(*args[1], b, l);
     if (query && !selects.empty()) {
         // A missing element reads as the array does (its bit follows those of the
         // elements).
-        bit = b.select(inside, bit, word(first + shape.count), l);
+        ranges.front().first = b.select(inside, ranges.front().first, word(first + shape.count), l);
     }
-    const auto apply = [&] {
+    const auto apply = [&](const Range& range) {
         const uint32_t words = fixed ? static_cast<uint32_t>((bits + 63) / 64) : 0;
         if (fixed) {
             const ir::Place modes = b.signal(static_rand_state(*prop, false), l);
             if (query) {
-                result = get_mode(mode_at(modes, words, bit, b, l), b, l);
+                result = get_mode(mode_at(modes, words, range.first, b, l), b, l);
             } else {
-                set_mode_range(modes, words, bit, word(n), on, b, l);
+                set_mode_range(modes, words, range.first, word(range.n), on, b, l);
             }
             return;
         }
         ir::Index op  = word(kRandOpModeQuery);
-        ir::Index arg = bit;
+        ir::Index arg = range.first;
         if (!query) {
             op  = word(kRandOpModeRange);
-            arg = b.binary(T::Bor, word(n << 32), b.binary(T::Bor, b.binary(T::Sll, bit, word(1), l), on, l), l);
+            arg = b.binary(
+              T::Bor, word(range.n << 32), b.binary(T::Bor, b.binary(T::Sll, range.first, word(1), l), on, l), l);
         }
         result = emit_randops_dispatch(*clt, self, op, arg, b, l);
     };
+    const auto apply_all = [&] {
+        for (const Range& range : ranges) {
+            apply(range);
+        }
+    };
     if (query || selects.empty()) {
-        apply();
+        apply_all();
     } else {
         // Setting the mode of a missing element does nothing.
         b.open_region();
-        apply();
+        apply_all();
         const ir::ExtraSlice then_region = b.close_region();
         b.open_region();
         const ir::ExtraSlice else_region = b.close_region();

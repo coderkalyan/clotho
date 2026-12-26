@@ -535,7 +535,7 @@ TEST_CASE("-> inside the second operand of ?: in a constraint (LRM 11.4.11)") {
 // is refused at the property, naming the property and its type.
 TEST_CASE("rand properties of an undrawable type are refused at the property") {
     const char* const decls[] = {
-        "rand real r;", "rand int q[];", "rand int q[$];", "rand int q[string];", "rand struct { int a; } s;",
+        "rand real r;", "rand int q[];", "rand int q[$];", "rand int q[string];", "rand struct { rand int q[]; } s;",
     };
     for (const char* decl : decls) {
         CAPTURE(decl);
