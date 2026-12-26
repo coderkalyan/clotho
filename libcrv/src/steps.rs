@@ -255,6 +255,18 @@ impl<'a, C: Choose> Drawing<'a, C> {
             if !waiting.is_empty() && chosen.iter().any(unrelated) {
                 self.inexact.mark(Approximation::WEIGHTS);
             }
+            // One whose condition or weights are computed from its own expression
+            // cannot act once another has chosen that.
+            let reads_itself = |to: &&Choice| {
+                let own = |v: &usize| to.input_variables.binary_search(v).is_ok();
+                let chosen_here = |from: &&Choice| {
+                    (from.variables.iter()).any(|v| to.variables.binary_search(v).is_ok())
+                };
+                to.variables.iter().any(own) && chosen.iter().any(chosen_here)
+            };
+            if waiting.iter().any(reads_itself) {
+                self.inexact.mark(Approximation::WEIGHTS);
+            }
             // Those on what the condition or weights of another are computed from act
             // before it, also where narrowing has decided these already.
             let fed = |to: &&Choice| chosen.iter().any(|from| feeds(from, to));
@@ -338,9 +350,21 @@ impl<'a, C: Choose> Drawing<'a, C> {
         }
         let expr = value(self.solution, choice.expr);
         let only = Domain::only(model.width(choice.expr), expr);
-        let Some(fixed) = self.required(state, choice.expr, &only) else {
+        let Some(mut fixed) = self.required(state, choice.expr, &only) else {
             return Drawn::NoSolution;
         };
+        // A condition that was drawn with the expression stays as drawn, or drawing
+        // it again would take some of the cases in which it holds for others.
+        let drawn = early
+            .iter()
+            .find(|&&(part, _)| Some(part) == choice.guard());
+        if let Some(&(guard, value)) = drawn {
+            let only = Domain::only(model.width(guard), value);
+            let Some(required) = self.required(&fixed, guard, &only) else {
+                return Drawn::NoSolution;
+            };
+            fixed = required;
+        }
         // Under a condition that the value drawn has as false, there is nothing to
         // weigh.
         let holds = choice
