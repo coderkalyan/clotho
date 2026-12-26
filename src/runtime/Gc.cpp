@@ -2465,6 +2465,11 @@ void push_event_roots() {
     rt_internal::event_gc_roots(mark_container_handle);
 }
 
+// The objects of the randomize() calls in progress, each a handle the runtime stored.
+void push_rand_roots() {
+    rt_internal::rand_gc_roots(mark_container_handle);
+}
+
 // The updates that wait for a reachable event object (RuntimeInternal.h, event_gc_waiting).
 void push_event_waiting() {
     rt_internal::event_gc_waiting(is_marked_now, push_nba);
@@ -3274,6 +3279,7 @@ void mark_from_roots() {
     push_range_roots();
     push_nba_roots();
     push_event_roots();
+    push_rand_roots();
     // Empty and a no-op outside an emergency collection, where it is the one root set that
     // is not a registered structure: the design's own native stack.
     push_stack_roots();
@@ -4553,6 +4559,7 @@ extern "C" void rt_gc_verify(void) {
     push_container_roots();
     push_nba_roots();
     push_event_roots();
+    push_rand_roots();
     push_event_waiting();
     VerifyTally tally;
     for (ChunkRecord* c : g.chunks) {

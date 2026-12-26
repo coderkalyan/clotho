@@ -1952,8 +1952,9 @@ private:
     // One `rand` / `randc` property of a class, as the generated body sees it.
     struct RandProp {
         const slang::ast::ClassPropertySymbol* sym = nullptr;
-        // Its bit in the argument mask of its kind, object or static (LRM 18.11);
-        // for an object variable also its bit in the rand_mode word.
+        // Its number among the variables of its kind, object or static: what an
+        // argument of randomize() names it by (LRM 18.11) and, for an object
+        // variable, its bit in the rand_mode words.
         uint32_t ordinal = 0;
         // The body fields holding the variable's value and, for `randc`, its
         // 256-bit already-used bitmap. None for a `static` property: one variable
@@ -1976,6 +1977,7 @@ private:
         bool                  present    = false;
         uint32_t              rng_field  = 0;
         uint32_t              mode_field = 0;
+        uint32_t              mode_words = 0;
         std::vector<RandProp> props;
     };
     // The bit rand_mode keeps for one variable (get_mode, set_mode).
@@ -2012,6 +2014,8 @@ private:
 
     const char* randc_unsupported(const slang::ast::Type& ty);
 
+    static const slang::ast::ClassPropertySymbol* whole_static_rand(const Expression& target);
+
     const char* static_rand_unsupported(const slang::ast::ClassPropertySymbol& prop);
 
     ModeBit    object_mode(const ClassRand& rd,
@@ -2021,6 +2025,7 @@ private:
                            hir::Builder&    b,
                            ir::SourceLoc    l);
     ModeBit    static_mode(const slang::ast::ClassPropertySymbol& prop, hir::Builder& b, ir::SourceLoc l);
+    ir::Index  get_modes(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
     ir::Index  get_mode(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
     void       set_mode(const ModeBit& m, ir::Index on, hir::Builder& b, ir::SourceLoc l);
     RandPlaces rand_places(const RandProp&  p,
@@ -2033,6 +2038,8 @@ private:
     std::vector<slang::SVInt> rand_enum_values(const slang::ast::EnumType& et);
 
     ir::Signal static_rand_state(const slang::ast::ClassPropertySymbol& prop, bool history);
+
+    ir::Ref word_array_type(uint32_t count);
 
     ir::Ref rng_state_type();
 
@@ -6612,6 +6619,47 @@ private:
 
     void build_randomize_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id);
 
+    static bool is_rand_handle(const RandProp& p);
+
+    ir::FunctionId rand_driver(ir::Ref any_ref);
+
+    ir::FunctionId rand_gather(ir::Ref any_ref);
+
+    ir::FunctionId rand_finish(ir::Ref any_ref);
+
+    ir::FunctionId rand_check(ir::Ref any_ref);
+
+    ir::FunctionId add_rand_glue(std::string name, std::vector<ir::Ref> locals, hir::Builder& b);
+
+    void emit_rand_each(ir::Ref                          any_ref,
+                        uint64_t                         step,
+                        slang::function_ref<ir::Index()> next_object,
+                        slang::function_ref<void()>      advance,
+                        hir::Builder&                    b);
+
+    void record_glue_function(ir::FunctionId id, std::string name);
+
+    // What a random variable is made of: the type of its singular elements, how many
+    // there are and, for an array, its dimensions, outermost first.
+    struct RandShape {
+        struct Dim {
+            const slang::ast::Type* array = nullptr;
+            int32_t                 lower = 0;
+            uint32_t                width = 0;
+        };
+        const slang::ast::Type* leaf  = nullptr;
+        uint64_t                count = 1;
+        std::vector<Dim>        dims;
+    };
+
+    static RandShape rand_shape(const slang::ast::Type& ty);
+
+    ir::Place rand_element(ir::Place lv, const RandShape& shape, uint64_t k, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Place rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l);
+
+    static uint32_t rand_key(uint32_t ordinal, bool shared);
+
     // A source of one 32-bit draw. The object's own RNG inside a generated
     // `$randomize` (LRM 18.14.2), the calling thread's for `std::randomize`.
     using RandDraw = std::function<ir::Index()>;
@@ -6636,8 +6684,6 @@ private:
                          const RandDraw&         draw,
                          hir::Builder&           b,
                          ir::SourceLoc           l);
-
-    void emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& pointee, hir::Builder& b, ir::SourceLoc l);
 
     std::optional<ir::Index> draw_rand_value(const slang::ast::Type& ty,
                                              const RandDraw&         draw,
@@ -6800,9 +6846,8 @@ private:
 
     ir::Index emit_randomize_dispatch(const slang::ast::ClassType& clt,
                                       ir::Index                    self,
-                                      uint64_t                     object_mask,
-                                      uint64_t                     static_mask,
-                                      bool                         named,
+                                      ir::Index                    names,
+                                      uint64_t                     step,
                                       hir::Builder&                b,
                                       ir::SourceLoc                l);
 
@@ -7455,6 +7500,17 @@ private:
     // it, and StateSet + k stores `arg` into word k.
     static constexpr uint64_t kRandOpStateGet = 8;
     static constexpr uint64_t kRandOpStateSet = 12;
+    // The `step` argument of `$randomize` (see build_randomize_body).
+    static constexpr uint64_t                                             kRandStepStart      = 0;
+    static constexpr uint64_t                                             kRandStepStartNamed = 1;
+    static constexpr uint64_t                                             kRandStepVisit      = 2;
+    static constexpr uint64_t                                             kRandStepAssign     = 3;
+    static constexpr uint64_t                                             kRandStepPost       = 4;
+    static constexpr uint64_t                                             kRandStepHolds      = 5;
+    std::optional<ir::FunctionId>                                         rand_driver_;
+    std::optional<ir::FunctionId>                                         rand_gather_;
+    std::optional<ir::FunctionId>                                         rand_finish_;
+    std::optional<ir::FunctionId>                                         rand_check_;
     ankerl::unordered_dense::map<const slang::ast::ClassType*, ClassRand> class_rand_;
     // A rand property -> its rand ordinal. Design-wide like class_prop_index_ and
     // stable for the same reason: prefix layout gives an inherited property the same

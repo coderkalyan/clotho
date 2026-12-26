@@ -729,6 +729,7 @@ add_library(clotho_runtime STATIC
   src/runtime/Pattern.cpp
   src/runtime/Queue.cpp
   src/runtime/Random.cpp
+  src/runtime/Randomize.cpp
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
   src/runtime/Sort.cpp
@@ -1160,6 +1161,7 @@ add_library(clotho_runtime_exe STATIC
   src/runtime/Pattern.cpp
   src/runtime/Queue.cpp
   src/runtime/Random.cpp
+  src/runtime/Randomize.cpp
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
   src/runtime/Sort.cpp

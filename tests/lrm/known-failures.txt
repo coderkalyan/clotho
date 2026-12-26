@@ -248,13 +248,14 @@ bug "interface_classes/return_extending_interface" #383 legal code rejected
 bug "random_variables_and_randomize/args_unconstrained" #383 legal code rejected
 bug "random_variables_and_randomize/hooks_inactive_object" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/hooks_rand_mode" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/hooks_shared_object" #568 hooks run in the wrong order or recurse
+bug "random_variables_and_randomize/many_variables_handles" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/object_handle_inactive" #564 `rand_mode` acts on the object, not the handle, and TODO: Constraint blocks, and TODO: Inline constraints
 bug "random_variables_and_randomize/rand_mode_handle_element" #564 `rand_mode` acts on the object, not the handle, and TODO: rand_mode() on a subelement, and TODO: Constraint blocks
+bug "random_variables_and_randomize/rand_mode_handle_shared" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
-bug "random_generation_and_stability/object_contained" #682 a contained object uses its own RNG
 bug "random_generation_and_stability/range_named_arguments" #383 legal code rejected
 bug "random_generation_and_stability/scope_local_qualifier" #383 legal code rejected, and TODO: Inline constraints
+bug "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted
 bug "random_generation_and_stability/static_initializer" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_process_per_instance" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_object" #571 no initialization RNG per instance
@@ -1109,7 +1110,7 @@ refused "random_variables_and_randomize/enum_state_outside" TODO: Constraint blo
 refused "random_variables_and_randomize/failure_keeps_pre_value" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/failure_retains" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_variables_and_randomize/hidden_name_constraint" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/hooks_around_solve" #568 hooks run in the wrong order or recurse, and TODO: Constraint blocks
+refused "random_variables_and_randomize/hooks_around_solve" TODO: Constraint blocks
 refused "random_variables_and_randomize/hooks_build_members" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
 refused "random_variables_and_randomize/hooks_constraint_mode" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/hidden_members" TODO: Constraint blocks
@@ -1128,8 +1129,9 @@ refused "random_variables_and_randomize/inline_restricted_edges" TODO: Constrain
 refused "random_variables_and_randomize/inline_this_super" TODO: Inline constraints
 refused "random_variables_and_randomize/inline_scope" TODO: Inline constraints
 refused "random_variables_and_randomize/legal_calls" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/many_elements" TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/object_handle" TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/object_ring" #568 hooks run in the wrong order or recurse, and TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/object_ring" TODO: Constraint blocks, and TODO: Inline constraints
 refused "random_variables_and_randomize/packed_enum_member" TODO: Inline constraints
 refused "random_variables_and_randomize/rand_four_state_constrained" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/rand_mode_array" TODO: Inline constraints, and TODO: rand_mode() on a subelement
@@ -1158,7 +1160,6 @@ refused "random_generation_and_stability/process_srandom_constrained" TODO: Cons
 refused "random_generation_and_stability/scope_array_size" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_call_legal" TODO: Inline constraints
 refused "random_generation_and_stability/scope_class_handle" TODO: Constraint solver and the random-variable model
-refused "random_generation_and_stability/scope_class_handle_rng" TODO: std::randomize of a class handle
 refused "random_generation_and_stability/scope_constrained_values" TODO: Inline constraints
 refused "random_generation_and_stability/scope_constraint_forms" TODO: Inline constraints
 refused "random_generation_and_stability/scope_failure_keeps_values" TODO: Inline constraints
@@ -1170,7 +1171,6 @@ refused "random_generation_and_stability/scope_no_arguments" TODO: Inline constr
 refused "random_generation_and_stability/scope_omitted_parentheses" TODO: Constraint solver and the random-variable model
 refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_related_variables" TODO: Inline constraints
-refused "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_soft_no_arguments" TODO: Constraint solver and the random-variable model
 refused "random_generation_and_stability/scope_state_variables" TODO: Inline constraints
 refused "random_generation_and_stability/scope_update_event" TODO: Inline constraints
@@ -1927,6 +1927,7 @@ refused "file_input/sscanf_from_bytes" #145 `$sscanf` from an unpacked array of 
 refused "file_input/sscanf_into_source" #87 scan and plusargs tasks require a literal format or search string
 bug "memory_files/uneven_subarrays" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets
 bug "random_variables_and_randomize/interface_handle_inactive" #564 `rand_mode` acts on the object, not the handle
+bug "random_variables_and_randomize/rand_mode_in_member" #564 `rand_mode` acts on the object, not the handle
 bug "query_functions/dimensions_constant_enum" #816 array queries count a dimension for enum, packed struct or string elements
 refused "vcd_files/array_argument" #62 `$dumpvars` dumps only the whole design
 refused "vcd_files/levels_mixed" #62 `$dumpvars` dumps only the whole design

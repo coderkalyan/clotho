@@ -1410,6 +1410,11 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         }
 
+        case Inst::Tag::RandQuery:
+        case Inst::Tag::RandCtl:
+            lower_rand(i);
+            return;
+
         case Inst::Tag::Arg: {
             const uint32_t k      = p.arg.position;
             const Formal&  formal = sig_->formals[k];
@@ -2044,10 +2049,29 @@ size_t BodyEmitter::block_index(uint32_t label) const {
     internal_error("internal: disable of a block that does not enclose it");
 }
 
-// Unlink open remote-block nodes innermost first on exits that skip the block's end block.
-// Otherwise the reused or freed frame leaves a dangling pointer or cycle.
+// End open randomize() sessions, or a session keeps its objects alive, and unlink open
+// remote-block nodes, or the reused or freed frame leaves a dangling pointer or cycle:
+// innermost first, on exits that skip the code that would.
 llvm::BasicBlock* BodyEmitter::leave_blocks(size_t floor, llvm::BasicBlock* to) {
-    return leave_from(block_targets_.size(), floor, to);
+    llvm::BasicBlock* const next = leave_from(block_targets_.size(), floor, to);
+    if (open_sessions_.empty()) {
+        return next;
+    }
+    OpenSession& innermost = open_sessions_.back();
+    for (const OpenSession::Landing& l : innermost.leave) {
+        if (l.to == next) {
+            return l.landing;
+        }
+    }
+    auto* landing = llvm::BasicBlock::Create(ctx_, "rand.leave", b_.GetInsertBlock()->getParent());
+    innermost.leave.push_back({ next, landing });
+    llvm::IRBuilderBase::InsertPointGuard guard(b_);
+    b_.SetInsertPoint(landing);
+    for (size_t n = open_sessions_.size(); n > 0; --n) {
+        emit_rand_end(b_.CreateLoad(b_.getInt64Ty(), open_sessions_[n - 1].token));
+    }
+    b_.CreateBr(next);
+    return landing;
 }
 
 llvm::BasicBlock* BodyEmitter::leave_from(size_t top, size_t floor, llvm::BasicBlock* to) {
