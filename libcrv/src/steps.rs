@@ -48,7 +48,7 @@ use crate::model::{BlockId, Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::plan::split::{Outcome, Split};
 use crate::plan::{Plan, count_of, member};
-use crate::prepare::{FirstStep, GroupPlan, Open};
+use crate::prepare::{FirstStep, GroupPlan, Ready};
 use crate::random::Choose;
 use crate::request::{Request, Value};
 use crate::rules::{Domain, Possibility};
@@ -186,7 +186,7 @@ pub(crate) struct Drawing<'a, C> {
 
 impl<'a, C: Choose> Drawing<'a, C> {
     /// Writes into the solution a value for each variable of a prepared component.
-    pub(crate) fn component(&mut self, open: &'a Open) -> Drawn {
+    pub(crate) fn component(&mut self, open: &'a Ready) -> Drawn {
         for &(number, value) in &open.decided {
             self.solution[number] = value;
         }

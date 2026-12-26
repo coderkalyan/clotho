@@ -8,7 +8,7 @@ use std::fmt;
 use std::ops::Deref;
 
 use crate::budget::{Budget, DRAW_LIMIT};
-use crate::cache::{Cache, Found, KEEP_LIMIT, Store};
+use crate::cache::{Cache, KEEP_LIMIT, PreparedCall, Store};
 use crate::cycle::{self, Cycle};
 use crate::join::{Joined, join};
 use crate::model::{BlockId, ConstraintId, Model};
@@ -474,7 +474,7 @@ fn in_parts(error: SolveError, models: &[(Model, Cache)], parts: &[Part]) -> Sol
 /// probabilities are approximate; `None` if there is no solution. The part that an
 /// error names is 0.
 fn draw(
-    found: &Found,
+    found: &PreparedCall,
     request: Request,
     random: &mut impl RandomSource,
     buffer: &mut Vec<Option<u64>>,
@@ -529,7 +529,7 @@ fn draw(
     }
     let mut inexact = Inexact::default();
     for prepared in outcomes.clone() {
-        let Prepared::Open(open) = prepared else {
+        let Prepared::Ready(open) = prepared else {
             return Ok(None);
         };
         inexact.mark(open.inexact);
@@ -555,7 +555,7 @@ fn draw(
         solution,
     };
     for prepared in outcomes {
-        let Prepared::Open(open) = prepared else {
+        let Prepared::Ready(open) = prepared else {
             unreachable!("every component has a problem to draw");
         };
         // Each component has the whole limit, so that a call does not run out of work

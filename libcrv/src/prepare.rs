@@ -171,6 +171,51 @@ pub(crate) struct Layout {
 
 impl Layout {
     pub(crate) fn new(model: &Model, request: Request) -> Layout {
+        let connections = Connections::find(model, request);
+        Layout {
+            enabled: request.enabled.into(),
+            kinds: request.values.iter().map(|&value| kind(value)).collect(),
+            heights: steps::heights(model, request),
+            components: connections.components(model, request),
+        }
+    }
+
+    pub(crate) fn fits(&self, request: Request) -> bool {
+        *self.enabled == *request.enabled
+            && (self.kinds.iter().copied()).eq(request.values.iter().map(|&value| kind(value)))
+    }
+
+    /// As [`KEEP_LIMIT`] counts it.
+    pub(crate) fn size(&self) -> usize {
+        let components = self.components.iter().map(|component| {
+            let expressions = component.within.len() + component.constraints.len();
+            2 + (expressions + component.reads.len()) / 8
+        });
+        1 + self.kinds.len() / 64 + components.sum::<usize>()
+    }
+}
+
+/// What is in force in a call, and which random variables it connects.
+struct Connections {
+    constraints: Vec<(ConstraintId, Expr)>,
+    /// [`Model::declared`] of the random variables, each with its variable's number.
+    declared: Vec<(usize, Expr)>,
+    /// The distributions in force: each one's position in [`Model::dists`], its
+    /// constraint and the expressions that settling and drawing look at.
+    dists: Vec<(usize, ConstraintId, Vec<Expr>)>,
+    /// The `disable soft` items in force, each with the soft constraints that it
+    /// mentions.
+    disables: Vec<(usize, Vec<ConstraintId>)>,
+    /// Whether a constraint in force needs each expression.
+    reached: Vec<bool>,
+    /// Whether each expression depends on a random variable.
+    random: Vec<bool>,
+    /// The expressions that are connected.
+    sets: DisjointSets,
+}
+
+impl Connections {
+    fn find(model: &Model, request: Request) -> Connections {
         let constraints: Vec<(ConstraintId, Expr)> = model
             .constraints()
             .filter(|&(id, _)| request.enabled[model.block(id).index()])
@@ -180,8 +225,6 @@ impl Layout {
             .copied()
             .collect();
 
-        // The distributions in force, each with its expressions: the constraint's, and
-        // those that settling and drawing look at.
         let dists: Vec<(usize, ConstraintId, Vec<Expr>)> = (model.dists().iter().enumerate())
             .filter(|(_, dist)| request.enabled[model.block(dist.constraint).index()])
             .map(|(at, dist)| {
@@ -194,8 +237,6 @@ impl Layout {
             })
             .collect();
 
-        // The `disable soft` items in force, each with the soft constraints that it
-        // mentions.
         let disables: Vec<(usize, Vec<ConstraintId>)> = (model.disables().iter().enumerate())
             .filter(|(_, disable)| request.enabled[disable.block.index()])
             .map(|(at, disable)| {
@@ -211,7 +252,6 @@ impl Layout {
             .collect();
         let guard_of = |at: usize| model.disables()[at].guard;
 
-        // The expressions that a constraint in force needs.
         let nodes = model.nodes().len();
         let mut reached = vec![false; nodes];
         for &(_, expr) in &constraints {
@@ -279,6 +319,31 @@ impl Layout {
             }
         }
 
+        Connections {
+            constraints,
+            declared,
+            dists,
+            disables,
+            reached,
+            random,
+            sets,
+        }
+    }
+
+    /// The components that what is connected forms, in the order of
+    /// [`Layout::components`].
+    fn components(self, model: &Model, request: Request) -> Vec<Component> {
+        let Connections {
+            constraints,
+            declared,
+            dists,
+            disables,
+            reached,
+            random,
+            mut sets,
+        } = self;
+        let guard_of = |at: usize| model.disables()[at].guard;
+        let nodes = model.nodes().len();
         // The roots of each component: what its expressions are found from.
         let mut free = Vec::new();
         let mut linked: Vec<Vec<Expr>> = Vec::new();
@@ -395,26 +460,7 @@ impl Layout {
             let number = components.len();
             components.push(make(free, Own::default(), number));
         }
-        Layout {
-            enabled: request.enabled.into(),
-            kinds: request.values.iter().map(|&value| kind(value)).collect(),
-            heights: steps::heights(model, request),
-            components,
-        }
-    }
-
-    pub(crate) fn fits(&self, request: Request) -> bool {
-        *self.enabled == *request.enabled
-            && (self.kinds.iter().copied()).eq(request.values.iter().map(|&value| kind(value)))
-    }
-
-    /// As [`KEEP_LIMIT`] counts it.
-    pub(crate) fn size(&self) -> usize {
-        let components = self.components.iter().map(|component| {
-            let expressions = component.within.len() + component.constraints.len();
-            2 + (expressions + component.reads.len()) / 8
-        });
-        1 + self.kinds.len() / 64 + components.sum::<usize>()
+        components
     }
 }
 
@@ -479,12 +525,12 @@ pub(crate) enum Prepared {
     InvalidWeight(ConstraintId),
     /// Narrowing finds that there is no solution.
     Unsatisfiable,
-    Open(Box<Open>),
+    Ready(Box<Ready>),
 }
 
 /// A narrowed component.
 #[derive(Clone, Debug)]
-pub(crate) struct Open {
+pub(crate) struct Ready {
     /// What narrowing took, which every call that uses it is charged.
     pub(crate) work: u64,
     /// The number and value of each random variable with one possible value.
@@ -545,7 +591,7 @@ pub(crate) fn prepare(
                 request,
                 heights,
             };
-            Open::narrow(&call, component, open, scratch)
+            Ready::narrow(&call, component, open, scratch)
         }
     }
 }
@@ -553,7 +599,7 @@ pub(crate) fn prepare(
 impl Prepared {
     /// As [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it.
     pub(crate) fn size(&self) -> usize {
-        let Prepared::Open(open) = self else {
+        let Prepared::Ready(open) = self else {
             return 2;
         };
         let groups = open.groups.iter().map(|group| match group {
@@ -598,7 +644,7 @@ impl Call<'_> {
     }
 }
 
-impl Open {
+impl Ready {
     /// Narrows the component, which has a budget of [`Budget`] of its own, so that the
     /// result does not depend on the others.
     fn narrow(
@@ -688,7 +734,7 @@ impl Open {
             &mut splitting,
         );
         probe(call, &choices, &narrowed, &mut groups, buffer);
-        Prepared::Open(Box::new(Open {
+        Prepared::Ready(Box::new(Ready {
             work: work.used() + splitting.used(),
             decided,
             choices,

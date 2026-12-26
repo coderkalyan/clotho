@@ -112,7 +112,7 @@ struct Slot {
 }
 
 /// A call, prepared.
-pub(crate) struct Found<'a> {
+pub(crate) struct PreparedCall<'a> {
     /// The model that is solved: that of the call, or one that a `disable soft` with a
     /// random condition makes of it.
     pub(crate) model: &'a Model,
@@ -121,7 +121,7 @@ pub(crate) struct Found<'a> {
     slots: &'a [Slot],
 }
 
-impl<'a> Found<'a> {
+impl<'a> PreparedCall<'a> {
     /// What each component came to.
     pub(crate) fn prepared(&self) -> impl Iterator<Item = &'a Prepared> + Clone {
         self.slots.iter().map(|slot| {
@@ -145,7 +145,7 @@ impl Cache {
         request: Request<'_>,
         store: &mut Store,
         scratch: &mut Scratch,
-    ) -> Found<'a> {
+    ) -> PreparedCall<'a> {
         check(model, request);
         // Which conditions are random depends on values, so this is found for each
         // call; only a model with such an item pays for it.
@@ -197,7 +197,7 @@ impl Cache {
         request: Request<'_>,
         store: &mut Store,
         scratch: &mut Scratch,
-    ) -> Found<'a> {
+    ) -> PreparedCall<'a> {
         let at = self.layout(model, request, store);
         let Kept {
             serial,
@@ -217,7 +217,7 @@ impl Cache {
                 scratch,
             );
         }
-        Found {
+        PreparedCall {
             model,
             heights: &layout.heights,
             slots,
