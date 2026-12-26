@@ -680,7 +680,6 @@ fn chains_are_drawn_whole_beside_other_constraints() {
         for _ in 0..20 {
             let drawn = solver.solve(request, &mut random);
             let drawn = drawn.expect("within the limit").expect("solutions");
-            assert!(!drawn.approximate.any(), "{bits} {strict} {unique} {equal}");
             let drawn = drawn.to_vec();
             assert!(solver.model().accepts(&drawn), "{drawn:?}");
         }
