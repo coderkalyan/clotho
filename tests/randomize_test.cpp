@@ -51,6 +51,62 @@ TEST_CASE("the per-object stream is reproducible run to run (LRM 18.14.2)") {
     CHECK(first.find('\n') != std::string::npos);
 }
 
+// Every value of a call comes from the generator of the object it was called on (LRM 18.14.3),
+// the contained objects included. Here the child holding x is a different object in each call, so
+// the values of x agree only if the parent's generator, which both calls seed alike, gives them.
+TEST_CASE("a constrained contained object takes its values from the generator of the called object") {
+    CHECK(run_capture(R"(
+        module t;
+          class C; rand bit [31:0] x; constraint c { x[0] == 0; } endclass
+          class P; rand C c; endclass
+          initial begin
+            P p; C a, b; bit [31:0] v1, v2;
+            p = new; a = new; b = new;
+            a.srandom(1); b.srandom(2);
+            p.srandom(9); p.c = a; void'(p.randomize()); v1 = a.x;
+            p.srandom(9); p.c = b; void'(p.randomize()); v2 = b.x;
+            $display("%0d", v1 == v2);
+          end
+        endmodule
+    )") == "1\n");
+}
+
+// The solve of a constrained contained object leaves that object's generator as it was: its
+// state is the parent's call's to draw from, so a second call seeded alike gives the same values.
+TEST_CASE("a solve leaves the generator of a contained object as it was") {
+    CHECK(run_capture(R"(
+        module t;
+          class C; rand bit [31:0] x; rand bit [31:0] u; constraint c { x < 32'hf0000000; } endclass
+          class P; rand C c; rand bit [7:0] y; function new; c = new; endfunction endclass
+          initial begin
+            P a; string before_s, after_s; bit [31:0] x1, u1;
+            a = new;
+            a.srandom(7); before_s = a.c.get_randstate(); void'(a.randomize()); after_s = a.c.get_randstate();
+            x1 = a.c.x; u1 = a.c.u;
+            $display("child state kept: %0d", before_s == after_s);
+            a.srandom(7); void'(a.randomize());
+            $display("same seed, same values: %0d", a.c.x == x1 && a.c.u == u1);
+          end
+        endmodule
+    )") == "child state kept: 1\nsame seed, same values: 1\n");
+}
+
+// std::randomize uses the generator of the process (LRM 18.12), so the state of the object it
+// names is unchanged by a solve.
+TEST_CASE("std::randomize of a constrained object leaves the object's generator as it was") {
+    CHECK(run_capture(R"(
+        module t;
+          class C; rand bit [31:0] x; constraint c { x < 32'hf0000000; } endclass
+          initial begin
+            C a; string s; int r;
+            a = new; s = a.get_randstate();
+            r = std::randomize(a);
+            $display("%0d %0d", r, s == a.get_randstate());
+          end
+        endmodule
+    )") == "1 1\n");
+}
+
 // -- std::randomize with class handles (LRM 18.12) ----------------------------
 
 // An element of an unpacked array is an argument (LRM 6.24.3, 18.12; LRM_NOTES

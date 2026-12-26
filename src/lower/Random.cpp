@@ -2183,6 +2183,17 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         });
     }
 
+    // Every value of a call comes from the generator of the object it was called on (LRM
+    // 18.14.3). The generator of the object is swapped with the call's while a step draws,
+    // and swapped back after it: applying the swap again undoes it. Nothing is swapped
+    // outside a session.
+    const auto swap_call_rng = [&] {
+        when(is_nonzero(session()), [&] {
+            const std::array<ir::Operand, 2> args{ session(), rng() };
+            b.rand_ctl(ir::RandOp::SwapRng, args, l);
+        });
+    };
+
     // Solve, in a design with constraints: in this object's turn of a session, or here if
     // the call has no session of its own to drive. A call that cannot satisfy the
     // constraints ends, with nothing stored and no post_randomize (LRM 18.6.3).
@@ -2195,9 +2206,11 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 ? in_turn
                 : b.binary(hir::Inst::Tag::Bor, in_turn, step_is(hir::Inst::Tag::ULe, kRandStepStartNamed), l);
             when(here, [&] {
-                const Random    random = random_variables(is_value);
-                ConstraintSolve solve  = emit_constraint_solve(
+                const Random random = random_variables(is_value);
+                swap_call_rng();
+                ConstraintSolve solve = emit_constraint_solve(
                   clt, rd, *block, class_ref, session(), [&](const RandProp& p) { return active(p, random); }, b);
+                swap_call_rng();
                 solved = std::move(solve.variables);
                 when(b.binary(hir::Inst::Tag::Eq, solve.ok, word(0), l),
                      [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
@@ -2208,13 +2221,6 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
 
     // Assign: the values of the active variables, from the solve or drawn.
     const auto assign_step = [&] {
-        // In a session the draws come from the generator of the called object.
-        const auto swap_rng = [&] {
-            when(is_nonzero(session()), [&] {
-                const std::array<ir::Operand, 2> args{ session(), rng() };
-                b.rand_ctl(ir::RandOp::SwapRng, args, l);
-            });
-        };
         const Random                                       random = random_variables(is_value);
         std::vector<std::pair<const RandProp*, ir::Index>> chosen;
         chosen.reserve(rd.props.size());
@@ -2223,7 +2229,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 chosen.emplace_back(&p, active(p, random));
             }
         }
-        swap_rng();
+        swap_call_rng();
         for (const auto& [p, on] : chosen) {
             const std::optional<uint32_t> variable = solved[static_cast<size_t>(p - rd.props.data())];
             when(is_nonzero(on), [&, p = p] {
@@ -2245,7 +2251,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 when(is_nonzero(first), [&] { emit_rand_assign(*p, rd, *block, class_ref, b, l); });
             });
         }
-        swap_rng();
+        swap_call_rng();
     };
     when(step_is(hir::Inst::Tag::Ne, kRandStepPost), [&] {
         if (!std::ranges::all_of(rd.props, [&](const RandProp& p) { return is_rand_handle(p); })) {
