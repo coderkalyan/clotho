@@ -178,14 +178,14 @@ Index BasicBuilder<I>::str_write(Tag tag, Place dst, Index value, SourceLoc loc)
 
 template<class I>
 Index BasicBuilder<I>::store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(StoreNbDelayInfo{ value, delay });
+    const ExtraIndex extra = add_extra(StoreNbDelayInfo{ {}, value, delay });
 
     return emit({ Tag::StoreNbDelay, InstPayload{ .op_extra = { lvalue.i_, extra } } }, loc);
 }
 
 template<class I>
 Index BasicBuilder<I>::store_inertial_delay(Place lvalue, Index value, Index delay, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(StoreNbDelayInfo{ value, delay });
+    const ExtraIndex extra = add_extra(StoreNbDelayInfo{ {}, value, delay });
 
     return emit({ Tag::StoreInertialDelay, InstPayload{ .op_extra = { lvalue.i_, extra } } }, loc);
 }
@@ -196,7 +196,7 @@ Index BasicBuilder<I>::store_nb_event(Place                  lvalue,
                                       Index                  count,
                                       ExtraRun<IntraTrigger> trigs,
                                       SourceLoc              loc) {
-    const ExtraIndex extra = add_extra(StoreNbEventInfo{ value, count, trigs });
+    const ExtraIndex extra = add_extra(StoreNbEventInfo{ {}, value, count, trigs });
 
     return emit({ Tag::StoreNbEvent, InstPayload{ .op_extra = { lvalue.i_, extra } } }, loc);
 }

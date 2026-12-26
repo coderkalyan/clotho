@@ -41,7 +41,7 @@ public:
     void         log_target(llvm::Value* rec, const LogLeaf& leaf, const LValueInfo& lv, llvm::Value* dest);
     bool         written_by_handle(const LValueInfo& lv);
     void         log_bits(const LValue& lv, Plane rhs, const NbaHold& hold);
-    llvm::Value* wait_bits(const LValue& lv, Plane rhs, uint32_t events);
+    llvm::Value* wait_bits(const LValue& lv, Plane rhs, uint32_t events, const NbaHold& hold);
     llvm::Value* fill_bits(const LValue&                                    lv,
                            Plane                                            rhs,
                            const NbaHold&                                   hold,
@@ -1157,13 +1157,14 @@ private:
 
     llvm::Value* agg_arg_ptr(const Guarded& lv, Ref type, ArgDir dir);
 
-    void store_nb_after(const LValue& lv, Plane rhs, llvm::Value* ticks);
+    void store_nb_after(const LValue& lv, Plane rhs, llvm::Value* ticks, const NbaHold& hold);
 
     void store_nb_on(const LValue&                lv,
                      Plane                        rhs,
                      llvm::Value*                 count,
                      llvm::ArrayRef<llvm::Value*> trig_ids,
-                     llvm::ArrayRef<TraceTrigger> traced);
+                     llvm::ArrayRef<TraceTrigger> traced,
+                     const NbaHold&               hold);
 
     void emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks);
 

@@ -302,15 +302,29 @@ struct Select {
     static constexpr auto fields = std::tuple{ &Select::a, &Select::b };
 };
 
+// The state signals of the variable a nonblocking store writes, if a `force` or a procedural
+// `assign` can hold it (LRM 10.6): the NBA region drops the update while one of them is nonzero.
+// Each is a Signal lvalue, or for a write through a virtual interface handle
+// IfaceSignal(handle, the representative's state). hir::Builder::finish fills them in.
+struct StoreNbHold {
+    // kNoIndex if nothing can hold the variable.
+    Index force_site = kNoIndex;
+    // kNoIndex if the variable is no `assign` target.
+    Index assign_site = kNoIndex;
+};
+
 // Extra payload for `store_nb_delay`: the sampled RHS value and the delay in
 // ticks. The whole-signal lvalue is the enclosing op_extra `op`.
-struct StoreNbDelayInfo {
+struct StoreNbDelayInfo : StoreNbHold {
     // Value stored after the delay (sampled in the current instant).
     Index value;
     // Delay in scaled ticks before the store lands.
     Index delay;
 
-    static constexpr auto fields = std::tuple{ &StoreNbDelayInfo::value, &StoreNbDelayInfo::delay };
+    static constexpr auto fields = std::tuple{ &StoreNbDelayInfo::value,
+                                               &StoreNbDelayInfo::delay,
+                                               &StoreNbDelayInfo::force_site,
+                                               &StoreNbDelayInfo::assign_site };
 };
 
 // One (trigger signal, edge) of a nonblocking intra-assignment event. Two u32
@@ -328,7 +342,7 @@ struct IntraTrigger {
 // Extra payload for `store_nb_event`: the sampled RHS value, the repeat count
 // (constant 1 for a plain `@e`), and the (trigger signal, edge) list the store
 // waits on. The whole-signal lvalue is the enclosing op_extra `op`.
-struct StoreNbEventInfo {
+struct StoreNbEventInfo : StoreNbHold {
     // Value stored when the trigger fires (sampled in the current instant).
     Index value;
     // Number of trigger occurrences to wait for (sampled now); 1 for plain `@e`.
@@ -339,23 +353,19 @@ struct StoreNbEventInfo {
     // "N occurrences of the event", where the event is the whole list).
     ExtraRun<IntraTrigger> trigs;
 
-    static constexpr auto fields =
-      std::tuple{ &StoreNbEventInfo::value, &StoreNbEventInfo::count, &StoreNbEventInfo::trigs };
+    static constexpr auto fields = std::tuple{ &StoreNbEventInfo::value,
+                                               &StoreNbEventInfo::count,
+                                               &StoreNbEventInfo::trigs,
+                                               &StoreNbEventInfo::force_site,
+                                               &StoreNbEventInfo::assign_site };
 };
 
 // Extra payload for `store_nb_gated`: a nonblocking assignment to a variable a
 // procedural continuous assignment can own (LRM 10.6). The lvalue is the
 // enclosing op_extra `op`.
-struct StoreNbGatedInfo {
+struct StoreNbGatedInfo : StoreNbHold {
     // Value staged now and committed in the NBA region.
     Index value;
-    // The target's `force_site` state signal: a Signal lvalue, or for a write
-    // through a virtual interface handle IfaceSignal(handle, the representative's
-    // state). The NBA region drops the update while it is nonzero.
-    Index force_site;
-    // The target's `assign_site` state signal, likewise, or kNoIndex when the
-    // variable is no `assign` target.
-    Index assign_site;
 
     static constexpr auto fields =
       std::tuple{ &StoreNbGatedInfo::value, &StoreNbGatedInfo::force_site, &StoreNbGatedInfo::assign_site };
@@ -2082,7 +2092,10 @@ constexpr bool fields_complete() {
     if constexpr (requires { T::fields; }) {
         return ExtraPayload<T> &&
                std::apply(
-                 []<class... M>(M T::*...) { return (sizeof(M) + ...) == sizeof(T) && (fields_complete<M>() && ...); },
+                 []<class... M, class... C>(M C::*...) {
+                     static_assert((std::is_base_of_v<C, T> && ...), "a member of the record or of a base of it");
+                     return (sizeof(M) + ...) == sizeof(T) && (fields_complete<M>() && ...);
+                 },
                  T::fields);
     } else if constexpr (requires { typename T::element; }) {
         using E = typename T::element;
@@ -2428,6 +2441,21 @@ public:
         }
 
         return s;
+    }
+
+    // What can hold the nonblocking store `i`: nothing, for one whose tag has no room for it.
+    StoreNbHold nb_hold(Index i) const {
+        const ExtraIndex at = payload(i).op_extra.extra;
+        switch (tag(i)) {
+            case Inst::Tag::StoreNbGated:
+                return extra_data<StoreNbGatedInfo>(at);
+            case Inst::Tag::StoreNbDelay:
+                return extra_data<StoreNbDelayInfo>(at);
+            case Inst::Tag::StoreNbEvent:
+                return extra_data<StoreNbEventInfo>(at);
+            default:
+                return {};
+        }
     }
 
     // The (signal, edge) triggers of a `store_nb_event` instruction's

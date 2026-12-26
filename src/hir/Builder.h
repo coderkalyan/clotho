@@ -68,7 +68,7 @@ public:
     ir::Ir finish();
 
 private:
-    // The force state that gates the `assign` or `assign_nb` at instruction `k`, or null: that of the variable
+    // The force state that gates instruction `k`, or null: for an assignment, that of the variable
     // its place is rooted at, unless mark_override names the write. `handle` gets the virtual
     // interface handle the place reaches the variable through, or kNoIndex.
     [[nodiscard]] const ir::ForceState* gate_of(size_t k, ir::Index& handle) const;

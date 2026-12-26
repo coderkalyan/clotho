@@ -915,11 +915,8 @@ public:
     Index store(Place place, Index value, SourceLoc loc);
     Index store_nb(Place place, Index value, SourceLoc loc);
 
-    // Nonblocking assignment `lvalue <= value` to a variable a force or procedural
-    // `assign` can own: the NBA region drops the update while `force_site`, or
-    // `assign_site` unless it is absent, is nonzero (LRM 10.6). Both are the places of the
-    // target's state signals (Signal, or IfaceSignal through a handle).
-    Index store_nb_gated(Place lvalue, Index value, Place force_site, std::optional<Place> assign_site, SourceLoc loc);
+    // Nonblocking assignment `lvalue <= value` to a variable that `hold` can hold (LRM 10.6).
+    Index store_nb_gated(Place lvalue, Index value, StoreNbHold hold, SourceLoc loc);
 
     using BasicBuilder::finish; // $finish
     // Freeze the built state into an Ir, sealing the root region. The builder is

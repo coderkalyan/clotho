@@ -2153,34 +2153,6 @@ ir::Index Lowerer::site_is(ir::Signal                site,
     return b.binary(hir::Inst::Tag::CaseEq, cur, want, l);
 }
 
-void Lowerer::reject_timed_force_write(const Expression& lhs) {
-    if (force_state_of_lvalue(lhs) != nullptr) {
-        // TODO: intra-assignment timing (`x = #5 e` / `x <= @e2 e`) on a write to a
-        // force target. LRM 10.6.2 suppresses the update, which for a delayed
-        // assignment is decided when it commits, not when the RHS is sampled; the
-        // deferred records (store_nb_delay / store_nb_event) carry no predicate.
-        unsupported("intra-assignment timing on a write to a force-target variable "
-                    "is not supported");
-    }
-}
-
-// A member written through a virtual interface handle answers with its representative's
-// state.
-const ir::ForceState* Lowerer::force_state_of_lvalue(const Expression& lhs) {
-    if (const MemberAccessExpression* ma = vif_member_access(lhs)) {
-        const std::optional<ir::Signal> rep = vif_member_rep_quiet(ma->member, vif_named_body(ma->value()));
-        if (!rep) {
-            return nullptr; // the write's own lowering reports what it cannot reach
-        }
-        // Every instance of a type with a forced member has its state before any
-        // write of it lowers (scan_pca_targets), so the representative answers
-        // for all of them.
-        return module_.force_state(*rep);
-    }
-    const ValueSymbol* root = lvalue_root(lhs);
-    return root == nullptr ? nullptr : force_state_of(*root);
-}
-
 // The member access a `vif.m` lvalue (or a select of one) writes through, or null
 // when the lvalue reaches no member through a handle.
 const MemberAccessExpression* Lowerer::vif_member_access(const Expression& lhs) {

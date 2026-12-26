@@ -2188,12 +2188,8 @@ private:
     ir::Index bit_like(ir::Index like, uint64_t value, hir::Builder& b, ir::SourceLoc l);
     ir::Index in_lvalue_domain(ir::Place lv, ir::Index v, hir::Builder& b, ir::SourceLoc l);
     // Writes `value` to the single place `lv`, converted to the domain of its storage
-    // (in_lvalue_domain). A timed write is not dropped under a `force`: lower_assign and
-    // write_target refuse one where the target's expression names a force target
-    // (reject_timed_force_write).
+    // (in_lvalue_domain).
     void assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when = {});
-    // Stops the compilation when `lhs` is rooted at a force / procedural `assign` target.
-    void reject_timed_force_write(const Expression& lhs);
 
     void emit_struct_store(ir::Place         lhs_base,
                            ir::Ref           sty,
@@ -2952,10 +2948,6 @@ private:
                       hir::Builder&             b,
                       ir::SourceLoc             l,
                       std::optional<ir::Place>* state_lv = nullptr);
-
-    // The force / procedural `assign` state of the variable the lvalue `lhs` is rooted at,
-    // directly or through a virtual interface handle, or null.
-    const ir::ForceState* force_state_of_lvalue(const Expression& lhs);
 
     bool is_externally_driven_port(const ValueSymbol& sym);
 
