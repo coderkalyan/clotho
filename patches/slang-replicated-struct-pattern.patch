@@ -1,0 +1,44 @@
+diff --git a/source/ast/expressions/AssignmentExpressions.cpp b/source/ast/expressions/AssignmentExpressions.cpp
+index 73f4861..60203c4 100644
+--- a/source/ast/expressions/AssignmentExpressions.cpp
++++ b/source/ast/expressions/AssignmentExpressions.cpp
+@@ -943,7 +943,8 @@ Expression& Expression::bindAssignmentPattern(Compilation& comp,
+ 
+ ConstantValue AssignmentPatternExpressionBase::evalImpl(EvalContext& context) const {
+     size_t replCount = 1;
+-    if (kind == ExpressionKind::ReplicatedAssignmentPattern) {
++    // Unpacked structs expand one element per field in forStruct.
++    if (kind == ExpressionKind::ReplicatedAssignmentPattern && !type->isUnpackedStruct()) {
+         auto countVal = as<ReplicatedAssignmentPatternExpression>()
+                             .count()
+                             .eval(context)
+@@ -1781,12 +1782,24 @@ Expression& ReplicatedAssignmentPatternExpression::forStruct(
+     }
+ 
+     bool bad = false;
+-    size_t index = 0;
+     SmallVector<const Expression*> elems;
+-    for (auto item : syntax.items) {
+-        auto& expr = Expression::bindRValue(*types[index++], *item, {}, context);
+-        elems.push_back(&expr);
+-        bad |= expr.bad();
++    if (structScope.asSymbol().kind == SymbolKind::UnpackedStructType) {
++        // Bind each repetition against the field it fills, keeping one element per field so each
++        // member expression is evaluated in its own member's assignment context (LRM 10.9.2).
++        for (size_t i = 0; i < types.size(); i++) {
++            auto& expr = Expression::bindRValue(*types[i], *syntax.items[i % syntax.items.size()],
++                                                {}, context);
++            elems.push_back(&expr);
++            bad |= expr.bad();
++        }
++    }
++    else {
++        size_t index = 0;
++        for (auto item : syntax.items) {
++            auto& expr = Expression::bindRValue(*types[index++], *item, {}, context);
++            elems.push_back(&expr);
++            bad |= expr.bad();
++        }
+     }
+ 
+     auto result = comp.emplace<ReplicatedAssignmentPatternExpression>(type, countExpr,

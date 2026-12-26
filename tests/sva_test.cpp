@@ -4612,3 +4612,59 @@ TEST_CASE("an `expect` in a function is refused with assertion control too") {
     )",
             "an `expect` inside a task or function");
 }
+
+// LRM 11.12, 16.8: nested let, sequence and property instantiations whose arguments
+// reference outer formals follow all argument-expansion frames back to the enclosing instance.
+TEST_CASE("nested let, sequence and property pass outer formals as inner arguments") {
+    CHECK(sva_run_capture(R"(
+module top;
+  int n = 3;
+  let inc(x) = x + 1;
+  let inc_t(int x) = x + 1;
+  let inc_d(x, y = x + 1) = x + y;
+  let id(b) = b;
+  let id2(b) = b;
+  let id_t(int b) = b;
+  let nest(c) = id(inc(c));
+  let nest3(c) = id(id2(inc(c)));
+  let nest_t(int c) = id_t(inc_t(c));
+  let nest_p(c) = id((inc((c))));
+  let nest_d(c) = id(inc_d(c));
+  let nest_od(c, d = c + 1) = id(inc(d));
+  initial $display("%0d %0d %0d %0d %0d %0d",
+                   nest(n), nest3(n), nest_t(n), nest_p(n), nest_d(n), nest_od(n));
+endmodule
+)") == "4 4 4 4 7 5\n");
+
+    const LowerResult r = lower_text(R"(
+module top;
+  logic clk = 0;
+  logic a = 1;
+  sequence s_inc(x); x; endsequence
+  sequence s_id(y); y; endsequence
+  sequence s_nest(z); s_id(s_inc(z)); endsequence
+  assert property (@(posedge clk) s_nest(a));
+
+  property p_inc(x); x; endproperty
+  property p_id(y); y; endproperty
+  property p_nest(z); p_id(p_inc(z)); endproperty
+  assert property (@(posedge clk) p_nest(a));
+endmodule
+)");
+    CHECK_MESSAGE(r.ok, r.diagnostic_text());
+
+    refuses(R"(
+module top;
+  let self(x) = self(x);
+  initial $display("%0d", self(1));
+endmodule
+)", "recursive");
+
+    refuses(R"(
+module top;
+  let id(b) = b;
+  let cyc(x) = id(cyc(x));
+  initial $display("%0d", cyc(1));
+endmodule
+)", "recursive");
+}
