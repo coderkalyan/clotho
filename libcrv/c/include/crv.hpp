@@ -61,7 +61,7 @@ struct SolveResult {
   std::span<const std::uint64_t> values;
 };
 
-// The bytes of a model, or the message of the first error.
+// The bytes of a model, or why the builder cannot be used.
 struct Finished {
   std::optional<std::vector<std::uint8_t>> model;
   std::string error;
@@ -93,8 +93,8 @@ inline Status status(CrvStatus status) {
 
 } // namespace detail
 
-// Makes a model. A wrong operand does not stop it: finish reports the first error,
-// and error() tells after which call it arose.
+// Makes a model. A wrong argument breaks the builder: later calls do nothing, finish
+// gives the message, and error() tells after which call it arose.
 class Builder {
 public:
   Builder() : handle_(crv_builder_new()) {}
@@ -188,7 +188,8 @@ public:
     return crv_builder_sum(get(), width, operands.data(), operands.size());
   }
 
-  // The first error, or null. The text is valid until finish.
+  // Why the builder cannot be used, or null if it can. The text is valid while the
+  // builder lives.
   const char *error() const { return crv_builder_error(handle_.get()); }
 
   // Leaves the builder empty.
@@ -221,7 +222,8 @@ private:
 // Draws values that satisfy the constraints of a model. One thread at a time.
 class Solver {
 public:
-  // Empty if the bytes are not those of a model.
+  // Empty if the library failed. A solver of bytes that are not those of a model has
+  // an error() and solves nothing.
   static std::optional<Solver> make(std::span<const std::uint8_t> model) {
     CrvSolver *handle = crv_solver_new(model.data(), model.size());
     if (handle == nullptr) {

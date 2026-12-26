@@ -7,7 +7,7 @@ use std::ptr;
 
 use crv::{Model, Request, SolveError, Solver, Value};
 
-use crate::{Handle, array, enter, free, give};
+use crate::{Handle, array, c_string, enter, free, give, guard};
 
 /// What a call says about a variable.
 #[repr(u32)]
@@ -86,8 +86,9 @@ impl Handle for CrvSolver {
     }
 }
 
-/// A solver for the model that crv_builder_finish gave these bytes for, or null if
-/// they are not those of a model.
+/// A solver for the model that crv_builder_finish gave these bytes for. If they are
+/// not those of a model the solver cannot be used, and crv_solver_error says why. Null
+/// if the library failed.
 ///
 /// # Safety
 ///
@@ -96,13 +97,17 @@ impl Handle for CrvSolver {
 pub unsafe extern "C" fn crv_solver_new(bytes: *const u8, length: usize) -> *mut CrvSolver {
     give(|| {
         // SAFETY: the caller's guarantee.
-        let bytes = unsafe { array(bytes, length) };
-        let model = Model::from_bytes(bytes).ok()?;
+        let read = guard(|| Model::from_bytes(unsafe { array(bytes, length) }));
+        // A broken solver is not used, so its model does not matter.
+        let (model, panic) = match read {
+            Ok(model) => (model, None),
+            Err(message) => (Model::default(), Some(c_string(message))),
+        };
         Some(CrvSolver {
             solver: Solver::new(model),
             values: Vec::new(),
             enabled: Vec::new(),
-            panic: None,
+            panic,
         })
     })
 }

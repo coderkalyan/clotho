@@ -382,14 +382,14 @@ CrvBuilder *crv_builder_new(void);
 void crv_builder_free(CrvBuilder *builder);
 
 /**
- * The first error since the builder was new or last finished, or null if there is
- * none. The text is valid until the builder is finished or freed.
+ * Why the builder cannot be used, or null if it can. The text is valid until the
+ * builder is freed.
  *
  * # Safety
  *
  * `builder` is null or from crv_builder_new, not yet freed and not in use.
  */
-const char *crv_builder_error(CrvBuilder *builder);
+const char *crv_builder_error(const CrvBuilder *builder);
 
 /**
  * A new variable of `width` bits.
@@ -555,9 +555,8 @@ CrvExpr crv_builder_sum(CrvBuilder *builder,
 
 /**
  * Finishes the model and leaves the builder empty. Returns true and the bytes of the
- * model in `out`, or false and the message of the first error. The caller frees
- * `out` with crv_bytes_free in both cases. A builder that the library failed in keeps
- * failing and can only be freed.
+ * model in `out`, or false and why the builder cannot be used. The caller frees `out`
+ * with crv_bytes_free in both cases.
  *
  * # Safety
  *
@@ -567,8 +566,9 @@ CrvExpr crv_builder_sum(CrvBuilder *builder,
 bool crv_builder_finish(CrvBuilder *builder, CrvBytes *out);
 
 /**
- * A solver for the model that crv_builder_finish gave these bytes for, or null if
- * they are not those of a model.
+ * A solver for the model that crv_builder_finish gave these bytes for. If they are
+ * not those of a model the solver cannot be used, and crv_solver_error says why. Null
+ * if the library failed.
  *
  * # Safety
  *

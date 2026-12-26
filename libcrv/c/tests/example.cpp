@@ -236,30 +236,33 @@ std::string first_error(Builder &m) {
   return finished.error;
 }
 
-void errors() {
+// The message of a mistake, after which the builder keeps failing.
+template <class Mistake> std::string broken_by(Mistake mistake) {
   Builder m;
-  const Expr narrow = m.variable(4).expr;
-  const Expr wide = m.variable(8).expr;
   CHECK(m.error() == nullptr);
-  m.add(narrow, wide);
-  // The error is there after the call that made it, and later ones do not replace it.
-  const std::string mismatch = "`add`, operand 1: width 8 where 4 is required";
-  CHECK(m.error() == mismatch);
-  m.variable(65);
-  CHECK(m.error() == mismatch);
-  CHECK(first_error(m) == mismatch);
+  mistake(m);
+  CHECK(m.error() != nullptr);
+  const std::string message = m.error();
+  CHECK(m.variable(1).expr.number == 0);
+  CHECK(m.error() == message);
+  CHECK(first_error(m) == message);
+  CHECK(first_error(m) == message);
+  return message;
+}
 
-  // finish left the builder empty, so it can be used again.
-  CHECK(m.error() == nullptr);
-  const Expr bad = m.variable(65).expr;
-  m.constraint(m.block(), m.equal(bad, m.constant(4, 100)));
-  CHECK(first_error(m) == "`variable`: width 65 is not from 1 to 64");
-
-  m.constraint(m.block(), Expr{7});
-  CHECK(first_error(m) == "`constraint`, operand 0: no expression has the number 7");
-
-  m.constraint(crv::BlockId{2}, m.constant(1, 1));
-  CHECK(first_error(m) == "`constraint`: no block has the number 2");
+void errors() {
+  CHECK(broken_by([](Builder &m) {
+          m.add(m.variable(4).expr, m.variable(8).expr);
+          // The first mistake is the one reported.
+          m.variable(65);
+        }) == "`add`, operand 1: width 8 where 4 is required");
+  CHECK(broken_by([](Builder &m) { m.variable(65); }) ==
+        "`variable`: width 65 is not from 1 to 64");
+  CHECK(broken_by([](Builder &m) { m.constraint(m.block(), Expr{7}); }) ==
+        "`constraint`, operand 0: no expression has the number 7");
+  CHECK(broken_by([](Builder &m) {
+          m.constraint(crv::BlockId{2}, m.constant(1, 1));
+        }) == "`constraint`: no block has the number 2");
 
   CrvBuilder *raw = crv_builder_new();
   const CrvExpr x = crv_builder_variable(raw, 1).expr;
@@ -271,34 +274,23 @@ void errors() {
   crv_bytes_free(bytes);
   crv_builder_free(raw);
 
-  // A panic: the builder keeps failing. An error before it is still the first.
-  for (const bool earlier : {false, true}) {
-    CrvBuilder *broken = crv_builder_new();
-    if (earlier) {
-      crv_builder_variable(broken, 65);
-    }
-    const std::string expected = earlier
-                                     ? "`variable`: width 65 is not from 1 to 64"
-                                     : "a null array of 2 elements";
-    crv_builder_unique(broken, nullptr, 2);
-    CHECK(crv_builder_variable(broken, 1).expr.number == 0);
-    for (int call = 0; call < 2; ++call) {
-      CHECK(crv_builder_error(broken) == expected);
-      CHECK(!crv_builder_finish(broken, &bytes));
-      CHECK(std::string(reinterpret_cast<char *>(bytes.data), bytes.length) ==
-            expected);
-      crv_bytes_free(bytes);
-    }
-    crv_builder_free(broken);
-  }
+  CrvBuilder *null_array = crv_builder_new();
+  crv_builder_unique(null_array, nullptr, 2);
+  CHECK(std::strcmp(crv_builder_error(null_array), "a null array of 2 elements") == 0);
+  crv_builder_free(null_array);
 
+  Builder m;
   const Builder moved = std::move(m);
   CHECK(std::strcmp(m.error(), "there is no builder") == 0);
   CHECK(first_error(m) == "there is no builder");
 
   const std::array<std::uint8_t, 3> junk{1, 2, 3};
-  CHECK(!crv::Solver::make(junk));
-  CHECK(!crv::Solver::make({}));
+  for (const std::span<const std::uint8_t> unreadable :
+       {std::span<const std::uint8_t>(junk), std::span<const std::uint8_t>()}) {
+    const std::optional<crv::Solver> solver = crv::Solver::make(unreadable);
+    CHECK(solver && std::strcmp(solver->error(),
+                                "not a model written by this version of the library") == 0);
+  }
 }
 
 } // namespace
