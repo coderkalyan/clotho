@@ -1181,6 +1181,11 @@ TEST_CASE("a call whose default reads an earlier formal and a property or interf
             function automatic int vif(virtual bus h, int y = h.width); return y; endfunction
             function automatic int vifs(int i, int y = vs[i].width); return y; endfunction
             function automatic bit trig(event e, bit y = e.triggered); return y; endfunction
+            event evs[2];
+            function automatic bit nth(int i, bit y = evs[i].triggered); return y; endfunction
+            function automatic int picked(int i, virtual bus x = vs[i]); return x.width; endfunction
+            function automatic int chosen(int i, virtual bus x = i == 0 ? vs[0] : vs[1]); return x.width; endfunction
+            function automatic int passed(virtual bus h, virtual bus x = h); return x.width; endfunction
     )";
     const auto                 refused = [&](std::string_view use) {
         const std::string src  = std::string(decls) + std::string(use) + "\nendmodule\n";
@@ -1212,9 +1217,16 @@ TEST_CASE("a call whose default reads an earlier formal and a property or interf
            "initial $monitor(cast(c));",
            "initial $monitor(element(0));",
            "initial $strobe(vifs(0));",
+           "initial wait (nth(0));",
+           "initial wait (picked(0) + picked(1) == 3);",
+           "initial @(picked(0) + picked(1));",
+           "initial wait (chosen(0) + chosen(1) == 3);",
          }) {
         refused(use);
     }
+    // A virtual interface that is passed on as it is picks nothing.
+    const std::string control = std::string(decls) + "initial wait (passed(v) == 1);\nendmodule\n";
+    CHECK_MESSAGE(lower_text(control).ok, lower_text(control).diagnostic_text());
     // Outside a wait or a watch it is an ordinary call.
     CHECK(lower_text(std::string(decls) + "initial o = handle(c) + element(0) + vifs(0) + c.own(1);\nendmodule\n").ok);
 }

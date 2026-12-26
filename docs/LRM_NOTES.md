@@ -4666,7 +4666,8 @@ So does such a default in an interface class method, which 8.26.8 requires to be
 
 Where a call is waited on or watched (`wait`, `@`, `@*`, `always_comb`, a continuous assignment,
 `$monitor`, `$strobe`), an omitted argument whose default reads an earlier formal and more than values
-(a class property, a virtual interface member, a passed event's state, a user subroutine) is refused,
+(a class property, a virtual interface member or a virtual interface that it picks, an event's state, a
+user subroutine) is refused,
 and has to be written out (#1182).
 
 Code: `patches/slang-default-argument-scope_formal.patch`, `Lowerer::bind_earlier_args`. Tests:

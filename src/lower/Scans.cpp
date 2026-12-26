@@ -1673,9 +1673,12 @@ void SensitivityCollector::handle(const ForLoopStatement& f) {
 }
 
 // Whether the default argument value `def` can read more than values: a property or interface
-// member, a passed event's state, or whatever a subroutine that it calls reads.
+// member, an event's state, or whatever a subroutine that it calls reads. A virtual interface
+// that it picks counts, as the callee reads members through it.
 static bool reads_object_state(const Expression& def) {
-    bool found = false;
+    const Expression& value = def.kind == ExpressionKind::Conversion ? def.as<ConversionExpression>().operand() : def;
+    bool found = value.type->getCanonicalType().isVirtualInterface() &&
+                 !(value.kind == ExpressionKind::NamedValue && stands_for_argument(value.as<NamedValueExpression>()));
     auto scan  = slang::ast::makeVisitor(
       [&](auto& self, const MemberAccessExpression& ma) {
           const slang::ast::Type& object = ma.value().type->getCanonicalType();
@@ -1686,10 +1689,11 @@ static bool reads_object_state(const Expression& def) {
           found |= nv.symbol.kind == SymbolKind::ClassProperty || (stands_for_argument(nv) && nv.type->isEvent());
       },
       [&](auto& self, const CallExpression& call) {
-          if (!call.isSystemCall()) {
-              found = true;
-          } else if (const Expression* clause = std::get<1>(call.subroutine).getIteratorInfo().first) {
-              clause->visit(self);
+          found |= !call.isSystemCall() || call.getSubroutineName() == "triggered";
+          if (call.isSystemCall()) {
+              if (const Expression* clause = std::get<1>(call.subroutine).getIteratorInfo().first) {
+                  clause->visit(self);
+              }
           }
           self.visitDefault(call);
       });
@@ -1713,8 +1717,8 @@ static void refuse_unwatched_default(const CallExpression& call) {
         if (!read.empty() && reads_object_state(arg)) {
             throw LowerError{ ErrorReason::Unsupported,
                               "argument '" + std::string(formals[i]->name) +
-                                "' has to be written out here: its default value reads an earlier argument and more "
-                                "than values, which cannot be waited on or watched",
+                                "' has to be written out in this call: its default value depends on an earlier "
+                                "argument and reads an object, which a wait or sensitivity list cannot follow",
                               to_source_span(call.sourceRange) };
         }
     }
