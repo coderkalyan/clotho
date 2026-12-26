@@ -43,6 +43,44 @@ std::string capture_stdout(Run&& run) {
     return out;
 }
 
+// JIT `source`, which must lower, check that the design does not run, and return what was
+// written to stderr. Locations are resolved against `source`.
+inline std::string backend_error(std::string_view source) {
+    const LowerResult r = lower_text(source);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    REQUIRE(r.module != nullptr);
+
+    std::FILE* tmp = std::tmpfile();
+    REQUIRE(tmp != nullptr);
+    std::fflush(stderr);
+    const int saved = dup(fileno(stderr));
+    dup2(fileno(tmp), fileno(stderr));
+
+    const int status = ir::run_jit(*r.module, nullptr, {}, {}, loc_resolver(r));
+
+    std::fflush(stderr);
+    dup2(saved, fileno(stderr));
+    close(saved);
+    CHECK(status < 0);
+
+    std::rewind(tmp);
+    std::string out;
+    char        buf[256];
+    size_t      n;
+    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
+        out.append(buf, n);
+    }
+    std::fclose(tmp);
+    return out;
+}
+
+// Checks that `source` lowers, that the backend refuses it, and that what it writes to stderr
+// contains `needle`.
+inline void check_backend_rejected(std::string_view source, std::string_view needle) {
+    const std::string err = backend_error(source);
+    CHECK_MESSAGE(err.find(needle) != std::string::npos, err);
+}
+
 // Runs `source`, which must compile, and returns its stdout.
 inline std::string run_capture(std::string_view                  source,
                                const ir::SimulationConfig&       config   = {},
