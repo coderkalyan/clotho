@@ -222,7 +222,7 @@ fn near_the_limit(weights: bool) -> Model {
         require(&mut m, equal);
         last = next;
     }
-    m.finish().expect("a model")
+    m.finish()
 }
 
 /// `a == b * b` with `a` before `b`: the search for completions runs out of work, so
@@ -236,7 +236,7 @@ fn ordered_squares() -> Model {
     let block = m.block();
     m.constraint(block, equal);
     m.solve_before(block, &[a], &[b]);
-    m.finish().expect("a model")
+    m.finish()
 }
 
 /// Two factors that multiply to a product of two primes: neither draws nor searches
@@ -251,7 +251,7 @@ fn factors() -> Model {
     let target = m.constant(width(64), 1_073_741_789 * 1_073_741_827);
     let equal = m.equal(product, target);
     require(&mut m, equal);
-    m.finish().expect("a model")
+    m.finish()
 }
 
 /// A call that gives up does so at the same try with what is kept.
@@ -333,7 +333,7 @@ fn weighted() -> Model {
     ];
     let block = m.block();
     m.dist(block, Some(guard), x, &items);
-    m.finish().expect("a model")
+    m.finish()
 }
 
 #[test]
@@ -387,7 +387,7 @@ fn linked() -> Model {
         let block = m.block();
         m.dist(block, None, expr, &items);
     }
-    m.finish().expect("a model")
+    m.finish()
 }
 
 #[test]
@@ -433,7 +433,7 @@ fn bounded() -> Model {
     let hundred = m.constant(width(8), 100);
     let small = m.less(y, hundred);
     require(&mut m, small);
-    m.finish().expect("a model")
+    m.finish()
 }
 
 #[test]

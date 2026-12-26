@@ -167,7 +167,7 @@ fn conjunction_and_disjunction_follow_figure_18_3() {
             m.logical_or(left, right)
         };
         require(&mut m, expr);
-        let model = m.finish().unwrap();
+        let model = m.finish();
         for (row, &left) in operands.iter().enumerate() {
             for (column, &right) in operands.iter().enumerate() {
                 let found = settled_value(&model, &[left, right]);
@@ -194,7 +194,7 @@ fn implication_needs_a_defined_condition() {
     let right = m.variable(Width::BOOLEAN).expr();
     let expr = m.implies(left, right);
     require(&mut m, expr);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     for (row, &left) in operands.iter().enumerate() {
         for (column, &right) in operands.iter().enumerate() {
             let found = settled_value(&model, &[left, right]);
@@ -216,7 +216,7 @@ fn select_follows_the_selected_operand() {
     let otherwise = m.variable(Width::BOOLEAN).expr();
     let expr = m.select(condition, then, otherwise);
     require(&mut m, expr);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     for (row, &then) in operands.iter().enumerate() {
         for (column, &otherwise) in operands.iter().enumerate() {
             let cases = [
@@ -252,7 +252,7 @@ fn known_zero_divisor_is_an_error_unless_guarded() {
             divides
         };
         let id = require(&mut m, constraint);
-        let model = m.finish().unwrap();
+        let model = m.finish();
         let request = Request {
             values: &[R, k(0)],
             enabled: &[true],
@@ -305,7 +305,7 @@ fn example(guard: Guard, a_x: Value, b_x: Value, generated: Generated) {
     let is_ten = m.equal(sum, ten);
     let constraint = m.implies(guard, is_ten);
     let id = require(&mut m, constraint);
-    let model = m.finish().unwrap();
+    let model = m.finish();
     let values = [R, R, a_x, b_x];
     let request = Request {
         values: &values,

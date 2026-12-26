@@ -105,7 +105,7 @@ struct SolveResult {
   bool approximate;
 };
 
-// The bytes of a model, or the message of the first error.
+// The bytes of a model, or why the builder cannot be used.
 struct Finished {
   std::optional<std::vector<std::uint8_t>> model;
   std::string error;
@@ -141,8 +141,8 @@ inline Status status(CrvStatus status) {
 
 } // namespace detail
 
-// Makes a model. A wrong operand does not stop it: finish reports the first error,
-// and error() tells after which call it arose.
+// Makes a model. A wrong argument breaks the builder: later calls do nothing, finish
+// gives the message, and error() tells after which call it arose.
 class Builder {
 public:
   Builder() : handle_(crv_builder_new()) {}
@@ -281,7 +281,8 @@ public:
                              variables.data(), variables.size());
   }
 
-  // The first error, or null. The text is valid until finish.
+  // Why the builder cannot be used, or null if it can. The text is valid while the
+  // builder lives.
   const char *error() const { return crv_builder_error(handle_.get()); }
 
   // Leaves the builder empty.
@@ -316,7 +317,8 @@ class Solver {
 public:
   Solver() : handle_(crv_solver_new()) {}
 
-  // Empty if the bytes are not those of a model.
+  // Empty if the solver cannot be used; error() says why. Bytes that are not those of
+  // a model make it so.
   std::optional<ModelId> add(std::span<const std::uint8_t> model) {
     ModelId id{};
     if (!crv_solver_add(handle_.get(), model.data(), model.size(), &id.index)) {

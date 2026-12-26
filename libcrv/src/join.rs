@@ -36,7 +36,7 @@ pub(crate) fn join<'a>(model_of: impl Fn(ModelId) -> &'a Model, parts: &[Part]) 
         starts.push(variables.len());
         variables.extend(appended);
     }
-    let model = builder.finish().expect("appending keeps widths");
+    let model = builder.finish();
     Joined { model, variables }
 }
 

@@ -513,7 +513,7 @@ impl Problem {
             state,
             ..
         } = generator;
-        let model = builder.finish().expect("the generator respects widths");
+        let model = builder.finish();
         let mut values: Vec<Value> = variables
             .iter()
             .map(|&variable| match random.below(20) {

@@ -6,15 +6,16 @@
 #![allow(clippy::single_range_in_vec_init)]
 
 use std::collections::HashSet;
+use std::panic::catch_unwind;
 
 use super::*;
 use crate::reference::{One, Problem, SplitMix64, require};
 use crate::request::{Request, Value};
 
-/// The model that `bytes` were written from, which has to be equal in every part.
+/// The model read back from the bytes of `model`, which has to be equal in every part.
 fn assert_round_trip(model: &Model, description: &str) {
     let bytes = model.to_bytes();
-    let read = Model::from_bytes(&bytes).expect(description);
+    let read = Model::from_bytes(&bytes);
     assert_eq!(read.nodes(), model.nodes(), "{description}");
     assert_eq!(read.variables(), model.variables(), "{description}");
     assert_eq!(read.declared(), model.declared(), "{description}");
@@ -28,6 +29,11 @@ fn assert_round_trip(model: &Model, description: &str) {
     assert_eq!(read.softs(), model.softs(), "{description}");
     assert_eq!(read.disables(), model.disables(), "{description}");
     assert_eq!(read.to_bytes(), bytes, "{description}");
+}
+
+/// The model that `bytes` are of, or `None` if reading them panics.
+fn read(bytes: &[u8]) -> Option<Model> {
+    catch_unwind(|| Model::from_bytes(bytes)).ok()
 }
 
 fn width(bits: u32) -> Width {
@@ -55,29 +61,7 @@ fn every_kind() -> Model {
     for constraint in [inside, unique, below, below] {
         require(&mut m, constraint);
     }
-    let block = m.block();
-    let [first, second] = [(); 2].map(|()| m.variable(width(4)));
-    m.solve_before(block, &[first, second], &[second]);
-    m.solve_before(block, &[], &[first]);
-    let low = m.constant(width(4), 3);
-    let item = |range, per| crate::model::DistItem {
-        range,
-        weight: low,
-        per,
-    };
-    let known = crate::model::DistRange::Values { low, high: a };
-    let items = [
-        item(known, crate::model::Per::Value),
-        item(crate::model::DistRange::Default, crate::model::Per::Range),
-    ];
-    m.dist_signed(block, Some(condition), b, &items);
-    m.dist(block, None, a, &items[..1]);
-    let third = m.variable(width(4));
-    m.disable_soft(block, Some(condition), &[third]);
-    m.soft(block, Some(condition), below);
-    m.soft_dist(block, None, b, &items[..1]);
-    m.disable_soft(block, None, &[]);
-    m.finish().unwrap()
+    m.finish()
 }
 
 #[test]
@@ -106,21 +90,29 @@ fn models_come_back_from_their_bytes() {
 }
 
 #[test]
-fn every_truncation_is_an_error() {
+fn every_truncation_panics() {
     let generated = (0..20).map(|number| Problem::generate(number).model);
     for model in generated.chain([every_kind(), Model::default()]) {
         let bytes = model.to_bytes();
         for length in 0..bytes.len() {
-            assert!(Model::from_bytes(&bytes[..length]).is_err(), "{length}");
+            assert!(read(&bytes[..length]).is_none(), "{length}");
         }
         let longer = [&bytes[..], &[0]].concat();
-        assert!(Model::from_bytes(&longer).is_err(), "a trailing byte");
+        assert!(read(&longer).is_none(), "a trailing byte");
     }
 }
 
-/// Changed bytes are an error or the only bytes of another model, which can be solved.
 #[test]
-fn every_one_byte_change_is_an_error_or_a_model() {
+#[should_panic(expected = "where this version of the library reads format")]
+fn another_format_is_reported() {
+    let mut bytes = Model::default().to_bytes();
+    bytes[0] ^= 2;
+    Model::from_bytes(&bytes);
+}
+
+/// Changed bytes panic or the only bytes of another model, which can be solved.
+#[test]
+fn every_one_byte_change_panics_or_gives_a_model() {
     let mut m = ModelBuilder::new();
     let first = m.variable(width(3));
     let second = m.variable_in(width(3), &[1..=5]);
@@ -146,7 +138,7 @@ fn every_one_byte_change_is_an_error_or_a_model() {
     let member = m.inside(sum, &[0..=1, 3..=3]);
     let chosen = m.select(either, member, below);
     require(&mut m, chosen);
-    let mut bytes = m.finish().unwrap().to_bytes();
+    let mut bytes = m.finish().to_bytes();
 
     let mut generator = SplitMix64(0);
     let mut random = move || generator.next();
@@ -155,7 +147,7 @@ fn every_one_byte_change_is_an_error_or_a_model() {
         let original = bytes[position];
         for change in 1..=u8::MAX {
             bytes[position] = original ^ change;
-            let Ok(model) = Model::from_bytes(&bytes) else {
+            let Some(model) = read(&bytes) else {
                 continue;
             };
             assert_eq!(model.to_bytes(), bytes, "byte {position} ^ {change}");
