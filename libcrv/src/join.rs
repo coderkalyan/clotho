@@ -50,7 +50,12 @@ fn check(models: &[Model], earlier: &[Part], model: &Model, links: &[Link]) {
     let ascending = links
         .windows(2)
         .all(|two| two[0].variable < two[1].variable);
-    assert!(ascending, "links are not in ascending order of variable");
+    // The number of the part in the call.
+    let number = earlier.len();
+    assert!(
+        ascending,
+        "the links of part {number} are not in ascending order of variable"
+    );
     for &Link {
         variable,
         part,
@@ -59,18 +64,19 @@ fn check(models: &[Model], earlier: &[Part], model: &Model, links: &[Link]) {
     {
         assert!(
             part < earlier.len() || part == earlier.len() && other < variable,
-            "a link to part {part}, not to an earlier part or an earlier variable of its own"
+            "a link of part {number} to part {part}, not to an earlier part or an earlier \
+             variable of its own"
         );
         let target = earlier.get(part).map_or(model, |to| &models[to.model.0]);
         let (from, to) = (model.variables(), target.variables());
         assert!(
             variable < from.len() && other < to.len(),
-            "a link from or to a variable that does not exist"
+            "a link of part {number} from or to a variable that does not exist"
         );
         let (from, to) = (model.width(from[variable]), target.width(to[other]));
         assert!(
             from == to,
-            "a link between widths {} and {}",
+            "a link of part {number} between widths {} and {}",
             from.bits(),
             to.bits()
         );
