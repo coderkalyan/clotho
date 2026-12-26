@@ -244,19 +244,17 @@ impl<'a, C: Choose> Drawing<'a, C> {
             return drawn;
         }
         // A step found neither a solution for the values of the earlier ones nor a
-        // proof that there is none, so as a last resort those are given up. For an
-        // ordered group, giving up begins with a draw in one step.
-        let at_once = (!is_ordered(self.model, self.heights, group))
-            .then(|| self.all_at_once(state, group))
-            .flatten();
-        at_once.unwrap_or_else(|| {
-            // The first step has done so already where it ran out of work.
-            if self.gave_up == Some(std::ptr::from_ref(state)) {
-                Drawn::OutOfWork
-            } else {
-                self.give_up(state, group)
-            }
-        })
+        // proof that there is none, so as a last resort those are given up.
+        if self.gave_up == Some(std::ptr::from_ref(state)) {
+            // The first step has done so already where it ran out of work. That
+            // begins with a draw in one step for an ordered group only.
+            let at_once = (!is_ordered(self.model, self.heights, group))
+                .then(|| self.all_at_once(state, group))
+                .flatten();
+            return at_once.unwrap_or(Drawn::OutOfWork);
+        }
+        self.all_at_once(state, group)
+            .unwrap_or_else(|| self.give_up(state, group))
     }
 
     /// `first` is what preparing has worked out for this `state`.
