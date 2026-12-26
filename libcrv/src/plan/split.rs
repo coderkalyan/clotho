@@ -1,0 +1,475 @@
+// SPDX-License-Identifier: MIT
+
+//! Splitting a group whose plan misses too often into parts that miss less, all
+//! solutions still equally likely (18.5.9).
+//!
+//! The split is a tree. A *leaf* is a [`Plan`] of a box: the group with the sets of
+//! its variables narrowed further. An *or* node halves one variable's set, so its
+//! children are boxes without a common solution that together have all of the node's.
+//! An *and* node is a box that has fallen apart into groups without a common variable.
+//!
+//! Each node has a weight `W`, and a try of a node gives each of its solutions with
+//! the probability exactly `1 / W`, and otherwise misses:
+//!
+//! - A leaf tries its plan, whose `U` is its `W`.
+//! - An and node tries all its children, which are independent, so `W` is the product
+//!   of theirs.
+//! - An or node chooses a child with the probability `W_i / W` and tries it, so `W`
+//!   is the sum of theirs.
+//!
+//! A miss anywhere misses the whole try, and the next one starts at the root again.
+//! Trying a child again instead would make the solutions of the children that miss
+//! more often more likely.
+//!
+//! `W` does not fit in an integer, so it is a mantissa of 64 bits and an exponent,
+//! rounded *up*, and a try goes on as if the number were exact. Rounding a product
+//! changes what an or node gives its children by a factor of at most `1 + 2^-63`, and
+//! a child far lighter than its sibling may be chosen up to `2^-63` more often than
+//! its share. So no solution's probability is off by more than the number of parts
+//! times `2^-63`, below `2^-40` of all tries.
+//!
+//! Where to split is found by tries with a stream of random numbers of its own. So a
+//! split is a function of the narrowed group, the work it may use and nothing else.
+//! Splitting can stop at any point, as every tree is a sampler with these properties.
+
+use std::cmp::Reverse;
+use std::rc::Rc;
+
+use smallvec::SmallVec;
+
+use super::Plan;
+use super::weight::{Weight, product, round};
+use crate::budget::{Budget, SPLIT_LIMIT};
+use crate::model::{Expr, Model, Node};
+use crate::narrow::{Group, Narrowed};
+use crate::random::{Choose, SplitMix64, Uniform};
+use crate::rules::Domain;
+use crate::set::Set;
+
+/// The most work of the tries of the unsplit plan that decide whether to split it: a
+/// sixteenth of what splitting may cost, and at most a quarter of what this group has
+/// for it, so that trying the plan adds little to a split.
+const TRIGGER: u64 = SPLIT_LIMIT / 16;
+
+/// A plan is kept if [`HITS`] tries of it hit within the work of the trial, or else at
+/// least [`HITS`] of [`TRIALS`] of those made. Splitting stops once that many of at
+/// most [`TRIALS`] tries in a row hit.
+const HITS: u32 = 4;
+const TRIALS: u32 = 16;
+
+/// The most values of a variable that is split before any with more.
+const FEW: u128 = 16;
+
+/// The seed of the stream of the tries that splitting makes.
+const SEED: u64 = 0x5917_7e11_b0c5_2d6f;
+
+/// What splitting a group gives.
+pub(crate) enum Outcome {
+    /// The plan is as good as any split that was found.
+    Keep,
+    Split(Split),
+    /// Proved: the group has no solution.
+    NoSolution,
+}
+
+/// A child of an or node with a weight above 0.
+#[derive(Clone, Copy, Debug)]
+struct Branch {
+    node: usize,
+    /// The sum of the units of this child and those before it, of which the child has
+    /// its weight divided by the largest exponent among the children, rounded up.
+    end: u128,
+}
+
+enum Kind {
+    Leaf {
+        plan: Box<Plan>,
+        /// The box, which the groups of one box share, and the leaf's group, while
+        /// splitting.
+        open: Option<Box<(Rc<Narrowed>, Group)>>,
+    },
+    Or {
+        children: SmallVec<[usize; 2]>,
+        /// Those of `children` with a solution as far as is known.
+        branches: SmallVec<[Branch; 2]>,
+    },
+    And {
+        /// The number and value of each variable that the box decides.
+        fixed: Vec<(usize, u64)>,
+        children: Vec<usize>,
+    },
+}
+
+struct Part {
+    kind: Kind,
+    weight: Weight,
+}
+
+/// The split of a group: a sampler of its solutions. The root is the first part, and
+/// every part comes before its children.
+pub(crate) struct Split {
+    parts: Vec<Part>,
+}
+
+fn number(model: &Model, variable: Expr) -> usize {
+    let Node::Variable(number) = *model.node(variable) else {
+        unreachable!("a group holds variables");
+    };
+    number
+}
+
+impl Split {
+    /// Splits `group`, of which `plan` is the plan, if tries of the plan hit too
+    /// rarely. All that it does is spent from `work`.
+    ///
+    /// Tries write `buffer`, one value per expression of the model, and `solution`,
+    /// one per variable. They are given so that splitting each of many groups takes
+    /// no time in proportion to the model.
+    pub(crate) fn of(
+        model: &Model,
+        narrowed: &Narrowed,
+        group: &Group,
+        plan: &Plan,
+        work: &mut Budget,
+        (buffer, solution): (&mut [Option<u64>], &mut [u64]),
+    ) -> Outcome {
+        let mut stream = SplitMix64(SEED);
+        let mut choose = Uniform::new(&mut stream);
+        // A plan too costly for the trial to tell anything is kept: splitting it
+        // would take from the draws what its own tries need.
+        let tries = TRIGGER.min(work.left() / 4) / plan.cost().max(1);
+        if tries < u64::from(HITS) {
+            return Outcome::Keep;
+        }
+        let mut hits = 0;
+        for _ in 0..tries {
+            work.spend(plan.cost());
+            hits += u32::from(plan.attempt(model, buffer, &mut choose));
+            if hits == HITS {
+                return Outcome::Keep;
+            }
+        }
+        if u64::from(hits) * u64::from(TRIALS) >= tries * u64::from(HITS) {
+            return Outcome::Keep;
+        }
+
+        let mut splitter = Splitter::new(model, narrowed, group, plan.clone());
+        let plain = splitter.split.parts[0].weight;
+        let (mut hits, mut trials) = (0, 0);
+        while hits < HITS && !work.is_spent() {
+            if splitter.split.parts[0].weight == Weight::default() {
+                return Outcome::NoSolution;
+            }
+            if trials == TRIALS {
+                (hits, trials) = (0, 0);
+            }
+            trials += 1;
+            let split = &splitter.split;
+            match split.attempt(model, buffer, &mut choose, solution, work) {
+                Ok(()) => hits += 1,
+                Err(leaf) => splitter.split_leaf(leaf, work),
+            }
+        }
+        let weight = splitter.split.parts[0].weight;
+        if weight == Weight::default() {
+            Outcome::NoSolution
+        } else if weight < plain {
+            Outcome::Split(splitter.finish())
+        } else {
+            Outcome::Keep
+        }
+    }
+
+    /// One try. On success, `solution` has the value of each variable of the group at
+    /// its number. The `model` is the one the split was made for. Spends what the try
+    /// costs, which depends on the parts it goes through. A try that misses gives the
+    /// part whose plan did.
+    pub(crate) fn attempt(
+        &self,
+        model: &Model,
+        buffer: &mut [Option<u64>],
+        choose: &mut impl Choose,
+        solution: &mut [u64],
+        work: &mut Budget,
+    ) -> Result<(), usize> {
+        // The parts still to be tried.
+        let mut pending: SmallVec<[usize; 16]> = SmallVec::from_slice(&[0]);
+        while let Some(at) = pending.pop() {
+            let part = &self.parts[at];
+            work.spend(1);
+            match &part.kind {
+                Kind::Leaf { plan, .. } => {
+                    work.spend(plan.cost());
+                    if !plan.attempt(model, buffer, choose) {
+                        return Err(at);
+                    }
+                    for (&variable, value) in plan.variables().iter().zip(plan.values(buffer)) {
+                        solution[number(model, variable)] = value;
+                    }
+                }
+                Kind::Or { branches, .. } => {
+                    // A child without solutions has no branch, and a root without
+                    // any is not tried.
+                    let last = branches.last().expect("a node with a solution");
+                    let unit = choose.below_wide(last.end);
+                    let branch = branches[branches.partition_point(|branch| branch.end <= unit)];
+                    pending.push(branch.node);
+                }
+                Kind::And { fixed, children } => {
+                    for &(number, value) in fixed {
+                        solution[number] = value;
+                    }
+                    pending.extend(children.iter().rev().copied());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A split being made.
+struct Splitter<'a> {
+    model: &'a Model,
+    split: Split,
+    /// The parent of each part but the root.
+    parents: Vec<usize>,
+}
+
+impl<'a> Splitter<'a> {
+    /// A split of one leaf, the group.
+    fn new(model: &'a Model, narrowed: &Narrowed, group: &Group, plan: Plan) -> Splitter<'a> {
+        let mut splitter = Splitter {
+            model,
+            split: Split { parts: Vec::new() },
+            parents: Vec::new(),
+        };
+        let open = Some(Box::new((Rc::new(narrowed.clone()), group.clone())));
+        let plan = Box::new(plan);
+        splitter.add(0, Kind::Leaf { plan, open });
+        splitter.weigh(0);
+        splitter
+    }
+
+    fn add(&mut self, parent: usize, kind: Kind) -> usize {
+        let at = self.split.parts.len();
+        self.split.parts.push(Part {
+            kind,
+            weight: Weight::default(),
+        });
+        self.parents.push(parent);
+        at
+    }
+
+    /// Computes the weight of a part from its plan or its children.
+    fn weigh(&mut self, at: usize) {
+        let parts = &self.split.parts;
+        let mut new_branches = SmallVec::new();
+        let weight = match &parts[at].kind {
+            Kind::Leaf { plan, .. } => product(plan.factors().map(|factor| round(factor, 0))),
+            Kind::And { children, .. } => {
+                product(children.iter().map(|&child| parts[child].weight))
+            }
+            Kind::Or { children, .. } => {
+                let live = |&child: &usize| parts[child].weight != Weight::default();
+                let live = children.iter().copied().filter(live);
+                let exponents = live.clone().map(|child| parts[child].weight.exponent);
+                let top = exponents.max().unwrap_or(0);
+                let mut end = 0;
+                for node in live {
+                    let Weight { exponent, mantissa } = parts[node].weight;
+                    let shift = top - exponent;
+                    let units = if shift < 64 {
+                        (mantissa >> shift) + u64::from(mantissa & ((1 << shift) - 1) != 0)
+                    } else {
+                        1
+                    };
+                    end += u128::from(units);
+                    new_branches.push(Branch { node, end });
+                }
+                if end == 0 {
+                    Weight::default()
+                } else {
+                    round(end, top)
+                }
+            }
+        };
+        let part = &mut self.split.parts[at];
+        if let Kind::Or { branches, .. } = &mut part.kind {
+            *branches = new_branches;
+        }
+        part.weight = weight;
+    }
+
+    /// Halves the set of one variable of a leaf, which makes it an or node.
+    fn split_leaf(&mut self, at: usize, work: &mut Budget) {
+        let model = self.model;
+        let Kind::Leaf { plan, open } = &self.split.parts[at].kind else {
+            unreachable!("only a leaf misses by its plan");
+        };
+        let (narrowed, group) = &**open.as_ref().expect("open while splitting");
+        // A variable with few values first: it is often a flag or an index that says
+        // which constraints hold, and halving it decides them, where halving a wide
+        // variable leaves them all open. Otherwise the widest. Both among those that
+        // have a factor of their own in `U`, as halving one without can double `U`; if
+        // none has one, among all.
+        let computed: SmallVec<[Expr; 8]> = plan.variables_without_factor().collect();
+        let preference = |variable: Expr| {
+            let count = narrowed.domain(variable).values.count();
+            let chosen = !computed.contains(&variable);
+            (chosen, count <= FEW, count, Reverse(variable.index()))
+        };
+        let variable = group
+            .variables
+            .iter()
+            .copied()
+            .max_by_key(|&v| preference(v));
+        let variable = variable.expect("a group has variables");
+        let set = &narrowed.domain(variable).values;
+        let (low, high) = (set.min().expect("a value"), set.max().expect("a value"));
+        // The highest bit in which the least and the greatest value differ: the
+        // values without it and those with it are two halves, neither empty.
+        let bit = 63 - (low ^ high).leading_zeros();
+        let below = low | ((1 << bit) - 1);
+        let width = model.width(variable);
+        let halves = [(low, below), (below + 1, high)]
+            .map(|(from, to)| Domain::defined(set.intersect(&Set::range(width, from, to))));
+        let boxes = halves.map(|half| {
+            // Copying the box and finding its groups take time in proportion to it,
+            // whatever the rules that run.
+            work.spend(narrowed.len() as u64);
+            let mut next = Narrowed::clone(narrowed);
+            next.require(model, variable, &half, work)?;
+            Some(next)
+        });
+        let variables = group.variables.clone();
+        let mut children = SmallVec::new();
+        for next in boxes.into_iter().flatten() {
+            children.extend(self.part_of_box(at, next, &variables, work));
+        }
+        self.split.parts[at].kind = Kind::Or {
+            children,
+            branches: SmallVec::new(),
+        };
+        // Weights change from here up to where one is as before.
+        let mut at = at;
+        loop {
+            let old = self.split.parts[at].weight;
+            self.weigh(at);
+            if at == 0 || self.split.parts[at].weight == old {
+                break;
+            }
+            at = self.parents[at];
+        }
+    }
+
+    /// Adds the part for the box `next` over `variables`, a child of `parent`, or
+    /// `None` if the box has no solution.
+    fn part_of_box(
+        &mut self,
+        parent: usize,
+        next: Narrowed,
+        variables: &[Expr],
+        work: &mut Budget,
+    ) -> Option<usize> {
+        let model = self.model;
+        let next = Rc::new(next);
+        // The groups that have variables of the parent group, which are all made of
+        // them: further narrowing only takes groups apart.
+        let mut groups = next.groups(model);
+        groups.retain(|group| {
+            let first = group.variables[0].index();
+            variables
+                .binary_search_by_key(&first, |v| v.index())
+                .is_ok()
+        });
+        let fixed: Vec<(usize, u64)> = variables
+            .iter()
+            .filter_map(|&v| Some((number(model, v), next.decided(v)??)))
+            .collect();
+        // A variable that the box lost would not be drawn.
+        let drawn: usize = groups.iter().map(|group| group.variables.len()).sum();
+        assert_eq!(fixed.len() + drawn, variables.len(), "a box lost variables");
+        let mut plans = Vec::with_capacity(groups.len());
+        for group in groups {
+            let plan = Plan::new(model, &next, &group)?;
+            work.spend(1 + group.evaluated.len() as u64 + plan.building_cost());
+            let open = Some(Box::new((Rc::clone(&next), group)));
+            let plan = Box::new(plan);
+            plans.push(Kind::Leaf { plan, open });
+        }
+        // A box that is one group is its leaf.
+        if fixed.is_empty() && plans.len() == 1 {
+            let at = self.add(parent, plans.pop().expect("one plan"));
+            self.weigh(at);
+            return Some(at);
+        }
+        let at = self.add(
+            parent,
+            Kind::And {
+                fixed,
+                children: Vec::new(),
+            },
+        );
+        let leaves: Vec<usize> = plans.into_iter().map(|leaf| self.add(at, leaf)).collect();
+        for &leaf in &leaves {
+            self.weigh(leaf);
+        }
+        let Kind::And { children, .. } = &mut self.split.parts[at].kind else {
+            unreachable!("just made");
+        };
+        *children = leaves;
+        self.weigh(at);
+        Some(at)
+    }
+
+    /// The split without what only splitting needs and without the parts that no try
+    /// reaches.
+    fn finish(self) -> Split {
+        let mut parts = self.split.parts;
+        let mut reached = vec![false; parts.len()];
+        reached[0] = true;
+        // The place of each part that stays. Parents come before their children.
+        let mut places = vec![0; parts.len()];
+        let mut kept = 0;
+        for (at, part) in parts.iter().enumerate() {
+            if !reached[at] {
+                continue;
+            }
+            places[at] = kept;
+            kept += 1;
+            match &part.kind {
+                Kind::Leaf { .. } => {}
+                Kind::Or { branches, .. } => {
+                    branches.iter().for_each(|b| reached[b.node] = true);
+                }
+                Kind::And { children, .. } => {
+                    children.iter().for_each(|&child| reached[child] = true);
+                }
+            }
+        }
+        let mut reached = reached.into_iter();
+        parts.retain_mut(|part| {
+            if !reached.next().expect("one per part") {
+                return false;
+            }
+            match &mut part.kind {
+                Kind::Leaf { open, .. } => *open = None,
+                Kind::Or { children, branches } => {
+                    children.clear();
+                    branches.iter_mut().for_each(|b| b.node = places[b.node]);
+                }
+                Kind::And { children, .. } => {
+                    children
+                        .iter_mut()
+                        .for_each(|child| *child = places[*child]);
+                }
+            }
+            true
+        });
+        parts.shrink_to_fit();
+        Split { parts }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

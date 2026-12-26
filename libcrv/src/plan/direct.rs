@@ -25,10 +25,12 @@ use crate::random::Choose;
 /// left. A choice beyond the values that are left misses. So every tuple of distinct
 /// values comes out with probability `1 / (c_1 c_2 ...)`, without any fraction to
 /// compute.
+#[derive(Clone)]
 pub(super) struct Unique {
     members: Vec<Member>,
 }
 
+#[derive(Clone)]
 struct Member {
     variable: Expr,
     parts: Parts,
@@ -205,6 +207,11 @@ impl Cuts {
         (times(total), times(0))
     }
 
+    /// The number of variables.
+    pub(super) fn variables(&self) -> usize {
+        self.terms.len()
+    }
+
     /// The number of parts.
     fn parts(&self) -> usize {
         self.terms.len() + usize::from(self.slack > 0)
@@ -217,8 +224,7 @@ impl Cuts {
 
     /// Numbers whose product is `U`, the number of ways to cut, which need not fit
     /// in any integer type.
-    #[cfg(test)]
-    fn factors(&self) -> Vec<u128> {
+    pub(super) fn factors(&self) -> Vec<u128> {
         let cuts = self.parts() as u64 - 1;
         let rest = (self.points() - u128::from(cuts)) as u64;
         binomial_factors(rest, cuts)
@@ -259,8 +265,7 @@ impl Cuts {
 
 /// Numbers above 1 whose product is `C(rest + count, count)`, the number of ways to
 /// choose `count` of `rest + count`, which need not fit in any integer type.
-/// `rest + count` is at most 2^64. Quadratic in `count`, so for tests only.
-#[cfg(test)]
+/// `rest + count` is at most 2^64. Quadratic in `count`.
 fn binomial_factors(rest: u64, count: u64) -> Vec<u128> {
     // The product is `(rest + 1) ... (rest + count) / (1 ... count)`, a whole
     // number, so every divisor can be taken out of the factors above it.

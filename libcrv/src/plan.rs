@@ -28,6 +28,7 @@
 mod build;
 mod computed;
 mod direct;
+pub(crate) mod split;
 mod weight;
 
 use smallvec::{SmallVec, smallvec};
@@ -57,6 +58,7 @@ fn smaller(a: (Weight, Weight), b: (Weight, Weight)) -> bool {
 type Parts = SmallVec<[(Set, u128); 1]>;
 
 /// One step of a try. It writes the values of expressions into the buffer.
+#[derive(Clone)]
 enum Step {
     /// Writes a variable: one of the members of `parts`, all equally likely.
     Draw { variable: Expr, parts: Parts },
@@ -81,6 +83,7 @@ enum Step {
 /// A try works in a buffer with one value for each expression of the model, at its
 /// [`Expr::index`], `None` if undefined. All plans of a model can share a buffer,
 /// because a try reads only what it has written itself.
+#[derive(Clone)]
 pub(crate) struct Plan {
     variables: Vec<Expr>,
     /// The operands with one possibility, written at the start of every try. A step
@@ -241,18 +244,49 @@ impl Plan {
         self.steps.iter().filter(computes).count()
     }
 
-    /// `U`, the product of the numbers of values that the steps choose from, or `None`
-    /// if it does not fit: each solution comes out of a try with probability `1 / U`.
+    /// The numbers whose product is `U`: each solution comes out of a try with
+    /// probability `1 / U`.
+    fn factors(&self) -> impl Iterator<Item = u128> {
+        self.steps.iter().flat_map(|step| {
+            let mut factors = SmallVec::<[u128; 1]>::new();
+            match step {
+                Step::Draw { parts, .. } => factors.push(count_of(parts)),
+                Step::Unique(unique) => factors.extend(unique.bounds()),
+                Step::Cuts(cuts) => factors.extend(cuts.factors()),
+                Step::Compute { .. } | Step::Evaluate { .. } => {}
+            }
+            factors
+        })
+    }
+
+    /// The computed variables, whose own set is no factor of `U`, so that halving it
+    /// need not lower `U`.
+    fn variables_without_factor(&self) -> impl Iterator<Item = Expr> {
+        self.steps.iter().filter_map(|step| match step {
+            Step::Compute { variable, .. } => Some(*variable),
+            _ => None,
+        })
+    }
+
+    /// What making the plan and its [`factors`](Self::factors) takes beyond a pass
+    /// over its group, in units of work: both are quadratic in the number of variables
+    /// of a direct step.
+    fn building_cost(&self) -> u64 {
+        let direct = self.steps.iter().map(|step| {
+            let length = match step {
+                Step::Unique(unique) => unique.bounds().count(),
+                Step::Cuts(cuts) => cuts.variables(),
+                _ => 0,
+            } as u64;
+            length.saturating_mul(length) / 4
+        });
+        direct.sum()
+    }
+
+    /// The product of [`factors`](Self::factors), or `None` if it does not fit.
     #[cfg(test)]
     pub(crate) fn bound(&self) -> Option<u128> {
-        self.steps
-            .iter()
-            .try_fold(1u128, |product, step| match step {
-                Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
-                Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
-                Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
-                Step::Compute { .. } | Step::Evaluate { .. } => Some(product),
-            })
+        self.factors().try_fold(1u128, u128::checked_mul)
     }
 }
 

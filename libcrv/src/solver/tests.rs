@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::budget::with_limits_divided;
-use crate::model::{Model, ModelBuilder};
+use crate::model::{Expr, Model, ModelBuilder};
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
 use crate::request::{Request, Value};
@@ -159,6 +159,303 @@ fn a_proof_from_planning_comes_before_drawing() {
     };
     let result = solve(&mut One::new(model), request, 1);
     assert_eq!(result, Ok(None));
+}
+
+/// `(x & (x - 1)) == 0`: `x` is a power of two or 0, which a value drawn from its
+/// whole set almost never is.
+fn power_of_two_or_zero(m: &mut ModelBuilder, x: Expr, bits: u32) -> Expr {
+    let one = m.constant(width(bits), 1);
+    let below = m.subtract(x, one);
+    let and = m.and(x, below);
+    let zero = m.constant(width(bits), 0);
+    m.equal(and, zero)
+}
+
+/// `a` a power of two or 0 and `a <= b`, drawn by a split, which is made anew in
+/// every call: what a solver has done before does not change what it draws.
+#[test]
+fn a_split_group_is_drawn_alike_by_a_used_solver_and_a_new_one() {
+    let mut m = ModelBuilder::new();
+    let [a, b] = [(); 2].map(|()| m.variable(width(32)).expr());
+    let power = power_of_two_or_zero(&mut m, a, 32);
+    require(&mut m, power);
+    let at_most = m.less_equal(a, b);
+    require(&mut m, at_most);
+    let model = m.finish();
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut used = One::new(model.clone());
+    let mut random = seeded(1);
+    // The same words, for solvers that have done nothing.
+    let mut twin = seeded(1);
+    let solve = |solver: &mut One, random: &mut _| {
+        let drawn = solver.solve(request, random).expect("within the limit");
+        drawn.expect("there are solutions").to_vec()
+    };
+    for _ in 0..5 {
+        let drawn = solve(&mut used, &mut random);
+        assert!(model.accepts(&drawn), "{drawn:?}");
+        assert_eq!(solve(&mut One::new(model.clone()), &mut twin), drawn);
+    }
+}
+
+/// Calls a new solver of `model` with every variable random, 200 times for each of
+/// three seeds. All but at most `gave_up` of the calls have to give a solution, the
+/// others end at the limit of work. `class` of the solutions has to come out as often
+/// as `solutions`, the number of solutions in each class, says.
+fn assert_classes(
+    name: &str,
+    model: Model,
+    gave_up: u32,
+    class: impl Fn(&[u64]) -> usize,
+    solutions: &[u64],
+) {
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model.clone());
+    let mut counts = vec![0u32; solutions.len()];
+    let calls = 200;
+    for seed in 0..3 {
+        let mut random = seeded(seed);
+        for _ in 0..calls {
+            let drawn = match solver.solve(request, &mut random) {
+                Ok(drawn) => drawn.expect("there are solutions"),
+                Err(SolveError::LimitReached) => continue,
+                Err(error) => panic!("{name}: {error}"),
+            };
+            assert!(model.accepts(drawn), "{name}: {drawn:?}");
+            counts[class(drawn)] += 1;
+        }
+    }
+    let drawn: u32 = counts.iter().sum();
+    assert!(3 * calls - drawn <= gave_up, "{name}: {drawn} calls drew");
+    let all: u64 = solutions.iter().sum();
+    for (&count, &solutions) in counts.iter().zip(solutions) {
+        let share = solutions as f64 / all as f64;
+        let expected = f64::from(drawn) * share;
+        // Five standard deviations.
+        let allowed = 5.0 * (expected * (1.0 - share)).sqrt();
+        assert!(
+            (f64::from(count) - expected).abs() <= allowed,
+            "{name}: {counts:?}"
+        );
+    }
+}
+
+/// `low <= x && x <= high` on 32 bits.
+fn between(m: &mut ModelBuilder, x: Expr, low: u64, high: u64) -> Expr {
+    let low = m.constant(width(32), low);
+    let high = m.constant(width(32), high);
+    let above = m.less_equal(low, x);
+    let below = m.less_equal(x, high);
+    m.logical_and(above, below)
+}
+
+/// Constraints on a single value or bit pattern among 2^32, in one of the ways that
+/// testbenches write them: values drawn one by one almost never satisfy them.
+#[test]
+fn a_few_values_of_a_wide_variable_are_found() {
+    let word = width(32);
+
+    let mut m = ModelBuilder::new();
+    let a = m.variable(word).expr();
+    let [one, eight] = [1, 8].map(|value| m.constant(word, value));
+    let is_one = m.equal(a, one);
+    let is_eight = m.equal(a, eight);
+    let either = m.logical_or(is_one, is_eight);
+    require(&mut m, either);
+    let class = |v: &[u64]| usize::from(v[0] == 8);
+    assert_classes("a == 1 || a == 8", m.finish(), 0, class, &[1, 1]);
+
+    let mut m = ModelBuilder::new();
+    let a = m.variable(word).expr();
+    let first = between(&mut m, a, 0x1000, 0x1fff);
+    let second = between(&mut m, a, 0x8000_0000, 0x8000_00ff);
+    let either = m.logical_or(first, second);
+    require(&mut m, either);
+    let class = |v: &[u64]| usize::from(v[0] >= 0x8000_0000);
+    assert_classes("two address ranges", m.finish(), 0, class, &[0x1000, 0x100]);
+
+    let mut m = ModelBuilder::new();
+    let [a, b] = [(); 2].map(|()| m.variable(word).expr());
+    let zero = m.constant(word, 0);
+    let ten = m.constant(word, 10);
+    let is_zero = m.equal(a, zero);
+    let small = m.less(b, ten);
+    let either = m.logical_or(is_zero, small);
+    require(&mut m, either);
+    // The ten small values of `b` with every `a`, and the other values of `b` with 0.
+    let class = |v: &[u64]| usize::from(v[1] < 10);
+    let solutions = [(1 << 32) - 10, 10 << 32];
+    assert_classes("a == 0 || b < 10", m.finish(), 0, class, &solutions);
+
+    // Splitting does not reach all 35,960 values with four ones within its share of
+    // the work, so that a few calls end at the limit.
+    for (name, ones, gave_up) in [("$onehot(a)", 1, 0), ("$countones(a) == 4", 4, 100)] {
+        let mut m = ModelBuilder::new();
+        let a = m.variable(word).expr();
+        let count = m.count_ones(a, word);
+        let wanted = m.constant(word, ones);
+        let equal = m.equal(count, wanted);
+        require(&mut m, equal);
+        // By the number of ones in the low half.
+        let choose = |n: u64, k: u64| (0..k).fold(1, |all, i| all * (n - i) / (i + 1));
+        let solutions: Vec<u64> = (0..=ones)
+            .map(|low| choose(16, low) * choose(16, ones - low))
+            .collect();
+        let class = |v: &[u64]| (v[0] & 0xffff).count_ones() as usize;
+        assert_classes(name, m.finish(), gave_up, class, &solutions);
+    }
+
+    let mut m = ModelBuilder::new();
+    let a = m.variable(word).expr();
+    let power = power_of_two_or_zero(&mut m, a, 32);
+    require(&mut m, power);
+    // 0, and the powers by the byte that has the one.
+    let class = |v: &[u64]| match v[0] {
+        0 => 0,
+        power => 1 + power.trailing_zeros() as usize / 8,
+    };
+    assert_classes("(a & (a - 1)) == 0", m.finish(), 0, class, &[1, 8, 8, 8, 8]);
+}
+
+/// `(v0 == 3 || v1 == 4) && (v1 == 3 || v2 == 4) && ...` over 8 variables of 4 bits.
+#[test]
+fn a_chain_of_alternatives_is_solved() {
+    let mut m = ModelBuilder::new();
+    let v: Vec<Expr> = (0..8).map(|_| m.variable(width(4)).expr()).collect();
+    let [three, four] = [3, 4].map(|value| m.constant(width(4), value));
+    for pair in v.windows(2) {
+        let first = m.equal(pair[0], three);
+        let second = m.equal(pair[1], four);
+        let either = m.logical_or(first, second);
+        require(&mut m, either);
+    }
+    // The number of ways to complete the chain from each value of one variable,
+    // from the last variable back to the first.
+    let mut ways = [1u64; 16];
+    for _ in 0..7 {
+        let all: u64 = ways.iter().sum();
+        ways = std::array::from_fn(|value| if value == 3 { all } else { ways[4] });
+    }
+    let others = ways.iter().sum::<u64>() - ways[3];
+    let class = |v: &[u64]| usize::from(v[0] == 3);
+    assert_classes("alternatives", m.finish(), 0, class, &[others, ways[3]]);
+}
+
+/// A flag or a kind that says which of a few small ranges a wide variable is in.
+#[test]
+fn alternatives_of_an_if_else_are_weighted_by_their_values() {
+    let word = width(32);
+    for as_select in [false, true] {
+        let mut m = ModelBuilder::new();
+        let flag = m.variable(width(1)).expr();
+        let a = m.variable(word).expr();
+        let ten = m.constant(word, 10);
+        let top = m.constant(word, 0xffff_fff0);
+        let low = m.less(a, ten);
+        let high = m.less(top, a);
+        let either = if as_select {
+            m.select(flag, low, high)
+        } else {
+            let first = m.logical_and(flag, low);
+            let not = m.logical_not(flag);
+            let second = m.logical_and(not, high);
+            m.logical_or(first, second)
+        };
+        require(&mut m, either);
+        // 15 values with the flag 0, 10 with 1.
+        let class = |v: &[u64]| v[0] as usize;
+        assert_classes("m ? a < 10 : a > ...", m.finish(), 0, class, &[15, 10]);
+    }
+
+    let mut m = ModelBuilder::new();
+    let kind = m.variable(width(2)).expr();
+    let a = m.variable(word).expr();
+    let ranges = [(0, 9), (100, 199), (5000, 5000)];
+    let mut any = m.constant(width(1), 0);
+    for (number, (low, high)) in ranges.into_iter().enumerate() {
+        let number = m.constant(width(2), number as u64);
+        let is = m.equal(kind, number);
+        let within = between(&mut m, a, low, high);
+        let both = m.logical_and(is, within);
+        any = m.logical_or(any, both);
+    }
+    require(&mut m, any);
+    let class = |v: &[u64]| v[0] as usize;
+    assert_classes("three kinds", m.finish(), 0, class, &[10, 100, 1]);
+}
+
+/// Thirty powers of two or 0, each a group of its own in one component, as `zero`
+/// connects them: every one is split, though they share the work of splitting.
+#[test]
+fn every_group_of_a_component_gets_its_share_of_splitting() {
+    let mut m = ModelBuilder::new();
+    let zero = m.variable(width(16)).expr();
+    let none = m.constant(width(16), 0);
+    let is_zero = m.equal(zero, none);
+    require(&mut m, is_zero);
+    for _ in 0..30 {
+        let x = m.variable(width(16)).expr();
+        let one = m.constant(width(16), 1);
+        let below = m.subtract(x, one);
+        let and = m.and(x, below);
+        let equal = m.equal(and, zero);
+        require(&mut m, equal);
+    }
+    let model = m.finish();
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model.clone());
+    let mut random = seeded(1);
+    for _ in 0..50 {
+        let drawn = solver
+            .solve(request, &mut random)
+            .expect("within the limit");
+        let drawn = drawn.expect("there are solutions");
+        assert!(model.accepts(drawn), "{drawn:?}");
+    }
+}
+
+/// `a > b && b > a` and `x * x == 7` on 32 bits have no solution, which neither
+/// narrowing nor splitting proves: the call ends at the limit of work.
+#[test]
+fn problems_without_a_solution_give_none() {
+    let word = width(32);
+    let mut m = ModelBuilder::new();
+    let [a, b] = [(); 2].map(|()| m.variable(word).expr());
+    for (less, more) in [(a, b), (b, a)] {
+        let ordered = m.less(less, more);
+        require(&mut m, ordered);
+    }
+    let circle = m.finish();
+    let mut m = ModelBuilder::new();
+    let x = m.variable(word).expr();
+    let square = m.multiply(x, x);
+    let seven = m.constant(word, 7);
+    let equal = m.equal(square, seven);
+    require(&mut m, equal);
+    for model in [circle, m.finish()] {
+        let (values, enabled) = all_random(&model);
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let result = solve(&mut One::new(model), request, 1);
+        assert!(
+            matches!(result, Ok(None) | Err(SolveError::LimitReached)),
+            "{result:?}"
+        );
+    }
 }
 
 #[test]

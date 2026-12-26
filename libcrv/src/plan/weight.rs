@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-//! Numbers beyond any integer type, for the bounds `U` of plans.
+//! Numbers beyond any integer type, for the bounds `U` of plans and their splits.
 
 /// A number of at least 0, `mantissa * 2^exponent`. The mantissa has all of its bits
 /// if the exponent is not 0, so that the order of the fields is that of the numbers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Weight {
-    exponent: u32,
-    mantissa: u64,
+    pub(super) exponent: u32,
+    pub(super) mantissa: u64,
 }
 
 impl Weight {
@@ -28,8 +28,11 @@ impl Weight {
     }
 }
 
-/// `value * 2^exponent` rounded up to a mantissa of 64 bits.
-fn round(value: u128, exponent: u32) -> Weight {
+/// `value * 2^exponent` rounded up to a mantissa of 64 bits. 0 is the default.
+pub(super) fn round(value: u128, exponent: u32) -> Weight {
+    if value == 0 {
+        return Weight::default();
+    }
     let length = 128 - value.leading_zeros();
     if length <= 64 {
         return Weight {
@@ -47,4 +50,9 @@ fn round(value: u128, exponent: u32) -> Weight {
         exponent: exponent + shift,
         mantissa: mantissa as u64,
     }
+}
+
+/// The product of the weights, rounded up.
+pub(super) fn product(factors: impl Iterator<Item = Weight>) -> Weight {
+    factors.fold(Weight::ONE, Weight::and)
 }

@@ -3,6 +3,11 @@
 //! The work a call may do, in units that do not depend on the machine, and the limit
 //! on it.
 
+/// The units that splitting the groups of one component may spend: narrowing,
+/// building plans, tries and the size of what is made. What it took counts toward the
+/// drawing of every call that uses the split.
+pub(crate) const SPLIT_LIMIT: u64 = 75_000;
+
 /// The units that drawing the values of one component of a call may spend before it
 /// gives up: narrowing and every try. Preparing a component narrows it within this
 /// limit too, and what that took counts toward it.
@@ -49,6 +54,21 @@ impl Budget {
             used: 0,
             limit: scaled(limit),
         }
+    }
+
+    /// The units that can still be spent.
+    pub(crate) fn left(&self) -> u64 {
+        self.limit.saturating_sub(self.used)
+    }
+
+    /// Runs `part` with at most one of `shares` equal shares of what is left. What it
+    /// spends is spent of this budget.
+    pub(crate) fn share<T>(&mut self, shares: u64, part: impl FnOnce(&mut Budget) -> T) -> T {
+        let limit = self.limit;
+        self.limit = limit.min(self.used.saturating_add(self.left() / shares));
+        let result = part(self);
+        self.limit = limit;
+        result
     }
 
     /// The units spent so far.
