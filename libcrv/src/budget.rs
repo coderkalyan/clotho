@@ -31,10 +31,11 @@ pub(crate) const GUIDED_LIMIT: u64 = 8 * BASE / 5;
 pub(crate) const GUIDED_FIRST_LIMIT: u64 = 2 * GUIDED_LIMIT;
 pub(crate) const GUIDED_CANDIDATES: usize = 16;
 
-/// The units that the exact tries which preparing makes for the groups of one
-/// component may spend: half of a call's, so that a group for which none succeeds
-/// has little chance to succeed in a call.
-pub(crate) const PROBE_LIMIT: u64 = DRAW_LIMIT / 2;
+/// The units that the exact tries which preparing makes for one split group may spend:
+/// those of three calls. A group for which none succeeds then fails in nearly all
+/// calls too, while one failure within a call's share would be weak evidence. It is
+/// paid once, where the component is prepared.
+pub(crate) const PROBE_LIMIT: u64 = 3 * DRAW_LIMIT;
 
 /// The units of the last search when it takes random values, so that results vary.
 /// Where it finds nothing with them, the search with the least values follows, with
