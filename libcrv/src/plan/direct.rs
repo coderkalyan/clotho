@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 //! Steps that write several variables at once, for the constraints that values
-//! drawn independently almost never satisfy: `unique` (18.5.4) and a sum with few
-//! totals, and chains of comparisons; a sum is drawn by cutting its total into parts ([`Cuts`]).
+//! drawn independently almost never satisfy: `unique` (18.5.4), a sum with few
+//! totals, whose total is cut into parts ([`Cuts`]), and a chain of `<` and `<=`
+//! ([`Chain`]).
 //!
 //! Each step has its own `U`: every combination of values that satisfies its
 //! operator comes out with probability `1 / U`, and otherwise the step misses or
