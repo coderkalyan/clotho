@@ -703,35 +703,41 @@ fn unique_values_from_uneven_sets_are_equally_likely() {
     assert!(nested.2 <= 2 * 2 * 2 * 2, "U is {}", nested.2);
     let chain = check_small(3, 3, |m, x| {
         let first = m.inside(x[0], std::slice::from_ref(&(0..=2)));
-        let second = m.inside(x[1], std::slice::from_ref(&(1..=4)));
-        let third = m.inside(x[2], std::slice::from_ref(&(3..=7)));
+        let second = m.inside(x[1], std::slice::from_ref(&(0..=3)));
+        let third = m.inside(x[2], std::slice::from_ref(&(0..=4)));
         vec![first, second, third, m.unique(x)]
     });
     assert_eq!((chain.0, chain.1), (1, 0));
-    assert!(chain.2 <= 3 * 4 * 5, "U is {}", chain.2);
+    assert_eq!(chain.2, 3 * 3 * 3);
 }
 
 #[test]
 fn unique_beside_other_constraints() {
-    let ordered = check_small(3, 3, |m, x| vec![m.unique(x), m.less(x[0], x[1])]);
+    let ordered = check_small(2, 3, |m, x| vec![m.unique(x), m.less(x[0], x[1])]);
     // Narrowing takes a value from each of the ordered two.
-    assert_eq!(ordered, (1, 0, 7 * 7 * 6));
-    // The equality computes `a`, and `unique` draws the two others.
-    let equality = check_small(3, 3, |m, x| {
+    assert_eq!(ordered, (1, 0, 3 * 3 * 2));
+    // The equality computes `a`, and `unique` draws the three others.
+    let equality = check_small(2, 4, |m, x| {
         let one = number(m, x[1], 1);
         let next = m.add(x[1], one);
         vec![m.unique(x), m.equal(x[0], next)]
     });
-    assert_eq!(equality, (1, 1, 8 * 7));
-    let overlapping = check_small(3, 5, |m, x| vec![m.unique(&x[..3]), m.unique(&x[2..])]);
-    assert_eq!(overlapping, (2, 0, 8 * 7 * 6 * 8 * 7));
+    assert_eq!(equality, (1, 1, 4 * 3 * 2));
+    let overlapping = check_small(2, 6, |m, x| vec![m.unique(&x[..3]), m.unique(&x[2..])]);
+    assert_eq!(overlapping, (2, 0, 4 * 3 * 2 * 4 * 3 * 2));
     // An operand that is not a variable stays a check.
-    let expression = check_small(3, 3, |m, x| {
+    let expression = check_small(2, 4, |m, x| {
         let one = number(m, x[1], 1);
         let next = m.add(x[1], one);
-        vec![m.unique(&[x[0], next, x[2]])]
+        vec![m.unique(&[x[0], next, x[2], x[3]])]
     });
-    assert_eq!(expression, (1, 0, 8 * 7 * 8));
+    assert_eq!(expression, (1, 0, 4 * 3 * 2 * 4));
+    // Three of 8 values collide seldom enough to be left to the check.
+    let seldom = check_small(3, 3, |m, x| {
+        let low = number(m, x[0], 6);
+        vec![m.unique(x), m.less(x[0], low)]
+    });
+    assert_eq!(seldom.0, 0);
 }
 
 /// Cutting 20 into three parts has `C(22, 2)` ways, fewer than the `16 * 16` draws of
@@ -773,10 +779,14 @@ fn sums_in_ranges_are_equally_likely() {
 
 #[test]
 fn a_sum_combines_with_unique() {
-    let both = check_small(3, 6, |m, x| {
-        let sum = total(m, &x[..4], 6);
-        let two = number(m, sum, 2);
-        vec![m.equal(sum, two), m.unique(&x[3..])]
+    let both = check_small(4, 6, |m, x| {
+        let sum = total(m, &x[..3], 8);
+        let nine = number(m, sum, 9);
+        let mut all = vec![m.equal(sum, nine), m.unique(&x[2..])];
+        for &small in &x[3..] {
+            all.push(m.inside(small, std::slice::from_ref(&(0..=3))));
+        }
+        all
     });
     assert_eq!((both.0, both.1), (2, 0));
 }
