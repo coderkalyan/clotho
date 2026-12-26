@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: MIT
 
 //! Making a model.
-//!
-//! Every function that takes a builder accepts null and then does nothing. A wrong
-//! argument is a mistake of the caller and breaks the builder: later calls do nothing
-//! and return 0, crv_builder_finish gives the message of the first mistake, and the
-//! builder can only be freed. A caller that has to locate the mistake asks
-//! crv_builder_error after each call.
 
 use std::ffi::{CStr, CString, c_char};
 use std::mem;
@@ -18,6 +12,12 @@ use crv::{BlockId, Expr, ModelBuilder, Width};
 use crate::{CrvBytes, Handle, array, enter, free, give};
 
 /// Makes a model. One thread at a time may use it.
+///
+/// Every function that takes a builder accepts null and then does nothing. A wrong
+/// argument is a mistake of the caller and breaks the builder: later calls do nothing
+/// and return 0, crv_builder_finish gives the message of the first mistake, and the
+/// builder can only be freed. A caller that has to locate the mistake asks
+/// crv_builder_error after each call. An array may be null if its count is 0.
 #[derive(Default)]
 pub struct CrvBuilder {
     model: ModelBuilder,
@@ -260,7 +260,7 @@ fn unsigned_ranges(ranges: &[CrvRange]) -> Vec<RangeInclusive<u64>> {
 /// A new builder with nothing in it, or null if the library failed.
 #[unsafe(no_mangle)]
 pub extern "C" fn crv_builder_new() -> *mut CrvBuilder {
-    give(|| Some(CrvBuilder::default()))
+    give(CrvBuilder::default)
 }
 
 /// Frees a builder. Null is allowed.
@@ -292,7 +292,7 @@ pub unsafe extern "C" fn crv_builder_error(builder: *const CrvBuilder) -> *const
     }
 }
 
-/// A new variable of `width` bits.
+/// A new variable of `width_bits` bits.
 ///
 /// # Safety
 ///
@@ -334,7 +334,7 @@ pub unsafe extern "C" fn crv_builder_variable_in(
     }
 }
 
-/// The constant `value` of `width` bits.
+/// The constant `value` of `width_bits` bits.
 ///
 /// # Safety
 ///
@@ -439,7 +439,7 @@ pub unsafe extern "C" fn crv_builder_binary(
     }
 }
 
-/// Applies a CrvResize, which gives `value` the width `width`.
+/// Applies a CrvResize, which gives `value` the width `width_bits`.
 ///
 /// # Safety
 ///
@@ -534,7 +534,7 @@ pub unsafe extern "C" fn crv_builder_inside_signed(
     }
 }
 
-/// The entry of `width` bits at the unsigned `index`.
+/// The entry of `width_bits` bits at the unsigned `index`.
 ///
 /// # Safety
 ///
@@ -559,7 +559,7 @@ pub unsafe extern "C" fn crv_builder_table(
     }
 }
 
-/// The number of ones in `value`, as `width` bits.
+/// The number of ones in `value`, as `width_bits` bits.
 ///
 /// # Safety
 ///
@@ -601,7 +601,7 @@ pub unsafe extern "C" fn crv_builder_unique(
     }
 }
 
-/// The sum of the operands, each of `width` bits.
+/// The sum of the operands, each of `width_bits` bits.
 ///
 /// # Safety
 ///
@@ -650,3 +650,6 @@ pub unsafe extern "C" fn crv_builder_finish(builder: *mut CrvBuilder, out: *mut 
     unsafe { out.write(CrvBytes::new(bytes)) };
     ok
 }
+
+#[cfg(test)]
+mod tests;

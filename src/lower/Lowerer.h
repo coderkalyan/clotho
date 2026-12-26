@@ -1917,6 +1917,12 @@ private:
     ir::SourceLoc loc(const Statement& s) const;
 
     ir::Index lower_index(const Expression& e, hir::Builder& b);
+    // An index that is the argument of a built-in method, converted to the type `type` of the
+    // formal as an assignment converts (LRM 10.7).
+    ir::Index lower_index_as(const Expression& e, ir::Ref type, hir::Builder& b);
+    // A character's index in a string: the `int` of getc and putc (LRM 6.16.2, 6.16.3), which
+    // `s[i]` is equivalent to.
+    ir::Index lower_string_index(const Expression& e, hir::Builder& b);
 
     // An operand the backend reads as a SIGNED number -- an index, a size, a count.
     // A signed value passes through, and the backend sign-extends it; an unsigned
@@ -1937,7 +1943,8 @@ private:
                      std::string_view            fmt,
                      std::span<const ir::FmtArg> args,
                      ir::SourceLoc               l,
-                     uint32_t                    defer = 0);
+                     uint32_t                    defer = 0,
+                     ir::FaultKind               fault = ir::FaultKind::None);
 
     std::string case_banner(const CaseStatement& c) const;
 
@@ -1952,8 +1959,9 @@ private:
     // One `rand` / `randc` property of a class, as the generated body sees it.
     struct RandProp {
         const slang::ast::ClassPropertySymbol* sym = nullptr;
-        // Its bit in the argument mask of its kind, object or static (LRM 18.11);
-        // for an object variable also its bit in the rand_mode word.
+        // Its number among the variables of its kind, object or static: what an
+        // argument of randomize() names it by (LRM 18.11) and, for an object
+        // variable, its bit in the rand_mode words.
         uint32_t ordinal = 0;
         // The body fields holding the variable's value and, for `randc`, its
         // 256-bit already-used bitmap. None for a `static` property: one variable
@@ -1976,6 +1984,7 @@ private:
         bool                  present    = false;
         uint32_t              rng_field  = 0;
         uint32_t              mode_field = 0;
+        uint32_t              mode_words = 0;
         std::vector<RandProp> props;
     };
     // The bit rand_mode keeps for one variable (get_mode, set_mode).
@@ -2012,6 +2021,8 @@ private:
 
     const char* randc_unsupported(const slang::ast::Type& ty);
 
+    static const slang::ast::ClassPropertySymbol* whole_static_rand(const Expression& target);
+
     const char* static_rand_unsupported(const slang::ast::ClassPropertySymbol& prop);
 
     ModeBit    object_mode(const ClassRand& rd,
@@ -2021,6 +2032,7 @@ private:
                            hir::Builder&    b,
                            ir::SourceLoc    l);
     ModeBit    static_mode(const slang::ast::ClassPropertySymbol& prop, hir::Builder& b, ir::SourceLoc l);
+    ir::Index  get_modes(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
     ir::Index  get_mode(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
     void       set_mode(const ModeBit& m, ir::Index on, hir::Builder& b, ir::SourceLoc l);
     RandPlaces rand_places(const RandProp&  p,
@@ -2033,6 +2045,8 @@ private:
     std::vector<slang::SVInt> rand_enum_values(const slang::ast::EnumType& et);
 
     ir::Signal static_rand_state(const slang::ast::ClassPropertySymbol& prop, bool history);
+
+    ir::Ref word_array_type(uint32_t count);
 
     ir::Ref rng_state_type();
 
@@ -2166,18 +2180,9 @@ private:
     struct IntraNbTiming {
         // `<= #d` form: the scaled delay in wheel ticks.
         ir::Index delay{};
-        // `<= #d` form with a delay that may be zero at run time: the `delay == 0`
-        // predicate that routes the store to the current instant's NBA region as a
-        // plain `<=` instead (LRM 10.4.2, 4.9.4). Empty when the delay is a known
-        // nonzero constant.
-        std::optional<ir::Index> zero{};
-        // `<= @e` / `<= repeat(N) @e` form: the countdown, sampled now.
+        // `<= @e` / `<= repeat(N) @e` form: the countdown, sampled now. Zero for a count
+        // that is not positive or unknown, which does not wait (LRM 9.4.5).
         ir::Index count{};
-        // `repeat(N) @e` with a runtime SIGNED or real count: the `N <= 0`
-        // predicate that routes the store to the current instant instead (LRM
-        // 9.4.5). Empty when the decision folded at lower time, or when the count
-        // is unsigned and so has no non-positive value to test for.
-        std::optional<ir::Index> nonpos{};
         // The (signal, edge) triggers the event form waits on, packed once into the
         // builder's extra buffer so every leaf of a decomposing target shares one
         // list. Several triggers means `@(a or b)`: the first to bring the countdown
@@ -4354,6 +4359,8 @@ private:
         ir::Index hi;
     };
 
+    ir::Index inside_integral_tol(const ValueRangeExpression& vr, ir::Index a_int, hir::Builder& b);
+
     InsideBounds inside_range_bounds(const ValueRangeExpression& vr, ir::Ref ty, bool is_signed, hir::Builder& b);
 
     // The same range over a real selector: `sel >= lo && sel <= hi` at `real`.
@@ -5786,6 +5793,14 @@ private:
 
     ir::Index lower_real_binary(const BinaryExpression& bin, ir::Index lhs, ir::Index rhs, hir::Builder& b);
 
+    ir::Index lower_real_int_cmp(hir::Inst::Tag tag,
+                                 ir::Index      fv,
+                                 ir::Ref        fty,
+                                 ir::Index      iv,
+                                 bool           int_signed,
+                                 hir::Builder&  b,
+                                 ir::SourceLoc  l);
+
     ir::Index lower_binary(const BinaryExpression& bin, hir::Builder& b);
 
     ir::Index inside_leaf_eq(ir::Index               sel,
@@ -6280,6 +6295,44 @@ private:
         Restore<slang::SourceRange>     range_;
     };
 
+    // The names and time scale of the scope that declares a body being built, which
+    // are not those of whatever scope reached it (LRM 3.14.2.3).
+    class DeclScope {
+    public:
+        DeclScope(Lowerer& l, const Scope* decl)
+          : scope_(l.scope_, decl)
+          , mul_(l.time_mul_)
+          , prec_(l.prec_over_tick_) {
+            if (l.tick_fs_ != 0 && decl != nullptr) {
+                l.apply_time_scale(*decl);
+            }
+        }
+
+    private:
+        Restore<const Scope*> scope_;
+        Restore<uint64_t>     mul_;
+        Restore<uint64_t>     prec_;
+    };
+
+    // The context of a synthesized method of the class `cls` (LRM 8.11): formal k is
+    // Local k, `this` the first, and no other body's object or frame is visible.
+    struct MethodFrame {
+        MethodFrame(Lowerer& l, ir::Ref cls, std::initializer_list<ir::Ref> formals)
+          : param_types{ cls }
+          , no_this(l.this_object_, std::nullopt)
+          , fn_scope(l, &ctx) {
+            param_types.insert(param_types.end(), formals);
+            ctx.local_types = param_types;
+            ctx.has_this    = true;
+            ctx.this_class  = cls;
+        }
+
+        std::vector<ir::Ref>                param_types;
+        FnCtx                               ctx;
+        Restore<std::optional<ThisObject>> no_this;
+        FnScope                             fn_scope;
+    };
+
     // The PreInit segment of the instance that declares a static, while the
     // lowering that declares it runs somewhere else. A subroutine body is built at
     // its first call site, which can be in another instance (`a.f()`), and a static
@@ -6573,6 +6626,47 @@ private:
 
     void build_randomize_body(const slang::ast::ClassType& clt, ir::Ref class_ref, ir::FunctionId id);
 
+    static bool is_rand_handle(const RandProp& p);
+
+    ir::FunctionId rand_driver(ir::Ref any_ref);
+
+    ir::FunctionId rand_gather(ir::Ref any_ref);
+
+    ir::FunctionId rand_finish(ir::Ref any_ref);
+
+    ir::FunctionId rand_check(ir::Ref any_ref);
+
+    ir::FunctionId add_rand_glue(std::string name, std::vector<ir::Ref> locals, hir::Builder& b);
+
+    void emit_rand_each(ir::Ref                          any_ref,
+                        uint64_t                         step,
+                        slang::function_ref<ir::Index()> next_object,
+                        slang::function_ref<void()>      advance,
+                        hir::Builder&                    b);
+
+    void record_glue_function(ir::FunctionId id, std::string name);
+
+    // What a random variable is made of: the type of its singular elements, how many
+    // there are and, for an array, its dimensions, outermost first.
+    struct RandShape {
+        struct Dim {
+            const slang::ast::Type* array = nullptr;
+            int32_t                 lower = 0;
+            uint32_t                width = 0;
+        };
+        const slang::ast::Type* leaf  = nullptr;
+        uint64_t                count = 1;
+        std::vector<Dim>        dims;
+    };
+
+    static RandShape rand_shape(const slang::ast::Type& ty);
+
+    ir::Place rand_element(ir::Place lv, const RandShape& shape, uint64_t k, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Place rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l);
+
+    static uint32_t rand_key(uint32_t ordinal, bool shared);
+
     // A source of one 32-bit draw. The object's own RNG inside a generated
     // `$randomize` (LRM 18.14.2), the calling thread's for `std::randomize`.
     using RandDraw = std::function<ir::Index()>;
@@ -6584,13 +6678,19 @@ private:
                           hir::Builder&    b,
                           ir::SourceLoc    l);
 
+    using RandElementAction = slang::function_ref<void(ir::Place, const slang::ast::Type&)>;
+
+    void for_each_rand_element(ir::Place               lv,
+                               const slang::ast::Type& ty,
+                               RandElementAction       act,
+                               hir::Builder&           b,
+                               ir::SourceLoc           l);
+
     void emit_rand_value(ir::Place               lv,
                          const slang::ast::Type& ty,
                          const RandDraw&         draw,
                          hir::Builder&           b,
                          ir::SourceLoc           l);
-
-    void emit_rand_recurse(ir::Place lv, const slang::ast::ClassType& pointee, hir::Builder& b, ir::SourceLoc l);
 
     std::optional<ir::Index> draw_rand_value(const slang::ast::Type& ty,
                                              const RandDraw&         draw,
@@ -6753,9 +6853,8 @@ private:
 
     ir::Index emit_randomize_dispatch(const slang::ast::ClassType& clt,
                                       ir::Index                    self,
-                                      uint64_t                     object_mask,
-                                      uint64_t                     static_mask,
-                                      bool                         named,
+                                      ir::Index                    names,
+                                      uint64_t                     step,
                                       hir::Builder&                b,
                                       ir::SourceLoc                l);
 
@@ -7408,6 +7507,17 @@ private:
     // it, and StateSet + k stores `arg` into word k.
     static constexpr uint64_t kRandOpStateGet = 8;
     static constexpr uint64_t kRandOpStateSet = 12;
+    // The `step` argument of `$randomize` (see build_randomize_body).
+    static constexpr uint64_t                                             kRandStepStart      = 0;
+    static constexpr uint64_t                                             kRandStepStartNamed = 1;
+    static constexpr uint64_t                                             kRandStepVisit      = 2;
+    static constexpr uint64_t                                             kRandStepAssign     = 3;
+    static constexpr uint64_t                                             kRandStepPost       = 4;
+    static constexpr uint64_t                                             kRandStepHolds      = 5;
+    std::optional<ir::FunctionId>                                         rand_driver_;
+    std::optional<ir::FunctionId>                                         rand_gather_;
+    std::optional<ir::FunctionId>                                         rand_finish_;
+    std::optional<ir::FunctionId>                                         rand_check_;
     ankerl::unordered_dense::map<const slang::ast::ClassType*, ClassRand> class_rand_;
     // A rand property -> its rand ordinal. Design-wide like class_prop_index_ and
     // stable for the same reason: prefix layout gives an inherited property the same

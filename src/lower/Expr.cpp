@@ -263,7 +263,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 // s[i] reads the byte at i, 0 when out of range — identical to
                 // getc (LRM 6.16.3).
                 const ir::Index str = b.load(lower_lvalue(es.value(), b, Access::Read), l);
-                return b.binary(hir::Inst::Tag::StrGetc, str, lower_index(es.selector(), b), l);
+                return b.binary(hir::Inst::Tag::StrGetc, str, lower_string_index(es.selector(), b), l);
             }
             if (auto c = try_lower_constant_select(expr, b, l)) {
                 return *c;
@@ -486,7 +486,12 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, hir::Builder& b) {
         case U::BitwiseXnor:
             return b.unary(T::Bnot, b.unary(T::RedXor, op, l), l);
         case U::Plus:
-            return op;
+            // LRM 11.4.3 (inferred ruling, docs/LRM_NOTES.md note 95): unary +
+            // yields all x when any operand bit is x or z, as 0 + op does.
+            if (!b.type_of(op).four_state) {
+                return op;
+            }
+            return b.binary(T::Add, b.constant(module_.pool.put_int(lower_type(*u.type), 0), l), op, l);
         case U::Minus: {
             const ir::Index zero = b.constant(module_.pool.put_int(lower_type(*u.type), 0), l);
             return b.binary(T::Sub, zero, op, l);
@@ -714,6 +719,54 @@ ir::Index Lowerer::lower_real_binary(const BinaryExpression& bin, ir::Index lhs,
     }
 }
 
+namespace {
+
+const Expression* unwrap_implicit_int_to_float(const Expression& e) {
+    if (e.kind == ExpressionKind::Conversion && e.type->isFloating()) {
+        const auto& cv = e.as<ConversionExpression>();
+        if (cv.isImplicit() && cv.operand().type->isIntegral() && cv.operand().type->isFourState()) {
+            return &cv.operand();
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+// Compare a floating value with a 4-state integral operand (LRM 11.4.4, 11.4.5,
+// inferred ruling in docs/LRM_NOTES.md note 98). Relational operators return
+// 1'bx if any integral bit is x or z; == and != return 1'bx only if some
+// assignment of the unknown bits equals the floating value (so 1.5 == 4'b000x
+// is 0 and 1.0 == 4'b000x is x).
+ir::Index Lowerer::lower_real_int_cmp(hir::Inst::Tag tag,
+                                      ir::Index      fv,
+                                      ir::Ref        fty,
+                                      ir::Index      iv,
+                                      bool           int_signed,
+                                      hir::Builder&  b,
+                                      ir::SourceLoc  l) {
+    using T                 = hir::Inst::Tag;
+    const ir::ValueType ity = b.type_of(iv);
+    if (!ity.four_state) {
+        return b.binary(tag, fv, b.float_cvt(int_signed ? T::SItoF : T::UItoF, iv, fty, l), l);
+    }
+    const ir::Ref   log1  = make_int_type(1, true);
+    const ir::Index x_bit = b.constant(svint_to_ref(slang::SVInt::createFillX(1, false), log1), l);
+    const ir::Index unk   = b.unary(T::IsUnknown, iv, l);
+    const ir::Index iv_f  = b.float_cvt(int_signed ? T::SItoF : T::UItoF, iv, fty, l);
+    const ir::Index cmp   = b.convert(b.binary(tag, fv, iv_f, l), log1, false, l);
+    if (tag != T::FEq && tag != T::FNe) {
+        return b.select(unk, x_bit, cmp, l);
+    }
+    const ir::Ref   i_2s     = make_int_type(ity.width, false);
+    const ir::Ref   i_4s     = make_int_type(ity.width, true);
+    const ir::Index f_int    = b.float_cvt(T::FtoITrunc, fv, i_2s, l);
+    const ir::Index exact    = b.binary(T::FEq, b.float_cvt(int_signed ? T::SItoF : T::UItoF, f_int, fty, l), fv, l);
+    const ir::Index matches  = b.binary(T::WildEq, b.convert(f_int, i_4s, false, l), iv, l);
+    const ir::Index def_bit  = b.constant(module_.pool.put_int(log1, tag == T::FNe ? 1 : 0), l);
+    return b.select(unk, b.select(exact, b.select(matches, x_bit, def_bit, l), def_bit, l), cmp, l);
+}
+
 ir::Index Lowerer::lower_binary(const BinaryExpression& bin, hir::Builder& b) {
     using B = slang::ast::BinaryOperator;
     using T = hir::Inst::Tag;
@@ -779,6 +832,56 @@ ir::Index Lowerer::lower_binary(const BinaryExpression& bin, hir::Builder& b) {
           bin.right().as<TypeReferenceExpression>().targetType);
         const bool result = (bin.op == B::Equality || bin.op == B::CaseEquality) ? matches : !matches;
         return b.constant(module_.pool.put_int(make_int_type(1, false), result ? 1 : 0), loc(bin));
+    }
+
+    if (bin.left().type->isFloating() || bin.right().type->isFloating()) {
+        std::optional<hir::Inst::Tag> cmp;
+        hir::Inst::Tag                flipped{};
+        switch (bin.op) {
+            case B::Equality:
+                cmp = flipped = T::FEq;
+                break;
+            case B::Inequality:
+                cmp = flipped = T::FNe;
+                break;
+            case B::LessThan:
+                cmp     = T::FLt;
+                flipped = T::FGt;
+                break;
+            case B::LessThanEqual:
+                cmp     = T::FLe;
+                flipped = T::FGe;
+                break;
+            case B::GreaterThan:
+                cmp     = T::FGt;
+                flipped = T::FLt;
+                break;
+            case B::GreaterThanEqual:
+                cmp     = T::FGe;
+                flipped = T::FLe;
+                break;
+            default:
+                break;
+        }
+        if (cmp) {
+            const Expression* li = unwrap_implicit_int_to_float(bin.left());
+            const Expression* ri = unwrap_implicit_int_to_float(bin.right());
+            if (li && !ri) {
+                const ir::Index iv = lower_expr(*li, b);
+                return lower_real_int_cmp(flipped,
+                                          lower_expr(bin.right(), b),
+                                          lower_type(*bin.right().type),
+                                          iv,
+                                          li->type->isSigned(),
+                                          b,
+                                          loc(bin));
+            }
+            if (ri && !li) {
+                const ir::Index fv = lower_expr(bin.left(), b);
+                return lower_real_int_cmp(
+                  *cmp, fv, lower_type(*bin.left().type), lower_expr(*ri, b), ri->type->isSigned(), b, loc(bin));
+            }
+        }
     }
 
     const ir::SourceLoc l   = loc(bin);
@@ -1113,6 +1216,39 @@ ir::Index Lowerer::type_extreme(ir::Ref ty, bool is_signed, bool high, hir::Buil
 // becomes the tolerance. A*B is the product of its operand types (an integer one
 // when both are integral, at the wider of the two) and only then a real, which
 // is the order the expression is written in.
+ir::Index Lowerer::inside_integral_tol(const ValueRangeExpression& vr, ir::Index a_int, hir::Builder& b) {
+    using T                      = hir::Inst::Tag;
+    const ir::SourceLoc l        = loc(vr);
+    const auto&         at       = *vr.leftType;
+    const ir::Ref       a_ty     = lower_type(at);
+    const bool          a_signed = at.isSigned();
+    const Expression&   bx       = vr.right();
+    const ir::Index     bv       = lower_expr(bx, b);
+    if (vr.rangeKind == ValueRangeKind::AbsoluteTolerance) {
+        return bx.type->isFloating() ? b.float_cvt(T::FtoITrunc, bv, a_ty, loc(bx))
+                                     : b.convert(bv, a_ty, bx.type->isSigned(), loc(bx));
+    }
+    const ir::Ref real_ty = module_.pool.real_type;
+    ir::Index     scaled;
+    if (bx.type->isFloating()) {
+        // LRM Table 11-1: A*B uses B's floating type (shortreal stays shortreal)
+        // before dividing by 100.0 in real.
+        const ir::Ref   mul_ty = lower_type(*bx.type);
+        const ir::Index ar     = b.float_cvt(a_signed ? T::SItoF : T::UItoF, a_int, mul_ty, l);
+        scaled                 = b.float_cvt(T::FResize, b.binary(T::FMul, ar, bv, l), real_ty, l);
+    } else {
+        // LRM 11.8.1, 11.8.2: A*B uses the common sign of A and B when widening both.
+        const bool      c_signed = a_signed && bx.type->isSigned();
+        const uint32_t  w        = std::max(at.getBitWidth(), bx.type->getBitWidth());
+        const ir::Ref   common   = make_int_type(w, at.isFourState() || bx.type->isFourState());
+        const ir::Index prod =
+          b.binary(T::Mul, b.convert(a_int, common, c_signed, l), b.convert(bv, common, c_signed, loc(bx)), l);
+        scaled = b.float_cvt(c_signed ? T::SItoF : T::UItoF, prod, real_ty, l);
+    }
+    const ir::Index hundred = b.constant(module_.pool.put_real(real_ty, 100.0), l);
+    return b.float_cvt(T::FtoITrunc, b.binary(T::FDiv, scaled, hundred, l), a_ty, l);
+}
+
 Lowerer::InsideBounds Lowerer::inside_range_bounds(const ValueRangeExpression& vr,
                                                    ir::Ref                     ty,
                                                    bool                        is_signed,
@@ -1131,34 +1267,15 @@ Lowerer::InsideBounds Lowerer::inside_range_bounds(const ValueRangeExpression& v
         return { lo, hi };
     }
 
-    const Expression& bx   = vr.right();
-    const ir::Index   base = b.convert(lower_expr(a, b), ty, is_signed, loc(a));
-    const ir::Index   bv   = lower_expr(bx, b);
-    ir::Index         tol;
-    if (vr.rangeKind == ValueRangeKind::AbsoluteTolerance) {
-        tol = bx.type->isFloating() ? b.float_cvt(T::FtoITrunc, bv, ty, loc(bx))
-                                    : b.convert(bv, ty, bx.type->isSigned(), loc(bx));
-    } else {
-        const ir::Ref real_ty = module_.pool.real_type;
-        ir::Index     scaled;
-        if (bx.type->isFloating()) {
-            const ir::Index ar = b.float_cvt(is_signed ? T::SItoF : T::UItoF, base, real_ty, l);
-            scaled             = b.binary(T::FMul, ar, coerce(bv, *bx.type, real_ty, b, loc(bx)), l);
-        } else {
-            const uint32_t  w      = std::max(a.type->getBitWidth(), bx.type->getBitWidth());
-            const ir::Ref   common = make_int_type(w, a.type->isFourState() || bx.type->isFourState());
-            const ir::Index prod   = b.binary(T::Mul, b.convert(base, common, is_signed, l),
-                                              b.convert(bv, common, bx.type->isSigned(), loc(bx)), l);
-            scaled = b.float_cvt(is_signed && bx.type->isSigned() ? T::SItoF : T::UItoF, prod, real_ty, l);
-        }
-        const ir::Index hundred = b.constant(module_.pool.put_real(real_ty, 100.0), l);
-        tol                     = b.float_cvt(T::FtoITrunc, b.binary(T::FDiv, scaled, hundred, l), ty, l);
-    }
-    const ir::Index lo0  = b.binary(T::Sub, base, tol, l);
-    const ir::Index hi0  = b.binary(T::Add, base, tol, l);
-    const ir::Index swap = b.binary(is_signed ? T::SLt : T::ULt, hi0, lo0, l);
-    const ir::Index lo   = b.select(swap, hi0, lo0, l);
-    const ir::Index hi   = b.select(swap, lo0, hi0, l);
+    const auto&     at    = *vr.leftType;
+    const ir::Index base  = b.convert(lower_expr(a, b), ty, is_signed, loc(a));
+    const ir::Index a_int = b.convert(base, lower_type(at), at.isSigned(), loc(a));
+    const ir::Index tol   = b.convert(inside_integral_tol(vr, a_int, b), ty, at.isSigned(), l);
+    const ir::Index lo0   = b.binary(T::Sub, base, tol, l);
+    const ir::Index hi0   = b.binary(T::Add, base, tol, l);
+    const ir::Index swap  = b.binary(is_signed ? T::SLt : T::ULt, hi0, lo0, l);
+    const ir::Index lo    = b.select(swap, hi0, lo0, l);
+    const ir::Index hi    = b.select(swap, lo0, hi0, l);
 
     return { lo, hi };
 }
@@ -1194,12 +1311,20 @@ ir::Index Lowerer::inside_real_range_pred(const ValueRangeExpression& vr, ir::In
     }
 
     const Expression& bx   = vr.right();
+    const auto&       at   = *vr.leftType;
     const ir::Index   base = coerce(lower_expr(a, b), *a.type, rty, b, loc(a));
-    const ir::Index   bv   = coerce(lower_expr(bx, b), *bx.type, rty, b, loc(bx));
-    ir::Index         tol  = bv;
-    if (vr.rangeKind == ValueRangeKind::RelativeTolerance) {
-        const ir::Index hundred = b.constant(module_.pool.put_real(rty, 100.0), l);
-        tol                     = b.binary(T::FDiv, b.binary(T::FMul, base, bv, l), hundred, l);
+    ir::Index         tol;
+    if (at.isIntegral()) {
+        // LRM 11.4.13: compute and truncate the tolerance in A's integral type before forming A -/+ tol in real.
+        const ir::Index a_int = b.float_cvt(T::FtoITrunc, base, lower_type(at), loc(a));
+        tol = b.float_cvt(at.isSigned() ? T::SItoF : T::UItoF, inside_integral_tol(vr, a_int, b), rty, l);
+    } else {
+        const ir::Index bv = coerce(lower_expr(bx, b), *bx.type, rty, b, loc(bx));
+        tol                = bv;
+        if (vr.rangeKind == ValueRangeKind::RelativeTolerance) {
+            const ir::Index hundred = b.constant(module_.pool.put_real(rty, 100.0), l);
+            tol                     = b.binary(T::FDiv, b.binary(T::FMul, base, bv, l), hundred, l);
+        }
     }
     const ir::Index lo0 = b.binary(T::FSub, base, tol, l);
     const ir::Index hi0 = b.binary(T::FAdd, base, tol, l);
@@ -2244,7 +2369,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
                 }
                 const ir::Place chr = make_arg_temp(lower_type(*expr.type), b, l);
                 const ir::Index str = b.load(lower_lvalue(es.value(), b, Access::Read), l);
-                b.assign(chr, b.binary(hir::Inst::Tag::StrGetc, str, lower_index(es.selector(), b), l), l);
+                b.assign(chr, b.binary(hir::Inst::Tag::StrGetc, str, lower_string_index(es.selector(), b), l), l);
                 return chr;
             }
             const ir::Place base = lower_lvalue(es.value(), b, access);

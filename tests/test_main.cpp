@@ -243,6 +243,9 @@ int main(int argc, char** argv) {
     if (argc == 3 && clotho::test::xz_audit_violation_flag == argv[1]) {
         return report_xz_audit_violation(argv[2]);
     }
+    if (argc == 3 && clotho::test::attempt_callee_flag == argv[1]) {
+        return clotho::test::run_attempt_callee();
+    }
     if (argc >= 8 && clotho::test::run_variant_flag == argv[1]) {
         return run_variant(argc, argv);
     }

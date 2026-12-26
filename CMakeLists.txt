@@ -731,6 +731,7 @@ add_library(clotho_runtime STATIC
   src/runtime/Pattern.cpp
   src/runtime/Queue.cpp
   src/runtime/Random.cpp
+  src/runtime/Randomize.cpp
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
   src/runtime/Sort.cpp
@@ -1166,6 +1167,7 @@ add_library(clotho_runtime_exe STATIC
   src/runtime/Pattern.cpp
   src/runtime/Queue.cpp
   src/runtime/Random.cpp
+  src/runtime/Randomize.cpp
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
   src/runtime/Sort.cpp
@@ -1443,6 +1445,7 @@ set(CLOTHO_TEST_SOURCES
   tests/ir_test.cpp
   tests/verify_test.cpp
   tests/design_test.cpp
+  tests/attempt_test.cpp
   tests/operands_test.cpp
   tests/sourcemap_test.cpp
   tests/lower_test.cpp

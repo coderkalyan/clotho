@@ -698,6 +698,13 @@ struct TaskCallInfo {
 // virtual call, which resolves through the receiver's vtable slot instead.
 inline constexpr uint32_t kNoIface = UINT32_MAX;
 
+// The vtable slot of `$randomize`, the same in every class.
+inline constexpr uint32_t kRandomizeVslot = 0;
+
+// VirtualCallInfo::iface_index of a call whose receiver can be an object of any class: the
+// vtable slot is one that every class numbers alike, as `$randomize` is.
+inline constexpr uint32_t kAnyClass = UINT32_MAX - 2;
+
 // VirtualCallInfo::iface_index of a call of an interface's subroutine through a virtual
 // interface handle (LRM 25.9).
 inline constexpr uint32_t kViaHandle = UINT32_MAX - 1;
@@ -735,6 +742,11 @@ struct VirtualCallInfo {
 
     bool via_handle() const {
         return iface_index == kViaHandle;
+    }
+
+    // Whether `iface_index` is the index of an interface-class method.
+    bool via_iface() const {
+        return iface_index < kAnyClass;
     }
 
     // The operands of the formals of `func`, in formal order.
@@ -1051,6 +1063,30 @@ struct LoopInfo {
       std::tuple{ &LoopInfo::cond, &LoopInfo::pred, &LoopInfo::body, &LoopInfo::step, &LoopInfo::bottom_test };
 };
 
+// What an `attempt` gives (an i32): why its body ended early, or None if it ran to its end.
+enum class FaultKind : uint32_t {
+    None,
+    // A null class, virtual interface, covergroup or process handle (LRM 8.4, 25.9).
+    NullHandle,
+    // An index or select that is unknown or out of range in whole or in part, or an associative
+    // array entry that is not there and has no user-specified default (LRM 7.8.6, 7.9.11).
+    Index,
+    // A tagged union member the tag does not select (LRM 11.9).
+    TagMismatch,
+    // A replication multiplier that is negative or unknown (LRM 11.4.12.1), or a streaming
+    // concatenation too wide for its target (LRM 11.4.14).
+    BadSize,
+    // A `ref` to an element whose container has since been restructured (LRM 13.5.2).
+    StaleRef,
+};
+
+// Extra payload for `attempt`: the body.
+struct AttemptInfo {
+    ExtraSlice body;
+
+    static constexpr auto fields = std::tuple{ &AttemptInfo::body };
+};
+
 // Extra payload for `named_block`: the block's statements, plus the label a
 // `disable` names it by. Only a named block that some `disable` in the same
 // lowering unit targets gets an instruction at all -- an ordinary begin/end is
@@ -1252,6 +1288,46 @@ struct ClassResetInfo {
     static constexpr auto fields = std::tuple{ &ClassResetInfo::first, &ClassResetInfo::count };
 };
 
+// Which step of a randomize() session a rand_query / rand_ctl performs (LRM 18.5.8,
+// runtime/Randomize.cpp). A session token is the 64-bit result of Begin or BeginScope;
+// every other op but Names takes it first. A body ends its sessions in the reverse order
+// of their Begin, and the backend ends them too on every other way out of it. u32-wide so RandInfo
+// has no padding.
+enum class RandOp : uint32_t {
+    // RandQuery.
+    Names,      // (constant words) -> their address, for Begin (rt_rand_begin's `names`)
+    Begin,      // (names or 0, called object, its generator's lvalue) -> session
+    BeginScope, // (seed) -> a session whose objects Root gives
+    Next,       // (session) -> the next object of the walk, null when it is complete
+    Ask,        // (session) -> the next object to ask about a handle, null when done
+    Key,        // (session) -> the variable of the handle asked about
+    Index,      // (session) -> its element
+    Hook,       // (session) -> whether to run the pre_randomize of the current object
+    Rewalk,     // (session) -> whether another walk is needed, which this one then starts
+    At,         // (session, k) -> the k-th object of the call, null past the last
+    Named,      // (session, object) -> whether the call's arguments apply to the object
+    NameWord,   // (session, static?, k) -> word k of what they name
+    LeftOut,    // (session, static variable's lvalue) -> whether no argument names it
+    Take,       // (session, static variable's lvalue) -> 1 the first time in the session
+    // RandCtl.
+    Root,     // (session, object): an object the call starts from
+    Link,     // (session, object, key, element): a handle of the current object
+    Answer,   // (session, object): what the handle asked about leads to
+    LeaveOut, // (session, static variable's lvalue): no argument names it
+    SwapRng,  // (session, generator's lvalue): exchange with the call's
+    End,      // (session): end the session the body began last
+};
+
+// Extra payload for the two randomization session tags.
+struct RandInfo {
+    ExtraRun<Index> args;
+    // Result type, for RandQuery only.
+    Ref    type = Ref::Invalid;
+    RandOp op   = RandOp::Begin;
+
+    static constexpr auto fields = std::tuple{ &RandInfo::args, &RandInfo::type, &RandInfo::op };
+};
+
 // Extra payload for `randc_next`: the state of one `randc` property's cycle (LRM
 // 18.6). The 256-bit "already used this cycle" bitmap is the instruction's `op`
 // operand, so this record carries only what does not fit there.
@@ -1324,11 +1400,14 @@ struct SeverityInfo {
     ExtraIndex tail;
     // Length of that text in bytes; zero when `path` is kNoIndex.
     uint32_t tail_len;
+    // Set on the report of a check the frontend writes out as instructions: in an `attempt`
+    // body it leaves the body with this kind and reports nothing.
+    FaultKind fault;
 
     static constexpr auto fields =
-      std::tuple{ &SeverityInfo::banner, &SeverityInfo::banner_len, &SeverityInfo::fmt,     &SeverityInfo::fmt_len,
-                  &SeverityInfo::level,  &SeverityInfo::defer,      &SeverityInfo::args,    &SeverityInfo::signs,
-                  &SeverityInfo::path,   &SeverityInfo::tail,       &SeverityInfo::tail_len };
+      std::tuple{ &SeverityInfo::banner, &SeverityInfo::banner_len, &SeverityInfo::fmt,      &SeverityInfo::fmt_len,
+                  &SeverityInfo::level,  &SeverityInfo::defer,      &SeverityInfo::args,     &SeverityInfo::signs,
+                  &SeverityInfo::path,   &SeverityInfo::tail,       &SeverityInfo::tail_len, &SeverityInfo::fault };
 };
 
 // Extra payload for `fseek`: $fseek(fd, offset, operation) — the descriptor is

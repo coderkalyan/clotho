@@ -1,0 +1,3 @@
+pre saw the old values: 1 1
+assigned after the hook wrote: 1 1
+post saw the new values: 1 1

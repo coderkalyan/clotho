@@ -263,11 +263,13 @@ struct DesignFacts {
     // mark_never_z gives each set one answer.
     std::vector<std::vector<Signal>> unit_twins;
 
-    // By signal and Edge, whether the edge releases a nonblocking update (`<= @(...)`, LRM 9.4.5)
-    // and whether it triggers an event (`->> @(...)`, LRM 15.5.1). An event object has none. The
-    // instances of a unit agree.
-    std::vector<std::array<bool, 3>> releases_update;
-    std::vector<std::array<bool, 3>> triggers_event;
+    // By signal and Edge, whether the edge releases a nonblocking update (`<= @(...)`, LRM 9.4.5) or
+    // triggers an event (`->> @(...)`, LRM 15.5.1). An event object has none. The instances of a
+    // unit agree, and so do those one handle can name.
+    std::vector<std::array<bool, 3>> releasing_edges;
+    // By signal, whether a change of it can do either: one of its edges, or that of an expression
+    // over it. Where its updates stand among those of other variables can then be seen.
+    std::vector<bool> releasing;
 
     // Per-bit undriven mask for a PARTIALLY driven 4-state net -- the refinement
     // of `undriven`, which is whole-signal (`w[3:0] = ...` marks all of `w`
@@ -331,6 +333,24 @@ void spread_over_vif_members(const Module& m, std::vector<Mark>& marks, Join joi
             marks[static_cast<uint32_t>(s)] = all;
         }
     }
+}
+
+// Instances that can run one code (`unit_twins`), or that one handle can name, agree on `marks`.
+template<class Mark, class Join>
+void join_instances_of_code(const Module&                        m,
+                            std::span<const std::vector<Signal>> unit_twins,
+                            std::vector<Mark>&                   marks,
+                            Join                                 join) {
+    for (const std::vector<Signal>& twins : unit_twins) {
+        Mark all{};
+        for (const Signal s : twins) {
+            all = join(std::move(all), marks[static_cast<uint32_t>(s)]);
+        }
+        for (const Signal s : twins) {
+            marks[static_cast<uint32_t>(s)] = all;
+        }
+    }
+    spread_over_vif_members(m, marks, join);
 }
 
 } // namespace clotho::ir

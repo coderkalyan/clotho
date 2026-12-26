@@ -59,8 +59,24 @@ impl Unique {
         Some(Unique { members })
     }
 
+    /// Whether leaving this step out, as well as those of `left_out`, would at least
+    /// double `U`. If not, this step is added to them: `left_out` holds the `U` of
+    /// the steps left out and that of drawing their variables from their sets. So
+    /// all steps that are left out together less than double the tries.
+    pub(super) fn narrows(&self, left_out: &mut (Weight, Weight)) -> bool {
+        let (mut left, mut apart) = *left_out;
+        for member in &self.members {
+            left = left.times(member.choices);
+            apart = apart.times(count_of(&member.parts));
+        }
+        if left.times(2) <= apart {
+            return true;
+        }
+        *left_out = (left, apart);
+        false
+    }
+
     /// The number of choices of each member.
-    #[cfg(test)]
     pub(super) fn bounds(&self) -> impl Iterator<Item = u128> {
         self.members.iter().map(|member| member.choices)
     }
@@ -127,6 +143,7 @@ fn lies_in(inner: &Parts, outer: &Parts) -> bool {
 /// combination of values with a sum in the range is one way, with its own slack. A
 /// total nearer the largest possible one is cut as what the offsets are short of
 /// their largest, which maps the ways one to one.
+#[derive(Clone)]
 pub(super) struct Cuts {
     /// Each variable with its least value and the largest offset from it.
     terms: Vec<(Expr, u64, u64)>,
@@ -141,9 +158,7 @@ pub(super) struct Cuts {
 impl Cuts {
     /// The step for these variables with their sets, whose values are to add up to
     /// `low..=high`, which some of them do. `None`: a set is not one range of values,
-    /// or cutting has no smaller `U` than drawing all variables but the one with the
-    /// most values, which is computed, where the sum is one total, and drawing all of
-    /// them, where it is a range.
+    /// or there are too many numbers to choose from.
     pub(super) fn new(
         variables: impl Iterator<Item = (Expr, Parts)>,
         low: u128,
@@ -172,21 +187,22 @@ impl Cuts {
         if total + count - 1 > 1 << 64 {
             return None;
         }
-        let total = u64::try_from(total).ok()?;
-        let ways = binomial_factors(total, count as u64 - 1);
-        let mut spans: Vec<u64> = terms.iter().map(|&(_, _, span)| span).collect();
-        spans.sort_unstable();
-        if slack == 0 {
-            spans.pop();
-        }
-        let ways = ways.into_iter().fold(Weight::ONE, Weight::times);
-        let drawn = spans.into_iter().map(|span| u128::from(span) + 1);
-        (ways < drawn.fold(Weight::ONE, Weight::times)).then_some(Cuts {
+        Some(Cuts {
             terms,
             slack,
-            total,
+            total: u64::try_from(total).ok()?,
             complement,
         })
+    }
+
+    /// `U`, the number of ways to cut, as a numerator and a denominator:
+    /// `(t + 1) ... (t + n - 1) / (n - 1)!`, which needs no division.
+    pub(super) fn ways(&self) -> (Weight, Weight) {
+        let cuts = self.parts() as u64 - 1;
+        let total = u128::from(self.total);
+        let times =
+            |first: u128| (1..=cuts).fold(Weight::ONE, |w, i| w.times(first + u128::from(i)));
+        (times(total), times(0))
     }
 
     /// The number of parts.
@@ -243,7 +259,8 @@ impl Cuts {
 
 /// Numbers above 1 whose product is `C(rest + count, count)`, the number of ways to
 /// choose `count` of `rest + count`, which need not fit in any integer type.
-/// `rest + count` is at most 2^64.
+/// `rest + count` is at most 2^64. Quadratic in `count`, so for tests only.
+#[cfg(test)]
 fn binomial_factors(rest: u64, count: u64) -> Vec<u128> {
     // The product is `(rest + 1) ... (rest + count) / (1 ... count)`, a whole
     // number, so every divisor can be taken out of the factors above it.

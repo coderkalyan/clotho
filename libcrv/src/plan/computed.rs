@@ -20,11 +20,11 @@ use crate::rules::is_invertible;
 /// items.
 pub(super) type Needs = SmallVec<[usize; 3]>;
 
-/// Which variables to compute first: those outside every `unique`, whose value would
-/// have to differ from the others by chance, and among these the ones with the most
-/// values, since that is the factor by which computing one raises the chance that a
-/// try succeeds.
-pub(super) type Rank = (bool, Reverse<u128>);
+/// Which variables to compute first: the ones with the most values, since that is the
+/// factor by which computing one raises the chance that a try succeeds, and among
+/// equal ones those outside every `unique`, whose value would have to differ from the
+/// others by chance.
+pub(super) type Rank = (Reverse<u128>, bool);
 
 /// How to get from the value of a node to that of a variable below it.
 pub(super) struct Computation {
@@ -43,8 +43,8 @@ struct Link {
 }
 
 /// Chooses the variables to compute. `items` are the variables and the evaluated nodes
-/// of a group, ascending, `starts` those of its nodes that have to have one value, and
-/// `count` the number of values of the variable at a position of `items`.
+/// of a group, ascending, and `starts` those of its nodes that have to have one
+/// value.
 ///
 /// Gives the computation of each item, and puts into `needs` what a computed variable
 /// has to wait for. A variable that `rank` gives no rank is drawn by another step.

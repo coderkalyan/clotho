@@ -1347,9 +1347,18 @@ Plane BodyEmitter::lower_inside_set(Index i) {
     }
     const std::span<const Index> rngs = ir_->region(info.ranges);
     for (size_t k = 0; k + 1 < rngs.size(); k += 2) {
-        const Plane ge = lower_compare(sign ? Inst::Tag::SGe : Inst::Tag::UGe, sel, value_of(rngs[k]), four);
-        const Plane le = lower_compare(sign ? Inst::Tag::SLe : Inst::Tag::ULe, sel, value_of(rngs[k + 1]), four);
-        add(lower_logical(Inst::Tag::Land, ge, four, le, four));
+        const Plane lo = value_of(rngs[k]);
+        const Plane hi = value_of(rngs[k + 1]);
+        const Plane ge = lower_compare(sign ? Inst::Tag::SGe : Inst::Tag::UGe, sel, lo, four);
+        const Plane le = lower_compare(sign ? Inst::Tag::SLe : Inst::Tag::ULe, sel, hi, four);
+        Plane       in = lower_logical(Inst::Tag::Land, ge, four, le, four);
+        if (four) {
+            // LRM 11.4.13 (docs/LRM_NOTES.md note 102): a reversed range is empty
+            // even when sel contains x or z.
+            const Plane ordered = lower_compare(sign ? Inst::Tag::SLe : Inst::Tag::ULe, lo, hi, four);
+            in                  = lower_logical(Inst::Tag::Land, in, four, ordered, four);
+        }
+        add(in);
     }
     return *acc;
 }

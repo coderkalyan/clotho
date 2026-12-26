@@ -36,8 +36,6 @@ bug "tasks_and_arguments/static_task_in_automatic_module" #175 the formals or re
 bug "tasks_and_arguments/static_task_shares_arguments" #175 the formals or result of a static subroutine are not static
 
 bug "arithmetic_operators/element_and_member_keep_sign" #480 treated as signed
-bug "arithmetic_operators/x_operand_makes_whole_result_x" #481 the known bits are kept
-bug "logic_operators/real_compared_with_x" #482 0 or 1 instead of x
 bug "selects_and_concatenation/array_read_invalid" #225 member initializers ignored in array elements
 bug "selects_and_concatenation/illegal_concat_unsized_based" #469 illegal code accepted, with a warning
 bug "selects_and_concatenation/illegal_concat_unsized_decimal" #469 illegal code accepted, with a warning
@@ -52,7 +50,6 @@ bug "selects_and_concatenation/lsp_parameter_index" #451 whole variables in the 
 bug "selects_and_concatenation/lsp_variable_last" #451 whole variables in the sensitivity
 bug "selects_and_concatenation/string_repl_constant" #383 legal code rejected
 bug "set_membership_and_streaming/inside_member_width" #473 one sign and width for the whole set
-bug "set_membership_and_streaming/inside_range_empty" #472 x instead of 0 for a reversed range
 bug "set_membership_and_streaming/inside_range_mixed_sign" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_sign_per_member" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/stream_cast_operand" #383 legal code rejected
@@ -65,7 +62,6 @@ bug "set_membership_and_streaming/stream_unpack_excess" #383 legal code rejected
 bug "assignment_operators/illegal_enum_increment" #504 illegal code accepted
 bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
 bug "assignment_operators/target_assoc" #225 member initializers ignored in array elements
-bug "set_membership_and_streaming/inside_tolerance_real_value" #471 the type of a tolerance range is ignored
 bug "always_procedures/comb_blocking_task" #383 legal code rejected
 bug "always_procedures/always_shared_variable" #450 the block also runs for another block's signal
 bug "always_procedures/ff_nonblocking_event" #504 illegal code accepted
@@ -252,13 +248,14 @@ bug "interface_classes/return_extending_interface" #383 legal code rejected
 bug "random_variables_and_randomize/args_unconstrained" #383 legal code rejected
 bug "random_variables_and_randomize/hooks_inactive_object" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/hooks_rand_mode" #564 `rand_mode` acts on the object, not the handle
-bug "random_variables_and_randomize/hooks_shared_object" #568 hooks run in the wrong order or recurse
+bug "random_variables_and_randomize/many_variables_handles" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/object_handle_inactive" #564 `rand_mode` acts on the object, not the handle, and TODO: Constraint blocks, and TODO: Inline constraints
 bug "random_variables_and_randomize/rand_mode_handle_element" #564 `rand_mode` acts on the object, not the handle, and TODO: rand_mode() on a subelement, and TODO: Constraint blocks
+bug "random_variables_and_randomize/rand_mode_handle_shared" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
-bug "random_generation_and_stability/object_contained" #682 a contained object uses its own RNG
 bug "random_generation_and_stability/range_named_arguments" #383 legal code rejected
 bug "random_generation_and_stability/scope_local_qualifier" #383 legal code rejected, and TODO: Inline constraints
+bug "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted
 bug "random_generation_and_stability/static_initializer" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_process_per_instance" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_object" #571 no initialization RNG per instance
@@ -549,10 +546,7 @@ bug "associative_arrays/xz_ref" #730 warnings the LRM requires for invalid conta
 bug "associative_arrays/xz_two_state_index" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "associative_arrays/xz_write" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "associative_arrays/xz_write_forms" #730 warnings the LRM requires for invalid container indices are off or missing
-bug "queues/method_delete_invalid" #401 `insert` and `delete` at an x or z index act on the first position of a queue
 bug "queues/method_insert_index_real" #383 legal code rejected
-bug "queues/method_insert_index_type" #383 legal code rejected, and #274 arguments of built-in calls do not follow the rules for subroutine arguments
-bug "queues/method_insert_invalid" #401 `insert` and `delete` at an x or z index act on the first position of a queue
 bug "queues/method_on_missing" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "queues/read_invalid_struct" #225 member initializers ignored in array elements
 bug "queues/ref_across_time" #118 a `ref` to a queue or array element stops the run when the container changes
@@ -790,20 +784,6 @@ refused "continuous_assignments/strength_order" TODO: `%v` strength format
 refused "nonblocking_assignments/nba_handle_at_execution" TODO: Class property target
 refused "nonblocking_assignments/nba_property_via_automatic_handle" TODO: Class property target
 refused "nonblocking_assignments/nba_property_via_queue" TODO: Class property target
-bug "intra_assignment_timing/nba_order_released_variables" #923 released updates are performed variable by variable
-bug "intra_assignment_timing/nba_release_after_woken" #923 a released update is performed in the pass that released it
-bug "named_events/nb_trigger_order_edges" #923 the edge of an array element is seen after the whole pass
-bug "named_events/nb_trigger_order_updates" #923 `->>` triggers after all updates of the pass
-bug "nonblocking_assignments/nba_order_array_elements" #923 the edge of an array element is seen after the whole pass
-bug "nonblocking_assignments/nba_order_containers" #923 a change of size() is seen after the whole pass
-bug "nonblocking_assignments/nba_order_delayed_variables" #923 delayed updates are performed variable by variable
-bug "nonblocking_assignments/nba_order_kinds_interleaved" #923 the edge of a part of a variable is seen after the whole pass
-bug "nonblocking_assignments/nba_order_real_and_wide" #923 the edge of a select is seen after the whole pass
-bug "nonblocking_assignments/nba_order_select_control" #923 the edge of a select or an expression is seen after the whole pass
-bug "nonblocking_assignments/nba_order_struct_member" #923 the edge of a member is seen after the whole pass
-bug "nonblocking_assignments/nba_order_vector_parts" #923 the edge of a select is seen after the whole pass
-bug "nonblocking_assignments/nba_order_whole_aggregates" #923 the edge of a member or an element is seen after the whole pass
-bug "nonblocking_assignments/nba_order_written_twice" #923 the edge of an array element is seen after the whole pass
 refused "nonblocking_assignments/nba_order_class_property" TODO: Class property target
 refused "procedural_continuous_assignments/assign_concat" TODO: Procedural `assign` / `deassign` of a concatenation of variables
 refused "procedural_continuous_assignments/deassign_concat" TODO: Procedural `assign` / `deassign` of a concatenation of variables
@@ -1071,7 +1051,6 @@ refused "virtual_interfaces/nested_interface" TODO: Member or clocking block of 
 refused "virtual_interfaces/nonblocking_event" TODO: Such a term as the control of <= @(...) or ->> @(...), or as a clocking event
 refused "virtual_interfaces/nonblocking_pulse" TODO: Such a term as the control of <= @(...) or ->> @(...), or as a clocking event
 bug "virtual_interfaces/static_property_method" #432 the static property of the interface is not the one written
-bug "virtual_interfaces/handle_delayed_element_wakes_name" #276 a delayed write to an element through a handle does not wake a wait by name
 bug "virtual_interfaces/object_wait_own_class" #430 properties after a waited one are read at the wrong place
 bug "file_output_and_string_formatting/runtime_scope" #89 Non-literal `$sformat` / `$sformatf` format: the runtime renderer is incomplete
 bug "file_output_and_string_formatting/runtime_strength" TODO: %v strength format
@@ -1128,7 +1107,7 @@ refused "random_variables_and_randomize/enum_state_outside" TODO: Constraint blo
 refused "random_variables_and_randomize/failure_keeps_pre_value" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/failure_retains" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_variables_and_randomize/hidden_name_constraint" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/hooks_around_solve" #568 hooks run in the wrong order or recurse, and TODO: Constraint blocks
+refused "random_variables_and_randomize/hooks_around_solve" TODO: Constraint blocks
 refused "random_variables_and_randomize/hooks_build_members" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
 refused "random_variables_and_randomize/hooks_constraint_mode" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/hidden_members" TODO: Constraint blocks
@@ -1147,8 +1126,9 @@ refused "random_variables_and_randomize/inline_restricted_edges" TODO: Constrain
 refused "random_variables_and_randomize/inline_this_super" TODO: Inline constraints
 refused "random_variables_and_randomize/inline_scope" TODO: Inline constraints
 refused "random_variables_and_randomize/legal_calls" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/many_elements" TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/object_handle" TODO: Constraint blocks, and TODO: Inline constraints
-refused "random_variables_and_randomize/object_ring" #568 hooks run in the wrong order or recurse, and TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/object_ring" TODO: Constraint blocks, and TODO: Inline constraints
 refused "random_variables_and_randomize/packed_enum_member" TODO: Inline constraints
 refused "random_variables_and_randomize/rand_four_state_constrained" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/rand_mode_array" TODO: Inline constraints, and TODO: rand_mode() on a subelement
@@ -1177,7 +1157,6 @@ refused "random_generation_and_stability/process_srandom_constrained" TODO: Cons
 refused "random_generation_and_stability/scope_array_size" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_call_legal" TODO: Inline constraints
 refused "random_generation_and_stability/scope_class_handle" TODO: Constraint solver and the random-variable model
-refused "random_generation_and_stability/scope_class_handle_rng" TODO: std::randomize of a class handle
 refused "random_generation_and_stability/scope_constrained_values" TODO: Inline constraints
 refused "random_generation_and_stability/scope_constraint_forms" TODO: Inline constraints
 refused "random_generation_and_stability/scope_failure_keeps_values" TODO: Inline constraints
@@ -1189,7 +1168,6 @@ refused "random_generation_and_stability/scope_no_arguments" TODO: Inline constr
 refused "random_generation_and_stability/scope_omitted_parentheses" TODO: Constraint solver and the random-variable model
 refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_related_variables" TODO: Inline constraints
-refused "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_soft_no_arguments" TODO: Constraint solver and the random-variable model
 refused "random_generation_and_stability/scope_state_variables" TODO: Inline constraints
 refused "random_generation_and_stability/scope_update_event" TODO: Inline constraints
@@ -1946,6 +1924,7 @@ refused "file_input/sscanf_from_bytes" #145 `$sscanf` from an unpacked array of 
 refused "file_input/sscanf_into_source" #87 scan and plusargs tasks require a literal format or search string
 bug "memory_files/uneven_subarrays" #91 `$fread` / `$readmemb` / `$readmemh` refuse struct and container-array targets
 bug "random_variables_and_randomize/interface_handle_inactive" #564 `rand_mode` acts on the object, not the handle
+bug "random_variables_and_randomize/rand_mode_in_member" #564 `rand_mode` acts on the object, not the handle
 bug "query_functions/dimensions_constant_enum" #816 array queries count a dimension for enum, packed struct or string elements
 refused "vcd_files/array_argument" #62 `$dumpvars` dumps only the whole design
 refused "vcd_files/levels_mixed" #62 `$dumpvars` dumps only the whole design

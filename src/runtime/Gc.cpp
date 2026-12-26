@@ -2437,20 +2437,24 @@ void push_range_roots() {
     scan_conservative(g.building.base, g.building.bytes);
 }
 
-// The nonblocking updates that wait. A record is filled before any allocation that could collect,
-// so none is half-written.
+// What the update `rec` holds. A record is filled before any allocation that could collect, so none
+// is half-written.
+void push_nba(rt_nba_rec* rec) {
+    const rt_nba_kind& kind = *rec->kind;
+    if (kind.roots == RT_NBA_CONTAINER) {
+        assert(is_container_kind(kind.container_kind) && "only a dynarr / queue / assoc is staged whole");
+        push_container(reinterpret_cast<uint8_t*>(rec) + kind.offset, kind.container_kind, kind.ops);
+    } else if (kind.roots == RT_NBA_EVENT) {
+        mark_container_handle(rec->owner);
+    } else if (kind.roots == RT_NBA_WORDS && g.verifying == 0) {
+        // A conservative hit is marked and pinned; verification only re-checks
+        // what a precise walk reaches, as for a range or a frame.
+        scan_conservative(reinterpret_cast<const uint8_t*>(rec), kind.size);
+    }
+}
+
 void push_nba_roots() {
-    rt_internal::nba_log_visit([](rt_nba_rec* rec) {
-        const rt_nba_kind& kind = *rec->kind;
-        if (kind.roots == RT_NBA_CONTAINER) {
-            assert(is_container_kind(kind.container_kind) && "only a dynarr / queue / assoc is staged whole");
-            push_container(reinterpret_cast<uint8_t*>(rec) + kind.offset, kind.container_kind, kind.ops);
-        } else if (kind.roots == RT_NBA_WORDS && g.verifying == 0) {
-            // A conservative hit is marked and pinned; verification only re-checks
-            // what a precise walk reaches, as for a range or a frame.
-            scan_conservative(reinterpret_cast<const uint8_t*>(rec), kind.size);
-        }
-    });
+    rt_internal::nba_visit(push_nba);
 }
 
 // The event objects the runtime's own records name (RuntimeInternal.h, event_gc_roots).
@@ -2461,14 +2465,14 @@ void push_event_roots() {
     rt_internal::event_gc_roots(mark_container_handle);
 }
 
-// What waits on a reachable event object (RuntimeInternal.h, event_gc_waiting). The
-// event a subscription names is held to the standard of push_event_roots. A waiting
-// record is native memory with no map, so it is scanned as a range is; verification
-// only re-checks what a precise walk reaches, as for a range or a frame.
+// The objects of the randomize() calls in progress, each a handle the runtime stored.
+void push_rand_roots() {
+    rt_internal::rand_gc_roots(mark_container_handle);
+}
+
+// The updates that wait for a reachable event object (RuntimeInternal.h, event_gc_waiting).
 void push_event_waiting() {
-    void (*const skip)(const uint8_t*, uint64_t) = [](const uint8_t*, uint64_t) {};
-    rt_internal::event_gc_waiting(is_marked_now, mark_container_handle,
-                                  g.verifying != 0 ? skip : scan_conservative);
+    rt_internal::event_gc_waiting(is_marked_now, push_nba);
 }
 
 // A weak reference's referent, by the weak reference's map.
@@ -3275,6 +3279,7 @@ void mark_from_roots() {
     push_range_roots();
     push_nba_roots();
     push_event_roots();
+    push_rand_roots();
     // Empty and a no-op outside an emergency collection, where it is the one root set that
     // is not a registered structure: the design's own native stack.
     push_stack_roots();
@@ -4554,6 +4559,7 @@ extern "C" void rt_gc_verify(void) {
     push_container_roots();
     push_nba_roots();
     push_event_roots();
+    push_rand_roots();
     push_event_waiting();
     VerifyTally tally;
     for (ChunkRecord* c : g.chunks) {

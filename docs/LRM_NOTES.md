@@ -391,13 +391,12 @@ Code: `src/lower/SystemTasks.cpp` (`append_print_desc`), `src/runtime/Pattern.cp
 A packed `%s` operand drops its leading 0x00 bytes, as the clause's text and the
 21.2.1.1 example require. A 0x00 byte after the first non-zero byte prints as a NUL: "leading
 zeros are never printed", and these are not leading, so each 8 bits print as their character.
-Against it, a NUL is no character of a SystemVerilog string.
-
-Deviation: Clotho prints it as a space.
+Against it, a NUL is no character of a SystemVerilog string; `$sformatf` and assignment to a
+`string` variable drop it per 6.16 (`store_string_value`, `SFormatFunction::eval`).
 
 Ruled by the LRM judges (Inferred).
 
-Code: `src/runtime/Format.cpp` (`render_arg`). Tests: `tests/lrm/display_formatting/string_integral.sv`, `tests/lrm/display_formatting/field_width_string.sv`.
+Code: `src/runtime/Format.cpp` (`render_arg`, `append_s_text`), `patches/slang-sformat-interior-nul.patch`. Tests: `tests/lrm/display_formatting/string_integral.sv`, `tests/lrm/display_formatting/field_width_string.sv`, `tests/display_test.cpp`.
 
 ## 34. `$fread` reaching end of file inside an element (21.3.4)
 
@@ -732,7 +731,7 @@ occurrence or a `#d` update is involved. Verilator 5.050 orders by source positi
 the `initial` blocks of the first case and its answer changes) and does not support
 `repeat (n) @e`. Neither decides, so the choice is Clotho's, made once.
 
-Code: `src/runtime/Scheduler.cpp` (`intra_ready_push`, `rt_intra_now`, `rt_intra_moment`), `src/ir/llvm/Events.cpp` (`emit_release_moment`, `emit_event_fire`, `emit_event_pend_drain`), `src/ir/llvm/Stores.cpp` (`emit_intra_nba_ordered`, `emit_nba_service`), `src/lower/Timing.cpp` (`event_signal`, `synth_event_net`). Tests: `tests/intra_assign_test.cpp` ("event-controlled updates commit in the order their events occurred", "an edge control on a select shares the moment of the signal's own", "nonblocking event triggers occur in the order they executed"), `tests/lrm/intra_assignment_timing` (`nba_order_*`). Oracle: none that decides; iverilog 13 and Verilator 5.050 differ as above, and iverilog 13 does not implement `->>`.
+Code: `src/runtime/Scheduler.cpp` (`nba_release`, `perform_batch`, `rt_nba_moment`), `src/ir/llvm/Stores.cpp` (`wait_bits`, `emit_nba_commit`), `src/ir/llvm/sched/WaitQueues.cpp` (`emit_release_moment`), `src/ir/llvm/sched/EventNets.cpp`, `src/lower/Timing.cpp` (`event_signal`, `synth_event_net`). Tests: `tests/intra_assign_test.cpp` ("event-controlled updates commit in the order their events occurred", "an edge control on a select shares the moment of the signal's own", "nonblocking event triggers occur in the order they executed"), `tests/lrm/intra_assignment_timing` (`nba_order_*`). Oracle: none that decides; iverilog 13 and Verilator 5.050 differ as above, and iverilog 13 does not implement `->>`.
 
 ## 52. An ambiguous strength against an unambiguous one at an equal level (28.12.3, 28.12.2)
 
@@ -890,7 +889,7 @@ own waits catch what the comparison loses (a pulse that reverts, a second trigge
 the wait began in), and keeping that needs a per-registration fired marker in the wait node.
 A property or a member by itself in a list with signals and events keeps its own wait source
 and the signal's pulse. `->> @(m) e` and `x <= @(m) y` over such a member are refused for the
-same reason: they register a detached subscription on a signal and edge.
+same reason: they wait for an edge of a signal.
 
 8.4 makes an access through a null object handle illegal, with an indeterminate result that
 "implementations may issue an error", and 25.9 says "Attempting to use a null virtual
@@ -2748,19 +2747,28 @@ Ruled by the LRM judges (Inferred).
   constraint on it must hold already. 18.8 treats an inactive variable "the same as if it had not
   been declared rand". Switching elements off one by one leaves the size random. Against it, the
   call without an index affects "all the elements", and the array has no mode of its own.
-- `pre_randomize` and `post_randomize` run once per object, however many handles or rings reach it:
-  18.5.8 collects "the set of objects". Against it, 18.6.2 speaks of "all of its random object
-  members", which could count handles.
-- A `rand_mode` or `constraint_mode` changed in `pre_randomize()` applies to the call in progress:
-  the hook exists to "set preconditions before the object is randomized". Against it, Tables 18-3
-  and 18-4 say "on subsequent calls".
+- `pre_randomize` and `post_randomize` run at most once per object, however many handles or rings
+  reach it: 18.5.8 collects "the set of objects". Against it, 18.6.2 speaks of "all of its random
+  object members", which could count handles.
+- What any `pre_randomize()` changes, a `rand_mode`, `constraint_mode` or handle, of its own object,
+  a container or any other, applies to the call in progress: the hook exists to "set preconditions
+  before the object is randomized". An object a hook attaches takes part, with both hooks; one
+  detached or switched off after its `pre_randomize()` is not randomized and gets no
+  `post_randomize()`. Against it, Tables 18-3 and 18-4 say "on subsequent calls".
+- A container's `pre_randomize()` runs before those of the objects reached through it, and an object
+  no longer reachable when its turn comes gets none: the hook goes to members "that are enabled".
+  Against it, 18.6.2 names "obj and also all of its random object members" without an order.
+- A static random variable is one variable: a call assigns it, and advances a `randc` cycle, once
+  (18.4.2 returns the values "in order on successive calls"), and `randomize(args)` that leaves it
+  out makes it inactive for the whole call, as its `rand_mode` is one for all objects (18.8).
+  Against the last, 18.11 speaks of the variables "within that object".
 - After a failed call a variable keeps the value `pre_randomize()` gave it: 18.6.3 has "random
   variables retain their previous values" against the solver, and nothing undoes the hook. Against
   it, to the caller the "previous values" are those before the call.
 - An object removed when `randomize` shrinks a queue gets `pre_randomize()` only, unless another
-  active handle reaches it; new null elements get neither. 18.6.2 calls each hook on the members at
-  its own time, the second "After the new random values are computed and assigned", and only
-  retained objects are randomized (18.4). Against it, the hooks look like a pair.
+  active handle reaches it; new null elements get neither. `post_randomize()` runs on the objects
+  the call randomized, and only retained objects are (18.4). Against it, the hooks look like a
+  pair.
 
 Ruled by the LRM judges (Inferred).
 
@@ -2776,6 +2784,22 @@ Ruled by the LRM judges (Inferred).
   thread's generator: 18.12 "behaves exactly the same as a class randomize method", and 18.14.2
   gives `std::randomize` to the thread. The handle is unchanged and the object's own RNG does not
   move. Against it, 18.12 presents the function for data "that do not belong to a class".
+  Every `pre_randomize()` runs before any argument gets a value, and every `post_randomize()`
+  after all have theirs (18.6.2).
+- The indices and objects that select an argument are evaluated at the call too, and every
+  argument is identified by them after the hooks.
+- An element of an unpacked array, or a member of an unpacked structure, is a legal argument:
+  6.24.3 passes members, and 18.8 has each as a random variable of its own. A part of a packed
+  value is not. Against it, Syntax 18-11 has identifiers only.
+- Extension: Clotho also accepts a property through a handle, `std::randomize(h.x)`, with a
+  warning. 18.12 works on "the variables of the current scope", and `h.x` is part of an object.
+- An argument is drawn as a plain variable, also if it is a `randc` property of an object in the
+  same call: the function assigns variables of the scope, and a property's `randc` belongs to
+  its class's `randomize()`. Against it, 18.4.2 speaks of `randomize()` without saying which.
+- Handle arguments are evaluated once, at the call: a `pre_randomize()` that assigns a variable
+  passed to `std::randomize` does not change which object takes part. 18.12 gives the arguments as
+  "the variables that are to be assigned random values", and they are identified when the call is
+  made. Against it, a handle held by an object follows what the hooks leave.
 - A method may pass a property of its class to `std::randomize`; the class's constraints, modes and
   hooks play no part. 18.12 takes "the variables that are visible in the scope". Against it, it
   offers the function "instead of class member variables".
@@ -2795,7 +2819,8 @@ Ruled by the LRM judges (Inferred).
   under 8.12 the RNG state is instead "copied to the new object". Against it, 18.14.1 speaks of an
   object "created using new", and `new p` uses `new`.
 - A contained `rand` object is randomized with the outer object's generator: an object's RNG is
-  "used exclusively by its randomize() method" (18.15), and the inner method is not called. Against
+  "used exclusively by its randomize() method" (18.15), and the inner method is not called; calls on
+  one instance are also "independent of calls to randomize() in other instances" (18.14.3). Against
   it, 18.14.1 gives each object an RNG "for all randomization methods in the class".
 - A child thread's sequence may not be a shifted copy of its parent's or sibling's: 18.14.1 gives
   each thread "an independent RNG", seeded "with a unique value". Against it, the algorithm is open,
