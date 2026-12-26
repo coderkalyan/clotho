@@ -51,9 +51,9 @@ pub(crate) enum FirstStep {
     None,
     /// The distribution of a constraint that is taken first and alone.
     Items(ConstraintId, Vec<ItemStep>),
-    /// Linked distributions, the first of them of a constraint: their table, `None`
-    /// if they are taken one after the other, and the work it took.
-    Table(ConstraintId, Option<Table>, u64),
+    /// Linked distributions, those of these constraints: their table, `None` if they
+    /// are taken one after the other, and the work it took.
+    Table(Box<[ConstraintId]>, Option<Table>, u64),
     /// A step without distributions: its plan, and the split if the plan hits too
     /// rarely.
     Plan(Box<Plan>, Option<Box<Split>>),
@@ -156,7 +156,8 @@ impl FirstStep {
             drawing.work = Budget::new(DRAW_LIMIT);
             if dists.len() > 1 {
                 let table = drawing.table(narrowed, group, &dists);
-                *first = FirstStep::Table(choice.constraint, table, drawing.work.used());
+                let of = dists.iter().map(|choice| choice.constraint).collect();
+                *first = FirstStep::Table(of, table, drawing.work.used());
                 continue;
             }
             let weighted = drawing.items_of(narrowed, choice);

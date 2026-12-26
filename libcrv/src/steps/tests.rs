@@ -1402,3 +1402,31 @@ fn an_order_with_an_unrelated_variable_costs_nothing() {
         assert!(!solution.approximate.any());
     }
 }
+
+/// Preparing fits a table for all the linked distributions that are due, and an
+/// order between their conditions can leave some of them for later: `x dist {[1:3]
+/// :/ 2}; if (0 < x) y dist {[2:3] := 3}; x dist {[1:3] := 2}`.
+#[test]
+fn a_prepared_table_is_only_for_its_distributions() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let [x, y] = [(); 2].map(|()| m.variable(width(2)).expr());
+    let [zero, one, two, three] = [0, 1, 2, 3].map(|value| number(&mut m, 2, value));
+    let (share, each) = (number(&mut m, 4, 2), number(&mut m, 4, 3));
+    let range = |low, high, weight, per| DistItem {
+        range: DistRange::Values { low, high },
+        weight,
+        per,
+    };
+    m.dist(block, None, x, &[range(one, three, share, Per::Range)]);
+    let above = m.less(zero, x);
+    m.dist(
+        block,
+        Some(above),
+        y,
+        &[range(two, three, each, Per::Value)],
+    );
+    m.dist(block, None, x, &[range(one, three, share, Per::Value)]);
+    let third = 1.0 / 3.0;
+    check_probabilities(m, &[0], &[(&[1], third), (&[2], third), (&[3], third)]);
+}

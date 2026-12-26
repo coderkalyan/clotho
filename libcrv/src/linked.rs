@@ -47,7 +47,11 @@ impl<C: Choose> Drawing<'_, C> {
         first: &FirstStep,
     ) -> Option<Drawn> {
         let table = match first {
-            FirstStep::Table(of, table, work) if *of == dists[0].constraint => {
+            // Preparing has fitted all that are due, of which the orderings between
+            // the distributions can leave some for later.
+            FirstStep::Table(of, table, work)
+                if of.iter().copied().eq(dists.iter().map(|c| c.constraint)) =>
+            {
                 self.work.spend(*work);
                 Cow::Borrowed(table.as_ref()?)
             }
