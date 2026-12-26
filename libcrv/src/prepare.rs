@@ -8,16 +8,21 @@
 //! None of it takes the caller's random words, so that it is the same however often it
 //! is done, and can be kept (see [`cache`](crate::cache)).
 
-use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
+use crate::budget::{Budget, DRAW_LIMIT, GUIDED_FIRST_LIMIT, PROBE_LIMIT, SPLIT_LIMIT};
 use crate::dist::{self, Choice};
 use crate::draw::split::{Outcome, Split, groups_of_box};
 use crate::draw::{Parts, Plan, parts};
+use crate::guided;
 use crate::model::{BlockId, ConstraintId, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Group, Narrowed};
+use crate::random::{SplitMix64, Uniform};
 use crate::request::{Request, Value};
 use crate::settle::{self, InvalidConstraint, Unsettled, Within, settle_within};
 use crate::soft;
-use crate::steps::{self, Drawing, is_ordered, is_weighted};
+use crate::steps::{self, Drawing, Drawn, is_ordered, is_weighted};
+
+/// The seed of the stream of the exact tries of preparing.
+const PROBE_SEED: u64 = 0x2b99_2ddf_a232_49d6;
 
 /// What preparing works in, kept to reuse the allocations.
 #[derive(Clone, Debug, Default)]
@@ -88,13 +93,7 @@ impl First {
         if buffer.len() < model.nodes().len() {
             buffer.resize(model.nodes().len(), None);
         }
-        // Weights can read known variables.
-        let mut solution: Vec<u64> = (call.request.values.iter())
-            .map(|&value| match value {
-                Value::Known(value) => value,
-                Value::Random | Value::Error => 0,
-            })
-            .collect();
+        let mut solution = call.known_values();
         let mut drawing = Drawing {
             model,
             heights: call.heights,
@@ -522,6 +521,9 @@ pub(crate) enum GroupPlan {
     Weighted(usize, Vec<(u128, Parts)>),
     /// A group that orderings or distributions solve in steps.
     Stepped(Group),
+    /// A group drawn in one step for which the exact tries of preparing did not
+    /// succeed, so that calls make none, and whether guided descents end for it.
+    Approximate(Group, bool),
 }
 
 /// Prepares a component for a call with these values and `heights`. What is random in
@@ -570,7 +572,9 @@ impl Prepared {
             }
             GroupPlan::Split(split, group) => split.size() + group.evaluated.len() / 8,
             GroupPlan::Weighted(_, items) => items.iter().map(|(_, parts)| parts.len()).sum(),
-            GroupPlan::Stepped(group) => group.variables.len() + group.evaluated.len(),
+            GroupPlan::Stepped(group) | GroupPlan::Approximate(group, _) => {
+                group.variables.len() + group.evaluated.len()
+            }
         });
         let items = open.choices.iter().flat_map(|choice| &choice.items);
         let ranges = items.flatten().map(|item| 1 + item.ranges.len() / 8);
@@ -586,6 +590,20 @@ struct Call<'a> {
     model: &'a Model,
     request: Request<'a>,
     heights: &'a [usize],
+}
+
+impl Call<'_> {
+    /// The known values of the call at their variables' numbers, which weights can
+    /// read, and 0 for the others.
+    fn known_values(&self) -> Vec<u64> {
+        let values = self.request.values.iter();
+        values
+            .map(|&value| match value {
+                Value::Known(value) => value,
+                Value::Random | Value::Error => 0,
+            })
+            .collect()
+    }
 }
 
 impl Open {
@@ -669,6 +687,8 @@ impl Open {
             .collect();
         let buffer = &mut scratch.buffer;
         let first = First::new(call, &choices, &narrowed, &groups, buffer, &mut splitting);
+        let mut groups = groups;
+        probe(call, &choices, &narrowed, &first, &mut groups, buffer);
         Prepared::Open(Box::new(Open {
             work: work.used() + splitting.used(),
             decided,
@@ -678,6 +698,47 @@ impl Open {
             narrowed,
             first,
         }))
+    }
+}
+
+/// Draws each split group once with random words of a fixed seed, and makes those
+/// for which that fails [`GroupPlan::Approximate`]. So no call pays for tries that are
+/// unlikely to succeed, and what calls do stays a property of the problem. A group
+/// solved in steps is not one of them: whether its later steps succeed depends on the
+/// values that a call draws first, and those keep their order.
+fn probe(
+    call: &Call,
+    choices: &[Choice],
+    narrowed: &Narrowed,
+    first: &First,
+    groups: &mut [GroupPlan],
+    buffer: &mut [Option<u64>],
+) {
+    let model = call.model;
+    let mut solution = call.known_values();
+    let mut stream = SplitMix64(PROBE_SEED);
+    for plan in groups {
+        let GroupPlan::Split(_, group) = plan else {
+            continue;
+        };
+        let group = group.clone();
+        let mut drawing = Drawing {
+            model,
+            heights: call.heights,
+            approximate: false,
+            first: Some((narrowed, first)),
+            choose: Uniform::new(&mut stream),
+            work: Budget::probe(PROBE_LIMIT),
+            buffer,
+            solution: &mut solution,
+        };
+        if drawing.planned_group(narrowed, plan, choices) != Drawn::OutOfWork {
+            continue;
+        }
+        let mut budget = Budget::new(GUIDED_FIRST_LIMIT);
+        let choose = &mut drawing.choose;
+        let descents = guided::draw(model, narrowed, &group.variables, &mut budget, choose);
+        *plan = GroupPlan::Approximate(group, descents.is_some());
     }
 }
 

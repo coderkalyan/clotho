@@ -197,3 +197,29 @@ fn a_narrow_band_is_drawn_near_uniform() {
         );
     }
 }
+
+/// Preparing finds that exact tries do not succeed for the regions, so a call takes
+/// no words for tries, only for its guided draw: far fewer than the thousands of
+/// tries within its limit of work would.
+#[test]
+fn no_call_tries_what_preparing_could_not_draw() {
+    let model = regions();
+    let values = vec![Value::Random; model.variables().len()];
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut stream = SplitMix64(1);
+    let mut words = 0u32;
+    let mut random = || {
+        words += 1;
+        stream.next()
+    };
+    for _ in 0..5 {
+        let solution = solver.solve(request, &mut random).expect("a solution");
+        assert!(solution.expect("there are solutions").approximate);
+    }
+    assert!(words / 5 < 2_000, "{} words a call", words / 5);
+}
