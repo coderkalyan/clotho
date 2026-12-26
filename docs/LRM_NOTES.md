@@ -4708,6 +4708,10 @@ Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReade
   is one too. Only `&&`, `||`, a false left side of `->`, and the unselected arm of `?:` discard
   it. An error that follows from state alone fails `randomize()` with a run-time error; one that
   depends on random values only excludes those values (18.3, 18.5.12, 11.3.5, 11.4.3, 7.4.5).
+- A read of an element with an invalid index is an error in a constraint, not the Table 7-1
+  value (7.4.5): 18.5.12 names out-of-bounds indices among the errors that guards avoid, and 18.3
+  rules out x. `&&` and `||` discard it in either operand order, as Figure 18-3 gives for an
+  error operand after a deciding one (Inferred).
 - The condition of `->` or `?:` must have a value: an error in it is an error of the whole
   construct, whatever the body is (18.5.12, 11.4.7). So `a -> b` differs from `!a || b` when `a`
   is an error.
