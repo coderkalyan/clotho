@@ -36,6 +36,9 @@ pub(crate) struct Scratch {
     pub(crate) buffer: Vec<Option<u64>>,
     /// What settling gives each expression.
     pub(crate) states: Vec<Value>,
+    /// The values of the variables while preparing draws, at their numbers. Only
+    /// those of the component being prepared mean something.
+    solution: Vec<u64>,
 }
 
 /// The joint probabilities that [`Drawing::table`] fits for linked distributions: the
@@ -96,33 +99,21 @@ impl FirstStep {
         }
     }
 
-    /// The work that the items and the table took.
-    fn work(&self) -> u64 {
-        match self {
-            FirstStep::Items(_, items) => items.iter().map(|item| item.work).sum(),
-            FirstStep::Table(_, _, work) => *work,
-            FirstStep::None | FirstStep::Plan(..) => 0,
-        }
-    }
-
     /// Fills in the first step of each group that is solved in steps.
     fn prepare(
         call: &Call,
         choices: &[Choice],
         narrowed: &Narrowed,
         groups: &mut [GroupPlan],
-        buffer: &mut Vec<Option<u64>>,
+        buffer: &mut [Option<u64>],
+        solution: &mut [u64],
         splitting: &mut Budget,
     ) {
         let model = call.model;
-        if buffer.len() < model.nodes().len() {
-            buffer.resize(model.nodes().len(), None);
-        }
-        // A component of many has its values copied only if it has a use for them.
         if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Stepped(..))) {
             return;
         }
-        let mut solution = call.known_values();
+        call.write_known(solution);
         let mut drawing = Drawing {
             model,
             heights: call.heights,
@@ -130,7 +121,7 @@ impl FirstStep {
             choose: (),
             work: Budget::new(DRAW_LIMIT),
             buffer,
-            solution: &mut solution,
+            solution,
         };
         for plan in groups {
             let GroupPlan::Stepped(group, first) = plan else {
@@ -142,7 +133,10 @@ impl FirstStep {
                 if let Some(plan) = Plan::new(model, narrowed, &checks) {
                     // A step with no later one is drawn as a group of one step.
                     let split = (!rest.is_empty())
-                        .then(|| steps::split_first(model, narrowed, &checks, &plan, splitting))
+                        .then(|| {
+                            let buffers = (&mut *drawing.buffer, &mut *drawing.solution);
+                            steps::split_first(model, narrowed, &checks, &plan, splitting, buffers)
+                        })
                         .flatten();
                     *first = FirstStep::Plan(Box::new(plan), split.map(Box::new));
                 }
@@ -601,6 +595,30 @@ pub(crate) enum GroupPlan {
     Approximate(Group, bool),
 }
 
+impl GroupPlan {
+    /// What is held beside the narrowed problem and the places for values, as
+    /// [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it. The work that finding
+    /// this took leaves nothing behind.
+    fn size(&self) -> usize {
+        match self {
+            GroupPlan::Plain(plan, _) => plan.size(),
+            GroupPlan::Split(split, _) => split.size(),
+            GroupPlan::Weighted(_, items) => items.len(),
+            GroupPlan::Approximate(..) => 0,
+            GroupPlan::Stepped(_, first) => match first {
+                FirstStep::None => 0,
+                FirstStep::Items(_, items) => items.len(),
+                FirstStep::Table(_, table, _) => {
+                    table.as_ref().map_or(0, |(tuples, _)| tuples.len())
+                }
+                FirstStep::Plan(plan, split) => {
+                    plan.size() + split.as_ref().map_or(0, |split| split.size())
+                }
+            },
+        }
+    }
+}
+
 /// Prepares a component for a call with these values and `heights`. What is random in
 /// it comes from streams of its own, never from the caller's.
 pub(crate) fn prepare(
@@ -627,6 +645,7 @@ pub(crate) fn prepare(
                 model,
                 request,
                 heights,
+                within: &component.within,
             };
             Ready::narrow(&call, component, open, scratch)
         }
@@ -640,17 +659,13 @@ impl Prepared {
         let Prepared::Ready(open) = self else {
             return 2;
         };
-        let first = open.groups.iter().map(|group| match group {
-            GroupPlan::Stepped(_, first) => first.work(),
-            _ => 0,
-        });
-        let work = (open.work + first.sum::<u64>()) / 8;
         // What a call adds later is counted now, as the largest it can get.
         let places = open.groups.iter().map(|group| match group {
             GroupPlan::Stepped(_, first) => first.places(),
             _ => 0,
         });
-        2 + (1 + places.sum::<usize>()) * open.narrowed.len() + work as usize
+        let held = open.groups.iter().map(GroupPlan::size);
+        2 + (1 + places.sum::<usize>()) * open.narrowed.len() + held.sum::<usize>()
     }
 }
 
@@ -659,19 +674,23 @@ struct Call<'a> {
     model: &'a Model,
     request: Request<'a>,
     heights: &'a [usize],
+    /// The expressions of the component.
+    within: &'a [Expr],
 }
 
 impl Call<'_> {
-    /// The known values of the call at their variables' numbers, which weights can
-    /// read, and 0 for the others.
-    fn known_values(&self) -> Vec<u64> {
-        let values = self.request.values.iter();
-        values
-            .map(|&value| match value {
-                Value::Known(value) => value,
-                Value::Random | Value::Error => 0,
-            })
-            .collect()
+    /// Writes into `solution`, at the numbers of the component's variables, their
+    /// known values, which weights can read, and 0 for the others. It takes no time
+    /// in proportion to the rest of the model, which may have many components.
+    fn write_known(&self, solution: &mut [u64]) {
+        for &expr in self.within {
+            if let Node::Variable(number) = *self.model.node(expr) {
+                solution[number] = match self.request.values[number] {
+                    Value::Known(value) => value,
+                    Value::Random | Value::Error => 0,
+                };
+            }
+        }
     }
 }
 
@@ -737,8 +756,16 @@ impl Ready {
             })
             .collect();
         let groups = narrowed.groups(model);
-        // The groups share the work of splitting, in their order.
+        // Each group has an equal share of the work of splitting that is left when its
+        // turn comes, so that the first ones cannot leave the others none.
+        let mut waiting = groups.iter().filter(|g| !g.unsettled.is_empty()).count() as u64;
         let mut splitting = Budget::new(SPLIT_LIMIT);
+        if scratch.buffer.len() < model.nodes().len() {
+            scratch.buffer.resize(model.nodes().len(), None);
+        }
+        if scratch.solution.len() < model.variables().len() {
+            scratch.solution.resize(model.variables().len(), 0);
+        }
         let groups: Option<Vec<GroupPlan>> = (groups.into_iter())
             .map(|group| {
                 if let Some(kept) = weighted_alone(model, &narrowed, &choices, &group) {
@@ -748,7 +775,12 @@ impl Ready {
                 {
                     Some(GroupPlan::Stepped(group, FirstStep::None))
                 } else {
-                    plain(model, &narrowed, group, &mut splitting)
+                    let buffers = (&mut scratch.buffer[..], &mut scratch.solution[..]);
+                    let share = SPLIT_LIMIT.saturating_sub(splitting.used()) / waiting.max(1);
+                    waiting = waiting.saturating_sub(u64::from(!group.unsettled.is_empty()));
+                    splitting.share(share, |budget| {
+                        plain(model, &narrowed, group, budget, buffers)
+                    })
                 }
             })
             .collect();
@@ -763,9 +795,17 @@ impl Ready {
             &narrowed,
             &mut groups,
             buffer,
+            &mut scratch.solution,
             &mut splitting,
         );
-        probe(call, &choices, &narrowed, &mut groups, buffer);
+        probe(
+            call,
+            &choices,
+            &narrowed,
+            &mut groups,
+            buffer,
+            &mut scratch.solution,
+        );
         Prepared::Ready(Box::new(Ready {
             work: work.used() + splitting.used(),
             decided,
@@ -788,13 +828,13 @@ fn probe(
     narrowed: &Narrowed,
     groups: &mut [GroupPlan],
     buffer: &mut [Option<u64>],
+    solution: &mut [u64],
 ) {
-    // A component of many has its values copied only if it has a use for them.
     if !(groups.iter()).any(|plan| matches!(plan, GroupPlan::Split(..))) {
         return;
     }
     let model = call.model;
-    let mut solution = call.known_values();
+    call.write_known(solution);
     let mut stream = SplitMix64(PROBE_SEED);
     for plan in groups {
         let GroupPlan::Split(_, group) = plan else {
@@ -808,7 +848,7 @@ fn probe(
             choose: Uniform::new(&mut stream),
             work: Budget::probe(PROBE_LIMIT),
             buffer,
-            solution: &mut solution,
+            solution: &mut *solution,
         };
         if drawing.planned_group(narrowed, plan, choices) != Drawn::OutOfWork {
             continue;
@@ -827,13 +867,23 @@ fn plain(
     narrowed: &Narrowed,
     group: Group,
     splitting: &mut Budget,
+    buffers: (&mut [Option<u64>], &mut [u64]),
 ) -> Option<GroupPlan> {
     let plan = Plan::new(model, narrowed, &group)?;
     // Without a check, a try that misses has no box that would miss less.
     if group.unsettled.is_empty() {
         return Some(GroupPlan::Plain(plan, group));
     }
-    match Split::of(model, narrowed, &group, &plan, splitting, groups_of_box) {
+    let outcome = Split::of(
+        model,
+        narrowed,
+        &group,
+        &plan,
+        splitting,
+        groups_of_box,
+        buffers,
+    );
+    match outcome {
         Outcome::Keep => Some(GroupPlan::Plain(plan, group)),
         Outcome::Split(split) => Some(GroupPlan::Split(Box::new(split), group)),
         Outcome::NoSolution => None,

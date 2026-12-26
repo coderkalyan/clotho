@@ -44,6 +44,11 @@ struct Member {
 }
 
 impl Unique {
+    /// The number of operands.
+    pub(super) fn len(&self) -> usize {
+        self.members.len()
+    }
+
     /// The step for these variables with their sets. `None`: they cannot all differ.
     pub(super) fn new(mut variables: Vec<(Expr, Parts)>) -> Option<Unique> {
         variables.sort_by_key(|(variable, parts)| (count_of(parts), variable.index()));
@@ -319,6 +324,11 @@ pub(super) struct Chain {
 }
 
 impl Chain {
+    /// The number of variables.
+    pub(super) fn len(&self) -> usize {
+        self.terms.len()
+    }
+
     /// The steps for the `variables` of a chain, each with its set and whether the
     /// link to the next one is strict, for values of at most `max` that are keys
     /// after `flip`, each with the positions of its variables.

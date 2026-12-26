@@ -17,6 +17,12 @@
 //! them solved after the expression, the distribution only says which values are
 //! legal, unless the value of the expression fixes them.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
+use smallvec::SmallVec;
+
+use crate::evaluate::evaluate;
 use crate::model::{ConstraintId, Expr, Model, Node, Weighted};
 use crate::request::{Request, Value};
 use crate::set::{Range, bit_ranges, gaps};
@@ -206,14 +212,44 @@ pub(crate) fn variables_below(model: &Model, exprs: &[Expr]) -> Vec<usize> {
 }
 
 /// The value of `expr` when the variables have the values of `solution`, except for
-/// the expressions of which `decided` has it.
+/// the expressions of which `decided` has it. Takes time in proportion to what `expr`
+/// reads, however large the model is.
 pub(crate) fn value_with(
     model: &Model,
     expr: Expr,
     solution: &[u64],
     decided: impl Fn(Expr) -> Option<Option<u64>>,
 ) -> Option<u64> {
-    model.values_up_to(expr.index() + 1, solution, decided)[expr.index()]
+    if let Some(value) = decided(expr) {
+        return value;
+    }
+    // What `expr` reads, up to the expressions that are decided.
+    let mut read = BTreeMap::new();
+    let mut pending: SmallVec<[Expr; 8]> = SmallVec::from_slice(&[expr]);
+    while let Some(at) = pending.pop() {
+        if let Entry::Vacant(entry) = read.entry(at.index()) {
+            let value = decided(at);
+            if value.is_none() {
+                pending.extend(model.node(at).operands());
+            }
+            entry.insert(value);
+        }
+    }
+    // Operands come before their users, so one pass upward evaluates them all.
+    let mut values: Vec<(usize, Option<u64>)> = Vec::with_capacity(read.len());
+    for (index, known) in read {
+        let value = known.unwrap_or_else(|| {
+            let (node, width) = &model.nodes()[index];
+            let operand = |operand: Expr| {
+                let at = values.binary_search_by_key(&operand.index(), |&(index, _)| index);
+                let (_, value) = values[at.expect("an operand is below its user")];
+                (model.width(operand), value)
+            };
+            evaluate(node, *width, solution, operand)
+        });
+        values.push((index, value));
+    }
+    values.last().expect("`expr` itself").1
 }
 
 #[cfg(test)]

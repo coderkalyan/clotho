@@ -33,6 +33,7 @@
 //! Splitting can stop at any point, as every tree is a sampler with these properties.
 
 use std::cmp::Reverse;
+use std::sync::Arc;
 
 use smallvec::SmallVec;
 
@@ -46,13 +47,14 @@ use crate::rules::Domain;
 use crate::search::keep_of;
 use crate::set::Set;
 
-/// The work of tries of the unsplit plan without [`HITS`] hits after which it is
-/// split: a sixteenth of what the split may cost, so that trying the plan adds little
-/// to a split and a plan that is kept hits every `SPLIT_LIMIT / 64` units or so.
+/// The most work of the tries of the unsplit plan that decide whether to split it: a
+/// sixteenth of what splitting may cost, and at most a quarter of what this group has
+/// for it, so that trying the plan adds little to a split.
 const TRIGGER: u64 = SPLIT_LIMIT / 16;
 
-/// Splitting stops once [`HITS`] of at most [`TRIALS`] tries in a row hit, as does
-/// the trial of the unsplit plan.
+/// A plan is kept if [`HITS`] tries of it hit within the work of the trial, or else at
+/// least [`HITS`] of [`TRIALS`] of those made. Splitting stops once that many of at
+/// most [`TRIALS`] tries in a row hit.
 const HITS: u32 = 4;
 const TRIALS: u32 = 16;
 
@@ -95,8 +97,9 @@ struct Branch {
 enum Kind {
     Leaf {
         plan: Box<Plan>,
-        /// The box, while splitting.
-        open: Option<Box<(Narrowed, Group)>>,
+        /// The box, which the groups of one box share, and the leaf's group, while
+        /// splitting.
+        open: Option<Box<(Arc<Narrowed>, Group)>>,
     },
     Or {
         children: SmallVec<[usize; 2]>,
@@ -123,15 +126,6 @@ pub(crate) struct Split {
     parts: Vec<Part>,
 }
 
-/// Why a try missed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Miss {
-    /// The plan of this part did.
-    Leaf(usize),
-    /// An or node of which no child has a solution.
-    Empty,
-}
-
 fn number(model: &Model, variable: Expr) -> usize {
     let Node::Variable(number) = *model.node(variable) else {
         unreachable!("a group holds variables");
@@ -143,6 +137,10 @@ impl Split {
     /// Splits `group`, of which `plan` is the plan, if tries of the plan hit too
     /// rarely; `groups_of` gives the groups of its boxes. All that it does is spent
     /// from `work`.
+    ///
+    /// Tries write `buffer`, one value per expression of the model, and `solution`,
+    /// one per variable. They are given so that splitting each of many groups takes
+    /// no time in proportion to the model.
     pub(crate) fn of(
         model: &Model,
         narrowed: &Narrowed,
@@ -150,29 +148,31 @@ impl Split {
         plan: &Plan,
         work: &mut Budget,
         groups_of: GroupsOfBox,
+        (buffer, solution): (&mut [Option<u64>], &mut [u64]),
     ) -> Outcome {
-        let mut buffer = vec![None; model.nodes().len()];
         let mut stream = SplitMix64(SEED);
         let mut choose = Uniform::new(&mut stream);
+        // A plan too costly for the trial to tell anything is kept: splitting it
+        // would take from the draws what its own tries need.
+        let tries = TRIGGER.min(work.left() / 4) / plan.cost().max(1);
+        if tries < u64::from(HITS) {
+            return Outcome::Keep;
+        }
         let mut hits = 0;
-        let mut spent = 0;
-        while spent < TRIGGER {
-            if work.is_spent() {
-                return Outcome::Keep;
-            }
-            spent += plan.cost();
+        for _ in 0..tries {
             work.spend(plan.cost());
-            hits += u32::from(plan.attempt(model, &mut buffer, &mut choose));
+            hits += u32::from(plan.attempt(model, buffer, &mut choose));
             if hits == HITS {
                 return Outcome::Keep;
             }
+        }
+        if u64::from(hits) * u64::from(TRIALS) >= tries * u64::from(HITS) {
+            return Outcome::Keep;
         }
 
         let mut splitter = Splitter::new(model, narrowed, group, plan.clone());
         splitter.groups_of = groups_of;
         let plain = splitter.split.parts[0].weight;
-        // Every variable of the model has a number below the number of expressions.
-        let mut solution = vec![0; model.nodes().len()];
         let (mut hits, mut trials) = (0, 0);
         while hits < HITS && !work.is_spent() {
             if splitter.split.parts[0].weight == Weight::default() {
@@ -183,10 +183,9 @@ impl Split {
             }
             trials += 1;
             let split = &splitter.split;
-            match split.attempt(model, &mut buffer, &mut choose, &mut solution, work) {
+            match split.attempt(model, buffer, &mut choose, solution, work) {
                 Ok(()) => hits += 1,
-                Err(Miss::Leaf(leaf)) => splitter.split_leaf(leaf, work),
-                Err(Miss::Empty) => {}
+                Err(leaf) => splitter.split_leaf(leaf, work),
             }
         }
         let weight = splitter.split.parts[0].weight;
@@ -199,9 +198,20 @@ impl Split {
         }
     }
 
+    /// What the split holds, as [`Plan::size`] counts it.
+    pub(crate) fn size(&self) -> usize {
+        let parts = self.parts.iter().map(|part| match &part.kind {
+            Kind::Leaf { plan, .. } => 1 + plan.size(),
+            Kind::Or { branches, .. } => 1 + branches.len(),
+            Kind::And { fixed, children } => 1 + fixed.len() + children.len(),
+        });
+        parts.sum()
+    }
+
     /// One try. On success, `solution` has the value of each variable of the group at
     /// its number. The `model` is the one the split was made for. Spends what the try
-    /// costs, which depends on the parts it goes through.
+    /// costs, which depends on the parts it goes through. A try that misses gives the
+    /// part whose plan did.
     pub(crate) fn attempt(
         &self,
         model: &Model,
@@ -209,7 +219,7 @@ impl Split {
         choose: &mut impl Choose,
         solution: &mut [u64],
         work: &mut Budget,
-    ) -> Result<(), Miss> {
+    ) -> Result<(), usize> {
         // The parts still to be tried.
         let mut pending: SmallVec<[usize; 16]> = SmallVec::from_slice(&[0]);
         while let Some(at) = pending.pop() {
@@ -219,16 +229,16 @@ impl Split {
                 Kind::Leaf { plan, .. } => {
                     work.spend(plan.cost());
                     if !plan.attempt(model, buffer, choose) {
-                        return Err(Miss::Leaf(at));
+                        return Err(at);
                     }
                     for (&variable, value) in plan.variables().iter().zip(plan.values(buffer)) {
                         solution[number(model, variable)] = value;
                     }
                 }
                 Kind::Or { branches, .. } => {
-                    let Some(last) = branches.last() else {
-                        return Err(Miss::Empty);
-                    };
+                    // A child without solutions has no branch, and a root without
+                    // any is not tried.
+                    let last = branches.last().expect("a node with a solution");
                     let unit = choose.below_wide(last.end);
                     let branch = branches[branches.partition_point(|branch| branch.end <= unit)];
                     pending.push(branch.node);
@@ -263,7 +273,7 @@ impl<'a> Splitter<'a> {
             parents: Vec::new(),
             groups_of: groups_of_box,
         };
-        let open = Some(Box::new((narrowed.clone(), group.clone())));
+        let open = Some(Box::new((Arc::new(narrowed.clone()), group.clone())));
         let plan = Box::new(plan);
         splitter.add(0, Kind::Leaf { plan, open });
         splitter.weigh(0);
@@ -357,14 +367,14 @@ impl<'a> Splitter<'a> {
             // Copying the box and finding its groups take time in proportion to it,
             // whatever the rules that run.
             work.spend(narrowed.len() as u64);
-            let mut next = narrowed.clone();
+            let mut next = Narrowed::clone(narrowed);
             next.require(model, variable, &half, work)?;
             Some(next)
         });
         let variables = group.variables.clone();
         let mut children = SmallVec::new();
         for next in boxes.into_iter().flatten() {
-            children.extend(self.part_of_box(at, &next, &variables, work));
+            children.extend(self.part_of_box(at, next, &variables, work));
         }
         self.split.parts[at].kind = Kind::Or {
             children,
@@ -387,21 +397,24 @@ impl<'a> Splitter<'a> {
     fn part_of_box(
         &mut self,
         parent: usize,
-        next: &Narrowed,
+        next: Narrowed,
         variables: &[Expr],
         work: &mut Budget,
     ) -> Option<usize> {
         let model = self.model;
-        let groups = (self.groups_of)(model, next, variables);
-        let fixed: Vec<(usize, u64)> = variables
-            .iter()
+        let next = Arc::new(next);
+        let groups = (self.groups_of)(model, &next, variables);
+        let fixed: Vec<(usize, u64)> = (variables.iter())
             .filter_map(|&v| Some((number(model, v), next.decided(v)??)))
             .collect();
+        // A variable that the box lost would not be drawn.
+        let drawn: usize = groups.iter().map(|group| group.variables.len()).sum();
+        assert_eq!(fixed.len() + drawn, variables.len(), "a box lost variables");
         let mut plans = Vec::with_capacity(groups.len());
         for group in groups {
-            let plan = Plan::new(model, next, &group)?;
-            work.spend(1 + group.evaluated.len() as u64);
-            let open = Some(Box::new((next.clone(), group)));
+            let plan = Plan::new(model, &next, &group)?;
+            work.spend(1 + group.evaluated.len() as u64 + plan.building_cost());
+            let open = Some(Box::new((Arc::clone(&next), group)));
             let plan = Box::new(plan);
             plans.push(Kind::Leaf { plan, open });
         }
@@ -480,4 +493,4 @@ impl<'a> Splitter<'a> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -6,7 +6,9 @@
 use crate::reference::settle;
 use crate::settle::Open;
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use super::*;
 use crate::budget::SPLIT_LIMIT;
@@ -14,7 +16,8 @@ use crate::model::{Model, ModelBuilder};
 use crate::plan::tests::{check_tree, walk};
 use crate::plan::weight::{product, round};
 use crate::reference::{Problem, for_seeds, group_solutions, require};
-use crate::request::{Request, Value};
+use crate::request::{Part, Request, Value};
+use crate::solver::Solver;
 use crate::width::Width;
 
 fn width(bits: u32) -> Width {
@@ -259,6 +262,8 @@ fn split_of(model: &Model, limit: u64) -> (Narrowed, Group, Plan, Outcome) {
     let narrowed = narrow_random(model).expect("narrowing proves nothing");
     let group = narrowed.groups(model).swap_remove(0);
     let plan = Plan::new(model, &narrowed, &group).expect("values to draw");
+    let mut buffer = vec![None; model.nodes().len()];
+    let mut solution = vec![0; model.variables().len()];
     let outcome = Split::of(
         model,
         &narrowed,
@@ -266,6 +271,7 @@ fn split_of(model: &Model, limit: u64) -> (Narrowed, Group, Plan, Outcome) {
         &plan,
         &mut Budget::new(limit),
         groups_of_box,
+        (&mut buffer, &mut solution),
     );
     (narrowed, group, plan, outcome)
 }
@@ -453,4 +459,87 @@ fn a_variable_with_few_values_is_split_first() {
         .filter(|_| attempt(&model, &group, &split, &mut choose).is_some())
         .count();
     assert!(hits > 100, "{hits}");
+}
+
+/// `count` ranges, one somewhere in each of as many equal parts of 32 bits.
+fn scattered(random: &mut SplitMix64, count: u64) -> Vec<RangeInclusive<u64>> {
+    let part = (1u64 << 32) / count;
+    let ranges = (0..count).map(|at| {
+        let low = at * part + random.next() % (part / 2);
+        low..=low + random.next() % (part / 2)
+    });
+    ranges.collect()
+}
+
+/// `(c ? x : y) <= k` and `(x * d)[14:0] == r`, with `x` and `y` in more ranges than a
+/// set has, so that a box of a split can know less about an expression than the group
+/// did. Every other seed also has `x < 2^31 -> d < 10` and `x < 2^31 -> d > 20`, which
+/// no `x < 2^31` satisfies.
+pub(crate) fn many_ranges(seed: u64) -> Model {
+    let mut random = SplitMix64(seed);
+    let mut m = ModelBuilder::new();
+    let c = m.variable(width(1)).expr();
+    let y = scattered(&mut random, 50 + seed / 2 % 20);
+    let y = m.variable_in(width(32), &y).expr();
+    let x = scattered(&mut random, 40 + seed / 2 % 20);
+    let x = m.variable_in(width(32), &x).expr();
+    let d = m.variable(width(8)).expr();
+    let either = m.select(c, x, y);
+    let most = m.constant(width(32), 0xffff_fff6);
+    let below = m.less_equal(either, most);
+    require(&mut m, below);
+    let wide = m.zero_extend(d, width(32));
+    let product = m.multiply(x, wide);
+    let low = m.truncate(product, width(15));
+    let residue = m.constant(width(15), 5);
+    let equal = m.equal(low, residue);
+    require(&mut m, equal);
+    if seed % 2 == 1 {
+        let half = m.constant(width(32), 1 << 31);
+        let small = m.less(x, half);
+        let [ten, twenty] = [10, 20].map(|value| m.constant(width(8), value));
+        let under = m.less(d, ten);
+        let over = m.less(twenty, d);
+        for says in [under, over] {
+            let implies = m.implies(small, says);
+            require(&mut m, implies);
+        }
+    }
+    m.finish()
+}
+
+/// Every variable of a box is drawn, whatever its narrowing joins, in splitting and
+/// in searching. Where no implication rules it out, exact draws take `x` from both
+/// halves of its range.
+#[test]
+fn a_box_of_sets_of_many_ranges_keeps_its_variables() {
+    // The exact solutions of the even seeds with `x` below 2^31, and all of them.
+    let (low, all) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    for_seeds(0..200, |seed| {
+        let model = many_ranges(seed);
+        let mut solver = Solver::new();
+        let id = solver.add(model.clone());
+        let values = vec![Value::Random; model.variables().len()];
+        let enabled = vec![true; model.blocks()];
+        let part = Part {
+            model: id,
+            values: &values,
+            enabled: &enabled,
+            links: &[],
+        };
+        let mut random = SplitMix64(seed);
+        for _ in 0..4 {
+            let solution = solver.solve(&[part], &mut || random.next());
+            if let Ok(Some(solution)) = solution {
+                assert!(model.accepts(&solution), "seed {seed}: {:?}", &*solution);
+                // A draw that gives up takes what a search finds, mostly low values.
+                if seed % 2 == 0 && !solution.approximate.any() {
+                    low.fetch_add(usize::from(solution[2] < 1 << 31), Relaxed);
+                    all.fetch_add(1, Relaxed);
+                }
+            }
+        }
+    });
+    let (low, all) = (low.into_inner(), all.into_inner());
+    assert!(low > all / 4 && low < all - all / 4, "{low} of {all}");
 }

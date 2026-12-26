@@ -6,9 +6,11 @@
 use crate::reference::settle;
 use crate::settle::Open;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use super::*;
 use crate::model::{Expr, Model, ModelBuilder, Node};
+use crate::plan::split::tests::many_ranges;
 use crate::reference::{
     Answer, One, Problem, SplitMix64, answer, combinations, evaluate_all, for_seeds,
     group_solutions, operands, require, variable_number,
@@ -772,4 +774,62 @@ fn large_sets_of_comparisons_are_searched_quickly() {
     };
     let mut work = Budget::new(1);
     assert!(Narrowed::new(&model, &values, &constraints, &mut work).is_none());
+}
+
+/// Narrowing a variable's set further, again and again: every domain is within the one
+/// before, and every group within a group of before, with sets of more ranges than a
+/// set keeps, where rules are not monotone.
+#[test]
+fn boxes_of_sets_of_many_ranges_stay_within_their_parents() {
+    let shrunk = AtomicUsize::new(0);
+    for_seeds(0..200, |seed| {
+        let model = many_ranges(seed);
+        let Some(root) = narrow_random(&model) else {
+            return;
+        };
+        let mut random = SplitMix64(seed);
+        let mut state = root.clone();
+        for _ in 0..100 {
+            let groups = state.groups(&model);
+            let variables: Vec<Expr> = groups.iter().flat_map(|g| &g.variables).copied().collect();
+            if variables.is_empty() {
+                state = root.clone();
+                continue;
+            }
+            let variable = variables[(random.next() % variables.len() as u64) as usize];
+            let set = &state.domain(variable).values;
+            let (low, high) = (set.min().expect("a value"), set.max().expect("a value"));
+            let middle = low + (high - low) / 2;
+            let (low, high) = match random.next() % 2 {
+                0 => (low, middle),
+                _ => (middle + 1, high),
+            };
+            let width = model.width(variable);
+            let half = Domain::defined(set.intersect(&Set::range(width, low, high)));
+            let mut next = state.clone();
+            if next
+                .require(&model, variable, &half, &mut Budget::default())
+                .is_none()
+            {
+                state = root.clone();
+                continue;
+            }
+            for (child, parent) in next.domains.iter().zip(&state.domains) {
+                assert!(child.is_subset(parent), "seed {seed}: {child:?} {parent:?}");
+            }
+            for group in next.groups(&model) {
+                let within = |parent: &Group| {
+                    let has = |v: &Expr| parent.variables.contains(v);
+                    group.variables.iter().all(has)
+                };
+                assert!(
+                    groups.iter().any(within),
+                    "seed {seed}: {group:?} of {groups:?}"
+                );
+            }
+            shrunk.fetch_add(1, Relaxed);
+            state = next;
+        }
+    });
+    assert!(shrunk.into_inner() > 1000);
 }

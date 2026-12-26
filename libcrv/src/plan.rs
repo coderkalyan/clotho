@@ -122,6 +122,12 @@ impl Plan {
         Some(builder.order(computations))
     }
 
+    /// What the plan holds, in units of about one expression, as
+    /// [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it.
+    pub(crate) fn size(&self) -> usize {
+        self.variables.len() + self.constants.len() + self.steps.len()
+    }
+
     /// The variables of the group, in the order of [`values`](Self::values).
     pub(crate) fn variables(&self) -> &[Expr] {
         &self.variables
@@ -201,6 +207,21 @@ impl Plan {
     /// written. It is the same for every try, whatever the outcome.
     pub(crate) fn cost(&self) -> u64 {
         self.cost
+    }
+
+    /// What making the plan took beyond a pass over its group, in units of work: the
+    /// factors of a chain take time quadratic in its length, and `unique` sorts its
+    /// operands.
+    pub(crate) fn building_cost(&self) -> u64 {
+        let direct = self.steps.iter().map(|step| match step {
+            Step::Chain(chain) => {
+                let length = chain.len() as u64;
+                length.saturating_mul(length) / 4
+            }
+            Step::Unique(unique) => unique.len() as u64,
+            _ => 0,
+        });
+        direct.sum()
     }
 
     /// The number of steps that write several variables.
