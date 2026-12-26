@@ -258,7 +258,7 @@ bug "random_variables_and_randomize/rand_mode_handle_element" #564 `rand_mode` a
 bug "random_variables_and_randomize/rand_mode_handle_shared" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
 bug "random_generation_and_stability/range_named_arguments" #383 legal code rejected
-bug "random_generation_and_stability/scope_local_qualifier" #383 legal code rejected, and TODO: Inline constraints
+refused "random_generation_and_stability/scope_local_qualifier" TODO: Inline constraints
 bug "random_generation_and_stability/static_initializer" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_process_per_instance" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_object" #571 no initialization RNG per instance
@@ -1970,3 +1970,4 @@ refused "formatted_input/plusargs_string_variable" #87 the search string has to 
 refused "formatted_input/scan_format_variable" #87 the format has to be a literal
 refused "constraint_blocks/arguments" TODO: randomize(x) naming a non-rand property
 refused "constraint_blocks/inactive_element" TODO: rand_mode() on a subelement
+bug "constraint_blocks/handle_to_object_of_call" TODO: Constraints across objects

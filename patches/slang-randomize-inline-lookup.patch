@@ -1,0 +1,257 @@
+Names in an inline constraint block, `randomize() with` (IEEE 1800-2023 18.7).
+
+A name bound in the object is a member access on a variable that stands for the
+object (RandomizeCallInfo::objectVar), so that it can be told from a property of
+the same class that the caller names. `this` and `super` are those of the object,
+wherever the call is. A name that does not resolve in the object as a whole, or
+only through a member that the caller may not access, is the caller's; a listed
+name that the object lacks is an error. `local::` is accepted in the block of
+std::randomize. An operand of `==` in a block is not tried as an interface name,
+which crashed on `super.x`. A member of `unique` need not be random (18.5.4).
+
+--- a/include/slang/ast/ASTContext.h
++++ b/include/slang/ast/ASTContext.h
+@@ -285,6 +285,10 @@
+         /// the the class handle symbol.
+         const Symbol* thisVar = nullptr;
+ 
++        /// The object being randomized, as a variable: a name bound in the object is a
++        /// member access on it.
++        const Symbol* objectVar = nullptr;
++
+         /// A list of names to which class-scoped lookups are restricted.
+         /// If empty, the lookup is unrestricted and all names are first
+         /// tried in class-scope.
+--- a/include/slang/ast/expressions/CallExpression.h
++++ b/include/slang/ast/expressions/CallExpression.h
+@@ -34,6 +34,10 @@
+ 
+         /// Extra constraint restrictions that apply, if any.
+         std::span<const std::string_view> constraintRestrictions;
++
++        /// For an inline block of a class randomize call, the variable that stands for the
++        /// object in the block; null otherwise.
++        const Symbol* objectVar = nullptr;
+     };
+ 
+     /// Additional context that applies to system subroutine calls.
+--- a/source/ast/expressions/CallExpression.cpp
++++ b/source/ast/expressions/CallExpression.cpp
+@@ -16,6 +16,7 @@
+ #include "slang/ast/expressions/SelectExpressions.h"
+ #include "slang/ast/symbols/ClassSymbols.h"
+ #include "slang/ast/symbols/SubroutineSymbols.h"
++#include "slang/ast/symbols/VariableSymbols.h"
+ #include "slang/diagnostics/ConstEvalDiags.h"
+ #include "slang/diagnostics/ExpressionsDiags.h"
+ #include "slang/diagnostics/LookupDiags.h"
+@@ -586,6 +587,7 @@
+                     randInfo.constraintRestrictions = names.copy(argContext.getCompilation());
+                 }
+ 
++
+                 callInfo.extraInfo = randInfo;
+             }
+             else {
+@@ -659,6 +661,18 @@
+ 
+             auto& randInfo = std::get<2>(callInfo.extraInfo);
+             randomizeDetails.nameRestrictions = randInfo.constraintRestrictions;
++
++            // Only now, as the arguments of the call are names of properties (18.11).
++            if (randomizeDetails.classType) {
++                auto& type = randomizeDetails.classType->asSymbol().as<ClassType>();
++                auto var = compilation.emplace<VariableSymbol>("this", type.location,
++                                                               VariableLifetime::Automatic);
++                var->setType(type);
++                var->flags |= VariableFlags::Const | VariableFlags::CompilerGenerated;
++                var->setParent(*randomizeDetails.classType);
++                randomizeDetails.objectVar = var;
++                randInfo.objectVar = var;
++            }
+             randInfo.inlineConstraints = &Constraint::bind(*withClause->constraints, argContext);
+         }
+     }
+--- a/source/ast/Lookup.cpp
++++ b/source/ast/Lookup.cpp
+@@ -1669,6 +1669,45 @@
+     return lookupDownward(nameParts, name, context, LookupFlags::None, result);
+ }
+ 
++// Whether every member that `selectors` name exists and may be accessed from `scope`,
++// starting at the value `root`.
++static bool resolvesMembers(const Symbol& root, std::span<const LookupResult::Selector> selectors,
++                            const Scope& scope) {
++    const Symbol* symbol = &root;
++    while (symbol->kind == SymbolKind::TransparentMember)
++        symbol = &symbol->as<TransparentMemberSymbol>().wrapped;
++    if (!symbol->isValue())
++        return true;
++
++    const Type* type = &symbol->as<ValueSymbol>().getType().getCanonicalType();
++    for (auto& selector : selectors) {
++        auto member = std::get_if<LookupResult::MemberSelector>(&selector);
++        if (!member) {
++            if (!type->isArray())
++                return true;
++            type = &type->getArrayElementType()->getCanonicalType();
++            continue;
++        }
++
++        if (!type->isClass() && !type->isStruct() && !type->isPackedUnion() &&
++            !type->isUnpackedUnion()) {
++            return true;
++        }
++
++        const Symbol* found = type->as<Scope>().find(member->name);
++        if (!found)
++            return false;
++        while (found->kind == SymbolKind::TransparentMember)
++            found = &found->as<TransparentMemberSymbol>().wrapped;
++        if (!Lookup::isVisibleFrom(*found, scope))
++            return false;
++        if (!found->isValue())
++            return true;
++        type = &found->as<ValueSymbol>().getType().getCanonicalType();
++    }
++    return true;
++}
++
+ bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& syntax,
+                                   bitmask<LookupFlags> flags, LookupResult& result) {
+     int colonParts = 0;
+@@ -1681,16 +1720,9 @@
+     auto& details = *context.randomizeDetails;
+     auto& classScope = *details.classType;
+ 
+-    auto findSuperScope = [&]() -> const Scope& {
+-        if (details.thisVar) {
+-            auto dt = details.thisVar->getDeclaredType();
+-            SLANG_ASSERT(dt);
+-            return dt->getType().getCanonicalType().as<ClassType>();
+-        }
+-
+-        return *context.scope;
+-    };
+-
++    // A name that the object does not resolve is looked up in the caller, unless the
++    // list of the call names it.
++    bool mayFallBack = false;
+     NameComponents name = *first;
+     result.nameRange = syntax.sourceRange();
+ 
+@@ -1712,7 +1744,25 @@
+             }
+ 
+             result.found = classScope.find(name.text);
++            mayFallBack = details.nameRestrictions.empty();
++            if (!result.found && !mayFallBack) {
++                result.addDiag(*context.scope, diag::UnknownClassMember, name.range)
++                    << name.text << classScope.asSymbol().name;
++                return false;
++            }
+ 
++            // A member that the calling code may not access is not found (IEEE 1800-2023
++            // 8.18): the name is the caller's.
++            if (result.found && mayFallBack) {
++                const Symbol* member = result.found;
++                while (member->kind == SymbolKind::TransparentMember)
++                    member = &member->as<TransparentMemberSymbol>().wrapped;
++                if (!isVisibleFrom(*member, *context.scope)) {
++                    result.found = nullptr;
++                    return false;
++                }
++            }
++
+             // Warn if the same identifier is also declared as a value in an enclosing
+             // scope. This is a common source of bugs in testbench code: the programmer
+             // may expect 'y' to refer to a local variable, but inside a randomize 'with'
+@@ -1729,7 +1779,8 @@
+ 
+             break;
+         case SyntaxKind::ThisHandle:
+-            result.found = details.thisVar;
++            // In an inline block `this` is the object, wherever the call is.
++            result.found = details.objectVar;
+             if (!result.found)
+                 result.found = findThisHandle(*context.scope, flags, name.range, result);
+ 
+@@ -1738,12 +1789,12 @@
+                 // written "super.whatever".
+                 name = nameParts.back().name;
+                 nameParts.pop_back();
+-                result.found = findSuperHandle(findSuperScope(), flags, name.range, result);
++                result.found = findSuperHandle(classScope, flags, name.range, result);
+                 colonParts = 1;
+             }
+             break;
+         case SyntaxKind::SuperHandle:
+-            result.found = findSuperHandle(findSuperScope(), flags, name.range, result);
++            result.found = findSuperHandle(classScope, flags, name.range, result);
+             colonParts = 1; // pretend we used colon access to resolve class scoped name
+             break;
+         default:
+@@ -1768,6 +1819,12 @@
+     else {
+         if (!lookupDownward(nameParts, name, classContext, flags, result))
+             return false;
++
++        // A dotted name is the object's only if all of it resolves there (18.7).
++        if (mayFallBack && !resolvesMembers(*result.found, result.selectors, *context.scope)) {
++            result = {};
++            return false;
++        }
+     }
+ 
+     unwrapResult(*context.scope, result);
+@@ -2216,7 +2273,7 @@
+     auto& compilation = context.getCompilation();
+ 
+     if (firstKind == SyntaxKind::LocalScope) {
+-        if (!context.randomizeDetails || !context.randomizeDetails->classType) {
++        if (!context.randomizeDetails) {
+             result.addDiag(scope, diag::LocalNotAllowed, first.range);
+             return;
+         }
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -1101,7 +1101,17 @@
+             LookupResult result;
+             if (Lookup::withinClassRandomize(context, syntax, flags, result)) {
+                 result.reportDiags(context);
+-                return bindLookupResult(comp, result, invocation, withClause, context);
++
++                // A property found in the object is read through the object, which tells
++                // it from a property of the same class that the caller names.
++                Expression* object = nullptr;
++                auto var = context.randomizeDetails->objectVar;
++                if (var && result.found && result.found->kind == SymbolKind::ClassProperty &&
++                    result.found->as<ClassPropertySymbol>().lifetime == VariableLifetime::Automatic) {
++                    object = comp.emplace<NamedValueExpression>(var->as<ValueSymbol>(),
++                                                                result.nameRange);
++                }
++                return bindLookupResult(comp, result, invocation, withClause, context, object);
+             }
+             else if (result.hasError()) {
+                 result.reportDiags(context);
+@@ -1435,6 +1445,9 @@
+ 
+     // Try to look up that name.
+     LookupResult result;
++    if (context.randomizeDetails && !isInterfacePort)
++        return nullptr;
++
+     auto flags = isInterfacePort ? LookupFlags::IfacePortConn : LookupFlags::None;
+     Lookup::name(expr->as<NameSyntax>(), context, flags, result);
+ 
+--- a/source/ast/Constraints.cpp
++++ b/source/ast/Constraints.cpp
+@@ -449,8 +449,6 @@
+                 RandMode mode = context.getRandMode(*sym);
+                 if (mode == RandMode::RandC)
+                     context.addDiag(diag::RandCInUnique, expr.sourceRange);
+-                else if (mode == RandMode::None)
+-                    context.addDiag(diag::InvalidUniquenessExpr, expr.sourceRange);
+                 else if (!commonType)
+                     commonType = symType;
+                 else if (!commonType->isEquivalent(*symType)) {

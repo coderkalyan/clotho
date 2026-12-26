@@ -360,8 +360,8 @@ milestones its shapes fall in:
   whole integral property with one mode bit.
   - [ ] **Constraint blocks** — `solve … before`, `dist`, `soft`, `disable soft`, array
     reductions, function calls, and `randc`, dynamic-array or over-64-bit variables.
-  - [ ] **Constraints across objects** — reading a random variable through a `rand` handle, and
-    a `static rand` variable constrained by several objects of one call.
+  - [ ] **Constraints across objects** — random variables of other objects of the call, through a
+    `rand` handle or back to one (read as state), and a `static rand` constrained by several.
   - [ ] **Inline constraints** — `randomize() with { … }`, on an object and on
     `std::randomize`.
   - [ ] **`rand` dynamic arrays, queues, associative arrays and unpacked structs** — not

@@ -174,8 +174,8 @@ public:
         if (&b != scratch || !e.type->isIntegral()) {
             return std::nullopt;
         }
-        if (const std::optional<uint32_t> prop = property_of(e)) {
-            return stand_in_load(*prop, *e.type, l_.loc(e));
+        if (const std::optional<StandIn> what = random_variable(e)) {
+            return scratch->load(array_stand_in(*what, *e.type, l_.loc(e)), l_.loc(e));
         }
         if (!reads_random(e)) {
             if (fold(e)) {
@@ -205,8 +205,8 @@ public:
         if (&b != scratch) {
             return std::nullopt;
         }
-        if (const std::optional<uint32_t> prop = property_of(e)) {
-            return array_stand_in(StandIn{ .prop = *prop }, *e.type, l_.loc(e));
+        if (const std::optional<StandIn> what = random_variable(e)) {
+            return array_stand_in(*what, *e.type, l_.loc(e));
         }
         if (fixed_array(*e.type) != nullptr && !reads_random(e)) {
             return array_stand_in(StandIn{ .state = &e }, *e.type, l_.loc(e));
@@ -221,6 +221,9 @@ private:
         std::optional<Term>     term{};
         std::optional<uint32_t> prop{};
         const Expression*       state = nullptr;
+        // A random variable named through a handle, which `state` reads: it is the
+        // variable only if `same`, that the handle refers to the object, holds.
+        std::optional<Term> same{};
     };
     // One step of a select from a stand-in to what is read.
     struct Step {
@@ -310,10 +313,6 @@ private:
         return scratch->local(local, l_.lower_type(ty), l);
     }
 
-    ir::Index stand_in_load(uint32_t prop, const slang::ast::Type& ty, ir::SourceLoc l) {
-        return scratch->load(array_stand_in(StandIn{ .prop = prop }, ty, l), l);
-    }
-
     // The random variable that `e` names, if it names a whole one of this object.
     std::optional<uint32_t> property_of(const Expression& e) {
         const slang::ast::Symbol* symbol = nullptr;
@@ -329,13 +328,53 @@ private:
         return it == prop_index_.end() ? std::nullopt : std::optional(it->second);
     }
 
+    // `e` as a member access that names a random variable of the class through a handle,
+    // which can refer to the object itself (LRM 18.5.8).
+    const slang::ast::MemberAccessExpression* through_handle(const Expression& e) {
+        const auto* member = e.as_if<slang::ast::MemberAccessExpression>();
+        return member != nullptr && !property_of(e) && member->value().type->isClass() &&
+                   prop_index_.contains(&member->member)
+                 ? member
+                 : nullptr;
+    }
+
+    // The random variable that `e` names, if it names a whole one.
+    std::optional<StandIn> random_variable(const Expression& e) {
+        if (const std::optional<uint32_t> prop = property_of(e)) {
+            return StandIn{ .prop = *prop };
+        }
+        const slang::ast::MemberAccessExpression* member = through_handle(e);
+        if (member == nullptr) {
+            return std::nullopt;
+        }
+        const uint32_t prop = prop_index_.at(&member->member);
+        // A static variable is one, whatever handle names it.
+        if (!props_[prop].fields) {
+            return StandIn{ .prop = prop };
+        }
+        return StandIn{ .prop = prop, .state = &e, .same = is_object(member->value()) };
+    }
+
+    // The input that says whether `handle` refers to the object.
+    Term is_object(const Expression& handle) {
+        const Term          t      = new_variable(1);
+        const uint32_t      number = variables_ - 1;
+        const ir::SourceLoc l      = l_.loc(handle);
+        out_.open_region();
+        const ir::Index held = l_.lower_expr(handle, out_);
+        const ir::Index self = l_.implicit_this(out_, l).first;
+        put(number, out_.binary(hir::Inst::Tag::Eq, held, self, l), l);
+        out_.attempt(out_.close_region(), l);
+        return t;
+    }
+
     // Whether `e` reads a random variable of the object.
     bool reads_random(const Expression& e) {
         bool found = false;
         auto scan  = slang::ast::makeVisitor(
           [&](auto&, const slang::ast::NamedValueExpression& n) { found |= prop_index_.contains(&n.symbol); },
           [&](auto& v, const slang::ast::MemberAccessExpression& m) {
-              found |= property_of(m).has_value();
+              found |= property_of(m).has_value() || through_handle(m) != nullptr;
               const slang::ast::Symbol* base = m.value().getSymbolReference();
               const auto* handle = base != nullptr ? base->template as_if<slang::ast::ClassPropertySymbol>() : nullptr;
               const auto* prop   = m.member.template as_if<slang::ast::ClassPropertySymbol>();
@@ -911,9 +950,19 @@ private:
         }
         const uint32_t width = ty.getBitWidth();
         check_width(width, at);
-        if (what.prop) {
+        if (what.prop && !what.same) {
             return variable(*what.prop, ordinal, at);
         }
+        if (what.same) {
+            const Term own   = variable(*what.prop, ordinal, at);
+            const Term other = state_element(what, ordinal, width);
+            return { model_.select(what.same->expr, own.expr, other.expr), width };
+        }
+        return state_element(what, ordinal, width);
+    }
+
+    // The input that holds element `ordinal` of the value that `what.state` reads.
+    Term state_element(const StandIn& what, uint32_t ordinal, uint32_t width) {
         const auto [it, fresh] = state_elements_.try_emplace({ what.state, ordinal });
         if (fresh) {
             const ir::SourceLoc l = l_.loc(*what.state);
@@ -1193,15 +1242,15 @@ private:
             first += static_cast<uint32_t>(lo - array->range.lower()) * each;
             count = static_cast<uint32_t>(hi - lo + 1) * each;
         }
-        const std::optional<uint32_t> prop = property_of(*whole);
-        if (!prop && reads_random(*whole)) {
+        const std::optional<StandIn> random = random_variable(*whole);
+        if (!random && reads_random(*whole)) {
             refuse(e, "this member of unique is not supported");
         }
         const slang::ast::Type* leaf_type = ty;
         while (const auto* array = fixed_array(*leaf_type)) {
             leaf_type = &array->elementType;
         }
-        const StandIn what = prop ? StandIn{ .prop = *prop } : StandIn{ .state = whole };
+        const StandIn what = random ? *random : StandIn{ .state = whole };
         for (uint32_t k = 0; k < count; ++k) {
             out.push_back(leaf(what, *leaf_type, first + k, e));
         }

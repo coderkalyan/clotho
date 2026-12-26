@@ -176,6 +176,37 @@ TEST_CASE("constraint_mode() through a class scope on a replaced constraint is a
 }
 #endif
 
+// A handle that refers to the object names its random variables (LRM 18.5.8); to another
+// object, state variables.
+TEST_CASE("a random variable read through a handle to the object is that variable") {
+    CHECK(run_capture(R"(
+        module m;
+            class C;
+                rand bit [3:0] x, y;
+                rand bit [3:0] a[2];
+                static rand bit [3:0] s;
+                C other;
+                constraint k { y == other.x; other.x < 4; foreach (a[i]) a[i] == other.a[i]; s == 2; other.s == 2; }
+            endclass
+            initial begin
+                automatic C c = new(), d = new();
+                automatic bit failed;
+                c.other = c;
+                repeat (100) begin
+                    if (c.randomize() != 1 || c.y != c.x || c.x > 3) failed = 1;
+                end
+                $display("self %0d", failed);
+                d.x = 3;
+                d.a = '{5, 6};
+                c.other = d;
+                $display("%0d %0d %0d %0d %0d", c.randomize(), c.y, c.a[0], c.a[1], d.x);
+                c.other = null;
+                $display("%0d", c.randomize(null));
+            end
+        endmodule
+    )") == "self 0\n1 3 5 6 3\n0\n");
+}
+
 // A nonrandom part of a constraint is evaluated as an expression is: an operand or arm that
 // is not selected is not evaluated, so its index out of range is no error.
 TEST_CASE("an unselected operand inside a nonrandom part of a constraint does not fault") {
