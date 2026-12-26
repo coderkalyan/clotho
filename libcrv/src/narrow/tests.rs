@@ -3,11 +3,13 @@
 //! [`Narrowed`] against the enumeration of [`reference`](crate::reference) on random
 //! problems, and its precision on small cases.
 
+use std::sync::Mutex;
+
 use super::*;
 use crate::model::{Expr, Model, ModelBuilder, Node};
 use crate::reference::{
-    Answer, Problem, answer, combinations, evaluate_all, group_solutions, operands, require,
-    variable_number,
+    Answer, Problem, answer, combinations, evaluate_all, for_seeds, group_solutions, operands,
+    require, variable_number,
 };
 use crate::request::Value;
 use crate::settle::{Settled, settle};
@@ -191,16 +193,22 @@ fn check(problem: &Problem, limit: Option<u64>, statistics: &mut Statistics) -> 
 #[test]
 fn random_problems_keep_their_solutions() {
     const PROBLEMS: u64 = 1000;
-    let mut statistics = Statistics::default();
-    for seed in 0..PROBLEMS {
+    let total = Mutex::new(Statistics::default());
+    for_seeds(0..PROBLEMS, |seed| {
+        let mut statistics = Statistics::default();
         check(&Problem::generate(seed), None, &mut statistics);
-    }
+        let mut total = total.lock().expect("no panic with the lock held");
+        total.open += statistics.open;
+        total.proved_without_solution += statistics.proved_without_solution;
+        total.groups_to_check += statistics.groups_to_check;
+        total.several_groups += statistics.several_groups;
+    });
     let Statistics {
         open,
         proved_without_solution,
         groups_to_check,
         several_groups,
-    } = statistics;
+    } = total.into_inner().expect("no panic with the lock held");
     println!(
         "{open} open problems: {proved_without_solution} proved to have no solution, \
          {groups_to_check} with something to check, {several_groups} with several groups"

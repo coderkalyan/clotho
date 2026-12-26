@@ -38,9 +38,33 @@ impl Default for Budget {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static DIVISOR: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+/// Runs `test` with every limit of a budget made on this thread divided by `by`, so
+/// that it reaches the limits without the time that they take.
+#[cfg(test)]
+pub(crate) fn with_limits_divided(by: u64, test: impl FnOnce()) {
+    DIVISOR.set(by);
+    test();
+    DIVISOR.set(1);
+}
+
+/// A limit as the budgets of this thread have it.
+fn scaled(limit: u64) -> u64 {
+    #[cfg(test)]
+    let limit = limit / DIVISOR.get();
+    limit
+}
+
 impl Budget {
     pub(crate) fn new(limit: u64) -> Budget {
-        Budget { used: 0, limit }
+        Budget {
+            used: 0,
+            limit: scaled(limit),
+        }
     }
 
     /// The units spent so far.
@@ -67,7 +91,7 @@ impl Budget {
     /// this budget.
     pub(crate) fn share<T>(&mut self, most: u64, part: impl FnOnce(&mut Budget) -> T) -> T {
         let limit = self.limit;
-        self.limit = limit.min(self.used.saturating_add(most));
+        self.limit = limit.min(self.used.saturating_add(scaled(most)));
         let result = part(self);
         self.limit = limit;
         result

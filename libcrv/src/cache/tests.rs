@@ -3,10 +3,12 @@
 //! A solver that keeps what it can against one that keeps nothing, call by call.
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
+use crate::budget::with_limits_divided;
 use crate::join::tests::with_orderings;
 use crate::model::{DistItem, DistRange, Model, ModelBuilder, Per};
-use crate::reference::{Problem, SplitMix64, require};
+use crate::reference::{Problem, SplitMix64, for_seeds, require};
 use crate::request::{Link, ModelId, Part, Value};
 use crate::solver::{SolveError, Solver};
 use crate::width::Width;
@@ -124,8 +126,9 @@ fn id(solver: &Solvers, number: u32) -> ModelId {
 
 #[test]
 fn keeping_changes_no_call() {
-    let mut seen = Seen::default();
-    for number in 0..200 {
+    let total = Mutex::new(Seen::default());
+    for_seeds(0..200, |number| {
+        let mut seen = Seen::default();
         // Half of them with soft constraints and `disable soft`.
         let problem = if number % 2 == 0 {
             Problem::generate(number)
@@ -172,7 +175,12 @@ fn keeping_changes_no_call() {
                 solvers.call(&[part(id, &first)], seed, &mut seen, &description);
             }
         }
-    }
+        let mut total = total.lock().expect("no panic with the lock held");
+        for (kind, count) in seen.0 {
+            *total.0.entry(kind).or_default() += count;
+        }
+    });
+    let seen = total.into_inner().expect("no panic with the lock held");
     println!("{seen:?}");
     for kind in ["solved", "no solution", "invalid", "circular"] {
         assert!(
@@ -215,7 +223,7 @@ fn near_the_limit(weights: bool) -> Model {
     }
     let mut last = start;
     let one = m.constant(width(8), 1);
-    for _ in 0..40 {
+    for _ in 0..16 {
         let next = m.variable(width(8)).expr();
         let sum = m.add(last, one);
         let equal = m.equal(next, sum);
@@ -257,59 +265,63 @@ fn factors() -> Model {
 /// A call that gives up does so at the same try with what is kept.
 #[test]
 fn keeping_changes_no_call_at_the_limit_of_work() {
-    let near = near_the_limit(false);
-    let squares = ordered_squares();
-    let near_weighted = near_the_limit(true);
-    let factors = factors();
-    let mut solvers = Solvers::new(&[&near, &squares, &near_weighted, &factors]);
-    let mut seen = Seen::default();
-    let count = near.variables().len();
-    let enabled = vec![true; near.blocks()];
-    let mut random = SplitMix64(1);
-    for step in 0..120 {
-        let mut values = vec![Value::Random; count];
-        values[0] = Value::Known([1, 12_345, 40_001][step % 3]);
-        values[1] = Value::Known(random.next() % 2);
-        let part = Part {
-            model: id(&solvers, 0),
-            values: &values,
-            enabled: &enabled,
-            links: &[],
-        };
-        solvers.call(&[part], random.next() % 64, &mut seen, "near the limit");
-        if step % 4 == 1 {
-            let enabled = vec![true; near_weighted.blocks()];
+    // A tenth of the limits: what a call does where it reaches them does not depend
+    // on how large they are.
+    with_limits_divided(10, || {
+        let near = near_the_limit(false);
+        let squares = ordered_squares();
+        let near_weighted = near_the_limit(true);
+        let factors = factors();
+        let mut solvers = Solvers::new(&[&near, &squares, &near_weighted, &factors]);
+        let mut seen = Seen::default();
+        let count = near.variables().len();
+        let enabled = vec![true; near.blocks()];
+        let mut random = SplitMix64(1);
+        for step in 0..120 {
+            let mut values = vec![Value::Random; count];
+            values[0] = Value::Known([1, 12_345, 40_001][step % 3]);
+            values[1] = Value::Known(random.next() % 2);
             let part = Part {
-                model: id(&solvers, 2),
+                model: id(&solvers, 0),
                 values: &values,
                 enabled: &enabled,
                 links: &[],
             };
-            solvers.call(&[part], random.next() % 64, &mut seen, "weighted");
+            solvers.call(&[part], random.next() % 64, &mut seen, "near the limit");
+            if step % 4 == 1 {
+                let enabled = vec![true; near_weighted.blocks()];
+                let part = Part {
+                    model: id(&solvers, 2),
+                    values: &values,
+                    enabled: &enabled,
+                    links: &[],
+                };
+                solvers.call(&[part], random.next() % 64, &mut seen, "weighted");
+            }
+            if step % 4 == 0 {
+                let part = Part {
+                    model: id(&solvers, 1),
+                    values: &[Value::Random; 2],
+                    enabled: &[true],
+                    links: &[],
+                };
+                solvers.call(&[part], random.next() % 8, &mut seen, "squares");
+            }
+            if step % 20 == 0 {
+                let part = Part {
+                    model: id(&solvers, 3),
+                    values: &[Value::Random; 2],
+                    enabled: &[true],
+                    links: &[],
+                };
+                solvers.call(&[part], random.next() % 8, &mut seen, "factors");
+            }
         }
-        if step % 4 == 0 {
-            let part = Part {
-                model: id(&solvers, 1),
-                values: &[Value::Random; 2],
-                enabled: &[true],
-                links: &[],
-            };
-            solvers.call(&[part], random.next() % 8, &mut seen, "squares");
+        println!("{seen:?}");
+        for kind in ["solved", "approximate", "limit"] {
+            assert!(seen.0.get(kind).is_some_and(|&count| count > 5), "{seen:?}");
         }
-        if step % 20 == 0 {
-            let part = Part {
-                model: id(&solvers, 3),
-                values: &[Value::Random; 2],
-                enabled: &[true],
-                links: &[],
-            };
-            solvers.call(&[part], random.next() % 8, &mut seen, "factors");
-        }
-    }
-    println!("{seen:?}");
-    for kind in ["solved", "approximate", "limit"] {
-        assert!(seen.0.get(kind).is_some_and(|&count| count > 5), "{seen:?}");
-    }
+    });
 }
 
 /// `x dist {[0:3] := a, [4:high] :/ b, default :/ c}` under `guard`, and `x < y`, so

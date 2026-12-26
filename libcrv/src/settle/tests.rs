@@ -6,10 +6,11 @@
 use super::*;
 use crate::model::{Model, ModelBuilder};
 use crate::reference::{
-    Answer, Problem, answer, combinations, evaluate_all, operands, require, state_value,
+    Answer, Problem, answer, combinations, evaluate_all, for_seeds, operands, require, state_value,
 };
 use crate::request::{Request, Value};
 use crate::width::Width;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 const E: Value = Value::Error;
 const R: Value = Value::Random;
@@ -91,23 +92,25 @@ fn check(model: &Model, request: Request, description: &str) -> Answer {
 #[test]
 fn random_problems_agree_with_enumeration() {
     const PROBLEMS: u64 = 1000;
-    let (mut invalid, mut none, mut some, mut all) = (0, 0, 0, 0);
-    for seed in 0..PROBLEMS {
+    let tallies = [(); 4].map(|()| AtomicU64::new(0));
+    let [invalid, none, some, all] = &tallies;
+    for_seeds(0..PROBLEMS, |seed| {
         let problem = Problem::generate(seed);
         let description = &problem.description;
         match check(&problem.model, problem.request(), description) {
-            Answer::Invalid(_) => invalid += 1,
-            Answer::Solutions(solutions) if solutions.is_empty() => none += 1,
+            Answer::Invalid(_) => _ = invalid.fetch_add(1, Relaxed),
+            Answer::Solutions(solutions) if solutions.is_empty() => _ = none.fetch_add(1, Relaxed),
             Answer::Solutions(solutions) => {
                 let count = combinations(&problem.model, &problem.values).count();
                 if solutions.len() < count {
-                    some += 1;
+                    some.fetch_add(1, Relaxed);
                 } else {
-                    all += 1;
+                    all.fetch_add(1, Relaxed);
                 }
             }
         }
-    }
+    });
+    let [invalid, none, some, all] = tallies.map(AtomicU64::into_inner);
     println!(
         "{PROBLEMS} problems: {invalid} invalid, {none} without solution, \
          {some} with some combinations as solutions, {all} with all"

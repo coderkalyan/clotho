@@ -8,6 +8,7 @@
 //! constraints are stated again here.
 
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use crate::evaluate::evaluate;
 use crate::model::{
@@ -380,6 +381,25 @@ pub(crate) fn group_solutions(model: &Model, narrowed: &Narrowed, group: &Group)
         })
     });
     combinations
+}
+
+/// Runs `each` for every seed, on all cores. A test over many random problems takes a
+/// fraction of the time that way.
+pub(crate) fn for_seeds(seeds: std::ops::Range<u64>, each: impl Fn(u64) + Sync) {
+    let next = std::sync::atomic::AtomicU64::new(seeds.start);
+    let work = || loop {
+        let seed = next.fetch_add(1, Relaxed);
+        if seed >= seeds.end {
+            break;
+        }
+        each(seed);
+    };
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(work);
+        }
+    });
 }
 
 /// Gives the same problems and random words on every run.
@@ -1209,14 +1229,14 @@ fn width(bits: u64) -> Width {
 /// reference keeps, and says the same about calls without any.
 #[test]
 fn soft_problems_give_solutions_of_the_reference() {
-    let (mut restricted, mut unproven) = (0, 0);
-    for seed in 0..1000 {
+    let [restricted, unproven] = [(); 2].map(|()| AtomicU32::new(0));
+    for_seeds(0..1000, |seed| {
         let problem = Problem::generate_soft(seed);
         let description = &problem.description;
         let expected = answer(&problem.model, problem.request());
         let hard = Problem::generate(seed);
         let without = answer(&hard.model, hard.request());
-        restricted += u32::from(expected != without);
+        restricted.fetch_add(u32::from(expected != without), Relaxed);
         let mut solver = One::new(problem.model.clone());
         let mut words = SplitMix64(seed);
         let mut random = move || words.next();
@@ -1238,13 +1258,14 @@ fn soft_problems_give_solutions_of_the_reference() {
                 (Err(SolveError::LimitReached), Answer::Solutions(solutions))
                     if solutions.is_empty() =>
                 {
-                    unproven += 1;
+                    unproven.fetch_add(1, Relaxed);
                     break;
                 }
                 (result, _) => panic!("{result:?} where {expected:?}\n{description}"),
             }
         }
-    }
+    });
+    let [restricted, unproven] = [restricted, unproven].map(AtomicU32::into_inner);
     println!(
         "{restricted} problems answered differently with soft constraints, \
          {unproven} without a solution ended at the limit of work"

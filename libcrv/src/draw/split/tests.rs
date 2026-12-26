@@ -4,12 +4,13 @@
 //! come out with the probability `1 / W` and nothing else may come out (18.5.9).
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use super::*;
 use crate::budget::SPLIT_LIMIT;
 use crate::draw::tests::{Fraction, check_tree, walk};
 use crate::model::{Model, ModelBuilder};
-use crate::reference::{Problem, group_solutions, require};
+use crate::reference::{Problem, for_seeds, group_solutions, require};
 use crate::request::{Request, Value};
 use crate::settle::{Settled, settle};
 use crate::width::Width;
@@ -126,6 +127,15 @@ struct Seen {
     dead: u32,
 }
 
+impl Seen {
+    fn add(&mut self, other: &Seen) {
+        self.walked += other.walked;
+        self.rounded += other.rounded;
+        self.apart += other.apart;
+        self.dead += other.dead;
+    }
+}
+
 /// Walks splits of each group of `model` with several numbers of splits and several
 /// sizes of the mantissa.
 fn check_splits(model: &Model, narrowed: &Narrowed, description: &str, seen: &mut Seen) {
@@ -188,13 +198,20 @@ fn every_solution_of_a_split_is_equally_likely() {
         let narrowed = narrow_random(model).expect("there are solutions");
         check_splits(model, &narrowed, name, &mut seen);
     }
-    for seed in 0..600 {
+    let total = Mutex::new(seen);
+    for_seeds(0..600, |seed| {
         let problem = Problem::generate(seed);
         let Some(narrowed) = narrow(&problem.model, problem.request()) else {
-            continue;
+            return;
         };
+        let mut seen = Seen::default();
         check_splits(&problem.model, &narrowed, &problem.description, &mut seen);
-    }
+        total
+            .lock()
+            .expect("no panic with the lock held")
+            .add(&seen);
+    });
+    let seen = total.into_inner().expect("no panic with the lock held");
     println!("{seen:?}");
     assert!(seen.walked > 500, "{seen:?}");
     assert!(

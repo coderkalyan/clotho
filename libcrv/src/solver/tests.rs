@@ -4,11 +4,12 @@
 //! distribution of its results, and [`Uniform`].
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use super::*;
 use crate::model::{Expr, Model, ModelBuilder};
 use crate::random::{Choose, Uniform};
-use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
+use crate::reference::{Answer, One, Problem, SplitMix64, answer, for_seeds, require};
 use crate::request::{Request, Value};
 use crate::width::Width;
 
@@ -31,8 +32,8 @@ fn solve(solver: &mut One, request: Request, seed: u64) -> Result<Option<Vec<u64
 /// problems are small enough for plain draws to find one.
 #[test]
 fn random_problems_give_solutions_of_the_reference() {
-    let mut unproven = 0;
-    for number in 0..1000 {
+    let unproven = AtomicU32::new(0);
+    for_seeds(0..1000, |number| {
         let problem = Problem::generate(number);
         let description = &problem.description;
         let expected = answer(&problem.model, problem.request());
@@ -56,13 +57,14 @@ fn random_problems_give_solutions_of_the_reference() {
                     if solutions.is_empty() =>
                 {
                     // Another seed would only spend the limit again.
-                    unproven += 1;
+                    unproven.fetch_add(1, Relaxed);
                     break;
                 }
                 (result, _) => panic!("{result:?} where {expected:?}\n{description}"),
             }
         }
-    }
+    });
+    let unproven = unproven.into_inner();
     println!("{unproven} problems without a solution ended at the limit of work");
 }
 

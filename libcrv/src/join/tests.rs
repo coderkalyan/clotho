@@ -7,11 +7,12 @@
 #![allow(clippy::single_range_in_vec_init)]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use super::*;
 use crate::model::{ConstraintId, DistItem, DistRange, Expr, Node, Per};
-use crate::reference::require;
 use crate::reference::{Answer, Problem, SplitMix64, answer, operands, state_value};
+use crate::reference::{for_seeds, require};
 use crate::request::{ModelId, Request, Value};
 use crate::solver::{SolveError, Solver};
 use crate::steps::heights;
@@ -256,18 +257,20 @@ fn flat(joined: &Joined, solution: &[u64]) -> Vec<u64> {
 
 #[test]
 fn split_problems_have_the_solutions_of_the_whole() {
-    let (mut invalid, mut links, mut disabled, mut without) = ([0, 0], 0, [0, 0], 0);
-    let (mut ordered, mut circles) = (0, 0);
-    for seed in 0..1000 {
+    let count = || AtomicUsize::new(0);
+    let [invalid, disabled] = [(); 2].map(|()| [count(), count()]);
+    let [links, without, ordered, circles] = [(); 4].map(|()| count());
+    for_seeds(0..1000, |seed| {
         let mut problem = Problem::generate(seed);
         problem.model = with_orderings(&problem.model, seed);
         let sides = split(&problem, seed);
         let description = &problem.description;
         let whole = &problem.model;
-        links += sides[1].links.len();
-        for (side, count) in sides.iter().zip(&mut disabled) {
+        links.fetch_add(sides[1].links.len(), Relaxed);
+        for (side, count) in sides.iter().zip(&disabled) {
             let mut blocks = side.constraints.iter().map(|&id| whole.block(id));
-            *count += u32::from(blocks.any(|block| !problem.enabled[block.index()]));
+            let any = blocks.any(|block| !problem.enabled[block.index()]);
+            count.fetch_add(usize::from(any), Relaxed);
         }
 
         // The first invalid constraint in the order of the parts.
@@ -319,7 +322,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
             let mut solutions: Vec<_> = solutions.iter().map(|s| flat(&joined, s)).collect();
             solutions.sort();
             assert_eq!(&solutions, expected, "{description}");
-            without += u32::from(expected.is_empty());
+            without.fetch_add(usize::from(expected.is_empty()), Relaxed);
 
             // The orderings of the parts are those of the whole: each variable is
             // solved in the same step.
@@ -339,7 +342,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
                         "{description}"
                     );
                 }
-                ordered += u32::from(!whole_heights.is_empty());
+                ordered.fetch_add(usize::from(!whole_heights.is_empty()), Relaxed);
             }
         }
         let circular = expected.is_some() && heights(whole, problem.request()).is_err();
@@ -350,7 +353,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
                 (Err(SolveError::InvalidConstraint { part, constraint }), None) => {
                     let found = (*part, constraint.index());
                     assert_eq!(Some(found), error, "{description}");
-                    invalid[*part] += 1;
+                    invalid[*part].fetch_add(1, Relaxed);
                 }
                 (Err(SolveError::CircularOrder { part, block }), Some(_)) if circular => {
                     let orderings = sides[*part].model.orderings();
@@ -359,7 +362,7 @@ fn split_problems_have_the_solutions_of_the_whole() {
                         "{description}"
                     );
                     assert!(problem.enabled[block.index()], "{description}");
-                    circles += 1;
+                    circles.fetch_add(1, Relaxed);
                 }
                 (Ok(None), Some(solutions)) if !circular => {
                     assert!(solutions.is_empty(), "there are solutions\n{description}");
@@ -381,7 +384,10 @@ fn split_problems_have_the_solutions_of_the_whole() {
             assert_eq!(call(&mut fresh, &call_parts, draw), result, "{description}");
             assert_eq!(call(&mut fresh, &call_parts, draw), result, "{description}");
         }
-    }
+    });
+    let [invalid, disabled] = [invalid, disabled].map(|sides| sides.map(AtomicUsize::into_inner));
+    let [links, without, ordered, circles] =
+        [links, without, ordered, circles].map(AtomicUsize::into_inner);
     // Otherwise the problems would say little about parts.
     assert!(links > 500, "{links} links");
     assert!(invalid.iter().all(|&count| count > 50), "{invalid:?}");
