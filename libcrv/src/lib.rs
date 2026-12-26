@@ -91,6 +91,7 @@ mod cycle;
 mod dist;
 mod draw;
 mod evaluate;
+mod fields;
 mod guided;
 mod join;
 mod linked;

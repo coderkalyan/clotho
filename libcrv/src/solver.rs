@@ -10,6 +10,7 @@ use std::ops::Deref;
 use crate::budget::{Budget, DRAW_LIMIT};
 use crate::cache::{Cache, Found, KEEP_LIMIT, Store};
 use crate::cycle::{self, Cycle};
+use crate::fields::Fields;
 use crate::join::{Joined, join};
 use crate::model::{BlockId, ConstraintId, Model};
 use crate::prepare::{Prepared, Scratch};
@@ -140,6 +141,9 @@ impl Deref for Solution<'_> {
 pub struct Solver {
     /// Each at its [`ModelId::index`], with what is kept of its calls.
     models: Vec<(Model, Cache)>,
+    /// Each model's split, at the same index, if it has one; its kept calls are then
+    /// those of the split model.
+    fields: Vec<Option<Fields>>,
     joins: Joins,
     store: Store,
     scratch: Scratch,
@@ -150,6 +154,7 @@ pub struct Solver {
     values: Vec<Value>,
     enabled: Vec<bool>,
     joint: Vec<u64>,
+    pieces: Pieces,
     cycles: cycle::Scratch,
     /// The variable of each cycle of a call.
     numbers: Vec<usize>,
@@ -173,6 +178,8 @@ impl Solver {
             values: Vec::new(),
             enabled: Vec::new(),
             joint: Vec::new(),
+            pieces: Pieces::default(),
+            fields: Vec::new(),
             cycles: cycle::Scratch::default(),
             numbers: Vec::new(),
         }
@@ -180,6 +187,7 @@ impl Solver {
 
     /// Takes `model`, to be solved in later calls.
     pub fn add(&mut self, model: Model) -> ModelId {
+        self.fields.push(Fields::of(&model));
         self.models.push((model, Cache::default()));
         ModelId(self.models.len() - 1)
     }
@@ -224,12 +232,13 @@ impl Solver {
                 values: part.values,
                 enabled: part.enabled,
             };
-            let found = cache.find(model, request, &mut self.store, &mut self.scratch);
-            let approximate = draw(
-                &found,
+            let approximate = draw_through(
+                self.fields[part.model.0].as_ref(),
+                (model, cache),
                 request,
                 random,
-                &mut self.scratch.buffer,
+                (&mut self.store, &mut self.scratch),
+                &mut self.pieces,
                 &mut self.solution,
             )?;
             return Ok(approximate.map(|approximate| Solution {
@@ -243,12 +252,13 @@ impl Solver {
             values: &self.values,
             enabled: &self.enabled,
         };
-        let found = cache.find(&joined.model, request, &mut self.store, &mut self.scratch);
-        let approximate = draw(
-            &found,
+        let approximate = draw_through(
+            joined.fields.as_ref(),
+            (&joined.model, cache),
             request,
             random,
-            &mut self.scratch.buffer,
+            (&mut self.store, &mut self.scratch),
+            &mut self.pieces,
             &mut self.joint,
         )
         .map_err(|error| in_parts(error, &self.models, parts))?;
@@ -421,7 +431,9 @@ impl Joins {
         }
         if !self.kept.contains_key(self.key.as_slice()) {
             let joined = join(|id: ModelId| &models[id.0].0, parts);
-            store.size += joined.model.nodes().len() + self.key.len();
+            let split = joined.fields.as_ref();
+            let split = split.map_or(0, |fields| fields.model.nodes().len());
+            store.size += joined.model.nodes().len() + split + self.key.len();
             let made = (joined, Cache::default());
             self.kept.insert(self.key.as_slice().into(), made);
         }
@@ -478,6 +490,46 @@ fn in_parts(error: SolveError, models: &[(Model, Cache)], parts: &[Part]) -> Sol
         }
         SolveError::LimitReached => error,
     }
+}
+
+/// The buffers of a call of a split model: its values, then what it draws.
+#[derive(Clone, Debug, Default)]
+struct Pieces {
+    values: Vec<Value>,
+    solution: Vec<u64>,
+}
+
+/// [`draw`] for `model`, through its split if it has one.
+fn draw_through(
+    fields: Option<&Fields>,
+    (model, cache): (&Model, &mut Cache),
+    request: Request,
+    random: &mut impl RandomSource,
+    (store, scratch): (&mut Store, &mut Scratch),
+    pieces: &mut Pieces,
+    solution: &mut Vec<u64>,
+) -> Result<Option<Approximation>, SolveError> {
+    let Some(fields) = fields else {
+        let found = cache.find(model, request, store, scratch);
+        return draw(&found, request, random, &mut scratch.buffer, solution);
+    };
+    fields.values(request.values, &mut pieces.values);
+    let request = Request {
+        values: &pieces.values,
+        enabled: request.enabled,
+    };
+    let found = cache.find(&fields.model, request, store, scratch);
+    let result = draw(
+        &found,
+        request,
+        random,
+        &mut scratch.buffer,
+        &mut pieces.solution,
+    )?;
+    if result.is_some() {
+        fields.solution(&pieces.solution, solution);
+    }
+    Ok(result)
 }
 
 /// Writes a solution of a prepared call into `solution` and returns why it is

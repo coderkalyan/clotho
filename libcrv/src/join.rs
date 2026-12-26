@@ -2,6 +2,7 @@
 
 //! The models of the parts of a call as one model.
 
+use crate::fields::Fields;
 use crate::model::{
     BlockId, ConstraintId, Disable, Distribution, Expr, Model, ModelBuilder, Node, Soft,
     VariableOrdering, Weighted,
@@ -18,6 +19,8 @@ pub(crate) struct Joined {
     /// For each variable of each part, in order, its number in [`model`](Self::model).
     /// New numbers come in ascending order.
     pub(crate) variables: Vec<usize>,
+    /// [`model`](Self::model) with its variables split, if any can be.
+    pub(crate) fields: Option<Fields>,
 }
 
 /// Joins the `models` of the `parts`. Panics if a link is not as [`Link`] requires.
@@ -43,7 +46,12 @@ pub(crate) fn join<'a>(model_of: impl Fn(ModelId) -> &'a Model, parts: &[Part]) 
         variables.extend(appended);
     }
     let model = builder.finish();
-    Joined { model, variables }
+    let fields = Fields::of(&model);
+    Joined {
+        model,
+        variables,
+        fields,
+    }
 }
 
 /// Panics unless the `links` of a part with `model` after the parts `earlier` are as
@@ -93,14 +101,41 @@ impl ModelBuilder {
     pub(crate) fn append(
         &mut self,
         model: &Model,
+        same: impl FnMut(usize, &[usize]) -> Option<usize>,
+    ) -> Vec<usize> {
+        self.append_with(model, same, |_, _| None)
+    }
+
+    /// [`append`](Self::append) to an empty builder, but where `replace` has an
+    /// expression for the node at an [`Expr::index`] of `model`, that one is used in
+    /// its place. A variable that is replaced must be named by no ordering,
+    /// `disable soft` or declared set of values.
+    pub(crate) fn append_replacing(
+        &mut self,
+        model: &Model,
+        replace: impl FnMut(&mut ModelBuilder, usize) -> Option<Expr>,
+    ) {
+        // What became of a replaced variable is not named.
+        self.append_with(model, |_, _| None, replace);
+    }
+
+    fn append_with(
+        &mut self,
+        model: &Model,
         mut same: impl FnMut(usize, &[usize]) -> Option<usize>,
+        mut replace: impl FnMut(&mut ModelBuilder, usize) -> Option<Expr>,
     ) -> Vec<usize> {
         let first_block = self.model.blocks;
         self.model.blocks += model.blocks;
         let mut variables = Vec::with_capacity(model.variables.len());
         let mut exprs: Vec<Expr> = Vec::with_capacity(model.nodes.len());
         for (node, width) in &model.nodes {
-            let expr = if let Node::Variable(number) = *node {
+            let expr = if let Some(replaced) = replace(self, exprs.len()) {
+                if matches!(node, Node::Variable(_)) {
+                    variables.push(usize::MAX);
+                }
+                replaced
+            } else if let Node::Variable(number) = *node {
                 let (number, expr) = match same(number, &variables) {
                     Some(there) => (there, self.model.variables[there]),
                     None => {
