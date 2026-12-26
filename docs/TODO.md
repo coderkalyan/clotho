@@ -148,10 +148,10 @@ milestones its shapes fall in:
 ### Assignment, events and processes
 
 - [~] **Deferred record with an owned payload or a target that is not a signal** (10.4.2,
-  9.4.5; M1, M2, M3) — a nonblocking record holds flat bits for a signal; it owns no handle,
-  has no heap-side payload, and cannot name a frame or an object.
-  - [ ] **String or whole-container target of a timed form** (`s <= #5 t`, `q <= #2 r`) — the
-    record has no owned-handle tail; needs an owned copy freed on every drop path.
+  9.4.5; M1, M2, M3) — the record of a timed update is filled for bits only
+  (`wait_bits`), a record that is dropped frees nothing, and none names a frame or an object.
+  - [ ] **String or whole-container target of a timed form** (`s <= #5 t`, `q <= #2 r`) — needs an
+    owned copy freed on every drop path.
   - [ ] **String or container operand of a streaming target in a nonblocking form** — refused.
   - [ ] **Nonblocking assignment to a string character** (10.4.2) — `s[i] <= c` is refused; it
     needs a masked character record rather than a whole-string one.
@@ -164,8 +164,6 @@ milestones its shapes fall in:
     queue or dynamic-array member, and the timed form onto one with any container member.
   - [ ] **Conditional RHS over a whole aggregate in a timed form** (9.4.5) — refused.
   - [ ] **Indexed array-slice target in a timed form** (`a[i +: n] <= #5 x`) — refused.
-  - [ ] **Runtime-offset select of a very wide vector as a timed target** — needs a heap-side
-    record payload; also refused for a plain NBA to a vector that takes a timed one.
   - [ ] **Class property target** — `c.x <= v` and an unqualified `x <= v` inside a method, of
     any type including `string`, are refused; staging is keyed by signal and an object body
     has none.
@@ -195,14 +193,12 @@ milestones its shapes fall in:
   - [ ] **Event control on a `real` expression** — `@(x.r)` and other `real`-typed member,
     select or expression operands are refused; only integral operands lower.
 - [~] **Abort of a call chain suspended in, or owned by, another frame** (9.6.2, 24.7; M1, M4)
-  — a suspended callee cannot be unwound from outside, and a function has no abort exit.
+  — a suspended callee cannot be unwound from outside.
   - [ ] **`disable` of a target that can suspend in a callee** (9.6.2) — a target parked in a
     time-consuming task call or an `expect` cannot be aborted. A block or task whose body calls
     a subroutine that forks is refused too: nothing records that the children belong to it.
   - [ ] **`$exit` in a subroutine no single program instance owns** (24.7) — the exiting
     program must come from the calling thread.
-  - [ ] **`$exit` inside a function** (24.7) — a function has no abort exit for its caller to
-    poll.
 - [~] **Deferred immediate assertion reports** (16.4; M3) — a pending report is a queued
   message with no identity, no thread and no region of its own.
   - [ ] **Subroutine-call action block** — a user task or void function as the action is
@@ -265,8 +261,6 @@ milestones its shapes fall in:
 - [~] **Force and procedural continuous assignment beyond a whole variable or net** (10.6.1,
   10.6.2; M2) — a force site is one unit found by a scan of procedural blocks, and only some
   store paths carry its gate.
-  - [ ] **`release` of part of a wider net force** (10.6.2) — `force n = v; release n[0];`
-    should free only bit 0; executing the release while that force is active is a fatal error.
   - [ ] **`force` of an input or inout port target** (10.6.2) — the port-copy driver does not
     honour the force.
   - [ ] **Intra-assignment timing on a write to a `force` target** (9.4.5, 10.6.2), also as a
@@ -274,8 +268,8 @@ milestones its shapes fall in:
     the deferred record carries no gate.
   - [ ] **`force` / `release` of a concatenation** (10.6.2) — a concatenation of variables, nets
     or constant net bit/part-selects as the target.
-  - [ ] **`force` / `release` of an unpacked array or aggregate net, or of one element of an
-    unpacked net array** (10.6.2) — refused.
+  - [ ] **`force` of a whole unpacked array, struct or union net, or of a member of an unpacked
+    union net** (10.6.2) — refused.
   - [ ] **`force` or procedural `assign` inside a task or function** (10.6.1, 10.6.2) — a net
     force there, and a variable `force` or `assign` that no procedural block also holds, is
     refused: the scan reads procedural blocks only.
@@ -298,8 +292,6 @@ milestones its shapes fall in:
   - [ ] **Parameter or other member with no signal storage** — `vif.P`, or a clockvar the
     interface's instances do not provide.
   - [ ] **Modport expression port** (25.5.4) — reached through a modport-qualified handle.
-  - [ ] **Subroutine call through a handle to an interface with no signals or no elaborated
-    instance** — refused rather than lowered against an instance layout.
 
 ### Observability and foreign code
 
@@ -376,8 +368,6 @@ milestones its shapes fall in:
   - [ ] **`randomize(x)` naming a non-`rand` property** — in-line random variable control over
     a state variable.
   - [ ] **`rand_mode()` on a subelement** — mode control below a whole property.
-  - [ ] **`std::randomize` of a class handle** (18.12) — needs the handle's own virtual
-    `randomize`.
   - [ ] **`randomize()` of a class in a property-type cycle** (18.6) — a call reached while
     that class is still being laid out is refused.
 

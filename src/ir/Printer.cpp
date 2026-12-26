@@ -226,8 +226,6 @@ private:
                 return "force_apply";
             case OverrideKind::AssignApply:
                 return "assign_apply";
-            case OverrideKind::SiteApply:
-                return "site_apply";
             case OverrideKind::Resolve:
                 return "resolve";
         }
@@ -271,6 +269,13 @@ private:
             os_ << "}\n";
             return;
         }
+        if (tag == Inst::Tag::Attempt) {
+            os_ << ") {\n";
+            render_region("body", ir_.extra_data<AttemptInfo>(p.extra).body, depth);
+            indent(depth);
+            os_ << "}\n";
+            return;
+        }
         if (tag == Inst::Tag::Loop) {
             const LoopInfo lp = ir_.extra_data<LoopInfo>(p.extra);
             ref(lp.pred);
@@ -296,7 +301,7 @@ private:
                 break;
             case Inst::PayloadKind::Ref:
                 // ClassNew's ref is the class *type*, not an interned value.
-                if (tag == Inst::Tag::ClassNew) {
+                if (tag == Inst::Tag::ClassNew || tag == Inst::Tag::ClassNewBare) {
                     render_type(p.ref);
                 } else {
                     render_constant(p.ref);
@@ -362,7 +367,11 @@ private:
             case Inst::PayloadKind::CallVirtual: {
                 const auto vci = ir_.extra_data<VirtualCallInfo>(p.extra);
                 os_ << "vfn" << static_cast<uint32_t>(vci.func);
-                if (vci.iface_index != kNoIface) {
+                if (vci.via_handle()) {
+                    os_ << "@vif" << vci.slot;
+                } else if (vci.iface_index == kAnyClass) {
+                    os_ << "@any" << vci.slot;
+                } else if (vci.via_iface()) {
                     os_ << "@iface" << vci.iface_index;
                 } else {
                     os_ << "@slot" << vci.slot;
@@ -413,7 +422,7 @@ private:
                     func(info.func);
                     break;
                 }
-                if (tag == Inst::Tag::ExpectWait) {
+                if (tag == Inst::Tag::ExpectWait || tag == Inst::Tag::ExpectWaiting) {
                     const auto info = ir_.extra_data<ExpectInfo>(p.extra);
                     os_ << "mon" << info.monitor;
                     break;
@@ -472,6 +481,9 @@ private:
                 render_signs(info.signs);
                 if (info.defer != 0) {
                     os_ << ", defer=" << info.defer;
+                }
+                if (info.fault != FaultKind::None) {
+                    os_ << ", fault=" << static_cast<uint32_t>(info.fault);
                 }
                 break;
             }
@@ -690,6 +702,12 @@ private:
                 ref(p.op_extra.op);
                 os_ << ", \"" << ir_.extra_bytes(info.prefix, info.prefix_len) << "%"
                     << static_cast<char>(info.conv) << "\")\n";
+                break;
+            }
+            case Inst::Tag::ClassReset: {
+                const auto info = ir_.extra_data<ClassResetInfo>(p.op_extra.extra);
+                ref(p.op_extra.op);
+                os_ << ", " << info.first << ", " << info.count << ")\n";
                 break;
             }
             case Inst::Tag::RandcNext: {
@@ -1035,9 +1053,6 @@ void render_signature(const InternPool& pool, const Function& f, std::ostream& o
             render_type(pool, f.local_types[l], os);
         }
         os << "]";
-    }
-    if (f.takes_iface_ctx) {
-        os << ", iface context s" << static_cast<uint32_t>(f.ctx_member);
     }
     if (f.disable_target != kNoDisableTarget) {
         os << ", disable target " << f.disable_target;

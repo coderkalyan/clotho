@@ -2,6 +2,8 @@
 
 #include "lower/Lowerer.h"
 
+#include <unordered_set>
+
 namespace clotho::lower {
 
 namespace {
@@ -50,6 +52,29 @@ struct CoverVariableScan : ASTVisitor<CoverVariableScan, VisitFlags::AllGood> {
     }
 };
 
+// Peel implicit integral/floating conversions only, so an explicit cast keeps its own type (LRM 19.5.7).
+const Expression& peel_implicit(const Expression& e) {
+    const Expression* cur = &e;
+    while (const auto* conv = cur->as_if<slang::ast::ConversionExpression>()) {
+        const slang::ast::Type& from = conv->operand().type->getCanonicalType();
+        if (!conv->isImplicit() || (!from.isIntegral() && !from.isFloating())) {
+            break;
+        }
+        cur = &conv->operand();
+    }
+    return *cur;
+}
+
+// Return `r` when valid, otherwise keep `fallback` so a synthetic AST node
+// never blanks out the enclosing definition item's diagnostic location.
+slang::SourceRange valid_range(slang::SourceRange r, slang::SourceRange fallback) {
+    return r.start() ? r : fallback;
+}
+
+slang::SourceRange loc_range(slang::SourceLocation loc, slang::SourceRange fallback) {
+    return loc ? slang::SourceRange{ loc, loc } : fallback;
+}
+
 } // namespace
 
 // Fold one covergroup expression to an integer, in the covergroup's own scope.
@@ -60,6 +85,7 @@ struct CoverVariableScan : ASTVisitor<CoverVariableScan, VisitFlags::AllGood> {
 // covergroup_expression, which may not name a variable; the value of a coverage option
 // is a plain expression, so a variable there is legal and merely unsupported.
 int64_t Lowerer::cover_const(const Expression& e, const char* what, CoverExpr kind) {
+    const Restore<slang::SourceRange> at(cur_range_, valid_range(e.sourceRange, cur_range_));
     const slang::ConstantValue cv = fold_const(e, Fold::Required);
     if (!cv.isInteger()) {
         if (kind == CoverExpr::Covergroup) {
@@ -79,6 +105,7 @@ int64_t Lowerer::cover_const(const Expression& e, const char* what, CoverExpr ki
 }
 
 void Lowerer::require_covergroup_expression(const Expression& e, const char* what) {
+    const Restore<slang::SourceRange> at(cur_range_, valid_range(e.sourceRange, cur_range_));
     CoverVariableScan scan;
     e.visit(scan);
     if (scan.names_variable) {
@@ -98,6 +125,7 @@ void Lowerer::require_covergroup_expression(const Expression& e, const char* wha
 // evaluated by the covergroup's constructor, which is the mechanism covergroup formals
 // would use too (refused below). Everything that reaches here must fold.
 std::string Lowerer::cover_const_string(const Expression& e, const char* what) {
+    const Restore<slang::SourceRange> at(cur_range_, valid_range(e.sourceRange, cur_range_));
     const slang::ConstantValue cv = fold_const(e, Fold::Required);
     if (!cv.isString()) {
         unsupported(std::string("a non-constant ") + what + " is not supported");
@@ -108,6 +136,9 @@ std::string Lowerer::cover_const_string(const Expression& e, const char* what) {
 // The value space of a coverpoint type.
 Lowerer::CoverSpace Lowerer::cover_space_of(const slang::ast::Type& t) {
     const slang::ast::Type& ct = t.getCanonicalType();
+    if (ct.isError()) {
+        unresolved_reference();
+    }
     if (ct.isFloating()) {
         // TODO: coverpoints of real expressions (LRM 19.5, 2023). Real bins
         // partition a range into type_option.real_interval-wide intervals with
@@ -148,18 +179,12 @@ uint64_t Lowerer::cover_cast(uint64_t v, const CoverSpace& s) {
 }
 
 Lowerer::CoverBound Lowerer::cover_bound(const Expression& e, const char* what, const CoverSpace& s) {
+    const Restore<slang::SourceRange> at(cur_range_, valid_range(e.sourceRange, cur_range_));
     // Beyond every coverpoint type on either side.
     constexpr CoverWide kFar = CoverWide{ 1 } << 66;
     // slang binds a range-list value as one assigned to the coverpoint's type, and 19.5.7
     // judges the value as written.
-    const Expression* written = &e;
-    while (const auto* conv = written->as_if<slang::ast::ConversionExpression>()) {
-        const slang::ast::Type& from = conv->operand().type->getCanonicalType();
-        if (!conv->isImplicit() || (!from.isIntegral() && !from.isFloating())) {
-            break;
-        }
-        written = &conv->operand();
-    }
+    const Expression*          written = &peel_implicit(e);
     const slang::ConstantValue cv = fold_const(*written, Fold::Required);
     if (cv.isInteger()) {
         const slang::SVInt& b   = cv.integer();
@@ -279,6 +304,7 @@ std::vector<ir::CoverRange> Lowerer::cover_ranges_of(const slang::ast::CoverageB
         if (e == nullptr) {
             continue;
         }
+        const Restore<slang::SourceRange> elem_at(cur_range_, valid_range(e->sourceRange, cur_range_));
         if (e->kind == ExpressionKind::ValueRange) {
             const auto& vr = e->as<slang::ast::ValueRangeExpression>();
             if (vr.rangeKind != slang::ast::ValueRangeKind::Simple) {
@@ -412,6 +438,7 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
                                const CoverSpace&                    space,
                                const CoverOpts&                     opts,
                                ir::CoverPoint&                      cp) {
+    const Restore<slang::SourceRange> bin_at(cur_range_, loc_range(bin.location, cur_range_));
     const std::string name = std::string(bin.name);
     if (bin.isWildcard) {
         // TODO: `wildcard bins` (LRM 19.5.4). The bin becomes a (mask, pattern)
@@ -425,11 +452,13 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
         unsupported("a transition coverage bin is not supported");
     }
     if (const Expression* set = bin.getSetCoverageExpr()) {
+        const Restore<slang::SourceRange> at(cur_range_, valid_range(set->sourceRange, cur_range_));
         require_covergroup_expression(*set, "bin set expression");
         // TODO: set-expression bins (LRM 19.5.1.2): `bins b = <array expr>`.
         unsupported("a set-expression coverage bin is not supported");
     }
     if (const Expression* with = bin.getWithExpr()) {
+        const Restore<slang::SourceRange> at(cur_range_, valid_range(with->sourceRange, cur_range_));
         require_covergroup_expression(*with, "bin 'with' expression");
         // TODO: `bins b[] = cp with (item ...)` (LRM 19.5.1.1). Filtering needs
         // the candidate value enumerated against a predicate at construction.
@@ -438,7 +467,8 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
     if (bin.getCrossSelectExpr() != nullptr) {
         unsupported("a cross coverage bin is not supported");
     }
-    if (bin.getIffExpr() != nullptr) {
+    if (const Expression* iff = bin.getIffExpr()) {
+        const Restore<slang::SourceRange> at(cur_range_, valid_range(iff->sourceRange, cur_range_));
         // TODO: a per-bin `iff` guard (LRM 19.5.1). It is a run-time predicate
         // per bin, so it belongs in the generated sample body once the bin
         // identity crosses back from the runtime.
@@ -476,10 +506,12 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
     const std::vector<uint64_t> vals  = cover_values_of(ranges, space);
     const Expression*           nexpr = bin.getNumberOfBinsExpr();
     if (nexpr == nullptr) {
-        // `bins b[]`: one bin per value, named `b[value]` (LRM 19.5.1).
-        // Duplicates are retained -- 19.5.1 says so explicitly, and each
-        // occurrence gets its own bin.
+        // `bins b[]`: one bin per distinct value, named `b[value]` (LRM 19.5.1).
+        std::unordered_set<uint64_t> seen;
         for (const uint64_t v : vals) {
+            if (!seen.insert(v).second) {
+                continue;
+            }
             cp.bins.push_back({ name + "[" + cover_val_str(v, space) + "]", kind, { { v, v } } });
         }
         return;
@@ -487,6 +519,7 @@ void Lowerer::cover_expand_bin(const slang::ast::CoverageBinSymbol& bin,
     // `bins b[N]`: N bins named b[0]..b[N-1], with the values distributed
     // B = max(1, floor(nvals / N)) at a time and the remainder in the last
     // occupied bin (LRM 19.5.1's worked example).
+    const Restore<slang::SourceRange> n_at(cur_range_, valid_range(nexpr->sourceRange, cur_range_));
     const int64_t n = cover_const(*nexpr, "coverage bin count", CoverExpr::Covergroup);
     if (n <= 0) {
         unsupported("a coverage bin array count must be positive");
@@ -578,8 +611,12 @@ void Lowerer::cover_auto_bins(const slang::ast::Type& type,
 // option assignment when the covergroup is instantiated and a per-instance
 // value would have to live in the instance record.
 void Lowerer::cover_apply_option(const slang::ast::CoverageOptionSetter& set, CoverOpts& opts) {
-    const std::string_view name  = set.getName();
-    const Expression&      whole = set.getExpression();
+    const std::string_view            name  = set.getName();
+    const Expression&                 whole = set.getExpression();
+    const Restore<slang::SourceRange> at(cur_range_, valid_range(whole.sourceRange, cur_range_));
+    if (whole.bad()) {
+        unresolved_reference();
+    }
     if (whole.kind != ExpressionKind::Assignment) {
         // slang's parser refuses an option setter that is not `option.x = e` or `type_option.x = e`.
         internal_error("internal: a coverage option setter that is not an assignment");
@@ -683,6 +720,21 @@ uint32_t Lowerer::cover_type_of(const slang::ast::CovergroupType& cgt) {
     if (const auto it = cover_decls_.find(&cgt); it != cover_decls_.end()) {
         return it->second.type_idx;
     }
+    if (const auto it = cover_failed_.find(&cgt); it != cover_failed_.end()) {
+        throw it->second;
+    }
+    const Restore<slang::SourceRange> cg_at(cur_range_, loc_range(cgt.location, cur_range_));
+    try {
+        return build_cover_type(cgt);
+    } catch (LowerError e) {
+        cover_decls_.erase(&cgt);
+        e.decl = &cgt;
+        cover_failed_.emplace(&cgt, e);
+        throw e;
+    }
+}
+
+uint32_t Lowerer::build_cover_type(const slang::ast::CovergroupType& cgt) {
     if (cgt.getBaseGroup() != nullptr) {
         // TODO: `covergroup extends` (LRM 19.4.1). Inherited members arrive as
         // TransparentMemberSymbol wrappers, coverpoints override by name, and a
@@ -726,6 +778,7 @@ uint32_t Lowerer::cover_type_of(const slang::ast::CovergroupType& cgt) {
 
     std::vector<const slang::ast::CoverpointSymbol*> points;
     for (const Symbol& m : body.members()) {
+        const Restore<slang::SourceRange> mem_at(cur_range_, loc_range(m.location, cur_range_));
         switch (m.kind) {
             case SymbolKind::Coverpoint:
                 points.push_back(&m.as<slang::ast::CoverpointSymbol>());
@@ -781,10 +834,12 @@ uint32_t Lowerer::cover_type_of(const slang::ast::CovergroupType& cgt) {
 // expression, or the declared coverpoint type when one is given).
 ir::CoverPoint Lowerer::cover_point_model(const slang::ast::CoverpointSymbol& cp, const CoverOpts& gopts,
                                           CoverOpts& resolved) {
+    const Restore<slang::SourceRange> cp_at(cur_range_, loc_range(cp.location, cur_range_));
     ir::CoverPoint out;
     out.name   = cp.name.empty() ? "cp" : std::string(cp.name);
     out.banner = banner_at(cp.location);
-    if (cp.getIffExpr() != nullptr) {
+    if (const Expression* iff = cp.getIffExpr()) {
+        const Restore<slang::SourceRange> iff_at(cur_range_, valid_range(iff->sourceRange, cur_range_));
         // TODO: a coverpoint `iff` guard (LRM 19.5). It is one predicate around
         // the sample of this coverpoint, evaluated live at the sample point --
         // the design document records that decision; what is missing is only
@@ -825,7 +880,7 @@ ir::CoverPoint Lowerer::cover_point_model(const slang::ast::CoverpointSymbol& cp
         const auto& bin = m.as<slang::ast::CoverageBinSymbol>();
         cover_expand_bin(bin, space, opts, out);
         bin_src.resize(out.bins.size(), &bin);
-        if (bin.binsKind == slang::ast::CoverageBinSymbol::Bins && !bin.isDefault) {
+        if (bin.binsKind == slang::ast::CoverageBinSymbol::Bins) {
             any_real_bin = true;
         }
     }
@@ -833,22 +888,7 @@ ir::CoverPoint Lowerer::cover_point_model(const slang::ast::CoverpointSymbol& cp
         cover_report_overlaps(bin_src, space, out);
     }
     if (!any_real_bin) {
-        // LRM 19.5: with no explicit data type, "the inferred data type for the
-        // coverpoint shall be the self-determined type of the coverpoint
-        // expression" -- and for an enum that decides the AUTOMATIC BIN COUNT
-        // (19.5.3: N is the cardinality of the enumeration, not 2^M, and each
-        // bin is named after its constant).
-        //
-        // Neither slang-side type says so on its own: the CoverpointSymbol's
-        // DeclaredType carries the integral BASE type, and the coverage
-        // expression is bound as an rvalue against it, so a conversion node sits
-        // on top of the enum-typed reference. So the enumeration comes off the
-        // expression with those conversions peeled -- a three-enumerand
-        // `bit [1:0]` enum is 3 named bins, never 4 named auto[k].
-        const slang::ast::Type& declared = cp.getType();
-        const slang::ast::Type* et       = cover_enum_type(cp.getCoverageExpr());
-        cover_auto_bins(
-          declared.getCanonicalType().isEnum() ? declared : (et != nullptr ? *et : declared), space, opts, out);
+        cover_auto_bins(cover_point_effective_type(cp), space, opts, out);
     }
     if (out.bins.size() > kCoverMaxBins) {
         unsupported("a coverpoint of more than " + std::to_string(kCoverMaxBins) + " bins is not supported");
@@ -945,18 +985,28 @@ void Lowerer::cover_report_overlaps(const std::vector<const slang::ast::Coverage
     }
 }
 
-// The enumeration a coverage expression names, with the implicit conversions
-// slang inserts when binding it against the coverpoint's integral base type
-// peeled off. Null when the expression is not an enum reference.
-const slang::ast::Type* Lowerer::cover_enum_type(const Expression& e) {
-    const Expression* cur = &e;
-    while (cur->kind == ExpressionKind::Conversion) {
-        cur = &cur->as<slang::ast::ConversionExpression>().operand();
+// The type a coverpoint's automatic bins come from (LRM 19.5, 19.5.3, 19.5.7 a).
+// When a coverpoint declares a data type (or signing/dimensions on an implicit
+// type), cp.getType() decides. When none is declared, slang's bindImplicitParam
+// strips enum identity from cp.getType() and wraps the self-determined expression
+// in an implicit conversion, so peel only implicit conversions to recover an
+// enum expression's type; explicit casts such as 2'(e) keep their own type.
+const slang::ast::Type& Lowerer::cover_point_effective_type(const slang::ast::CoverpointSymbol& cp) {
+    const slang::ast::Type& declared = cp.getType();
+    if (const slang::syntax::DataTypeSyntax* ts = cp.declaredType.getTypeSyntax(); ts != nullptr) {
+        if (ts->kind != slang::syntax::SyntaxKind::ImplicitType) {
+            return declared;
+        }
+        const auto& it = ts->as<slang::syntax::ImplicitTypeSyntax>();
+        if (it.signing || !it.dimensions.empty()) {
+            return declared;
+        }
     }
-    if (cur->type != nullptr && cur->type->getCanonicalType().isEnum()) {
-        return cur->type;
+    const Expression& self = peel_implicit(cp.getCoverageExpr());
+    if (self.type != nullptr && self.type->getCanonicalType().isEnum()) {
+        return *self.type;
     }
-    return nullptr;
+    return declared;
 }
 
 // The covergroup type's reported name. A class-embedded covergroup type is
@@ -1006,8 +1056,7 @@ ir::FunctionId Lowerer::build_cover_sample(const slang::ast::CovergroupType&    
     // coverpoint over a class property reads the object that built the group
     // rather than whatever object happens to be calling sample().
     ctx.local_types.push_back(word);
-    const bool embedded =
-      cgt.getParentScope() != nullptr && cgt.getParentScope()->asSymbol().kind == SymbolKind::ClassType;
+    const bool embedded = is_embedded(cgt);
     if (embedded) {
         const auto& owner = cgt.getParentScope()->asSymbol().as<slang::ast::ClassType>();
         ctx.this_class    = lower_class_type(owner);
@@ -1029,6 +1078,7 @@ ir::FunctionId Lowerer::build_cover_sample(const slang::ast::CovergroupType&    
         for (uint32_t k = 0; k < points.size(); ++k) {
             const slang::ast::CoverpointSymbol& cp = *points[k];
             const Expression&                   ce = cp.getCoverageExpr();
+            const Restore<slang::SourceRange>   cp_at(cur_range_, valid_range(ce.sourceRange, cur_range_));
             const CoverSpace                    sp = cover_space_of(cp.getType());
             const ir::Index                     v  = lower_expr(ce, b);
             // The value crosses the ABI as one unsigned word; a signed
@@ -1075,7 +1125,8 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
         // No coverage event: sampling is procedural, through sample().
         return;
     }
-    if (cgt.getParentScope() != nullptr && cgt.getParentScope()->asSymbol().kind == SymbolKind::ClassType) {
+    const Restore<slang::SourceRange> ev_at(cur_range_, valid_range(ev->sourceRange, cur_range_));
+    if (is_embedded(cgt)) {
         // TODO: a coverage event on a class-embedded covergroup (LRM 19.4's
         // `covergroup cov1 @m_z;`). The event is a property of an object that
         // does not exist at elaboration, so it cannot become a static
@@ -1154,7 +1205,8 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
     const ir::ExtraSlice no_else = b.close_region();
     b.cond(fired, then_region, no_else, l);
 
-    add_process(ir::Process{ .activation = ir::Activation::Observed,
+    add_process(ir::Process{ .activation  = ir::Activation::Observed,
+                             .caller_kind = ir::CallerKind::Observed,
                              // Not a subscription -- an Observed process is resumed once per settled
                              // point, never woken by a net event. Kept as the record of which event
                              // delimits this covergroup's sampling.
@@ -1188,8 +1240,7 @@ ir::Index Lowerer::lower_new_covergroup(const slang::ast::NewCovergroupExpressio
     // coverpoints keep reading that object's properties however sample() is
     // later reached (LRM 19.4 requires the `new` to sit in the enclosing
     // class's constructor, which is what makes `this` available here).
-    const bool embedded =
-      cgt.getParentScope() != nullptr && cgt.getParentScope()->asSymbol().kind == SymbolKind::ClassType;
+    const bool embedded = is_embedded(cgt);
     ir::Index ctx = int_const(0, 64, b, l);
     if (embedded) {
         if (fn_ctx_ == nullptr || !fn_ctx_->has_this) {
@@ -1280,6 +1331,9 @@ ir::Index Lowerer::lower_cover_method(const slang::ast::CallExpression&   call,
     const ir::Ref   real = module_.pool.real_type;
     const ir::Index h    = handle != nullptr ? lower_expr(*handle, b) : ir::Index{};
     const auto      args = call.arguments();
+    if (handle != nullptr && !type_level) {
+        b.cover_ctl(ir::CoverOp::Check, { { h } }, idx, 0, l);
+    }
     if (sub.name == "sample") {
         if (!args.empty()) {
             // cover_type_of refused a custom sample method, and slang checks the argument count.
@@ -1371,27 +1425,18 @@ const slang::ast::CovergroupType& Lowerer::cover_type_owning(const slang::ast::S
     return type->asSymbol().as<slang::ast::CovergroupType>();
 }
 
-
-// `h.option.f`, `h.cp.option.f` and the `type_option` forms (LRM 19.7, 19.7.1, 19.10): the
-// options are implicit structs on the covergroup, each coverpoint and each cross.
-std::optional<Lowerer::CoverOptRef> Lowerer::cover_option_ref(const Expression& e) {
-    if (e.kind != ExpressionKind::MemberAccess) {
-        return std::nullopt;
-    }
-    const auto& outer = e.as<slang::ast::MemberAccessExpression>();
-    if (outer.member.kind != SymbolKind::Field) {
-        return std::nullopt;
-    }
-    // `x.option.f` names the option struct through a member access, `cg::type_option.f` and
-    // `cg::cp::type_option.f` through the static property itself.
-    const Expression&         base   = outer.value();
+// `h.option`, `h.cp.option`, `h.type_option`, `cg::type_option` and the cross
+// forms (LRM 19.7, 19.7.1, 19.10): the implicit option / type_option structs.
+std::optional<Lowerer::CoverOptRef> Lowerer::cover_option_struct(const Expression& e) {
+    // `x.option` / `x.type_option` arrive through a member access, `cg::type_option`
+    // and `cg::cp::type_option` through the static property itself.
     const slang::ast::Symbol* member = nullptr;
     const Expression*         x      = nullptr;
-    if (base.kind == ExpressionKind::MemberAccess) {
-        member = &base.as<slang::ast::MemberAccessExpression>().member;
-        x      = &base.as<slang::ast::MemberAccessExpression>().value();
-    } else if (base.kind == ExpressionKind::NamedValue || base.kind == ExpressionKind::HierarchicalValue) {
-        member = &base.as<slang::ast::ValueExpressionBase>().symbol;
+    if (e.kind == ExpressionKind::MemberAccess) {
+        member = &e.as<slang::ast::MemberAccessExpression>().member;
+        x      = &e.as<slang::ast::MemberAccessExpression>().value();
+    } else if (e.kind == ExpressionKind::NamedValue || e.kind == ExpressionKind::HierarchicalValue) {
+        member = &e.as<slang::ast::ValueExpressionBase>().symbol;
     } else {
         return std::nullopt;
     }
@@ -1413,7 +1458,6 @@ std::optional<Lowerer::CoverOptRef> Lowerer::cover_option_ref(const Expression& 
     CoverOptRef r;
     r.is_type  = prop->name == "type_option";
     r.on_cross = where == SymbolKind::CoverCross;
-    r.field    = outer.member.name;
     r.cgt      = &cover_type_owning(*owner);
     if (x == nullptr) {
         r.handle = nullptr;
@@ -1435,8 +1479,156 @@ std::optional<Lowerer::CoverOptRef> Lowerer::cover_option_ref(const Expression& 
     return r;
 }
 
-// A read of an instance option. The ones nothing can assign after the definition are
-// constants of the type; weight, goal, at_least and the strings live in the instance.
+// `h.option.f`, `h.cp.option.f` and the `type_option` forms (LRM 19.7, 19.7.1, 19.10).
+std::optional<Lowerer::CoverOptRef> Lowerer::cover_option_ref(const Expression& e) {
+    if (e.kind != ExpressionKind::MemberAccess) {
+        return std::nullopt;
+    }
+    const auto& outer = e.as<slang::ast::MemberAccessExpression>();
+    if (outer.member.kind != SymbolKind::Field) {
+        return std::nullopt;
+    }
+    std::optional<CoverOptRef> r = cover_option_struct(outer.value());
+    if (!r) {
+        return std::nullopt;
+    }
+    r->field = outer.member.name;
+    return r;
+}
+
+// Read one field of an option / type_option struct. Used by both member reads
+// and whole-struct materialization so the two always return the same values.
+ir::Index Lowerer::lower_cover_option_field(const CoverOptRef&      r,
+                                            uint32_t                idx,
+                                            ir::Index               h,
+                                            std::string_view        field,
+                                            const slang::ast::Type& field_type,
+                                            hir::Builder&           b,
+                                            ir::SourceLoc           l) {
+    const ir::Ref ty    = lower_type(field_type);
+    const auto    konst = [&](uint64_t v) { return b.constant(module_.pool.put_int(ty, v), l); };
+    const auto    which = [&](uint32_t id) { return int_const(id, 32, b, l); };
+    if (r.is_type) {
+        // LRM 19.7.1, 19.11.3. With merge_instances false (true is refused below),
+        // type coverage is the weighted average of the instances.
+        if (field == "comment") {
+            return b.cover_query(ir::CoverOp::TypeOptGetStr,
+                                 { { which(RT_COVER_OPT_COMMENT) } },
+                                 module_.pool.string_type,
+                                 idx,
+                                 r.point,
+                                 l);
+        }
+        if (field == "weight" || field == "goal") {
+            const ir::Index tv =
+              b.cover_query(ir::CoverOp::TypeOptGet,
+                            { { which(field == "weight" ? RT_COVER_OPT_WEIGHT : RT_COVER_OPT_GOAL) } },
+                            make_int_type(64, true),
+                            idx,
+                            r.point,
+                            l);
+            return b.convert(tv, ty, true, l);
+        }
+        // These type options cannot be set away from their Table 19-3 defaults yet.
+        if (field == "strobe" || field == "merge_instances" || field == "distribute_first") {
+            return konst(0);
+        }
+        if (field == "real_interval") {
+            return b.constant(module_.pool.put_real(ty, 1.0), l);
+        }
+        unsupported("coverage option 'type_option." + std::string(field) + "' cannot be read here");
+    }
+    const CoverDecl& decl  = cover_decls_.at(r.cgt);
+    const bool       group = r.point == RT_COVER_OPT_GROUP;
+    const CoverOpts& o     = group ? decl.group : decl.point_opts[r.point];
+    const ir::Ref    i64   = make_int_type(64, true);
+
+    if (field == "auto_bin_max") {
+        return konst(o.auto_bin_max);
+    }
+    if (field == "detect_overlap") {
+        return konst(o.detect_overlap ? 1 : 0);
+    }
+    if (group && field == "per_instance") {
+        return konst(o.per_instance ? 1 : 0);
+    }
+    if (group && field == "get_inst_coverage") {
+        return konst(o.get_inst_coverage ? 1 : 0);
+    }
+    if (group && field == "cross_retain_auto_bins") {
+        return konst(1);
+    }
+    uint32_t id = 0;
+    if (field == "weight") {
+        id = RT_COVER_OPT_WEIGHT;
+    } else if (field == "goal") {
+        id = RT_COVER_OPT_GOAL;
+    } else if (field == "at_least") {
+        id = RT_COVER_OPT_AT_LEAST;
+    } else if (group && field == "cross_num_print_missing") {
+        id = RT_COVER_OPT_CROSS_NUM_PRINT_MISSING;
+    } else if (field == "comment" || (group && field == "name")) {
+        return b.cover_query(ir::CoverOp::OptGetStr,
+                             { { h, which(field == "name" ? RT_COVER_OPT_NAME : RT_COVER_OPT_COMMENT) } },
+                             module_.pool.string_type,
+                             idx,
+                             r.point,
+                             l);
+    } else {
+        unsupported("coverage option '" + std::string(field) + "' cannot be read here");
+    }
+    const ir::Index v = b.cover_query(ir::CoverOp::OptGet, { { h, which(id) } }, i64, idx, r.point, l);
+    return b.convert(v, ty, true, l);
+}
+
+// Lower a whole option / type_option struct as an lvalue when `e` names one.
+// Whole writes are refused cleanly instead of falling through to class property lowering.
+std::optional<ir::Place> Lowerer::try_lower_cover_option_lvalue(const Expression& e,
+                                                                hir::Builder&     b,
+                                                                Access            access,
+                                                                ir::SourceLoc     l) {
+    const std::optional<CoverOptRef> opt = cover_option_struct(e);
+    if (!opt) {
+        return std::nullopt;
+    }
+    if (access != Access::Read) {
+        const Restore<slang::SourceRange> at(cur_range_, valid_range(e.sourceRange, cur_range_));
+        unsupported("writing a coverage option this way is not supported");
+    }
+    return materialize_cover_option(*opt, *e.type, b, l);
+}
+
+// Materialize a whole option / type_option struct into a temporary by reading
+// each member through lower_cover_option_field (LRM 19.10).
+ir::Place Lowerer::materialize_cover_option(const CoverOptRef&      r,
+                                            const slang::ast::Type& sty,
+                                            hir::Builder&           b,
+                                            ir::SourceLoc           l) {
+    if (r.on_cross) {
+        unsupported("cross coverage (LRM 19.6) is not supported");
+    }
+    const uint32_t idx = cover_type_of(*r.cgt);
+    ir::Index      h{};
+    if (!r.is_type) {
+        if (r.handle == nullptr) {
+            internal_error("internal: an instance option with no covergroup handle");
+        }
+        h = lower_expr(*r.handle, b);
+        b.cover_ctl(ir::CoverOp::Check, { { h } }, idx, 0, l);
+    }
+    const ir::Ref   ty    = lower_type(sty);
+    const ir::Place tmp   = make_canonical_agg_temp(ty, b, l);
+    const auto&     st    = sty.getCanonicalType().as<slang::ast::UnpackedStructType>();
+    uint32_t        index = 0;
+    for (const auto& f : static_cast<const Scope&>(st).membersOfType<slang::ast::FieldSymbol>()) {
+        const ir::Index val  = lower_cover_option_field(r, idx, h, f.name, f.getType(), b, l);
+        const ir::Place slot = b.member_select(tmp, index++, ty, l);
+        assign_place(slot, val, b, l);
+    }
+    return tmp;
+}
+
+// A read of an instance or type option member.
 ir::Index Lowerer::lower_cover_option_read(const slang::ast::MemberAccessExpression& ma,
                                            const CoverOptRef&                        r,
                                            hir::Builder&                             b) {
@@ -1444,82 +1636,16 @@ ir::Index Lowerer::lower_cover_option_read(const slang::ast::MemberAccessExpress
     if (r.on_cross) {
         unsupported("cross coverage (LRM 19.6) is not supported");
     }
-    if (r.is_type) {
-        const uint32_t   tidx  = cover_type_of(*r.cgt);
-        const ir::Ref    tty   = lower_type(*ma.type);
-        const std::string_view tf = r.field;
-        const auto       which = [&](uint32_t id) { return int_const(id, 32, b, l); };
-        if (tf == "comment") {
-            return b.cover_query(ir::CoverOp::TypeOptGetStr,
-                                 { { which(RT_COVER_OPT_COMMENT) } },
-                                 module_.pool.string_type,
-                                 tidx,
-                                 r.point,
-                                 l);
+    const uint32_t idx = cover_type_of(*r.cgt);
+    ir::Index      h{};
+    if (!r.is_type) {
+        if (r.handle == nullptr) {
+            internal_error("internal: an instance option with no covergroup handle");
         }
-        if (tf != "weight" && tf != "goal") {
-            // TODO: reading the remaining type options (strobe, merge_instances,
-            // distribute_first, real_interval).
-            unsupported("coverage option 'type_option." + std::string(tf) + "' cannot be read here");
-        }
-        const ir::Index tv = b.cover_query(ir::CoverOp::TypeOptGet,
-                                           { { which(tf == "weight" ? RT_COVER_OPT_WEIGHT : RT_COVER_OPT_GOAL) } },
-                                           make_int_type(64, true),
-                                           tidx,
-                                           r.point,
-                                           l);
-        return b.convert(tv, tty, true, l);
+        h = lower_expr(*r.handle, b);
+        b.cover_ctl(ir::CoverOp::Check, { { h } }, idx, 0, l);
     }
-    if (r.handle == nullptr) {
-        internal_error("internal: an instance option with no covergroup handle");
-    }
-    const uint32_t   idx   = cover_type_of(*r.cgt);
-    const CoverDecl& decl  = cover_decls_.at(r.cgt);
-    const bool             group = r.point == RT_COVER_OPT_GROUP;
-    const CoverOpts& o     = group ? decl.group : decl.point_opts[r.point];
-    const ir::Ref    ty    = lower_type(*ma.type);
-    const ir::Ref    i64   = make_int_type(64, true);
-    const auto       konst = [&](uint64_t v) { return b.constant(module_.pool.put_int(ty, v), l); };
-    const auto       which = [&](uint32_t id) { return int_const(id, 32, b, l); };
-    const std::string_view f = r.field;
-
-    if (f == "auto_bin_max") {
-        return konst(o.auto_bin_max);
-    }
-    if (f == "detect_overlap") {
-        return konst(o.detect_overlap ? 1 : 0);
-    }
-    if (group && f == "per_instance") {
-        return konst(o.per_instance ? 1 : 0);
-    }
-    if (group && f == "get_inst_coverage") {
-        return konst(o.get_inst_coverage ? 1 : 0);
-    }
-    if (group && f == "cross_retain_auto_bins") {
-        return konst(1);
-    }
-    const ir::Index h  = lower_expr(*r.handle, b);
-    uint32_t        id = 0;
-    if (f == "weight") {
-        id = RT_COVER_OPT_WEIGHT;
-    } else if (f == "goal") {
-        id = RT_COVER_OPT_GOAL;
-    } else if (f == "at_least") {
-        id = RT_COVER_OPT_AT_LEAST;
-    } else if (group && f == "cross_num_print_missing") {
-        id = RT_COVER_OPT_CROSS_NUM_PRINT_MISSING;
-    } else if (f == "comment" || (group && f == "name")) {
-        return b.cover_query(ir::CoverOp::OptGetStr,
-                             { { h, which(f == "name" ? RT_COVER_OPT_NAME : RT_COVER_OPT_COMMENT) } },
-                             module_.pool.string_type,
-                             idx,
-                             r.point,
-                             l);
-    } else {
-        unsupported("coverage option '" + std::string(f) + "' cannot be read here");
-    }
-    const ir::Index v = b.cover_query(ir::CoverOp::OptGet, { { h, which(id) } }, i64, idx, r.point, l);
-    return b.convert(v, ty, true, l);
+    return lower_cover_option_field(r, idx, h, r.field, *ma.type, b, l);
 }
 
 // `h.option.f = e` and `h.cp.option.f = e` (LRM 19.7: "Other instance-specific options can
@@ -1596,7 +1722,9 @@ ir::Index Lowerer::lower_cover_option_write(const AssignmentExpression& a, const
     }
     const ir::Index h = lower_expr(*r.handle, b);
     const ir::Index v = lower_expr(a.right(), b);
+    b.cover_ctl(ir::CoverOp::Check, { { h } }, idx, 0, l);
     b.cover_ctl(text ? ir::CoverOp::OptSetStr : ir::CoverOp::OptSet, { { h, which(id), v } }, idx, r.point, l);
     return v;
 }
+
 } // namespace clotho::lower

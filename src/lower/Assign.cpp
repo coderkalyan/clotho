@@ -37,55 +37,11 @@ void Lowerer::assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::S
         b.assign(lv, v, l, when.at);
         return;
     }
-    if (!t->is_event) {
-        if (!t->zero) {
-            b.store_nb_delay(lv, v, t->delay, l);
-            return;
-        }
-        // A delay that is zero at run time lands in the current instant's NBA
-        // region, ordered with the other `<=` by execution order (LRM 10.4.2,
-        // 4.9.4), so it takes the plain `<=` path exactly as a compile-time `#0`
-        // does (intra_nb_delay_is_const_zero). The deferred record's commit order
-        // is fixed instead, which put it after a later `<=` to the same signal.
-        // Per leaf, like the repeat count below: the delay is evaluated once.
-        b.open_region();
-        b.assign(lv, v, l, hir::When::Nonblocking);
-        const ir::ExtraSlice now_r = b.close_region();
-
-        b.open_region();
-        b.store_nb_delay(lv, v, t->delay, l);
-        const ir::ExtraSlice later_r = b.close_region();
-
-        b.cond(*t->zero, now_r, later_r, l);
-        return;
-    }
-    if (!t->nonpos) {
+    if (t->is_event) {
         b.store_nb_event(lv, v, t->count, t->trigs, l);
-        return;
+    } else {
+        b.store_nb_delay(lv, v, t->delay, l);
     }
-    // LRM 9.4.5: "If the repeat count literal, or signed variable holding the
-    // repeat count, is less than or equal to 0 at the time of evaluation, the
-    // assignment occurs as if there is no repeat construct" -- and the clause's
-    // own example settles what that means: `repeat (-3) @ (event_expression)
-    // // will not execute event_expression`. So the store happens with no wait
-    // at all, which for the nonblocking form is a plain `<=` -- the current
-    // instant's NBA region. That is what the blocking form already does via its
-    // signed `Lt` bound (lower_intra_timing waits zero times), so the two forms
-    // agree. Measured against iverilog 13.
-    //
-    // Per leaf rather than around the whole walk: `count` is evaluated exactly
-    // once, before the walk, and re-testing that one SSA value at each leaf is
-    // free, whereas wrapping the walk would re-lower every leaf's RHS inside
-    // both arms and break 9.4.5's single evaluation.
-    b.open_region();
-    b.assign(lv, v, l, hir::When::Nonblocking);
-    const ir::ExtraSlice now_r = b.close_region();
-
-    b.open_region();
-    b.store_nb_event(lv, v, t->count, t->trigs, l);
-    const ir::ExtraSlice wait_r = b.close_region();
-
-    b.cond(*t->nonpos, now_r, wait_r, l);
 }
 
 // True if a (possibly struct-nested) unpacked struct type has any field
@@ -1149,8 +1105,8 @@ void Lowerer::emit_agg_copy(ir::Place     lhs,
         return;
     }
     // A string leaf's nonblocking write needs no guard: it
-    // stages an OWNED deep copy of the handle in the string NBA record range and
-    // moves it into the leaf in the NBA region (emit_string_whole_nba), the same
+    // stages an OWNED deep copy of the handle in a record of the log of updates and
+    // moves it into the leaf in the NBA region (log_string), the same
     // machinery a whole-string `s <= t` uses — the record carries the leaf's
     // destination pointer, so a member or a fixed-array element works the same.
     // An INTRA-timed one does need a guard, and for the reason that machinery
@@ -1220,15 +1176,7 @@ void Lowerer::emit_handle_member_copy(ir::Place         lhs,
     }
     // LRM 7.5.1, 7.10.2: a dynamic array or a queue can be assigned from an array of fixed size,
     // which is flat storage and has no handle.
-    if (t.kind == ir::Type::Kind::Queue) {
-        emit_fixed_array_into_queue(lhs, src, type, b, l);
-        return;
-    }
-    const auto&   fty = src.type->getCanonicalType().as<slang::ast::FixedSizeUnpackedArrayType>();
-    const auto    n   = static_cast<uint32_t>(fty.range.width());
-    const ir::Ref i32 = make_int_type(32, false);
-    b.dyn_array_new(lhs, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, type, l);
-    emit_fixed_array_into_dynarr(lhs, src, type, n, b, l);
+    emit_fixed_array_into_container(lhs, type, src, b, l);
 }
 
 // Downcast to an assignment pattern (`'{...}`) base if the expression is one
@@ -1256,8 +1204,8 @@ const slang::ast::AssignmentPatternExpressionBase* Lowerer::as_assignment_patter
 // index ascending regardless of the declared range direction, then places the
 // lowest index at the MSB — wrong for a descending array (`[3:0]`), where
 // index 0 is the LSB. `'{0:x,3:y}` of `logic[3:0][7:0]` is y..x (index 3 at
-// MSB), matching Verilator; slang mis-folds it to x..y. Clotho reverses the
-// element order for a descending packed array so the concat is LRM-correct.
+// MSB), matching Verilator. Clotho reverses the element order for a descending
+// packed array or predefined integer type (LRM 7.4.1) so the concat is LRM-correct.
 // Positional/replicated are source-ordered (first = leftmost = MSB) and
 // already correct (docs/LRM_NOTES.md, note 11).
 ir::Index Lowerer::lower_packed_pattern(const Expression& expr, hir::Builder& b) {
@@ -1269,7 +1217,9 @@ ir::Index Lowerer::lower_packed_pattern(const Expression& expr, hir::Builder& b)
     for (const Expression* e : es) {
         parts.push_back(lower_expr(*e, b));
     }
-    if (expr.kind == ExpressionKind::StructuredAssignmentPattern && expr.type->isPackedArray()) {
+    if (expr.kind == ExpressionKind::StructuredAssignmentPattern &&
+        (expr.type->isPackedArray() || expr.type->isPredefinedInteger() || expr.type->isEnum() ||
+         expr.type->isPackedUnion())) {
         const slang::ConstantRange r = expr.type->getFixedRange();
         if (r.left > r.right) {
             std::reverse(parts.begin(), parts.end());
@@ -1283,7 +1233,7 @@ ir::Index Lowerer::lower_packed_pattern(const Expression& expr, hir::Builder& b)
     return b.concat(parts, l);
 }
 
-// An operand of an aggregate equality as an lvalue of its own type. A variable,
+// An operand of an aggregate equality, or an array of byte to format, as an lvalue of its own type. A variable,
 // member, element, call result, `?:` or fixed-array slice already is one
 // (lower_array_operand / lower_lvalue); a queue rvalue materializes through
 // materialize_queue_rvalue; anything else (a `T'{...}` cast pattern) is built into
@@ -1359,20 +1309,16 @@ void Lowerer::guard_agg_eq_members(ir::Ref type, ir::AggEqMode mode) {
 ir::Index Lowerer::scale_to_ticks(const Expression& arg, ir::Index v, hir::Builder& b) {
     const ir::SourceLoc l = loc(arg);
     if (arg.type->isFloating()) {
-        // A real (realtime) argument scales in the real domain, then rounds
-        // to the nearest tick (FtoI rounds half away from zero); only
-        // sub-tick fraction is lost, which the tick-based %t renderer
-        // cannot represent anyway. A time beyond what 64-bit ticks hold
-        // prints as the largest one, not as its low 64 bits (saturating_ticks).
-        // A shortreal operand widens exactly first (LRM 6.12.2): the multiply and
-        // saturating_ticks' range test are against `real` constants.
+        // A real (realtime) argument scales in the real domain and is not rounded: the
+        // runtime keeps the fraction of a tick and rounds the digits shown once
+        // (render_time_real). A shortreal operand widens exactly first (LRM 6.12.2).
         ir::Index scaled = coerce(v, *arg.type, module_.pool.real_type, b, l);
         if (time_mul_ > 1) {
             const ir::Index mul =
               b.constant(module_.pool.put_real(module_.pool.real_type, static_cast<double>(time_mul_)), l);
             scaled = b.binary(hir::Inst::Tag::FMul, scaled, mul, l);
         }
-        return saturating_ticks(scaled, 1, b, l, /*is_signed=*/true);
+        return scaled;
     }
     // The test is on the operand, at its own width or at 64 bits if narrower,
     // against the largest one whose product with the multiplier stays within the
@@ -1480,8 +1426,8 @@ bool Lowerer::intra_nb_target_path(const Expression& e) {
                 // SIGNAL and the handle picks which INSTANCE's storage it names,
                 // so the record cannot re-derive the destination at commit from
                 // the representative instance's static address. It carries the
-                // resolved destination pointer and instance context instead
-                // (SignalSlot::intra_ptr), captured when the statement executes
+                // resolved destination pointer and instance context instead,
+                // captured when the statement executes
                 // -- which is not a convenience but the rule, LRM 10.4.2: "If
                 // variable_lvalue requires an evaluation, such as an index
                 // expression, class handle, or virtual interface reference, it
@@ -1542,39 +1488,10 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const Assign
     t.is_event = true;
     if (tc.kind == TimingControlKind::RepeatedEvent) {
         const RepeatedEventControl& rec = tc.as<RepeatedEventControl>();
-        evt = &rec.event;
-        // LRM 9.4.5: "If the repeat count literal, or signed variable holding
-        // the repeat count, is less than or equal to 0 at the time of
-        // evaluation, the assignment occurs as if there is no repeat
-        // construct", and the clause's example fixes what that means --
-        // "repeat (-3) @ (event_expression) // will not execute
-        // event_expression". So a non-positive count stores with no wait,
-        // which for the nonblocking form is the current instant's NBA region.
-        // The record's countdown is uint32_t and rt_intra_event_fire tests
-        // `--count == 0`, so without this a count of 0 or -1 would wait 2**32
-        // edges rather than none.
-        //
-        // The test is `count < 1` IN THE COUNT'S OWN SIGNEDNESS, which is the
-        // clause's rule exactly: for a signed count it is `count <= 0`, and for
-        // an unsigned one it degenerates to `count == 0`. That asymmetry is the
-        // clause's own, stated in the same example -- "repeat (a) @
-        // (event_expression) // if a is assigned -3, it will execute the
-        // event_expression if a is declared as an unsigned variable, but not if
-        // a is signed" -- because an unsigned `a` holding -3 is 4294967293, a
-        // large positive count. Zero is zero in both signednesses and clamps
-        // either way. Measured against iverilog 13: a literal 0, an unsigned
-        // variable holding 0 and a signed variable holding 0 all store in the
-        // arming instant, while an unsigned variable holding -3 waits.
+        evt                             = &rec.event;
         const ir::Ref cty = rec.expr.type->isFloating() ? make_int_type(64, false) : lower_type(*rec.expr.type);
-        const slang::ConstantValue cv  = fold_const(rec.expr, Fold::Runtime);
-        std::optional<bool>        folded;
-        if (cv.isInteger() && !cv.integer().hasUnknown()) {
-            folded = rec.expr.type->isSigned() ? cv.integer().as<int64_t>().value_or(1) <= 0
-                                               : cv.integer().as<uint64_t>().value_or(1) == 0;
-        } else if (cv.isReal()) {
-            folded = cv.real() <= 0.0;
-        }
-        if (folded && *folded) {
+        const std::optional<uint64_t> n = const_repeat_count(rec.expr);
+        if (n == uint64_t{ 0 }) {
             // Folded away: no repeat construct, so neither the count nor the
             // event expression is lowered at all. Nothing here validates the
             // event, deliberately -- an unexecuted `@(a or b)` or `@(e iff c)`
@@ -1591,21 +1508,19 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const Assign
             // integral longint count.
             t.count = coerce(t.count, *rec.expr.type, cty, b, l);
         }
-        if (!folded) {
-            ir::Index nonpos = b.binary(rec.expr.type->isFloating() || rec.expr.type->isSigned() ? hir::Inst::Tag::SLt
-                                                                                                 : hir::Inst::Tag::ULt,
-                                        t.count,
-                                        b.constant(module_.pool.put_int(cty, 1), l),
-                                        l);
+        if (!n) {
             if (rec.expr.type->isFourState()) {
-                // An x/z count makes the comparison ambiguous; narrow it to the
-                // definite bit so the rule is "clamp only when the count is
-                // KNOWN non-positive" rather than whatever an x predicate
-                // happens to do. 9.4.5 says nothing about an unknown count.
-                nonpos = b.binary(
-                  hir::Inst::Tag::CaseEq, nonpos, b.constant(module_.pool.put_int(make_int_type(1, true), 1), l), l);
+                // An unknown count is as good as zero (LRM 9.4.5).
+                t.count = b.select(b.unary(hir::Inst::Tag::IsUnknown, t.count, l),
+                                   b.constant(module_.pool.put_int(cty, 0), l),
+                                   t.count,
+                                   l);
             }
-            t.nonpos = nonpos;
+            // Nor does a negative one wait. The store takes a count of zero for no wait.
+            if (rec.expr.type->isFloating() || rec.expr.type->isSigned()) {
+                const ir::Index zero = b.constant(module_.pool.put_int(cty, 0), l);
+                t.count              = b.select(b.binary(hir::Inst::Tag::SLt, t.count, zero, l), zero, t.count, l);
+            }
         }
     } else {
         // Plain `@e` waits for one occurrence.
@@ -1646,10 +1561,7 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const Assign
 
 // Lower a nonblocking intra-assignment's whole timing control once, for a
 // target that decomposes into N leaves. Empty means the timing folded away and
-// the statement is an ordinary `<=`: a compile-time `#0` (already the current
-// instant's NBA region -- keeping it on the block-commit path preserves
-// execution-order tie-breaking, see the scalar `#0` note in lower_assign), or a
-// compile-time non-positive repeat count.
+// the statement is an ordinary `<=`: a compile-time `#0` or non-positive repeat count.
 std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_timing(const AssignmentExpression& a, hir::Builder& b) {
     const TimingControl& tc = *a.timingControl;
     if (tc.kind != TimingControlKind::Delay) {
@@ -1662,32 +1574,13 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_timing(const Assig
     return lower_intra_nb_delay(delay_expr, b);
 }
 
-// Lower an intra-assignment `#d` that is not a compile-time zero into its
-// timing. `zero` is set unless `d` is an integer constant known to be nonzero:
-// anything else (a variable, a real that may round to zero ticks) can be zero at
-// run time, and then the store is a plain `<=` (assign_place). A known nonzero
-// constant, the usual `<= #5`, adds nothing to the IR.
 Lowerer::IntraNbTiming Lowerer::lower_intra_nb_delay(const Expression& delay_expr, hir::Builder& b) {
-    IntraNbTiming t;
-    t.delay = scaled_delay(delay_expr, b);
-    const slang::ConstantValue cv = fold_const(delay_expr, Fold::Runtime);
-    const bool                 nonzero_const =
-      cv.isInteger() && !cv.integer().hasUnknown() && cv.integer().as<uint64_t>().value_or(0) != 0;
-    if (!nonzero_const) {
-        const ir::SourceLoc l = loc(delay_expr);
-        t.zero =
-          b.binary(hir::Inst::Tag::Eq, t.delay, b.constant(module_.pool.put_int(make_int_type(64, false), 0), l), l);
-    }
-    return t;
+    return { .delay = scaled_delay(delay_expr, b) };
 }
 
-// Whether an intra-assignment `#d` is a COMPILE-TIME zero, a delay that is 0 or
-// has an x or z bit (LRM 9.4.1, see scaled_delay). Such a store lands
-// in the current instant's NBA region either way, so it is lowered as a plain
-// `<=`: that keeps its ordering against the same signal's other NBAs by
-// statement-execution order (LRM 10.4.2) through the one block-commit path,
-// instead of splitting the signal across block-commit and the deferred record
-// path, whose commit order is fixed rather than execution order.
+// Whether an intra-assignment `#d` is a COMPILE-TIME zero, a delay that is 0 or has an x or z bit
+// (LRM 9.4.1, see scaled_delay). Such an assignment is a plain `<=`. One that turns out to be zero
+// at run time is performed in the same order, but its record costs the variable its shadow.
 bool Lowerer::intra_nb_delay_is_const_zero(const Expression& delay_expr) {
     const slang::ConstantValue cv = fold_const(delay_expr, Fold::Runtime);
     if (!cv.isInteger()) {
@@ -1700,78 +1593,69 @@ bool Lowerer::intra_nb_delay_is_const_zero(const Expression& delay_expr) {
     return v && *v == 0;
 }
 
-// Reject the one nonblocking-assignment target a subroutine (task or function)
-// cannot stage: a frame local or formal argument (both live in localmap). These
-// have no module-signal storage, and nba_target in the backend only walks to a
-// Signal root, so there is no shadow to defer the write into. A module signal,
-// static local, or unpacked-array element is fine: nba_classify walks subroutine
-// bodies, so a signal gets shadow storage and an array element defers through the
-// global runtime queue exactly as it does from a process.
-void Lowerer::check_subroutine_nba_target(const Expression& lhs, bool through_handle) {
+// Refuses the nonblocking targets that are legal and have no storage for the update to
+// commit to: a property that lives in an object, and a formal of a subroutine.
+// slang rejects the illegal ones (LRM 6.21, 10.4.2).
+void Lowerer::check_nba_target(const Expression& lhs) {
+    // TODO: nonblocking assignment to a property that lives in an object. The aggregate
+    // NBA staging path shadows a signal's storage, but an object body is a heap block
+    // with no per-object shadow (docs/design/classes.md). A static property is a signal.
+    const auto check_property = [&](const Symbol& symbol) {
+        const auto* property = symbol.as_if<slang::ast::ClassPropertySymbol>();
+        if (property != nullptr && property->lifetime != slang::ast::VariableLifetime::Static) {
+            unsupported("nonblocking assignment to a class property is not supported");
+        }
+    };
+    if (const auto* pat = as_assignment_pattern(lhs)) {
+        for (const Expression* e : pat->elements()) {
+            check_nba_target(unwrap_lvalue_elem(*e));
+        }
+        return;
+    }
     switch (lhs.kind) {
         case ExpressionKind::Concatenation:
             for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                check_subroutine_nba_target(*op, through_handle);
+                check_nba_target(unwrap_lvalue_elem(*op));
+            }
+            return;
+        case ExpressionKind::Streaming:
+            for (const auto& stream : lhs.as<StreamingConcatenationExpression>().streams()) {
+                check_nba_target(*stream.operand);
             }
             return;
         case ExpressionKind::Conversion:
-            check_subroutine_nba_target(lhs.as<ConversionExpression>().operand(), through_handle);
+            check_nba_target(lhs.as<ConversionExpression>().operand());
             return;
         case ExpressionKind::ElementSelect:
-            check_subroutine_nba_target(lhs.as<ElementSelectExpression>().value(), through_handle);
+            check_nba_target(lhs.as<ElementSelectExpression>().value());
             return;
         case ExpressionKind::RangeSelect:
-            check_subroutine_nba_target(lhs.as<RangeSelectExpression>().value(), through_handle);
+            check_nba_target(lhs.as<RangeSelectExpression>().value());
             return;
         case ExpressionKind::MemberAccess: {
-            const MemberAccessExpression& ma = lhs.as<MemberAccessExpression>();
-            if (ma.value().type->getCanonicalType().isVirtualInterface()) {
-                // `vif.sig <= x` (LRM 25.9 with 10.4.2): the target is the SIGNAL in
-                // whichever instance the handle names. That signal has ordinary
-                // module storage and stages through the deferred-record path like
-                // every other nonblocking write through a handle (DesignFacts::vif_nba
-                // marks the member, emit_array_nba stages it with the instance
-                // resolved now). The handle is only READ here, to choose the
-                // instance, so ITS storage class is not the assignment's target --
-                // walking past it reported whatever the handle happened to live in
-                // (a class property, which is the UVM driver shape `input_vif vif;`,
-                // or a frame local) and named a construct the statement never wrote.
-                return;
+            const MemberAccessExpression& ma   = lhs.as<MemberAccessExpression>();
+            const slang::ast::Type&       base = ma.value().type->getCanonicalType();
+            // Behind a handle the property or interface signal is written; the handle is
+            // only read.
+            if (base.isClass() || base.isVirtualInterface()) {
+                check_property(ma.member);
+            } else {
+                check_nba_target(ma.value());
             }
-            check_subroutine_nba_target(ma.value(), through_handle || ma.value().type->getCanonicalType().isClass());
             return;
         }
-        case ExpressionKind::NamedValue: {
-            const ValueSymbol& vs = lhs.as<NamedValueExpression>().symbol;
-            if (fn_ctx_->localmap.contains(&vs)) {
-                // Through a handle the target is in the object, which is neither automatic
-                // nor dynamically sized; only the handle is in the variable.
-                if (const auto* var = vs.as_if<slang::ast::VariableSymbol>();
-                    !through_handle && var != nullptr && var->lifetime == slang::ast::VariableLifetime::Automatic &&
-                    !var->flags.has(slang::ast::VariableFlags::RefStatic)) {
-                    illegal("a nonblocking assignment to an automatic variable is illegal: \"Automatic "
-                            "variables and elements of dynamically sized array variables shall not be "
-                            "written with nonblocking, continuous, or procedural continuous assignments\" "
-                            "(LRM 6.21)");
-                }
-                // TODO: nonblocking assignment to a static subroutine local / formal argument.
-                unsupported("nonblocking assignment to a subroutine-local variable is not supported");
-            }
-            if (vs.kind == SymbolKind::ClassProperty) {
-                // An UNQUALIFIED property write inside a method (`p <= x`, no
-                // `this.`): the same gap the explicit `obj.p <= x` form reports in
-                // lower_assign, which only sees a MemberAccess. Located here
-                // instead of reaching the backend as an unaddressable NBA root
-                // (which failed with no source location for every type).
-                // TODO: shared with the class-property NBA gap — an object body is
-                // a heap block with no per-object shadow.
-                unsupported("nonblocking assignment to a class property is not supported");
+        case ExpressionKind::NamedValue:
+        case ExpressionKind::HierarchicalValue: {
+            const ValueSymbol& symbol = lhs.as<ValueExpressionBase>().symbol;
+            check_property(symbol);
+            if (fn_ctx_ != nullptr && fn_ctx_->localmap.contains(&symbol)) {
+                // TODO: nonblocking assignment to a formal argument of a static subroutine.
+                unsupported("nonblocking assignment to a subroutine formal is not supported");
             }
             return;
         }
         default:
-            // TODO: an unrecognized nonblocking lvalue shape inside a subroutine.
-            unsupported("unsupported nonblocking-assignment target in a subroutine");
+            internal_error("internal: a nonblocking assignment target of an unknown shape");
     }
 }
 
@@ -1812,17 +1696,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         lower_vif_clocking_drive(a.left().as<MemberAccessExpression>(), a, b);
         return ir::Index{};
     }
-    if (a.isNonBlocking() && a.left().kind == ExpressionKind::MemberAccess &&
-        a.left().as<MemberAccessExpression>().member.kind == SymbolKind::ClassProperty) {
-        // TODO: nonblocking assignment to a class property — legal SV (LRM 6.21
-        // bans only continuous / procedural continuous assignments to a
-        // non-static property; 10.4.2 bans NBA to automatics and dynamic-array
-        // elements, and a property is neither). The aggregate NBA staging path
-        // shadows a signal's storage, but an object body is a heap block with
-        // no per-object shadow (docs/design/classes.md). Distinct from
-        // `vif.sig <= x`, whose target is an interface SIGNAL, not a property;
-        // that form is supported and never reaches this guard.
-        unsupported("nonblocking assignment to a class property is not supported");
+    if (a.isNonBlocking()) {
+        check_nba_target(a.left());
     }
     // Nonblocking intra-assignment timing (LRM 9.4.5) on a target that
     // DECOMPOSES -- a concatenation, a streaming concatenation, an
@@ -1921,8 +1796,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             // destination pointer resolved at statement-execution time):
             // a whole integral or real scalar, a bit/part-select of one
             // (constant or variable), an unpacked-array element, and a packed
-            // or unpacked struct field. A real rides its IEEE pattern through
-            // the same narrow record (intra_pack_mm).
+            // or unpacked struct field. A real is stored as
+            // its IEEE pattern.
             if (!intra_nb_target_supported(a.left())) {
                 unsupported("nonblocking intra-assignment timing is only supported for a whole "
                             "integral or real scalar, a bit/part-select of one, an "
@@ -1932,9 +1807,6 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             if (tc.kind == TimingControlKind::Delay) {
                 const Expression& delay_expr = tc.as<DelayControl>().expr;
                 if (intra_nb_delay_is_const_zero(delay_expr)) {
-                    // A compile-time `#0` is identical to a plain `<=`; see
-                    // intra_nb_delay_is_const_zero for why it stays on the
-                    // block-commit path rather than the deferred record's.
                     const ir::Index val0 = lower_expr(a.right(), b);
                     const ir::Place lv0  = lower_lvalue(a.left(), b, Access::Write);
                     assign_place(lv0, val0, b, loc(a), { hir::When::Nonblocking, nullptr });
@@ -1963,9 +1835,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
               lower_lvalue(a.left(), b, Access::Write), val, b, loc(a), { hir::When::Nonblocking, t ? &*t : nullptr });
             return val;
         }
-        const bool string_lhs =
-          is_string_expr(a.left()) || (a.left().kind == ExpressionKind::ElementSelect &&
-                                       is_string_expr(a.left().as<ElementSelectExpression>().value()));
+        const bool string_lhs = is_string_expr(a.left()) || in_string_char(a.left());
         if (string_lhs || is_unpacked_array(a.left())) {
             // TODO: intra-assignment timing on a string / whole-array target —
             // the string/array store paths evaluate the LHS before the RHS, so
@@ -1981,18 +1851,6 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         assign_place(lower_lvalue(a.left(), b, Access::Write), rhs, b, loc(a));
         return rhs;
     }
-    // A force target takes a nonblocking assignment wherever it is written.
-    if (a.isNonBlocking() && fn_ctx_ != nullptr && force_state_of_lvalue(a.left()) == nullptr) {
-        // A subroutine (task or function) runs in its caller's time step; an NBA
-        // stages into the target signal's shadow and commits in that instant's
-        // NBA region (the backend's nba_classify scans subroutine bodies). A
-        // function is legal here per LRM 13.4.4 ("nonblocking assignments ...
-        // shall be allowed inside a function") — it schedules the update and
-        // returns immediately, no time consumed. slang rejects the one illegal
-        // case upstream (a module-signal NBA from a constant function). Only
-        // module-signal targets have a shadow, so reject the rest.
-        check_subroutine_nba_target(a.left());
-    }
     if (is_dyn_array(a.left())) {
         return lower_dyn_array_assign(a, b);
     }
@@ -2006,9 +1864,9 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         return lower_whole_assign(a, b, when, value_used);
     }
 
-    // `s[i] = c` (LRM 6.16.2). The element has type byte, so the selected base tells it apart.
-    if (a.left().kind == ExpressionKind::ElementSelect &&
-        is_string_expr(a.left().as<ElementSelectExpression>().value())) {
+    // `s[i] = c` (LRM 6.16.2), and a bit or part of a character. The element has type byte, so the
+    // selected base tells it apart.
+    if (in_string_char(a.left())) {
         const AssignTarget target = bind_target(a.left(), b);
         const ir::Index    chr    = lower_expr(a.right(), b);
         write_target(target, chr, b, loc(a), when);
@@ -2017,27 +1875,14 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
     if (is_string_expr(a.left()) && a.isNonBlocking() && !is_string_nba_place(a.left())) {
         // Every string PLACE — a whole variable, a struct member, a fixed-array
         // element — falls through to a nonblocking `assign`, which stages an owned deep copy of
-        // the handle in the string NBA record range and moves it into the place's
+        // the handle in a record of the log of updates and moves it into the place's
         // own destination in the NBA region. This is the backstop for the rest,
         // each already reported elsewhere: a string character (`s[i] <= c`) above,
-        // a class property in lower_assign / check_subroutine_nba_target, and an
+        // a property of an object in check_nba_target, and an
         // element of a queue / dynamic / associative array of strings by slang
         // itself (LRM 6.21 forbids a nonblocking assignment to an element of a
         // dynamically sized array variable).
         unsupported("nonblocking assignment to a string is not supported");
-    }
-    if (a.isNonBlocking() && a.left().kind == ExpressionKind::ElementSelect &&
-        is_queue(a.left().as<ElementSelectExpression>().value())) {
-        // Not a gap: LRM 6.21 forbids a nonblocking assignment to an element of a
-        // dynamically sized array variable, and 7.10 makes a queue one. slang
-        // raises NonblockingDynamicAssign first for every shape tried (bare
-        // `q[0] <= v`, a struct field's queue, an array-of-structs field's queue,
-        // and a `ref int r[$]` formal), so this is defence in depth rather than a
-        // reachable path: slang's test is keyed on the value's
-        // getSymbolReference(), and a shape whose reference is null would skip it.
-        illegal("a nonblocking assignment to a queue element is not legal: \"elements of dynamically "
-                "sized array variables shall not be written with nonblocking ... assignments\" "
-                "(LRM 6.21), and a queue is a variable-size array (LRM 7.10)");
     }
     // A nonblocking `assign` gets two-phase NBA semantics: the RHS is
     // sampled here in the active region and committed in the NBA update region.

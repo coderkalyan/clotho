@@ -89,6 +89,26 @@ void DesignEmitter::fill_instance_records(const std::vector<llvm::Function*>& pr
         return llvm::ConstantExpr::getInBoundsGetElementPtr(ty, base, v);
     };
 
+    // LRM 25.9. Each instance a handle can name has its own body of each method, or, of a
+    // context import, its own scope.
+    for (uint32_t m = 0; m < mod_.vif_methods.size(); ++m) {
+        for (const FunctionId f : mod_.vif_methods[m]) {
+            const Function& fn = mod_.function(f);
+            const uint32_t  ai = subroutine_anchor(fn);
+            if (record_gvs_[ai] == nullptr) {
+                continue;
+            }
+            if (!fn.is_dpi) {
+                set(ai, RecordPart::IfaceMethod, method_fields_[m], sym(fn_decls_[static_cast<uint32_t>(f)]));
+            } else if (fn.dpi_context) {
+                set(ai,
+                    RecordPart::IfaceMethod,
+                    method_fields_[m],
+                    llvm::ConstantExpr::getIntToPtr(b_.getInt32(dpi_scope_of(fn, fn.dpi_scope)), ptr_ty));
+            }
+        }
+    }
+
     for (uint32_t ai = 0; ai < tree_.size(); ++ai) {
         if (record_gvs_[ai] == nullptr) {
             continue;
@@ -280,7 +300,7 @@ void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function
         uint32_t        subs = 0;
     };
     std::vector<Row>      rows;
-    std::vector<llvm::Constant*> event_nets;
+    std::vector<std::pair<uint32_t, llvm::Constant*>> event_nets;
     std::vector<uint32_t> row_of(procs.size(), ~0u);
     std::vector<uint32_t> late;
     std::array<bool, 4>   rings{};
@@ -325,7 +345,7 @@ void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function
                 break;
         }
         if (design_.sched_state_.event_net[k]) {
-            event_nets.push_back(design_.sched_flag_ptr(k));
+            event_nets.emplace_back(k, design_.sched_flag_ptr(k));
             continue;
         }
         Row row;
@@ -383,7 +403,8 @@ void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function
             uint32_t org = RT_TRACE_ORG_PROCESS;
             if (any_member([](const Process& q) { return q.starts_after_procedures; })) {
                 org |= RT_TRACE_ORG_LATE;
-            } else if (p.activation != Activation::Reactive && any_member([](const Process& q) { return q.spawn_root; })) {
+            } else if (p.activation != Activation::Reactive &&
+                       any_member([](const Process& q) { return q.caller_kind == CallerKind::Allowed; })) {
                 org |= RT_TRACE_ORG_PROCEDURE;
             }
             if (p.self_start) {

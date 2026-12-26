@@ -1115,6 +1115,21 @@ TEST_CASE("cli: -G overrides a type parameter of the top-level module") {
     }
 }
 
+TEST_CASE("cli: a library file does not rename the variables of the design's own `$unit`") {
+    // LRM 3.12.1: a -v file is a compilation unit of its own, and both units'
+    // variables are dumped. The one the design's own files make keeps the name.
+    const Scratch s;
+    s.write("top.sv",
+            "int g = 1;\n"
+            "module top; m a(); initial begin $dumpfile(\"d.vcd\"); $dumpvars; end endmodule\n");
+    s.write("lib.v", "int h = 2;\nmodule m; endmodule\n");
+    const Result r = s.run_in("run -Wno-unused top.sv -v lib.v");
+    REQUIRE_MESSAGE(r.code == 0, r.err);
+    const std::string vcd = clotho::test::detail::read_file(s.path("d.vcd"));
+    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit \$end\n\$var integer 32 \S+ g \$end)")));
+    CHECK(std::regex_search(vcd, std::regex(R"(scope module \$unit_1 \$end\n\$var integer 32 \S+ h \$end)")));
+}
+
 TEST_CASE("cli: --libmap assigns sources to libraries and -L orders the lookup") {
     const Scratch s;
     s.write("la/leaf.sv", "module leaf; initial $display(\"leaf from la\"); endmodule\n");
@@ -1264,6 +1279,31 @@ endmodule
     const Result   r      = s.run(std::format("run --sanitize=bounds \"{}\"", design.string()));
     CHECK(r.code == 0);
     CHECK_MESSAGE(contains(r.err, "a[i + 0] = 3;\n  |     - ^^^^^\n"), r.err);
+}
+
+// LRM 20.7: a run-time dimension number that selects an associative dimension without an
+// integral index gives x, which --sanitize=bounds reports where the call is.
+TEST_CASE("cli: --sanitize=bounds reports an array query on a non-integral associative dimension") {
+    const Scratch  s;
+    const fs::path design = s.write("query.sv", R"(module top;
+  int aw[*];
+  integer n;
+  initial begin
+    n = 2;
+    $display("%0d", $size(aw, n));
+    n = 1;
+    $display("%0d", $size(aw, n));
+  end
+endmodule
+)");
+    const Result   on     = s.run(std::format("run --sanitize=bounds \"{}\"", design.string()));
+    CHECK(on.code == 0);
+    CHECK(on.out == "32\nx\n");
+    CHECK_MESSAGE(contains(on.err, "query.sv:8:"), on.err);
+    CHECK_FALSE(contains(on.err, "query.sv:6:"));
+    const Result off = s.run(std::format("run \"{}\"", design.string()));
+    CHECK(off.out == "32\nx\n");
+    CHECK_FALSE(contains(off.err, "array query"));
 }
 
 // LRM 21.3.3, 5.9: text shorter than the array is left-justified, so nothing is out of bounds.
@@ -1533,6 +1573,24 @@ TEST_CASE("cli: a source file given where the command goes suggests run") {
         CHECK(r.code == 2);
         CHECK(r.out.empty());
     }
+}
+
+// Channel 0 and the STDOUT descriptor write the same stream, and stderr shares its
+// file under `2>&1`: each must add to the file (LRM 21.3.1).
+TEST_CASE("cli: output to the standard streams of one file does not overwrite") {
+    const Scratch s;
+    s.write("t.sv",
+            "module m;\n"
+            "  initial begin\n"
+            "    $fdisplay(1, \"one\");\n"
+            "    $fdisplay(32'h8000_0002, \"stderr text\");\n"
+            "    $fdisplay(32'h8000_0001, \"two\");\n"
+            "  end\n"
+            "endmodule\n");
+    const std::string cmd =
+      std::format("\"{}\" run \"{}\" > \"{}\" 2>&1", CLOTHO_EXE, s.path("t.sv").string(), s.path("log").string());
+    CHECK(std::system(cmd.c_str()) == 0);
+    CHECK(clotho::test::detail::read_file(s.path("log")) == "stderr text\none\ntwo\n");
 }
 
 TEST_CASE("cli: build writes an executable named after the top module by default") {
@@ -2059,5 +2117,21 @@ endmodule
         CHECK(r.code == 0);
         CHECK(r.out == out);
     }
+}
+
+// LRM 3.14.3: a `timescale that no element follows is in the design all the same, and sets the global
+// precision. This one is the last text of the file, so only the end-of-file trivia holds it. The
+// process reads the file; an in-memory source does not show that directive.
+TEST_CASE("cli: a timescale after the last element sets the global precision (LRM 3.14.3)") {
+    const Scratch  s;
+    const fs::path design = s.write("design.sv", R"(`timescale 1ns / 1ns
+module t;
+  initial #1 $display("%0t", $time);
+endmodule
+`timescale 1ns / 1ps
+)");
+    const Result   r      = s.run(std::format("run \"{}\"", design.string()));
+    CHECK(r.code == 0);
+    CHECK(r.out == "1000\n");
 }
 #endif // !defined(_WIN32)

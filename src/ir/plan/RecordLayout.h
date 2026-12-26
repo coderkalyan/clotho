@@ -26,8 +26,8 @@ constexpr Extent cell_extent(Cell cell) {
 }
 
 // The kinds of design-wide number a signal can have. TrigPos + e is that of edge e.
-enum class IdFamily : uint32_t { Arr, Agg, Handle, Str, Intra, TrigPos, TrigNeg, TrigAny };
-inline constexpr uint32_t kIdFamilies = 8;
+enum class IdFamily : uint32_t { Inertial, TrigPos, TrigNeg, TrigAny };
+inline constexpr uint32_t kIdFamilies = 4;
 inline constexpr uint32_t no_id       = ~0u;
 
 // What one signal needs in its port. Edges are by Edge.
@@ -131,6 +131,7 @@ enum class RecordPart : uint8_t {
     Block,           // for each process, the first of its nonblocking blocks
     WakeBase,        // its first wake slot
     Port,            // for each signal with one
+    IfaceMethod,     // for each of its Module::vif_methods, its own body of the subroutine
     Bind,            // for each signal it imports, kBindFields of them
     FunctionRecord,  // for each function it imports, the record of the instance that has it
     Name,            // its path, a string handle
@@ -162,6 +163,7 @@ constexpr std::optional<Cell> cell_of(RecordPart part) {
             return std::nullopt;
         case RecordPart::Shadow:
         case RecordPart::State:
+        case RecordPart::IfaceMethod:
         case RecordPart::Bind:
         case RecordPart::FunctionRecord:
         case RecordPart::Name:
@@ -228,11 +230,13 @@ public:
         bool program   = false;
     };
 
-    // `owned` is how many processes each instance has. `ports` must outlive the plan.
+    // `owned` is how many processes each instance has, `methods` how many of
+    // Module::vif_methods it is a target of. `ports` must outlive the plan.
     RecordPlan(const InstanceTree&       tree,
                const StateLayout&        state,
                const PortPlan&           ports,
                std::span<const uint32_t> owned,
+               std::span<const uint32_t> methods,
                const Uses&               uses);
 
     std::span<const RecordLayout> layouts() const {

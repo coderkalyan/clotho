@@ -8,6 +8,7 @@
 #include <slang/parsing/Parser.h>
 #include <slang/parsing/Preprocessor.h>
 
+#include "ir/Schedules.h"
 #include "ir/Verify.h"
 namespace clotho {
 
@@ -120,7 +121,6 @@ constexpr slang::DiagCode kGapWarnings[] = {
 
 // slang's errors for legal code: source it rejects, and its implementation limits.
 constexpr slang::DiagCode kGapErrors[] = {
-    slang::diag::DimensionIndexInvalid,          // LRM 20.7: an out-of-range dimension returns 'x. #167
     slang::diag::AssignmentPatternLValueDynamic, // LRM 10.9: the count is checked at run time. #349
     slang::diag::PackedTypeTooLarge,
     slang::diag::ValueExceedsMaxBitWidth,
@@ -319,44 +319,6 @@ void apply_severity_policy(slang::DiagnosticEngine& engine, DiagnosticPolicy pol
     }
 }
 
-// Why a signal's type has no VCD representation, or nullptr when it has one.
-//
-// VCD's $var forms carry a scalar, a vector, a `real` and an `event` (LRM 21.7.2)
-// -- everything with a fixed-width value image. A string, a heap container
-// (queue / dynamic array / associative array), an unpacked struct/union and a
-// class handle have none: `layout()` reports width 0 for all but the handle (64,
-// the pointer), so a $var written from the layout alone declares a 1-bit signal
-// aliased to the container's ring pointer, dumps a heap address, or -- for an
-// aggregate, whose storage is a recursive mirror with no leaf slot type -- reads a
-// null slot pointer and crashes. All three were silent before this check.
-//
-// TODO: an unpacked struct / array of structs could dump as one $var per leaf.
-// A container has no fixed-width form at all: its size changes during the run,
-// which VCD cannot express.
-const char* vcd_unrepresentable(const ir::InternPool& pool, ir::Ref type) {
-    ir::Ref leaf = type;
-    while (std::get<ir::Type>(pool.get(leaf)).kind == ir::Type::Kind::UnpackedArray) {
-        leaf = std::get<ir::Type>(pool.get(leaf)).element;
-    }
-    const ir::Type& t = std::get<ir::Type>(pool.get(leaf));
-    switch (t.kind) {
-        case ir::Type::Kind::String:
-            return "string";
-        case ir::Type::Kind::Queue:
-            return "queue";
-        case ir::Type::Kind::DynArray:
-            return "dynamic array";
-        case ir::Type::Kind::Assoc:
-            return "associative array";
-        case ir::Type::Kind::Class:
-            return "class handle";
-        case ir::Type::Kind::Struct:
-            return t.is_packed ? nullptr : "unpacked struct";
-        default:
-            return nullptr;
-    }
-}
-
 // Refuse a whole-design $dumpvars that would have to dump a signal with no VCD
 // form. Walks exactly the set the backend registers (each top's scope tree, in
 // order), so it neither misses a dumped signal nor rejects one that is never
@@ -369,10 +331,13 @@ const char* vcd_unrepresentable(const ir::InternPool& pool, ir::Ref type) {
 void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vector<Diagnostic>& out) {
     for (const ir::Signal sig : sc.signals) {
         const ir::SignalInfo& info = m.signal(sig);
-        if (info.name.empty() || info.is_event || info.loc == ir::SourceLoc{ 0 }) {
+        if (info.name.empty() || info.is_event || !info.declared_static()) {
             continue;
         }
-        const char* what = vcd_unrepresentable(m.pool, info.type);
+        // TODO: an unpacked struct / array of structs could dump as one $var per leaf.
+        // A container has no fixed-width form at all: its size changes during the
+        // run, which VCD cannot express.
+        const char* what = ir::types::vcd_element_refusal(ir::types::vcd_form(m.pool, info.type, info.vcd.var_type));
         if (what == nullptr) {
             continue;
         }
@@ -386,222 +351,70 @@ void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vect
     }
 }
 
-// LRM 13.4.4: a `fork … join_none` inside a FUNCTION schedules processes that can
-// only become active after that function has returned, and the LRM allows the call
-// "provided that the thread calling the function is created by an initial
-// procedure, always procedure, or fork block from one of those procedures and in a
-// context in which a side effect is allowed", requiring an error at compile or run
-// time otherwise. Its own example is the illegal shape: a static-variable
-// initializer calling such a function, with the same verdict for a continuous
-// assignment.
-//
-// The offending pair is (spawning body, calling context) and neither half can see
-// the other -- a function is lowered once and knows nothing of its callers -- so it
-// is answered here, once, over the whole lowered call graph. A fork in a PROCESS
-// body needs no check: slang refuses one in `always_comb` / `always_latch` and
-// there is no way to write one in a continuous assignment or in a
-// compiler-synthesized body.
-//
-// "Spawning" covers tasks too, not just functions: a `final` block may enable a
-// task, and a `join_none` inside one has children the drain will never reach.
-struct SpawnGraph {
-    // Whether this body contains a fork or calls something that does.
-    std::vector<uint8_t> spawns;
-    // The fork site the body reaches, for the report.
-    std::vector<ir::SourceLoc> site;
-
-    [[nodiscard]] bool any() const {
-        return std::ranges::any_of(spawns, [](uint8_t s) { return s != 0; });
-    }
-};
-
-// Every function this body calls or enables. Fork children are deliberately NOT
-// followed: the body that forks is already marked by the Fork itself, and a child
-// is a thread of its own whose legality follows its parent's.
-void spawn_callees(const ir::Ir& ir, std::vector<ir::FunctionId>& out) {
-    for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        const auto                i = static_cast<ir::Index>(k);
-        const ir::Inst::Payload& p = ir.payload(i);
-        switch (ir.tag(i)) {
-            case ir::Inst::Tag::Call:
-                out.push_back(ir.extra_data<ir::CallInfo>(p.extra).func);
-                break;
-            case ir::Inst::Tag::TaskCall:
-                out.push_back(ir.extra_data<ir::TaskCallInfo>(p.extra).func);
-                break;
-            case ir::Inst::Tag::CallVirtual:
-            case ir::Inst::Tag::TaskCallVirtual:
-                // The statically named target only -- the same bound the backend's
-                // own reachability walks document.
-                out.push_back(ir.extra_data<ir::VirtualCallInfo>(p.extra).func);
-                break;
-            default:
-                break;
+// LRM 21.7.5 dumps an unpacked struct as a fork-join block of its members, which
+// Clotho does not do yet. A module's is refused (check_vcd_scope); a package's or
+// `$unit`'s is left out, so that importing a package that has one does not stop a
+// dump, and this says so, once for all of them.
+void warn_package_structs(const ir::Module& m, std::vector<Diagnostic>& out) {
+    const ir::SignalInfo* first = nullptr;
+    size_t                count = 0;
+    for (uint32_t i = 0; i < m.signals().size(); ++i) {
+        const ir::SignalInfo& info = m.signal(static_cast<ir::Signal>(i));
+        if (!info.declared_static() || info.dump_scope.empty() ||
+            info.dump_scope.front().kind != ir::DumpScope::Kind::Package ||
+            ir::types::vcd_form(m.pool, info.type, info.vcd.var_type) != ir::types::VcdForm::UnpackedStruct) {
+            continue;
         }
+        if (first == nullptr) {
+            first = &info;
+        }
+        ++count;
     }
+    if (first == nullptr) {
+        return;
+    }
+    std::string name;
+    for (const ir::DumpScope& step : first->dump_scope) {
+        name += step.name + ".";
+    }
+    name += first->name.substr(first->name.rfind('.') + 1);
+    out.push_back(Diagnostic{ .severity = Severity::Warning,
+                              .code     = "dump-package-struct",
+                              .message  = "$dumpvars leaves out the unpacked structs of packages and $unit, " +
+                                          std::to_string(count) + " in all, the first '" + name + "'",
+                              .span     = ir::SourceSpan{ first->loc, first->loc } });
 }
 
-SpawnGraph build_spawn_graph(const ir::Module& m) {
-    const size_t nfn = m.function_count();
-    SpawnGraph   g{ std::vector<uint8_t>(nfn, 0), std::vector<ir::SourceLoc>(nfn, ir::SourceLoc{ 0 }) };
-    for (uint32_t f = 0; f < nfn; ++f) {
-        const ir::Ir& ir = m.function(static_cast<ir::FunctionId>(f)).ir;
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto i = static_cast<ir::Index>(k);
-            if (ir.tag(i) == ir::Inst::Tag::Fork) {
-                g.spawns[f] = 1;
-                g.site[f]   = ir.loc(i);
-                break;
-            }
-        }
+// An error at `at`, where `kind` calls a function that schedules an event at `site` (or does
+// so itself, when the two are one).
+void report_violation(const ir::ScheduleViolation& v, std::vector<Diagnostic>& out) {
+    const auto [reason, kind, at, site] = v;
+    if (reason == ir::ScheduleViolation::ForkingExport) {
+        out.push_back(LowerError{ ErrorReason::Unsupported,
+                                  "exporting through DPI a subroutine that forks a process is not supported: "
+                                  "an export runs with no thread the process could belong to",
+                                  ir::SourceSpan{ site, site } }
+                        .diagnostic());
+        return;
     }
-    if (!g.any()) {
-        return g; // No fork anywhere: the common case pays one scan and stops.
-    }
-    // Relax over the call edges. A DAG converges in at most as many rounds as it
-    // has functions; a cycle (recursion) needs no more, since the flag only ever
-    // goes from 0 to 1.
-    std::vector<ir::FunctionId> callees;
-    bool                        changed = true;
-    while (changed) {
-        changed = false;
-        for (uint32_t f = 0; f < nfn; ++f) {
-            if (g.spawns[f] != 0) {
-                continue;
-            }
-            callees.clear();
-            spawn_callees(m.function(static_cast<ir::FunctionId>(f)).ir, callees);
-            for (const ir::FunctionId c : callees) {
-                const auto ci = static_cast<uint32_t>(c);
-                if (ci < nfn && g.spawns[ci] != 0) {
-                    g.spawns[f] = 1;
-                    g.site[f]   = g.site[ci];
-                    changed     = true;
-                    break;
-                }
-            }
-        }
-    }
-    return g;
-}
-
-// The first fork site `ir` reaches, directly or through a call, or SourceLoc{0}.
-ir::SourceLoc spawn_site_of(const SpawnGraph& g, const ir::Ir& ir) {
-    for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        const auto i = static_cast<ir::Index>(k);
-        if (ir.tag(i) == ir::Inst::Tag::Fork) {
-            return ir.loc(i);
-        }
-    }
-    std::vector<ir::FunctionId> callees;
-    spawn_callees(ir, callees);
-    for (const ir::FunctionId c : callees) {
-        const auto ci = static_cast<uint32_t>(c);
-        if (ci < g.spawns.size() && g.spawns[ci] != 0) {
-            return g.site[ci];
-        }
-    }
-    return ir::SourceLoc{ 0 };
-}
-
-// Why this process is not a thread LRM 13.4.4 lets spawn, or null when it is one.
-const char* non_spawn_root(const ir::Process& p) {
-    if (p.spawn_root) {
-        return nullptr;
-    }
-    switch (p.activation) {
-        case ir::Activation::PreInit:
-            return "a static variable initializer";
-        case ir::Activation::Preponed:
-            return "an assertion sampling process";
-        case ir::Activation::Observed:
-            return "a property evaluation process";
-        case ir::Activation::ReNba:
-            return "a clocking block drive";
-        case ir::Activation::Final:
-            return "a `final` block";
-        default:
-            // Every remaining shape is a continuous driver: an `assign`, a
-            // net-declaration assignment, a gate, a port copy, a wire resolver.
-            return "a continuous assignment";
-    }
-}
-
-void report_bad_spawn(std::string_view where, ir::SourceLoc site, ir::SourceSpan root,
-                      std::vector<Diagnostic>& out) {
+    // `at` is the statement itself when the thread writes it (site == at), else the call.
+    const std::string what = "nonblocking assignment, `->>`, clocking drive or fork..join_none; LRM 13.4.4";
+    const std::string tail =
+      std::string(ir::describe(kind).name) + ", which is not a thread of an initial or always procedure";
     Diagnostic d = LowerError{
         ErrorReason::Illegal,
-        "a function that spawns a background process (fork..join_none, LRM "
-        "13.4.4) is called from " +
-          std::string(where) +
-          ", which is not a thread of an initial or always procedure: the "
-          "spawned process could not become active",
-        ir::SourceSpan{ site, site }
+        site == at ? "a statement that schedules an event (" + what + ") is in " + tail
+                   : "a function that schedules an event (" + what + ") is called from " + tail,
+        ir::SourceSpan{ at, at }
     }.diagnostic();
-    if (root.valid()) {
+    if (site != at) {
         d.notes.push_back(Diagnostic{ .severity = Severity::Note,
                                       .origin   = DiagnosticOrigin::Lowering,
                                       .code     = std::string(error_tag(ErrorReason::Illegal)),
-                                      .message  = "called from here",
-                                      .span     = root });
+                                      .message  = "the event is scheduled here",
+                                      .span     = ir::SourceSpan{ site, site } });
     }
     out.push_back(std::move(d));
-}
-
-// Report every call of a spawning body from a context LRM 13.4.4 does not allow.
-void check_spawn_roots(const ir::Module& m, std::vector<Diagnostic>& out) {
-    const SpawnGraph g = build_spawn_graph(m);
-    if (!g.any()) {
-        return;
-    }
-    for (const ir::Process& p : m.processes()) {
-        const char* where = non_spawn_root(p);
-        if (where == nullptr) {
-            continue;
-        }
-        const ir::SourceLoc site = spawn_site_of(g, p.ir);
-        if (site != ir::SourceLoc{ 0 }) {
-            report_bad_spawn(where, site, p.span, out);
-        }
-    }
-    // Bodies that are not processes and have no calling thread at all. A $strobe /
-    // $monitor body runs in Postponed, where LRM 4.4.2.9 forbids a value change; a
-    // DPI export is entered from native C. An action block (ReactivePend) is NOT
-    // here: it is reactive code of the assertion's own thread and may spawn.
-    const auto deferred_bodies = [&](const ir::Ir& ir) {
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto  i   = static_cast<ir::Index>(k);
-            const auto  tag = ir.tag(i);
-            if (tag != ir::Inst::Tag::StrobePend && tag != ir::Inst::Tag::MonitorSet) {
-                continue;
-            }
-            const auto f = static_cast<uint32_t>(
-              ir.extra_data<ir::StrobePendInfo>(ir.payload(i).extra).func);
-            if (f < g.spawns.size() && g.spawns[f] != 0) {
-                report_bad_spawn("a $strobe / $monitor body, which runs in the Postponed region",
-                                 g.site[f], ir::SourceSpan{ ir.loc(i), ir.loc(i) }, out);
-            }
-        }
-    };
-    for (const ir::Process& p : m.processes()) {
-        deferred_bodies(p.ir);
-    }
-    for (uint32_t f = 0; f < m.function_count(); ++f) {
-        deferred_bodies(m.function(static_cast<ir::FunctionId>(f)).ir);
-    }
-    for (const ir::DpiExport& ex : m.dpi_exports) {
-        const auto f = static_cast<uint32_t>(ex.func);
-        if (f < g.spawns.size() && g.spawns[f] != 0) {
-            // LRM 13.4.4 judges the thread that makes the call, and C called from an
-            // initial procedure carries that thread into the export. Clotho enters an
-            // export with no thread to fork from. #336
-            out.push_back(LowerError{ ErrorReason::Unsupported,
-                                      "exporting through DPI a subroutine that forks a process is not supported: "
-                                      "an export runs with no thread the process could belong to",
-                                      ir::SourceSpan{ g.site[f], g.site[f] } }
-                            .diagnostic());
-        }
-    }
 }
 
 // The body of lower_compilation. `diag_engine` is null exactly when the
@@ -904,6 +717,13 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     }
     const uint64_t tick_fs = any_explicit ? prec_fs : 0;
 
+    // The global precision (LRM 3.14.3) counts every directive and declaration in the
+    // source, used or not (docs/LRM_NOTES.md, note 247). It sets the default %t unit and
+    // $root, not the tick.
+    if (const uint64_t p = source_min_precision_fs(comp); p != 0 && (min_prec_fs == 0 || p < min_prec_fs)) {
+        min_prec_fs = p;
+    }
+
     // %t needs the real tick size (fs). In unitless mode (no `timescale anywhere)
     // a tick is one second, matching the seconds base the LRM and iverilog use
     // when no scale is set. The default %t time unit is the smallest design
@@ -975,12 +795,31 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     RngReceiverScan rng_scan;
     rng_scan.out = &rng_classes;
     root.visit(rng_scan);
-    // Whether the design calls $dumpvars anywhere (instance, package or class),
-    // known before anything lowers (Lowerer::set_design_dumps_vcd).
+    // Whether the design calls $dumpvars anywhere (instance, package or class), and
+    // whether some call lists no scope, known before anything lowers
+    // (Lowerer::set_design_dumps_vcd).
     struct DumpvarsScan : slang::ast::ASTVisitor<DumpvarsScan, slang::ast::VisitFlags::AllGood> {
-        bool found = false;
+        bool found    = false;
+        bool packages = false;
+        // slang keeps a body for an untaken generate branch and for a module
+        // nothing instantiates; a call there is not in the design.
+        void handle(const slang::ast::GenerateBlockSymbol& block) {
+            if (!block.isUninstantiated) {
+                visitDefault(block);
+            }
+        }
+        void handle(const slang::ast::InstanceSymbol& instance) {
+            if (!instance.body.flags.has(slang::ast::InstanceFlags::Uninstantiated)) {
+                visitDefault(instance);
+            }
+        }
         void handle(const slang::ast::CallExpression& call) {
-            found = found || (call.isSystemCall() && call.getSubroutineName() == "$dumpvars");
+            if (call.isSystemCall() && call.getSubroutineName() == "$dumpvars") {
+                found = true;
+                // 21.7.1.2: with no scope listed the call dumps "all the variables
+                // in the model", packages' and `$unit`'s included.
+                packages = packages || call.arguments().size() <= 1;
+            }
             visitDefault(call);
         }
     };
@@ -1017,7 +856,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     try {
         Lowerer globals(*module, *result.sources, tick_fs, allow_system);
         globals.set_events_merge(events_merge);
-        globals.set_design_dumps_vcd(dumpvars_scan.found);
+        globals.set_design_dumps_vcd(dumpvars_scan.found, dumpvars_scan.packages);
         globals.set_class_ids(&class_ids);
         globals.set_iface_ids(&iface_ids);
         globals.set_vif_defs(&vif_defs);
@@ -1029,9 +868,13 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         globals.set_foreign_calls(&foreign_calls);
         globals.lower_globals(comp, root);
 
+        std::optional<LowerError> port_needs_flag;
+        std::vector<std::unique_ptr<Lowerer>> tops;
+        tops.reserve(root.topInstances.size());
         for (const InstanceSymbol* top : root.topInstances) {
             const std::string prefix = single ? std::string() : std::string(top->name) + ".";
-            Lowerer           lw(*module, *result.sources, tick_fs, allow_system);
+            Lowerer&          lw =
+              *tops.emplace_back(std::make_unique<Lowerer>(*module, *result.sources, tick_fs, allow_system));
             lw.set_allow_port_coercion(allow_port_coercion);
             lw.set_merge_ports(!as_written && !partial);
             lw.seed_signals(globals.sigmap());
@@ -1041,7 +884,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             lw.set_vif_defs(&vif_defs);
             lw.set_pca_targets(&pca_targets);
             lw.set_events_merge(events_merge);
-            lw.set_design_dumps_vcd(dumpvars_scan.found);
+            lw.set_design_dumps_vcd(dumpvars_scan.found, dumpvars_scan.packages);
             lw.set_waited_props(&waited_props);
             lw.set_shared_notifiers(&shared_notifiers);
             lw.set_rng_classes(&rng_classes);
@@ -1055,10 +898,21 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             // multiplicity, through the shared `globals` delegation in function_id --
             // so only the first top collects them.
             lw.collect_dpi_exports(comp, /*collect_globals=*/top == root.topInstances.front());
-            const std::span<const Diagnostic> recovered = lw.recovered_diags();
+        }
+        Lowerer::build_vif_targets(vif_defs);
+        for (const std::unique_ptr<Lowerer>& lw : tops) {
+            lw->finish_top();
+            const std::span<const Diagnostic> recovered = lw->recovered_diags();
             result.diagnostics.insert(result.diagnostics.end(), recovered.begin(), recovered.end());
-            poisoned  = poisoned || lw.poisoned();
-            dumps_vcd = dumps_vcd || lw.dumps_vcd();
+            poisoned  = poisoned || lw->poisoned();
+            dumps_vcd = dumps_vcd || lw->dumps_vcd();
+            if (!port_needs_flag) {
+                port_needs_flag = lw->port_needs_flag();
+            }
+        }
+        if (port_needs_flag) {
+            result.diagnostics.push_back(port_needs_flag->diagnostic());
+            poisoned = true;
         }
         if (root.topInstances.empty()) {
             // No top module at all (an interface-only file bound into a package,
@@ -1142,12 +996,18 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             check_vcd_scope(*module, top, result.diagnostics);
         }
         poisoned = poisoned || result.diagnostics.size() != before;
+        warn_package_structs(*module, result.diagnostics);
     }
-    // Same reason, one level up: which callers may reach a function that spawns a
-    // background process is a whole-call-graph question (LRM 13.4.4).
+    // Same reason, one level up: which callers may reach a function that schedules
+    // an event is a whole-call-graph question (LRM 13.4.4).
     {
         const size_t before = result.diagnostics.size();
-        check_spawn_roots(*module, result.diagnostics);
+        if (poisoned) {
+            module->set_incomplete();
+        }
+        for (const ir::ScheduleViolation& v : ir::check_schedules(*module)) {
+            report_violation(v, result.diagnostics);
+        }
         poisoned = poisoned || result.diagnostics.size() != before;
     }
     if (timings != nullptr) {

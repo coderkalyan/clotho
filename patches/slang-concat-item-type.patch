@@ -1,0 +1,20 @@
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -1864,7 +1864,16 @@
+             }
+ 
+             if (arg->isImplicitlyAssignableTo(comp, elemType)) {
+-                buffer.push_back(&convertAssignment(context, elemType, *arg, arg->sourceRange));
++                // 1800-2023 10.10: an item's type is self-determined, and its value is
++                // then assigned to the element. convertAssignment would size the operands
++                // of a narrower item by the element type, so it gets only the items that
++                // are of that type already.
++                buffer.push_back(
++                    elemType.isEquivalent(*arg->type)
++                        ? &convertAssignment(context, elemType, *arg, arg->sourceRange)
++                        : &ConversionExpression::makeImplicit(context, elemType,
++                                                              ConversionKind::Implicit, *arg,
++                                                              nullptr, arg->sourceRange));
+                 totalElems++;
+                 continue;
+             }

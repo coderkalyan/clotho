@@ -11,10 +11,21 @@ ir::Index Lowerer::lower_converted(const Expression&       operand,
                                    bool                    sign_extend,
                                    hir::Builder&           b,
                                    ir::SourceLoc           l) {
+    return convert_lowered(lower_expr(operand, b), operand, to, sign_extend, b, l);
+}
+
+// Convert `v`, the value of `operand` already lowered, to `to`. The caller lowers the
+// operand once and may test `v` before it converts (lower_cast).
+ir::Index Lowerer::convert_lowered(ir::Index               v,
+                                   const Expression&       operand,
+                                   const slang::ast::Type& to,
+                                   bool                    sign_extend,
+                                   hir::Builder&           b,
+                                   ir::SourceLoc           l) {
     const bool to_str   = to.isString();
     const bool from_str = is_string_expr(operand);
     if (to_str && from_str) {
-        return lower_expr(operand, b); // identity
+        return v; // identity
     }
     if (to_str) {
         // A literal folds at compile time (its \0 bytes dropped);
@@ -26,7 +37,7 @@ ir::Index Lowerer::lower_converted(const Expression&       operand,
         if (!operand.type->isIntegral()) {
             unsupported("unsupported conversion to string");
         }
-        return b.unary(hir::Inst::Tag::StrFromPacked, lower_expr(operand, b), l);
+        return b.unary(hir::Inst::Tag::StrFromPacked, v, l);
     }
     if (from_str) {
         // string -> packed integral: characters pack MSB-first,
@@ -34,7 +45,7 @@ ir::Index Lowerer::lower_converted(const Expression&       operand,
         if (!to.isIntegral()) {
             unsupported("unsupported conversion from string");
         }
-        return b.str_to_packed(lower_expr(operand, b), lower_type(to), l);
+        return b.str_to_packed(v, lower_type(to), l);
     }
     if (is_handle_expr(operand) && !to.getCanonicalType().isUnpackedArray()) {
         // TODO: bit-stream cast from a dynamic array / queue to a
@@ -45,13 +56,16 @@ ir::Index Lowerer::lower_converted(const Expression&       operand,
         // temporary return handle).
         unsupported("bit-stream cast from a dynamic array or queue to a packed type is not supported");
     }
-    return coerce(lower_expr(operand, b), *operand.type, lower_type(to), b, l, sign_extend);
+    return coerce(v, *operand.type, lower_type(to), b, l, sign_extend);
 }
 
 // Lower an expression as an rvalue, returning the SSA value index.
 ir::Index Lowerer::lower_expr(const Expression& expr, hir::Builder& b) {
     const ir::Index v = lower_expr_value(expr, b);
     if (expr.type == nullptr || !expr.type->isIntegral()) {
+        if (park_reads_ != nullptr) {
+            record_park_read(expr, v, b);
+        }
         return v;
     }
     const ir::ValueType have = b.type_of(v);
@@ -152,6 +166,14 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 // argument, a concat operand) would need a by-value struct ABI.
                 unsupported("unpacked struct as a whole-value rvalue is not supported here");
             }
+            // `this` in a default argument value is the handle of the object the
+            // subroutine is called on (LRM 8.11, 13.5.3), which the caller's frame
+            // does not hold. slang binds it to a `this` it declares itself: the
+            // subroutine's, or the class's for a default on an `extern` prototype.
+            if (this_object_ && this_object_->names_this && sym.kind == SymbolKind::Variable && sym.name == "this" &&
+                sym.as<VariableSymbol>().flags.has(slang::ast::VariableFlags::CompilerGenerated)) {
+                return this_object_->handle;
+            }
             return b.load(value_lvalue(sym, b, l), l);
         }
         case ExpressionKind::LValueReference: {
@@ -241,7 +263,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 // s[i] reads the byte at i, 0 when out of range — identical to
                 // getc (LRM 6.16.3).
                 const ir::Index str = b.load(lower_lvalue(es.value(), b, Access::Read), l);
-                return b.binary(hir::Inst::Tag::StrGetc, str, lower_index(es.selector(), b), l);
+                return b.binary(hir::Inst::Tag::StrGetc, str, lower_string_index(es.selector(), b), l);
             }
             if (auto c = try_lower_constant_select(expr, b, l)) {
                 return *c;
@@ -305,7 +327,9 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 // A parameterized class's value parameter accessed via an instance
                 // (`obj.param`, LRM 8.5): a compile-time constant of the
                 // specialization, independent of the object. slang cannot fold
-                // `obj.param` (obj is a runtime handle), so fold it here.
+                // `obj.param` (obj is a runtime handle), so fold it here. The handle is
+                // still evaluated for its side effects (LRM 11.3.5).
+                (void)lower_expr(ma.value(), b);
                 return b.constant(lower_param_constant(*param, *ma.type), l);
             }
             const ir::Index v = b.load(lower_member_lvalue(ma, b, l, Access::Read), l);
@@ -462,7 +486,12 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, hir::Builder& b) {
         case U::BitwiseXnor:
             return b.unary(T::Bnot, b.unary(T::RedXor, op, l), l);
         case U::Plus:
-            return op;
+            // LRM 11.4.3 (inferred ruling, docs/LRM_NOTES.md note 95): unary +
+            // yields all x when any operand bit is x or z, as 0 + op does.
+            if (!b.type_of(op).four_state) {
+                return op;
+            }
+            return b.binary(T::Add, b.constant(module_.pool.put_int(lower_type(*u.type), 0), l), op, l);
         case U::Minus: {
             const ir::Index zero = b.constant(module_.pool.put_int(lower_type(*u.type), 0), l);
             return b.binary(T::Sub, zero, op, l);
@@ -690,6 +719,54 @@ ir::Index Lowerer::lower_real_binary(const BinaryExpression& bin, ir::Index lhs,
     }
 }
 
+namespace {
+
+const Expression* unwrap_implicit_int_to_float(const Expression& e) {
+    if (e.kind == ExpressionKind::Conversion && e.type->isFloating()) {
+        const auto& cv = e.as<ConversionExpression>();
+        if (cv.isImplicit() && cv.operand().type->isIntegral() && cv.operand().type->isFourState()) {
+            return &cv.operand();
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+// Compare a floating value with a 4-state integral operand (LRM 11.4.4, 11.4.5,
+// inferred ruling in docs/LRM_NOTES.md note 98). Relational operators return
+// 1'bx if any integral bit is x or z; == and != return 1'bx only if some
+// assignment of the unknown bits equals the floating value (so 1.5 == 4'b000x
+// is 0 and 1.0 == 4'b000x is x).
+ir::Index Lowerer::lower_real_int_cmp(hir::Inst::Tag tag,
+                                      ir::Index      fv,
+                                      ir::Ref        fty,
+                                      ir::Index      iv,
+                                      bool           int_signed,
+                                      hir::Builder&  b,
+                                      ir::SourceLoc  l) {
+    using T                 = hir::Inst::Tag;
+    const ir::ValueType ity = b.type_of(iv);
+    if (!ity.four_state) {
+        return b.binary(tag, fv, b.float_cvt(int_signed ? T::SItoF : T::UItoF, iv, fty, l), l);
+    }
+    const ir::Ref   log1  = make_int_type(1, true);
+    const ir::Index x_bit = b.constant(svint_to_ref(slang::SVInt::createFillX(1, false), log1), l);
+    const ir::Index unk   = b.unary(T::IsUnknown, iv, l);
+    const ir::Index iv_f  = b.float_cvt(int_signed ? T::SItoF : T::UItoF, iv, fty, l);
+    const ir::Index cmp   = b.convert(b.binary(tag, fv, iv_f, l), log1, false, l);
+    if (tag != T::FEq && tag != T::FNe) {
+        return b.select(unk, x_bit, cmp, l);
+    }
+    const ir::Ref   i_2s     = make_int_type(ity.width, false);
+    const ir::Ref   i_4s     = make_int_type(ity.width, true);
+    const ir::Index f_int    = b.float_cvt(T::FtoITrunc, fv, i_2s, l);
+    const ir::Index exact    = b.binary(T::FEq, b.float_cvt(int_signed ? T::SItoF : T::UItoF, f_int, fty, l), fv, l);
+    const ir::Index matches  = b.binary(T::WildEq, b.convert(f_int, i_4s, false, l), iv, l);
+    const ir::Index def_bit  = b.constant(module_.pool.put_int(log1, tag == T::FNe ? 1 : 0), l);
+    return b.select(unk, b.select(exact, b.select(matches, x_bit, def_bit, l), def_bit, l), cmp, l);
+}
+
 ir::Index Lowerer::lower_binary(const BinaryExpression& bin, hir::Builder& b) {
     using B = slang::ast::BinaryOperator;
     using T = hir::Inst::Tag;
@@ -755,6 +832,56 @@ ir::Index Lowerer::lower_binary(const BinaryExpression& bin, hir::Builder& b) {
           bin.right().as<TypeReferenceExpression>().targetType);
         const bool result = (bin.op == B::Equality || bin.op == B::CaseEquality) ? matches : !matches;
         return b.constant(module_.pool.put_int(make_int_type(1, false), result ? 1 : 0), loc(bin));
+    }
+
+    if (bin.left().type->isFloating() || bin.right().type->isFloating()) {
+        std::optional<hir::Inst::Tag> cmp;
+        hir::Inst::Tag                flipped{};
+        switch (bin.op) {
+            case B::Equality:
+                cmp = flipped = T::FEq;
+                break;
+            case B::Inequality:
+                cmp = flipped = T::FNe;
+                break;
+            case B::LessThan:
+                cmp     = T::FLt;
+                flipped = T::FGt;
+                break;
+            case B::LessThanEqual:
+                cmp     = T::FLe;
+                flipped = T::FGe;
+                break;
+            case B::GreaterThan:
+                cmp     = T::FGt;
+                flipped = T::FLt;
+                break;
+            case B::GreaterThanEqual:
+                cmp     = T::FGe;
+                flipped = T::FLe;
+                break;
+            default:
+                break;
+        }
+        if (cmp) {
+            const Expression* li = unwrap_implicit_int_to_float(bin.left());
+            const Expression* ri = unwrap_implicit_int_to_float(bin.right());
+            if (li && !ri) {
+                const ir::Index iv = lower_expr(*li, b);
+                return lower_real_int_cmp(flipped,
+                                          lower_expr(bin.right(), b),
+                                          lower_type(*bin.right().type),
+                                          iv,
+                                          li->type->isSigned(),
+                                          b,
+                                          loc(bin));
+            }
+            if (ri && !li) {
+                const ir::Index fv = lower_expr(bin.left(), b);
+                return lower_real_int_cmp(
+                  *cmp, fv, lower_type(*bin.left().type), lower_expr(*ri, b), ri->type->isSigned(), b, loc(bin));
+            }
+        }
     }
 
     const ir::SourceLoc l   = loc(bin);
@@ -1089,6 +1216,39 @@ ir::Index Lowerer::type_extreme(ir::Ref ty, bool is_signed, bool high, hir::Buil
 // becomes the tolerance. A*B is the product of its operand types (an integer one
 // when both are integral, at the wider of the two) and only then a real, which
 // is the order the expression is written in.
+ir::Index Lowerer::inside_integral_tol(const ValueRangeExpression& vr, ir::Index a_int, hir::Builder& b) {
+    using T                      = hir::Inst::Tag;
+    const ir::SourceLoc l        = loc(vr);
+    const auto&         at       = *vr.leftType;
+    const ir::Ref       a_ty     = lower_type(at);
+    const bool          a_signed = at.isSigned();
+    const Expression&   bx       = vr.right();
+    const ir::Index     bv       = lower_expr(bx, b);
+    if (vr.rangeKind == ValueRangeKind::AbsoluteTolerance) {
+        return bx.type->isFloating() ? b.float_cvt(T::FtoITrunc, bv, a_ty, loc(bx))
+                                     : b.convert(bv, a_ty, bx.type->isSigned(), loc(bx));
+    }
+    const ir::Ref real_ty = module_.pool.real_type;
+    ir::Index     scaled;
+    if (bx.type->isFloating()) {
+        // LRM Table 11-1: A*B uses B's floating type (shortreal stays shortreal)
+        // before dividing by 100.0 in real.
+        const ir::Ref   mul_ty = lower_type(*bx.type);
+        const ir::Index ar     = b.float_cvt(a_signed ? T::SItoF : T::UItoF, a_int, mul_ty, l);
+        scaled                 = b.float_cvt(T::FResize, b.binary(T::FMul, ar, bv, l), real_ty, l);
+    } else {
+        // LRM 11.8.1, 11.8.2: A*B uses the common sign of A and B when widening both.
+        const bool      c_signed = a_signed && bx.type->isSigned();
+        const uint32_t  w        = std::max(at.getBitWidth(), bx.type->getBitWidth());
+        const ir::Ref   common   = make_int_type(w, at.isFourState() || bx.type->isFourState());
+        const ir::Index prod =
+          b.binary(T::Mul, b.convert(a_int, common, c_signed, l), b.convert(bv, common, c_signed, loc(bx)), l);
+        scaled = b.float_cvt(c_signed ? T::SItoF : T::UItoF, prod, real_ty, l);
+    }
+    const ir::Index hundred = b.constant(module_.pool.put_real(real_ty, 100.0), l);
+    return b.float_cvt(T::FtoITrunc, b.binary(T::FDiv, scaled, hundred, l), a_ty, l);
+}
+
 Lowerer::InsideBounds Lowerer::inside_range_bounds(const ValueRangeExpression& vr,
                                                    ir::Ref                     ty,
                                                    bool                        is_signed,
@@ -1107,34 +1267,15 @@ Lowerer::InsideBounds Lowerer::inside_range_bounds(const ValueRangeExpression& v
         return { lo, hi };
     }
 
-    const Expression& bx   = vr.right();
-    const ir::Index   base = b.convert(lower_expr(a, b), ty, is_signed, loc(a));
-    const ir::Index   bv   = lower_expr(bx, b);
-    ir::Index         tol;
-    if (vr.rangeKind == ValueRangeKind::AbsoluteTolerance) {
-        tol = bx.type->isFloating() ? b.float_cvt(T::FtoITrunc, bv, ty, loc(bx))
-                                    : b.convert(bv, ty, bx.type->isSigned(), loc(bx));
-    } else {
-        const ir::Ref real_ty = module_.pool.real_type;
-        ir::Index     scaled;
-        if (bx.type->isFloating()) {
-            const ir::Index ar = b.float_cvt(is_signed ? T::SItoF : T::UItoF, base, real_ty, l);
-            scaled             = b.binary(T::FMul, ar, coerce(bv, *bx.type, real_ty, b, loc(bx)), l);
-        } else {
-            const uint32_t  w      = std::max(a.type->getBitWidth(), bx.type->getBitWidth());
-            const ir::Ref   common = make_int_type(w, a.type->isFourState() || bx.type->isFourState());
-            const ir::Index prod   = b.binary(T::Mul, b.convert(base, common, is_signed, l),
-                                              b.convert(bv, common, bx.type->isSigned(), loc(bx)), l);
-            scaled = b.float_cvt(is_signed && bx.type->isSigned() ? T::SItoF : T::UItoF, prod, real_ty, l);
-        }
-        const ir::Index hundred = b.constant(module_.pool.put_real(real_ty, 100.0), l);
-        tol                     = b.float_cvt(T::FtoITrunc, b.binary(T::FDiv, scaled, hundred, l), ty, l);
-    }
-    const ir::Index lo0  = b.binary(T::Sub, base, tol, l);
-    const ir::Index hi0  = b.binary(T::Add, base, tol, l);
-    const ir::Index swap = b.binary(is_signed ? T::SLt : T::ULt, hi0, lo0, l);
-    const ir::Index lo   = b.select(swap, hi0, lo0, l);
-    const ir::Index hi   = b.select(swap, lo0, hi0, l);
+    const auto&     at    = *vr.leftType;
+    const ir::Index base  = b.convert(lower_expr(a, b), ty, is_signed, loc(a));
+    const ir::Index a_int = b.convert(base, lower_type(at), at.isSigned(), loc(a));
+    const ir::Index tol   = b.convert(inside_integral_tol(vr, a_int, b), ty, at.isSigned(), l);
+    const ir::Index lo0   = b.binary(T::Sub, base, tol, l);
+    const ir::Index hi0   = b.binary(T::Add, base, tol, l);
+    const ir::Index swap  = b.binary(is_signed ? T::SLt : T::ULt, hi0, lo0, l);
+    const ir::Index lo    = b.select(swap, hi0, lo0, l);
+    const ir::Index hi    = b.select(swap, lo0, hi0, l);
 
     return { lo, hi };
 }
@@ -1170,12 +1311,20 @@ ir::Index Lowerer::inside_real_range_pred(const ValueRangeExpression& vr, ir::In
     }
 
     const Expression& bx   = vr.right();
+    const auto&       at   = *vr.leftType;
     const ir::Index   base = coerce(lower_expr(a, b), *a.type, rty, b, loc(a));
-    const ir::Index   bv   = coerce(lower_expr(bx, b), *bx.type, rty, b, loc(bx));
-    ir::Index         tol  = bv;
-    if (vr.rangeKind == ValueRangeKind::RelativeTolerance) {
-        const ir::Index hundred = b.constant(module_.pool.put_real(rty, 100.0), l);
-        tol                     = b.binary(T::FDiv, b.binary(T::FMul, base, bv, l), hundred, l);
+    ir::Index         tol;
+    if (at.isIntegral()) {
+        // LRM 11.4.13: compute and truncate the tolerance in A's integral type before forming A -/+ tol in real.
+        const ir::Index a_int = b.float_cvt(T::FtoITrunc, base, lower_type(at), loc(a));
+        tol = b.float_cvt(at.isSigned() ? T::SItoF : T::UItoF, inside_integral_tol(vr, a_int, b), rty, l);
+    } else {
+        const ir::Index bv = coerce(lower_expr(bx, b), *bx.type, rty, b, loc(bx));
+        tol                = bv;
+        if (vr.rangeKind == ValueRangeKind::RelativeTolerance) {
+            const ir::Index hundred = b.constant(module_.pool.put_real(rty, 100.0), l);
+            tol                     = b.binary(T::FDiv, b.binary(T::FMul, base, bv, l), hundred, l);
+        }
     }
     const ir::Index lo0 = b.binary(T::FSub, base, tol, l);
     const ir::Index hi0 = b.binary(T::FAdd, base, tol, l);
@@ -1634,6 +1783,52 @@ ir::Place Lowerer::lower_array_operand(const Expression& e, hir::Builder& b) {
     return lower_lvalue(e, b, Access::Read);
 }
 
+// Whether `e` selects a class property, which two different handles can both reach.
+bool Lowerer::selects_property(const Expression& e) {
+    switch (e.kind) {
+        case ExpressionKind::NamedValue:
+        case ExpressionKind::HierarchicalValue:
+            return e.as<ValueExpressionBase>().symbol.kind == SymbolKind::ClassProperty;
+        case ExpressionKind::ElementSelect:
+            return selects_property(e.as<ElementSelectExpression>().value());
+        case ExpressionKind::RangeSelect:
+            return selects_property(e.as<RangeSelectExpression>().value());
+        case ExpressionKind::MemberAccess: {
+            const auto& ma = e.as<MemberAccessExpression>();
+            return ma.member.kind == SymbolKind::ClassProperty || selects_property(ma.value());
+        }
+        default:
+            return false;
+    }
+}
+
+// Whether the storage `a` and `b` name may overlap. Where that cannot be told it may:
+//
+//   - either names no variable (a concatenation, a value);
+//   - both are rooted at one variable, modport names seen through (LRM 25.5);
+//   - either is a `ref` formal (13.5.2) or goes through a virtual interface (25.9);
+//   - both select a class property;
+//   - either is a port's variable or net, which can be its connection's storage (23.3.3),
+//     unless the other is declared beside it and is no port.
+bool Lowerer::may_share_storage(const Expression& a, const Expression& b) {
+    const ValueSymbol* ar = lvalue_root(a);
+    const ValueSymbol* br = lvalue_root(b);
+    if (ar == nullptr || br == nullptr || vif_member_access(a) != nullptr || vif_member_access(b) != nullptr) {
+        return true;
+    }
+    const ValueSymbol& x = canonical_value_symbol(*ar);
+    const ValueSymbol& y = canonical_value_symbol(*br);
+    if (&x == &y || SpeculationScan::is_ref_formal(x) || SpeculationScan::is_ref_formal(y)) {
+        return true;
+    }
+    if (selects_property(a) && selects_property(b)) {
+        return true;
+    }
+    const bool x_port = x.getFirstPortBackref() != nullptr;
+    const bool y_port = y.getFirstPortBackref() != nullptr;
+    return (x_port || y_port) && !(x_port != y_port && x.getParentScope() == y.getParentScope());
+}
+
 // Lower an element select on a packed place. A 1-bit
 // element (ordinary vector `v[i]`) is a BitSelect. A wide element (a
 // multi-dim packed array `a[i]`, LRM 7.4.5) selects the whole W-wide element
@@ -1799,10 +1994,14 @@ ir::Index Lowerer::lower_pattern(const slang::ast::Pattern& pat,
             // A constant expression: the subject matches when equal under the
             // case keyword's comparison (exact `===` for `case`; z/x wildcarded
             // for casez/casex). An x subject under `case` then fails to match.
-            const auto&     cp = pat.as<slang::ast::ConstantPattern>();
-            const ir::Ref   ty = lower_type(sty);
-            const ir::Index cv = b.convert(lower_expr(cp.expr, b), ty, sty.isSigned(), l);
-            return b.binary(cmp, subject, cv, l);
+            // Keep the pattern's 4-state type so x and z bits in the constant
+            // survive against a 2-state subject (LRM 12.6).
+            const auto&     cp   = pat.as<slang::ast::ConstantPattern>();
+            const bool      four = sty.isIntegral() && (sty.isFourState() || cp.expr.type->isFourState());
+            const ir::Ref   ty   = sty.isIntegral() ? make_int_type(sty.getBitWidth(), four) : lower_type(sty);
+            const ir::Index lhs  = b.convert(subject, ty, sty.isSigned(), l);
+            const ir::Index cv   = b.convert(lower_expr(cp.expr, b), ty, sty.isSigned(), l);
+            return b.binary(cmp, lhs, cv, l);
         }
         case PK::Tagged: {
             // `tagged Member [pat]` — the tag must equal the member's index,
@@ -2084,14 +2283,32 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             // task's output actual has. Unwrap to the target.
             return lower_lvalue(expr.as<AssignmentExpression>().left(), b, access);
         case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue:
+        case ExpressionKind::HierarchicalValue: {
+            const ValueSymbol& sym = expr.as<ValueExpressionBase>().symbol;
+            if (sym.kind == SymbolKind::ClassProperty) {
+                if (const auto opt = try_lower_cover_option_lvalue(expr, b, access, l)) {
+                    return *opt;
+                }
+            }
             // A hierarchical lvalue (`top.u1.sig = …`, LRM 23.6) writes the
             // target instance's signal; the resolved symbol goes through the
             // ordinary signal path (selects below recurse to this base).
-            return value_lvalue(expr.as<ValueExpressionBase>().symbol, b, l);
+            return value_lvalue(sym, b, l);
+        }
         case ExpressionKind::ElementSelect: {
-            const ElementSelectExpression& es   = expr.as<ElementSelectExpression>();
-            const ir::Place                base = lower_lvalue(es.value(), b, access);
+            const ElementSelectExpression& es = expr.as<ElementSelectExpression>();
+            if (is_string_expr(es.value())) {
+                // A character has no storage (LRM 6.16.2). A read copies it into a temp, with the
+                // StrGetc an rvalue read uses; a write is bound by bind_target.
+                if (access != Access::Read) {
+                    unsupported("a string character as this kind of assignment target is not supported");
+                }
+                const ir::Place chr = make_arg_temp(lower_type(*expr.type), b, l);
+                const ir::Index str = b.load(lower_lvalue(es.value(), b, Access::Read), l);
+                b.assign(chr, b.binary(hir::Inst::Tag::StrGetc, str, lower_string_index(es.selector(), b), l), l);
+                return chr;
+            }
+            const ir::Place base = lower_lvalue(es.value(), b, access);
             if (is_assoc(es.value())) {
                 return var_assoc_select(es, base, b, l);
             }
@@ -2105,8 +2322,15 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             const ir::Place              base = lower_lvalue(rs.value(), b, access);
             return lower_range_select(rs, base, b, l);
         }
-        case ExpressionKind::MemberAccess:
-            return lower_member_lvalue(expr.as<MemberAccessExpression>(), b, l, access);
+        case ExpressionKind::MemberAccess: {
+            const MemberAccessExpression& ma = expr.as<MemberAccessExpression>();
+            if (ma.member.kind == SymbolKind::ClassProperty) {
+                if (const auto opt = try_lower_cover_option_lvalue(expr, b, access, l)) {
+                    return *opt;
+                }
+            }
+            return lower_member_lvalue(ma, b, l, access);
+        }
         case ExpressionKind::Call:
             // A dynamic-array / queue-returning call is an lvalue: its result
             // handle (allocated by the backend) is read by an assignment /
@@ -2341,27 +2565,12 @@ ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::Sour
             return b.signal(declare_static_prop(*prop), l);
         }
     }
-    if (default_arg_this_) {
+    if (this_object_) {
         if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
-            // A bare property reference inside a DEFAULT argument expression
-            // (LRM 13.5.3): the default was bound in the callee's declaration
-            // scope, so the property belongs to the CALL's receiver. Ahead of
-            // both the ctor and the frame paths, which name different objects
-            // whenever the receiver was spelled out. Same precedence, and the
-            // same reason, as resolve_method_this.
-            return class_member_lvalue(default_arg_this_->handle, *prop, default_arg_this_->cls, b, l);
-        }
-    }
-    if (ctor_this_) {
-        if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
-            // A property initializer runs as part of construction (LRM 8.7), so a
-            // bare property reference in it is `this`-relative to the object being
-            // BUILT. Resolved ahead of the frame path below, which would hand back
-            // the enclosing method's `this` when the `new` sits inside another
-            // class's method -- silently reading a different object's property of
-            // the same name (and, outside a method, failing as an unknown signal).
-            // Same precedence, and the same reason, as resolve_method_this.
-            return class_member_lvalue(ctor_this_->handle, *prop, ctor_this_->cls, b, l);
+            // A bare property reference in a default argument value or a property
+            // initializer belongs to that context's object (current_object), ahead of
+            // the frame path below, whose `this` is the enclosing method's.
+            return class_member_lvalue(this_object_->handle, *prop, this_object_->cls, b, l);
         }
     }
     if (fn_ctx_ != nullptr) {
@@ -2376,11 +2585,10 @@ ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::Sour
         if (it != fn_ctx_->localmap.end()) {
             return b.local(it->second, fn_ctx_->local_types[it->second], l);
         }
-        if (fn_ctx_->has_this) {
-            if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
-                // A bare property reference inside a method (implicit `this`):
-                // load the `this` handle and select the property.
-                return class_member_lvalue(this_handle(b, l), *prop, fn_ctx_->this_class, b, l);
+        if (const auto* prop = vs.as_if<slang::ast::ClassPropertySymbol>()) {
+            // A bare property reference inside a method (implicit `this`).
+            if (const std::optional<ThisObject> object = current_object(b, l)) {
+                return class_member_lvalue(object->handle, *prop, object->cls, b, l);
             }
         }
     }

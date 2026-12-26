@@ -99,9 +99,9 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     if (const auto cached = class_type_cache_.find(&clt); cached != class_type_cache_.end()) {
         return cached->second;
     }
-    // The synthesized randomization bodies (compute_vtable reserves their ids)
-    // are built by the OUTERMOST frame of this recursion, once every class it
-    // reached has its vtable numbering. See rand_pending_.
+    // The synthesized class bodies (compute_vtable reserves their ids) are built by
+    // the OUTERMOST frame of this recursion, once every class it reached has its
+    // fields and vtable numbering. See copy_pending_ and rand_pending_.
     const Restore<uint32_t> depth(class_depth_, class_depth_ + 1);
     // `semaphore` (LRM 15.3), `mailbox #(T)` (LRM 15.4) and
     // `std::weak_reference #(T)` (LRM 8.30) are built-in classes slang synthesizes
@@ -210,12 +210,11 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             // first time codegen reaches them (ir/llvm/Subroutines.cpp declare_function
             // -> fn_return_ty -> width_of -> an invalid-Ref layout lookup).
             if (class_depth_ == 1) {
-                drain_rand_bodies();
+                drain_class_bodies();
             }
             return cached->second;
         }
     }
-    check_default_base_ctor(clt);
     t.element         = base_ref;
     const ir::Ref ref = module_.pool.put(ir::Item{ t });
     bind_class_type(clt, ref);
@@ -305,11 +304,11 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
             // time zero (init_static_class_props) and on first access. A `rand`
             // one is still a random variable of every instance (LRM 18.6.3).
             const bool shared = prop.lifetime == slang::ast::VariableLifetime::Static;
-            // Object and static variables are numbered apart, so a static one never
-            // takes one of the 64 bits an object's own variables need. A static one
-            // that cannot be randomized is left an ordinary variable.
+            // Object and static variables are numbered apart: a static one keeps its
+            // rand_mode in a flag of its own. A static one that cannot be randomized
+            // is left an ordinary variable.
             if (prop.randMode != slang::ast::RandMode::None && shared) {
-                if (static_rand_unsupported(prop) == nullptr && static_rands < 64) {
+                if (static_rand_unsupported(prop) == nullptr) {
                     rand.props.push_back(admit_rand_prop(prop, std::nullopt, static_rands++));
                 }
             } else if (prop.randMode != slang::ast::RandMode::None) {
@@ -342,7 +341,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         }
     }
     // The rand block (docs/design/constrained-randomization.md): the object's
-    // own RNG (LRM 18.14.2), its rand_mode mask (LRM 18.8) and one cyclic-history
+    // own RNG (LRM 18.14.2), its rand_mode words (LRM 18.8) and one cyclic-history
     // bitmap per `randc` property, appended AFTER every declared property so no
     // property index moves and the base's layout stays a prefix of this one.
     // Carrying them as ordinary fields is what keeps the backend out of this: a
@@ -372,6 +371,8 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         rand.present    = true;
         rand.rng_field  = block++;
         rand.mode_field = block++;
+        // One bit per object variable, and one word when there is none.
+        rand.mode_words = object_rands / 64 + 1;
         for (RandProp& p : rand.props) {
             if (p.cyclic && p.fields) {
                 p.fields->history = block++;
@@ -398,7 +399,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     if (rand.present) {
         const ir::Ref state_ty = rng_state_type();
         fields.push_back({ "$rand.rng", state_ty, rand.rng_field });
-        fields.push_back({ "$rand.mode", make_int_type(64, false), rand.mode_field });
+        fields.push_back({ "$rand.mode", word_array_type(rand.mode_words), rand.mode_field });
         for (const RandProp& p : rand.props) {
             if (p.cyclic && p.fields) {
                 fields.push_back({ "$rand.randc", state_ty, p.fields->history });
@@ -413,7 +414,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
     compute_vtable(clt, ref);
 
     if (class_depth_ == 1) {
-        drain_rand_bodies();
+        drain_class_bodies();
     }
     intern_guard.committed = true;
     return ref;
@@ -658,6 +659,13 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
     // virtuals from 0, silently aliasing every inherited slot.
     VtableSlots slots = base != nullptr ? ensure_vtable(*base) : VtableSlots{};
     uint32_t    size  = static_cast<uint32_t>(slots.size());
+    // `$randomize` is slot 0 of every class, so that the driver of a randomize() call
+    // can dispatch on an object of whatever class it reaches (ir::kAnyClass). The
+    // other reserved slots follow the class's own virtual methods.
+    if (base == nullptr) {
+        assert(size == ir::kRandomizeVslot);
+        slots.emplace(kRandomizeSlot, size++);
+    }
     for (const auto& m : clt.membersOfType<slang::ast::SubroutineSymbol>()) {
         if (is_user_virtual(m) && !slots.contains(m.name)) {
             slots.emplace(m.name, size++);
@@ -683,15 +691,12 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
     // the same way and for the same reason: `randomize()` is virtual, and both
     // bodies address a rand block whose offset only their own class knows, so a
     // base-typed handle has to arrive at the most-derived body.
-    if (!slots.contains(kRandomizeSlot)) {
-        slots.emplace(kRandomizeSlot, size++);
-    }
     if (!slots.contains(kRandOpsSlot)) {
         slots.emplace(kRandOpsSlot, size++);
     }
     class_vslot_[&clt] = slots;
-    // If anything from here throws (a LowerError from build_copy_thunk,
-    // rand_body_id, the pure-stub loop below, or build_iface_table) before
+    // If anything from here throws (a LowerError from rand_body_id, the
+    // pure-stub loop below, or build_iface_table) before
     // set_class_desc runs, this entry must not survive: ensure_vtable's
     // reentrancy check above treats class_vslot_ membership as "descriptor
     // fully registered", so a half-registered class left behind here would be
@@ -752,7 +757,7 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
     const uint32_t copy_slot = slots.at(kCopySlot);
     table[copy_slot]         = copy_thunk_id(clt, class_ref);
     filled[copy_slot]        = true;
-    // The ids only; the bodies are built by drain_rand_bodies once every class in
+    // The ids only; the bodies are built by drain_class_bodies once every class in
     // this lowering has its vtable numbering (a `rand` handle can point back at a
     // class still laying itself out below this frame).
     const uint32_t randomize_slot = slots.at(kRandomizeSlot);
@@ -782,7 +787,8 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
                            class_type_id(clt),
                            class_decl_id(clt),
                            std::move(iface_slots),
-                           std::move(iface_ids));
+                           std::move(iface_ids),
+                           clt.isAbstract);
     vslot_guard.committed = true;
 }
 
@@ -902,17 +908,35 @@ ir::FunctionId Lowerer::pure_stub_id(const slang::ast::MethodPrototypeSymbol& pr
 // called: it only supplies the CallVirtual / TaskCallVirtual FunctionType and
 // result type for a dispatch resolved to the pure method on an abstract handle.
 void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir::FunctionId id) {
-    const auto&             owner = proto.getParentScope()->asSymbol().as<slang::ast::ClassType>();
+    const auto& owner = proto.getParentScope()->asSymbol().as<slang::ast::ClassType>();
+    build_signature_stub(id,
+                         proto,
+                         std::string(proto.name) + ".pure",
+                         lower_class_type(owner),
+                         proto.getArguments(),
+                         proto.getReturnType(),
+                         proto.subroutineKind == slang::ast::SubroutineKind::Task);
+}
+
+void Lowerer::build_signature_stub(ir::FunctionId                                           id,
+                                   const Symbol&                                            decl,
+                                   std::string                                              name,
+                                   std::optional<ir::Ref>                                   this_type,
+                                   std::span<const slang::ast::FormalArgumentSymbol* const> formals,
+                                   const slang::ast::Type&                                  result,
+                                   bool                                                     is_task) {
     std::vector<ir::Ref>    param_types;
     std::vector<ir::ArgDir> arg_dirs;
     std::vector<ir::Ref>    local_types;
     // `this` + each formal occupies a frame Local (index == param index), which
     // the backend's emit_copyin copies the parameter into — mirroring
     // build_function. The return Local follows.
-    param_types.push_back(lower_class_type(owner)); // `this`
-    arg_dirs.push_back(ir::ArgDir::In);
-    local_types.push_back(param_types.back());
-    for (const slang::ast::FormalArgumentSymbol* fa : proto.getArguments()) {
+    if (this_type) {
+        param_types.push_back(*this_type);
+        arg_dirs.push_back(ir::ArgDir::In);
+        local_types.push_back(*this_type);
+    }
+    for (const slang::ast::FormalArgumentSymbol* fa : formals) {
         const ir::Ref pt = lower_type(fa->getType());
         param_types.push_back(pt);
         arg_dirs.push_back(to_arg_dir(fa->direction));
@@ -922,15 +946,13 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
     // void type, so the void path below already emits the right body — but it is a
     // coroutine, and `is_task` on the Function record is what selects a task's
     // parameters over a function's (ir/plan/Signature.h).
-    // This stub IS the FunctionType a TaskCallVirtual on an abstract handle drives
-    // the concrete override's ramp through (lower_task_call_inst), so the flag has
-    // to mirror build_task's or the call site and the override disagree on the
-    // signature.
-    const bool          is_task     = proto.subroutineKind == slang::ast::SubroutineKind::Task;
-    const bool          is_void     = proto.getReturnType().isVoid();
-    const ir::Ref       return_type = is_void ? module_.pool.void_type : lower_type(proto.getReturnType());
+    // This stub IS the FunctionType a dispatched task call drives the chosen body's
+    // ramp through (lower_task_call_inst), so the flag has to mirror build_task's or
+    // the call site and the body disagree on the signature.
+    const bool          is_void     = result.isVoid();
+    const ir::Ref       return_type = is_void ? module_.pool.void_type : lower_type(result);
     hir::Builder        b(module_, this);
-    const ir::SourceLoc el = to_source_loc(proto.location);
+    const ir::SourceLoc el = to_source_loc(decl.location);
     if (is_void) {
         b.ret_void(el);
     } else {
@@ -938,16 +960,16 @@ void Lowerer::build_pure_stub(const slang::ast::MethodPrototypeSymbol& proto, ir
         local_types.push_back(return_type);
         const ir::Place rv = b.local(rl, return_type, el);
         // The Ret operand takes build_function's fall-through shape, so the stub's
-        // signature is the one a real override produces.
+        // signature is the one a real body produces.
         b.ret(read(rv, return_type, b, el), el);
     }
     module_.set_function(id,
-                         ir::Function{ .name        = std::string(proto.name) + ".pure",
+                         ir::Function{ .name        = std::move(name),
                                        .return_type = return_type,
                                        .param_types = std::move(param_types),
                                        .arg_dirs    = std::move(arg_dirs),
                                        .is_task     = is_task,
-                                       .span        = span_of(proto),
+                                       .span        = span_of(decl),
                                        .ir          = b.finish(),
                                        .local_types = std::move(local_types) });
 }
@@ -980,8 +1002,8 @@ const Lowerer::VtableSlots& Lowerer::ensure_vtable(const slang::ast::ClassType& 
         //
         // This call bypasses lower_class_type entirely, so it needs the SAME
         // class_depth_ bookkeeping that function tracks around its own
-        // compute_vtable call -- otherwise a randomize/randops FunctionId
-        // compute_vtable reserves here (via rand_body_id) sits in rand_pending_
+        // compute_vtable call -- otherwise a FunctionId compute_vtable reserves
+        // here (copy_thunk_id, rand_body_id) sits in copy_pending_ or rand_pending_
         // with no lower_class_type frame above us ever reaching class_depth_==1
         // to drain it: reserved but never module_.set_function'd, which
         // segfaults the backend on its Ref::Invalid return type the first time
@@ -995,7 +1017,7 @@ const Lowerer::VtableSlots& Lowerer::ensure_vtable(const slang::ast::ClassType& 
         const Restore<uint32_t> depth(class_depth_, class_depth_ + 1);
         compute_vtable(clt, cached->second);
         if (class_depth_ == 1) {
-            drain_rand_bodies();
+            drain_class_bodies();
         }
     } else {
         lower_class_type(clt);
@@ -1038,23 +1060,38 @@ ir::FunctionId Lowerer::virtual_sig_id(const slang::ast::SubroutineSymbol& sub) 
     return pure_stub_id(*proto);
 }
 
-// True if `call` is a `super.method(...)` call (LRM 8.20): a super call binds
-// STATICALLY to the base method, bypassing virtual dispatch. slang lowers it
-// with a null `thisClass` (an implicit `this`), indistinguishable from a bare
-// in-method call at the AST level, so detect it syntactically: the callee name
-// is a scoped name whose left-most component is the `super` handle.
-bool Lowerer::is_super_call(const slang::ast::CallExpression& call) {
+// True if `call` names one class's version of the method, which binds STATICALLY
+// to that method and bypasses virtual dispatch (LRM 8.20): `super.method()`
+// (LRM 8.15) and `Class::method()` (LRM 8.23). slang lowers either with a null
+// `thisClass` (an implicit `this`), indistinguishable from a bare in-method call
+// at the AST level, so detect it syntactically from the callee name. `obj.method()`,
+// `this.method()` and a bare `method()` stay virtual.
+bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
     const slang::syntax::SyntaxNode* s = call.syntax;
     if (s == nullptr) {
         return false;
     }
+    // slang gives an expression the syntax of the parentheses around it.
+    while (const auto* paren = s->as_if<slang::syntax::ParenthesizedExpressionSyntax>()) {
+        s = paren->expression;
+    }
     if (s->kind == slang::syntax::SyntaxKind::InvocationExpression) {
         s = s->as<slang::syntax::InvocationExpressionSyntax>().left;
     }
-    while (s != nullptr && s->kind == slang::syntax::SyntaxKind::ScopedName) {
-        s = s->as<slang::syntax::ScopedNameSyntax>().left;
+    if (s == nullptr || s->kind != slang::syntax::SyntaxKind::ScopedName) {
+        return false;
     }
-    return s != nullptr && s->kind == slang::syntax::SyntaxKind::SuperHandle;
+    const auto& scoped = s->as<slang::syntax::ScopedNameSyntax>();
+    if (scoped.separator.kind == slang::parsing::TokenKind::DoubleColon) {
+        // `local::f()` is a call in the scope of a `randomize() with` (LRM 18.7.1), not of a class.
+        return scoped.left->kind != slang::syntax::SyntaxKind::LocalScope;
+    }
+    // `this.super.method` is `super.method` too.
+    const slang::syntax::SyntaxNode* qualifier = scoped.left;
+    if (qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::ScopedName) {
+        qualifier = qualifier->as<slang::syntax::ScopedNameSyntax>().right;
+    }
+    return qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::SuperHandle;
 }
 
 // Lower a class `new` expression (LRM 8.7): allocate + power-on the object body
@@ -1072,8 +1109,10 @@ ir::Index Lowerer::lower_new_class(const slang::ast::NewClassExpression& nc, hir
         // rejects this.
         internal_error("internal: cannot instantiate an abstract (virtual) class");
     }
-    const ir::Ref   class_ref = lower_type(*nc.type);
-    const ir::Index handle    = b.class_new(class_ref, l);
+    const ir::Ref class_ref = lower_type(*nc.type);
+    // Each class of the chain gives its own properties their values
+    // (emit_class_property_inits), and a built-in class's fields are zero at power-on.
+    const ir::Index handle = b.class_new_bare(class_ref, l);
     if (is_sync_class(clt)) {
         std::span<const Expression* const> bound;
         if (const Expression* cc = nc.constructorCall()) {
@@ -1083,12 +1122,6 @@ ir::Index Lowerer::lower_new_class(const slang::ast::NewClassExpression& nc, hir
         return handle;
     }
     emit_object_rng_seed(clt, handle, class_ref, b, l);
-    // Non-static property default initializers run at construction, in
-    // declaration order, BEFORE any constructor body (LRM 8.8). slang attaches
-    // them to the property (not the constructor body); apply the whole
-    // inheritance chain's defaults here, base-first, up front. Constructor
-    // bodies then run via emit_ctor_call.
-    emit_class_property_inits(clt, handle, class_ref, b);
     const SubroutineSymbol*            ctor = nullptr;
     std::span<const Expression* const> actuals;
     if (const Expression* cc = nc.constructorCall()) {
@@ -1124,11 +1157,17 @@ void Lowerer::emit_object_rng_seed(const slang::ast::ClassType& clt,
     const ir::Place rng  = b.member_select(body, rd.rng_field, class_ref, l);
     const ir::Index seed = b.convert(b.urandom(l), u64, false, l);
     b.obj_rand_seed(rng, seed, l);
-    // The mask of the variables rand_mode has turned off; every one starts active
+    // The bits of the variables rand_mode has turned off; every one starts active
     // (LRM 18.8).
-    const ir::Place mode = b.member_select(body, rd.mode_field, class_ref, l);
     const ir::Index none = b.constant(module_.pool.put_int(u64, 0), l);
-    b.assign(mode, none, l);
+    for (uint32_t k = 0; k < rd.mode_words; ++k) {
+        b.assign(b.elem_select(b.member_select(body, rd.mode_field, class_ref, l),
+                               b.constant(module_.pool.put_int(make_int_type(32, false), k), l),
+                               word_array_type(rd.mode_words),
+                               l),
+                 none,
+                 l);
+    }
 }
 
 // Lower a class shallow copy (LRM 8.12): `dst = new src`. Allocates a second
@@ -1163,7 +1202,12 @@ ir::Index Lowerer::lower_copy_class(const slang::ast::CopyClassExpression& cc, h
 // into one field table with the base's properties as a prefix, so this single
 // flat loop covers inherited and own properties in body order; static properties
 // are not in the body (they are shared, LRM 8.9) and so are correctly untouched.
-void Lowerer::emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_ref, hir::Builder& b, ir::SourceLoc l) {
+void Lowerer::emit_class_body_copy(const slang::ast::ClassType& clt,
+                                   ir::Index                    dst,
+                                   ir::Index                    src,
+                                   ir::Ref                      class_ref,
+                                   hir::Builder&                b,
+                                   ir::SourceLoc                l) {
     const ir::Place dst_body = b.handle_deref(dst, class_ref, l);
     const ir::Place src_body = b.handle_deref(src, class_ref, l);
     const ir::Type  t        = std::get<ir::Type>(module_.pool.get(class_ref));
@@ -1185,8 +1229,19 @@ void Lowerer::emit_class_body_copy(ir::Index dst, ir::Index src, ir::Ref class_r
             }
         }
     }
+    // LRM 8.12: the handle of an embedded covergroup is null in the copy, which is
+    // what the new object's field already holds.
+    std::vector<bool> embedded(n);
+    for (const slang::ast::ClassType* k = &clt; k; k = base_class_of(*k)) {
+        for (const auto& prop : k->membersOfType<slang::ast::ClassPropertySymbol>()) {
+            const slang::ast::Type& type = prop.getType().getCanonicalType();
+            if (type.kind == SymbolKind::CovergroupType && is_embedded(type.as<slang::ast::CovergroupType>())) {
+                embedded[class_prop_index_.at(&prop)] = true;
+            }
+        }
+    }
     for (uint32_t i = 0; i < n; ++i) {
-        if (notifier[i]) {
+        if (notifier[i] || embedded[i]) {
             continue;
         }
         // Re-read the row each iteration: emit_agg_copy can intern a type and
@@ -1212,7 +1267,7 @@ ir::FunctionId Lowerer::copy_thunk_id(const slang::ast::ClassType& clt, ir::Ref 
     const ir::FunctionId id = module_.reserve_function(class_ref);
     copy_thunk_[&clt]       = id;
     own_function(id, clt, ".copy");
-    build_copy_thunk(clt, class_ref, id);
+    copy_pending_.emplace_back(&clt, class_ref);
     return id;
 }
 
@@ -1234,7 +1289,7 @@ void Lowerer::build_copy_thunk(const slang::ast::ClassType& clt, ir::Ref class_r
     const ir::SourceLoc     el  = to_source_loc(clt.location);
     const ir::Index         src = b.load(b.local(0, class_ref, el), el);
     const ir::Index         dst = b.class_new(class_ref, el);
-    emit_class_body_copy(dst, src, class_ref, b, el);
+    emit_class_body_copy(clt, dst, src, class_ref, b, el);
     b.ret(dst, el);
     module_.set_function(id,
                          ir::Function{ .name        = std::string(clt.name) + ".copy",
@@ -1248,11 +1303,10 @@ void Lowerer::build_copy_thunk(const slang::ast::ClassType& clt, ir::Ref class_r
 
 // Run class `clt`'s constructor `ctor` (may be null) against object `handle`
 // with the given actual argument expressions (LRM 8.7). A non-null ctor is
-// called directly; its OWN base construction is emitted at its entry (implicit)
-// or by its body's `super.new` — not here. A null ctor (the class declares no
-// `new`) still constructs the class's base, since a ctor-less class contributes
-// its base construction plus its property defaults (the latter already applied
-// at allocation). Mutually recursive with emit_base_construction.
+// called directly and starts the construction itself (emit_construction_start,
+// at its entry). Without a constructor body (no `new`, or
+// an implicit one) the start of the construction is all there is, and is emitted
+// here. Mutually recursive with emit_construction_start.
 void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
                              const SubroutineSymbol*            ctor,
                              std::span<const Expression* const> actuals,
@@ -1275,8 +1329,7 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
         return;
     }
     if (ctor == nullptr || is_implicit_default_ctor(*ctor)) {
-        // The class adds no constructor body: only its base part needs constructing.
-        emit_base_construction(clt, handle, b, l, actuals);
+        emit_construction_start(clt, handle, b, l, actuals);
         return;
     }
     const ir::FunctionId id      = function_id(*ctor); // splices `this` as formal 0
@@ -1289,98 +1342,76 @@ void Lowerer::emit_ctor_call(const slang::ast::ClassType&       clt,
     // construction (LRM 8.7 + 13.5.3): its implicit `this` is `handle`, typed
     // as the class DECLARING the constructor — a base ctor's default sees the
     // base class, not the most-derived one being built.
-    std::vector<ir::Operand> args =
-      build_call_args(formals, actuals, outs, b, l, CtorThis{ .handle = handle, .cls = lower_type(clt) });
+    std::vector<ir::Operand> args = build_call_args(
+      formals, actuals, outs, b, l, ThisObject{ .handle = handle, .cls = lower_type(clt), .names_this = true });
     args.insert(args.begin(), handle);
     b.call(id, args, l); // the constructor is void
     emit_call_copyouts(outs, b, l);
 }
 
-// Construct the base-class part of an object during class `clt`'s construction
-// (LRM 8.15), as base_construction says. Runs the base constructor against the same
-// `handle`. Emitted either at a constructor's entry (where an argument naming a ctor
-// formal is in scope) or from emit_ctor_call when recursing through a class that adds
-// no constructor body. `passed` is what `clt`'s constructor was given.
-void Lowerer::emit_base_construction(const slang::ast::ClassType&       clt,
-                                     ir::Index                          handle,
-                                     hir::Builder&                      b,
-                                     ir::SourceLoc                      l,
-                                     std::span<const Expression* const> passed) {
+// What class `clt`'s construction does before the code of its constructor (LRM 8.7):
+// the base constructor, as base_construction says, then the properties of `clt`.
+// Emitted at the constructor's entry, or from emit_ctor_call for a class without a
+// constructor body. `passed` is what `clt`'s constructor was given.
+void Lowerer::emit_construction_start(const slang::ast::ClassType&       clt,
+                                      ir::Index                          handle,
+                                      hir::Builder&                      b,
+                                      ir::SourceLoc                      l,
+                                      std::span<const Expression* const> passed) {
     const BaseConstruction base = base_construction(clt, passed);
     if (base.base != nullptr) {
         emit_ctor_call(*base.base, base.ctor, base.actuals, handle, b, l);
     }
+    emit_class_property_inits(clt, handle, b);
 }
 
-// 8.18 hides a local constructor from subclasses, so the class cannot be extended
-// (8.17 NOTE 1). slang checks every way of reaching it but `default`.
-void Lowerer::check_default_base_ctor(const slang::ast::ClassType& clt) {
-    const slang::ast::SubroutineSymbol* const own = clt.getConstructor();
-    if (own == nullptr || !own->flags.has(slang::ast::MethodFlags::DefaultedSuperArg)) {
-        return;
-    }
-    const slang::ast::ClassType&              base = *base_class_of(clt);
-    const slang::ast::SubroutineSymbol* const ctor = base.getConstructor();
-    if (ctor == nullptr || ctor->visibility != slang::ast::Visibility::Local ||
-        slang::ast::Lookup::isVisibleFrom(*ctor, clt)) {
-        return;
-    }
-    // The `default` is in the extends specifier or in the written argument list.
-    const auto&        extends = *clt.getSyntax()->as<slang::syntax::ClassDeclarationSyntax>().extendsClause;
-    slang::SourceRange where   = extends.sourceRange();
-    if (extends.defaultedArg != nullptr) {
-        where = extends.defaultedArg->sourceRange();
-    } else if (const auto* syntax = own->getSyntax()) {
-        for (const auto* port : syntax->as<slang::syntax::FunctionDeclarationSyntax>().prototype->portList->ports) {
-            if (port->kind == slang::syntax::SyntaxKind::DefaultFunctionPort) {
-                where = port->sourceRange();
-            }
+bool is_embedded(const slang::ast::CovergroupType& cgt) {
+    const slang::ast::Scope* owner = cgt.getParentScope();
+    return owner != nullptr && owner->asSymbol().kind == SymbolKind::ClassType;
+}
+
+// Initialize the non-static properties that class `clt` itself declares in the
+// object `handle` (LRM 8.7): all of them first get their uninitialized value, as
+// variables hold it before any declaration initializer runs (6.8), whatever the
+// base constructor or an argument wrote there; then the initializers run in
+// declaration order. An event keeps the object class_new gave it, which code may
+// already hold. `this_object_` carries the object, which makes a bare `f()` in an
+// initializer an ordinary call on `this`.
+void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt, ir::Index handle, hir::Builder& b) {
+    const ir::Ref class_ref = lower_type(clt);
+    // Restored on the throwing path too, so a nested `new` in an initializer (whose
+    // own inits run against ITS object) cannot leak the wrong handle back out.
+    const Restore<std::optional<ThisObject>> object(this_object_, ThisObject{ .handle = handle, .cls = class_ref });
+    const auto                               is_static = [](const slang::ast::ClassPropertySymbol& prop) {
+        return prop.lifetime == slang::ast::VariableLifetime::Static;
+    };
+    std::optional<uint32_t> first;
+    uint32_t                last = 0;
+    for (const auto& prop : clt.membersOfType<slang::ast::ClassPropertySymbol>()) {
+        if (!is_static(prop)) {
+            last = class_prop_index_.at(&prop);
+            first.emplace(first.value_or(last));
         }
     }
-    throw LowerError{ ErrorReason::Illegal,
-                      "'default' cannot call the constructor of class '" + std::string(base.name) +
-                        "': it is declared 'local' (LRM 8.18)",
-                      to_source_span(where) };
-}
-
-// Apply a class's non-static property default initializers to a freshly-new'd
-// object `handle` (LRM 8.8): a store per property that has an initializer, in
-// declaration order. Lowered at the `new` site rather than inside a constructor
-// body, so `ctor_this_` carries the object under construction for the duration:
-// LRM 8.7 runs these initializers as part of construction, which makes a bare
-// `f()` here an ordinary call on `this` (resolve_method_this). A bare reference
-// to ANOTHER property is still a documented V1 gap, failing loudly via signal_of.
-void Lowerer::emit_class_property_inits(const slang::ast::ClassType& clt,
-                                        ir::Index                    handle,
-                                        ir::Ref                      class_ref,
-                                        hir::Builder&                b) {
-    // Re-installed identically by the base-class recursion below, and restored on
-    // the throwing path, so a nested `new` in an initializer (whose own inits run
-    // against ITS object) cannot leak the wrong handle back out.
-    const Restore<std::optional<CtorThis>> ctor(ctor_this_, CtorThis{ .handle = handle, .cls = class_ref });
-    // Base-class defaults first (LRM 8.8 / 8.13 declaration order runs the base
-    // part before the derived part). `class_ref` stays the *derived* (allocated)
-    // type so class_member_lvalue derefs the full body; an inherited property's
-    // prefix index (class_prop_index_) then addresses the right slot.
-    if (const slang::ast::Type* base = clt.getBaseClass()) {
-        emit_class_property_inits(base->getCanonicalType().as<slang::ast::ClassType>(), handle, class_ref, b);
+    if (first) {
+        const ir::SourceLoc cl = to_source_loc(clt.location);
+        b.class_reset(b.handle_deref(handle, class_ref, cl), *first, last - *first + 1, cl);
+    }
+    // A struct-typed property with no initializer of its own takes the field-level
+    // defaults its struct type declares (LRM 7.2.2), as a variable of the type does
+    // (7.2.2 does not mention class properties).
+    for (const auto& prop : clt.membersOfType<slang::ast::ClassPropertySymbol>()) {
+        if (!is_static(prop) && prop.getInitializer() == nullptr && aggregate_has_field_defaults(prop.getType())) {
+            const ir::SourceLoc pl = to_source_loc(prop.location);
+            emit_field_defaults(class_member_lvalue(handle, prop, class_ref, b, pl), prop.getType(), b, pl);
+        }
     }
     for (const auto& prop : clt.membersOfType<slang::ast::ClassPropertySymbol>()) {
         // A static property is not per-object: it has one shared slot,
         // initialized once at time zero in PreInit (declare_static_prop), not on
         // every `new`.
-        if (prop.lifetime == slang::ast::VariableLifetime::Static) {
-            continue;
-        }
         const Expression* init = prop.getInitializer();
-        if (init == nullptr) {
-            // A struct-typed property with no initializer of its own still takes
-            // the field-level defaults its struct type declares (LRM 7.2.2), as a
-            // variable of the type does (7.2.2 does not mention class properties).
-            if (aggregate_has_field_defaults(prop.getType())) {
-                const ir::SourceLoc pl = to_source_loc(prop.location);
-                emit_field_defaults(class_member_lvalue(handle, prop, class_ref, b, pl), prop.getType(), b, pl);
-            }
+        if (is_static(prop) || init == nullptr) {
             continue;
         }
         const ir::SourceLoc il = loc(*init);

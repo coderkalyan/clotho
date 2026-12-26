@@ -10,6 +10,15 @@ namespace clotho::ir::backend {
 
 class BodyEmitter : private Emitter {
 public:
+    // The source of the instruction being lowered; invalid outside one.
+    [[nodiscard]] SourceSpan current_span() const override {
+        if (gen_inst_ == kNoGenInst) {
+            return {};
+        }
+        const auto i = static_cast<Index>(gen_inst_);
+        return SourceSpan{ ir_->loc(i), ir_->end(i) };
+    }
+
     explicit BodyEmitter(DesignEmitter& design, BodyKind kind = BodyKind::None)
       : Emitter(static_cast<EmitShared&>(design))
       , design_(design)
@@ -27,6 +36,38 @@ public:
 
     void emit_block_commit_fn(BlockCommit& block, const std::string& name);
 
+    LogLeaf      log_leaf(const LValueInfo& lv, LogLeaf leaf, const NbaHold& hold);
+    llvm::Value* log_append(const LogLeaf& leaf);
+    void         log_target(llvm::Value* rec, const LogLeaf& leaf, const LValueInfo& lv, llvm::Value* dest);
+    bool         written_by_handle(const LValueInfo& lv);
+    void         log_bits(const LValue& lv, Plane rhs, const NbaHold& hold);
+    llvm::Value* wait_bits(const LValue& lv, Plane rhs, uint32_t events);
+    llvm::Value* fill_bits(const LValue&                                    lv,
+                           Plane                                            rhs,
+                           const NbaHold&                                   hold,
+                           llvm::function_ref<llvm::Value*(const LogLeaf&)> make);
+    void         log_string(const LValue& lv, Index rhs);
+    void         log_container(Index i);
+    // How the readers of the signal a record writes learn of its update.
+    enum class LogWake : uint8_t {
+        Edges,  // now, by the edges of its one packed value
+        Change, // now, as one change
+        Pass,   // after the pass, once for all its changes
+        None,   // it has no readers
+    };
+    LogWake      log_wake(const LogCommit& log);
+    void         emit_log_commit_fn(const LogCommit& log);
+    void         emit_log_wake_fn(const LogCommit& log);
+    void         begin_log_fn(llvm::Function* fn);
+    // Makes the code that follows work in the instance `owner` of the records.
+    void enter_log_owner(const LogCommit& log, llvm::Value* owner);
+
+    template<auto M>
+    llvm::Value* nba_log_field() {
+        return b_.CreateStructGEP(
+          rt_mirror_literal<rt_nba_log_state>(), RUNTIME_VAR(rt_nba_log), rt_types::field_index<M>);
+    }
+
     // One C-callable thunk for a c_identifier, over the exports of it (one per scope that
     // exports it, in the order the design declares them).
     void emit_dpi_export(const std::vector<const DpiExport*>& targets);
@@ -37,7 +78,7 @@ public:
 
     void finalize_block_nba();
 
-    void build_event_delay_thunk();
+    void build_event_commit();
 
     void build_enqueue_trampoline();
 
@@ -66,16 +107,6 @@ private:
     // The id as an IR value: from the record of the owning instance, or an immediate when
     // no record describes the signal (code outside a group, signal of no instance).
     llvm::Value* id_value(Signal sig, IdFamily family, uint32_t id);
-
-    llvm::Value* arr_id_value(Signal sig);
-
-    llvm::Value* agg_id_value(Signal sig);
-
-    llvm::Value* handle_id_value(Signal sig);
-
-    llvm::Value* str_id_value(Signal sig);
-
-    llvm::Value* intra_id_value(Signal sig);
 
     llvm::Value* trigger_id_value(Signal sig, uint32_t edge);
 
@@ -130,12 +161,26 @@ private:
 
     // -- Container roots --
 
-    void emit_gc_nba_queues();
-
     enum class GcRootOp : uint8_t { Add, Remove };
     void emit_gc_container_roots(GcRootOp op, Ref type, llvm::Value* base);
 
-    void emit_class_body_init(Ref class_ref, llvm::Value* body_ptr);
+    // `events_only`: the events alone, leaving the rest zero for emit_class_reset.
+    void emit_class_body_init(Ref class_ref, llvm::Value* body_ptr, bool events_only = false);
+
+    // Members [first, first + count) of the object at `body_ptr` to their power-on
+    // values, releasing what they own (LRM 8.7). Events keep the object they name.
+    void emit_class_reset(Ref class_ref, llvm::Value* body_ptr, uint32_t first, uint32_t count);
+
+    // emit_class_reset of one value, each leaf as types::leaf_reset says. A ref to an
+    // element of an emptied container stays valid (LRM 13.5.2).
+    void emit_value_reset(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path, llvm::Type* root_ty);
+
+    bool is_rewritten(Ref type) const;
+
+    void emit_rewrite(std::span<const std::pair<llvm::Value*, Ref>> values,
+                      llvm::Value*                                  base,
+                      std::vector<llvm::Value*>&                    path,
+                      llvm::Type*                                   root_ty);
 
     void emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type);
 
@@ -244,8 +289,6 @@ private:
 
     // -- Tasks --
 
-    void arm_body_ctx();
-
     void bind_ref_formals();
 
     void emit_copyin();
@@ -259,13 +302,6 @@ private:
     void open_frame();
 
     llvm::Value* awaiter();
-
-    llvm::Function* native_cb_trampoline(const char* name, llvm::FunctionCallee target,
-                                         llvm::Function*& cache);
-
-    llvm::Function* intra_cb_trampoline();
-
-    llvm::Function* inertial_cb_trampoline();
 
     // -- The scheduler trace --
 
@@ -387,7 +423,6 @@ private:
 
     void emit_trace_nba_pass(bool begin, uint32_t region);
 
-    void emit_trace_pend(llvm::Value* obj);
     void emit_trace_trigger(llvm::Value* obj, uint32_t kind);
 
     void emit_trace_override(Index store, const OverrideMark& mark, const Guarded& lv);
@@ -469,10 +504,7 @@ private:
 
     void tag_site(llvm::Instruction* br, Index inst, std::span<const uint32_t> case_arms = {});
 
-    struct GenBranch {
-        int64_t  slot  = -1;
-        uint32_t owner = 0;
-    };
+    using GenBranch = std::optional<FeedbackPlan::Counter>;
     GenBranch gen_cond_br(llvm::Value* cond, llvm::BasicBlock* taken, llvm::BasicBlock* other, llvm::MDNode* fallback);
 
     // Bump `g`'s taken counter at the insert point (the head of its taken edge).
@@ -482,8 +514,17 @@ private:
     // Entry probes read (feedback::Body::entry_from), when it has one.
     void emit_group_count(uint32_t g);
 
-    // Whether the body being lowered has the probe (`inst`, `kind`, `edge`).
-    bool has_feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0) const;
+    // The probe of the body being lowered, or null.
+    const feedback::Probe* feedback_probe(Index inst, feedback::ProbeKind kind, uint32_t edge = 0) const;
+
+    // The body being lowered, null when it has nothing to report, or for the second when a run is
+    // not counted.
+    const FeedbackPlan::Place* feedback_place() const;
+    const FeedbackPlan::Place* counted_place() const;
+
+    void emit_count(FeedbackPlan::Counter counter, const char* name);
+
+    llvm::SmallVector<llvm::Metadata*, 4> site_name(const FeedbackPlan::Place& place, uint32_t inst, uint32_t seq);
 
     // Bump the probe (`inst`, `kind`, `edge`) of the body being lowered at the insert
     // point; nothing when the body has no such probe.
@@ -673,12 +714,6 @@ private:
 
     void service_dynamic_queue(Signal sig, uint32_t edge);
 
-    void emit_event_pend_guarded(llvm::Value* handle);
-
-    void emit_event_pend(llvm::Value* obj);
-
-    void emit_event_pend_drain(llvm::Value* wheel);
-
     // `trigger` is RT_TRACE_TRIGGER_NOW for `-> e` and RT_TRACE_TRIGGER_NB for every form of `->>`.
     void emit_event_fire(llvm::Value* obj, llvm::Value* wheel, uint32_t trigger);
 
@@ -708,11 +743,15 @@ private:
 
     void emit_event_net_visit(llvm::Value* wake, llvm::Value* old, llvm::BasicBlock* cont);
 
-    void emit_event_net_hold();
+    // Each holds the nets back until emit_event_net_release. A pass does not hold those that release
+    // an update.
+    enum class NetHold : uint32_t { Change = 1, Pass = 2 };
+    void emit_event_net_hold(NetHold by);
 
-    void emit_event_net_release();
+    void emit_event_net_release(NetHold by);
 
-    void emit_event_net_seed(const std::vector<llvm::Constant*>& nets);
+    // By process, the wake record of each net.
+    void emit_event_net_seed(const std::vector<std::pair<uint32_t, llvm::Constant*>>& nets);
 
     void emit_ring_full_check(LlvmBuilder& b, llvm::Value* head_ptr, llvm::Value* tail, llvm::Value* ring);
 
@@ -800,7 +839,7 @@ private:
     llvm::Value* emit_nba_any_staged();
 
     // `region` is RT_TRACE_REG_NBA or RT_TRACE_REG_RE_NBA, the pass the commit is.
-    void emit_nba_commit(llvm::Value* state, llvm::Value* wheel, uint32_t region);
+    void emit_nba_commit(uint32_t region);
 
     void emit_active_run(llvm::Value* state, llvm::Value* wheel, const std::vector<llvm::Function*>& procs);
 
@@ -905,6 +944,10 @@ private:
     void emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee callee);
 
     void emit_array_init(const SignalSlot& s);
+
+    // Whether a write of the whole aggregate at `lv` has waiters to tell, for which it must
+    // compare old and new (LRM 9.4.2).
+    bool write_wakes(const LValueInfo& lv) const;
 
     // The source resolves through its own guard (agg_read_ptr) as the copy forms it.
     void emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, const Guarded& slv, const SourceText& at);
@@ -1027,10 +1070,17 @@ private:
                                llvm::Value*      data,
                                llvm::Value*      slot_index);
 
-    Guarded element_select(const LValue& el, const LValueInfo& named, Index at, Index idx_expr,
-                           llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent);
+    Guarded element_select(const LValue&     el,
+                           const LValueInfo& named,
+                           Index             at,
+                           Index             idx_expr,
+                           llvm::Value*      inrange,
+                           llvm::Value*      unknown,
+                           llvm::Value*      extent);
 
     void lower_queue_push(Index i, bool front);
+
+    void lower_format_p(Index i);
 
     void lower_queue_pop(Index i, bool front);
 
@@ -1106,67 +1156,21 @@ private:
 
     void emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type);
 
-    void emit_handle_whole_nba(Index i);
-
-    void emit_handle_whole_commit(Signal sig);
-
-    void emit_string_whole_nba(const LValue& lv, Index rhs);
-
-    void emit_string_whole_commit(Signal sig);
-
     static Access arg_access(ArgDir dir) {
         return dir == ArgDir::In ? Access::Read : Access::Create;
     }
 
     llvm::Value* agg_arg_ptr(const Guarded& lv, Ref type, ArgDir dir);
 
-    void stage_leaf(std::span<const RecordShape> shapes,
-                    const LValue&                lv,
-                    const Plane&                 rhs,
-                    llvm::Value*                 dest,
-                    llvm::Value*                 shape_no,
-                    llvm::Value*                 value,
-                    llvm::Value*                 mask);
+    void store_nb_after(const LValue& lv, Plane rhs, llvm::Value* ticks);
 
-    llvm::Value* commit_staged_leaf(std::span<const RecordShape> shapes,
-                                    llvm::Value*                 dest,
-                                    llvm::Value*                 shape_no,
-                                    llvm::Value*                 value,
-                                    llvm::Value*                 mask);
-
-    void emit_agg_nba(const LValue& lv, Plane rhs);
-
-    void emit_agg_array_commit(Signal sig, llvm::Value* /*state*/);
-
-    void emit_array_nba(const LValue& lv, Plane rhs);
-
-    llvm::Value* intra_pack_mm(const SignalSlot& s, Plane& rhs);
-
-    void fill_intra_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec);
-
-    // The address of member `M` of the header of the deferred store's record at `rec`.
-    template<auto M>
-    llvm::Value* intra_header(llvm::Value* rec) {
-        return b_.CreateStructGEP(rt_mirror_literal<rt_intra_rec>(), rec, rt_types::field_index<M>);
-    }
-
-    void fill_intra_agg_payload(const LValue& lv, Plane rhs, llvm::StructType* rt, llvm::Value* rec);
-
-    // `restates`: the arm copies a plain NBA that already created its update (emit_intra_nba_ordered).
-    void emit_intra_nba_arm(const LValue& lv, Plane rhs, llvm::Value* ticks, bool restates);
-
-    void emit_intra_nba_ordered(const LValue& lv, Plane rhs);
+    void store_nb_on(const LValue&                lv,
+                     Plane                        rhs,
+                     llvm::Value*                 count,
+                     llvm::ArrayRef<llvm::Value*> trig_ids,
+                     llvm::ArrayRef<TraceTrigger> traced);
 
     void emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ticks);
-
-    void emit_intra_event_arm(const LValue& lv, Plane rhs, llvm::Value* count,
-                              llvm::ArrayRef<llvm::Value*> trig_ids, llvm::ArrayRef<TraceTrigger> traced);
-
-    void emit_intra_commit(Signal sig);
-
-    void emit_intra_agg_commit(Signal sig);
-
-    void emit_array_commit(Signal sig, llvm::Value* state);
 
     llvm::Value* merge_bits(llvm::Value* old, llvm::Value* ins, llvm::Value* off, llvm::Value* mask,
                             llvm::Value* nmask);
@@ -1307,18 +1311,24 @@ private:
 
     void lower_reactive_pend(Index i);
 
+    void lower_monitor_on();
+
     llvm::Value* expect_queue_ptr(uint32_t monitor);
 
     llvm::Value* expect_trace_id(uint32_t monitor);
-    llvm::Value*      expect_handle_slot(llvm::Value* queue, llvm::Value* idx);
-
     void lower_expect_wait(Index i);
 
     void lower_expect_wake(Index i);
 
     void emit_finish_exit();
 
-    void emit_finish_check(bool callee_may_finish);
+    // Leave the body if what just ran in this thread finished the run or marked the thread
+    // for abort, as `stops` says it may.
+    void emit_stop_check(DesignQueries::Stops stops);
+
+    void emit_finish_check();
+
+    void emit_kill_check();
 
     void lower_finish(Index i);
 
@@ -1365,9 +1375,15 @@ private:
                                        const std::string& name, BoundsWhat what, int32_t left,
                                        int32_t right, int32_t width = 1);
 
-    void add_elem_bounds_check(LValueInfo& target, Index at, const LValueInfo& named, Index idx_expr,
-                               llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent,
-                               int32_t left = 0, int32_t right = 0);
+    void add_elem_bounds_check(LValueInfo&       target,
+                               Index             at,
+                               const LValueInfo& named,
+                               Index             idx_expr,
+                               llvm::Value*      inrange,
+                               llvm::Value*      unknown,
+                               llvm::Value*      extent,
+                               int32_t           left  = 0,
+                               int32_t           right = 0);
 
     void add_select_bounds_check(LValueInfo& target, Index at, Index off_expr, const SelectVerdict& v,
                                  BoundsWhat what, uint32_t container_width, uint32_t sel_width);
@@ -1382,16 +1398,22 @@ private:
 
     void emit_assoc_key_bounds_check(llvm::Value* kvalid, const LValueInfo& map, Index key, bool is_write);
 
-    void emit_bounds_report(const BoundsCheck& bc, bool is_write);
+    void emit_bounds_call(const BoundsCheck& bc, bool is_write);
 
     void emit_bounds_reports(const LValueInfo& lv, bool is_write);
 
     // Mirrors `rt_null_site` and `rt_null_kind` in Runtime.h (LRM 8.4, 25.9).
-    enum class NullKind : int32_t { Class = 0, Iface = 1 };
+    enum class NullKind : int32_t { Class = 0, Iface = 1, Covergroup = 2 };
 
     llvm::Constant* null_site_global(const SourceText& at, NullKind kind);
 
     void emit_null_handle_check(llvm::Value* handle, Index at, NullKind kind = NullKind::Class);
+    // LRM 13.4.4, ahead of instruction `i` of a marked body. Names this thread for a call or a
+    // `fork` in a body that names one, returning the name to restore after it, if it did;
+    // and stops the run at a statement that schedules an event if the thread may not.
+    std::optional<llvm::Value*> emit_schedule_guard(Index i);
+    // The runtime's record of a thread of this kind (rt_caller), one per LLVM module.
+    llvm::GlobalVariable* caller_record(CallerKind kind);
 
     llvm::Constant* ref_site_global(const SourceText& at, std::string_view formal);
 
@@ -1404,6 +1426,8 @@ private:
     void emit_divzero_check(llvm::Value* divisor_zero);
 
     void lower_tagged_check(Index i);
+    void lower_report_if(Index i);
+    void emit_report_when(llvm::Value* hit, llvm::FunctionCallee report, Index at);
 
     llvm::Constant* tagged_site_global(const SourceText& at, const TaggedCheckInfo& info);
 
@@ -1418,6 +1442,11 @@ private:
     void lower_fopen_mcd(Index i);
 
     void lower_system(Index i);
+
+    // The two randomize() session instructions (RandOp).
+    void lower_rand(Index i);
+
+    void emit_rand_end(llvm::Value* session);
 
     void lower_cover_query(Index i);
 
@@ -1443,7 +1472,11 @@ private:
     struct StringDest {
         llvm::Value* str;
     };
-    using TaskDest = std::variant<VectorDest, StringDest>;
+    struct RealDest {
+        llvm::Value* real; // a double, or a float when `width` is 32
+        uint32_t     width;
+    };
+    using TaskDest = std::variant<VectorDest, StringDest, RealDest>;
     TaskDest task_dest(Index i);
 
     void store_scan_arg(Index i, llvm::Value* arg, const TaskDest& dst);
@@ -1518,7 +1551,8 @@ private:
                                  uint32_t    slice,
                                  Index       slice_base,
                                  Index       slice_end,
-                                 const char* task);
+                                 const char* task,
+                                 Access      access);
 
     void finish_mem_load(const MemTarget& t, llvm::Value* changed, const char* prefix);
 
@@ -1561,6 +1595,9 @@ private:
 
     void vcd_touch_array(Signal sig);
 
+    // `element` is the address of the element of the array `sig` that was written.
+    void vcd_touch_element(Signal sig, llvm::Value* element);
+
     void vcd_touch_event_obj(llvm::Value* obj);
 
     void vcd_touch_event_unused(Signal sig);
@@ -1584,6 +1621,14 @@ private:
 
     llvm::Value* load_vtable_callee(const VirtualCallInfo& vci, Index at);
 
+    // What a dispatched call runs and the record it passes it, after the null check of its
+    // handle.
+    std::pair<llvm::Value*, llvm::Value*> dispatched_callee(const VirtualCallInfo& vci, Index at);
+
+    // The field of method `method` of Module::vif_methods in `record`, the record of
+    // one of its instances.
+    llvm::Value* load_iface_method(llvm::Value* record, uint32_t method);
+
     void lower_virtual_call_inst(Index i);
 
     void lower_call_common(Index i, FunctionId id, llvm::Value* callee, llvm::Value* record, ExtraSlice actuals);
@@ -1597,35 +1642,68 @@ private:
 
     Plane dpi_vec_copyout(DpiCType ct, llvm::Value* scratch, uint32_t w);
 
-    struct OaMarshalBack {
-        bool              is_logic;
-        llvm::Value*      buf;     // svVecVal scratch the C wrote
-        llvm::Value*      storage; // `[N x slot]` design storage
-        llvm::StructType* slot;    // element slot type
+    // The C copy of a fixed array's elements, unpacked into its slots when C returns. `reverse`
+    // is a descending range; `scalar` is a named scalar, copied as its C type.
+    struct OaMarshal {
+        llvm::Value*      buf;
+        llvm::StructType* slot; // element slot type
         uint32_t          ew;
         uint32_t          n;
         uint32_t          nch;
-        uint32_t          has_z;
+        bool              has_z;
+        bool              is_logic;
+        bool              reverse;
+        bool              scalar;
     };
+
+    // An `output` / `inout` open-array actual, finished when C returns.
+    struct OaWriteBack {
+        LValue                      actual; // what C was handed: a variable or a temporary
+        llvm::Value*                data;   // its elements
+        llvm::Value*                bytes;  // their size, i64
+        std::optional<llvm::Value*> old{};  // a copy from before the call, when something waits
+        std::optional<OaMarshal>    marshal{};
+        uint32_t                    leaves = 0; // of a fixed array, for the waveform
+    };
+
+    OaWriteBack dpi_oa_written(const LValue& actual, llvm::Value* data, llvm::Value* bytes);
+
+    llvm::Value* dpi_oa_heap_buf(uint64_t bytes, std::vector<llvm::Value*>& heap);
 
     llvm::Value* dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool is_logic, llvm::Value* flat);
 
-    void emit_dpi_oa_pack_ir(llvm::Value* storage, llvm::Value* buf, llvm::StructType* slot,
-                             uint32_t n, uint32_t ew, uint32_t nch, bool has_z, bool is_logic);
+    void emit_dpi_oa_pack_ir(llvm::Value*      storage,
+                             llvm::Value*      buf,
+                             llvm::StructType* slot,
+                             uint32_t          n,
+                             uint32_t          ew,
+                             uint32_t          nch,
+                             bool              has_z,
+                             bool              is_logic,
+                             bool              reverse);
 
-    void emit_dpi_oa_unpack_ir(llvm::Value* buf, llvm::Value* storage, llvm::StructType* slot,
-                               uint32_t n, uint32_t ew, uint32_t nch, bool has_z, bool is_logic);
-
-    Ref open_array_type_ref(Index a);
+    void emit_dpi_oa_unpack_ir(llvm::Value*      buf,
+                               llvm::Value*      storage,
+                               llvm::StructType* slot,
+                               uint32_t          n,
+                               uint32_t          ew,
+                               uint32_t          nch,
+                               bool              has_z,
+                               bool              is_logic,
+                               bool              reverse);
 
     llvm::Value* emit_svopen(llvm::Value* data, llvm::Value* left, llvm::Value* right,
                              llvm::Value* nelem, llvm::Value* elem_bytes, llvm::Value* ew,
                              llvm::Value* is_logic);
 
-    llvm::Value* build_dpi_dynarray_desc(const LValue& lv, Ref arr_ref, DpiCType elem_ct);
+    llvm::Value* build_dpi_dynarray_desc(const LValue& lv, DpiCType elem_ct, ArgDir dir,
+                                         std::vector<OaWriteBack>& backs);
 
-    llvm::Value* build_dpi_open_array_desc(Index a, DpiCType elem_ct, ArgDir dir,
-                                           std::vector<OaMarshalBack>& backs);
+    llvm::Value* build_dpi_open_array_desc(Index                      a,
+                                           DpiCType                   elem_ct,
+                                           ArgDir                     dir,
+                                           std::vector<OaWriteBack>&  backs,
+                                           std::vector<llvm::Value*>& heap);
 
     // Save/restore (not set/clear) because import tasks can nest.
     struct DpiCallerSave {
@@ -1639,7 +1717,8 @@ private:
 
     void dpi_restore_caller(const DpiCallerSave& saved);
 
-    void lower_dpi_call(Index i, const CallInfo& ci, const Function& f);
+    // `scope` is the svScope of a context import, where the call site does not fix it.
+    void         lower_dpi_call(Index i, const CallInfo& ci, const Function& f, llvm::Value* scope = nullptr);
     llvm::Value* dpi_scope_value(FunctionId callee);
 
     struct ExpOut {
@@ -1814,13 +1893,24 @@ private:
 
     llvm::Value* container_len(llvm::Value* handle, Ref type);
 
-    std::pair<llvm::Value*, llvm::Value*> container_len_base(llvm::Value* handle, Ref type);
+    // What the handle of a queue or dynamic array says about where the elements are, as
+    // rt_internal::Sequence does in the runtime. Only a queue is a ring: the element at
+    // position i of a dynamic array is in slot i.
+    struct SequenceFields {
+        struct Ring {
+            llvm::Value* head;
+            llvm::Value* cap;
+        };
+        llvm::Value*        data = nullptr;
+        llvm::Value*        len  = nullptr;
+        std::optional<Ring> ring;
+    };
 
-    llvm::Value* queue_ring_slot(llvm::Value* head, llvm::Value* idx, llvm::Value* cap);
+    SequenceFields load_sequence(llvm::Value* handle, Ref type);
 
-    LValue container_elem_lvalue(llvm::Value* handle, llvm::Value* data, Ref type, const DynElem& e, llvm::Value* idx);
+    llvm::Value* sequence_slot(const SequenceFields& s, llvm::Value* idx);
 
-    LValue tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* idx);
+    LValue buffer_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* slot);
 
     Plane emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode);
 
@@ -1883,6 +1973,122 @@ private:
 
     void lower_cond(Index i);
 
+    // -- Failed checks --
+
+    void lower_attempt(Index i);
+
+    // Whether the code being emitted is in an `attempt` body, so that a failed check leaves the
+    // body. A helper function made while one is being lowered is not in it.
+    bool in_attempt() const {
+        return attempt_ && attempt_->end->getParent() == b_.GetInsertBlock()->getParent();
+    }
+
+    // Every failed check goes through `check`, which alone decides between an `attempt` body and
+    // the code outside one.
+
+    // What a failed check does outside an `attempt` body.
+    enum class Outside : uint8_t {
+        Fatal,  // `report` makes the call that ends the run
+        Report, // under --sanitize=bounds `report` reports and the run goes on; else nothing
+        Silent, // nothing: the access or the runtime deals with it
+    };
+
+    // How the branch of a check is written.
+    struct CheckBranch {
+        const char* failed   = "attempt.fail";
+        const char* passed   = "attempt.ok";
+        bool        weighted = true;  // the failing side is the rare one
+        bool        fails_if = false; // the value of the condition where the check fails
+    };
+
+    // Goes on where the check passes. Where it fails, an `attempt` body is left with `kind`, and
+    // code outside one does what `outside` says. `cond` makes the condition and `report` the
+    // report, each only if it is used. Returns whether a failure leaves an `attempt` body.
+    template<class Cond, class Report>
+    bool check(FaultKind kind, Outside outside, const CheckBranch& shape, Cond&& cond, Report&& report) {
+        const bool leaves = in_attempt();
+        if (!leaves && (outside == Outside::Silent ||
+                        (outside == Outside::Report && !sanitizer_on(config_.sanitizers, Sanitizer::Bounds)))) {
+            return false;
+        }
+        llvm::Value* const value = cond();
+        if (const auto* c = llvm::dyn_cast<llvm::ConstantInt>(value);
+            leaves && c != nullptr && c->isOne() != shape.fails_if) {
+            return true;
+        }
+        auto* const fn     = b_.GetInsertBlock()->getParent();
+        auto* const failed = llvm::BasicBlock::Create(ctx_, shape.failed, fn);
+        auto* const passed = llvm::BasicBlock::Create(ctx_, shape.passed, fn);
+        auto* const br =
+          shape.fails_if ? b_.CreateCondBr(value, failed, passed) : b_.CreateCondBr(value, passed, failed);
+        if (shape.weighted) {
+            constexpr uint32_t often = 1u << 20;
+            br->setMetadata(
+              llvm::LLVMContext::MD_prof,
+              llvm::MDBuilder(ctx_).createBranchWeights(shape.fails_if ? 1 : often, shape.fails_if ? often : 1));
+        }
+        b_.SetInsertPoint(failed);
+        if (leaves) {
+            leave_attempt(kind);
+        } else if constexpr (std::is_void_v<std::invoke_result_t<Report>>) {
+            report();
+            b_.CreateBr(passed);
+        } else {
+            llvm::CallInst* const call = report();
+            call->addFnAttr(llvm::Attribute::NoReturn);
+            call->addFnAttr(llvm::Attribute::Cold);
+            b_.CreateUnreachable();
+        }
+        b_.SetInsertPoint(passed);
+        return leaves;
+    }
+
+    // A check that only an `attempt` body acts on.
+    template<class Cond>
+    bool check_attempt(FaultKind kind, Cond&& cond) {
+        return check(kind, Outside::Silent, {}, cond, [] {});
+    }
+
+    // The check of an index, which --sanitize=bounds reports. `make` gives the BoundsCheck.
+    template<class Cond, class Make>
+    void check_index(bool is_write, Cond&& ok, Make&& make) {
+        check(FaultKind::Index,
+              Outside::Report,
+              { .failed = "bounds.bad", .passed = "bounds.ok", .weighted = false },
+              ok,
+              [&] { emit_bounds_call(make(), is_write); });
+    }
+
+    void leave_attempt(FaultKind kind);
+
+    // Whether index verdicts are used, for a verdict that costs a call to make.
+    bool checks_bounds() const {
+        return in_attempt() || sanitizer_on(config_.sanitizers, Sanitizer::Bounds);
+    }
+
+    // `ok`, and that the index has no x or z bit, which `unknown` says.
+    llvm::Value* known_and(llvm::Value* ok, llvm::Value* unknown);
+
+    // Emits `call`, a queue method at the position `idx_expr` gives, so that it runs only where
+    // that has no x or z bit: with one the method has no effect (LRM 7.10.2.2, 7.10.2.3). The
+    // runtime refuses a position outside the queue.
+    template<class Call>
+    void when_position_known(Index idx_expr, Call&& call) {
+        llvm::Value* const unknown = any_unknown(idx_expr);
+        if (const auto* c = llvm::dyn_cast<llvm::ConstantInt>(unknown); c != nullptr && c->isZero()) {
+            call();
+            return;
+        }
+        auto* const fn   = b_.GetInsertBlock()->getParent();
+        auto* const then = llvm::BasicBlock::Create(ctx_, "position.known", fn);
+        auto* const cont = llvm::BasicBlock::Create(ctx_, "position.cont", fn);
+        b_.CreateCondBr(unknown, cont, then);
+        b_.SetInsertPoint(then);
+        call();
+        b_.CreateBr(cont);
+        b_.SetInsertPoint(cont);
+    }
+
     void lower_switch(Index i);
 
     void lower_select_lazy(Index i);
@@ -1930,8 +2136,6 @@ private:
 
     llvm::Value* emit_abort_pending();
 
-    void emit_wait_abort_exit(llvm::BasicBlock* leave);
-
     llvm::Value* proc_arg();
 
     // The address of member `M` of the rt_proc at `pcb`.
@@ -1942,7 +2146,11 @@ private:
 
     llvm::Value* proc_pcb_slot(uint32_t proc_index);
 
-    llvm::Value* program_root_pcb(llvm::Value* inst);
+    // End what the `initial`s of program instance `inst` forked (LRM 24.3), and with
+    // `with_self` the `initial`s too (24.7).
+    void emit_program_kill(uint32_t inst, bool with_self);
+
+    llvm::GlobalVariable* program_initials_table();
 
     void emit_proc_state(uint32_t from, uint32_t to);
 
@@ -1960,6 +2168,17 @@ private:
     // completion does it, for the trace (null: not known).
     void emit_proc_wake_waiters(llvm::Value* head, llvm::Value* who);
 
+    // Take every node of the list starting at `head` off it and `push` each thread that is
+    // not queued already.
+    void emit_wake_list(llvm::Value* head, llvm::function_ref<void(llvm::Value* thread)> push);
+
+    // Branch away while the run is finishing, leaving the insert point in the code to skip;
+    // returns the block to close it into, or null in a body that cannot end while finishing.
+    // Call it after the body is lowered, when `has_finish_exit_` is known.
+    llvm::BasicBlock* emit_unless_finishing();
+
+    void emit_wait_link(llvm::Value* node, llvm::Value* headp, llvm::Value* handle);
+
     void emit_proc_complete();
 
     void emit_pcb_acts_link();
@@ -1968,21 +2187,24 @@ private:
 
     llvm::BasicBlock* proc_abort_exit() const;
 
-    void emit_proc_abort_poll();
-
     void emit_polls_with_suspend();
 
-    void lower_proc_kill(llvm::Value* target, bool with_self, bool branch_on_self = true);
+    void emit_proc_wake_marked(llvm::Value* chain);
+
+    void lower_proc_kill(llvm::Value* target, bool with_self);
 
     llvm::Value* proc_wait_node();
 
     void lower_proc_query(Index i);
 
-    void emit_proc_park_while_suspended();
-
     void emit_proc_suspend(llvm::Value* pcb);
 
     void emit_proc_resume(llvm::Value* pcb);
+
+    void emit_proc_wait_woken(llvm::Value*               detached,
+                              llvm::function_ref<void()> drop,
+                              llvm::BasicBlock*          park,
+                              llvm::BasicBlock*          done);
 
     void lower_wait_fork();
 
@@ -2060,6 +2282,8 @@ private:
     bool runs_once_     = false;
     // LRM 24.3.
     bool in_program_body_ = false;
+    // Set once this body has a way out for a finishing run (emit_finish_exit).
+    bool has_finish_exit_ = false;
     // LRM 24.3.1. Kept separate from in_program_body_ (only `initial` counts toward implicit finish).
     bool in_reactive_home_body_ = false;
     bool in_reactive_home_fn_   = false;
@@ -2122,12 +2346,27 @@ private:
     // `continue` leaves every targeted block opened inside the loop (leave_blocks).
     std::vector<size_t>         loop_block_depth_;
     std::vector<OpenNamedBlock> block_targets_;
+    // Innermost last. Generated code opens and closes them with no targeted block or
+    // loop of the source in between, so every exit taken while one is open leaves it,
+    // before any block.
+    std::vector<OpenSession> open_sessions_;
     // Another instance's record that place accesses go through (CtxOverride).
     llvm::Value*           ctx_override_        = nullptr;
     uint32_t               ctx_override_anchor_ = SignalSlot::no_anchor;
     std::optional<VcdFold> vcd_fold_;
-    // Missing a bracket around a waited-on string write fails the build instead of hanging waiters.
-    uint32_t str_chg_open_ = 0;
+    // The snapshots str_chg_snapshot took that str_chg_after has yet to release. Missing that
+    // bracket around a waited-on string write fails the build instead of hanging waiters.
+    llvm::SmallVector<llvm::Value*, 2> str_chg_open_;
+    // What the instruction being lowered has to restore after it (emit_schedule_guard), else null.
+    std::optional<llvm::Value*> caller_outer_;
+
+    // The innermost `attempt` whose body is being lowered.
+    struct AttemptExit {
+        llvm::BasicBlock* end;
+        llvm::PHINode*    kind;        // the instruction's value, in `end`
+        size_t            block_depth; // block_targets_.size() at entry
+    };
+    std::optional<AttemptExit> attempt_;
     // The instruction lower_region is lowering and how many GenSites it has added
     // so far; gen_inst_ is kNoGenInst outside one (a commit function, a dispatcher).
     static constexpr uint32_t kNoGenInst = UINT32_MAX;

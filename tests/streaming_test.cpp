@@ -142,6 +142,44 @@ std::string emit_raw(std::string_view source) {
 
 } // namespace
 
+// A string streams as 8-bit characters (LRM 11.4.14), so its granules are 8 bits even when
+// the destination is bit-level. {<<8{s}} reverses the blocks of "AB" (16'h4142): 16'h4241
+// (11.4.14.2). A string of three characters reverses the same way, and a bit-level
+// destination takes the characters' 8 bits each.
+TEST_CASE("a string streams as 8-bit characters into a bit-level destination (LRM 11.4.14)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            string s = "AB";
+            string s3 = "ABC";
+            logic [15:0] r;
+            logic [23:0] r3;
+            bit bits[];
+            initial begin
+                r = {<<8{s}};              $display("%h", r);
+                r = {>>{s}};               $display("%h", r);
+                r3 = {<<8{s3}};            $display("%h", r3);
+                bits = {>>{s}};            $display("%0d", bits.size());
+            end
+        endmodule
+    )");
+    CHECK(c.out == "4241\n4142\n434241\n16\n");
+}
+
+TEST_CASE("a string wider than a fixed stream target is a fatal error (LRM 11.4.14)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            string s = "AB";
+            logic [7:0] n;
+            initial begin
+                n = {>>{s}};
+                $display("unreachable: %h", n);
+            end
+        endmodule
+    )");
+    CHECK(c.err.find("wider than its fixed-size target (LRM 11.4.14)") != std::string::npos);
+    CHECK(c.out.find("unreachable") == std::string::npos);
+}
+
 TEST_CASE("stream reversal code shapes: bitreverse, bswap, and terms for other slice sizes") {
     const auto src = [](std::string_view type, std::string_view slice) {
         return "module m(input " + std::string(type) + " [63:0] a, output " + std::string(type) + " [63:0] y);\n  assign y = {<<" +

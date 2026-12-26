@@ -313,7 +313,7 @@ llvm::Value* BodyEmitter::lv_handle_ptr(const Guarded& g, HandleUse use) {
         return s;
     };
     if (g.valid() != nullptr && !g.is_handle) {
-        throw BackendError{ ErrorReason::Internal, "internal: bounds-checked place is not a container" };
+        internal_error("internal: bounds-checked place is not a container");
     }
     return g.pointer_or(b_, form, sink);
 }
@@ -322,7 +322,7 @@ llvm::Value* BodyEmitter::lv_handle_ptr(const Guarded& g, HandleUse use) {
 // Emitted before the mutation (no suspend between notify and mutate).
 void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
     if (!silent_stores_) {
-        emit_event_net_hold();
+        emit_event_net_hold(NetHold::Change);
         holds_event_nets_ = true;
     }
     if (lv.ref_wake_fn != nullptr) {
@@ -346,7 +346,7 @@ void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
         return;
     }
     if (!lv.chg->wants(Edge::Any)) {
-        throw BackendError{ ErrorReason::Internal, "internal: container change notifier with no any-change field" };
+        internal_error("internal: container change notifier with no any-change field");
     }
     fire_prop_notifier(lv, Edge::Any);
 }
@@ -368,7 +368,7 @@ void BodyEmitter::fire_prop_notifier(const LValueInfo& lv, Edge edge) {
 
 llvm::Constant* DesignEmitter::chg_shared_slot(uint32_t k) {
     if (sched_state_.chg_shared_gv == nullptr || k >= sched_state_.chg_shared_ty->getNumElements()) {
-        throw BackendError{ ErrorReason::Internal, "internal: a design-wide change notifier with no event signal" };
+        internal_error("internal: a design-wide change notifier with no event signal");
     }
     return llvm::ConstantExpr::getInBoundsGetElementPtr(
       sched_state_.chg_shared_ty, sym(sched_state_.chg_shared_gv), llvm::ArrayRef<llvm::Constant*>{ b_.getInt32(0), b_.getInt32(k) });
@@ -386,11 +386,11 @@ llvm::Value* BodyEmitter::str_chg_snapshot(const Guarded& lv) {
     }
     if (lv.chg != nullptr && !lv.chg->wants(Edge::Any)) {
         // Table 9-2. Strings have no edges, only the any-change notifier.
-        throw BackendError{ ErrorReason::Internal, "internal: string change notifier with no any-change field" };
+        internal_error("internal: string change notifier with no any-change field");
     }
     auto* snap = entry_alloca(str_slot_ty(), "chg.str");
     snap->setAlignment(llvm::Align(alignof(rt_string)));
-    ++str_chg_open_;
+    str_chg_open_.push_back(snap);
     emit_str_init(snap);
     b_.CreateCall(RUNTIME_FN(rt_string_assign),
                   { snap, lv_string_ptr(lv, StringUse::Read),
@@ -402,7 +402,7 @@ void BodyEmitter::str_chg_after(const Guarded& lv, llvm::Value* snap) {
     if (snap == nullptr) {
         return;
     }
-    --str_chg_open_;
+    llvm::erase(str_chg_open_, snap);
     llvm::Value* changed =
       b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_string_cmp), { snap, lv_string_ptr(lv, StringUse::Read) }), b_.getInt32(0));
     auto* fn   = b_.GetInsertBlock()->getParent();
@@ -545,8 +545,13 @@ LValue BodyEmitter::dyn_agg_elem_lvalue(const LValueInfo& container,
     return sel;
 }
 
-Guarded BodyEmitter::element_select(const LValue& el, const LValueInfo& named, Index at, Index idx_expr,
-                                llvm::Value* inrange, llvm::Value* unknown, llvm::Value* extent) {
+Guarded BodyEmitter::element_select(const LValue&     el,
+                                    const LValueInfo& named,
+                                    Index             at,
+                                    Index             idx_expr,
+                                    llvm::Value*      inrange,
+                                    llvm::Value*      unknown,
+                                    llvm::Value*      extent) {
     Guarded g(el);
     g.require(b_, inrange);
     add_elem_bounds_check(g, at, named, idx_expr, inrange, unknown, extent);
@@ -666,7 +671,7 @@ void BodyEmitter::lower_queue_pop(Index i, bool front) {
 void BodyEmitter::lower_queue_insert(Index i) {
     const auto&   p     = ir_->payload(i).op_extra;
     const auto    qi     = ir_->extra_data<QueueInsertInfo>(p.extra);
-    llvm::Value*  idx   = cast(must_of(qi.idx), 64, false);
+    llvm::Value*  idx    = cast(must_of(qi.idx), 64, true);
     const Guarded qlv    = place(p.op, Access::Create);
     const DynElem e      = design_.dynarr_elem(qlv.type);
     llvm::Value*  ops    = design_.elem_ops_global(qlv.type);
@@ -675,34 +680,48 @@ void BodyEmitter::lower_queue_insert(Index i) {
     // Inserting at `size` is an append, so `[0, size]` is legal.
     emit_queue_bounds_check(i, handle, qi.idx, qlv, /*allow_append=*/true);
     if (e.is_string) {
-        engine_call(
-          RUNTIME_FN(rt_queue_insert),
-          { handle, ops, bound, idx, str_of(qi.val), alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
+        when_position_known(qi.idx, [&] {
+            engine_call(RUNTIME_FN(rt_queue_insert),
+                        { handle,
+                          ops,
+                          bound,
+                          idx,
+                          str_of(qi.val),
+                          alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
+        });
         return;
     }
     if (e.is_agg || e.is_handle) {
         llvm::Value* src = e.is_agg ? agg_read_ptr(place(qi.val, Access::Read), e.elem_type)
                                     : container_ptr(place(qi.val, Access::Read), e.elem_type, HandleUse::Read);
-        engine_call(RUNTIME_FN(rt_queue_insert),
-                    { handle, ops, bound, idx, src, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
-        emit_gc_container_barrier(qlv);
+        when_position_known(qi.idx, [&] {
+            engine_call(
+              RUNTIME_FN(rt_queue_insert),
+              { handle, ops, bound, idx, src, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
+            emit_gc_container_barrier(qlv);
+        });
         return;
     }
     auto* scratch = entry_alloca(e.slot_ty, "q.elem");
     lower_store(elem_scratch_lvalue(scratch, e), value_of(qi.val));
-    engine_call(RUNTIME_FN(rt_queue_insert),
-                { handle, ops, bound, idx, scratch, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
-    emit_gc_container_barrier(qlv);
+    when_position_known(qi.idx, [&] {
+        engine_call(
+          RUNTIME_FN(rt_queue_insert),
+          { handle, ops, bound, idx, scratch, alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
+        emit_gc_container_barrier(qlv);
+    });
 }
 
 void BodyEmitter::lower_queue_delete_idx(Index i) {
     const auto&   p      = ir_->payload(i).op_extra;
     const auto    qa     = ir_->extra_data<QueueArg>(p.extra);
-    llvm::Value*  idx    = cast(must_of(qa.arg), 64, false);
+    llvm::Value*  idx    = cast(must_of(qa.arg), 64, true);
     const Guarded qlv    = place(p.op, Access::Existing);
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     emit_queue_bounds_check(i, handle, qa.arg, qlv, /*allow_append=*/false);
-    engine_call(RUNTIME_FN(rt_queue_delete_idx), { handle, design_.elem_ops_global(qlv.type), idx });
+    when_position_known(qa.arg, [&] {
+        engine_call(RUNTIME_FN(rt_queue_delete_idx), { handle, design_.elem_ops_global(qlv.type), idx });
+    });
 }
 
 void BodyEmitter::lower_queue_append_range(Index i) {
@@ -800,71 +819,52 @@ void BodyEmitter::lower_container_sort(Index i) {
 // The number of elements of a queue or dynamic array.
 llvm::Value* BodyEmitter::container_len(llvm::Value* handle, Ref type) {
     return b_.CreateLoad(b_.getInt64Ty(),
-                         is_queue_type(type) ? b_.CreateStructGEP(queue_slot_ty(), handle, 2)
-                                             : b_.CreateStructGEP(dynarr_slot_ty(), handle, 1));
+                         is_queue_type(type)
+                           ? b_.CreateStructGEP(queue_slot_ty(), handle, rt_types::field_index<&rt_queue::len>)
+                           : b_.CreateStructGEP(dynarr_slot_ty(), handle, rt_types::field_index<&rt_dynarr::len>));
 }
 
-std::pair<llvm::Value*, llvm::Value*> BodyEmitter::container_len_base(llvm::Value* handle, Ref type) {
-    llvm::Value* const len = container_len(handle, type);
-    return { len, b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(handle_slot_ty(type), handle, 0)) };
-}
-
-// Requires `idx < len <= cap`. No nuw/nsw so out-of-range results stay defined.
-llvm::Value* BodyEmitter::queue_ring_slot(llvm::Value* head, llvm::Value* idx, llvm::Value* cap) {
-    llvm::Value* sum = b_.CreateAdd(head, idx);
-    return b_.CreateSelect(b_.CreateICmpUGE(sum, cap), b_.CreateSub(sum, cap), sum);
-}
-
-LValue BodyEmitter::container_elem_lvalue(llvm::Value*   handle,
-                                      llvm::Value*   data,
-                                      Ref            type,
-                                      const DynElem& e,
-                                      llvm::Value*   idx) {
-    llvm::Value* phys = idx;
+BodyEmitter::SequenceFields BodyEmitter::load_sequence(llvm::Value* handle, Ref type) {
+    const auto field = [&](llvm::Type* as, llvm::StructType* st, unsigned index) -> llvm::Value* {
+        return b_.CreateLoad(as, b_.CreateStructGEP(st, handle, index));
+    };
+    SequenceFields s;
     if (is_queue_type(type)) {
-        llvm::Value* head = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 1));
-        llvm::Value* cap  = b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(queue_slot_ty(), handle, 3));
-        phys              = queue_ring_slot(head, idx, cap);
+        s.data                  = field(raw_ptr_ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::base>);
+        llvm::Value* const head = field(b_.getInt64Ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::head>);
+        s.len                   = field(b_.getInt64Ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::len>);
+        llvm::Value* const cap  = field(b_.getInt64Ty(), queue_slot_ty(), rt_types::field_index<&rt_queue::cap>);
+        s.ring                  = SequenceFields::Ring{ head, cap };
+        return s;
     }
-    if (e.is_agg || e.is_handle) {
-        return dyn_agg_elem_lvalue(LValueInfo{}, e, data, phys);
-    }
-    LValue el;
-    el.type        = e.elem_type;
-    el.base        = b_.CreateInBoundsGEP(e.slot_ty, data, cast(phys, 32, false));
-    el.slot_ty     = e.slot_ty;
-    el.has_z       = e.has_z;
-    el.four_state  = e.four_state;
-    el.store_width = e.width;
-    el.bit_off     = b_.getInt64(0);
-    el.width       = e.width;
-    return el;
+    s.data = field(raw_ptr_ty(), dynarr_slot_ty(), rt_types::field_index<&rt_dynarr::data>);
+    s.len  = field(b_.getInt64Ty(), dynarr_slot_ty(), rt_types::field_index<&rt_dynarr::len>);
+    return s;
 }
 
-// Always linear (no ring wrap), even when the destination key leaf is a queue.
-LValue BodyEmitter::tmp_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* idx) {
-    if (e.is_agg || e.is_handle) {
-        return dyn_agg_elem_lvalue(LValueInfo{}, e, data, idx);
+// The slot of position `idx`. In a queue, requires `idx < len <= cap`. No nuw/nsw so
+// out-of-range results stay defined.
+llvm::Value* BodyEmitter::sequence_slot(const SequenceFields& s, llvm::Value* idx) {
+    if (!s.ring) {
+        return idx;
     }
-    LValue el;
-    el.type        = e.elem_type;
-    el.base        = b_.CreateInBoundsGEP(e.slot_ty, data, cast(idx, 32, false));
-    el.slot_ty     = e.slot_ty;
-    el.has_z       = e.has_z;
-    el.four_state  = e.four_state;
-    el.store_width = e.width;
-    el.bit_off     = b_.getInt64(0);
-    el.width       = e.width;
-    return el;
+    llvm::Value* sum = b_.CreateAdd(s.ring->head, idx);
+    return b_.CreateSelect(b_.CreateICmpUGE(sum, s.ring->cap), b_.CreateSub(sum, s.ring->cap), sum);
+}
+
+// The element in slot `slot` of the buffer `data`.
+LValue BodyEmitter::buffer_elem_lvalue(llvm::Value* data, const DynElem& e, llvm::Value* slot) {
+    if (e.is_agg || e.is_handle) {
+        return dyn_agg_elem_lvalue(LValueInfo{}, e, data, slot);
+    }
+    return elem_scratch_lvalue(b_.CreateInBoundsGEP(e.slot_ty, data, cast(slot, 32, false)), e);
 }
 
 // LRM 11.4.5, 7.10.
 Plane BodyEmitter::emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs, Ref type, AggEqMode mode) {
-    llvm::Value* ha      = lv_handle_ptr(lhs, HandleUse::Read);
-    llvm::Value* hb      = lv_handle_ptr(rhs, HandleUse::Read);
-    const auto [la, ba]  = container_len_base(ha, type);
-    const auto [lb, bb]  = container_len_base(hb, type);
-    llvm::Value* size_eq = b_.CreateICmpEQ(la, lb);
+    const SequenceFields sa      = load_sequence(lv_handle_ptr(lhs, HandleUse::Read), type);
+    const SequenceFields sb      = load_sequence(lv_handle_ptr(rhs, HandleUse::Read), type);
+    llvm::Value*         size_eq = b_.CreateICmpEQ(sa.len, sb.len);
 
     auto* i1   = b_.getInt1Ty();
     auto* must = entry_alloca(i1, "ceq.must");
@@ -882,14 +882,14 @@ Plane BodyEmitter::emit_container_eq_loop(const Guarded& lhs, const Guarded& rhs
 
     b_.SetInsertPoint(head);
     llvm::Value* i = b_.CreateLoad(b_.getInt64Ty(), idx);
-    b_.CreateCondBr(b_.CreateICmpULT(i, la), body, done);
+    b_.CreateCondBr(b_.CreateICmpULT(i, sa.len), body, done);
 
     b_.SetInsertPoint(body);
     llvm::Value* k = b_.CreateLoad(b_.getInt64Ty(), idx);
     // The two may differ in whether their elements have a z word.
     const Ref   element = std::get<Type>(mod_.pool.get(type)).element;
-    const Plane e_eq    = lower_agg_eq(container_elem_lvalue(ha, ba, type, design_.dynarr_elem(lhs.type), k),
-                                       container_elem_lvalue(hb, bb, type, design_.dynarr_elem(rhs.type), k),
+    const Plane e_eq    = lower_agg_eq(buffer_elem_lvalue(sa.data, design_.dynarr_elem(lhs.type), sequence_slot(sa, k)),
+                                       buffer_elem_lvalue(sb.data, design_.dynarr_elem(rhs.type), sequence_slot(sb, k)),
                                        element,
                                        mode);
     const Plane acc     = lower_logical(Inst::Tag::Land,

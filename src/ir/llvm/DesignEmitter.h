@@ -7,6 +7,9 @@
 
 namespace clotho::ir::backend {
 
+class BodyEmitter;
+class PrintDescReader;
+
 class DesignEmitter : private EmitShared, private Emitter {
 public:
     // `facts` are what analyze() found of `mod`, whose types say which storage has a z word
@@ -31,7 +34,7 @@ public:
 
     std::vector<std::unique_ptr<llvm::Module>> take_unit_modules();
     feedback::Map take_feedback() {
-        return std::move(feedback_);
+        return feedback_gvs_.empty() ? feedback::Map{} : feedback_->take_map();
     }
 
     std::vector<SwapEntry> take_swap_entries() {
@@ -46,6 +49,12 @@ public:
 
 private:
     friend class BodyEmitter;
+
+    // The body being lowered, so an internal error raised here on its behalf names its
+    // instruction. Null between bodies.
+    const BodyEmitter* lowering_body_ = nullptr;
+
+    [[nodiscard]] SourceSpan current_span() const override;
 
     void build_sched_flags();
 
@@ -180,10 +189,6 @@ private:
                              const StateTypes&  states,
                              const PortPlan&    ports,
                              const RecordPlan&  records);
-
-    void classify_intra_target(const NbaTarget& t);
-
-    void classify_ordered_plain(const Ir& ir);
 
     void nba_classify_ir(const Ir& ir);
 
@@ -336,7 +341,7 @@ private:
     // -- Branch feedback --
 
     // Run before any body lowers.
-    void plan_feedback();
+    void build_feedback();
 
     // Grow each owner's counter array to hold the GenSites lowering added.
     void finalize_feedback();
@@ -379,7 +384,7 @@ private:
 
     void build_nba_state();
 
-    void emit_block_commits(LoweredBody& body);
+    void emit_nba_commits(LoweredBody& body);
 
     int32_t trigger_id(Signal sig, uint32_t edge) const;
 
@@ -394,7 +399,8 @@ private:
     // interface waiter, or a `<= @e` trigger) is subscribed to `edge`.
     bool signal_has_bucket(Signal sig, Edge e) const;
 
-    llvm::Function* event_delay_thunk();
+    // The commit of an update that triggers an event, null if the design has none (LRM 15.5.1).
+    llvm::Constant* event_commit();
 
     void ensure_active_queue();
 
@@ -428,14 +434,8 @@ private:
     // place (a whole-aggregate nonblocking store), else one word.
     uint64_t gc_store_bytes(const LValueInfo& lv) const;
 
-    uint32_t intra_idx(Signal sig) const;
-    bool              is_intra_target(Signal sig) const;
-    llvm::StructType* intra_rec_ty(const SignalSlot& s);
-    uint32_t intra_rec_trigs(const SignalSlot& s);
-    bool intra_rec_rooted(const SignalSlot& s);
-    uint32_t intra_agg_payload(const SignalSlot& s);
-
-    uint32_t arr_idx(Signal sig) const;
+    // The number of a net that a continuous assignment with a delay drives.
+    uint32_t inertial_idx(Signal sig) const;
 
     void build_wheel_global();
 
@@ -472,54 +472,23 @@ private:
 
     llvm::Constant* key_table(Ref type, bool is_signed = false, llvm::StructType* flat_slot = nullptr);
 
-    uint32_t agg_buf_idx(Signal sig) const;
+    // -- %p (LRM 21.2.1.6) --
 
-    uint32_t handle_nba_slot(Signal sig) const;
-
-    uint32_t handle_buf_idx(Signal sig) const;
-
-    llvm::StructType* handle_rec_ty(Signal sig);
-
-    uint32_t str_nba_slot(Signal sig) const;
-
-    uint32_t str_buf_idx(Signal sig) const;
-
-    // Whether a queue has records for a leaf, and whether one of them is for some bits only.
-    struct LeafUse {
-        bool held;
-        bool partial;
-    };
-    void collect_leaf_shapes(Ref                                         type,
-                             std::span<const NbaLeaf>                    plan,
-                             uint32_t&                                   next,
-                             llvm::function_ref<LeafUse(const NbaLeaf&)> use,
-                             std::vector<RecordShape>&                   out);
-
-    void plan_leaf_shapes(Signal sig);
-
-    llvm::StructType* agg_rec_ty(const SignalSlot& s);
-
-    bool agg_rec_rooted(const SignalSlot& s);
-
-    uint32_t agg_rec_payload(const SignalSlot& s);
-
-    uint32_t agg_rec_ctx(const SignalSlot& s);
+    // The rt_print_type of a value stored as `type`, whose source type `desc` describes.
+    // `count` is the length of an array slice, whose `type` is that of the whole array.
+    llvm::Constant* print_type(const std::string& desc, Ref type, std::optional<uint64_t> count);
+    llvm::Constant* print_node(PrintDescReader& desc, Ref type, uint32_t width, std::optional<uint64_t> count);
 
     // -- System tasks --
 
-    // The waiter queue of one `expect`, by flat monitor: a root global
-    // `{ i32 count, parked handles }` (expect_queue_ty).
+    // Whether process `k` is an `always` that may share a thread with others, or run with
+    // none: its body is simple, and nothing it calls acts on the thread running it.
+    bool needs_no_thread(uint32_t k) const;
+
+    // The head of the list of threads parked at `expect` monitor `monitor`.
     llvm::GlobalVariable* expect_queue(uint32_t monitor);
 
-    // The type of an `expect` queue, `{ i32, [cap x ptr] }`, and the slot of the
-    // parked handle `idx` of the queue at `queue`.
-    llvm::StructType* expect_queue_ty();
-
     llvm::Value* pend_record_slot();
-
-    bool callee_may_finish(FunctionId id) const;
-
-    bool virtual_call_may_finish() const;
 
     // -- Value-change dump (VCD, LRM §21.7) --
 
@@ -535,6 +504,7 @@ private:
     void vcd_index_signal(Signal sig, uint32_t& next);
 
     void vcd_plan_scope_tree(VcdRows& rows, const InstanceScope& sc);
+    void vcd_plan_packages(VcdRows& rows);
     void vcd_plan_alias(VcdRows& rows, const InstanceScope::Alias& a);
 
     void vcd_plan_var(VcdRows& rows, Signal sig, bool hidden = false);
@@ -610,6 +580,8 @@ private:
     // The root thunk of each vtable entry that belongs to an instance, by FunctionId
     // (vtable_entry).
     ankerl::unordered_dense::map<uint32_t, llvm::Function*> vtable_thunks_;
+    // For each of Module::vif_methods, which of its RecordPart::IfaceMethod fields holds it.
+    std::vector<uint32_t>                                   method_fields_;
     StateTypes                                              state_tys_;
     std::vector<llvm::GlobalVariable*>                      state_gvs_; // by instance
     // The NBA shadow struct (valid iff non-null) and its standalone global.
@@ -635,7 +607,7 @@ private:
     bool                 uniform(Signal sig) const;
 
     // -1 when the signal is not a touched scalar.
-    bool                  design_uses_vcd_ = false;
+    bool design_uses_vcd_ = false;
     // Whole-design analysis results, computed once at the top of run() and read by every stage.
     DesignFacts        facts_;
     const InstanceTree tree_;
@@ -645,25 +617,15 @@ private:
     // The per-instruction claims of each body the x/z audit checks, keyed by the
     // body (Process::ir / Function::ir); filled only with SimulationConfig::xz_audit.
     ankerl::unordered_dense::map<const Ir*, const ValueBits*> audit_bits_;
-    // Branch feedback: the map plan_feedback lays out, each owner's counter array
-    // (parallel to feedback_.owners), and the owner and body of each lowered Ir.
-    struct FeedbackBody {
-        uint32_t owner = 0;
-        uint32_t body  = 0;
-    };
-    feedback::Map                                         feedback_;
-    std::vector<llvm::GlobalVariable*>                    feedback_gvs_;
-    ankerl::unordered_dense::map<const Ir*, FeedbackBody> feedback_of_;
-    // Each lowered Ir's body as its sites name it (`!{owner symbol, kind, ordinal}`),
-    // with any feedback on, and a saved profile's weights (`config_.feedback_use`).
-    ankerl::unordered_dense::map<const Ir*, llvm::MDNode*> site_body_of_;
-    feedback::Weights                                      profile_;
+    // With any feedback on.
+    std::optional<FeedbackPlan> feedback_;
+    // The counters of each owner; empty when a run is not counted.
+    std::vector<llvm::GlobalVariable*> feedback_gvs_;
+    // Those of a saved profile (`config_.feedback_use`).
+    feedback::Weights profile_;
     // Each unit entry of a group of one row (emit_sched_entries), sorted.
     std::vector<SwapEntry> swap_entries_;
     stability::Layout      stability_;
-    std::vector<FeedbackCounter> group_fb_;
-    // Each owner's GenSites by (body, inst, ordinal) -> index in its Body::gen.
-    std::vector<std::map<std::tuple<uint32_t, uint32_t, uint32_t>, uint32_t>> gen_of_;
     bool design_uses_strobe_   = false;
     bool design_uses_monitor_  = false;
     bool design_uses_observed_ = false;
@@ -679,15 +641,13 @@ private:
     bool design_uses_reactive_ = false;
     bool design_uses_reactive_cont_ = false;
     bool design_ref_wake_ = false;
-    // Per function: a body the runtime ramps on its own, which publishes no generation.
-    std::vector<uint8_t> gen_root_;
     // Prefixed with "i:" (instance) or "g:" (package/$unit) to avoid name collisions.
     std::vector<std::string>                            dpi_scope_names_;
     ankerl::unordered_dense::map<std::string, uint32_t> dpi_scope_index_;
     std::vector<int32_t>  vcd_index_;
     // By instance: the dump index of its first signal, or -1.
     std::vector<int32_t> first_vcd_;
-    // 1 = named by a scope alias; 2 = registered hidden (dumped under the alias name only).
+    // 1 = named by a scope alias; 2 = hidden in its instance scope; 3 = hidden after packages.
     std::vector<uint8_t> vcd_hidden_;
     // Every function the three caches above hold, in whichever module: the helpers the
     // shared-code check compares by their code (CodeText::Helpers).
@@ -707,32 +667,17 @@ private:
     std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> ctx_blk_fills_;
 
     bool                                               design_uses_nb_events_ = false;
-    // True when the design contains any `->> @(x) e`, so a signal wake also drains
-    // the detached-subscription list for its (signal, edge).
-    bool                                               design_uses_detached_events_ = false;
+    // Some body appends to the log of nonblocking updates.
+    bool uses_nba_log_               = false;
     bool design_uses_event_triggers_ = false;
-    bool design_uses_intra_event_objs_ = false;
 
-    std::vector<Signal>     array_nba_sigs_;
-    std::vector<Signal>     agg_nba_sigs_;
-    std::vector<Signal>     handle_nba_sigs_;
-    // Container type of each handle_nba_sigs_ entry, parallel to it. Recorded from
-    // the op rather than re-derived from the signal; see the registration comment.
-    std::vector<Ref>        handle_nba_types_;
-    std::vector<Signal> string_nba_sigs_;
-
-    std::vector<Signal>     intra_nba_sigs_;
-
-    // LRM 10.3.3. Commits pre-active, unlike procedural `<= #d`.
+    // LRM 10.3.3. Their updates are performed before the Active region, unlike those of `<= #d`.
     std::vector<Signal>     inertial_sigs_;
 
     // Signal edges with trigger_id_ >= 0 must be watched even with no coroutine waiter.
     std::vector<std::array<int32_t, 3>> trigger_id_;
     uint32_t                            n_triggers_ = 0;
-    // Not set by detached `->> @(x) e`.
-    std::vector<std::array<bool, 3>> intra_trigger_edge_;
-    std::vector<BlockCommit>                    block_commits_;
-    ankerl::unordered_dense::map<uint32_t, NbaHold> arr_hold_;
+    std::vector<BlockCommit>         block_commits_;
 
     // A body whose code other instances of its unit may run.
     struct SharedBody {
@@ -742,12 +687,16 @@ private:
         uint32_t             block_lo, block_hi; // its blocks' ids
         uint32_t             first_block_field;
         std::vector<uint8_t> binds, fbinds;
+        std::vector<llvm::Function*> logged;             // LoweredBody::logged, their commits
         std::string          text;               // CodeText of fn, set by the first check
     };
 
     // Registers what the design has to do for a body it runs: commit its NBA blocks, fill
     // their first id and its imports into its instance's record.
     SharedBody keep(LoweredBody body);
+
+    // The commits of the log records `body` makes, each followed by its wake if it has one.
+    static std::vector<llvm::Function*> log_functions(const LoweredBody& body);
 
     // What instance `anchor` has to register to run the code of `rep`: the same blocks and
     // imports, of its own signals.

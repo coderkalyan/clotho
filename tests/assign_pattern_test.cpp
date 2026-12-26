@@ -15,10 +15,10 @@ using test::run_capture;
 // lower to a concatenation of the ordered elements (`lower_packed_pattern`);
 // unpacked structs/arrays decompose to per-leaf stores (`emit_agg_store`).
 //
-// Expected values are pinned against verilator; it diverges from slang only on a
-// keyed pattern over a *descending* packed array, where slang mis-folds the
-// element order. Clotho reverses it to correct that (docs/LRM_NOTES.md, note 11),
-// exercised by the descending cases below.
+// Expected values are pinned against verilator. A keyed pattern over a *descending*
+// packed array or integer type lists its elements by ascending index, so Clotho and
+// slang's constant evaluation both reverse them (docs/LRM_NOTES.md, note 11), exercised
+// by the descending cases below.
 
 TEST_CASE("nonblocking packed-array pattern commits whole value") {
     CHECK(run_capture(R"(
@@ -297,4 +297,93 @@ TEST_CASE("assignment: the right side is read before the target's index and befo
             end
         endmodule
     )") == "1 2\n1 2\nold\nold\n1 2 1\nold 1\n1 2 1 7\n");
+}
+
+// A keyed pattern over an integer type selects bits as it does over a packed array: index n-1 is the
+// MSB (LRM 7.4.1, 10.9.1). The run-time value and the constant value (slang folds it at elaboration)
+// must agree, so both are checked. A keyed pattern over an ascending range keeps index 0 at the MSB.
+TEST_CASE("keyed pattern over an integer type fills bits from the MSB (LRM 7.4.1)") {
+    constexpr std::string_view src = R"(
+        module m;
+            localparam integer P = '{31:1, default:0};
+            localparam logic [31:0] R = '{31:1, default:0};
+            integer i;
+            int j;
+            byte b;
+            longint l;
+            logic [31:0] w;
+            logic [0:3] asc;
+            initial begin
+                i = '{31:1, default:0};
+                j = '{31:1, default:0};
+                b = '{7:1, default:0};
+                l = '{63:1, default:0};
+                w = '{31:1, default:0};
+                asc = '{0:1, default:0};
+                $display("%h %h %h %h %h %h", i, j, b, l, w, R);
+                i = '{0:1, 30:1, default:0};
+                $display("%h %h", P, i);
+                $display("%b", asc);
+                $finish;
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "80000000 80000000 80 8000000000000000 80000000 80000000\n"
+                              "80000000 40000001\n"
+                              "1000\n");
+}
+
+// LRM 10.9.1: an index key names the element with that index, whichever way the range runs, in a
+// constant as at run time.
+TEST_CASE("index keys of a constant array with a descending range name the elements") {
+    CHECK(run_capture(R"(
+        module m;
+            localparam int Q[1:0] = '{0:1, 1:2};
+            localparam int A[0:1] = '{0:1, 1:2};
+            localparam int N[1:0][0:1] = '{0:'{0:1, 1:2}, 1:'{0:3, 1:4}};
+            int q[1:0] = '{0:1, 1:2};
+            typedef union packed { logic [7:0] b; logic [1:0][3:0] n; } u_t;
+            u_t u = '{7:1, default:0};
+            if (Q[0] == 1) initial $display("%0d %0d %0d %0d", Q[0], Q[1], q[0], q[1]);
+            initial #1 $display("%0d %0d %0d %0d %0d %0d %h", A[0], A[1], N[0][0], N[0][1], N[1][0], N[1][1], u);
+        endmodule
+    )") == "1 2 1 2\n1 2 1 2 3 4 80\n");
+}
+
+// A constant function gives a pattern the sign of its type, as run time does (LRM 10.9).
+TEST_CASE("a pattern of a signed type is signed in a constant function") {
+    CHECK(run_capture(R"(
+        module m;
+            function automatic int f(); byte v = '{7:1, default:0}; return v; endfunction
+            function automatic int g(); shortint v = '{16{1'b1}}; return v; endfunction
+            function automatic int h(); bit [7:0] v = '{default:1}; return v; endfunction
+            localparam int F = f(), G = g(), H = h();
+            initial $display("%0d %0d %0d %0d %0d %0d", F, f(), G, g(), H, h());
+        endmodule
+    )") == "-128 -128 -1 -1 255 255\n");
+}
+
+// LRM 6.21, 10.4.2: a nonblocking assignment to an automatic variable or to an
+// element of a dynamically sized array is illegal as an element of a pattern too.
+TEST_CASE("nonblocking pattern assignment rejects a queue element and an automatic variable") {
+    CHECK(reject(R"(
+        module m;
+            typedef struct { int x, y; } s_t;
+            s_t v;
+            int q[$] = '{1};
+            int b;
+            initial '{q[0], b} <= v;
+        endmodule)")
+            .find("dynamically sized") != std::string::npos);
+    CHECK(reject(R"(
+        module m;
+            typedef struct { int x, y; } s_t;
+            s_t v;
+            initial begin
+                automatic int a;
+                int b;
+                '{a, b} <= v;
+            end
+        endmodule)")
+            .find("automatic variable") != std::string::npos);
 }

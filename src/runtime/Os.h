@@ -7,12 +7,12 @@
 #pragma once
 
 // The operating-system services the runtime needs beyond the C library: aligned
-// allocation, aligned mappings of address space, and the one thread, mutex and
-// condition variables the VCD writer
+// allocation, aligned mappings of address space, and the one thread, semaphore,
+// mutex and condition variables the VCD writer
 // uses. They are written against POSIX and Win32 directly rather than through
 // std::thread, std::mutex and aligned operator new because those live in the C++
 // library's compiled part, and an executable's runtime links nothing but the C
-// library and compiler-rt (docs/design/executables.md). Every object here is
+// library and compiler-rt. Every object here is
 // constant-initialized, so a namespace-scope one runs no constructor.
 
 #include <stddef.h>
@@ -28,6 +28,8 @@
 #include <malloc.h>
 #include <windows.h>
 #else
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <sys/mman.h>
@@ -202,6 +204,64 @@ private:
 #endif
 };
 
+// A counting semaphore whose post() a signal handler may call. On POSIX it is a
+// pipe holding one byte per post: write() is async-signal-safe, and macOS has no
+// unnamed semaphores.
+class OsSemaphore {
+public:
+    // False if the OS refused to create one.
+    bool open() {
+#if defined(_WIN32)
+        handle_ = CreateSemaphoreW(nullptr, 0, LONG_MAX, nullptr);
+        return handle_ != nullptr;
+#else
+        if (pipe(fds_) != 0) {
+            return false;
+        }
+        fcntl(fds_[0], F_SETFD, FD_CLOEXEC);
+        fcntl(fds_[1], F_SETFD, FD_CLOEXEC);
+        return true;
+#endif
+    }
+
+    void close() {
+#if defined(_WIN32)
+        CloseHandle(handle_);
+#else
+        ::close(fds_[0]);
+        ::close(fds_[1]);
+#endif
+    }
+
+    void post() {
+#if defined(_WIN32)
+        ReleaseSemaphore(handle_, 1, nullptr);
+#else
+        const char token = 0;
+        while (write(fds_[1], &token, 1) < 0 && errno == EINTR) {
+        }
+#endif
+    }
+
+    // Block until there is a post to take.
+    void wait() {
+#if defined(_WIN32)
+        WaitForSingleObject(handle_, INFINITE);
+#else
+        char token = 0;
+        while (read(fds_[0], &token, 1) < 0 && errno == EINTR) {
+        }
+#endif
+    }
+
+private:
+#if defined(_WIN32)
+    HANDLE handle_ = nullptr;
+#else
+    int fds_[2] = { -1, -1 };
+#endif
+};
+
 class OsThread {
 public:
     // Run `body` on a new thread. False if the OS refused to create one.
@@ -217,6 +277,15 @@ public:
 
     bool joinable() const {
         return running_;
+    }
+
+    // Whether the calling thread is this one. Async-signal-safe.
+    bool is_current() const {
+#if defined(_WIN32)
+        return running_ && GetThreadId(handle_) == GetCurrentThreadId();
+#else
+        return running_ && pthread_equal(handle_, pthread_self()) != 0;
+#endif
     }
 
     void join() {

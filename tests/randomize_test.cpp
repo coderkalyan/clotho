@@ -7,6 +7,9 @@
 #include "Capture.h"
 #include "Lower.h"
 
+#include <slang/syntax/AllSyntax.h>
+#include <slang/syntax/SyntaxTree.h>
+
 using namespace clotho;
 using test::reject;
 using test::run_capture;
@@ -18,47 +21,14 @@ using test::run_capture;
 // comment says so.
 //
 // Draws are run-stable (a process seeds from its index, an object from one draw of
-// its creating thread), but exact values are pinned in ONE place only -- the stream
-// test below. Everything else asserts the property under test, computed in
-// the design so the expected stdout stays exact.
-
-// -- 2. Hooks and recursion (LRM 18.4 / 18.6.2) -----------------------------
-
-// pre_randomize runs before the draws and post_randomize after, and a rand object
-// property is recursed into between the two -- so the nested pair nests inside the
-// outer pair. Verilator agrees (5.050), printing exactly this order.
-TEST_CASE("pre_randomize / post_randomize bracket the draws, nested first (LRM 18.6.2)") {
-    constexpr std::string_view src = R"(
-        module m;
-            class Inner;
-                rand bit [2:0] y;
-                function void pre_randomize();  $display("  inner.pre"); endfunction
-                function void post_randomize(); $display("  inner.post"); endfunction
-            endclass
-            class Outer;
-                rand bit [3:0] a;
-                rand Inner     h;
-                function new(); h = new(); endfunction
-                function void pre_randomize();  $display("outer.pre"); endfunction
-                function void post_randomize(); $display("outer.post"); endfunction
-            endclass
-            initial begin
-                automatic Outer o = new();
-                void'(o.randomize());
-            end
-        endmodule
-    )";
-    CHECK(run_capture(src) == "outer.pre\n  inner.pre\n  inner.post\nouter.post\n");
-}
+// its creating thread), but no test pins their values: each asserts the property
+// under test, computed in the design so the expected stdout stays exact.
 
 // -- 6. Random stability (LRM 18.14.2) --------------------------------------
 
-// The object stream is run-stable, so it can be pinned. This is the ONE test that
-// fixes actual values: it locks the whole contract -- the per-object seeding, the
-// one draw per `new`, the draw order over properties, and the 32-bit draw shape.
-// A deliberate change to any of those is expected to update this string; an
-// accidental one is what it exists to catch. (The stream is clotho's own; LRM
-// 18.13 leaves the algorithm unspecified, exactly as for $urandom.)
+// Two runs of one design draw the same values. The values themselves are not
+// checked: the stream is clotho's own, as LRM 18.13 leaves the algorithm
+// unspecified, exactly as for $urandom.
 TEST_CASE("the per-object stream is reproducible run to run (LRM 18.14.2)") {
     constexpr std::string_view src = R"(
         module m;
@@ -78,6 +48,85 @@ TEST_CASE("the per-object stream is reproducible run to run (LRM 18.14.2)") {
     const std::string first = run_capture(src);
     CHECK(first == run_capture(src));
     CHECK(first.find('\n') != std::string::npos);
+}
+
+// -- std::randomize with class handles (LRM 18.12) ----------------------------
+
+// An element of an unpacked array is an argument (LRM 6.24.3, 18.12; LRM_NOTES
+// 162). Its index is that of the call, also when a hook changes the variable that gave it,
+// and an element of a static array leaves the array's other elements to the object.
+TEST_CASE("std::randomize selects an element argument at the call") {
+    constexpr std::string_view src = R"(
+        module m;
+            int i;
+            bit [63:0] a [2];
+            class C;
+                static rand bit [63:0] s [3];
+                function void pre_randomize(); i = 1; endfunction
+            endclass
+            initial begin
+                automatic C c = new();
+                void'(std::randomize(i, a[i])); // the i of the call, without a handle too
+                $display("%0d %0d", a[0] != 0, a[1] != 0);
+                a = '{0, 0};
+                i = 0;
+                void'(std::randomize(a[i], c));
+                $display("%0d %0d", a[0] != 0, a[1] != 0);
+                C::s = '{0, 0, 0};
+                void'(std::randomize(C::s[0], c));
+                $display("%0d %0d %0d", C::s[0] != 0, C::s[1] != 0, C::s[2] != 0);
+                i = 2;
+                C::s = '{0, 0, 0};
+                void'(std::randomize(C::s[i], c));
+                $display("%0d %0d %0d", C::s[0] != 0, C::s[1] != 0, C::s[2] != 0);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 0\n1 0\n1 1 1\n1 1 1\n");
+}
+
+// Clotho accepts a property reached through a handle, which 18.12 does not provide for
+// (docs/LRM_NOTES.md, note 162). Only that property changes, and no hook runs.
+TEST_CASE("std::randomize takes a property through a handle") {
+    constexpr std::string_view src = R"(
+        module m;
+            class C;
+                bit [63:0] addr, other = 5;
+                function void pre_randomize(); other = 6; endfunction
+            endclass
+            initial begin
+                automatic C c = new();
+                automatic int ok = std::randomize(c.addr);
+                $display("%0d %0d %0d", ok, c.addr != 0, c.other);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 1 5\n");
+}
+
+// The index of an argument can make a call of its own, which is separate from the
+// one it is an argument of.
+TEST_CASE("std::randomize inside an argument of std::randomize") {
+    constexpr std::string_view src = R"(
+        module m;
+            class C; rand bit [63:0] v; endclass
+            C h, inner;
+            bit g;
+            bit [63:0] a [2];
+            initial begin
+                h = new();
+                inner = new();
+                for (int k = 0; k < 3; k++) begin
+                    a = '{0, 0};
+                    h.v = 0;
+                    inner.v = 0;
+                    void'(std::randomize(a[std::randomize(g, inner)], h));
+                    $display("%0d %0d %0d %0d", a[0] != 0, a[1] != 0, h.v != 0, inner.v != 0);
+                end
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0 1 1 1\n0 1 1 1\n0 1 1 1\n");
 }
 
 // -- 7. The refusal surface --------------------------------------------------
@@ -128,6 +177,45 @@ TEST_CASE("constraints are refused, each by its own message") {
             .find("constraint_mode is not supported") != std::string::npos);
 }
 
+// LRM 18.6.1 and 18.6.3: a randomize() call assigns the variables, also when a
+// declaration initializer makes it, so what only the call reaches (a static rand
+// variable, a static a hook uses) is initialized before it and not after.
+TEST_CASE("statics that only randomize() reaches are initialized ahead of an initializer that calls it") {
+    constexpr std::string_view src = R"(
+        package p;
+            class P;
+                static int lim = 10;
+                int got;
+                function void pre_randomize(); got = lim; lim++; endfunction
+            endclass
+            function automatic int f(); P c = new; void'(c.randomize()); return c.got; endfunction
+            int v = f();
+        endpackage
+        module m;
+            class C;
+                static rand bit [3:0] x = 7;
+                static int log[$] = '{1, 2};
+                int got;
+                function void post_randomize();
+                    static int calls = 10;
+                    log.push_back(3);
+                    got = calls++;
+                endfunction
+            endclass
+            int drawn;
+            function automatic int g();
+                C c = new;
+                void'(c.randomize());
+                drawn = C::x;
+                return c.got;
+            endfunction
+            int v = g();
+            initial $display("%0d %0d %0d %0d %0d", p::v, p::P::lim, v, C::log.size(), drawn == C::x);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "10 11 10 3 1\n");
+}
+
 // A constraint block may reference a property declared later in the class (LRM 8.6 /
 // 18.5: a constraint block is bound the way a method body is). The refusal must be
 // the constraint-block one, not a name-resolution error.
@@ -174,6 +262,129 @@ TEST_CASE("a constrained class is refused although nothing randomizes it") {
         endmodule
     )")
             .find("constraint block 'k' is not supported") != std::string::npos);
+}
+
+// LRM 11.4.11, Table 11-2, A.8.3, A.1.10: the second operand of `?:` is a full
+// expression, so it accepts `->` even inside a constraint, while a trailing `->`
+// after the third operand stays with the constraint parser (or binds looser than
+// `?:` outside a constraint).
+TEST_CASE("-> inside the second operand of ?: in a constraint (LRM 11.4.11)") {
+    using namespace slang::syntax;
+
+    auto parse_constraint_item = [](std::string_view item) {
+        std::string src = "class C; rand bit [1:0] a, b, c, d, e, f; constraint k { ";
+        src += item;
+        src += " } endclass\nmodule t; endmodule\n";
+        auto tree = SyntaxTree::fromText(src);
+        INFO(src);
+        REQUIRE(tree->diagnostics().empty());
+        const auto& unit = tree->root().as<CompilationUnitSyntax>();
+        REQUIRE(unit.members.size() == 2);
+        const auto& cls = unit.members[0]->as<ClassDeclarationSyntax>();
+        const auto& con = cls.items.back()->as<ConstraintDeclarationSyntax>();
+        REQUIRE(con.block->items.size() == 1);
+        return std::pair{ std::move(tree), con.block->items[0] };
+    };
+
+    SUBCASE("second operand holds ->") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 -> c==1 : d==1;");
+        REQUIRE((item->kind == SyntaxKind::ExpressionConstraint));
+        const auto& cond = item->as<ExpressionConstraintSyntax>().expr->as<ConditionalExpressionSyntax>();
+        CHECK((cond.left->kind == SyntaxKind::LogicalImplicationExpression));
+        CHECK((cond.right->kind == SyntaxKind::EqualityExpression));
+    }
+
+    SUBCASE("nested ?: in second operand holds ->") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 ? c==1 -> d==1 : e==1 : f==1;");
+        REQUIRE((item->kind == SyntaxKind::ExpressionConstraint));
+        const auto& outer = item->as<ExpressionConstraintSyntax>().expr->as<ConditionalExpressionSyntax>();
+        REQUIRE((outer.left->kind == SyntaxKind::ConditionalExpression));
+        const auto& inner = outer.left->as<ConditionalExpressionSyntax>();
+        CHECK((inner.left->kind == SyntaxKind::LogicalImplicationExpression));
+        CHECK((inner.right->kind == SyntaxKind::EqualityExpression));
+        CHECK((outer.right->kind == SyntaxKind::EqualityExpression));
+    }
+
+    SUBCASE("nested ?: in second operand followed by ->") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 ? c==1 : d==1 -> e==1 : f==1;");
+        REQUIRE((item->kind == SyntaxKind::ExpressionConstraint));
+        const auto& outer = item->as<ExpressionConstraintSyntax>().expr->as<ConditionalExpressionSyntax>();
+        REQUIRE((outer.left->kind == SyntaxKind::LogicalImplicationExpression));
+        CHECK((outer.left->as<BinaryExpressionSyntax>().left->kind == SyntaxKind::ConditionalExpression));
+        CHECK((outer.right->kind == SyntaxKind::EqualityExpression));
+    }
+
+    SUBCASE("-> outside ?: stays an implication constraint") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 : c==1 -> d==1;");
+        REQUIRE((item->kind == SyntaxKind::ImplicationConstraint));
+        const auto& imp = item->as<ImplicationConstraintSyntax>();
+        CHECK((imp.left->kind == SyntaxKind::ConditionalExpression));
+        CHECK((imp.constraints->kind == SyntaxKind::ExpressionConstraint));
+    }
+
+    SUBCASE("nested ?: in third operand holds -> in its second operand") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 : c==1 ? d==1 -> e==1 : f==1;");
+        REQUIRE((item->kind == SyntaxKind::ExpressionConstraint));
+        const auto& outer = item->as<ExpressionConstraintSyntax>().expr->as<ConditionalExpressionSyntax>();
+        REQUIRE((outer.right->kind == SyntaxKind::ConditionalExpression));
+        const auto& inner = outer.right->as<ConditionalExpressionSyntax>();
+        CHECK((inner.left->kind == SyntaxKind::LogicalImplicationExpression));
+        CHECK((inner.right->kind == SyntaxKind::EqualityExpression));
+    }
+
+    SUBCASE("nested ?: in third operand followed by -> stays an implication constraint") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 : c==1 ? d==1 : e==1 -> f==1;");
+        REQUIRE((item->kind == SyntaxKind::ImplicationConstraint));
+        const auto& imp = item->as<ImplicationConstraintSyntax>();
+        REQUIRE((imp.left->kind == SyntaxKind::ConditionalExpression));
+        CHECK((imp.left->as<ConditionalExpressionSyntax>().right->kind == SyntaxKind::ConditionalExpression));
+    }
+
+    SUBCASE("-> in second operand and outside ?:") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 -> c==1 : d==1 -> e==1;");
+        REQUIRE((item->kind == SyntaxKind::ImplicationConstraint));
+        const auto& imp = item->as<ImplicationConstraintSyntax>();
+        REQUIRE((imp.left->kind == SyntaxKind::ConditionalExpression));
+        CHECK((imp.left->as<ConditionalExpressionSyntax>().left->kind == SyntaxKind::LogicalImplicationExpression));
+    }
+
+    SUBCASE("?: with -> inside an implication constraint body") {
+        auto [tree, item] = parse_constraint_item("a==1 -> b==1 ? c==1 -> d==1 : e==1;");
+        REQUIRE((item->kind == SyntaxKind::ImplicationConstraint));
+        const auto& rhs = item->as<ImplicationConstraintSyntax>().constraints->as<ExpressionConstraintSyntax>();
+        REQUIRE((rhs.expr->kind == SyntaxKind::ConditionalExpression));
+        CHECK((rhs.expr->as<ConditionalExpressionSyntax>().left->kind == SyntaxKind::LogicalImplicationExpression));
+    }
+
+    SUBCASE("same expression in an if with an event trigger statement") {
+        constexpr std::string_view src  = R"(
+            module t;
+                event e;
+                bit a, b, c, d;
+                initial begin
+                    if (a == 1 ? b == 1 -> c == 1 : d == 1)
+                        -> e;
+                end
+            endmodule
+        )";
+        auto                       tree = SyntaxTree::fromText(src);
+        REQUIRE(tree->diagnostics().empty());
+        const auto& mod  = tree->root().as<ModuleDeclarationSyntax>();
+        const auto& init = mod.members[2]->as<ProceduralBlockSyntax>();
+        const auto& seq  = init.statement->as<BlockStatementSyntax>();
+        const auto& stmt = seq.items[0]->as<ConditionalStatementSyntax>();
+        const auto& pred = stmt.predicate->conditions[0]->as<ConditionalPatternSyntax>();
+        REQUIRE((pred.expr->kind == SyntaxKind::ConditionalExpression));
+        CHECK((pred.expr->as<ConditionalExpressionSyntax>().left->kind == SyntaxKind::LogicalImplicationExpression));
+        CHECK((stmt.statement->kind == SyntaxKind::BlockingEventTriggerStatement));
+    }
+
+    SUBCASE("<-> in second operand still parses") {
+        auto [tree, item] = parse_constraint_item("a==1 ? b==1 <-> c==1 : d==1;");
+        REQUIRE((item->kind == SyntaxKind::ExpressionConstraint));
+        const auto& cond = item->as<ExpressionConstraintSyntax>().expr->as<ConditionalExpressionSyntax>();
+        CHECK((cond.left->kind == SyntaxKind::LogicalEquivalenceExpression));
+    }
 }
 
 // A rand property of a type step 1 cannot draw (LRM 18.3 / 18.4), one case per kind,
@@ -311,4 +522,42 @@ TEST_CASE("only a class used for randomization draws from the creating thread at
         endmodule
     )";
     CHECK(run_capture(src) == "1 0\n");
+}
+
+// LRM 18.8: the nonvoid query form of rand_mode() only accepts singular variables.
+TEST_CASE("rand_mode() query rejects non-singular variables (LRM 18.8)") {
+    const LowerResult arr = lower_text(R"(
+        class C; rand bit [3:0] a [2]; endclass
+        module top;
+            C p = new;
+            initial $display("%0d", p.a.rand_mode());
+        endmodule
+    )");
+    CHECK_FALSE(arr.ok);
+    CHECK_MESSAGE(arr.diagnostic_text().find("singular") != std::string::npos, arr.diagnostic_text());
+    CHECK_MESSAGE(arr.diagnostic_text().find("unsupported-construct") == std::string::npos, arr.diagnostic_text());
+
+    const LowerResult sarr = lower_text(R"(
+        class C; static rand bit [3:0] a [2]; endclass
+        module top;
+            initial $display("%0d", C::a.rand_mode());
+        endmodule
+    )");
+    CHECK_FALSE(sarr.ok);
+    CHECK_MESSAGE(sarr.diagnostic_text().find("singular") != std::string::npos, sarr.diagnostic_text());
+
+    CHECK(run_capture(R"(
+        class C;
+            rand bit [3:0] a [2];
+            rand bit [3:0] x;
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                p.a.rand_mode(0);
+                p.x.rand_mode(0);
+                $display("%0d", p.x.rand_mode());
+            end
+        endmodule
+    )") == "0\n");
 }

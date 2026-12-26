@@ -142,6 +142,32 @@ const TimingControl* Lowerer::local_event_with_syntax(const TimingControl*      
     return nullptr;
 }
 
+namespace {
+
+// Whether `expr` instantiates a sequence or property declared in a clocking block.
+bool instantiates_clocking_item(const slang::ast::AssertionExpr& expr) {
+    bool found  = false;
+    auto finder = slang::ast::makeVisitor([&](auto& visitor, const slang::ast::AssertionInstanceExpression& e) {
+        const slang::ast::Scope* scope = e.symbol.getParentScope();
+        found |= scope != nullptr && scope->asSymbol().kind == slang::ast::SymbolKind::ClockingBlock;
+        visitor.visitDefault(e);
+    });
+    expr.visit(finder);
+    return found;
+}
+
+// Whether a clocking event is written in `expr` or in a sequence or property it is made of.
+// The clock of a sequence that a method such as `triggered` names is not one of them.
+bool writes_clocking_event(const slang::ast::AssertionExpr& expr) {
+    bool found  = false;
+    auto finder = slang::ast::makeVisitor([&](auto&, const slang::ast::ClockingAssertionExpr&) { found = true; },
+                                          [](auto&, const slang::ast::CallExpression&) {});
+    expr.visit(finder);
+    return found;
+}
+
+} // namespace
+
 // The first clocking event written *inside* a property or sequence body
 // (LRM 16.13.1, clock flow). A declaration may carry its own clock --
 //
@@ -423,12 +449,16 @@ bool Lowerer::design_virtual_forks(slang::ast::Compilation& comp) {
 // is on that stack is the lexical form; anything else is remote, including a
 // sibling block in this same process.
 //
+// `from` is a procedure, or a subroutine of an interface instance. A call through a
+// virtual interface handle names no instance, so every instance's subroutines are
+// scanned, whoever calls them (LRM 25.9).
+//
 // Calls ARE followed, because the remote form works from anywhere: a `disable`
 // inside a task does not care where it runs, it marks an occupant and pushes.
 // What matters is where the TARGET lives, so a block declared inside a
 // subroutine or a fork child is recorded as such — each activation of one is a
 // separate occupant, which the single slot cannot name.
-void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
+void Lowerer::scan_disable_targets(const Symbol& from) {
     struct Scan : ASTVisitor<Scan, VisitFlags::AllGood> {
         // Targets named lexically (the `disable` is inside the target) and
         // remotely (it is not). A block can be in both.
@@ -459,6 +489,10 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
         uint32_t                                                    forks_seen = 0;
         ankerl::unordered_dense::map<const SubroutineSymbol*, bool> sub_forks;
 
+        // Set while following a call through a handle, into the body of the handle's
+        // interface type. No instance runs that body.
+        bool in_placeholder = false;
+
         // Follow a user subroutine once. `sub_depth` marks everything found
         // inside as multi-activation; `open` is swapped empty, because a
         // `disable` in the body can only name blocks the body itself opened.
@@ -467,31 +501,35 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
             if (c.isSystemCall() || !std::holds_alternative<const SubroutineSymbol*>(c.subroutine)) {
                 return;
             }
-            const auto* sub = &called_subroutine(c);
-            if (sub == nullptr) {
-                return;
+            if (const auto* sub = &called_subroutine(c); sub != nullptr) {
+                // A call through a handle is followed for what the blocks around it
+                // need to know, such as whether it forks.
+                const Restore<bool> followed(in_placeholder, in_placeholder || is_vif_call(c));
+                follow(*sub);
             }
+        }
+        void follow(const SubroutineSymbol& sub) {
             bool forks = false;
-            if (const auto known = sub_forks.find(sub); known != sub_forks.end()) {
+            if (const auto known = sub_forks.find(&sub); known != sub_forks.end()) {
                 forks = known->second; // already walked
-            } else if (entered.insert(sub).second) {
+            } else if (entered.insert(&sub).second) {
                 std::vector<const Symbol*> saved;
                 saved.swap(open);
                 ++sub_depth;
                 const uint32_t before = forks_seen;
-                sub->getBody().visit(*this);
+                sub.getBody().visit(*this);
                 forks = forks_seen != before;
                 --sub_depth;
                 open.swap(saved);
-                sub_forks[sub] = forks;
+                sub_forks[&sub] = forks;
             } else {
                 return; // recursion in progress
             }
             // The static callee of a virtual call says nothing of the override that runs.
             // Assume the worst when any virtual method of the design forks: that
             // override's children are not in this block, and nothing here ends them.
-            if (!forks && !open.empty() && sub->isVirtual() && !sub->flags.has(slang::ast::MethodFlags::BuiltIn) &&
-                self->design_virtual_forks(sub->getParentScope()->getCompilation())) {
+            if (!forks && !open.empty() && sub.isVirtual() && !sub.flags.has(slang::ast::MethodFlags::BuiltIn) &&
+                self->design_virtual_forks(sub.getParentScope()->getCompilation())) {
                 forks = true;
             }
             if (forks) {
@@ -541,6 +579,11 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
         }
         void handle(const slang::ast::DisableStatement& s) {
             const Symbol* t = &*s.target.as<slang::ast::ArbitrarySymbolExpression>().symbol;
+            // Each instance's subroutines are scanned themselves, with everything they
+            // call, so a `disable` met behind a handle call is met there too.
+            if (in_placeholder) {
+                return;
+            }
             // Lexical only when the target encloses it AND one activation is all
             // there can be. Inside a task or a fork child there may be several
             // inside the same block at once, and LRM 9.6.2 ends all of them, so
@@ -559,8 +602,13 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
         }
     };
     Scan v;
-    v.self = this;
-    blk.getBody().visit(v);
+    v.self                                 = this;
+    const ProceduralBlockSymbol* const blk = from.as_if<ProceduralBlockSymbol>();
+    if (blk != nullptr) {
+        blk->getBody().visit(v);
+    } else {
+        v.follow(from.as<SubroutineSymbol>());
+    }
 
     // The block that IS this procedure's outermost scope, recorded per target
     // rather than per procedure: a remote `disable` reaches a target whose
@@ -569,7 +617,7 @@ void Lowerer::scan_disable_targets(const ProceduralBlockSymbol& blk) {
     // Recorded for EVERY procedure, not only one that contains a `disable`: a
     // remote disabler asks these questions about a procedure it is not in, and
     // that procedure may hold no `disable` of its own.
-    const Symbol* root = outermost_named_block(blk.getBody());
+    const Symbol* root = blk != nullptr ? outermost_named_block(blk->getBody()) : nullptr;
     if (root != nullptr) {
         disable_roots_.insert(root);
         if (v.flushes) {
@@ -659,6 +707,9 @@ void Lowerer::join_disable_targets() {
         remote.emplace_back(disable_targets_.at(t), t);
     }
     std::ranges::sort(remote);
+    // The specialization and position of each target already joined: every instance
+    // of an interface puts its own block of one subroutine here.
+    std::set<std::pair<uint32_t, std::vector<uint32_t>>> joined;
     for (const auto& [id, t] : remote) {
         const Scope* s = t->getParentScope();
         while (s != nullptr && s->asSymbol().kind != SymbolKind::InstanceBody) {
@@ -674,6 +725,9 @@ void Lowerer::join_disable_targets() {
         }
         const uint32_t              spec = owners_->scope_specs.at(owner->second.index).spec;
         const std::vector<uint32_t> path = member_ordinal_path(*t, body);
+        if (!joined.emplace(spec, path).second) {
+            continue;
+        }
         for (const slang::ast::InstanceBodySymbol* other : spec_bodies_[spec]) {
             if (other == &body) {
                 continue;
@@ -1452,6 +1506,22 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
         }
         __builtin_unreachable();
     }();
+    if (fn_ctx_ != nullptr && a.assertionKind == slang::ast::AssertionKind::Expect) {
+        // An expect resumes its process into Reactive and LRM 24.3.1 keeps the
+        // thread there for every later blocking statement. The home region that
+        // carries that lives in the resumed body's own frame, so a task can
+        // change its OWN and not its caller's: the caller would come back
+        // through the task's completion handshake into Active, and every
+        // statement after the call would be in the wrong region with no
+        // diagnostic. Refused here rather than only in the backend so the
+        // message names the construct instead of the lowering.
+        // TODO: `expect` inside a task or function (LRM 16.17 puts it "anywhere
+        // a wait statement can appear", which includes one). Needs the resume
+        // region to travel with the REASON for the wake up the call chain,
+        // rather than with the frame that parked.
+        unsupported("an `expect` inside a task or function is not supported: the process "
+                    "it blocks would resume in the Active region");
+    }
     // `cover sequence` counts every MATCH of the sequence where `cover
     // property` counts the attempts that succeeded (LRM 16.12.6). Same
     // automaton, same SVA_COVER to libsva, so the distinction is carried
@@ -1540,12 +1610,13 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
             // TODO: `$inferred_clock` (LRM 16.14.7) as an assertion clock.
             unsupported("the clocking event inferred for this assertion is not one the "
                         "enclosing procedure waits on");
+        } else if (instantiates_clocking_item(a.propertySpec)) {
+            // TODO: a sequence or property declared in a clocking block (LRM 14.3, 16.16).
+            unsupported("a sequence or property declared in a clocking block is not supported yet");
+        } else if (!writes_clocking_event(a.propertySpec)) {
+            illegal("a concurrent assertion needs a clocking event (LRM 16.16)");
         } else {
-            // Unreachable for a well-formed design: slang's own analysis rejects
-            // an assertion with neither an explicit nor an inferable clock
-            // (diag::AssertionNoClock), and lowering never runs on a design that
-            // errored. It still fails loudly rather than guessing, because the
-            // table is only as complete as the analysis pass that filled it.
+            // A clock is written somewhere in the property, and nothing above found it.
             internal_error("internal: a concurrent assertion needs a clocking event, and none could be "
                            "inferred from its context");
         }
@@ -1643,6 +1714,10 @@ void Lowerer::lower_concurrent_assertion(const slang::ast::ConcurrentAssertionSt
         if (lowered.blame != nullptr && lowered.blame->syntax != nullptr) {
             where = lowered.blame->syntax->sourceRange();
         }
+        if (lowered.reason == ErrorReason::Internal) {
+            cur_range_ = where;
+            internal_error(std::move(lowered.error));
+        }
         throw LowerError{ lowered.reason, std::move(lowered.error), to_source_span(where) };
     }
 
@@ -1735,22 +1810,6 @@ void Lowerer::emit_expect_wait(uint32_t                                        i
                                hir::Builder&                                   b) {
     if (ports.req == ir::Signal{ 0 } || ports.busy == ir::Signal{ 0 }) {
         internal_error("internal: an `expect` monitor without its request state");
-    }
-    if (fn_ctx_ != nullptr) {
-        // An expect resumes its process into Reactive and LRM 24.3.1 keeps the
-        // thread there for every later blocking statement. The home region that
-        // carries that lives in the resumed body's own frame, so a task can
-        // change its OWN and not its caller's: the caller would come back
-        // through the task's completion handshake into Active, and every
-        // statement after the call would be in the wrong region with no
-        // diagnostic. Refused here rather than only in the backend so the
-        // message names the construct instead of the lowering.
-        // TODO: `expect` inside a task or function (LRM 16.17 puts it "anywhere
-        // a wait statement can appear", which includes one). Needs the resume
-        // region to travel with the REASON for the wake up the call chain,
-        // rather than with the frame that parked.
-        unsupported("an `expect` inside a task or function is not supported: the process "
-                    "it blocks would resume in the Active region");
     }
     const ir::SourceLoc l = to_source_loc(a.sourceRange.start());
 
@@ -1975,8 +2034,11 @@ void Lowerer::add_cover_report(const std::string&         banner,
                                ir::SourceSpan             span) {
     hir::Builder b(module_, this);
     emit_cover_record(banner, fmt, counters, span.start, 0, b);
-    add_process(
-      ir::Process{ .activation = ir::Activation::Final, .span = span, .ir = b.finish(), .scope = cur_scope_id() });
+    add_process(ir::Process{ .activation  = ir::Activation::Final,
+                             .caller_kind = ir::CallerKind::Final,
+                             .span        = span,
+                             .ir          = b.finish(),
+                             .scope       = cur_scope_id() });
 }
 
 void Lowerer::lower_immediate_assertion(const ImmediateAssertionStatement& a, hir::Builder& b) {
@@ -2254,7 +2316,10 @@ void Lowerer::finalize_preponed() {
         b.assign(dst, zero, l);
     }
     for (Body& body : bodies) {
-        add_process(ir::Process{ .activation = ir::Activation::Preponed, .ir = body.b->finish(), .scope = body.scope });
+        add_process(ir::Process{ .activation  = ir::Activation::Preponed,
+                                 .caller_kind = ir::CallerKind::Sampling,
+                                 .ir          = body.b->finish(),
+                                 .scope       = body.scope });
         // finish() copies the body, so this one's HIR goes before the next is converted.
         body.b.reset();
     }

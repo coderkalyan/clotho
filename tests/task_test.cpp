@@ -421,7 +421,7 @@ TEST_CASE("nonblocking assignment to a task output argument is rejected") {
             initial t(r);
         endmodule
     )";
-    CHECK(reject(src).find("subroutine-local variable") != std::string::npos);
+    CHECK(reject(src).find("subroutine formal") != std::string::npos);
 }
 
 // A nonblocking write to an unpacked-array element from a task defers through the
@@ -464,4 +464,142 @@ TEST_CASE("a task with a 64-bit input formal does not overflow its frame") {
         endmodule
     )");
     CHECK(out == "42\n");
+}
+
+// LRM 13.5.2: a member of a static struct or union variable has static lifetime
+// and may be passed to a `ref static` argument.
+TEST_CASE("ref static accepts members of static structs and unions") {
+    CHECK(run_capture(R"(
+        module t;
+            typedef struct { int a; int b; } inner_t;
+            typedef struct { inner_t in; int b; } S;
+            S s;
+            S arr[2];
+            task automatic set_val(ref static int r, input int v);
+                r = v;
+            endtask
+            initial begin
+                set_val(s.b, 11);
+                set_val(s.in.b, 22);
+                set_val(arr[1].b, 33);
+                $display("%0d %0d %0d", s.b, s.in.b, arr[1].b);
+            end
+        endmodule
+    )") == "11 22 33\n");
+
+    // Clotho's lowerer does not lower ref to an unpacked union member, so verify
+    // slang accepted it rather than rejecting it as automatic.
+    const LowerResult u_res = lower_text(R"(
+        module t;
+            typedef union { int x; int b; } U;
+            U u;
+            task automatic tk(ref static int r); endtask
+            initial tk(u.b);
+        endmodule
+    )");
+    CHECK(u_res.diagnostic_text().find("unsupported-construct") != std::string::npos);
+
+    const auto check_bad = [](std::string_view src) {
+        const LowerResult r = lower_text(src);
+        REQUIRE(!r.ok);
+        CHECK(r.diagnostic_text().find("ref static") != std::string::npos);
+    };
+    check_bad(R"(
+        module t;
+            typedef struct { int b; } S;
+            task automatic tk(ref static int r); endtask
+            initial begin automatic S s; tk(s.b); end
+        endmodule
+    )");
+    check_bad(R"(
+        module t;
+            typedef struct { int b; } S;
+            S darr[];
+            task automatic tk(ref static int r); endtask
+            initial begin darr = new[1]; tk(darr[0].b); end
+        endmodule
+    )");
+    check_bad(R"(
+        module t;
+            typedef struct { int d[]; } S;
+            S s;
+            task automatic tk(ref static int r); endtask
+            initial begin s.d = new[1]; tk(s.d[0]); end
+        endmodule
+    )");
+}
+
+// LRM 13.5.3: a default argument is evaluated in the scope containing the
+// subroutine declaration, so it cannot see an enum label declared inline in
+// the subroutine header. The body and qualified references still see it.
+TEST_CASE("default argument does not see inline enum labels of its own subroutine") {
+    CHECK(run_capture(R"(
+        module t;
+            localparam int GREEN = 7;
+            typedef enum {A, B = 5} e_t;
+            task show(input enum {RED, GREEN} c, input int n = GREEN);
+                $display("task %0d %0d", n, GREEN);
+            endtask
+            function automatic int fn(input enum {RED, GREEN} c, input int n = GREEN);
+                return n * 10 + int'(GREEN);
+            endfunction
+            task qual(input enum {RED, GREEN} c, input int n = qual.GREEN);
+                $display("qual %0d", n);
+            endtask
+            task outer_enum(input e_t c, input int n = B);
+                $display("outer %0d", n);
+            endtask
+            class C;
+                localparam int GREEN = 9;
+                function int m(input enum {RED, GREEN} c = m.RED, input int n = GREEN);
+                    return n * 10 + int'(GREEN);
+                endfunction
+            endclass
+            C obj;
+            initial begin
+                show(.c(show.RED));
+                $display("fn %0d", fn(.c(fn.RED)));
+                qual(.c(qual.RED));
+                outer_enum(.c(A));
+                obj = new;
+                $display("cls %0d", obj.m());
+            end
+        endmodule
+    )") == "task 7 1\nfn 71\nqual 1\nouter 5\ncls 91\n");
+
+    const LowerResult bad_task = lower_text(R"(
+        module t;
+            task show(input enum {RED, GREEN} c, input int n = GREEN);
+                $display("%0d", n);
+            endtask
+            initial show(.c(show.RED), .n(0));
+        endmodule
+    )");
+    CHECK(!bad_task.ok);
+    CHECK(bad_task.diagnostic_text().find("GREEN") != std::string::npos);
+
+    const LowerResult bad_fn = lower_text(R"(
+        module t;
+            function automatic int f(input enum {RED, GREEN} c, input int n = GREEN);
+                return n;
+            endfunction
+            initial $display("%0d", f(.c(f.RED), .n(0)));
+        endmodule
+    )");
+    CHECK(!bad_fn.ok);
+    CHECK(bad_fn.diagnostic_text().find("GREEN") != std::string::npos);
+
+    const LowerResult bad_cls = lower_text(R"(
+        module t;
+            class C;
+                function int m(input enum {RED, GREEN} c = m.RED, input int n = GREEN);
+                    return n;
+                endfunction
+            endclass
+            C obj = new;
+            initial $display("%0d", obj.m(.n(0)));
+        endmodule
+    )");
+    CHECK(!bad_cls.ok);
+    CHECK(bad_cls.diagnostic_text().find("GREEN") != std::string::npos);
 }

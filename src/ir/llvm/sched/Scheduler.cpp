@@ -29,33 +29,6 @@ llvm::Value* BodyEmitter::awaiter() {
     return coro().awaiter;
 }
 
-// JIT-local forwarder for a native wheel-expiry callback: JITLink mis-relocates a
-// runtime symbol address stored in memory on AArch64 COFF, so materialize this local
-// wrapper instead.
-llvm::Function* BodyEmitter::native_cb_trampoline(const char* name, llvm::FunctionCallee target, llvm::Function*& cache) {
-    if (cache == nullptr) {
-        InRoot in_root(*this);
-        auto*  ptr  = llvm::PointerType::getUnqual(ctx_);
-        auto*  fnty = llvm::FunctionType::get(b_.getVoidTy(), { ptr, ptr }, false);
-        cache       = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, name, env_->llmod);
-
-        LlvmBuilder tb(ctx_);
-        tb.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", cache));
-        tb.CreateCall(env_->llmod.getOrInsertFunction(target.getCallee()->getName(), target.getFunctionType()),
-                      { cache->getArg(0), cache->getArg(1) });
-        tb.CreateRetVoid();
-    }
-    return design_.sym(cache);
-}
-
-llvm::Function* BodyEmitter::intra_cb_trampoline() {
-    return native_cb_trampoline("clotho.intra_cb", RUNTIME_FN(rt_intra_cb), decls_.intra_cb_tramp);
-}
-
-llvm::Function* BodyEmitter::inertial_cb_trampoline() {
-    return native_cb_trampoline("clotho.inertial_cb", RUNTIME_FN(rt_inertial_cb), decls_.inertial_cb_tramp);
-}
-
 llvm::Function* DesignEmitter::enqueue_trampoline() {
     if (decls_.enqueue_fn == nullptr) {
         InRoot in_root(*this);
@@ -209,8 +182,16 @@ void DesignEmitter::build_program_exit_owners() {
         }
     }
     const std::vector<bool> from_design = calls.reach(std::move(seeds), EdgeKind::Calls);
+    // LRM 35.8. C code can call an export in any thread, so a function reached from one has no
+    // single owner either. A task keeps the answer of its SystemVerilog calls (#1077).
+    std::vector<FunctionId> exports;
+    for (const DpiExport& ex : mod_.dpi_exports) {
+        exports.push_back(ex.func);
+    }
+    const std::vector<bool> from_c = calls.reach(std::move(exports), EdgeKind::Calls);
     for (size_t f = 0; f < nfn; ++f) {
-        if (from_design[f] && sched_state_.program_exit_owner[f] != kNoProgramInst) {
+        const bool outside = from_design[f] || (from_c[f] && !mod_.function(static_cast<FunctionId>(f)).is_task);
+        if (outside && sched_state_.program_exit_owner[f] != kNoProgramInst) {
             sched_state_.program_exit_owner[f] = kAmbiguousProgramInst;
         }
     }
@@ -264,25 +245,52 @@ void BodyEmitter::lower_program_exit(Index i) {
     }
     llvm::BasicBlock* exit = proc_abort_exit();
     if (exit == nullptr) {
-        // TODO: `$exit` inside a function (needs a caller poll like callee_may_finish).
-        throw BackendError{ ErrorReason::Unsupported,
-                            "`$exit` inside a function is not supported: the function has no "
-                            "abort exit, so its caller would keep running past the point "
-                            "LRM 24.7 ends the thread" };
+        internal_error("internal: `$exit` in a body no thread of a program runs");
     }
     if (pcb_ == nullptr) {
-        throw BackendError{ ErrorReason::Internal, "internal: `$exit` with no thread control block" };
+        internal_error("internal: `$exit` with no thread control block");
     }
-    // LRM 24.7. with_self marks the `initial` itself; suppress branch_on_self to finish all walks.
-    for (const uint32_t p : design_.sched_state_.program_inst_procs[cur_program_inst_]) {
-        lower_proc_kill(proc_pcb_slot(p), /*with_self=*/true, /*branch_on_self=*/false);
-    }
-    lower_proc_kill(program_root_pcb(program_inst_value(cur_program_inst_)),
-                    /*with_self=*/false,
-                    /*branch_on_self=*/false);
+    // LRM 24.7. with_self marks the `initial`s themselves.
+    emit_program_kill(cur_program_inst_, /*with_self=*/true);
     // The running caller exits through program.end or its epilogue because kill skips its own block.
     b_.CreateBr(leave_blocks(0, exit));
     b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "exit.dead", fn_));
+}
+
+llvm::GlobalVariable* BodyEmitter::program_initials_table() {
+    if (decls_.program_initials_gv != nullptr) {
+        return decls_.program_initials_gv;
+    }
+    auto* const                  ptr    = raw_ptr_ty();
+    llvm::GlobalVariable* const  blocks = proc_pcb_table();
+    std::vector<llvm::Constant*> rows;
+    for (const std::vector<uint32_t>& procs : design_.sched_state_.program_inst_procs) {
+        std::vector<llvm::Constant*> row;
+        row.reserve(procs.size());
+        for (const uint32_t p : procs) {
+            llvm::Constant* at[] = { b_.getInt32(0), b_.getInt32(p) };
+            row.push_back(llvm::ConstantExpr::getInBoundsGetElementPtr(decls_.proc_pcb_arr_ty, blocks, at));
+        }
+        auto* ty = llvm::ArrayType::get(ptr, row.size());
+        rows.push_back(new llvm::GlobalVariable(root_env_.llmod, ty, true, llvm::GlobalValue::InternalLinkage,
+                                                llvm::ConstantArray::get(ty, row), "clotho.program_initials.row"));
+    }
+    auto* ty                   = llvm::ArrayType::get(ptr, rows.size());
+    decls_.program_initials_gv = new llvm::GlobalVariable(root_env_.llmod, ty, true,
+                                                          llvm::GlobalValue::InternalLinkage,
+                                                          llvm::ConstantArray::get(ty, rows),
+                                                          "clotho.program_initials");
+    return decls_.program_initials_gv;
+}
+
+// One walk over a table, so that each site costs the same however many `initial`s there are.
+void BodyEmitter::emit_program_kill(uint32_t inst, bool with_self) {
+    auto* const table = design_.sym(program_initials_table());
+    auto* const row   = b_.CreateLoad(
+      raw_ptr_ty(), b_.CreateInBoundsGEP(raw_ptr_ty(), table, program_inst_value(inst)));
+    const auto n = static_cast<uint32_t>(design_.sched_state_.program_inst_procs[inst].size());
+    emit_proc_wake_marked(b_.CreateCall(RUNTIME_FN(rt_proc_mark_kill_list),
+                                        { row, b_.getInt32(n), b_.getInt32(with_self ? 1 : 0) }));
 }
 
 uint32_t DesignEmitter::program_inst_of(uint32_t proc_index) const {
@@ -318,17 +326,12 @@ void BodyEmitter::emit_program_end(uint32_t proc_index) {
     auto*          i32  = b_.getInt32Ty();
     const uint32_t inst = design_.program_inst_of(proc_index);
     if (inst == kNoProgramInst) {
-        throw BackendError{ ErrorReason::Internal, "internal: a program `initial` with no program instance" };
+        internal_error("internal: a program `initial` with no program instance");
     }
 
     // Emitted only when design_uses_process_ is true.
     if (pcb_ != nullptr) {
-        // Re-parent live descendants onto the instance's termination root before testing the count,
-        // so rt_proc_complete does not lose them and one subtree walk covers them all.
-        llvm::Value* inst_value = program_inst_value(inst);
-        llvm::Value* root       = program_root_pcb(inst_value);
-        b_.CreateCall(RUNTIME_FN(rt_proc_adopt), { root, pcb_ });
-        llvm::Value* ilive = program_inst_live_ptr(inst_value);
+        llvm::Value* ilive = program_inst_live_ptr(program_inst_value(inst));
         llvm::Value* ni    = b_.CreateSub(b_.CreateLoad(i32, ilive), b_.getInt32(1));
         b_.CreateStore(ni, ilive);
         auto* term = llvm::BasicBlock::Create(ctx_, "program.inst.last", fn_);
@@ -336,8 +339,9 @@ void BodyEmitter::emit_program_end(uint32_t proc_index) {
         b_.CreateCondBr(b_.CreateICmpEQ(ni, b_.getInt32(0)), term, rest);
 
         b_.SetInsertPoint(term);
-        // LRM 9.7, 9.6.3. Run before the implicit $finish below.
-        lower_proc_kill(root, /*with_self=*/false);
+        // LRM 9.7, 9.6.3. Run before the implicit $finish below. Every `initial` of the
+        // instance has ended, this one too but for publishing it, so none is marked itself.
+        emit_program_kill(inst, /*with_self=*/false);
         b_.CreateBr(rest);
         b_.SetInsertPoint(rest);
     }
@@ -409,7 +413,8 @@ void BodyEmitter::emit_main(const std::vector<llvm::Function*>& procs) {
     // Must run before anything allocates so rt_gc_init validates our DataLayout offsets.
     b_.CreateCall(RUNTIME_FN(rt_gc_init), { gc_config_global() });
     // Reset global runtime pools before any allocation or wait-queue setup.
-    b_.CreateCall(RUNTIME_FN(rt_run_init), { design_.sym(design_.sched_state_.event_pend_head_gv) });
+    b_.CreateCall(RUNTIME_FN(rt_run_init),
+                  { design_.sym(design_.sched_state_.event_pend_head_gv), design_.event_commit() });
     // LRM 19. Must run before any `new` registers a covergroup instance.
     if (!mod_.cover_types.empty() || (!config_.coverage_report.empty() && design_.queries_->has_cover_sites())) {
         b_.CreateCall(RUNTIME_FN(rt_cover_init), { cover_config_global() });
@@ -903,18 +908,40 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
     if (design_.sched_state_.re_inactive_gv != nullptr) {
         b_.CreateStore(b_.getInt32(0), design_.sym(design_.sched_state_.re_inactive_top_gv));
     }
-    // Clear residual array-NBA buffers left by a prior run in this process.
-    if (!design_.array_nba_sigs_.empty() || !design_.agg_nba_sigs_.empty() || !design_.handle_nba_sigs_.empty() ||
-        !design_.string_nba_sigs_.empty()) {
-        b_.CreateCall(RUNTIME_FN(rt_nba_arr_reset), {});
-    }
-    // Reclaim residual intra-assignment records left by a prior run.
-    if (!design_.intra_nba_sigs_.empty()) {
-        b_.CreateCall(RUNTIME_FN(rt_intra_reset), {});
+    if (design_.uses_nba_log_) {
+        b_.CreateCall(RUNTIME_FN(rt_nba_reset), {});
     }
 
-    // LRM 6.8. Run before process creation so initializers generate no events.
+    // LRM 6.8. Run before process creation so initializers generate no events. A function an
+    // initializer calls stores as it does at any time, so until the processes exist every
+    // wake word reads as already claimed, and no store queues one.
+    const bool preinit = std::ranges::any_of(
+      mod_.processes(), [](const Process& p) { return p.activation == Activation::PreInit; });
+    const auto claim_all = [&](uint64_t word) {
+        auto* const gv = design_.sched_state_.wake_gv;
+        if (!preinit || gv == nullptr) {
+            return;
+        }
+        auto* const array = llvm::cast<llvm::ArrayType>(gv->getValueType());
+        auto* const fn    = b_.GetInsertBlock()->getParent();
+        auto* const entry = b_.GetInsertBlock();
+        auto* const loop  = llvm::BasicBlock::Create(ctx_, "wake.claim", fn);
+        auto* const done  = llvm::BasicBlock::Create(ctx_, "wake.claimed", fn);
+        b_.CreateBr(loop);
+        b_.SetInsertPoint(loop);
+        auto* const i = b_.CreatePHI(b_.getInt32Ty(), 2);
+        i->addIncoming(b_.getInt32(0), entry);
+        llvm::Value* const element =
+          b_.CreateInBoundsGEP(array, design_.sym(gv), { b_.getInt32(0), i, b_.getInt32(0) });
+        b_.CreateStore(b_.getInt64(word), element);
+        llvm::Value* const next = b_.CreateAdd(i, b_.getInt32(1));
+        i->addIncoming(next, loop);
+        b_.CreateCondBr(b_.CreateICmpULT(next, b_.getInt32(array->getNumElements())), loop, done);
+        b_.SetInsertPoint(done);
+    };
+    claim_all(~uint64_t{ 0 });
     emit_run_once(Activation::PreInit, wheel, procs);
+    claim_all(0);
 
     // A $finish taken by an initializer ends the run before anything starts.
     auto* fn    = b_.GetInsertBlock()->getParent();
@@ -947,9 +974,7 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         auto* const rec   = b_.CreateLoad(ptr_ty, b_.CreateStructGEP(wake_ty(), wake, 3));
         b_.CreateCall(thunk_fnty, entry, { wake, rec, wheel });
     };
-    const bool has_nba = !design_.array_nba_sigs_.empty() || !design_.agg_nba_sigs_.empty() || !design_.handle_nba_sigs_.empty() ||
-                         !design_.string_nba_sigs_.empty() || !design_.block_commits_.empty() || design_.design_uses_nb_events_ ||
-                         !design_.intra_nba_sigs_.empty();
+    const bool has_nba  = design_.uses_nba_log_ || !design_.block_commits_.empty();
     auto*      ncheck  = has_nba ? llvm::BasicBlock::Create(ctx_, "nba.check", fn) : wcheck;
     auto*      ncommit = has_nba ? llvm::BasicBlock::Create(ctx_, "nba.commit", fn) : nullptr;
     auto* icheck   = has_inactive ? llvm::BasicBlock::Create(ctx_, "inactive.check", fn) : ncheck;
@@ -1067,7 +1092,7 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         b_.CreateCondBr(any, ncommit, wcheck);
 
         b_.SetInsertPoint(ncommit);
-        emit_nba_commit(state, wheel, RT_TRACE_REG_NBA);
+        emit_nba_commit(RT_TRACE_REG_NBA);
         b_.CreateBr(active_in);
     }
 
@@ -1232,7 +1257,7 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
                 b_.CreateCondBr(emit_nba_any_staged(), rncommit, rdone);
 
                 b_.SetInsertPoint(rncommit);
-                emit_nba_commit(state, wheel, RT_TRACE_REG_RE_NBA);
+                emit_nba_commit(RT_TRACE_REG_RE_NBA);
                 b_.CreateBr(reactive_in);
             } else {
                 b_.CreateBr(rdone);
@@ -1323,8 +1348,8 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         emit_run_once(Activation::Preponed, wheel, procs);
     }
     // LRM 10.3.3.
-    for (const Signal sig : design_.inertial_sigs_) {
-        emit_intra_commit(sig);
+    if (!design_.inertial_sigs_.empty()) {
+        b_.CreateCall(RUNTIME_FN(rt_inertial_commit), {});
     }
     b_.CreateBr(active_in);
 
@@ -1332,9 +1357,6 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
     b_.CreateBr(wdone);
 
     b_.SetInsertPoint(wdone);
-    if (uses_vcd) {
-        b_.CreateCall(RUNTIME_FN(rt_vcd_close), {});
-    }
 }
 
 // Global so function bodies (which have no wheel parameter) can read the clock.

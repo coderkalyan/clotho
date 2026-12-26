@@ -1,7 +1,9 @@
 #include "ir/plan/NbaPlan.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
+#include <utility>
 
 #include "ir/TypeModel.h"
 
@@ -19,13 +21,9 @@ std::optional<Signal> target_signal(const Ir& body, Index lv) {
 }
 
 NbaLeaf join(const NbaLeaf& a, const NbaLeaf& b) {
-    assert((a.route == NbaRoute::None || b.route == NbaRoute::None || a.route == b.route) &&
-           "the route follows from the leaf's type and whether a handle writes it");
     return { .route         = std::max(a.route, b.route),
              .partial       = a.partial || b.partial,
-             .run_time_bits = a.run_time_bits || b.run_time_bits,
-             .timed         = a.timed || b.timed,
-             .timed_partial = a.timed_partial || b.timed_partial };
+             .run_time_bits = a.run_time_bits || b.run_time_bits };
 }
 
 } // namespace
@@ -56,7 +54,8 @@ SelectShape select_shape(const Ir& body, Index lv) {
 
 NbaPlan::NbaPlan(const Module& m, const DesignFacts& facts)
   : leaves_(m)
-  , plan_(leaves_.size()) {
+  , plan_(leaves_.size())
+  , facts_(facts) {
     for (const Process& p : m.processes()) {
         scan(m, facts, p.ir);
     }
@@ -70,8 +69,7 @@ void NbaPlan::scan(const Module& m, const DesignFacts& facts, const Ir& body) {
     for (size_t k = 0; k < body.inst_count(); ++k) {
         const auto i     = static_cast<Index>(k);
         const Inst::Tag tag   = body.tag(i);
-        const bool      timed =
-          tag == Inst::Tag::StoreNbDelay || tag == Inst::Tag::StoreNbEvent || tag == Inst::Tag::StoreInertialDelay;
+        const bool      timed = tag == Inst::Tag::StoreNbDelay || tag == Inst::Tag::StoreNbEvent;
         if (!timed && tag != Inst::Tag::StoreNb && tag != Inst::Tag::StoreNbGated) {
             continue;
         }
@@ -83,15 +81,15 @@ void NbaPlan::scan(const Module& m, const DesignFacts& facts, const Ir& body) {
         const ZLeaves::Range range = leaves_.place(body, std::nullopt, lv);
         assert(range.count == 1 && "an assignment of a whole struct is one store for each leaf");
         const SelectShape shape = select_shape(body, lv);
-        if (timed) {
-            plan_[range.first] = join(plan_[range.first], { .timed = true, .timed_partial = shape.partial });
-            continue;
-        }
         const bool        bits  = types::storage_class(m.pool, place_type(m, nullptr, body, lv)) == types::StorageClass::Plane;
         // The elements of an array share a leaf, and so do the instances a handle can name.
         const bool one_address = !shape.element && !facts.vif_nba[static_cast<uint32_t>(*sig)];
+        const bool ordered     = releases(*sig);
         NbaLeaf&   leaf        = plan_[range.first];
-        leaf = join(leaf, { bits && one_address ? NbaRoute::Shadow : NbaRoute::Record, shape.partial, shape.run_time_bits });
+        leaf                   = join(leaf,
+                                      { !timed && bits && one_address && !ordered ? NbaRoute::Shadow : NbaRoute::Record,
+                                        shape.partial,
+                                        shape.run_time_bits });
     }
 }
 
@@ -121,7 +119,7 @@ void NbaPlan::join_instances(const Module& m, const DesignFacts& facts) {
         }
     };
     each_member([](std::vector<NbaLeaf>& mark, std::span<NbaLeaf> own) { mark.assign(own.begin(), own.end()); });
-    spread_by_definition(m, marks, [](std::vector<NbaLeaf> a, const std::vector<NbaLeaf>& b) {
+    spread_over_vif_members(m, marks, [](std::vector<NbaLeaf> a, const std::vector<NbaLeaf>& b) {
         a.resize(std::max(a.size(), b.size()));
         for (size_t k = 0; k < b.size(); ++k) {
             a[k] = join(a[k], b[k]);
@@ -129,8 +127,9 @@ void NbaPlan::join_instances(const Module& m, const DesignFacts& facts) {
         return a;
     });
     each_member([](const std::vector<NbaLeaf>& mark, std::span<NbaLeaf> own) {
-        // A definition's specializations can give a member types with different leaves. No handle
-        // names both, so a leaf one of them lacks is no concern of it, and a mask too many is harmless.
+        // Storage the compiler numbers within an instance can give one member types with different
+        // leaves. No code reaches both through one handle, so a leaf one of them lacks is no concern
+        // of it, and a mask too many is harmless.
         std::copy_n(mark.begin(), own.size(), own.begin());
     });
 }
@@ -141,12 +140,20 @@ uint32_t NbaPlan::leaf_of(const Ir& body, Index lv) const {
     return leaves_.place(body, std::nullopt, lv).first - leaves_.signal(*sig).first;
 }
 
-bool NbaPlan::masks_records(Signal sig) const {
-    return std::ranges::any_of(of(sig), [](const NbaLeaf& l) { return l.route == NbaRoute::Record && l.partial; });
-}
-
-bool NbaPlan::masks_timed_records(Signal sig) const {
-    return std::ranges::any_of(of(sig), [](const NbaLeaf& l) { return l.partial || l.timed_partial; });
+void NbaPlan::add_staging(Signal sig, std::vector<uint64_t>& key) const {
+    uint64_t word = releases(sig) ? 1 : 0;
+    uint32_t used = 1;
+    for (const NbaLeaf& l : of(sig)) {
+        if (used + 4 > 64) {
+            key.push_back(std::exchange(word, 0));
+            used = 0;
+        }
+        const uint64_t bits =
+          static_cast<uint64_t>(l.route) | uint64_t{ l.partial } << 2 | uint64_t{ l.run_time_bits } << 3;
+        word |= bits << used;
+        used += 4;
+    }
+    key.push_back(word);
 }
 
 } // namespace clotho::ir

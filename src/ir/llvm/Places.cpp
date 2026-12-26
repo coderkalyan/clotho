@@ -68,7 +68,7 @@ const Guarded& BodyEmitter::path_root(Index i) const {
     }
     const std::optional<Guarded>& root = member_.lvals[static_cast<uint32_t>(i)];
     if (!root.has_value()) {
-        throw BackendError{ ErrorReason::Internal, "internal: operand used as a place was lowered as a value" };
+        internal_error("internal: operand used as a place was lowered as a value");
     }
     return *root;
 }
@@ -77,7 +77,7 @@ const Guarded& BodyEmitter::path_root(Index i) const {
 Guarded BodyEmitter::packed_place(Guarded lv, Index at, Index offset, uint32_t width, BoundsWhat what) {
     if (lv.is_string) {
         // String indexing lowers to StrGetc / StrPutc in the frontend.
-        throw BackendError{ ErrorReason::Internal, "internal: string value in a packed select" };
+        internal_error("internal: string value in a packed select");
     }
     llvm::Value* const cbase        = lv.bit_off != nullptr ? lv.bit_off : b_.getInt64(0);
     const uint32_t     cwidth       = lv.width;
@@ -99,14 +99,19 @@ Guarded BodyEmitter::const_part_place(Guarded lv, const PartSelect& ps) {
     lv.bit_off                     = b_.CreateAdd(lv.bit_off, b_.getInt64(static_cast<int32_t>(ps.lsb)));
     lv.width                       = ps.msb - ps.lsb + 1;
     // LRM 11.5.1.
-    if (!resolve_constant_select(lv, cbase, outer_width, b_.getFalse())) {
+    std::optional<SelectVerdict> sv = resolve_constant_select(lv, cbase, outer_width, b_.getFalse());
+    if (!sv) {
         const auto first = static_cast<int64_t>(static_cast<int32_t>(ps.lsb));
         if (first < 0 || first + lv.width > outer_width) {
-            set_select_bounds(lv, cbase, outer_width, lv.width, b_.getFalse());
+            sv = set_select_bounds(lv, cbase, outer_width, lv.width, b_.getFalse());
         } else if (lv.masked() && lv.width != outer_width) {
             // Stacked on a bounds-checked dynamic select, a write must narrow the inherited mask.
             lv.range_mask_outer = true;
         }
+    }
+    // --sanitize=bounds reports no constant part-select.
+    if (sv) {
+        check_attempt(FaultKind::Index, [&] { return sv->fully; });
     }
     return lv;
 }
@@ -144,30 +149,22 @@ Guarded BodyEmitter::slice_place(Guarded lv, const ArrSlice& as) {
 // An element of a dynamic array (LRM 7.5) or a queue (7.10). The buffer is addressed only
 // below its length, and an x or z index is invalid like one out of range (7.4.5).
 Guarded BodyEmitter::container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access) {
-    const bool    queue = is_queue_type(box.type);
-    const DynElem e     = design_.dynarr_elem(box.type);
-    auto* const   slot  = queue ? queue_slot_ty() : dynarr_slot_ty();
+    const DynElem e = design_.dynarr_elem(box.type);
     // A write to an element is a change of the container (LRM 9.4.3).
     llvm::Value* const handle = lv_handle_ptr(box, access == Access::Read ? HandleUse::Read : HandleUse::Mutate);
-    const auto         word   = [&](unsigned field) -> llvm::Value* {
-        return b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(slot, handle, field));
-    };
-    llvm::Value* const data = b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(slot, handle, 0));
-    llvm::Value* const head = queue ? word(1) : nullptr;
-    llvm::Value* const len  = word(queue ? 2 : 1);
-    llvm::Value* const cap  = queue ? word(3) : nullptr;
+    const SequenceFields seq    = load_sequence(handle, box.type);
 
-    const ElemBelow    ei      = elem_index_below(value_of(es.index), type_of(es.index), len);
+    const ElemBelow    ei      = elem_index_below(value_of(es.index), type_of(es.index), seq.len);
     llvm::Value* const unknown = any_unknown(es.index);
     llvm::Value* const inrange = b_.CreateAnd(ei.below, b_.CreateNot(unknown));
-    llvm::Value* const pos     = queue ? queue_ring_slot(head, ei.idx64, cap) : ei.idx64;
+    llvm::Value* const pos     = sequence_slot(seq, ei.idx64);
 
     LValue el;
     if (e.is_agg || e.is_handle) {
-        el = dyn_agg_elem_lvalue(box, e, data, pos);
+        el = dyn_agg_elem_lvalue(box, e, seq.data, pos);
     } else {
         el.type          = e.elem_type;
-        el.base          = b_.CreateInBoundsGEP(e.slot_ty, data, cast(pos, 32, false));
+        el.base          = b_.CreateInBoundsGEP(e.slot_ty, seq.data, cast(pos, 32, false));
         el.slot_ty       = e.slot_ty;
         el.is_signal     = box.is_signal;
         el.sig           = box.sig;
@@ -183,8 +180,8 @@ Guarded BodyEmitter::container_elem_place(const Guarded& box, Index at, const El
         }
     }
     el.epoch_chain = box.epoch_chain;
-    el.epoch_chain.push_back(b_.CreateStructGEP(slot, handle, handle_epoch_field(box.type)));
-    return element_select(el, box, at, es.index, inrange, unknown, len);
+    el.epoch_chain.push_back(b_.CreateStructGEP(handle_slot_ty(box.type), handle, handle_epoch_field(box.type)));
+    return element_select(el, box, at, es.index, inrange, unknown, seq.len);
 }
 
 // The entry `key` of an associative array, or without a key the array's `'{default: v}` slot
@@ -205,7 +202,7 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
         k = normalize_assoc_key_value(*key, assoc_type);
         // The runtime finds out itself whether a raw key is valid, and the null slot it returns
         // for an invalid one says so, except where a null slot is replaced below.
-        if (k.raw && k.fallible && (makes_default || sanitizer_on(config_.sanitizers, Sanitizer::Bounds))) {
+        if (k.raw && k.fallible && (makes_default || checks_bounds())) {
             k.valid = raw_key_valid(k);
         }
         emit_assoc_key_bounds_check(k.valid, map, *key, access != Access::Read);
@@ -286,6 +283,19 @@ Guarded BodyEmitter::entry_place(const Guarded& map, std::optional<Index> key, A
           null);
     } else {
         slot = find();
+        // LRM 7.8.6, 7.9.11. The access of an entry that is not there, with no default of the
+        // user's to stand for it. Events can also have the default that reads make.
+        if (key) {
+            check_attempt(FaultKind::Index, [&]() -> llvm::Value* {
+                if (!types::has_ctor_leaf(mod_.pool, elem)) {
+                    return b_.CreateIsNotNull(slot);
+                }
+                llvm::Value* const exists = key_call(
+                  k, k.raw ? RUNTIME_FN(rt_assoc_exists_raw) : RUNTIME_FN(rt_assoc_exists), { handle, k.ptr, k.desc });
+                llvm::Value* const given = b_.CreateCall(RUNTIME_FN(rt_assoc_default_given), { handle });
+                return b_.CreateICmpNE(b_.CreateOr(exists, given), b_.getInt32(0));
+            });
+        }
         if (makes_default) {
             slot = pointer_if(b_.CreateIsNull(slot), dflt, slot);
         }

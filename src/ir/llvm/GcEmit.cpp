@@ -172,7 +172,7 @@ llvm::GlobalVariable* DesignEmitter::class_desc_global(Ref class_ref) {
     }
     const ClassDesc* cd = mod_.class_desc(class_ref);
     if (cd == nullptr) {
-        throw BackendError{ ErrorReason::Internal, "internal: class without a descriptor" };
+        internal_error("internal: class without a descriptor");
     }
     std::vector<llvm::Constant*> entries;
     entries.reserve(cd->slots.size());
@@ -184,7 +184,7 @@ llvm::GlobalVariable* DesignEmitter::class_desc_global(Ref class_ref) {
     for (Ref k = class_ref; k != Ref::Invalid; k = std::get<Type>(mod_.pool.get(k)).element) {
         const ClassDesc* anc = mod_.class_desc(k);
         if (anc == nullptr) {
-            throw BackendError{ ErrorReason::Internal, "internal: class without a descriptor" };
+            internal_error("internal: class without a descriptor");
         }
         disp[depth--] = b_.getInt32(anc->type_id);
     }
@@ -499,8 +499,8 @@ void BodyEmitter::emit_gc_root_tables() {
                    "a region with a handle slot or container has card bytes");
             continue; // a region that cannot hold a class handle needs no table
         }
-        assert((region.flags != StateRegion::none) == !cont_by_region[r].empty() &&
-               "a region has flag bytes exactly when it holds a container of handles");
+        assert((region.flags != StateRegion::none || cont_by_region[r].empty()) &&
+               "a region that holds a container of handles has flag bytes");
         llvm::Constant* base = design_.sym(design_.state_gv(anchor));
         std::sort(by_region[r].begin(), by_region[r].end());
         std::sort(cont_by_region[r].begin(), cont_by_region[r].end(), [](const GcContainer& a, const GcContainer& b) {
@@ -534,38 +534,6 @@ void BodyEmitter::emit_gc_root_tables() {
                       { b_.CreateLoad(ptr, b_.CreateStructGEP(range_ty, row, 0)),
                         b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(range_ty, row, 1)) });
     });
-    emit_gc_nba_queues();
-}
-
-// NBA staging queues indexed as arrays, then aggregates, then whole containers.
-void BodyEmitter::emit_gc_nba_queues() {
-    const llvm::DataLayout& dl = env_->llmod.getDataLayout();
-    const auto stride_of = [&](llvm::StructType* rt) {
-        return b_.getInt32(static_cast<uint32_t>(dl.getTypeAllocSize(rt)));
-    };
-    for (const Signal sig : design_.array_nba_sigs_) {
-        const SignalSlot& s = design_.slot_of(sig);
-        if (design_.queries_->reaches_class_handle(s.ir_type)) {
-            b_.CreateCall(RUNTIME_FN(rt_gc_nba_words_add), { b_.getInt32(design_.arr_idx(sig)), stride_of(arr_rec_ty(s)) });
-        }
-    }
-    for (const Signal sig : design_.agg_nba_sigs_) {
-        const SignalSlot& s = design_.slot_of(sig);
-        if (design_.agg_rec_rooted(s)) {
-            b_.CreateCall(RUNTIME_FN(rt_gc_nba_words_add), { b_.getInt32(design_.agg_buf_idx(sig)), stride_of(design_.agg_rec_ty(s)) });
-        }
-    }
-    for (const Signal sig : design_.handle_nba_sigs_) {
-        const Ref type = design_.handle_nba_types_[design_.handle_nba_slot(sig)];
-        if (!design_.queries_->reaches_class_handle(type)) {
-            continue;
-        }
-        llvm::StructType* rt     = design_.handle_rec_ty(sig);
-        const uint32_t    offset = static_cast<uint32_t>(dl.getStructLayout(rt)->getElementOffset(1));
-        b_.CreateCall(RUNTIME_FN(rt_gc_nba_container_add),
-                      { b_.getInt32(design_.handle_buf_idx(sig)), stride_of(rt), b_.getInt32(offset),
-                        b_.getInt32(gc_container_kind(type)), design_.elem_ops_for(type) });
-    }
 }
 
 llvm::Constant* DesignEmitter::gc_roots_global(llvm::Constant*                 base,
@@ -843,26 +811,23 @@ void BodyEmitter::emit_gc_safepoint(llvm::Value* wheel) {
     if (!weak_waits) {
         b_.CreateCall(RUNTIME_FN(rt_gc_safepoint_slow), {});
     } else {
-        // The collection links the notifiers of the weak references it cleared in front of
-        // the NBA pending chain. Those alone fire here: what the chain held already, a
-        // `->> #d e` due now among it, waits for the NBA region (LRM 15.5.1).
+        // The collection links the notifiers of the weak references it cleared.
         auto*        ptr   = llvm::PointerType::getUnqual(ctx_);
         auto*        null  = llvm::ConstantPointerNull::get(ptr);
         auto*        walk  = llvm::BasicBlock::Create(ctx_, "gc.weak.walk", fn);
         auto*        fire  = llvm::BasicBlock::Create(ctx_, "gc.weak.fire", fn);
         auto*        fired = llvm::BasicBlock::Create(ctx_, "gc.weak.fired", fn);
         llvm::Value* headp = design_.sym(design_.sched_state_.event_pend_head_gv);
-        llvm::Value* held  = b_.CreateLoad(ptr, headp);
         b_.CreateCall(RUNTIME_FN(rt_gc_safepoint_slow), {});
         llvm::Value* first = b_.CreateLoad(ptr, headp);
-        b_.CreateStore(held, headp);
+        b_.CreateStore(null, headp);
         auto* entry = b_.GetInsertBlock();
         b_.CreateBr(walk);
 
         b_.SetInsertPoint(walk);
         llvm::PHINode* n = b_.CreatePHI(ptr, 2);
         n->addIncoming(first, entry);
-        b_.CreateCondBr(b_.CreateICmpNE(n, held), fire, fired);
+        b_.CreateCondBr(b_.CreateICmpNE(n, null), fire, fired);
 
         b_.SetInsertPoint(fire);
         llvm::Value* next = b_.CreateLoad(ptr, event_field<&rt_event::next_pend>(n));

@@ -2,8 +2,11 @@
 
 #include <cassert>
 #include <cstdlib>
+#include <map>
 #include <optional>
 #include <sstream>
+#include <string_view>
+#include <tuple>
 #include <utility>
 
 #include <ankerl/unordered_dense.h>
@@ -31,6 +34,8 @@ struct FlatInstance {
     uint32_t slot   = kNone;
     // InstanceScope name: the root's name or the slot's.
     std::string name;
+    // Escaped hierarchical name segment for `%m` (LRM 5.6.1, 23.6).
+    std::string hier_name;
     // Flat signal name prefix.
     std::string prefix;
     // InstanceScope id, or Process::no_scope for a Static unit's instance.
@@ -111,7 +116,7 @@ private:
         root_inst_.reserve(d_.roots.size());
         instances_of_.resize(d_.units.size());
         for (const Root& r : d_.roots) {
-            const uint32_t ri = add_instance(r.unit, kNone, kNone, r.name, r.prefix);
+            const uint32_t ri = add_instance(r.unit, kNone, kNone, r.name, r.hier_name, r.prefix);
             root_inst_.push_back(ri);
 
             // (instance, next slot to expand)
@@ -128,23 +133,30 @@ private:
                 const ChildSlot& cs     = u.children[slot];
                 assert(d_.unit(cs.unit).kind == UnitKind::Module && "only a module-like body is instantiated");
                 assert(cs.bindings.size() == d_.unit(cs.unit).bound_ports.size());
-                const uint32_t ci = add_instance(cs.unit, parent, slot, cs.name, insts_[parent].prefix + cs.name + ".");
+                const uint32_t ci =
+                  add_instance(cs.unit, parent, slot, cs.name, cs.hier_name, insts_[parent].prefix + cs.name + ".");
                 insts_[parent].children[slot] = ci;
                 stack.emplace_back(ci, 0);
             }
         }
     }
 
-    uint32_t add_instance(UnitId unit, uint32_t parent, uint32_t slot, std::string name, std::string prefix) {
+    uint32_t add_instance(UnitId      unit,
+                          uint32_t    parent,
+                          uint32_t    slot,
+                          std::string name,
+                          std::string hier_name,
+                          std::string prefix) {
         const Unit&    u  = d_.unit(unit);
         const uint32_t ii = static_cast<uint32_t>(insts_.size());
         assert(u.kind == UnitKind::Module || parent == kNone);
         FlatInstance fi;
-        fi.unit   = unit;
-        fi.parent = parent;
-        fi.slot   = slot;
-        fi.name   = std::move(name);
-        fi.prefix = std::move(prefix);
+        fi.unit      = unit;
+        fi.parent    = parent;
+        fi.slot      = slot;
+        fi.name      = std::move(name);
+        fi.hier_name = std::move(hier_name);
+        fi.prefix    = std::move(prefix);
         if (u.kind == UnitKind::Module) {
             fi.scope = m_.alloc_scope_id();
         }
@@ -528,10 +540,6 @@ private:
                 copy.ir       = src.ir.rebased(mapper);
                 copy.scope    = fi.scope;
                 copy.unit_key = unit_keys_[static_cast<uint32_t>(fi.unit)];
-                if (src.takes_iface_ctx) {
-                    copy.ctx_member =
-                      static_cast<Signal>(mapper.map(HandleFamily::Layout, static_cast<uint32_t>(src.ctx_member)));
-                }
                 if (src.disable_target != kNoDisableTarget) {
                     copy.disable_target = mapper.map(HandleFamily::DisableTarget, src.disable_target);
                 }
@@ -553,7 +561,8 @@ private:
                                   cd.type_id,
                                   cd.decl_id,
                                   map_functions(mapper, cd.iface_slots),
-                                  cd.iface_ids);
+                                  cd.iface_ids,
+                                  cd.is_abstract);
             }
 
             for (const DpiExport& e : u.dpi_exports) {
@@ -614,7 +623,7 @@ private:
                 .self_start              = p.self_start,
                 .starts_after_procedures = p.starts_after_procedures,
                 .reactive_home           = p.reactive_home,
-                .spawn_root              = p.spawn_root,
+                .caller_kind             = p.caller_kind,
                 .event_net               = p.event_net,
                 .span                    = p.span,
                 .ir                      = p.ir.rebased(mapper),
@@ -650,9 +659,10 @@ private:
                 continue;
             }
             InstanceScope s;
-            s.id       = fi.scope;
-            s.name     = fi.name;
-            s.def_name = u.def_name;
+            s.id        = fi.scope;
+            s.name      = fi.name;
+            s.hier_name = fi.hier_name;
+            s.def_name  = u.def_name;
             s.unit_key = unit_keys_[static_cast<uint32_t>(fi.unit)];
             s.unit     = static_cast<uint32_t>(fi.unit);
             // A port the instance declares but its parent supplies the storage of
@@ -668,6 +678,7 @@ private:
                     InstanceScope::Alias a{ .info = m_.signal(target), .target = target, .pos = 0 };
                     a.info.name = fi.prefix + bp.name;
                     a.info.loc  = SourceLoc{ 0 };
+                    a.info.vcd  = bp.vcd;
                     // A port belongs to the child's own scope, wherever the parent's
                     // signal it names is declared.
                     a.info.dump_scope.clear();
@@ -769,10 +780,43 @@ private:
         for (const WeakClass& w : d_.weak_classes) {
             m_.set_weak_class(w.class_ref, w.referent_field);
         }
+        for (const std::vector<UnitFunctionRef>& method : d_.vif_methods) {
+            std::vector<FunctionId>& targets = m_.vif_methods.emplace_back();
+            for (const UnitFunctionRef& ref : method) {
+                for (const uint32_t ii : instances_of_[static_cast<uint32_t>(ref.unit)]) {
+                    targets.push_back(insts_[ii].functions[static_cast<uint32_t>(ref.fn)]);
+                }
+            }
+        }
+        std::map<MemberName, size_t> members;
         for (const Design::VifUnit& u : d_.vif_units) {
             for (const uint32_t ii : instances_of_[static_cast<uint32_t>(u.unit)]) {
                 m_.vif_scopes.push_back({ .scope = insts_[ii].scope, .type = u.type });
+                add_vif_members(insts_[ii], u.type, members);
             }
+        }
+    }
+
+    // A type of handle, a unit-relative signal name, and how many signals of that name
+    // precede it in its instance.
+    using MemberName = std::tuple<uint32_t, std::string_view, uint32_t>;
+
+    // Adds the signals instance `fi` defines, those of InstanceScope::locals, to
+    // Module::vif_members. `members` has the set of each name seen so far.
+    void add_vif_members(const FlatInstance& fi, uint32_t type, std::map<MemberName, size_t>& members) {
+        const Unit&                                              u = d_.unit(fi.unit);
+        ankerl::unordered_dense::map<std::string_view, uint32_t> seen;
+        for (uint32_t h = 0; h < u.signals.size(); ++h) {
+            const UnitSignal& s = u.signals[h];
+            if (s.import != kLocal || s.alias != kLocal || s.dead) {
+                continue;
+            }
+            const auto [it, fresh] =
+              members.try_emplace({ type, s.info.name, seen[s.info.name]++ }, m_.vif_members.size());
+            if (fresh) {
+                m_.vif_members.emplace_back();
+            }
+            m_.vif_members[it->second].push_back(fi.signals[h]);
         }
     }
 
@@ -827,8 +871,6 @@ Function signature_of(const Function& f) {
         .return_type         = f.return_type,
         .param_types         = f.param_types,
         .arg_dirs            = f.arg_dirs,
-        .takes_iface_ctx     = f.takes_iface_ctx,
-        .ctx_member          = f.ctx_member,
         .is_task             = f.is_task,
         .is_fork_child       = f.is_fork_child,
         .disable_target      = f.disable_target,
@@ -837,6 +879,7 @@ Function signature_of(const Function& f) {
         .is_dpi              = f.is_dpi,
         .is_pure             = f.is_pure,
         .is_dpi_task         = f.is_dpi_task,
+        .caller_kind         = f.caller_kind,
         .extern_name         = f.extern_name,
         .dpi_arg_ctypes      = f.dpi_arg_ctypes,
         .dpi_ret_ctype       = f.dpi_ret_ctype,

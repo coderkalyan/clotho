@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstdio>
+#include <format>
 #include <string>
 #include <string_view>
 
@@ -203,7 +204,7 @@ TEST_CASE("a severity report joins the instance path to the scope text after it"
                                    "  leaf \\v%s ();\n"
                                    "endmodule\n");
     CHECK(contains(c.err, "ERROR: source:5: top.an_instance_name_well_past_thirty_bytes_long.g.t.blk at 0 s: deep\n"));
-    CHECK(contains(c.err, "ERROR: source:5: top.v%s.g.t.blk at 0 s: deep\n"));
+    CHECK(contains(c.err, "ERROR: source:5: top.\\v%s .g.t.blk at 0 s: deep\n"));
     CHECK_EQ(count_occ(c.err, "ERROR: "), 2u);
 }
 
@@ -214,6 +215,44 @@ TEST_CASE("a severity report from a final block carries the time the run ended a
                                    "  final $error(\"at the end\");\n"
                                    "endmodule\n");
     CHECK(contains(c.err, "ERROR: source:4: m at 7 ns: at the end\n"));
+}
+
+// Syntax 20-11: the finish number of $fatal is the literal 0, 1 or 2. A string, a value
+// outside that range and a parameter are refused, in a procedure and at elaboration alike.
+TEST_CASE("$fatal refuses a finish number that is not the literal 0, 1 or 2") {
+    for (const char* call : { "$fatal(\"bad\");", "$fatal(3, \"bad\");", "$fatal(L, \"bad\");" }) {
+        CAPTURE(call);
+        const LowerResult r =
+          lower_text("module t; parameter int L = 1; initial begin " + std::string(call) + " end endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK(r.diagnostic_text().find("the finish number of $fatal must be the literal 0, 1, or 2") !=
+              std::string::npos);
+    }
+    for (const char* call : { "$fatal(\"bad\");", "$fatal(3, \"bad\");" }) {
+        CAPTURE(call);
+        const LowerResult r = lower_text(std::string("module t; ") + call + " endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK(r.diagnostic_text().find("the finish number of $fatal must be the literal 0, 1, or 2") !=
+              std::string::npos);
+    }
+}
+
+TEST_CASE("$fatal accepts the literal finish numbers 0, 1 and 2") {
+    for (const char* level : { "0", "1", "2" }) {
+        CAPTURE(level);
+        const LowerResult r = lower_text(std::string("module t; initial $fatal(") + level + ", \"x\"); endmodule");
+        CHECK(r.ok);
+    }
+}
+
+// LRM 20.2: the level is the whole value of the argument, here none of 0, 1 and 2, which counts
+// as 1.
+TEST_CASE("$finish with a level wider than 64 bits reads all of it") {
+    const Captured c = run_capture("module t;\n"
+                                   "  logic [127:0] lv = 128'h1_0000_0000_0000_0000;\n"
+                                   "  initial #5 $finish(lv);\n"
+                                   "endmodule\n");
+    CHECK(contains(c.err, "$finish called at 5 s"));
 }
 
 TEST_CASE("$fatal reports then terminates like $finish") {
@@ -1006,4 +1045,34 @@ TEST_CASE("deferred assertion: inside a function, a task and a fork child") {
         )");
         CHECK_EQ(count_occ(c.err, "child"), 1u);
     }
+}
+
+// LRM 16.4.3: a deferred assertion outside a procedure is as if in an
+// always_comb, so it checks at time zero and again when its condition's operands
+// change, and time advances between.
+TEST_CASE("a module-level deferred assertion is checked like an always_comb") {
+    const Captured c = run_capture("module m;\n"
+                                   "  logic a = 0;\n"
+                                   "  assert #0 (a) else $error(\"low\");\n"
+                                   "  initial begin #1 a = 1; #1 a = 0; #1 $display(\"done\"); end\n"
+                                   "endmodule");
+    CHECK(c.out == "done\n");
+    CHECK(count_occ(c.err, "low") == 2);
+    CHECK(contains(c.err, "at 0 s: low"));
+    CHECK(contains(c.err, "at 2 s: low"));
+}
+
+// LRM Syntax 16-1: only a deferred immediate assertion is a module item, and a
+// label does not make a simple one legal. In a procedure, and in the action of
+// a concurrent assertion (16.14.1), a simple one is legal.
+TEST_CASE("a simple immediate assertion is not a module item") {
+    for (const char* const item : { "assert (a);", "S: assert (a);", "C: cover (a);" }) {
+        const LowerResult r = lower_text(std::format("module m; logic a = 0; {} endmodule", item));
+        INFO(item);
+        CHECK_FALSE(r.ok);
+        CHECK(r.diagnostic_text().find("procedural") != std::string::npos);
+    }
+    CHECK(lower_text("module m; logic a = 0, clk = 0; initial S: assert (a); "
+                     "assert property (@(posedge clk) a) else assert (a); endmodule")
+            .ok);
 }

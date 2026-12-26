@@ -56,13 +56,14 @@ llvm::Value* BodyEmitter::dpi_oa_buf_elem(llvm::Value* buf, uint32_t total, bool
 }
 
 void BodyEmitter::emit_dpi_oa_pack_ir(llvm::Value*      storage,
-                                  llvm::Value*      buf,
-                                  llvm::StructType* slot,
-                                  uint32_t          n,
-                                  uint32_t          ew,
-                                  uint32_t          nch,
-                                  bool              has_z,
-                                  bool              is_logic) {
+                                      llvm::Value*      buf,
+                                      llvm::StructType* slot,
+                                      uint32_t          n,
+                                      uint32_t          ew,
+                                      uint32_t          nch,
+                                      bool              has_z,
+                                      bool              is_logic,
+                                      bool              reverse) {
     auto* iW    = int_ty(ew);
     auto* i32   = b_.getInt32Ty();
     auto* arrty = llvm::ArrayType::get(slot, n);
@@ -95,7 +96,8 @@ void BodyEmitter::emit_dpi_oa_pack_ir(llvm::Value*      storage,
         auto* raw = b_.CreateLoad(slot->getElementType(0), b_.CreateStructGEP(slot, slotptr, 0));
         aval      = b_.CreateZExtOrTrunc(raw, iW);
     }
-    auto* base = b_.CreateMul(k, b_.getInt32(nch));
+    auto* pos  = reverse ? b_.CreateSub(b_.getInt32(n - 1), k) : k; // C index (H.7.3)
+    auto* base = b_.CreateMul(pos, b_.getInt32(nch));
     for (uint32_t c = 0; c < nch; ++c) {
         auto* flat  = b_.CreateAdd(base, b_.getInt32(c));
         auto* eptr  = dpi_oa_buf_elem(buf, n * nch, is_logic, flat);
@@ -117,13 +119,14 @@ void BodyEmitter::emit_dpi_oa_pack_ir(llvm::Value*      storage,
 }
 
 void BodyEmitter::emit_dpi_oa_unpack_ir(llvm::Value*      buf,
-                                    llvm::Value*      storage,
-                                    llvm::StructType* slot,
-                                    uint32_t          n,
-                                    uint32_t          ew,
-                                    uint32_t          nch,
-                                    bool              has_z,
-                                    bool              is_logic) {
+                                        llvm::Value*      storage,
+                                        llvm::StructType* slot,
+                                        uint32_t          n,
+                                        uint32_t          ew,
+                                        uint32_t          nch,
+                                        bool              has_z,
+                                        bool              is_logic,
+                                        bool              reverse) {
     auto* iW    = int_ty(ew);
     auto* i32   = b_.getInt32Ty();
     auto* arrty = llvm::ArrayType::get(slot, n);
@@ -140,7 +143,8 @@ void BodyEmitter::emit_dpi_oa_unpack_ir(llvm::Value*      buf,
     b_.SetInsertPoint(body);
 
     auto*        i32x2 = llvm::StructType::get(ctx_, { i32, i32 });
-    auto*        base  = b_.CreateMul(k, b_.getInt32(nch));
+    auto*        pos   = reverse ? b_.CreateSub(b_.getInt32(n - 1), k) : k; // C index (H.7.3)
+    auto*        base  = b_.CreateMul(pos, b_.getInt32(nch));
     llvm::Value* aval  = llvm::ConstantInt::get(iW, 0);
     llvm::Value* bval  = llvm::ConstantInt::get(iW, 0);
     for (uint32_t c = 0; c < nch; ++c) {
@@ -177,22 +181,6 @@ void BodyEmitter::emit_dpi_oa_unpack_ir(llvm::Value*      buf,
     b_.SetInsertPoint(done);
 }
 
-Ref BodyEmitter::open_array_type_ref(Index a) {
-    const Index root = lvalue_root(*ir_, a).root;
-    switch (ir_->tag(root)) {
-        case Inst::Tag::Signal:
-            return mod_.signal(ir_->payload(root).signal).type;
-        case Inst::Tag::Local:
-            return ir_->payload(root).local.type;
-        case Inst::Tag::Arg:
-            return ir_->payload(root).arg.type;
-        default:
-            throw BackendError{ ErrorReason::Internal,
-                                "internal: DPI open-array actual is not a "
-                                "signal / local / arg root" };
-    }
-}
-
 llvm::Value* BodyEmitter::emit_svopen(llvm::Value* data,
                                   llvm::Value* left,
                                   llvm::Value* right,
@@ -212,9 +200,33 @@ llvm::Value* BodyEmitter::emit_svopen(llvm::Value* data,
     return desc;
 }
 
-// LRM 7.5. Empty array yields right == -1; C callers must use svSize.
-llvm::Value* BodyEmitter::build_dpi_dynarray_desc(const LValue& lv, Ref arr_ref, DpiCType elem_ct) {
-    const DynElem e            = design_.dynarr_elem(arr_ref);
+// Keeps what waits on `actual` from being woken where C writes nothing: a copy of its
+// `bytes` at `data` from before the call, to compare with when C returns (LRM 9.4.2).
+BodyEmitter::OaWriteBack BodyEmitter::dpi_oa_written(const LValue& actual, llvm::Value* data, llvm::Value* bytes) {
+    OaWriteBack back{ .actual = actual, .data = data, .bytes = bytes };
+    if (write_wakes(actual)) {
+        // The copy is as large as the array, too large for the stack of a function.
+        back.old = b_.CreateCall(RUNTIME_FN(rt_dpi_oa_alloc), { bytes }, "dpi.oa.old");
+        b_.CreateMemCpy(*back.old, llvm::MaybeAlign(), data, llvm::MaybeAlign(), bytes);
+    }
+    return back;
+}
+
+// The C copy of an array's elements is as large as the array, which is too large for the stack
+// of a function. It is allocated on the heap, and lower_dpi_call frees it when the call returns.
+llvm::Value* BodyEmitter::dpi_oa_heap_buf(uint64_t bytes, std::vector<llvm::Value*>& heap) {
+    llvm::Value* buf = b_.CreateCall(RUNTIME_FN(rt_dpi_oa_alloc), { b_.getInt64(bytes) }, "dpi.oa.buf");
+    heap.push_back(buf);
+    return buf;
+}
+
+// LRM 7.5. Empty array yields right == -1; C callers must use svSize. C reads and writes the
+// payload itself.
+llvm::Value* BodyEmitter::build_dpi_dynarray_desc(const LValue&             lv,
+                                                DpiCType                  elem_ct,
+                                                ArgDir                    dir,
+                                                std::vector<OaWriteBack>& backs) {
+    const DynElem e            = design_.dynarr_elem(lv.type);
     const bool    named_scalar = elem_ct == DpiCType::Byte || elem_ct == DpiCType::Shortint ||
                               elem_ct == DpiCType::Int || elem_ct == DpiCType::Longint;
     if (!named_scalar || e.four_state) {
@@ -222,28 +234,33 @@ llvm::Value* BodyEmitter::build_dpi_dynarray_desc(const LValue& lv, Ref arr_ref,
                             "DPI open-array over a dynamic array supports only "
                             "byte/shortint/int/longint (zero-copy) elements so far" };
     }
-    llvm::Value* handle = lv.base; // &rt_dynarr { data, len }
-    llvm::Value* data =
-      b_.CreateLoad(raw_ptr_ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 0));
-    llvm::Value* len = b_.CreateZExtOrTrunc(
-      b_.CreateLoad(b_.getInt64Ty(), b_.CreateStructGEP(dynarr_slot_ty(), handle, 1)),
-      b_.getInt32Ty());
-    const uint32_t ew = e.width;
-    return emit_svopen(data, b_.getInt32(0), b_.CreateSub(len, b_.getInt32(1)), len,
-                       b_.getInt32(ew / 8), b_.getInt32(ew), b_.getInt32(0));
+    const SequenceFields seq = load_sequence(container_ptr(lv, lv.type, HandleUse::Read), lv.type);
+    llvm::Value* const   len = b_.CreateZExtOrTrunc(seq.len, b_.getInt32Ty());
+    const uint32_t       ew  = e.width;
+    if (dir != ArgDir::In) {
+        backs.push_back(dpi_oa_written(lv, seq.data, b_.CreateMul(seq.len, b_.getInt64(ew / 8))));
+    }
+    return emit_svopen(seq.data,
+                       b_.getInt32(0),
+                       b_.CreateSub(len, b_.getInt32(1)),
+                       len,
+                       b_.getInt32(ew / 8),
+                       b_.getInt32(ew),
+                       b_.getInt32(0));
 }
 
-// LRM 35.5.6.2. Named-scalar arrays are zero-copy; packed arrays marshal via svVecVal.
-llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                       a,
-                                                DpiCType                    elem_ct,
-                                                ArgDir                      dir,
-                                                std::vector<OaMarshalBack>& backs) {
-    const LValue lv      = place(a, Access::Read).unguarded();
-    const Ref    arr_ref = open_array_type_ref(a);
-    const Type&  at      = std::get<Type>(mod_.pool.get(arr_ref));
+// LRM 35.5.6.1. Named-scalar arrays are zero-copy; packed arrays marshal via svVecVal. `a` is
+// the storage lowering handed the call: a whole variable or a temporary.
+llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                      a,
+                                                    DpiCType                   elem_ct,
+                                                    ArgDir                     dir,
+                                                    std::vector<OaWriteBack>&  backs,
+                                                    std::vector<llvm::Value*>& heap) {
+    const LValue lv = place(a, arg_access(dir)).unguarded();
+    const Type&  at = std::get<Type>(mod_.pool.get(lv.type));
     if (at.kind == Type::Kind::DynArray) {
         // LRM 7.5. Packed dynamic arrays are not yet supported.
-        return build_dpi_dynarray_desc(lv, arr_ref, elem_ct);
+        return build_dpi_dynarray_desc(lv, elem_ct, dir, backs);
     }
     if (at.kind != Type::Kind::UnpackedArray) {
         // TODO: queue open-array actuals.
@@ -251,21 +268,21 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                       
                             "DPI open-array actual must be a fixed-size unpacked "
                             "array or dynamic array (queue deferred)" };
     }
-    if (lv.is_agg || lv.slot_ty == nullptr) {
-        throw BackendError{ ErrorReason::Internal, "internal: DPI open-array actual is not a whole memory" };
-    }
     const uint32_t n     = array_dim(at);
     const int32_t  left  = static_cast<int32_t>(at.left);
     const int32_t  right = static_cast<int32_t>(at.right);
-    const uint32_t ew    = lv.store_width; // element bit width
-    const uint32_t nch   = (ew + 31) / 32; // svVecVal words per marshalled element
-    const bool     pack_in  = dir != ArgDir::Out;   // input / inout read the actual
-    const bool     copy_out = dir != ArgDir::In;    // output / inout write it back
+    const LeafShape leaf = design_.leaf_shape(at.element);
+    const uint32_t  ew   = leaf.width;     // element bit width
+    const uint32_t  nch  = (ew + 31) / 32; // svVecVal words per marshalled element
+    const bool      pack_in = dir != ArgDir::Out; // input / inout read the actual
+    // A descending range is laid out from its lowest index up (H.7.3), so C reads storage in reverse.
+    const bool reverse = at.left > at.right;
 
-    llvm::StructType* slot   = lv.slot_ty;
+    llvm::StructType* slot   = leaf.slot_ty;
     const auto        stride = static_cast<uint32_t>(layout_of(slot).extent().bytes);
-    llvm::Value*      storage = lv.base; // whole `[N x slot]` storage pointer
 
+    llvm::Value*             storage = slot_ptr(lv);
+    std::optional<OaMarshal> marshal; // the C copy, when that is not `storage` itself
     llvm::Value* data;
     uint32_t     elem_bytes;
     uint32_t     is_logic;
@@ -274,57 +291,60 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                       
         case DpiCType::Shortint:
         case DpiCType::Int:
         case DpiCType::Longint: {
-            if (!lv.four_state && stride == ew / 8) {
-                // Known gap: DPI writes to zero-copy arrays do not trigger waits or NBA scheduling.
+            if (!reverse && !leaf.four_state && stride == ew / 8) {
                 data       = storage;
                 elem_bytes = ew / 8;
                 is_logic   = 0;
                 break;
             }
-            auto* buf = entry_alloca(llvm::ArrayType::get(b_.getInt32Ty(), n * nch), "dpi.oa.bit");
+            // A named scalar is its C type, so its copy keeps ew/8 bytes an element.
+            if (leaf.four_state || stride != ew / 8) {
+                internal_error("internal: DPI open-array named scalar has a non-C layout");
+            }
+            auto* buf = dpi_oa_heap_buf(static_cast<uint64_t>(n) * (ew / 8), heap);
             if (pack_in) {
-                emit_dpi_oa_pack_ir(storage, buf, slot, n, ew, nch, /*has_z=*/false, /*is_logic=*/false);
+                b_.CreateCall(
+                  RUNTIME_FN(rt_dpi_oa_reverse_copy),
+                  { buf, b_.getInt32(ew / 8), storage, b_.getInt32(stride), b_.getInt32(n), b_.getInt32(ew / 8) });
             }
-            if (copy_out) {
-                backs.push_back({ false, buf, storage, slot, ew, n, nch, 0 });
-            }
+            marshal    = OaMarshal{ buf, slot, ew, n, nch, false, false, true, true };
             data       = buf;
-            elem_bytes = 4 * nch;
+            elem_bytes = ew / 8;
             is_logic   = 0;
             break;
         }
         case DpiCType::BitVec: {
-            auto* buf = entry_alloca(llvm::ArrayType::get(b_.getInt32Ty(), n * nch), "dpi.oa.bit");
+            auto* buf = dpi_oa_heap_buf(static_cast<uint64_t>(n) * nch * 4, heap);
             if (pack_in) {
-                emit_dpi_oa_pack_ir(storage, buf, slot, n, ew, nch, /*has_z=*/false, /*is_logic=*/false);
+                emit_dpi_oa_pack_ir(storage, buf, slot, n, ew, nch, /*has_z=*/false, /*is_logic=*/false, reverse);
             }
-            if (copy_out) {
-                backs.push_back({ false, buf, storage, slot, ew, n, nch, 0 });
-            }
+            marshal    = OaMarshal{ buf, slot, ew, n, nch, false, false, reverse, false };
             data       = buf;
             elem_bytes = 4 * nch; // svBitVecVal[nch]
             is_logic   = 0;
             break;
         }
         case DpiCType::LogicVec: {
-            auto* svl = llvm::StructType::get(ctx_, { b_.getInt32Ty(), b_.getInt32Ty() });
-            auto* buf = entry_alloca(llvm::ArrayType::get(svl, n * nch), "dpi.oa.logic");
-            const uint32_t has_z = lv.has_z ? 1u : 0u;
+            auto* buf = dpi_oa_heap_buf(static_cast<uint64_t>(n) * nch * 8, heap);
             if (pack_in) {
-                emit_dpi_oa_pack_ir(storage, buf, slot, n, ew, nch, has_z != 0, /*is_logic=*/true);
+                emit_dpi_oa_pack_ir(storage, buf, slot, n, ew, nch, leaf.has_z, /*is_logic=*/true, reverse);
             }
-            if (copy_out) {
-                backs.push_back({ true, buf, storage, slot, ew, n, nch, has_z });
-            }
+            marshal    = OaMarshal{ buf, slot, ew, n, nch, leaf.has_z, true, reverse, false };
             data       = buf;
             elem_bytes = 8 * nch; // svLogicVecVal[nch] {aval,bval}
             is_logic   = 1;
             break;
         }
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: bad DPI open-array element ctype" };
+            internal_error("internal: bad DPI open-array element ctype");
     }
 
+    if (dir != ArgDir::In) {
+        OaWriteBack back = dpi_oa_written(lv, storage, b_.getInt64(storage_.extent(lv.type).bytes));
+        back.leaves      = n;
+        back.marshal     = marshal;
+        backs.push_back(back);
+    }
     return emit_svopen(data, b_.getInt32(static_cast<uint32_t>(left)),
                        b_.getInt32(static_cast<uint32_t>(right)), b_.getInt32(n),
                        b_.getInt32(elem_bytes), b_.getInt32(ew), b_.getInt32(is_logic));
@@ -388,13 +408,12 @@ void BodyEmitter::dpi_restore_caller(const DpiCallerSave& saved) {
 }
 
 // LRM 35.
-void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f) {
+void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f, llvm::Value* scope) {
     if (ir_->region(ci.args).size() != f.param_types.size()) {
-        throw BackendError{ ErrorReason::Internal,
-                            std::format("internal: DPI call to '{}' passes {} arguments for {} formals",
-                                        f.name,
-                                        ir_->region(ci.args).size(),
-                                        f.param_types.size()) };
+        internal_error(std::format("internal: DPI call to '{}' passes {} arguments for {} formals",
+                                   f.name,
+                                   ir_->region(ci.args).size(),
+                                   f.param_types.size()));
     }
     llvm::Function*           cf = design_.sym(design_.fn_decls_[static_cast<uint32_t>(ci.func)]);
     std::vector<llvm::Value*> argv;
@@ -405,8 +424,9 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f)
         llvm::Type*  cty;
         uint32_t     w;
     };
-    std::vector<DpiOut>        outs;
-    std::vector<OaMarshalBack> oa_backs; // marshalled open-array out/inout copy-backs
+    std::vector<DpiOut>      outs;
+    std::vector<OaWriteBack> oa_backs; // open-array out/inout actuals
+    std::vector<llvm::Value*>  oa_heap;  // the C copies of open-array actuals, freed after the call
     size_t                     k = 0;
     for (Index a : ir_->region(ci.args)) {
         const DpiCType ct  = f.dpi_arg_ctypes[k];
@@ -417,8 +437,7 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f)
             argv.push_back(b_.CreateCall(RUNTIME_FN(rt_string_data), { str_of(a) }));
         } else if (ct == DpiCType::OpenArray) {
             // LRM 35.5.6.2.
-            argv.push_back(
-              build_dpi_open_array_desc(a, f.dpi_arg_elem_ctypes[k], dir, oa_backs));
+            argv.push_back(build_dpi_open_array_desc(a, f.dpi_arg_elem_ctypes[k], dir, oa_backs, oa_heap));
         } else if (is_dpi_vec(ct)) {
             llvm::Value* scratch = dpi_vec_alloca(ct, dpi_nchunks(w));
             if (dir == ArgDir::In) {
@@ -452,16 +471,25 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f)
         ++k;
     }
     // LRM 35.8. Only import tasks publish caller identity.
-    const DpiCallerSave saved = f.is_dpi_task ? dpi_publish_caller() : DpiCallerSave{};
+    DpiCallerSave saved = f.is_dpi_task ? dpi_publish_caller() : DpiCallerSave{};
+    // An imported function's C code can call an exported function, which needs the thread too.
+    llvm::Value* outer_proc = nullptr;
+    if (!f.is_dpi_task && design_.design_uses_process_ && !mod_.dpi_exports.empty()) {
+        outer_proc = b_.CreateLoad(raw_ptr_ty(), design_.dpi_caller_proc_gv(), "dpi.proc.save");
+        b_.CreateStore(proc_arg(), design_.dpi_caller_proc_gv());
+    }
     // LRM 35.5.3.
-    llvm::Value* scope_prev =
-      f.dpi_context ? b_.CreateCall(RUNTIME_FN(rt_svdpi_scope_enter), { dpi_scope_value(ci.func) }) : nullptr;
+    llvm::Value* scope_prev = f.dpi_context ? b_.CreateCall(RUNTIME_FN(rt_svdpi_scope_enter),
+                                                            { scope != nullptr ? scope : dpi_scope_value(ci.func) })
+                                            : nullptr;
     llvm::Value* r = b_.CreateCall(cf->getFunctionType(), cf, argv);
     if (scope_prev != nullptr) {
         b_.CreateCall(RUNTIME_FN(rt_svdpi_scope_leave), { scope_prev });
     }
     if (f.is_dpi_task) {
         dpi_restore_caller(saved);
+    } else if (outer_proc != nullptr) {
+        b_.CreateStore(outer_proc, design_.dpi_caller_proc_gv());
     }
     for (const DpiOut& o : outs) {
         const Plane pl = is_dpi_vec(o.ct)
@@ -469,8 +497,43 @@ void BodyEmitter::lower_dpi_call(Index i, const CallInfo& ci, const Function& f)
                            : dpi_c_to_plane(o.ct, b_.CreateLoad(o.cty, o.scratch));
         lower_store(place(o.temp, Access::Create).unguarded(), pl);
     }
-    for (const OaMarshalBack& o : oa_backs) {
-        emit_dpi_oa_unpack_ir(o.buf, o.storage, o.slot, o.n, o.ew, o.nch, o.has_z != 0, o.is_logic);
+    // LRM 35.6.2: each actual was written as if assigned its formal.
+    for (const OaWriteBack& o : oa_backs) {
+        if (o.marshal) {
+            const OaMarshal& m = *o.marshal;
+            if (m.scalar) {
+                const auto stride = static_cast<uint32_t>(layout_of(m.slot).extent().bytes);
+                b_.CreateCall(RUNTIME_FN(rt_dpi_oa_reverse_copy),
+                              { o.data,
+                                b_.getInt32(stride),
+                                m.buf,
+                                b_.getInt32(m.ew / 8),
+                                b_.getInt32(m.n),
+                                b_.getInt32(m.ew / 8) });
+            } else {
+                emit_dpi_oa_unpack_ir(m.buf, o.data, m.slot, m.n, m.ew, m.nch, m.has_z, m.is_logic, m.reverse);
+            }
+        }
+        const CtxOverride ov(*this, o.actual.vif_ctx, design_.lvalue_ctx_anchor(o.actual));
+        if (o.old) {
+            llvm::Value* changed = b_.CreateICmpNE(
+              b_.CreateCall(RUNTIME_FN(rt_dpi_oa_differs), { *o.old, o.data, o.bytes }), b_.getInt32(0));
+            b_.CreateCall(RUNTIME_FN(rt_dpi_oa_free), { *o.old });
+            auto* fn   = b_.GetInsertBlock()->getParent();
+            auto* wake = llvm::BasicBlock::Create(ctx_, "dpi.oa.wake", fn);
+            auto* cont = llvm::BasicBlock::Create(ctx_, "dpi.oa.cont", fn);
+            b_.CreateCondBr(changed, wake, cont);
+            b_.SetInsertPoint(wake);
+            notify_container_mutation(o.actual);
+            b_.CreateBr(cont);
+            b_.SetInsertPoint(cont);
+        }
+        if (o.leaves != 0) {
+            vcd_touch_lvalue(o.actual, o.leaves);
+        }
+    }
+    for (llvm::Value* buf : oa_heap) {
+        b_.CreateCall(RUNTIME_FN(rt_dpi_oa_free), { buf });
     }
     if (f.dpi_ret_ctype == DpiCType::String) {
         b_.CreateCall(RUNTIME_FN(rt_dpi_str_out),
@@ -536,7 +599,7 @@ uint32_t DesignEmitter::dpi_scope_of(const Function& declaring, const std::strin
     const std::string name = dpi_scope_name(declaring, text);
     const auto        it   = dpi_scope_index_.find((subroutine_anchor(declaring) != SignalSlot::no_anchor ? "i:" : "g:") + name);
     if (it == dpi_scope_index_.end()) {
-        throw BackendError{ ErrorReason::Internal, "internal: DPI scope '" + name + "' is not registered" };
+        internal_error("internal: DPI scope '" + name + "' is not registered");
     }
     return it->second;
 }
@@ -605,8 +668,7 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
         if (t->arg_ctypes != ex.arg_ctypes || t->arg_dirs != ex.arg_dirs || t->ret_ctype != ex.ret_ctype ||
             t->is_task != ex.is_task ||
             svfns.back()->getFunctionType() != svfns.front()->getFunctionType()) {
-            throw BackendError{ ErrorReason::Internal,
-                                "internal: the exports of c_identifier '" + ex.extern_name + "' differ in signature" };
+            internal_error("internal: the exports of c_identifier '" + ex.extern_name + "' differ in signature");
         }
     }
 
@@ -643,12 +705,13 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
         .process = llvm::ConstantPointerNull::get(ptr_ty),
         .home    = b_.getInt8(0), // LRM 24.3.1
     };
+    // An export runs in the thread that called the import, null when none did (LRM 35.8, 9.7).
+    if (design_.design_uses_process_) {
+        caller.process = b_.CreateLoad(ptr_ty, design_.dpi_caller_proc_gv(), "dpi.proc");
+    }
     if (ex.is_task) {
         caller.rng   = b_.CreateLoad(ptr_ty, design_.dpi_caller_rng_gv(), "dpi.rng");
         caller.wheel = design_.sym(design_.sched_state_.wheel_gv);
-        if (design_.design_uses_process_) {
-            caller.process = b_.CreateLoad(ptr_ty, design_.dpi_caller_proc_gv(), "dpi.proc");
-        }
         if (design_.queries_->design_uses_home_arg()) {
             caller.home = b_.CreateLoad(b_.getInt8Ty(), design_.dpi_caller_home_gv(), "dpi.home");
         }
@@ -731,9 +794,7 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
         for (size_t k = 0; k < targets.size(); ++k) {
             const uint32_t index = design_.dpi_scope_of(mod_.function(targets[k]->func), targets[k]->scope);
             if (!seen.insert(index).second) {
-                throw BackendError{ ErrorReason::Internal,
-                                    "internal: c_identifier '" + ex.extern_name +
-                                      "' is exported twice from one scope" };
+                internal_error("internal: c_identifier '" + ex.extern_name + "' is exported twice from one scope");
             }
             auto* bb = llvm::BasicBlock::Create(ctx_, "dpi.scope." + std::to_string(k), thunk);
             sw->addCase(b_.getInt32(index), bb);
@@ -819,7 +880,7 @@ llvm::Value* BodyEmitter::dpi_arg_to_c(DpiCType t, Plane p, bool four) {
                                               b_.getInt8(3), b_.getInt8(0))));
         }
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: DPI void argument" };
+            internal_error("internal: DPI void argument");
     }
 }
 
@@ -844,7 +905,7 @@ Plane BodyEmitter::dpi_c_to_plane(DpiCType t, llvm::Value* r) {
             return packed(must, may, z);
         }
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: DPI void return has no value" };
+            internal_error("internal: DPI void return has no value");
     }
 }
 

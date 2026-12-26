@@ -789,7 +789,7 @@ TEST_CASE("gc: objects reachable only from a dynamic array in design state survi
 
 // And through an associative array, which is the one the other two walkers cannot
 // be reused for: element payloads are one SlotVec heap block per entry and
-// unordered_dense relocates them on rehash (runtime/Containers.cpp, AssocMap), so the walk
+// unordered_dense relocates them on rehash (runtime/AssocArray.cpp, AssocMap), so the walk
 // has to go through rt_assoc_visit (Runtime.h:939-941) rather than over a
 // contiguous span. A walker that treats the map as an array of stride-sized slots
 // reads freed or unrelated memory and marks nothing that is here.
@@ -3928,6 +3928,56 @@ TEST_CASE("gc: the control blocks of fork children are released with their proce
     CHECK(rt_proc_pool_blocks() <= 512u);
 }
 
+// A chain of processes that each fork the next and end holds no block for an ended one that
+// has no `process` object, and releases the others once their objects are collected.
+TEST_CASE("gc: a chain of processes that each fork the next and end keeps few blocks") {
+    const auto chain = [](bool named) {
+        return std::string(R"(
+            module m;
+                int n;
+                task automatic link();
+            )") + (named ? "automatic process p = process::self();" : "") + R"(
+                    if (n % 100 == 99) #1;
+                    if (++n < 12000)
+                        fork link(); join_none
+                endtask
+                initial begin
+                    automatic process p = process::self();
+                    link();
+                    #200 $display("n=%0d", n);
+                end
+            endmodule
+        )";
+    };
+    run_stats(chain(false), "n=12000\n", cadence_ordinary);
+    CHECK(rt_proc_pool_blocks() <= 64u);
+    run_stats(chain(true), "n=12000\n", cadence_ordinary);
+    CHECK(rt_proc_pool_blocks() <= 4096u);
+}
+
+// Collecting the object of an ended process leaves what it forked running, outside what
+// `wait fork` waits for and within what `disable fork` ends (LRM 9.6.1, 9.6.3).
+TEST_CASE("gc: the descendants of an ended process outlive its process object") {
+    constexpr std::string_view src = R"(
+        module m;
+            task automatic link();
+                automatic process p = process::self();
+                fork #50 $display("never"); join_none
+            endtask
+            initial begin
+                fork link(); join_none
+                repeat (20) #1;
+                wait fork;
+                $display("wf %0d", $time);
+                disable fork;
+                #100 $display("end");
+            end
+        endmodule
+    )";
+    run_stats(src, "wf 20\nend\n", cadence_ordinary);
+    run_stats(src, "wf 20\nend\n", cadence_stress);
+}
+
 // -- 9. Staging images are roots --------------------------------------------------
 //
 // `s <= #5 t` samples the right-hand side now and commits `s` five time units later
@@ -4414,7 +4464,7 @@ TEST_CASE("gc: a handle staged by a nonblocking assignment survives a collection
 // The previous case stages through constant indices, where a stale copy of the handle
 // left in a register or a frame slot can keep the object alive by accident. These stage
 // through runtime indices in a loop, so the only reference to each handle is the record
-// the nonblocking assignment queued (rt_nba_arr_slot): an array element, an aggregate leaf
+// the nonblocking assignment queued (rt_nba_log): an array element, an aggregate leaf
 // reached through a runtime index (the record pads its payload to a word boundary so the
 // scan sees it), and a whole queue (a container image in the record, walked through its
 // element descriptor). None of them is a root unless the queue is registered with the
@@ -4422,12 +4472,12 @@ TEST_CASE("gc: a handle staged by a nonblocking assignment survives a collection
 // another object, and the nursery and stress cadences died on an assertion or on
 // "a precise GC root does not name a class object".
 TEST_CASE("gc: handles staged in an NBA record queue survive a collection before the commit") {
-    constexpr std::string_view src = R"(
+    constexpr std::string_view src      = R"(
         module m;
           class C; int v; string tag; endclass
           class Junk; int v; string tag; endclass
           typedef struct { int a; C h; } S_t;
-          C arr[8];
+          C arr[4000]; // more than one chunk of the log
           S_t sa[8];
           C q[$];
           C src[$];
@@ -6084,7 +6134,7 @@ TEST_CASE("gc: a young object stored into a state struct member survives") {
 
 TEST_CASE("gc: a young object committed to a state slot by a nonblocking assignment survives") {
     check_state_store(state_store_design("Cell slot;",
-                                         "slot <= new; #1; slot.v = 4242; slot.tag = \"stored\";",
+                                         "begin Cell t = new; slot <= t; end #1; slot.v = 4242; slot.tag = \"stored\";",
                                          "$display(\"%0d %s\", slot.v, slot.tag);"),
                       "4242 stored\n");
 }

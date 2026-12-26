@@ -445,3 +445,60 @@ TEST_CASE("@* cannot be an intra-assignment event control (9.4.2.2)") {
         CHECK(std::ranges::count(r.diagnostics, Severity::Error, &Diagnostic::severity) == 1);
     }
 }
+
+// LRM 9.4.5 (and 15.5.1 for `->>`): a repeat count that is zero or less, x or z
+// leaves no repeat construct, so the trigger waits for no event. The signed -1
+// is not the large unsigned number.
+TEST_CASE("->> repeat of no count triggers in the current time step") {
+    CHECK(run_capture(R"(
+        module top;
+          bit clk;
+          event zero, negative, unknown;
+          initial @(zero) $display("zero t=%0t", $time);
+          initial @(negative) $display("negative t=%0t", $time);
+          initial @(unknown) $display("unknown t=%0t", $time);
+          initial begin
+            #1;
+            ->> repeat (0) @(posedge clk) zero;
+            #1;
+            ->> repeat (-1) @(posedge clk) negative;
+            #1;
+            ->> repeat (2'bx1) @(posedge clk) unknown;
+            #1 clk = 1;
+          end
+        endmodule
+    )") == "zero t=1\nnegative t=2\nunknown t=3\n");
+}
+
+// LRM 9.4.5: the trigger waits for the number of occurrences the count names,
+// one beyond any width of countdown included.
+TEST_CASE("->> repeat of a huge count keeps waiting") {
+    CHECK(run_capture(R"(
+        module top;
+          bit clk;
+          event wide, real_count;
+          initial @(wide) $display("wide");
+          initial @(real_count) $display("real");
+          initial begin
+            ->> repeat (64'h1_0000_0000) @(clk) wide;
+            ->> repeat (1e30) @(clk) real_count;
+            repeat (4) #1 clk = !clk;
+            $display("done");
+          end
+        endmodule
+    )") == "done\n");
+}
+
+// LRM 6.8: a variable initializer runs before any process exists, also through a function,
+// whose writes then wake no one.
+TEST_CASE("a write by a variable initializer's function wakes no process") {
+    CHECK(run_capture(R"(
+        module m;
+          int a, b, y;
+          int k = f();
+          function int f(); a = 5; b = 6; return 1; endfunction
+          always_comb y = a + 1;
+          always @(b) $display("woke");
+          initial #1 $display("%0d %0d %0d", k, a, y);
+        endmodule)") == "1 5 6\n");
+}

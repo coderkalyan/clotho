@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <utility>
 
 #include "ir/Analysis.h"
 #include "ir/TypeModel.h"
@@ -12,8 +13,9 @@ DesignQueries::DesignQueries(const Module& mod, bool process_randstate)
   : mod_(mod)
   , calls_(mod) {
     build_shared_home_fns();
+    build_body_runs();
     build_rng_fns(process_randstate);
-    build_may_finish();
+    build_may_stop();
 
     design_forks_ = fork_child_count() != 0;
 
@@ -181,47 +183,54 @@ bool DesignQueries::ir_draws_rng(const Ir& ir) {
     return false;
 }
 
+void DesignQueries::build_body_runs() {
+    body_runs_.assign(mod_.function_count(), BodyRun::Called);
+    std::vector<FunctionId> targets;
+    const auto              note = [&](const auto& body) {
+        for (const auto& [edges, run] :
+             { std::pair{ EdgeKind::Strobe | EdgeKind::Monitor, BodyRun::Postponed },
+               std::pair{ EdgeKind::Reactive, BodyRun::Reactive } }) {
+            targets.clear();
+            calls_.callees(body, edges, targets);
+            for (const FunctionId f : targets) {
+                BodyRun& of = body_runs_[static_cast<uint32_t>(f)];
+                assert((of == BodyRun::Called || of == run) && "a body is run one way");
+                of = run;
+            }
+        }
+    };
+    for (uint32_t f = 0; f < mod_.function_count(); ++f) {
+        const auto id = static_cast<FunctionId>(f);
+        if (mod_.function(id).is_fork_child) {
+            body_runs_[f] = BodyRun::Forked;
+        }
+        note(id);
+    }
+    for (const Process& p : mod_.processes()) {
+        note(p);
+    }
+}
+
 // Finds the functions and processes that draw from the RNG, closed over callers, and the
 // functions that need a generator state of their own.
 void DesignQueries::build_rng_fns(bool process_randstate) {
     const size_t      nfn   = mod_.function_count();
     const auto        procs = mod_.processes();
-    // LRM 9.3.2, 18.14.1. Bodies that outlive their caller own and seed their own RNG.
-    std::vector<bool> detached(nfn, false);
     rng_procs_.assign(procs.size(), false);
 
     // LRM 8.26: a virtual call reaches every override, not the static target. MonitorSet is
     // excluded (ramped from main with the fallback state).
     constexpr EdgeKind edges = EdgeKind::Direct | EdgeKind::VirtualAll | EdgeKind::ForkChild | EdgeKind::Pend;
 
-    const auto note_detached = [&](const Ir& ir) {
-        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-            const auto i = static_cast<Index>(k);
-            switch (ir.tag(i)) {
-                case Inst::Tag::StrobePend:
-                case Inst::Tag::ReactivePend:
-                case Inst::Tag::MonitorSet:
-                    detached[static_cast<uint32_t>(ir.extra_data<StrobePendInfo>(ir.payload(i).extra).func)] = true;
-                    break;
-                default:
-                    break;
-            }
-        }
-    };
-
     std::vector<FunctionId> drawers;
     for (uint32_t f = 0; f < nfn; ++f) {
-        const Function& fu = mod_.function(static_cast<FunctionId>(f));
-        detached[f]        = detached[f] || fu.is_fork_child;
-        if (ir_draws_rng(fu.ir)) {
+        if (ir_draws_rng(mod_.function(static_cast<FunctionId>(f)).ir)) {
             drawers.push_back(static_cast<FunctionId>(f));
         }
-        note_detached(fu.ir);
     }
     std::vector<bool>       draws = calls_.reached_by(drawers, edges);
     std::vector<FunctionId> tmp;
     for (size_t k = 0; k < procs.size(); ++k) {
-        note_detached(procs[k].ir);
         if (ir_draws_rng(procs[k].ir)) {
             rng_procs_[k] = true;
             continue;
@@ -236,15 +245,19 @@ void DesignQueries::build_rng_fns(bool process_randstate) {
         std::fill(rng_procs_.begin(), rng_procs_.end(), true);
         for (uint32_t f = 0; f < nfn; ++f) {
             if (mod_.function(static_cast<FunctionId>(f)).is_fork_child) {
-                detached[f] = true;
-                draws[f]    = true;
+                draws[f] = true;
             }
         }
     }
+    // LRM 9.3.2, 18.14.1. Bodies that outlive their caller own and seed their own RNG.
     rng_own_fns_.assign(nfn, false);
     for (uint32_t f = 0; f < nfn; ++f) {
-        rng_own_fns_[f] = detached[f] && draws[f];
+        rng_own_fns_[f] = body_runs_[f] != BodyRun::Called && draws[f];
     }
+}
+
+DesignQueries::BodyRun DesignQueries::body_run(FunctionId id) const {
+    return body_runs_[static_cast<uint32_t>(id)];
 }
 
 bool DesignQueries::fn_owns_rng(FunctionId id) const {
@@ -261,26 +274,62 @@ bool DesignQueries::any_proc_draws_rng() const {
 
 bool DesignQueries::ir_finishes(const Ir& ir) {
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-        if (ir.tag(static_cast<Index>(k)) == Inst::Tag::Finish) {
+        if (stop_of(ir, static_cast<Index>(k)) == Stop::Run) {
             return true;
         }
     }
     return false;
 }
 
-// Which subroutines can reach a $finish.
-void DesignQueries::build_may_finish() {
+// Which subroutines can reach a $finish, which a `kill` or `$exit`, and which act on the
+// thread running them.
+void DesignQueries::build_may_stop() {
     const size_t            nf = mod_.function_count();
-    std::vector<FunctionId> seeds;
+    std::vector<FunctionId> finishing;
+    std::vector<FunctionId> killing;
+    std::vector<FunctionId> own_thread;
     for (size_t f = 0; f < nf; ++f) {
-        const auto id = static_cast<FunctionId>(f);
-        if (ir_finishes(mod_.function(id).ir)) {
-            seeds.push_back(id);
+        const auto id       = static_cast<FunctionId>(f);
+        const Ir&  ir       = mod_.function(id).ir;
+        bool       finishes = false;
+        bool       kills    = false;
+        bool       acts     = false;
+        for (uint32_t k = 0; k < ir.inst_count(); ++k) {
+            const auto                i    = static_cast<Index>(k);
+            const std::optional<Stop> stop = stop_of(ir, i);
+            finishes                       = finishes || stop == Stop::Run;
+            kills                          = kills || stop == Stop::Thread;
+            if (const Inst::Tag t = ir.tag(i); t == Inst::Tag::ProcCtl || t == Inst::Tag::ProcQuery) {
+                const ProcOp op = ir.extra_data<ProcCtlInfo>(ir.payload(i).extra).op;
+                acts            = acts || op == ProcOp::Self || op == ProcOp::DisableFork;
+            }
+        }
+        if (finishes) {
+            finishing.push_back(id);
+        }
+        if (kills) {
+            killing.push_back(id);
+        }
+        if (acts) {
+            own_thread.push_back(id);
         }
     }
-    any_fn_may_finish_ = !seeds.empty();
+    any_fn_may_finish_ = !finishing.empty();
+    any_fn_may_kill_   = !killing.empty();
     // A DPI import's C code can call any export, hence EdgeKind::DpiExport.
-    may_finish_ = calls_.reached_by(seeds, EdgeKind::Calls | EdgeKind::DpiExport);
+    may_finish_ = calls_.reached_by(finishing, EdgeKind::Calls | EdgeKind::DpiExport);
+    may_kill_   = calls_.reached_by(killing, EdgeKind::Calls | EdgeKind::DpiExport);
+    if (!own_thread.empty()) {
+        needs_thread_ = calls_.reached_by(own_thread, EdgeKind::Calls | EdgeKind::DpiExport);
+    }
+}
+
+bool DesignQueries::proc_needs_thread(const Process& p) const {
+    return !needs_thread_.empty() && std::ranges::any_of(calls_.sites(p), [&](const CallSite& site) {
+        return intersects(site.kind, EdgeKind::Calls) && std::ranges::any_of(calls_.targets(site), [&](FunctionId f) {
+                   return needs_thread_[static_cast<uint32_t>(f)];
+               });
+    });
 }
 
 size_t DesignQueries::fork_child_count() const {
@@ -317,10 +366,18 @@ DesignQueries::BodyActivations DesignQueries::body_activations() const {
                     edges.push_back({ from, static_cast<uint32_t>(ir.extra_data<CallInfo>(p.extra).func) });
                     break;
                 case Inst::Tag::TaskCallVirtual:
-                case Inst::Tag::CallVirtual:
-                    edges.push_back({ from, static_cast<uint32_t>(ir.extra_data<VirtualCallInfo>(p.extra).func) });
+                case Inst::Tag::CallVirtual: {
+                    const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(p.extra);
+                    if (vci.via_handle()) {
+                        for (const FunctionId f : mod_.vif_methods[vci.slot]) {
+                            edges.push_back({ from, static_cast<uint32_t>(f) });
+                        }
+                        break;
+                    }
+                    edges.push_back({ from, static_cast<uint32_t>(vci.func) });
                     imprecise = true;
                     break;
+                }
                 case Inst::Tag::Fork: {
                     // Only `join` waits for its children, so only its children are bounded.
                     const auto& info = ir.extra_data<ForkInfo>(p.extra);
@@ -430,9 +487,18 @@ bool DesignQueries::ir_may_hold_gc_ref(const Ir& ir) {
             case Inst::Tag::HandleDeref:
             case Inst::Tag::ClassIsA:
             case Inst::Tag::ClassImplements:
-            case Inst::Tag::CallVirtual:
-            case Inst::Tag::TaskCallVirtual:
                 return true;
+            case Inst::Tag::CallVirtual:
+            case Inst::Tag::TaskCallVirtual: {
+                // A dispatch can pick a class method, whose `this` is a handle. A call through
+                // an interface handle passes none, and hands one on only as its result.
+                const VirtualCallInfo vci = ir.extra_data<VirtualCallInfo>(p.extra);
+                const Ref             ret = mod_.function(vci.func).return_type;
+                if (!vci.via_handle() || (ret != mod_.pool.void_type && reaches_class_handle(ret))) {
+                    return true;
+                }
+                break;
+            }
             case Inst::Tag::Signal:
                 if (reaches_class_handle(mod_.signal(p.signal).type)) {
                     return true;

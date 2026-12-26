@@ -1,0 +1,31 @@
+diff --git a/source/ast/expressions/CallExpression.cpp b/source/ast/expressions/CallExpression.cpp
+index 61e5857..14dcc69 100644
+--- a/source/ast/expressions/CallExpression.cpp
++++ b/source/ast/expressions/CallExpression.cpp
+@@ -209,11 +209,13 @@ bool CallExpression::bindArgs(const ArgumentListSyntax* argSyntax,
+             return false;
+     }
+ 
+-    // LRM 35.6: arguments can be bound by name if all formal arguments are named. A DPI import
+-    // declares its formals unnamed, so a call of one cannot bind any argument by name.
++    // LRM 35.6: arguments of an imported function can be bound by name if all its formal arguments
++    // are named. Any other prototype can leave names out and still have named arguments (13.5.4).
+     if (!namedArgs.empty()) {
+         for (auto formal : formalArgs) {
+-            if (formal->name.empty()) {
++            auto parent = formal->getParentScope();
++            auto sub = parent ? parent->asSymbol().as_if<SubroutineSymbol>() : nullptr;
++            if (formal->name.empty() && sub && sub->flags.has(MethodFlags::DPIImport)) {
+                 context.addDiag(diag::NamedArgWithUnnamedFormal, range) << symbolName;
+                 return false;
+             }
+@@ -276,6 +278,9 @@ bool CallExpression::bindArgs(const ArgumentListSyntax* argSyntax,
+                     bad = true;
+                     break;
+                 }
++                else if (formal->name.empty()) {
++                    context.addDiag(diag::NamedArgWithUnnamedFormal, range) << symbolName;
++                }
+                 else {
+                     context.addDiag(diag::UnconnectedArg, range) << formal->name;
+                 }

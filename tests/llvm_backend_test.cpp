@@ -31,6 +31,7 @@
 #include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Subprocess.h"
 #include "ir/Builder.h"
 #include "ir/Codegen.h"
 #include "ir/Jit.h"
@@ -939,6 +940,28 @@ TEST_CASE("$finish with a diagnostic-level argument passes the level through") {
     CHECK(ir.find(", i32 2)") != std::string::npos);
 }
 
+// LRM Table 20-1: the level of $finish and $stop is read at run time when it is not a
+// constant. 0 prints nothing, 2 adds the resource line, and any other value, x included,
+// takes 1 (docs/LRM_NOTES.md, note 248).
+TEST_CASE("$finish and $stop read a run-time level: 0 prints nothing, 2 adds statistics, others take 1") {
+    const auto finish_err = [](std::string_view decl, std::string_view arg) {
+        return run_capture_stderr("module m; " + std::string(decl) + " initial #1 $finish(" + std::string(arg) +
+                                  "); endmodule");
+    };
+    CHECK(finish_err("int lv = 0;", "lv").empty());
+    CHECK(finish_err("int lv = 1;", "lv - 1").empty());
+    CHECK(finish_err("int lv = 1;", "lv").find("$finish called at 1 s\n") != std::string::npos);
+    CHECK(finish_err("int lv = 1;", "lv").find("Memory:") == std::string::npos);
+    CHECK(finish_err("int lv = 1;", "lv + 1").find("$finish called at 1 s\n  Memory: ") != std::string::npos);
+    CHECK(finish_err("int lv = 1;", "lv + 2").find("$finish called at 1 s\n") != std::string::npos);
+    CHECK(finish_err("int lv = 1;", "lv + 2").find("Memory:") == std::string::npos);
+    CHECK(finish_err("logic [1:0] lv = 2'bx0;", "lv").find("$finish called at 1 s\n") != std::string::npos);
+    CHECK(finish_err("logic [1:0] lv = 2'bx0;", "lv").find("Memory:") == std::string::npos);
+    CHECK(run_capture_stderr("module m; int lv = 0; initial #1 $stop(lv); endmodule").empty());
+    CHECK(run_capture_stderr("module m; int lv = 1; initial #1 $stop(lv); endmodule").find("$stop called at 1 s\n") !=
+          std::string::npos);
+}
+
 // LRM §20.2 / Table 20-1: the default $finish (level 1) prints "simulation time
 // and location" — verified vs iverilog, which prints a banner with the time and
 // file:line. Clotho routes it to stderr (a diagnostic), so the design's stdout
@@ -1114,8 +1137,9 @@ TEST_CASE("$printtimescale reports the unitless base when the design sets no tim
 
 // $unit and $root are the two non-instance scopes the argument accepts (LRM
 // §20.4). The compilation unit carries the timeunit/timeprecision declared at
-// file scope; $root declares none of its own, so it reports the unitless base.
-// iverilog rejects both forms, so the text follows Clotho's own shape.
+// file scope. $root reports the global precision, the smallest timeprecision of the design, as its
+// unit and precision (LRM 3.14.3, 20.4.2); the module here inherits $unit's 1ps. iverilog rejects
+// both forms, so the text follows Clotho's own shape.
 TEST_CASE("$printtimescale names the $unit and $root scopes") {
     const std::string out = run_capture(R"(timeunit 1ns;
         timeprecision 1ps;
@@ -1128,7 +1152,32 @@ TEST_CASE("$printtimescale names the $unit and $root scopes") {
     )");
 
     CHECK(out == "Time scale of ($unit) is 1ns / 1ps\n"
-                 "Time scale of ($root) is 1s / 1s\n");
+                 "Time scale of ($root) is 1ps / 1ps\n");
+}
+
+// $root shows the simulation time unit, which is the global time precision, as both the unit and
+// the precision (LRM 20.4.2, 3.14.3). The precision is the smallest of the design's, whichever
+// module it comes from, and it may be a 1, 10 or 100 multiple of its unit.
+TEST_CASE("$printtimescale($root) shows the global precision as unit and precision") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module top;
+            initial $printtimescale($root);
+        endmodule
+    )") == "Time scale of ($root) is 1ps / 1ps\n");
+    CHECK(run_capture(R"(`timescale 1ns / 100ps
+        module top;
+            initial $printtimescale($root);
+        endmodule
+    )") == "Time scale of ($root) is 100ps / 100ps\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ns
+        module top;
+            leaf u ();
+            initial $printtimescale($root);
+        endmodule
+        `timescale 1us / 10ps
+        module leaf;
+        endmodule
+    )") == "Time scale of ($root) is 10ps / 10ps\n");
 }
 
 // A `timescale directive does not set `$unit`'s time scale (LRM 3.14.2.3), so a
@@ -1273,6 +1322,95 @@ TEST_CASE("%t of a negative operand prints its sign in a constant and in a runti
 
 // LRM 21.2.1.3 gives the display rules for an unknown or high-impedance value only
 // for %d, %h/%x/%o and %b, and says nothing for %t (docs/LRM_NOTES.md, note 41). A
+// LRM Table 20-3, 3.14.3, 20.4.3: constant $sformatf("%t", ...) uses the global time
+// precision, width 20 (unless overridden), 0 fractional digits, and rounds once ties away from zero.
+TEST_CASE("constant $sformatf %t uses scope unit and global precision") {
+    const std::string out = run_capture(R"(
+        `timescale 1ns/1ps
+        module t;
+          localparam string C = $sformatf("%t", 1.0625);
+          localparam string CN = $sformatf("%0t", -1.0625);
+          localparam string CZ = $sformatf("%0t", -0.0004);
+          localparam string CL = $sformatf("%-8t", 2);
+          localparam string CI = $sformatf("%0t", -5);
+          localparam string CU = $sformatf("%0t", 4'hf);
+          localparam string CX = $sformatf("%0t", 4'bxxxx);
+          localparam string CPX = $sformatf("%0t", 4'b1x01);
+          localparam string CPZ = $sformatf("%0t", 4'b1z01);
+          localparam string CO = $sformatf("%0t", 64'h8000_0000_0000_0000);
+          localparam string CS = $sformatf("%0t", 64'sh8000_0000_0000_0000);
+          initial begin
+            $display("[%s]", C);
+            $display("[%t]", 1.0625);
+            $display("[%s] [%0t]", CN, -1.0625);
+            $display("[%s] [%0t]", CZ, -0.0004);
+            $display("[%s] [%-8t]", CL, 2);
+            $display("[%s] [%0t]", CI, -5);
+            $display("[%s] [%0t]", CU, 4'hf);
+            $display("[%s] [%0t]", CX, 4'bxxxx);
+            $display("[%s] [%0t]", CPX, 4'b1x01);
+            $display("[%s] [%0t]", CPZ, 4'b1z01);
+            $display("[%s] [%0t]", CO, 64'h8000_0000_0000_0000);
+            $display("[%s] [%0t]", CS, 64'sh8000_0000_0000_0000);
+          end
+        endmodule
+    )");
+    CHECK(out == "[                1063]\n"
+                 "[                1063]\n"
+                 "[-1063] [-1063]\n"
+                 "[0] [0]\n"
+                 "[2000    ] [2000    ]\n"
+                 "[-5000] [-5000]\n"
+                 "[15000] [15000]\n"
+                 "[x] [x]\n"
+                 "[X] [X]\n"
+                 "[Z] [Z]\n"
+                 "[9223372036854775807000] [9223372036854775807000]\n"
+                 "[-9223372036854775807000] [-9223372036854775807000]\n");
+
+    const std::string wide_scale = run_capture(R"(
+        `timescale 100s/1fs
+        module t;
+          localparam string C = $sformatf("%0t", 93);
+          localparam string CR = $sformatf("%0t", 93.0);
+          initial $display("[%s] [%0t] [%s] [%0t]", C, 93, CR, 93.0);
+        endmodule
+    )");
+    CHECK(wide_scale == "[9300000000000000000] [9300000000000000000] "
+                        "[9300000000000000000] [9300000000000000000]\n");
+
+    const std::string single_round = run_capture(R"(
+        `timescale 1ns/1ps
+        module t;
+          localparam string CT = $sformatf("%0t", 1.0005);
+          initial $display("[%s] [%0t]", CT, 1.0005);
+        endmodule
+    )");
+    CHECK(single_round == "[1000] [1000]\n");
+}
+
+TEST_CASE("constant $sformatf %t uses global precision from another module and unitless mode") {
+    const std::string timed = run_capture(R"(
+        `timescale 1ns/1ns
+        module a;
+          localparam string C = $sformatf("%0t", 1.0625);
+          initial $display("[%s] [%0t]", C, 1.0625);
+        endmodule
+        `timescale 1ns/1ps
+        module b;
+        endmodule
+    )");
+    CHECK(timed == "[1063] [1063]\n");
+
+    const std::string unitless = run_capture(R"(
+        module u;
+          localparam string C = $sformatf("%0t", 2.5);
+          initial $display("[%s] [%0t]", C, 2.5);
+        endmodule
+    )");
+    CHECK(unitless == "[3] [3]\n");
+}
+
 // %t operand with an x or z bit used to print its known bits as a time: x as 0,
 // `8'b0000_1x01` as 9 units. It now prints the one character %d prints for it, `x`
 // when every bit is x, `z` when every bit is z, `X` when some are x, `Z` when some
@@ -1329,14 +1467,238 @@ TEST_CASE("%t of an operand with an x or z bit prints one character, in a consta
                  "[ z ns] [Z ns] [X ns     ]\n");
 }
 
+// A tick count above 2**53 keeps every digit. The renderer used to scale the count as a double,
+// which holds 53 bits, so 2**53 + 1 printed as 2**53. This design has no time scale, so a tick is
+// the display unit, and the text is the count itself (LRM 20.4.3).
+TEST_CASE("%t prints every digit of a tick count above 2**53") {
+    const std::string out = run_capture(R"(
+        module m;
+          time t;
+          string f;
+          initial begin
+            t = 64'd9007199254740993;
+            f = "%0t";
+            $display("%0t %0d", t, t);
+            $display("%s", $sformatf(f, t));
+          end
+        endmodule
+    )");
+    CHECK(out == "9007199254740993 9007199254740993\n"
+                 "9007199254740993\n");
+}
+
+// The same count scaled to a display unit: a time variable holds 9007199254740993 ns, which is
+// 9007199254740993000 ps, under a 1ps tick. Scaling and the three digits shown are exact, so the
+// text is the count with the decimals written out (LRM 20.4.3, 3.14.1).
+TEST_CASE("%t scales a tick count above 2**53 to the display unit exactly") {
+    const std::string out = run_capture(R"(`timescale 1ns/1ps
+        module m;
+          time t;
+          string f;
+          initial #0.001 ;
+          initial begin
+            t = 64'd9007199254740993;
+            f = "%t";
+            $timeformat(-9, 3, " ns", 0);
+            $display("[%t] [%s]", t, $sformatf(f, t));
+          end
+        endmodule
+    )");
+    CHECK(out == "[9007199254740993.000 ns] [9007199254740993.000 ns]\n");
+}
+
+// A tie in the last digit shown rounds away from zero, as a real converted to an integer does
+// (LRM 6.12.1), for a real, a negative real and an integral time, under a constant and a runtime
+// format (docs/LRM_NOTES.md, note 246). The digit that decides is the first one dropped.
+TEST_CASE("%t rounds a tie in the last digit away from zero") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          initial begin
+            $timeformat(-9, 1, " ns", 0);
+            #1.25 $display("%t", $realtime);
+            $display("%t %t", 2.25, -1.25);
+          end
+        endmodule
+    )") == "1.3 ns\n2.3 ns -1.3 ns\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          string f;
+          initial begin
+            f = "%t";
+            $timeformat(-9, 1, " ns", 0);
+            #1.25 $display("[%s]", $sformatf(f, $realtime));
+            $display("[%s]", $sformatf(f, -1.25));
+          end
+        endmodule
+    )") == "[1.3 ns]\n[-1.3 ns]\n");
+    CHECK(run_capture(R"(`timescale 1ps / 1ps
+        module t;
+          time q;
+          initial begin
+            q = 1250;
+            $timeformat(-9, 1, " ns", 0);
+            $display("%t", q);
+            $timeformat(-9, 0, " ns", 0);
+            $display("%t", 2500);
+          end
+        endmodule
+    )") == "1.3 ns\n3 ns\n");
+}
+
+// A real %t operand keeps the digits below the tick: 1.0625 ns under a 1ns tick and 3 digits shows
+// 1.063 ns, a tie rounded away from zero (LRM 20.4.3, docs/LRM_NOTES.md, note 40). The exact binary
+// values here make the tie exact. A 1ns module under a 1ps tick scales the real by its ticks per unit
+// and reaches the same text.
+TEST_CASE("%t of a real keeps the digits below the tick") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          string f;
+          initial begin
+            f = "%t";
+            $timeformat(-9, 3, " ns", 0);
+            $display("%t %t", 1.0625, -1.0625);
+            $display("[%s]", $sformatf(f, 1.0625));
+          end
+        endmodule
+    )") == "1.063 ns -1.063 ns\n[1.063 ns]\n");
+    CHECK(run_capture(R"(`timescale 1ps / 1ps
+        module u;
+        endmodule
+        `timescale 1ns / 1ps
+        module t;
+          initial begin
+            $timeformat(-9, 3, " ns", 0);
+            $display("%t", 1.0625);
+          end
+        endmodule
+    )") == "1.063 ns\n");
+}
+
+// LRM Syntax 20-5: $timeformat takes four arguments or none.
+TEST_CASE("$timeformat rejects wrong argument counts (LRM 20.4.3)") {
+    for (const char* call : { "$timeformat(-9);", "$timeformat(-9, 2);", "$timeformat(-9, 2, \" ns\");" }) {
+        CAPTURE(call);
+        const LowerResult r = lower_text(std::string("module m; initial ") + call + " endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+        CHECK_MESSAGE(r.diagnostic_text().find("four arguments") != std::string::npos, r.diagnostic_text());
+    }
+    {
+        const LowerResult r = lower_text("module m; initial $timeformat(-9, 2, \" ns\", 10, 0); endmodule");
+        CHECK_FALSE(r.ok);
+        CHECK_MESSAGE(r.diagnostic_text().find("too many arguments") != std::string::npos, r.diagnostic_text());
+    }
+    CHECK(run_capture(R"(
+        `timescale 1ns/1ns
+        module m;
+            initial begin
+                $timeformat(-9, 1, " ns", 0);
+                #5 $display("%t", $realtime);
+                $timeformat;
+                $display("[%0t]", $realtime);
+            end
+        endmodule
+    )") == "5.0 ns\n[5]\n");
+}
+
+// LRM 20.4.3: the units number "shall be integers in the range from 2 to -15", and a precision number
+// below 0 is an error too (docs/LRM_NOTES.md, note 246). Out of range, the call reports an error at run
+// time and changes nothing: the format set before it stays, and the run goes on. The units bounds
+// themselves are legal.
+TEST_CASE("$timeformat with a units or precision number out of range reports an error and changes nothing") {
+    const test::DesignRun run = test::run_design_captured(R"(`timescale 1ns/1ps
+        module m;
+          initial begin
+            $timeformat(-9, 3, " ns", 0);
+            $timeformat(-400, 2, "x", 5);
+            $display("%t", 2);
+            $timeformat(5, 2, "x", 5);
+            $timeformat(-9, -1, "x", 5);
+            $display("%t", 2);
+          end
+        endmodule
+    )");
+    CHECK(run.out == "2.000 ns\n2.000 ns\n");
+    CHECK(run.err.find("$timeformat: units or precision number out of range") != std::string::npos);
+    CHECK(test::run_design_captured(R"(`timescale 1ns/1ps
+        module m;
+          initial begin
+            $timeformat(2, 0, "x", 0);
+            $display("%t", 2);
+            $timeformat(-15, 0, "x", 0);
+            $display("%t", 2);
+          end
+        endmodule
+    )")
+            .out == "0x\n2000000x\n");
+}
+
+// LRM 3.14.3: the global time precision is the smallest of all the timescale directives in the design,
+// whether or not an element follows each one, and of the timeprecision and timeunit declarations. The
+// default %t unit is that precision (Table 20-3). Each design below has a 1ps precision that only a
+// directive or a package declaration gives, and no element uses it.
+TEST_CASE("the global precision counts a timescale that no element follows (LRM 3.14.3)") {
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+`timescale 1ns / 1ns
+module t;
+  initial #1 $display("%0t", $time);
+endmodule
+)") == "1000\n");
+    CHECK(run_capture(R"(package p;
+  timeunit 1ns;
+  timeprecision 1ps;
+endpackage
+`timescale 1ns / 1ns
+module t;
+  initial #1 $display("%0t", $time);
+endmodule
+)") == "1000\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ns
+module t;
+  initial #1 $display("%0t", $time);
+endmodule
+)") == "1\n");
+}
+
+// LRM 20.4.1: $timeunit and $timeprecision return the exponent of the time unit and of the precision of
+// the scope they name, the current scope without an argument, $unit, or, for $root, the global precision
+// (LRM 3.14.3). The example is the one in LRM 20.4.1; its results are the ones the LRM gives.
+TEST_CASE("$timeunit and $timeprecision follow LRM 20.4.1 for every argument form") {
+    CHECK(run_capture(R"(timeunit 100ps / 10fs;
+        module a_dat;
+           timeunit 1ms / 1us;
+           initial begin
+              $display("Simulation time unit: %0d, precision: %0d", $timeunit($root), $timeprecision($root));
+              $display("Compilation time unit: %0d, precision: %0d", $timeunit($unit), $timeprecision($unit));
+              $display("a_dat time unit: %0d, precision: %0d", $timeunit, $timeprecision);
+              $display("b_dat.c1 time unit: %0d, precision: %0d", $timeunit(b_dat.c1), $timeprecision(b_dat.c1));
+           end
+        endmodule
+        `timescale 10 fs / 1 fs
+        module b_dat;
+           c_dat c1 ();
+        endmodule
+        `timescale 1 ns / 1 ns
+        module c_dat;
+        endmodule
+    )") == "Simulation time unit: -15, precision: -15\n"
+           "Compilation time unit: -10, precision: -14\n"
+           "a_dat time unit: -3, precision: -6\n"
+           "b_dat.c1 time unit: -9, precision: -9\n");
+    CHECK(run_capture(R"(`timescale 1ns / 1ps
+        module t;
+          initial $display("%0d %0d", $timeunit, $timeprecision);
+        endmodule
+    )") == "-9 -12\n");
+}
+
 // A %t time whose tick count does not fit 64 bits cannot be shown exactly, and the
 // LRM does not say what it means (docs/LRM_NOTES.md, note 40). A constant-format
 // real saturated (26cd52aa), but an integral operand wrapped: 2**61 ns over a 1ps
 // tick is 2**61 * 1000 ticks, whose low 64 bits are 0, so it printed 0, as did
 // every 128-bit operand whose low word is 0, and a runtime format wrapped a huge
 // real into a meaningless count where the constant one saturated. Every kind now
-// prints the largest count of its sign, 2**63 - 1 ticks, which the renderer shows
-// as 9223372036854775808 (the nearest double), and a count in range is exact.
+// prints the largest count of its sign, 2**63 - 1 ticks, and a count in range is exact.
 // Oracle: the in-range lines are iverilog 13's text; for the saturated ones it
 // prints the exact, unbounded count, so those expectations are the decision.
 // `fine` pins the design tick to 1ps under m's 1ns unit.
@@ -1377,16 +1739,16 @@ TEST_CASE("%t of a time beyond 2**63 ticks saturates in a constant and in a runt
           end
         endmodule
     )");
-    CHECK(out == "2**61 unsigned   [9223372036854775808] [9223372036854775808]\n"
-                 "-2**61 signed    [-9223372036854775808] [-9223372036854775808]\n"
-                 "2**64 wide       [9223372036854775808] [9223372036854775808]\n"
-                 "-2**100 wide     [-9223372036854775808] [-9223372036854775808]\n"
+    CHECK(out == "2**61 unsigned   [9223372036854775807] [9223372036854775807]\n"
+                 "-2**61 signed    [-9223372036854775807] [-9223372036854775807]\n"
+                 "2**64 wide       [9223372036854775807] [9223372036854775807]\n"
+                 "-2**100 wide     [-9223372036854775807] [-9223372036854775807]\n"
                  "5 wide           [5000] [5000]\n"
                  "-5 wide          [-5000] [-5000]\n"
                  "9e12 unsigned    [9000000000000000] [9000000000000000]\n"
                  "int max          [2147483647000] [2147483647000]\n"
-                 "real 1e30        [9223372036854775808] [9223372036854775808]\n"
-                 "real -1e30       [-9223372036854775808] [-9223372036854775808]\n");
+                 "real 1e30        [9223372036854775807] [9223372036854775807]\n"
+                 "real -1e30       [-9223372036854775807] [-9223372036854775807]\n");
 }
 
 TEST_CASE("repeated instantiation emits distinct process symbols") {
@@ -1671,6 +2033,53 @@ TEST_CASE("$random yields the deterministic signed-32 stream") {
           "1189058957\n"
           "-1295874971\n"
           "-1992863214\n");
+}
+
+// Annex N's C code converts a real draw to a 32-bit integer, and a draw over a range that
+// ends near the largest one can exceed it. This seed's first draw does, in each of the
+// three branches of rtl_dist_uniform.
+TEST_CASE("a seeded draw above the largest integer gives the largest integer") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer s1 = -1271221770, s2 = -1271221770, s3 = -1271221770, s4 = -1271221770;
+            initial
+                $display("%0d %0d %0d %0d", $random(s1), $dist_uniform(s2, -2147483647, 2147483647),
+                         $dist_uniform(s3, 0, 2147483647),
+                         $dist_uniform(s4, -2147483647 - 1, 2147483646));
+        endmodule
+    )");
+    CHECK(out == "2147483647 2147483647 2147483647 2147483646\n");
+}
+
+// The other distribution functions round a real to the nearest integer, and saturate
+// too. $dist_erlang's product of 800 draws underflows to 0, whose logarithm is
+// infinite, and a mean of 0 then gives no number at all.
+TEST_CASE("a $dist_ result outside the integers saturates") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer a = 1, b = 1, c = 1, d = 1, e = 1;
+            initial
+                $display("%0d %0d %0d %0d %0d", $dist_erlang(a, 800, 100), $dist_erlang(b, 800, -100),
+                         $dist_erlang(c, 800, 0), $dist_normal(d, 2147483647, 1000000),
+                         $dist_normal(e, -2147483647, -1000000));
+        endmodule
+    )");
+    CHECK(out == "2147483647 -2147483648 0 2147483647 -2147483648\n");
+}
+
+// The unseeded stream makes the same conversion. Its draw 3378266 is the first that
+// exceeds the largest integer.
+TEST_CASE("an unseeded $random above the largest integer gives the largest integer") {
+    const std::string out = run_capture(R"(
+        module top;
+            integer v;
+            initial begin
+                repeat (3378265) v = $random;
+                $display("%0d", $random);
+            end
+        endmodule
+    )");
+    CHECK(out == "2147483647\n");
 }
 
 // The unseeded global $random stream restarts from power-on for EVERY design, not
@@ -1978,6 +2387,8 @@ TEST_CASE("large memory uses element-addressed access, not array-width integers"
 }
 
 // -- Unpacked array nonblocking writes (synchronous memories, phase 2) --
+
+std::string read_file(const char* path);
 
 // Write `text` to `path` for a $readmem test, replacing any existing file.
 // Binary: a text-mode stream rewrites \n as \r\n on Windows, and these fixtures
@@ -2813,6 +3224,218 @@ TEST_CASE("$readmem with a start or finish outside a whole memory loads nothing"
     std::remove("clotho_readmem_wm_test.hex");
 }
 
+// LRM 21.5: the task reads the array, and an existing file is overwritten. A slice or row without
+// storage reads as x (7.4.5, Table 7-1), an absent container as empty; neither creates an entry.
+// A start or finish outside the array, or unknown, is an error that leaves the file alone.
+TEST_CASE("$writemem writes what a read of its array gives") {
+    const std::string                         design  = R"(
+        module m;
+            logic [7:0] d [];
+            logic [7:0] mem [0:3] = '{8'h10, 8'h11, 8'h12, 8'h13};
+            logic [7:0] rows [0:1][0:1] = '{default: 8'h07};
+            logic [7:0] nest [int][2];
+            int         queues [int][$];
+            string      name = "clotho_writemem_slice.hex";
+            logic [8*23-1:0] packed_name = "clotho_writemem_row.hex";
+            int at = 1, r = 5;
+            logic [3:0] unknown = 'x;
+            initial begin
+                $writememh("clotho_writemem_empty.hex", d);
+                $writememh("clotho_writemem_entry.hex", queues[5]);
+                $writememh(name, mem[at -: 3]);
+                $writememh("clotho_writemem_base.hex", mem[unknown +: 2]);
+                $writememh(packed_name, rows[r]);
+                $writememh("clotho_writemem_absent.hex", nest[5]);
+                $writememh("clotho_writemem_kept.hex", mem, 0, 4);
+                $writememh("clotho_writemem_kept.hex", mem, unknown);
+                $writememh("clotho_writemem_kept.hex", rows[r], 2);
+                $writememh("clotho_writemem_kept.hex", d, 0);
+                $writememh("clotho_writemem_kept.hex", mem[1:3], 0);
+                $writememh("clotho_writemem_kept.hex", mem[1:3], 1, 4);
+                $writememh("/nonexistent/clotho.hex", mem);
+                $display("%0d %0d", nest.num(), queues.num());
+            end
+        endmodule
+    )";
+    const std::pair<const char*, const char*> files[] = {
+        { "clotho_writemem_empty.hex", "" },
+        { "clotho_writemem_entry.hex", "" },
+        { "clotho_writemem_slice.hex", "xx\n10\n11\n" },
+        { "clotho_writemem_base.hex", "xx\nxx\n" },
+        { "clotho_writemem_row.hex", "xx\nxx\n" },
+        { "clotho_writemem_absent.hex", "xx\nxx\n" },
+        { "clotho_writemem_kept.hex", "stale\n" },
+    };
+    for (const auto& [path, text] : files) {
+        write_file(path, "stale\n");
+    }
+    CHECK(run_capture(design) == "0 0\n");
+    for (const auto& [path, text] : files) {
+        CAPTURE(std::string_view(path));
+        CHECK(read_file(path) == text);
+    }
+    const std::string err = run_capture_stderr(design);
+    CHECK(err.find("$writememh: finish address 4 is outside the memory range [0:3]") != std::string::npos);
+    CHECK(err.find("$writememh: start address 0 is outside the slice range [1:3]") != std::string::npos);
+    CHECK(err.find("$writememh: finish address 4 is outside the slice range [1:3]") != std::string::npos);
+    CHECK(err.find("$writememh: the start or finish address has an x or z bit") != std::string::npos);
+    CHECK(err.find("$writememh: start address 2 is outside the memory range [0:1]") != std::string::npos);
+    CHECK(err.find("$writememh: cannot open file '/nonexistent/clotho.hex'") != std::string::npos);
+    for (const auto& [path, text] : files) {
+        std::remove(path);
+    }
+}
+
+// The addresses of a load bound a write of the same call: in both orders, of rows, of a slice and
+// of an associative array, whose `@` addresses are hexadecimal for $writememb too (LRM 21.4).
+TEST_CASE("$writemem with addresses loads back through $readmem") {
+    CHECK(run_capture(R"(
+        module m;
+            class C; logic [4:0] w [0:1]; endclass
+            logic [7:0] rows [0:3][0:1], rows_back [0:3][0:1];
+            logic [7:0] mem [0:4] = '{8'h00, 8'h11, 8'h22, 8'h33, 8'h44};
+            logic [7:0] back [0:4] = '{default: 8'hee};
+            logic [7:0] aa [int], aa_back [int];
+            C c, c2;
+            initial begin
+                foreach (rows[i, j]) rows[i][j] = 8'(16 * i + j);
+                $writememh("clotho_writemem_rt.hex", rows, 2, 1);
+                $readmemh("clotho_writemem_rt.hex", rows_back, 2, 1);
+                $display("%h %h %h %h", rows_back[0][0], rows_back[1][1], rows_back[2][0], rows_back[3][0]);
+                $writememh("clotho_writemem_rt.hex", mem[1:3], 2, 3);
+                $readmemh("clotho_writemem_rt.hex", back[1:3], 2, 3);
+                $display("%h %h %h %h %h", back[0], back[1], back[2], back[3], back[4]);
+                aa[1] = 1; aa[5] = 5; aa[26] = 26;
+                $writememb("clotho_writemem_rt.bin", aa, 26, 5);
+                $readmemb("clotho_writemem_rt.bin", aa_back, 26, 5);
+                foreach (aa_back[i]) $display("%0d %0d", i, aa_back[i]);
+                c = new; c2 = new;
+                c.w = '{5'bz0101, 5'bx0101};
+                $writememh("clotho_writemem_rt.hex", c.w);
+                $readmemh("clotho_writemem_rt.hex", c2.w);
+                $display("%b %b", c2.w[0], c2.w[1]);
+            end
+        endmodule
+    )") == "xx 11 20 xx\nee ee 22 33 ee\n5 5\n26 26\nz0101 x0101\n");
+    std::remove("clotho_writemem_rt.hex");
+    std::remove("clotho_writemem_rt.bin");
+}
+
+// The addresses of an unsigned index order as unsigned numbers, and one its type lacks is an error.
+TEST_CASE("$writemem orders the addresses of an associative array as its index does") {
+    write_file("clotho_writemem_kept.hex", "stale\n");
+    const std::string err = run_capture_stderr(R"(
+        module m;
+            logic [7:0] a [bit [63:0]], by [byte], w [bit [31:0]];
+            initial begin
+                a[64'h1000] = 8'h11;
+                a[64'hffff_ffff_8000_0000] = 8'h22;
+                $writememh("clotho_writemem_high.hex", a, 64'h2000, 64'hffff_ffff_ffff_ffff);
+                by[1] = 1;
+                $writememh("clotho_writemem_kept.hex", by, 300);
+                $writememh("clotho_writemem_kept.hex", w, 64'hffff_ffff_ffff_fff0);
+            end
+        endmodule
+    )");
+    CHECK(read_file("clotho_writemem_high.hex") == "@ffffffff80000000\n22\n");
+    CHECK(read_file("clotho_writemem_kept.hex") == "stale\n");
+    CHECK(err.find("$writememh: start address 300 is outside the index type of the array") != std::string::npos);
+    CHECK(err.find("start address 18446744073709551600 is outside the index type") != std::string::npos);
+    std::remove("clotho_writemem_high.hex");
+    std::remove("clotho_writemem_kept.hex");
+}
+
+// A queue slice is clipped to the queue (LRM 7.10.1), unlike a slice of a fixed array, and a digit
+// with only some bits unknown is written as %h shows it (21.2.1.3). The task reads its array, so a
+// net array, a parameter and a memory another process drives are all legal.
+TEST_CASE("$writemem writes a clipped queue slice and arrays that nothing may assign") {
+    CHECK(run_capture(R"(
+        module m;
+            logic [7:0] q [$] = '{8'h11, 8'h22, 8'h33};
+            localparam logic [3:0] P [0:1] = '{4'b1x0z, 4'h2};
+            wire [3:0] net [0:1];
+            assign net[0] = 4'h3, net[1] = 4'h4;
+            task automatic show();
+                int fd;
+                string line;
+                fd = $fopen("clotho_writemem_q.hex", "r");
+                while ($fgets(line, fd) != 0) $write("%s", line);
+                $fclose(fd);
+                $display("-");
+            endtask
+            initial begin
+                #1;
+                $writememh("clotho_writemem_q.hex", q[1:5]);
+                show();
+                $writememh("clotho_writemem_q.hex", q[2:1]);
+                show();
+                $writememh("clotho_writemem_q.hex", P);
+                show();
+                $writememh("clotho_writemem_q.hex", net);
+                show();
+            end
+        endmodule
+    )") == "22\n33\n-\n-\nX\n2\n-\n3\n4\n-\n");
+    std::remove("clotho_writemem_q.hex");
+}
+
+// $writemem takes the arrays $readmem does (LRM 21.5, 7.4.3).
+TEST_CASE("$writemem rejects a packed variable and an array of reals") {
+    CHECK_FALSE(lower_text(R"(module m; logic [7:0] v; initial $writememh("f", v); endmodule)").ok);
+    CHECK_FALSE(lower_text(R"(module m; real r [0:1]; initial $writememh("f", r); endmodule)").ok);
+}
+
+// An address is judged as the whole argument, with its own width and sign: cut to 64 bits it
+// would select other words.
+TEST_CASE("$writemem rejects an address that 64 bits do not hold") {
+    write_file("clotho_writemem_kept.hex", "stale\n");
+    const std::string err = run_capture_stderr(R"(
+        module m;
+            logic [7:0] mem [0:3], n [-2:2];
+            logic [7:0] a [bit [71:0]], s [bit signed [71:0]];
+            initial begin
+                $writememh("clotho_writemem_kept.hex", mem, 65'h1_0000_0000_0000_0001);
+                $writememh("clotho_writemem_kept.hex", mem, 2.0**65);
+                $writememh("clotho_writemem_kept.hex", mem, $bitstoreal(64'h7ff8_0000_0000_0000));
+                $writememh("clotho_writemem_kept.hex", n, 64'hffff_ffff_ffff_ffff);
+                $writememh("clotho_writemem_kept.hex", mem, {1'bx, 64'h2});
+                a[1] = 1;
+                $writememh("clotho_writemem_kept.hex", a, 0, 72'h10_0000_0000_0000_0001);
+                s[72'h80_0000_0000_0000_0000] = 9;
+                s[4] = 4;
+                $writememh("clotho_writemem_high.hex", s, 0);
+            end
+        endmodule
+    )");
+    CHECK(read_file("clotho_writemem_kept.hex") == "stale\n");
+    CHECK(read_file("clotho_writemem_high.hex") == "@4\n04\n");
+    CHECK(count_substr(err, "has an x or z bit or is outside the addresses of the array") == 6);
+    CHECK(err.find("has no 64-bit address") == std::string::npos);
+    std::remove("clotho_writemem_kept.hex");
+    std::remove("clotho_writemem_high.hex");
+}
+
+// Clotho's `@` addresses are 64-bit numbers (#973): an index without one is warned of and left
+// out rather than written as another.
+TEST_CASE("$writemem warns of an associative index that no address holds") {
+    const std::string design = R"(
+        module m;
+            logic [7:0] a [bit signed [71:0]], b [bit signed [71:0]];
+            initial begin
+                a[-1] = 8'h5a;
+                a[72'h10_0000_0000_0000_0000] = 8'h07;
+                $writememh("clotho_writemem_wide.hex", a);
+                $readmemh("clotho_writemem_wide.hex", b);
+                $display("%0d %h", b.num(), b[-1]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(design) == "1 5a\n");
+    const std::string err = run_capture_stderr(design);
+    CHECK(err.find("$writememh: an index of the array has no 64-bit address") != std::string::npos);
+    std::remove("clotho_writemem_wide.hex");
+}
+
 // A warning "shall be issued if the number of data words in the file differs from the number
 // of words in the range implied by the start through finish addresses and no address
 // specifications appear within the data file" (LRM 21.4). Oracle: iverilog 13 warns in the same
@@ -2929,6 +3552,142 @@ TEST_CASE("$readmemh into an associative array addresses the values of its index
     CHECK(count_substr(err, "error:") == 1);
     for (int k = 1; k <= 4; ++k) {
         std::remove(("clotho_readmem_at" + std::to_string(k) + ".hex").c_str());
+    }
+}
+
+// Unsigned 64-bit associative indices order as unsigned numbers (LRM 21.4, 21.4.1),
+// zero-extend into wider unsigned indices, and stop at UINT64_MAX without wrapping.
+TEST_CASE("memory loads handle unsigned 64-bit associative addresses above 2^63-1") {
+    write_file("clotho_readmem_u64_1.hex", "11 22 33\n");
+    write_file("clotho_readmem_u64_2.hex", "@8000000000000000 aa\n@ffffffffffffffff bb\n");
+    write_file("clotho_fread_u64.bin", "\x41\x42\x43");
+    std::string design = R"(
+        module m;
+            logic [7:0] a [bit [63:0]], d [bit [63:0]], rt [bit [63:0]], w [bit [127:0]];
+            logic [7:0] fa [bit [63:0]];
+            integer fd, rc;
+            initial begin
+                $readmemh("@U1@", a, 5, 64'hffff_ffff_ffff_ffff);
+                $display("up %0d %h %h %h", a.num(), a[5], a[6], a[7]);
+                $readmemh("@U1@", d, 64'hffff_ffff_ffff_ffff, 5);
+                $display("down %0d %h %h %h",
+                          d.num(),
+                          d[64'hffff_ffff_ffff_ffff],
+                          d[64'hffff_ffff_ffff_fffe],
+                          d[64'hffff_ffff_ffff_fffd]);
+                $readmemh("@U2@", a);
+                $display("at %h %h", a[64'h8000_0000_0000_0000], a[64'hffff_ffff_ffff_ffff]);
+                $writememh("clotho_readmem_u64_rt.hex", a, 64'h8000_0000_0000_0000, 64'hffff_ffff_ffff_ffff);
+                $readmemh("clotho_readmem_u64_rt.hex", rt);
+                $display("rt %0d %h %h", rt.num(), rt[64'h8000_0000_0000_0000], rt[64'hffff_ffff_ffff_ffff]);
+                $readmemh("@U2@", w);
+                $display("wide %0d %h", w.num(), w[128'h0000_0000_0000_0000_8000_0000_0000_0000]);
+                $readmemh("@U1@", fa, 64'hffff_ffff_ffff_fffe);
+                $display("cap %0d %h %h", fa.num(), fa[64'hffff_ffff_ffff_fffe], fa[64'hffff_ffff_ffff_ffff]);
+                fa.delete();
+                fd = $fopen("@FB@", "rb");
+                rc = $fread(fa, fd, 64'hffff_ffff_ffff_fffe);
+                $display("fread %0d %0d %h %h next=%h",
+                         rc,
+                         fa.num(),
+                         fa[64'hffff_ffff_ffff_fffe],
+                         fa[64'hffff_ffff_ffff_ffff],
+                         $fgetc(fd));
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    design = with_path(design, "@U1@", "clotho_readmem_u64_1.hex");
+    design = with_path(design, "@U2@", "clotho_readmem_u64_2.hex");
+    design = with_path(design, "@FB@", "clotho_fread_u64.bin");
+    CHECK(run_capture(design) == "up 3 11 22 33\n"
+                                 "down 3 11 22 33\n"
+                                 "at aa bb\n"
+                                 "rt 2 aa bb\n"
+                                 "wide 2 aa\n"
+                                 "cap 2 11 22\n"
+                                 "fread 2 2 41 42 next=00000043\n");
+    std::remove("clotho_readmem_u64_1.hex");
+    std::remove("clotho_readmem_u64_2.hex");
+    std::remove("clotho_readmem_u64_rt.hex");
+    std::remove("clotho_fread_u64.bin");
+}
+
+// LRM 21.4.1: diagnostics for an unsigned associative index format addresses and ranges as unsigned.
+TEST_CASE("$readmemh reports unsigned associative addresses with unsigned formatting") {
+    write_file("clotho_readmem_u64_diag1.hex", "@ffffffffffffffff 1 @5 6\n");
+    write_file("clotho_readmem_u64_diag2.hex", "11 22 33\n");
+    std::string design = R"(
+        module m;
+            logic [7:0] lu [longint unsigned];
+            logic [7:0] ls [longint];
+            initial begin
+                $readmemh("@D1@", lu);
+                $display("%0d", lu.num());
+                $readmemh("@D1@", lu, 5, 10);
+                $readmemh("@D2@", lu, 64'hffff_ffff_ffff_fffe);
+                $readmemh("@D1@", ls, 5, 10);
+            end
+        endmodule
+    )";
+    design = with_path(design, "@D1@", "clotho_readmem_u64_diag1.hex");
+    design = with_path(design, "@D2@", "clotho_readmem_u64_diag2.hex");
+    CHECK(run_capture(design) == "2\n");
+    const std::string err = run_capture_stderr(design);
+    CHECK(err.find("error: $readmemh: address 18446744073709551615 in 'clotho_readmem_u64_diag1.hex' is outside the "
+                   "address range [5:10] of the load") != std::string::npos);
+    CHECK(err.find("warning: $readmemh: 'clotho_readmem_u64_diag2.hex' holds more words than the range "
+                   "[18446744073709551614:18446744073709551615]") != std::string::npos);
+    CHECK(err.find("error: $readmemh: address -1 in 'clotho_readmem_u64_diag1.hex' is outside the address range "
+                   "[5:10] of the load") != std::string::npos);
+    std::remove("clotho_readmem_u64_diag1.hex");
+    std::remove("clotho_readmem_u64_diag2.hex");
+}
+
+// LRM 21.4 (docs/LRM_NOTES.md note 69): a later @ address starts a new run even after
+// an earlier run passed the end of the memory; syntax errors and out-of-range addresses
+// after an overflow still terminate the load.
+TEST_CASE("$readmemh resumes at a later @ address after reaching the end of the range") {
+    write_file("clotho_readmem_after1.hex", "@2 22 33 44 55 @0 00 11\n");
+    write_file("clotho_readmem_after2.hex", "@1 11 22 33 @3 99\n");
+    write_file("clotho_readmem_after3.hex", "@1 aa bb cc @0 dd ee\n");
+    write_file("clotho_readmem_after4.hex", "@2 22 33 1g @0 00 11\n");
+    write_file("clotho_readmem_after5.hex", "@2 22 33 44 @9 00\n");
+    std::string design = R"(
+        module m;
+            logic [7:0] mem [0:3] = '{default: 8'hee};
+            logic [7:0] dn [0:3] = '{default: 8'hee};
+            logic [7:0] m2 [0:1][0:1] = '{default: '{default: 8'hee}};
+            logic [7:0] bad [0:3] = '{default: 8'hee};
+            logic [7:0] oor [0:3] = '{default: 8'hee};
+            initial begin
+                $readmemh("@A1@", mem);
+                $display("up %h %h %h %h", mem[0], mem[1], mem[2], mem[3]);
+                $readmemh("@A2@", dn, 3, 0);
+                $display("dn %h %h %h %h", dn[0], dn[1], dn[2], dn[3]);
+                $readmemh("@A3@", m2);
+                $display("m2 %h %h %h %h", m2[0][0], m2[0][1], m2[1][0], m2[1][1]);
+                $readmemh("@A4@", bad);
+                $display("bad %h %h %h %h", bad[0], bad[1], bad[2], bad[3]);
+                $readmemh("@A5@", oor);
+                $display("oor %h %h %h %h", oor[0], oor[1], oor[2], oor[3]);
+            end
+        endmodule
+    )";
+    for (int k = 1; k <= 5; ++k) {
+        design = with_path(design, "@A" + std::to_string(k) + "@", "clotho_readmem_after" + std::to_string(k) + ".hex");
+    }
+    CHECK(run_capture(design) == "up 00 11 22 33\n"
+                                 "dn 22 11 ee 99\n"
+                                 "m2 dd ee aa bb\n"
+                                 "bad ee ee 22 33\n"
+                                 "oor ee ee 22 33\n");
+    const std::string err = run_capture_stderr(design);
+    CHECK(count_substr(err, "holds more words than the range") == 4);
+    CHECK(count_substr(err, "which is no number, address or comment") == 1);
+    CHECK(count_substr(err, "outside the address range") == 1);
+    for (int k = 1; k <= 5; ++k) {
+        std::remove(("clotho_readmem_after" + std::to_string(k) + ".hex").c_str());
     }
 }
 
@@ -3220,28 +3979,276 @@ TEST_CASE("a design's leaked $fopen channels do not exhaust the next design's") 
 }
 
 // $fgetc returns bytes then -1 at EOF; $ungetc pushes a byte back for the next
-// read; $feof reports the end condition (LRM §21.3.4).
+// read and returns 0 on success (LRM 21.3.4.1); $feof reports the end condition.
 TEST_CASE("$fgetc / $ungetc / $feof") {
     const char* path = "clotho_fgetc_test.txt";
     write_file(path, "AB");
     const std::string src = std::string(R"(
         module m;
-            integer fd, c1, c2, c3, c4, eof;
+            integer fd, c1, r1, r2, r3, c2, c3, c4, eof;
             initial begin
                 fd = $fopen(")") + path + R"(", "r");
                 c1 = $fgetc(fd);        // 'A'
-                c2 = $ungetc(c1, fd);   // -> 'A'
+                r1 = $ungetc(c1, fd);   // -> 0
                 c2 = $fgetc(fd);        // 'A' again
+                r2 = $ungetc(0, fd);    // NUL byte -> 0
+                c3 = $fgetc(fd);        // 0
+                r3 = $ungetc(-1, fd);   // EOF -> -1
+                $display("%0d %0d %0d %0d %0d %0d", c1, r1, c2, r2, c3, r3);
                 c3 = $fgetc(fd);        // 'B'
                 c4 = $fgetc(fd);        // EOF
                 eof = $feof(fd);
-                $display("%0d %0d %0d %0d %0d", c1, c2, c3, c4, eof);
+                $display("%0d %0d %0d", c3, c4, eof);
                 $fclose(fd);
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "65 65 66 -1 1\n");
+    CHECK(run_capture(src) == "65 0 65 0 0 -1\n66 -1 1\n");
     std::remove(path);
+}
+
+// LRM 21.3.5: a file has one position, the byte read or written next, and $ungetc
+// moves it back by one.
+TEST_CASE("reads, writes and $ungetc share one file position") {
+    const char* path = "clotho_position_test.txt";
+    write_file(path, "12 abcdef");
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, code, n;
+            string s;
+            initial begin
+                fd = $fopen(")") + path + R"(", "r+");
+                code = $fscanf(fd, "%d", n);   // the scan stops before the space
+                $display("%0d %0d", n, $ftell(fd));
+                code = $fseek(fd, 1, 1);
+                code = $ungetc("_", fd);
+                $fwrite(fd, "-");              // over the space, where $ftell is
+                code = $fgetc(fd);
+                $display("%c %0d", code, $ftell(fd));
+                code = $ungetc("x", fd);
+                $display("%0d", $ftell(fd));
+                $fflush;                       // keeps the pushed back character
+                code = $fseek(fd, 1, 1);       // 1 past where $ftell is now
+                code = $fgetc(fd);
+                $display("%c", code);
+                code = $fseek(fd, 0, 2);
+                code = $fgetc(fd);
+                code = $ungetc("z", fd);
+                $display("%0d", $feof(fd));
+                $fclose(fd);
+
+                fd = $fopen(")" + path + R"(", "a+");
+                code = $rewind(fd);
+                code = $fgetc(fd);
+                $fwrite(fd, "g");              // appended, wherever the position was
+                $display("%c %0d", code, $ftell(fd));
+                code = $rewind(fd);
+                code = $fgets(s, fd);
+                $display("%s", s);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "12 2\na 4\n3\nb\n0\n1 10\n12-abcdefg\n");
+    std::remove(path);
+}
+
+// Only output moves the position (LRM 21.3.5): a write of nothing, and one that
+// fails, leave it and the pushed back character. A file opened for append starts at
+// its end (Table 21-6).
+TEST_CASE("only a successful output moves a file's position") {
+    const char* path = "clotho_no_output_test.txt";
+    write_file(path, "abc");
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, code;
+            string s, empty;
+            initial begin
+                fd = $fopen(")") + path + R"(", "r");
+                code = $ungetc("Z", fd);
+                $fwrite(fd, "q");
+                code = $fgetc(fd);
+                $display("%c", code);
+                $fclose(fd);
+                fd = $fopen(")" + path + R"(", "a+");
+                $display("%0d", $ftell(fd));
+                code = $rewind(fd);
+                code = $ungetc("Z", fd);
+                $fwrite(fd, "%s", empty);
+                code = $fgetc(fd);
+                $display("%c %0d", code, $ftell(fd));
+                $fwrite(fd, "d");
+                code = $rewind(fd);
+                code = $fgets(s, fd);
+                $display("%s", s);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "Z\n3\nZ 0\nabcd\n");
+    std::remove(path);
+}
+
+// LRM 21.3.5: output to a file opened for append moves the position to the end of
+// the output, which drops a pushed back character. A write is no $fseek, so $feof
+// stays (LRM 21.3.8).
+TEST_CASE("output drops a pushed back character and keeps the end of file") {
+    const char* path = "clotho_append_unget_test.txt";
+    std::remove(path);
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, code;
+            initial begin
+                fd = $fopen(")") + path + R"(", "a+");
+                code = $fgetc(fd);
+                $fwrite(fd, "ab");
+                $display("%0d", $feof(fd) != 0);
+                code = $ungetc("Z", fd);
+                $fwrite(fd, "c");
+                $write("%0d ", $ftell(fd));
+                $display("%0d", $fgetc(fd));
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1\n3 -1\n");
+    std::remove(path);
+}
+
+// Table 21-6 opens "a" and "a+" at EOF, and "r+" at the start.
+TEST_CASE("$fopen leaves a file at the position its type says") {
+    struct Row {
+        const char* type;
+        const char* text; // of the file beforehand, or no file
+        const char* printed;
+    };
+    const char* path = "clotho_open_position_test.txt";
+    for (const Row& row : { Row{ "a", "abc", "3 -1\n" },
+                            Row{ "a", "", "0 -1\n" },
+                            Row{ "a", nullptr, "0 -1\n" },
+                            Row{ "a+", "abc", "3 -1\n" },
+                            Row{ "a+", "", "0 -1\n" },
+                            Row{ "a+", nullptr, "0 -1\n" },
+                            Row{ "r+", "abc", "0 97\n" },
+                            Row{ "r+", "", "0 -1\n" },
+                            Row{ "r+", nullptr, "-1 -1\n" } }) {
+        CAPTURE(row.type);
+        CAPTURE(row.printed);
+        std::remove(path);
+        if (row.text != nullptr) {
+            write_file(path, row.text);
+        }
+        const std::string src = std::string(R"(
+            module m;
+                integer fd;
+                initial begin
+                    fd = $fopen(")") +
+                                path + R"(", ")" + row.type + R"(");
+                    $write("%0d ", $ftell(fd));
+                    $display("%0d", $fgetc(fd));
+                    $fclose(fd); // Windows cannot remove an open file
+                end
+            endmodule
+        )";
+        CHECK(run_capture(src) == row.printed);
+    }
+    std::remove(path);
+}
+
+// LRM 21.3.4: only a file opened for reading can be read, so there is nothing to
+// push a character back onto.
+TEST_CASE("$ungetc fails on a file opened for writing only") {
+    const char* path = "clotho_ungetc_write_test.txt";
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, code;
+            string s;
+            initial begin
+                fd = $fopen(")") + path + R"(", "w");
+                $fwrite(fd, "ab");
+                code = $ungetc("X", fd);
+                $display("%0d %0d", code, $ftell(fd));
+                $fwrite(fd, "c");
+                $fclose(fd);
+                fd = $fopen(")" + path + R"(", "r");
+                code = $fgets(s, fd);
+                $display("%s", s);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "-1 2\nabc\n");
+    std::remove(path);
+}
+
+// LRM 21.3.6: $fflush(0) names no stream and does not flush other streams or clear
+// their error status; no-argument $fflush() flushes every open stream.
+TEST_CASE("$fflush(0) leaves other streams untouched while $fflush() flushes all") {
+    const char* path = "clotho_fflush_zero_test.txt";
+    const std::string src = std::string(R"(
+        module m;
+            integer a, bad, c, n0, n1, n2, n3;
+            string s;
+            initial begin
+                a = $fopen(")") + path + R"(", "w");
+                bad = $fopen("/nonexistent/clotho_missing_file", "r");
+                c = $fgetc(a);
+                n0 = $ferror(a, s);
+                $fflush(0);
+                n1 = $ferror(a, s);
+                $fflush(bad);
+                n2 = $ferror(a, s);
+                $fflush();
+                n3 = $ferror(a, s);
+                $display("%0d %0d %0d %0d", n0 != 0, n1 == n0, n2 == n0, n3 == 0);
+                $fclose(a);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 1 1 1\n");
+    std::remove(path);
+}
+
+// LRM 6.16: converting a literal or packed vector to string removes every "\0".
+TEST_CASE("file names with embedded NUL bytes drop them") {
+    const char* short_path = "clotho_nul_a";
+    const char* full_path  = "clotho_nul_ab.hex";
+    const char* out_path   = "clotho_nul_ab.out";
+    const char* mcd_path   = "clotho_nul_ab.mcd";
+    write_file(short_path, "11\n");
+    write_file(full_path, "22\n");
+    std::remove(out_path);
+    std::remove(mcd_path);
+    const std::string src = R"(
+        module m;
+            reg [7:0] m1 [0:0], m2 [0:0], m3 [0:0];
+            reg [143:0] pv = "clotho_nul_a\000b.hex";
+            string s;
+            int fd, mcd;
+            initial begin
+                $readmemh("clotho_nul_a\000b.hex", m1);
+                s = "clotho_nul_a\000b.hex";
+                $readmemh(s, m2);
+                $readmemh(pv, m3);
+                $display("%h %h %h", m1[0], m2[0], m3[0]);
+                fd = $fopen("clotho_nul_a\000b.hex", "r\000b");
+                void'($fgets(s, fd));
+                $fclose(fd);
+                $display("fopen %s", s);
+                $writememh("clotho_nul_a\000b.out", m1);
+                mcd = $fopen("clotho_nul_a\000b.mcd");
+                $fwrite(mcd, "ok");
+                $fclose(mcd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "22 22 22\nfopen 22\n\n");
+    CHECK(read_file(out_path).find("22") != std::string::npos);
+    CHECK(read_file(mcd_path) == "ok");
+    std::remove(short_path);
+    std::remove(full_path);
+    std::remove(out_path);
+    std::remove(mcd_path);
 }
 
 // $ferror reports a clear stream as code 0 (the message write-back path).
@@ -3298,6 +4305,19 @@ TEST_CASE("$fscanf parses integer fields") {
     )";
     CHECK(run_capture(src) == "3 42 -7 255\n");
     std::remove(path);
+}
+
+// A width past 32 bits does not wrap to a small one or to none.
+TEST_CASE("$sscanf with a field width of more than 32 bits") {
+    CHECK(run_capture(R"(
+module t;
+  int n, a = 0, b = 0;
+  initial begin
+    n = $sscanf("123 456", "%4294967297d%d", a, b);
+    $display("%0d %0d %0d", n, a, b);
+  end
+endmodule
+)") == "2 123 456\n");
 }
 
 // LRM Table 21-7, and docs/LRM_NOTES.md note 88 for what it leaves open.
@@ -3371,6 +4391,85 @@ TEST_CASE("$sscanf takes a null character as white space") {
     )") == "2 1 2\n2 a b\n2 1 A\n");
 }
 
+// LRM 21.3.4.3: "For all descriptors except the character c, white space leading an input field
+// is ignored", and Table 21-7 lists % among the descriptors.
+TEST_CASE("$sscanf skips white space before a % in the format") {
+    CHECK(run_capture(R"(
+        module m;
+            integer n, a;
+            initial begin
+                a = 0; n = $sscanf(" %7", "%%%d", a);      $display("%0d %0d", n, a);
+                a = 0; n = $sscanf("\t\n\f%7", "%%%d", a); $display("%0d %0d", n, a);
+                a = 0; n = $sscanf("%7", "%%%d", a);      $display("%0d %0d", n, a);
+                a = 0; n = $sscanf("  x", "%%");          $display("%0d %0d", n, a);
+                a = 0; n = $sscanf("  ", "%%%d", a);      $display("%0d %0d", n, a);
+            end
+        endmodule
+    )") == "1 7\n1 7\n1 7\n0 0\n-1 0\n");
+}
+
+// LRM 21.3.4.3 a): white space is blanks, tabs, newlines and formfeeds. A vertical tab is none of
+// them, so it is a character of the field.
+TEST_CASE("$sscanf does not skip a vertical tab as white space") {
+    CHECK(run_capture(R"(
+        module m;
+            integer n, i;
+            reg [23:0] s;
+            initial begin
+                i = 7; n = $sscanf("\v5", "%d", i);    $display("%0d %0d", n, i);
+                i = 7; n = $sscanf("\f5", "%d", i);    $display("%0d %0d", n, i);
+                i = 7; n = $sscanf("\t\n 5", "%d", i); $display("%0d %0d", n, i);
+                i = 7; n = $sscanf(" \v5", "%d", i);   $display("%0d %0d", n, i);
+                n = $sscanf("\vab", "%s", s);          $display("%0d %h", n, s);
+            end
+        endmodule
+    )") == "0 7\n1 5\n1 5\n0 7\n1 0b6162\n");
+}
+
+// LRM 21.3.4.3: "If the format is exhausted while arguments remain, the excess arguments are ignored."
+// A suppressed conversion is no argument, so its position does not count.
+TEST_CASE("$sscanf ignores output arguments beyond the conversions") {
+    CHECK(run_capture(R"(
+        module m;
+            integer n, a, b;
+            initial begin
+                b = 99; n = $sscanf("5 6", "%d", a, b);    $display("%0d %0d %0d", n, a, b);
+                b = 99; n = $sscanf("5 6", "%*d%d", a, b); $display("%0d %0d %0d", n, a, b);
+                b = 99; n = $sscanf("5 6", "%d%*d", a, b); $display("%0d %0d %0d", n, a, b);
+                a = 7; b = 99; n = $sscanf("5", "", a, b); $display("%0d %0d %0d", n, a, b);
+            end
+        endmodule
+    )") == "1 5 99\n1 6 99\n1 5 99\n0 7 99\n");
+}
+
+TEST_CASE("$fscanf ignores output arguments beyond the conversions") {
+    const char* path = "clotho_fscanf_excess_test.txt";
+    write_file(path, "5 6\n");
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, n, a, b;
+            initial begin
+                fd = $fopen(")") +
+                            path + R"(", "r");
+                b = 99;
+                n = $fscanf(fd, "%d", a, b); $display("%0d %0d %0d", n, a, b);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 5 99\n");
+    std::remove(path);
+}
+
+// LRM 21.3.4.3: "If there are insufficient arguments for the format, the behavior is undefined",
+// so the lowering still refuses fewer output arguments than conversions.
+TEST_CASE("$sscanf with fewer output arguments than conversions is refused") {
+    const LowerResult r = lower_text(R"(module m; int a, n; initial n = $sscanf("5 6", "%d %d", a); endmodule)");
+    CHECK(!r.ok);
+    CHECK(r.diagnostic_text().find("$fscanf / $sscanf has 2 conversion(s) but 1 output argument(s)") !=
+          std::string::npos);
+}
+
 // The offending character is left unread (LRM 21.3.4.3), and a null in a file is no white space.
 TEST_CASE("$fscanf leaves the character after a number and reads a null into a token") {
     const char* path = "clotho_fscanf_rest_test.txt";
@@ -3419,6 +4518,51 @@ TEST_CASE("$readmemh ignores an underscore in an address and in a number") {
     )";
     CHECK(run_capture(src) == "xx ab xx\n");
     std::remove(path);
+}
+
+// LRM 21.4: $readmem files allow x, X, z, Z and _, not ?. Scan functions keep ? (Table 21-7).
+TEST_CASE("$readmem rejects ? as a digit while $sscanf accepts it") {
+    write_file("clotho_readmem_q1.hex", "11 1? 33\n");
+    write_file("clotho_readmem_q2.hex", "11 ?1 33\n");
+    write_file("clotho_readmem_q3.bin", "00000001 0000001? 00000010\n");
+    write_file("clotho_readmem_q4.hex", "1x 1X 1z 1Z 1_2\n");
+    std::string design = R"(
+        module m;
+            logic [7:0] a [0:2] = '{default: 8'hee};
+            logic [7:0] b [0:2] = '{default: 8'hee};
+            logic [7:0] c [0:2] = '{default: 8'hee};
+            logic [7:0] ok [0:4];
+            logic [7:0] sh, sb;
+            initial begin
+                $readmemh("@Q1@", a);
+                $readmemh("@Q2@", b);
+                $readmemb("@Q3@", c);
+                $readmemh("@Q4@", ok);
+                void'($sscanf("1?", "%h", sh));
+                void'($sscanf("1?", "%b", sb));
+                $display("a %h %h %h", a[0], a[1], a[2]);
+                $display("b %h %h %h", b[0], b[1], b[2]);
+                $display("c %h %h %h", c[0], c[1], c[2]);
+                $display("ok %h %h %h %h %h", ok[0], ok[1], ok[2], ok[3], ok[4]);
+                $display("scan %h %b", sh, sb);
+            end
+        endmodule
+    )";
+    for (int k = 1; k <= 4; ++k) {
+        const char* ext = k == 3 ? ".bin" : ".hex";
+        design = with_path(design, "@Q" + std::to_string(k) + "@", "clotho_readmem_q" + std::to_string(k) + ext);
+    }
+    CHECK(run_capture(design) == "a 11 ee ee\n"
+                                 "b 11 ee ee\n"
+                                 "c 01 ee ee\n"
+                                 "ok 1x 1x 1z 1z 12\n"
+                                 "scan 1z 0000001z\n");
+    const std::string err = run_capture_stderr(design);
+    CHECK(count_substr(err, "which is no number, address or comment") == 3);
+    for (int k = 1; k <= 4; ++k) {
+        const char* ext = k == 3 ? ".bin" : ".hex";
+        std::remove(("clotho_readmem_q" + std::to_string(k) + ext).c_str());
+    }
 }
 
 // The clause's two zero-store outcomes (LRM 21.3.4.3): a matching failure on a
@@ -3579,6 +4723,184 @@ TEST_CASE("$fread start and count follow the declared address range") {
     )";
     CHECK(run_capture(src) == "2 3 2 0\n41 42 43 45 xx 46 47\n");
     CHECK(run_capture_stderr(src).empty());
+    std::remove(path);
+}
+
+// LRM 21.3.4.4: start and count are ignored when $fread loads an integral variable.
+TEST_CASE("$fread into an integral variable ignores start and count") {
+    const char* path = "clotho_fread_integral_args_test.bin";
+    write_file(path, std::string("ABCDEFGH", 8));
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, a, b, c, d, sx;
+            logic [15:0] v;
+            logic [15:0] w;
+            initial begin
+                fd = $fopen(")") + path + R"(", "rb");
+                a = $fread(v, fd, 2, 1);
+                b = $fread(w, fd, 99);
+                $display("%0d %h %0d %h", a, v, b, w);
+                c = $fread(v, fd, , 1);
+                d = $fread(w, fd, sx, 0);
+                $display("%0d %h %0d %h", c, v, d, w);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "2 4142 2 4344\n2 4546 2 4748\n");
+    std::remove(path);
+}
+
+// LRM 21.3.4.4: $fread(mem, fd, , count) leaves start omitted and begins at the lowest address.
+TEST_CASE("$fread accepts omitted start and count arguments") {
+    const char* path = "clotho_fread_empty_args_test.bin";
+    write_file(path, std::string("ABCDEFGH", 8));
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, a, b, c, d, e;
+            logic [7:0] up [0:3];
+            logic [7:0] off [5:2];
+            logic [7:0] dyn [];
+            logic [7:0] aa [int];
+            initial begin
+                up = '{default: "."};
+                off = '{default: "."};
+                dyn = '{".", ".", "."};
+                fd = $fopen(")") + path + R"(", "rb");
+                a = $fread(up, fd, , 1);
+                b = $fread(off, fd, , 2);
+                c = $fread(dyn, fd, , 1);
+                d = $fread(aa, fd, , 1);
+                e = $fread(up, fd, 2);
+                $display("%0d %c%c%c%c | %0d %c%c%c%c | %0d %c%c%c | %0d %c | %0d",
+                         a, up[0], up[1], up[2], up[3],
+                         b, off[2], off[3], off[4], off[5],
+                         c, dyn[0], dyn[1], dyn[2],
+                         d, aa[0], e);
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 A.FG | 2 BC.. | 1 D.. | 1 E | 2\n");
+    std::remove(path);
+}
+
+// docs/LRM_NOTES.md note 55: an x or z bit in $fread's start names no element (loads nothing,
+// returns 0, leaves the file position unmoved); an x or z bit in count reads as 0.
+TEST_CASE("$fread with an x or z start or count loads nothing") {
+    const char* path = "clotho_fread_xz_test.bin";
+    write_file(path, std::string("ABCD", 4));
+    const std::string src = std::string(R"(
+        module m;
+            integer fd, a, b, c, d, e, f, g;
+            logic [7:0] mem [0:1];
+            logic [7:0] aa [int];
+            logic [3:0] sx, sz, px, pz;
+            initial begin
+                mem = '{default: "."};
+                sx = 4'bxxxx;
+                sz = 4'bzzzz;
+                px = 4'b001x;
+                pz = 4'b001z;
+                fd = $fopen(")") + path + R"(", "rb");
+                a = $fread(mem, fd, sx);
+                b = $fread(mem, fd, sz);
+                c = $fread(mem, fd, px);
+                d = $fread(mem, fd, pz);
+                e = $fread(aa, fd, sx);
+                f = $fread(mem, fd, 0, px);
+                g = $fread(mem, fd, 0, pz);
+                $display("%0d %0d %0d %0d %0d %0d %0d %c%c %0d %c",
+                         a, b, c, d, e, f, g, mem[0], mem[1], aa.num(), $fgetc(fd));
+                $fclose(fd);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0 0 0 0 0 0 0 .. 0 A\n");
+    CHECK(run_capture_stderr(src).empty());
+    std::remove(path);
+}
+
+// LRM 21.3.1 and 21.3.5: STDOUT, STDERR, and append-mode files cannot have earlier
+// output overwritten after $rewind or $fseek.
+TEST_CASE("$rewind on STDOUT, STDERR, and append files preserves earlier output") {
+    constexpr std::string_view stdout_src = R"(
+        module m;
+            integer c;
+            initial begin
+                $fwrite(32'h8000_0001, "first\n");
+                c = $rewind(32'h8000_0001);
+                $fwrite(32'h8000_0001, "second\n");
+                c = $rewind(32'h8000_0001);
+                $display("disp1");
+                c = $rewind(32'h8000_0001);
+                $display("disp2");
+                c = $fseek(32'h8000_0001, 0, 0);
+                $fwrite(1, "mcd\n");
+                $fwrite(32'h8000_0002, "err1\n");
+                c = $rewind(32'h8000_0002);
+                $fwrite(32'h8000_0002, "err2\n");
+            end
+        endmodule
+    )";
+    const LowerResult r = lower_text(stdout_src);
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    REQUIRE(r.module != nullptr);
+
+    std::FILE* out_tmp = std::tmpfile();
+    std::FILE* err_tmp = std::tmpfile();
+    REQUIRE(out_tmp != nullptr);
+    REQUIRE(err_tmp != nullptr);
+    std::fflush(stdout);
+    std::fflush(stderr);
+    const int saved_out = dup(fileno(stdout));
+    const int saved_err = dup(fileno(stderr));
+    dup2(fileno(out_tmp), fileno(stdout));
+    dup2(fileno(err_tmp), fileno(stderr));
+
+    ir::run_jit(*r.module);
+
+    std::fflush(stdout);
+    std::fflush(stderr);
+    dup2(saved_out, fileno(stdout));
+    dup2(saved_err, fileno(stderr));
+    close(saved_out);
+    close(saved_err);
+
+    auto slurp = [](std::FILE* f) {
+        std::rewind(f);
+        std::string s;
+        char        buf[256];
+        size_t      n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
+            s.append(buf, n);
+        }
+        std::fclose(f);
+        return s;
+    };
+    CHECK(slurp(out_tmp) == "first\nsecond\ndisp1\ndisp2\nmcd\n");
+    CHECK(slurp(err_tmp) == "err1\nerr2\n");
+
+    const char* path = "clotho_rewind_append_test.txt";
+    for (const char* mode : { "a", "ab", "a+", "a+b", "ab+" }) {
+        CAPTURE(mode);
+        std::remove(path);
+        const std::string src = std::string(R"(
+            module m;
+                integer fd, c;
+                initial begin
+                    fd = $fopen(")") +
+                                path + R"(", ")" + mode + R"(");
+                    $fwrite(fd, "first\n");
+                    c = $rewind(fd);
+                    $fwrite(fd, "XX\n");
+                    $fclose(fd);
+                end
+            endmodule
+        )";
+        CHECK(run_capture(src).empty());
+        CHECK(read_file(path) == "first\nXX\n");
+    }
     std::remove(path);
 }
 

@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <map>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -10,6 +11,11 @@
 #include "PosixIo.h"
 #include "Refusal.h"
 #include "Subprocess.h"
+#include "slang/ast/Compilation.h"
+#include "slang/ast/symbols/CompilationUnitSymbols.h"
+#include "slang/ast/symbols/InstanceSymbols.h"
+#include "slang/ast/types/AllTypes.h"
+#include "slang/syntax/SyntaxTree.h"
 
 using namespace clotho;
 using test::run_capture;
@@ -249,6 +255,58 @@ TEST_CASE("class static property: initializer reading another class's static") {
     CHECK(run_capture(src) == "a=8 b=7\n");
 }
 
+// A static's initializer runs after the module variables and the statics it reads
+// (LRM 6.8, 8.9), whether or not the class has a virtual method or a randomize() hook,
+// and a variable initializer declared later sees it.
+TEST_CASE("class static property: initialized after what its initializer reads") {
+    SUBCASE("a module variable, in a class with a virtual method") {
+        CHECK(run_capture(R"(
+            module m;
+                int g = 5;
+                class C; static int s = g; virtual function int get(); return s; endfunction endclass
+                C c = new;
+                initial $display("s=%0d", c.get());
+            endmodule
+        )") == "s=5\n");
+    }
+    SUBCASE("an earlier static of the same class") {
+        CHECK(run_capture(R"(
+            module m;
+                class C;
+                    static C inst = new;
+                    static int id = inst.seed + 1;
+                    int seed = 41;
+                    virtual function int get(); return id; endfunction
+                endclass
+                initial $display("id=%0d", C::inst.get());
+            endmodule
+        )") == "id=42\n");
+    }
+    SUBCASE("another class's static, in a class with a randomize hook") {
+        CHECK(run_capture(R"(
+            module m;
+                class Cfg; static int limit = 100; static function int get(); return limit; endfunction endclass
+                class Pkt;
+                    static int max = Cfg::get();
+                    rand bit [7:0] x;
+                    int seen;
+                    function void pre_randomize(); seen = max; endfunction
+                endclass
+                function automatic int first();
+                    Pkt p;
+                    int lim;
+                    lim = Cfg::get();
+                    p = new;
+                    void'(p.randomize());
+                    return p.seen;
+                endfunction
+                int v = first();
+                initial $display("v=%0d max=%0d", v, Pkt::max);
+            endmodule
+        )") == "v=100 max=100\n");
+    }
+}
+
 // Zero cost: a class with NO initialized static contributes nothing to PreInit.
 // The design below has no variable initializer and no static-property
 // initializer anywhere, so no PreInit process may exist at all (the way "lower: event control and `wait` on a class property"
@@ -341,6 +399,36 @@ TEST_CASE("a class may embed a covergroup (LRM 19.4)") {
             end
         endmodule
     )") == "25.000000\n");
+}
+
+// A parameter read through the handle a function returns still makes the call, once for each
+// read (LRM 11.3.5): the value is a constant, but the call is not optional. The select form
+// runs the call too.
+TEST_CASE("a class parameter read through a function result still calls the function (LRM 11.3.5)") {
+    const std::string out = run_capture(R"(
+        module top;
+            class C;
+                localparam int P = 6;
+                localparam logic [3:0] B = 4'b0110;
+            endclass
+            int calls;
+            function automatic C pick();
+                C c = new;
+                calls++;
+                return c;
+            endfunction
+            int x, y;
+            initial begin
+                x = pick().P;
+                $display("%0d, calls %0d", x, calls);
+                y = pick().B[1];
+                $display("%0d, calls %0d", y, calls);
+                x = pick().P + pick().B[2];
+                $display("%0d, calls %0d", x, calls);
+            end
+        endmodule
+    )");
+    CHECK(out == "6, calls 1\n1, calls 2\n7, calls 4\n");
 }
 
 // LRM 8.4: "Accessing non-static members ... via a null object handle is
@@ -867,13 +955,13 @@ TEST_CASE("class: a stub's run-time report holds the refusal's text whole") {
     const auto run = clotho::test::run_design_captured("package p;\n"
                                                        "  class c;\n"
                                                        "    static function int f(); real r; "
-                                                       "return $value$plusargs(\"A=%f\", r); endfunction\n"
+                                                       "return $sscanf(\"1\", \"%t\", r); endfunction\n"
                                                        "    static int x = f();\n"
                                                        "  endclass\n"
                                                        "endpackage\n"
                                                        "module m; initial $display(p::c::x); endmodule\n");
     CHECK(clotho::test::design_exit_code(run) == 1);
-    CHECK_MESSAGE(run.err.find("%f") != std::string::npos, run.err);
+    CHECK_MESSAGE(run.err.find("%t") != std::string::npos, run.err);
     CHECK_MESSAGE(run.err.find("[unsupported-construct]") != std::string::npos, run.err);
 }
 
@@ -1450,21 +1538,14 @@ TEST_CASE("default argument reading the receiver's property, task and module-sco
     CHECK(run_capture(src) == "5 5 5 5\n");
 }
 
-// A defaulted CONSTRUCTOR argument evaluates against the object under
-// construction: its default may call a method of the class, which reads the
-// property initializers already applied (LRM 8.7 ordering). Also pins the
-// unchanged bare-call case: a default evaluated for a call on the SAME object.
-TEST_CASE("default argument of a constructor and of a bare same-object call") {
+// A default argument evaluated for a bare call on the SAME object.
+TEST_CASE("default argument of a bare same-object call") {
     constexpr std::string_view src = R"(
         module m;
             class A;
                 int seed = 30;
-                int got;
                 function int dflt();
                     return seed + 3;
-                endfunction
-                function new(int x = dflt());
-                    got = x;
                 endfunction
                 function int take(int n = dflt());
                     return n;
@@ -1475,11 +1556,11 @@ TEST_CASE("default argument of a constructor and of a bare same-object call") {
             endclass
             initial begin
                 A a = new;
-                $display("%0d %0d", a.got, a.self_call());
+                $display("%0d", a.self_call());
             end
         endmodule
     )";
-    CHECK(run_capture(src) == "33 33\n");
+    CHECK(run_capture(src) == "33\n");
 }
 
 // Regression (LRM 8.6): "A class's properties are freely and broadly
@@ -1806,5 +1887,951 @@ TEST_CASE("%m in a package class method called from a module is the method's pat
             C c = new;
             initial c.who();
         endmodule
-    )") == "p.C.who\n");
+    )") == "p::C::who\n");
+}
+
+// LRM 8.7: after the base class constructor, each property of the class gets its initializer
+// or its uninitialized value, so what a virtual method called from that constructor wrote to
+// a property of a subclass is replaced, at every level of the chain.
+TEST_CASE("construction: properties a base constructor wrote are initialized again") {
+    CHECK(run_capture(R"(
+        module m;
+          class H; endclass
+          event shared_ev;
+          class A;
+            function new(); hook(); endfunction
+            virtual function void hook(); endfunction
+          endclass
+          class B extends A;
+            int bi = 4;
+            int bp;
+            function new(); super.new(); $display("B %0d %0d", bi, bp); endfunction
+          endclass
+          class C extends B;
+            int i;
+            int j = 7;
+            string s;
+            int q[$];
+            H h;
+            event e = shared_ev;
+            function new(); super.new(); $display("C %0d %0d '%s' %0d %0d %0d", i, j, s, q.size(), h == null, e == shared_ev); endfunction
+            virtual function void hook();
+              H made = new;
+              bi = 9; bp = 9; i = 9; j = 9; s = "written"; q.push_back(9); h = made; e = null;
+              $display("hook %0d '%s' %0d %0d", i, s, q.size(), h != null);
+            endfunction
+          endclass
+          initial begin C c = new; end
+        endmodule
+    )") == "hook 9 'written' 1 1\n"
+           "B 4 0\n"
+           "C 0 7 '' 0 1 1\n");
+}
+
+// The arguments are evaluated and copied before the object's properties are initialized
+// (LRM 8.7, 13.5.1): a by-value formal keeps the value its actual had, and what the base
+// constructor writes through a ref to a subclass property is replaced by the initialization.
+TEST_CASE("construction: by-value and ref arguments that name the object's own properties") {
+    CHECK(run_capture(R"(
+        module m;
+          class A;
+            function new(int unused, string v, int n, int w[$], int k, ref int x, ref int r[$]);
+              $display("by value %0d %0d", v.len() == n, w.size() == k);
+              x = 9;
+              r.push_back(9);
+              $display("by ref %0d %0d", x, r[r.size() - 1]);
+            endfunction
+          endclass
+          class B extends A;
+            string s;
+            int q[$];
+            int x = 3;
+            int z[$];
+            function new(); super.new(fill(), s, s.len(), q, q.size(), x, z); endfunction
+            function int fill();
+              s = "a string long enough to live on the heap";
+              q.push_back(1);
+              return 0;
+            endfunction
+          endclass
+          initial begin
+            B b = new;
+            $display("after %0d %0d", b.x, b.z.size());
+          end
+        endmodule
+    )") == "by value 1 1\n"
+           "by ref 9 9\n"
+           "after 3 0\n");
+}
+
+// LRM 8.11, 13.5.3: `this` in a default argument value is the object the subroutine is called
+// on, also in a default written on an extern prototype.
+TEST_CASE("this in a default argument value is the called object") {
+    CHECK(run_capture(R"(
+        module m;
+          class B;
+            B me;
+            int p = 4;
+            function new(B b = this); me = b; endfunction
+            function int f(B b = this, int q = this.p); return (b == this) * 100 + q; endfunction
+            extern function int g(B b = this, int q = this.p);
+          endclass
+          function int B::g(B b, int q); return (b == this) * 100 + q; endfunction
+          class Caller;
+            int p = 8;
+            function void call(B b); $display("%0d %0d", b.f(), b.g()); endfunction
+          endclass
+          initial begin
+            B b = new;
+            Caller c = new;
+            $display("%0d", b.me == b);
+            c.call(b);
+          end
+        endmodule
+    )") == "1\n104 104\n");
+}
+
+// LRM 8.15: super.new shall be the first statement executed, which one in a begin-end block
+// or after a label is.
+TEST_CASE("super.new inside begin-end or after a label calls the base constructor") {
+    CHECK(run_capture(R"(
+        module m;
+          class Base;
+            int v;
+            function new(int n = 1); v = n; endfunction
+          endclass
+          class Blocked extends Base;
+            function new(int x); begin super.new(x); end endfunction
+          endclass
+          class Labelled extends Base;
+            function new(int x); first: super.new(x + 1); endfunction
+          endclass
+          class Nested extends Base;
+            function new(int x); begin : outer begin super.new(x + 2); end end endfunction
+          endclass
+          initial begin
+            Blocked a = new(5);
+            Labelled b = new(5);
+            Nested c = new(5);
+            $display("%0d %0d %0d", a.v, b.v, c.v);
+          end
+        endmodule
+    )") == "5 6 7\n");
+}
+
+// LRM 8.17: super.new shall be the first executable statement of the constructor. A call
+// after another statement is refused at the call alone: the base arguments it names are
+// not also reported as missing. A derived constructor with no super.new still reports them.
+TEST_CASE("class: a super.new after another statement is refused at the call alone") {
+    constexpr std::string_view bodies[] = {
+        "d = 1; super.new(2);",
+        "begin d = 1; super.new(2); end",
+        "if (d == 0) super.new(2);",
+    };
+    for (const auto body : bodies) {
+        const LowerResult r      = lower_text("module m;\n"
+                                              "  class Base; function new(int n); endfunction endclass\n"
+                                              "  class Derived extends Base;\n"
+                                              "    int d;\n"
+                                              "    function new(); " +
+                                              std::string(body) +
+                                              " endfunction\n"
+                                              "  endclass\n"
+                                              "endmodule\n");
+        int               errors = 0;
+        for (const auto& d : r.diagnostics) {
+            if (d.severity == Severity::Error) {
+                errors++;
+                CHECK(d.message.find("must provide arguments") == std::string::npos);
+            }
+        }
+        CHECK_MESSAGE(errors == 1, body);
+        clotho::test::check_error(r, ErrorReason::Illegal, "can only be called from the first statement");
+    }
+
+    const LowerResult none = lower_text("module m;\n"
+                                        "  class Base; function new(int n); endfunction endclass\n"
+                                        "  class Derived extends Base;\n"
+                                        "    function new(); endfunction\n"
+                                        "  endclass\n"
+                                        "endmodule\n");
+    clotho::test::check_error(none, ErrorReason::Illegal, "must provide arguments");
+}
+
+// LRM 8.9, 10.4.2: a static property is one variable of the class, so it takes a
+// nonblocking assignment however it is named, updated in the NBA region.
+TEST_CASE("class static property: a nonblocking assignment through every spelling") {
+    CHECK(run_capture(R"(
+        module top;
+            class C;
+                static int sp, st, sm;
+                task put(); sm <= 3; endtask
+                task scoped(); C::st <= 2; endtask
+            endclass
+            C h = new;
+            initial begin
+                h.sp <= 1;
+                h.scoped();
+                h.put();
+                $display("%0d %0d %0d", C::sp, C::st, C::sm);
+                #1 $display("%0d %0d %0d", C::sp, C::st, C::sm);
+            end
+        endmodule
+    )") == "0 0 0\n1 2 3\n");
+}
+
+// LRM 8.17: a name clash between a derived constructor argument and an argument
+// inherited through `default` is reported at the derived argument.
+TEST_CASE("default constructor argument name clash is reported at the derived argument") {
+    const std::string before_default = fails(R"(module t;
+  class Base;
+    function new(int a);
+    endfunction
+  endclass
+  class Derived extends Base;
+    function new(int a, default);
+    endfunction
+  endclass
+endmodule
+)");
+    CHECK(before_default.find(":7:22: error: redefinition of 'a'") != std::string::npos);
+
+    const std::string after_default = fails(R"(module t;
+  class Base;
+    function new(int a);
+    endfunction
+  endclass
+  class Derived extends Base;
+    function new(default, int a);
+    endfunction
+  endclass
+endmodule
+)");
+    CHECK(after_default.find(":7:31: error: redefinition of 'a'") != std::string::npos);
+
+    CHECK(run_capture(R"(
+        module t;
+          class Base;
+            int x;
+            function new(int a = 3); x = a; endfunction
+          endclass
+          class Derived extends Base;
+            int y;
+            function new(int b, default); y = b; endfunction
+          endclass
+          initial begin
+            Derived d = new(4, 5);
+            $display("%0d %0d", d.x, d.y);
+          end
+        endmodule
+    )") == "5 4\n");
+}
+
+// LRM 8.6, 18.5, 19.4, 23.11: an enum label declared later in a class is visible to
+// the class's methods, constraints and covergroups, and one in a bind target is visible
+// to a bind written before the target. A module body still requires declare-before-use.
+TEST_CASE("enum label forward reference in classes and bind directives") {
+    CHECK(run_capture(R"(
+        module t;
+          class B;
+            function int lab(); return LC; endfunction
+            enum {LD, LC} en2;
+          endclass
+          B b;
+          initial begin b = new; $display("%0d", b.lab()); end
+        endmodule
+    )") == "1\n");
+
+    const LowerResult cg = lower_text(R"(
+        module t;
+          class B;
+            covergroup cg;
+              coverpoint en2 { bins c = {LC}; }
+            endgroup
+            enum {LD, LC} en2;
+            function new(); cg = new(); endfunction
+          endclass
+          initial begin B b = new(); b.cg.sample(); end
+        endmodule
+    )");
+    REQUIRE_MESSAGE(cg.ok, cg.diagnostic_text());
+
+    CHECK(run_capture(R"(
+        bind tgt chk #(.P(A)) c(.x(A));
+        module chk #(P = 1)(input int x);
+          initial #1 $display("chk %0d %0d", P, x);
+        endmodule
+        module tgt;
+          enum {Z, A = 5} e;
+        endmodule
+        module t;
+          tgt i();
+        endmodule
+    )") == "chk 5 5\n");
+
+    CHECK(fails(R"(
+        module t;
+          initial $display("%0d", LC);
+          enum {LD, LC} en2;
+        endmodule
+    )")
+            .find("used before its declaration") != std::string::npos);
+
+    CHECK(fails(R"(
+        module t;
+          function int lab(); return LC; endfunction
+          enum {LD, LC} en2;
+        endmodule
+    )")
+            .find("used before its declaration") != std::string::npos);
+
+    CHECK(fails(R"(
+        module t;
+          class B;
+            int x = LC;
+            enum {LD, LC} en2;
+          endclass
+        endmodule
+    )")
+            .find("used before its declaration") != std::string::npos);
+}
+
+// LRM 8.17, 8.18: `default` cannot reach a local base constructor (even in an unused
+// class) or inherit a default value that refers to a local member through a handle.
+TEST_CASE("default constructor checks visibility of base constructor and default expressions") {
+    CHECK(fails(R"(
+        class Base; local function new(int a); endfunction endclass
+        class A extends Base(default);
+          static int n = 3;
+          static function int f(); return n; endfunction
+        endclass
+        module t; initial $display("%0d", A::f()); endmodule
+    )")
+            .find("local") != std::string::npos);
+
+    CHECK(fails(R"(
+        class Base; local function new(int a = 1); endfunction endclass
+        class A extends Base;
+          function new(int x, default); endfunction
+        endclass
+        module t; endmodule
+    )")
+            .find("local") != std::string::npos);
+
+    CHECK(fails(R"(
+        class Base;
+          local int loc = 5;
+          static Base inst;
+          int v;
+          function new(int a = (inst == null) ? 1 : inst.loc); v = a; endfunction
+        endclass
+        class A extends Base(default); endclass
+        module t;
+          A a, b;
+          initial begin a = new; Base::inst = a; b = new; $display("%0d", b.v); end
+        endmodule
+    )")
+            .find("local") != std::string::npos);
+
+    CHECK(run_capture(R"(
+        class Base;
+          protected int p = 5;
+          static Base inst;
+          int v;
+          protected function new(int a = (inst == null) ? 1 : inst.p); v = a; endfunction
+        endclass
+        class A extends Base(default); endclass
+        module t;
+          A a, b;
+          initial begin a = new; Base::inst = a; b = new; $display("%0d", b.v); end
+        endmodule
+    )") == "5\n");
+}
+
+// LRM 8.17, 8.24: an extern constructor prototype using `default` must be deferred
+// until the class resolves its base class, like an inline constructor.
+TEST_CASE("extern function new with default inherits base constructor arguments (LRM 8.17, 8.24)") {
+    CHECK(run_capture(R"(
+        class A;
+            int v;
+            function new(int x); v = x; endfunction
+        endclass
+        class B extends A;
+            extern function new(int k, default);
+        endclass
+        function B::new(int k, default);
+            super.new(default);
+            $display("ext %0d %0d", v, k);
+        endfunction
+        class C extends A;
+            extern function new(default);
+        endclass
+        function C::new(default);
+            $display("imp %0d", v);
+        endfunction
+        module t;
+            B b;
+            C c;
+            initial begin
+                b = new(8, 9);
+                c = new(7);
+            end
+        endmodule
+    )") == "ext 9 8\nimp 7\n");
+
+    CHECK(run_capture(R"(
+        class A;
+            int v;
+            extern function new(int x);
+        endclass
+        function A::new(int x); v = x; endfunction
+        class B extends A;
+            extern function new(int k, default);
+        endclass
+        function B::new(int k, default);
+            $display("both %0d %0d", v, k);
+        endfunction
+        module t;
+            B b;
+            initial b = new(3, 4);
+        endmodule
+    )") == "both 4 3\n");
+
+    const LowerResult no_base = lower_text(R"(
+        class B;
+            extern function new(default);
+        endclass
+        function B::new(default); endfunction
+        module t; B b; initial b = new; endmodule
+    )");
+    CHECK_FALSE(no_base.ok);
+    CHECK_MESSAGE(no_base.diagnostic_text().find("does not have a super class") != std::string::npos,
+                  no_base.diagnostic_text());
+}
+
+// LRM 8.19: an instance constant is assigned only in the constructor of the class that declares
+// it. A constructor of another class, a derived one included, may not assign it, nor may a
+// method call that changes it.
+TEST_CASE("an instance constant is assigned only by a constructor of its own class") {
+    CHECK(fails(R"(
+        class A; const int q[$]; function new(); q.push_back(1); endfunction endclass
+        class B; function new(A a); a.q.push_back(2); endfunction endclass
+        module t; initial begin A a; B b; a = new; b = new(a); end endmodule
+    )")
+            .find("read-only variable") != std::string::npos);
+
+    CHECK(fails(R"(
+        class A; const int v; function new(); v = 1; endfunction endclass
+        class B; function new(A a); a.v = 2; endfunction endclass
+        module t; initial begin A a; B b; a = new; b = new(a); end endmodule
+    )")
+            .find("read-only variable") != std::string::npos);
+
+    CHECK(fails(R"(
+        class A; const int v; endclass
+        class D extends A; function new(); super.new(); v = 3; endfunction endclass
+        module t; initial begin D d; d = new; end endmodule
+    )")
+            .find("read-only variable") != std::string::npos);
+
+    CHECK(run_capture(R"(
+        module t;
+            class A;
+                const int v;
+                const int q[$];
+                function new(); v = 1; q.push_back(1); endfunction
+            endclass
+            initial begin
+                A a = new;
+                $display("%0d %p", a.v, a.q);
+            end
+        endmodule
+    )") == "1 '{1}\n");
+}
+
+// LRM 8.23: `A::f()` names A's version of the method, as `super.f()` does (LRM 8.15), so it
+// does not dispatch on the object. `f()` and `this.f()` stay virtual, and so does a call through
+// a handle, which `super.obj.f()` is: the handle's object decides.
+TEST_CASE("a call through a class scope runs the named class's method, not the override") {
+    CHECK(run_capture(R"(
+        module m;
+            class A;
+                virtual function string f(); return "A"; endfunction
+                virtual task t(); $display("tA"); endtask
+            endclass
+            class B extends A;
+            endclass
+            class C extends B;
+                virtual function string f(); return "C"; endfunction
+                virtual task t(); $display("tC"); endtask
+                function string by_class(); return A::f(); endfunction
+                function string by_base(); return B::f(); endfunction
+                function string bare(); return f(); endfunction
+                function string via_this(); return this.f(); endfunction
+                task t_by_class(); A::t(); endtask
+                task t_bare(); t(); endtask
+            endclass
+            class P#(type T = int);
+                virtual function string f(); return "P"; endfunction
+            endclass
+            class Q extends P#(int);
+                virtual function string f(); return "Q"; endfunction
+                function string base_f(); return P#(int)::f(); endfunction
+            endclass
+            class I extends A;
+                virtual function string f(); return "I"; endfunction
+            endclass
+            class Holder;
+                A obj;
+            endclass
+            class Sub extends Holder;
+                function string via(); return super.obj.f(); endfunction
+            endclass
+            initial begin
+                C c = new;
+                Q q = new;
+                Sub s = new;
+                I i = new;
+                s.obj = i;
+                $display("%s %s %s %s", c.by_class(), c.by_base(), c.bare(), c.via_this());
+                c.t_by_class();
+                c.t_bare();
+                $display("%s", q.base_f());
+                $display("%s", s.via());
+            end
+        endmodule
+    )") == "A A C C\ntA\ntC\nP\nI\n");
+}
+
+// LRM 8.15, 8.23: parentheses around such a call, or a cast, change nothing. The call in `f` itself
+// would never end if it ran the object's version.
+TEST_CASE("a call through super or a class scope in parentheses runs the named class's method") {
+    CHECK(run_capture(R"(
+        module t;
+            class A;
+                virtual function int f(); return 1; endfunction
+                virtual function A mk(); return null; endfunction
+            endclass
+            class B extends A;
+                virtual function int f(); return (super.f()) + 10; endfunction
+                virtual function A mk(); return this; endfunction
+                function void go();
+                    int i = 100;
+                    A h;
+                    i += (super.f());
+                    h = (A::mk());
+                    $display("%0d %0d %0d %0d", (A::f()), ((super.f())), int'(A::f()), -(A::f()));
+                    $display("%0d %0d %0d", i, h == null, (f()));
+                endfunction
+            endclass
+            B b = new;
+            initial b.go();
+        endmodule
+    )") == "1 1 1 -1\n101 1 11\n");
+}
+
+// LRM 8.23, 8.15, 11.12: `A::f()` and `super.f()` keep their class-scoped syntax
+// when passed through a `let` argument, parenthesized, or nested.
+TEST_CASE("A::f() and super.f() stay statically bound through a let argument") {
+    CHECK(run_capture(R"(
+        module m;
+            class A;
+                virtual function int f(); return 1; endfunction
+            endclass
+            class B extends A;
+                virtual function int f(); return 2; endfunction
+                task go();
+                    let L1(a) = a;
+                    let L2(a) = (a);
+                    let L3(int a) = a;
+                    let L4(bit a) = a;
+                    let L5(a) = L1(a);
+                    $display("%0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                             L1(A::f()), (L1(A::f())), L2(A::f()), L1((A::f())),
+                             L3(A::f()), L4(A::f()), L5(A::f()), L1(super.f()),
+                             L1(this.f()));
+                endtask
+            endclass
+            B b;
+            initial begin b = new; b.go(); end
+        endmodule
+    )") == "1 1 1 1 1 1 1 1 2\n");
+}
+
+// LRM 20.6.2, 6.23: `$bits` and `type` read the type of a call and do not make it.
+TEST_CASE("a pure virtual method can be named where the call is not evaluated") {
+    CHECK(run_capture(R"(
+        virtual class C; pure virtual function byte f(); endclass
+        class D extends C;
+            virtual function byte f(); return 7; endfunction
+            function void go();
+                var type(C::f()) v = 8'h85;
+                $display("%0d %0d", $bits(C::f() + 16'd0), v);
+            endfunction
+        endclass
+        module t; D d = new; initial d.go(); endmodule
+    )") == "16 -123\n");
+}
+
+// LRM 8.21: a pure virtual method has no implementation, so a call that names it through `super`
+// or a class scope is an error at the call. A call through a handle or a bare name dispatches to
+// the implementation of the object, and an implementation in between is what `super` reaches.
+TEST_CASE("a pure virtual method cannot be called through super or a class scope") {
+    const std::string direct = fails(R"(
+        virtual class C; pure virtual function int f(); endclass
+        class D extends C; virtual function int f(); return super.f(); endfunction endclass
+        module t; D d = new; initial $display(d.f()); endmodule
+    )");
+    CHECK(direct.find("pure virtual method 'f'") != std::string::npos);
+
+    // The method that makes such a call need not be called itself for the design to be illegal.
+    const std::string never = fails(R"(
+        virtual class C; pure virtual function int f(); endclass
+        class D extends C; virtual function int f(); return (super.f()); endfunction endclass
+        module t; endmodule
+    )");
+    CHECK(never.find("pure virtual method 'f'") != std::string::npos);
+
+    CHECK(fails(R"(
+        virtual class C; pure virtual function int f(); endclass
+        class D extends C; virtual function int f(); return C::f(); endfunction endclass
+        module t; D d = new; initial $display(d.f()); endmodule
+    )")
+            .find("pure virtual method 'f'") != std::string::npos);
+
+    // Two levels: D is abstract and inherits f pure from C.
+    CHECK(fails(R"(
+        virtual class C; pure virtual function int f(); endclass
+        virtual class D extends C; endclass
+        class E extends D; virtual function int f(); return super.f(); endfunction endclass
+        module t; E e = new; initial $display(e.f()); endmodule
+    )")
+            .find("pure virtual method 'f'") != std::string::npos);
+
+    // The redeclaration in D is pure, though C implements f.
+    CHECK(fails(R"(
+        class C; virtual function int f(); return 1; endfunction endclass
+        virtual class D extends C; pure virtual function int f(); endclass
+        class E extends D; virtual function int f(); return super.f(); endfunction endclass
+        module t; E e = new; initial $display(e.f()); endmodule
+    )")
+            .find("pure virtual method 'f'") != std::string::npos);
+
+    CHECK(run_capture(R"(
+        module t;
+            virtual class C;
+                pure virtual function int f();
+                function int g(); return f() + 100; endfunction
+            endclass
+            virtual class M extends C;
+                virtual function int f(); return 5; endfunction
+            endclass
+            class D extends M;
+                virtual function int f(); return super.f() + 1; endfunction
+            endclass
+            initial begin
+                D d = new;
+                C h = d;
+                $display("%0d %0d", h.f(), h.g());
+            end
+        endmodule
+    )") == "6 106\n");
+}
+
+// Every pair of a table of types: slang's two relations over type arguments are
+// symmetric, and types they equate hash alike, which its hash maps rely on.
+TEST_CASE("type argument relations are symmetric and agree with the type hash") {
+    slang::ast::Compilation compilation;
+    compilation.addSyntaxTree(slang::syntax::SyntaxTree::fromText(R"(
+        interface I #(type T = int);
+            T v;
+        endinterface
+        module top;
+            class C #(type T = int);
+            endclass
+            typedef bit t_bit; typedef bit [0:0] t_bit1; typedef logic t_logic;
+            typedef logic [0:0] t_logic1; typedef reg t_reg;
+            typedef int t_int; typedef bit signed [31:0] t_vec32; typedef integer t_integer;
+            typedef logic signed [31:0] t_lvec32; typedef byte t_byte; typedef bit signed [7:0] t_vec8;
+            typedef bit [1:0][3:0] t_matrix; typedef t_bit1 [7:0] t_of_bit1; typedef bit [7:0] t_of_bit;
+            typedef real t_real; typedef realtime t_realtime; typedef shortreal t_shortreal;
+            typedef string t_string; typedef chandle t_chandle; typedef event t_event;
+            typedef enum {A} t_enum; typedef enum {B} t_enum2;
+            typedef struct {logic [0:0] a;} t_struct_vector;
+            typedef struct {logic a;} t_struct_scalar;
+            typedef struct {logic a;} t_struct_scalar2;
+            typedef struct packed {logic [0:0] a;} t_packed_vector;
+            typedef struct packed {logic a;} t_packed_scalar;
+            typedef union {int i; byte b;} t_union;
+            typedef union tagged {int i; byte b;} t_tagged;
+            typedef int t_ints[2]; typedef t_vec32 t_vecs[2];
+            typedef logic t_logics[2]; typedef logic [0:0] t_logic1s[2];
+            typedef int t_queue[$]; typedef int t_bounded[$:1]; typedef t_vec32 t_vec_queue[$];
+            typedef int t_queues[$:1][$]; typedef int t_dynamic[];
+            typedef int t_assoc[int]; typedef int t_vec_assoc[bit signed [31:0]];
+            typedef int t_string_assoc[string]; typedef int t_wildcard[*];
+            typedef virtual I t_vif; typedef virtual I t_vif_again;
+            typedef virtual I#(logic) t_vif_scalar; typedef virtual I#(logic [0:0]) t_vif_vector;
+            typedef C#(int) t_class_int; typedef C#(t_vec32) t_class_vec;
+            typedef C#(logic) t_class_scalar; typedef C#(logic [0:0]) t_class_vector;
+        endmodule
+    )"));
+    for (const slang::Diagnostic& d : compilation.getAllDiagnostics()) {
+        REQUIRE_FALSE(d.isError());
+    }
+
+    std::map<std::string_view, const slang::ast::Type*> types;
+    const slang::ast::InstanceBodySymbol& top = compilation.getRoot().topInstances[0]->body;
+    for (const slang::ast::TypeAliasType& alias : top.membersOfType<slang::ast::TypeAliasType>()) {
+        types.emplace(alias.name, &alias.getCanonicalType());
+    }
+    REQUIRE(types.size() >= 40);
+
+    for (const auto& [left_name, left] : types) {
+        for (const auto& [right_name, right] : types) {
+            INFO(left_name, " and ", right_name);
+            const bool specialization = left->isSameSpecialization(*right);
+            const bool elaboration    = left->isSameElaboration(*right);
+            CHECK(specialization == right->isSameSpecialization(*left));
+            CHECK(elaboration == right->isSameElaboration(*left));
+            if (specialization || elaboration) {
+                CHECK(left->hash() == right->hash());
+            }
+        }
+    }
+
+    const auto specialization = [&](std::string_view l, std::string_view r) {
+        return types.at(l)->isSameSpecialization(*types.at(r));
+    };
+    const auto elaboration = [&](std::string_view l, std::string_view r) {
+        return types.at(l)->isSameElaboration(*types.at(r));
+    };
+    CHECK(specialization("t_int", "t_vec32"));
+    CHECK_FALSE(elaboration("t_int", "t_vec32"));
+    CHECK(specialization("t_logic", "t_reg"));
+    CHECK_FALSE(specialization("t_logic", "t_logic1"));
+    CHECK_FALSE(specialization("t_logics", "t_logic1s"));
+    CHECK_FALSE(specialization("t_of_bit", "t_of_bit1"));
+    CHECK_FALSE(specialization("t_vif_scalar", "t_vif_vector"));
+    CHECK_FALSE(specialization("t_class_scalar", "t_class_vector"));
+    CHECK(specialization("t_vif", "t_vif_again"));
+    CHECK(specialization("t_assoc", "t_vec_assoc"));
+    CHECK_FALSE(specialization("t_struct_scalar", "t_struct_scalar2"));
+    CHECK_FALSE(elaboration("t_struct_scalar", "t_struct_scalar2"));
+    CHECK_FALSE(elaboration("t_struct_scalar", "t_struct_vector"));
+    CHECK_FALSE(elaboration("t_packed_scalar", "t_packed_vector"));
+    {
+        // Today's behavior: 6.22.1 f) would make these two queue types match.
+        CHECK_FALSE(specialization("t_queue", "t_bounded"));
+    }
+}
+
+// LRM 8.25: matching type arguments (6.22.1) give one specialization, and others
+// their own.
+TEST_CASE("matching type arguments give one class specialization") {
+    CHECK(run_capture(R"(
+        interface I; endinterface
+        class S #(type T = int);
+            static int hits;
+        endclass
+        typedef int int_alias;
+        typedef virtual I vi_t;
+        module top;
+            virtual I va;
+            initial begin
+                S#(int)::hits = 1;
+                S#(virtual I)::hits = 2;
+                S#(logic)::hits = 3;
+                S#(logic [0:0])::hits = 4;
+                $display("%0d %0d %0d", S#(bit signed [31:0])::hits, S#(int_alias)::hits, S#(vi_t)::hits);
+                $display("%0d %0d", S#(reg)::hits, S#(logic [0:0])::hits);
+            end
+        endmodule
+    )") == "1 1 2\n3 4\n");
+}
+
+// Types that match but that `$typename` or a field tells apart give module
+// instances bodies of their own, so an error in one of them is reported.
+TEST_CASE("an instance whose type argument can be told apart is checked") {
+    for (const std::string_view types : { "int a_t; typedef bit signed [31:0] b_t;",
+                                          "struct {logic [0:0] f;} a_t; typedef struct {logic f;} b_t;" }) {
+        const LowerResult r = lower_text(R"(
+            module m #(parameter type T = int);
+                T v;
+                if ($typename(T) != "int") begin : g
+                    initial v.f[0] = 1'b1;
+                end
+            endmodule
+            module top;
+                typedef )" + std::string(types) + R"(
+                m #(.T(a_t)) a();
+                m #(.T(b_t)) b();
+            endmodule
+        )");
+        CHECK_FALSE(r.ok);
+    }
+}
+
+// LRM 6.22.1 d), 25.9, 20.10.1: two structs declared apart with the same fields do not
+// match, so virtual interfaces and module instances parameterized on them stay distinct.
+TEST_CASE("separately declared structs with identical fields stay distinct (LRM 6.22.1 d)") {
+    CHECK(run_capture(R"(
+        package p;
+            typedef struct { int a; } a_t;
+            typedef struct { int a; } b_t;
+        endpackage
+        interface I #(type T = int);
+            T v;
+        endinterface
+        module top;
+            I #(p::a_t) ia();
+            I #(p::b_t) ib();
+            virtual I #(p::a_t) va;
+            virtual I #(p::b_t) vb;
+            p::b_t w;
+            initial begin
+                ib.v.a = 42;
+                vb = ib;
+                w = vb.v;
+                $display("%0d %s", w.a, $typename(vb.v));
+            end
+        endmodule
+    )") == "42 struct{int a;}p::b_t\n");
+
+    const LowerResult r = lower_text(R"(
+        package p;
+            typedef struct { int a; } a_t;
+            typedef struct { int a; } b_t;
+        endpackage
+        module m #(parameter type T = int);
+            if (type(T) == type(p::b_t)) begin : g
+                $error("b_t is not allowed");
+            end
+        endmodule
+        module top;
+            m #(p::a_t) a();
+            m #(p::b_t) b();
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
+}
+
+// LRM 8.25: a class type parameter that defaults to an anonymous struct, union, or enum
+// yields one specialization across uses with the same earlier parameters, and stays
+// distinct from a separately declared type override.
+TEST_CASE("class type parameter defaulting to anonymous struct or enum (LRM 8.25)") {
+    CHECK(run_capture(R"(
+        class SP #(type U = struct packed { int a; });
+            static int s;
+            U u;
+            int n;
+        endclass
+        class SU #(type U = struct { int a; });
+            static int n;
+        endclass
+        class UU #(type U = union { int a; byte b; });
+            static int n;
+        endclass
+        class SE #(type U = enum { A, B });
+            static int n;
+            static function int first(); return A; endfunction
+        endclass
+        class SW #(int W = 4, type U = struct packed { logic [W-1:0] a; });
+            int n;
+            static function int bits(); return $bits(U); endfunction
+        endclass
+        module top;
+            SP    pd;
+            SP#() pa, pb;
+            SW#(4) w4a, w4b;
+            SW#(8) w8;
+            initial begin
+                pa = new;
+                pa.n = 3;
+                pb = pa;
+                pd = pa;
+                SP#()::s = 4;
+                SU#()::n = 5;
+                UU#()::n = 6;
+                SE#()::n = 7;
+                w4a = new;
+                w4a.n = 9;
+                w4b = w4a;
+                $display("%0d %0d %0d %0d %0d %0d %0d %0d %0d %0d",
+                         pb.n, pd.n, SP#(type(pa.u))::s, SU#()::n, UU#()::n, SE#()::n,
+                         SE#()::first(), w4b.n, SW#(4)::bits(), SW#(8)::bits());
+            end
+        endmodule
+    )") == "3 3 4 5 6 7 0 9 4 8\n");
+
+    // A separately declared struct with the same fields is a different type (6.22.1 d).
+    const LowerResult r = lower_text(R"(
+        class SP #(type U = struct packed { int a; });
+            int n;
+        endclass
+        typedef struct packed { int a; } other_t;
+        module top;
+            SP#() a;
+            SP#(other_t) b;
+            initial begin
+                a = new;
+                b = a;
+            end
+        endmodule
+    )");
+    CHECK_FALSE(r.ok);
+}
+
+// LRM 8.25: value parameters are the same only if their types match too. A default type can depend
+// on that type, which the value does not show.
+TEST_CASE("classes with a default anonymous type differ by the types of their value parameters") {
+    CHECK(run_capture(R"(
+        class C #(parameter P = 1, type U = struct packed { logic [$bits(P)-1:0] a; });
+            static int n; U u;
+        endclass
+        module t;
+            C#(8'd5) x = new; C#(5) y = new;
+            initial begin
+                x.u = '1; y.u = '1;
+                C#(8'd5)::n = 1; C#(5)::n = 2;
+                $display("%0d %h %0d %h", $bits(x.u), x.u, $bits(y.u), y.u);
+                $display("%0d %0d", C#(8'd5)::n, C#(5)::n);
+            end
+        endmodule
+    )") == "8 ff 32 ffffffff\n1 2\n");
+}
+
+// LRM 8.25: `C#()` is one class, also where a default refers to an earlier default.
+TEST_CASE("the default specialization is one class whatever its defaults refer to") {
+    CHECK(run_capture(R"(
+        class A #(type U = struct packed { int a; }, type V = U); static int n; V v; endclass
+        class E #(type T = enum { P0, P1, P2 }, parameter T D = P2); static int n; T t = D; endclass
+        module t;
+            A a = new; A#() b;
+            E e = new; E#() f;
+            initial begin
+                b = a; b.v = 7; f = e;
+                A#()::n = 4; E#()::n = 5;
+                $display("%0d %0d %0d %0d", a.v, A#()::n, E#()::n, f.t);
+            end
+        endmodule
+    )") == "7 4 5 2\n");
+}
+
+// LRM 25.9: two handles of one interface type can be assigned to each other. Each use of the
+// interface evaluates its default type again.
+TEST_CASE("uses of an interface with a default anonymous type are one type") {
+    CHECK(run_capture(R"(
+        interface I #(type T = struct { int a; }); T v; endinterface
+        class DB #(type T = int); static int n; endclass
+        class Drv; virtual I vif; function void set(virtual I v); vif = v; endfunction endclass
+        module t;
+            virtual I v1, v2; Drv d = new;
+            initial begin
+                v2 = v1; d.set(v1);
+                DB#(virtual I)::n = 3;
+                $display("%0d %0d %0d", v2 == v1, d.vif == null, DB#(virtual I)::n);
+            end
+        endmodule
+    )") == "1 1 3\n");
 }

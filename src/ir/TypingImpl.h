@@ -101,6 +101,7 @@ ValueType compute_type(const Module& m, const BasicIrView<I>& ir, Index i, std::
             // All overrides share the statically-resolved method's return type.
             return value_type_of(pool, m.function(ir.template extra_data<VirtualCallInfo>(p.extra).func).return_type);
         case Tag::ClassNew:
+        case Tag::ClassNewBare:
             return value_type_of(pool, p.ref);
         case Tag::BitSelect:
             return { 1, of(p.binary.l).four_state };
@@ -137,6 +138,8 @@ ValueType compute_type(const Module& m, const BasicIrView<I>& ir, Index i, std::
             // `self` is a class handle, `status` the 32-bit state enum,
             // `get_randstate` a string -- the frontend recorded which on the op.
             return value_type_of(pool, ir.template extra_data<ProcCtlInfo>(p.extra).type);
+        case Tag::RandQuery:
+            return value_type_of(pool, ir.template extra_data<RandInfo>(p.extra).type);
         case Tag::CoverQuery:
             // A covergroup handle, a coverage percentage, or a bin count -- the
             // frontend recorded which on the op.

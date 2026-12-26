@@ -389,7 +389,7 @@ Plane BodyEmitter::lower_net_res(Index i) {
             rmay  = b_.CreateOr(d1, b_.CreateOr(dx, dz));
             break;
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: lower_net_res: not a resolution tag" };
+            internal_error("internal: lower_net_res: not a resolution tag");
     }
     return packed(rmust, rmay, dz);
 }
@@ -467,7 +467,7 @@ Plane Emitter::real_plane(llvm::Value* fp) {
 
 llvm::Value* Emitter::fp_of(Plane a) {
     if (a.fp == nullptr) {
-        throw BackendError{ ErrorReason::Internal, "internal: real op on a non-real value" };
+        internal_error("internal: real op on a non-real value");
     }
     return a.fp;
 }
@@ -691,7 +691,7 @@ Plane BodyEmitter::lower_real_math_unary(Index i) {
         case O::Hypot:
             break;
     }
-    throw BackendError{ ErrorReason::Internal, "internal: two-operand routine on RealMathUnary" };
+    internal_error("internal: two-operand routine on RealMathUnary");
 }
 
 Plane BodyEmitter::lower_real_math_binary(Index i) {
@@ -708,7 +708,7 @@ Plane BodyEmitter::lower_real_math_binary(Index i) {
         case O::Hypot:
             return real_plane(libm_call("hypot", x, y));
         default:
-            throw BackendError{ ErrorReason::Internal, "internal: one-operand routine on RealMathBinary" };
+            internal_error("internal: one-operand routine on RealMathBinary");
     }
 }
 
@@ -1347,9 +1347,18 @@ Plane BodyEmitter::lower_inside_set(Index i) {
     }
     const std::span<const Index> rngs = ir_->region(info.ranges);
     for (size_t k = 0; k + 1 < rngs.size(); k += 2) {
-        const Plane ge = lower_compare(sign ? Inst::Tag::SGe : Inst::Tag::UGe, sel, value_of(rngs[k]), four);
-        const Plane le = lower_compare(sign ? Inst::Tag::SLe : Inst::Tag::ULe, sel, value_of(rngs[k + 1]), four);
-        add(lower_logical(Inst::Tag::Land, ge, four, le, four));
+        const Plane lo = value_of(rngs[k]);
+        const Plane hi = value_of(rngs[k + 1]);
+        const Plane ge = lower_compare(sign ? Inst::Tag::SGe : Inst::Tag::UGe, sel, lo, four);
+        const Plane le = lower_compare(sign ? Inst::Tag::SLe : Inst::Tag::ULe, sel, hi, four);
+        Plane       in = lower_logical(Inst::Tag::Land, ge, four, le, four);
+        if (four) {
+            // LRM 11.4.13 (docs/LRM_NOTES.md note 102): a reversed range is empty
+            // even when sel contains x or z.
+            const Plane ordered = lower_compare(sign ? Inst::Tag::SLe : Inst::Tag::ULe, lo, hi, four);
+            in                  = lower_logical(Inst::Tag::Land, in, four, ordered, four);
+        }
+        add(in);
     }
     return *acc;
 }

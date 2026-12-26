@@ -640,6 +640,16 @@ extern "C" void rt_bounds_report(const rt_bounds_site* site,
     });
 }
 
+extern "C" void rt_query_dim_report(const rt_loc* site, uint64_t now) {
+    report_capped(
+      reinterpret_cast<uint64_t>(site) * 2, report_cap, "further reports from this query are suppressed", [&] {
+          return Report{ .kind     = ReportKind::Warning,
+                         .headline = "array query on an associative dimension without an integral index",
+                         .loc      = site,
+                         .notes    = { fmt::format("the result is x (LRM 20.7), at {}", time_text(now)) } };
+      });
+}
+
 // ---- --sanitize=divzero reports ----
 
 extern "C" void rt_divzero_report(const rt_loc* site, uint64_t now) {
@@ -715,6 +725,27 @@ void rt_internal::mem_load_report(const rt_loc*      site,
       reinterpret_cast<uint64_t>(site) * 2, report_cap, "further warnings from this call are suppressed", make);
 }
 
+// ---- A thread that may not schedule an event (LRM 13.4.4) ----
+
+extern "C" const rt_caller* rt_caller_swap(rt_wheel* wheel, const rt_caller* caller) {
+    return std::exchange(rt_internal::state_of(wheel)->caller, caller);
+}
+
+extern "C" void rt_schedule_check(rt_wheel* wheel, const rt_loc* site, uint32_t is_fork) {
+    const rt_caller* const caller = rt_internal::state_of(wheel)->caller;
+    if (caller == nullptr || (caller->forks_only != 0 && is_fork == 0)) {
+        return;
+    }
+    fatal_report({ .kind     = ReportKind::Fatal,
+                   .headline = fmt::format("a statement that schedules an event was reached in a function called "
+                                           "from {}",
+                                           caller->name),
+                   .loc      = site,
+                   .notes    = { fmt::format("at {}; only a thread of an initial or always procedure may call a "
+                                             "function that schedules an event (LRM 13.4.4)",
+                                             time_text(rt_wheel_now(wheel))) } });
+}
+
 // ---- Null class-handle dereference (LRM 8.4) ----
 
 extern "C" void rt_null_handle(const rt_null_site* site, uint64_t now) {
@@ -724,20 +755,27 @@ extern "C" void rt_null_handle(const rt_null_site* site, uint64_t now) {
     // error; the untrapped alternative is an inttoptr to address zero and a
     // segfault carrying nothing that points back at the design.
     const bool        iface = site->kind == RT_NULL_IFACE;
+    const bool        cover = site->kind == RT_NULL_COVERGROUP;
     const std::string when  = time_text(now);
     fatal_report(
       { .kind     = ReportKind::Fatal,
-        .headline = iface ? "use of a null virtual interface" : "dereference of a null class handle",
+        .headline = iface   ? "use of a null virtual interface"
+                    : cover ? "use of a null covergroup handle"
+                            : "dereference of a null class handle",
         .loc      = site->loc,
-        .notes    = { iface ? fmt::format("the handle names no interface instance at {} -- it was never assigned "
-                                          "one, or was assigned null",
-                                          when)
-                            : fmt::format("the handle holds no object at {} -- it was never assigned one, or was "
-                                          "assigned null",
-                                          when),
-                      iface ? "assign an elaborated interface instance to the handle before reaching a member "
-                              "through it (LRM 25.9)"
-                            : "construct the object with `new` before reaching a member through it (LRM 8.4)" } });
+        .notes    = { iface   ? fmt::format("the handle names no interface instance at {} -- it was never assigned "
+                                            "one, or was assigned null",
+                                            when)
+                      : cover ? fmt::format("the handle holds no covergroup at {} -- it was never constructed, was "
+                                            "assigned null, or belongs to a shallow copy (LRM 8.12)",
+                                            when)
+                              : fmt::format("the handle holds no object at {} -- it was never assigned one, or was "
+                                            "assigned null",
+                                            when),
+                      iface   ? "assign an elaborated interface instance to the handle before reaching a member "
+                                "through it (LRM 25.9)"
+                      : cover ? "construct the covergroup with `new` before using it (LRM 19.4)"
+                              : "construct the object with `new` before reaching a member through it (LRM 8.4)" } });
 }
 
 // ---- A 4-state value that breaks the encoding's invariants ----
@@ -867,26 +905,40 @@ extern "C" void rt_ref_epoch_regress(const rt_ref_site* site, const void* epoch,
                       "with the source line above (docs/design/data-model.md)" } });
 }
 
-extern "C" void rt_ref_check(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel) {
-    // Outermost first: level n's epoch lives in level n-1's buffer, so it may be
-    // read only once level n-1 is proven current. The first level that moved is
-    // reported and ends the walk -- in warn mode rt_ref_stale returns, and the
-    // deeper witnesses live in storage the reported restructuring may have
-    // released.
+namespace {
+
+// The outermost level of the chain that has moved, or null. Outermost first: level n's epoch
+// lives in level n-1's buffer, so it may be read only once level n-1 is proven current.
+const rt_ref_witness* first_moved(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel) {
     for (; chain->epoch != nullptr; ++chain) {
         const uint64_t actual = *chain->epoch;
         if (actual == chain->expect) {
             continue;
         }
-        const uint64_t now = rt_wheel_now(static_cast<const rt_wheel*>(wheel));
         // Epochs only ever advance, so a current value BELOW the expected one means
         // the epoch plumbing itself is wrong, not the design.
         if (actual < chain->expect) {
-            rt_ref_epoch_regress(site, chain->epoch, chain->expect, actual, now);
+            rt_ref_epoch_regress(
+              site, chain->epoch, chain->expect, actual, rt_wheel_now(static_cast<const rt_wheel*>(wheel)));
         }
-        rt_ref_stale(site, chain->epoch, chain->expect, actual, now);
-        return;
+        return chain;
     }
+    return nullptr;
+}
+
+} // namespace
+
+extern "C" void rt_ref_check(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel) {
+    // The first level that moved is reported and ends the walk -- in warn mode rt_ref_stale
+    // returns, and the deeper witnesses live in storage the reported restructuring may have
+    // released.
+    if (const rt_ref_witness* at = first_moved(site, chain, wheel)) {
+        rt_ref_stale(site, at->epoch, at->expect, *at->epoch, rt_wheel_now(static_cast<const rt_wheel*>(wheel)));
+    }
+}
+
+extern "C" int rt_ref_moved(const rt_ref_site* site, const rt_ref_witness* chain, const void* wheel) {
+    return first_moved(site, chain, wheel) != nullptr ? 1 : 0;
 }
 
 extern "C" void rt_tagged_access(const rt_tagged_site* site, uint64_t tag, uint32_t tag_unknown,
@@ -972,6 +1024,15 @@ namespace rt_internal {
 // gave the renderer design errors of its own to report.
 [[noreturn]] void dynfmt_fatal(const rt_fmt_dyn* dyn, const std::string& what) {
     alloc_fatal(dyn != nullptr ? dyn->site : nullptr, rt_diag_now(), what);
+}
+
+void dynfmt_warn(const rt_fmt_dyn* dyn, const std::string& what) {
+    static constexpr rt_loc unknown{ "<unknown>", "", 0, 0, 0 };
+    const rt_alloc_site*    site = dyn != nullptr ? dyn->site : nullptr;
+    print_report({ .kind     = ReportKind::Warning,
+                   .headline = what,
+                   .loc      = site != nullptr ? site->loc : &unknown,
+                   .notes    = { fmt::format("at {}", time_text(rt_diag_now())) } });
 }
 
 } // namespace rt_internal

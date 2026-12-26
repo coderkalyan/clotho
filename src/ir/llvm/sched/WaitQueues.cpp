@@ -241,23 +241,29 @@ void DesignEmitter::build_wait_queues() {
                 continue;
             }
             // Module-dedup: every twin instance gets the per-definition maximum capacity.
-            const size_t nsig = by_anchor[members.front()].size();
-            for (size_t j = 0; j < nsig; ++j) {
-                // A field that is no signal's: the collector's bytes, or a waiter-list head.
-                if (by_anchor[members.front()][j] == Signal{ ~0u }) {
-                    continue;
+            size_t nfields = 0;
+            for (const uint32_t a : members) {
+                nfields = std::max(nfields, by_anchor[a].size());
+            }
+            std::vector<uint32_t> at; // the signals of one field
+            for (size_t j = 0; j < nfields; ++j) {
+                // None for a field that is no signal's: the collector's bytes, or a waiter-list
+                // head. Not every instance has a signal for a field (StateLayout).
+                at.clear();
+                for (const uint32_t a : members) {
+                    if (j < by_anchor[a].size() && by_anchor[a][j] != Signal{ ~0u }) {
+                        at.push_back(static_cast<uint32_t>(by_anchor[a][j]));
+                    }
                 }
                 for (uint32_t e = 0; e < 3; ++e) {
                     uint32_t max_dyn = 0;
                     bool     any_sta = false;
-                    for (const uint32_t a : members) {
-                        const auto si = static_cast<uint32_t>(by_anchor[a][j]);
-                        max_dyn       = std::max(max_dyn, c.dyn[si][e]);
-                        any_sta       = any_sta || sched_state_.sta_has[si][e];
+                    for (const uint32_t si : at) {
+                        max_dyn = std::max(max_dyn, c.dyn[si][e]);
+                        any_sta = any_sta || sched_state_.sta_has[si][e];
                     }
-                    for (const uint32_t a : members) {
-                        const auto si = static_cast<uint32_t>(by_anchor[a][j]);
-                        c.dyn[si][e]  = max_dyn;
+                    for (const uint32_t si : at) {
+                        c.dyn[si][e]                = max_dyn;
                         sched_state_.sta_has[si][e] = any_sta;
                     }
                 }
@@ -924,9 +930,9 @@ void BodyEmitter::emit_bound_wake(const PortLayout& pl, llvm::Value* port, llvm:
         when(has(bit), label, emit);
     };
     if (design_.sched_state_.event_net_triggers) {
-        b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
-    } else if (!design_.intra_trigger_edge_.empty()) {
-        wake(7u << PortLayout::mask_trig, false, "moment", [&] { b_.CreateCall(RUNTIME_FN(rt_intra_moment), {}); });
+        b_.CreateCall(RUNTIME_FN(rt_nba_moment), {});
+    } else if (!design_.trigger_id_.empty()) {
+        wake(7u << PortLayout::mask_trig, false, "moment", [&] { b_.CreateCall(RUNTIME_FN(rt_nba_moment), {}); });
     }
     for (const uint32_t e : { static_cast<uint32_t>(Edge::Any), static_cast<uint32_t>(Edge::Positive),
                               static_cast<uint32_t>(Edge::Negative) }) {
@@ -1066,14 +1072,16 @@ void BodyEmitter::service_change_notify(const LValue& lv,
     }
 }
 
-// Start a release moment when a change satisfies an edge that some `<= @(...)` control lists.
-// Records commit in statement execution order, not in the order Any/Pos/Neg buckets are scanned.
+// A change that satisfies an edge with a trigger is one moment: what it releases is performed in the
+// order the statements executed, whatever the order of the triggers below (LRM_NOTES 51).
 void BodyEmitter::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon) {
     // The change of an event net is the change of its operand.
-    if (design_.intra_trigger_edge_.empty() || design_.sched_state_.event_net_target[static_cast<uint32_t>(sig)]) {
+    if (design_.sched_state_.event_net_target[static_cast<uint32_t>(sig)]) {
+        if (design_.nba_.releases(sig)) {
+            b_.CreateCall(RUNTIME_FN(rt_nba_net_changed), {});
+        }
         return;
     }
-    const auto&  listed = design_.intra_trigger_edge_[static_cast<uint32_t>(sig)];
     llvm::Value* hit    = nullptr;
     const auto   add    = [&](Edge e, llvm::Value* fact) {
         if (fact == nullptr) {
@@ -1082,7 +1090,7 @@ void BodyEmitter::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon
         if (canon) {
             fact = b_.CreateAnd(
               fact, b_.CreateICmpNE(port_trigger_id(sig, static_cast<uint32_t>(e)), b_.getInt32(no_id)));
-        } else if (!listed[static_cast<uint32_t>(e)]) {
+        } else if (design_.trigger_id(sig, static_cast<uint32_t>(e)) < 0) {
             return;
         }
         hit = hit != nullptr ? b_.CreateOr(hit, fact) : fact;
@@ -1101,7 +1109,7 @@ void BodyEmitter::emit_release_moment(Signal sig, const EdgeFacts& f, bool canon
     auto* cont = llvm::BasicBlock::Create(ctx_, "moment.cont", fn);
     b_.CreateCondBr(hit, body, cont);
     b_.SetInsertPoint(body);
-    b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
+    b_.CreateCall(RUNTIME_FN(rt_nba_moment), {});
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
 }
@@ -1114,28 +1122,7 @@ void BodyEmitter::fire_event_trigger(Signal sig, uint32_t edge) {
 }
 
 void BodyEmitter::emit_trigger_fire(llvm::Value* trig_id) {
-    b_.CreateCall(RUNTIME_FN(rt_intra_event_fire), { trig_id });
-    // Detached `->> @(x) e` subscriptions are pended, not fired (LRM 15.5.1).
-    if (!design_.design_uses_detached_events_) {
-        return;
-    }
-    auto* i32  = b_.getInt32Ty();
-    auto* fn   = b_.GetInsertBlock()->getParent();
-    auto* head = llvm::BasicBlock::Create(ctx_, "evdet.head", fn);
-    auto* body = llvm::BasicBlock::Create(ctx_, "evdet.body", fn);
-    auto* done = llvm::BasicBlock::Create(ctx_, "evdet.done", fn);
-    llvm::Value* n     = b_.CreateCall(RUNTIME_FN(rt_event_detach_fire), { trig_id });
-    auto* entry = b_.GetInsertBlock();
-    b_.CreateBr(head);
-    b_.SetInsertPoint(head);
-    auto* idx = b_.CreatePHI(i32, 2);
-    idx->addIncoming(b_.getInt32(0), entry);
-    b_.CreateCondBr(b_.CreateICmpULT(idx, n), body, done);
-    b_.SetInsertPoint(body);
-    emit_event_pend_guarded(b_.CreateCall(RUNTIME_FN(rt_event_detach_ready), { idx }));
-    idx->addIncoming(b_.CreateAdd(idx, b_.getInt32(1)), b_.GetInsertBlock());
-    b_.CreateBr(head);
-    b_.SetInsertPoint(done);
+    b_.CreateCall(RUNTIME_FN(rt_nba_trigger), { trig_id });
 }
 
 llvm::Value* BodyEmitter::wait_base(WaitPart part, Signal sig, uint32_t edge) {
@@ -1433,40 +1420,22 @@ void BodyEmitter::emit_dynamic_scan_rt(llvm::Value* base, llvm::Value* lenptr, c
 }
 
 void BodyEmitter::service_level_change(Signal sig, llvm::Value* changed) {
-    llvm::BasicBlock* cont = nullptr;
-    if (!llvm::isa<llvm::ConstantInt>(changed)) {
-        auto* fn   = b_.GetInsertBlock()->getParent();
-        auto* wake = llvm::BasicBlock::Create(ctx_, "level.wake", fn);
-        cont       = llvm::BasicBlock::Create(ctx_, "level.cont", fn);
-        b_.CreateCondBr(changed, wake, cont);
-        b_.SetInsertPoint(wake);
-    } else if (llvm::cast<llvm::ConstantInt>(changed)->isZero()) {
+    if (const auto* known = llvm::dyn_cast<llvm::ConstantInt>(changed); known != nullptr && known->isZero()) {
         return;
     }
-    const auto i = static_cast<uint32_t>(sig);
-    const auto e = static_cast<uint32_t>(Edge::Any);
+    auto* fn   = b_.GetInsertBlock()->getParent();
+    auto* wake = llvm::BasicBlock::Create(ctx_, "level.wake", fn);
+    auto* cont = llvm::BasicBlock::Create(ctx_, "level.cont", fn);
+    b_.CreateCondBr(changed, wake, cont);
+    b_.SetInsertPoint(wake);
     if (trace_on()) {
         TraceSeen t;
         t.level = true;
         emit_trace_change(RT_TRACE_CHG_LEVEL, sig, storage_ptr(design_.slot_of(sig)), t);
     }
-    if (design_.sched_state_.event_net_triggers) {
-        b_.CreateCall(RUNTIME_FN(rt_intra_moment), {});
-    }
-    if (design_.sched_state_.sta_has[i][e]) {
-        service_static_queue(sig, e);
-    }
-    if (design_.sched_state_.wait_dyn_gv[i][e] != nullptr) {
-        service_dynamic_queue(sig, e);
-    }
-    if (design_.facts_.vif_wait[i][e]) {
-        emit_event_wake_list(vif_head_ptr(sig, e), { .kind = RT_TRACE_VIF, .sig = sig, .fact = e });
-    }
-    fire_event_trigger(sig, e);
-    if (cont != nullptr) {
-        b_.CreateBr(cont);
-        b_.SetInsertPoint(cont);
-    }
+    service_wake_buckets(sig, { .pos = b_.getFalse(), .neg = b_.getFalse(), .changed = b_.getTrue() });
+    b_.CreateBr(cont);
+    b_.SetInsertPoint(cont);
 }
 
 } // namespace clotho::ir::backend

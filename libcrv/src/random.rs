@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MIT
+
+//! Where random decisions come from.
+
+/// A source of random bits, implemented by every `FnMut() -> u64`.
+///
+/// What is drawn is only as uniform as the source: each word has to be uniformly
+/// distributed over all 64-bit values and independent of the others.
+pub trait RandomSource {
+    /// The next 64 random bits.
+    fn next_u64(&mut self) -> u64;
+}
+
+impl<F: FnMut() -> u64> RandomSource for F {
+    fn next_u64(&mut self) -> u64 {
+        self()
+    }
+}
+
+/// Every random decision goes through this, so that the decisions can be enumerated.
+pub(crate) trait Choose {
+    /// A uniform value from 0 to `count - 1`, for a `count` from 1 to 2^64.
+    fn below(&mut self, count: u128) -> u64;
+}
+
+/// Decisions made with the bits of a [`RandomSource`], exactly uniform.
+pub(crate) struct Uniform<'a, R: RandomSource> {
+    source: &'a mut R,
+}
+
+impl<'a, R: RandomSource> Uniform<'a, R> {
+    /// Decisions from the bits of `source`.
+    pub(crate) fn new(source: &'a mut R) -> Self {
+        Uniform { source }
+    }
+}
+
+impl<R: RandomSource> Choose for Uniform<'_, R> {
+    fn below(&mut self, count: u128) -> u64 {
+        debug_assert!((1..=1 << 64).contains(&count), "no such choice: {count}");
+        if count == 1 {
+            return 0;
+        }
+        // Only 2^64 does not fit, and a word is uniform over that many values.
+        let Ok(count) = u64::try_from(count) else {
+            return self.source.next_u64();
+        };
+        // Multiply and reject (D. Lemire, "Fast Random Integer Generation in an
+        // Interval", 2019): the result is the high half of `word * count`. The
+        // products with high half `v` are the multiples of `count` from `v * 2^64`
+        // to `(v + 1) * 2^64 - 1`. Keeping those whose low half is at least
+        // `t = 2^64 mod count` leaves the multiples in an interval of length
+        // `2^64 - t`. That length is a multiple of `count`, so there are exactly
+        // `(2^64 - t) / count` of them for every `v`: each result is kept for the
+        // same number of words.
+        loop {
+            let product = u128::from(self.source.next_u64()) * u128::from(count);
+            let low = product as u64;
+            // `t` is below `count`, so most words are kept without the division.
+            if low >= count || low >= count.wrapping_neg() % count {
+                return (product >> 64) as u64;
+            }
+        }
+    }
+}

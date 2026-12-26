@@ -80,8 +80,7 @@ void DesignEmitter::report_dedup_stat() {
             } else {
                 put(&pl, sizeof(pl));
             }
-            calls = calls || tag == Inst::Tag::Call || tag == Inst::Tag::CallVirtual ||
-                    tag == Inst::Tag::TaskCall || tag == Inst::Tag::TaskCallVirtual;
+            calls     = calls || tag_info(tag).calls;
             extra_sig = extra_sig || tag == Inst::Tag::Wait || tag == Inst::Tag::StoreNbEvent ||
                         tag == Inst::Tag::EventTriggerNbDelayed;
         }
@@ -396,6 +395,19 @@ std::string DesignEmitter::shared_code_differs(std::string_view what, SharedBody
         const CodeText mine(own.blocks[b].fn, module_helpers_);
         if (theirs.joined() != mine.joined()) {
             differs += std::format("  the commit function of NBA block {}: ", b) + CodeText::difference(theirs, mine);
+            break;
+        }
+    }
+    const std::vector<llvm::Function*> own_logged = log_functions(own);
+    if (rep.logged.size() != own_logged.size()) {
+        differs += std::format(
+          "  it has {} functions for its log records, and the shared code {}\n", own_logged.size(), rep.logged.size());
+    }
+    for (size_t k = 0; k < rep.logged.size() && k < own_logged.size(); ++k) {
+        const CodeText theirs(rep.logged[k], module_helpers_);
+        const CodeText mine(own_logged[k], module_helpers_);
+        if (theirs.joined() != mine.joined()) {
+            differs += std::format("  function {} for its log records: ", k) + CodeText::difference(theirs, mine);
             break;
         }
     }

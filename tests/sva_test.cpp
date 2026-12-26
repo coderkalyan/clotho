@@ -243,13 +243,18 @@ TEST_CASE("counting a trigger's attempts leaves a single-cycle antecedent alone"
     // through both. Measured the way the case above describes: the `--emit ir` dumps
     // before and after each change differ in those instructions and the severity's
     // banner operands, and in nothing else but the renumbering after them.
+    //
+    // Re-established again when the severity record got the fault kind of an `attempt`
+    // body: one more word in the extra table of the final process. With the word taken out
+    // of the record the old digest came back, and the `--emit ir` dumps with and without
+    // it are identical, so the count (19) and order are untouched.
     LowerResult       r;
     const ir::Module& m = lower_for_monitor(counted_implication, r);
 
     REQUIRE(m.monitors.size() == 1);
     REQUIRE(m.monitors[0].tracking == ir::AssertionTracking::Counted);
     CHECK(monitor_shape(m) == "sva.shadow.a sva.shadow.b sva.0.trig sva.0.fired sva.0.cnt1 sva.0.clk "
-                              "step:114:8500337446600503064 final:19:18196170908955638981 ");
+                              "step:114:8500337446600503064 final:19:9870333689707005279 ");
 }
 
 TEST_CASE("an overlapping implication differs only in when it seeds") {
@@ -2805,6 +2810,23 @@ TEST_CASE("nexttime[n] shifts its operand by exactly n cycles") {
     CHECK(two == one + 1);
 }
 
+// Past 64 states a monitor's bit sets no longer fit one machine word.
+TEST_CASE("a sequence of more than 64 states matches at its last tick") {
+    const std::string out = sva_run_capture(R"(
+        module m;
+            bit clk, a = 1;
+            cover property (@(posedge clk) a ##70 1'b1) $display("match at %0d", $time);
+            initial
+                repeat (75) begin
+                    #5 clk = 1;
+                    #5 clk = 0;
+                    a = 0;
+                end
+        endmodule
+    )");
+    CHECK(out == "match at 705\n");
+}
+
 TEST_CASE("a bare nexttime is nexttime[1] and not nexttime[0]") {
     // LRM 16.12.10: the unranged form advances one cycle. Reading the absent range
     // as zero would make it the operand itself, which is the one wrong answer that
@@ -4557,4 +4579,36 @@ TEST_CASE("cover sequence of a sequence that can never match counts no match") {
         endmodule
     )");
     CHECK_MESSAGE(r.ok, r.diagnostic_text());
+}
+
+TEST_CASE("an assertion item declared in a clocking block is refused") {
+    for (const std::string_view item : { "property p; d; endproperty", "sequence p; d; endsequence" }) {
+        CAPTURE(item);
+        const std::string source = "module m; bit clk, d; clocking cb @(posedge clk); " + std::string(item) +
+                                   " endclocking assert property (cb.p); endmodule";
+        refuses(source, "declared in a clocking block is not supported");
+    }
+}
+
+// `triggered` names a sequence with a clock, which does not clock the assertion.
+TEST_CASE("an assertion with no clocking event is illegal") {
+    for (const std::string_view property : { "d", "s.triggered" }) {
+        CAPTURE(property);
+        const std::string source = "module m; bit c, d; sequence s; @(posedge c) d; endsequence assert property (" +
+                                   std::string(property) + "); endmodule";
+        refuses(source, "clocking event");
+    }
+}
+
+TEST_CASE("an `expect` in a function is refused with assertion control too") {
+    refuses(R"(
+        module m;
+            bit c;
+            initial begin
+                randsequence(s) s : { expect (@(posedge c) c); }; endsequence
+            end
+            initial $assertoff;
+        endmodule
+    )",
+            "an `expect` inside a task or function");
 }

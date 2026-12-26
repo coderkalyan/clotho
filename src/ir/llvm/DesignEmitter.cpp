@@ -48,27 +48,10 @@ void DesignEmitter::run() {
     if (stat_on(config_.stats, Stat::CombFuse)) {
         report_comb_fuse_stat();
     }
-    // LRM 16.4.2. Standalone runtime-ramped bodies publish null so they never inherit a stale generation.
     if (std::any_of(facts_.fn_gen.begin(), facts_.fn_gen.end(), [](uint8_t v) { return v != 0; }) ||
         std::any_of(facts_.processes.begin(), facts_.processes.end(),
                     [](const auto& p) { return p.gen_counter; })) {
         gen_global();
-        gen_root_.assign(mod_.function_count(), 0);
-        const auto note_roots = [&](const Ir& ir) {
-            for (uint32_t k = 0; k < ir.inst_count(); ++k) {
-                const Index     idx = static_cast<Index>(k);
-                const Inst::Tag t   = ir.tag(idx);
-                if (t == Inst::Tag::StrobePend || t == Inst::Tag::ReactivePend || t == Inst::Tag::MonitorSet) {
-                    gen_root_[static_cast<uint32_t>(ir.extra_data<StrobePendInfo>(ir.payload(idx).extra).func)] = 1;
-                }
-            }
-        };
-        for (const Process& p : mod_.processes()) {
-            note_roots(p.ir);
-        }
-        for (uint32_t f = 0; f < mod_.function_count(); ++f) {
-            note_roots(mod_.function(static_cast<FunctionId>(f)).ir);
-        }
     }
     if (stat_on(config_.stats, Stat::Finish)) {
         report_finish_stat();
@@ -103,7 +86,18 @@ void DesignEmitter::run() {
     build_dpi_scopes(); // before the records are filled: they hold the scope indices
     assign_id_fields();
     ports_.emplace(mod_, tree_, *layout_, port_facts(), design_uses_vcd_, config_.port_wake_needs);
-    records_.emplace(tree_, *layout_, *ports_, sched_state_.n_owned, record_uses());
+    // The instances of one type have the same methods, in the same order.
+    std::vector<uint32_t> methods(tree_.size(), 0);
+    method_fields_.reserve(mod_.vif_methods.size());
+    for (const std::vector<FunctionId>& targets : mod_.vif_methods) {
+        method_fields_.push_back(targets.empty() ? 0 : methods[subroutine_anchor(mod_.function(targets.front()))]);
+        for (const FunctionId f : targets) {
+            const uint32_t a = subroutine_anchor(mod_.function(f));
+            assert(methods[a] == method_fields_.back() && "one field for a method in every record");
+            ++methods[a];
+        }
+    }
+    records_.emplace(tree_, *layout_, *ports_, sched_state_.n_owned, methods, record_uses());
     record_tys_ = record_types(*layout_, state_tys_, *ports_, *records_);
     record_gvs_.resize(tree_.size());
     used_imports_.resize(tree_.size());
@@ -126,7 +120,7 @@ void DesignEmitter::run() {
         env_         = subroutine_env(static_cast<FunctionId>(i));
         fn_decls_[i] = declare_function(static_cast<FunctionId>(i));
     }
-    plan_feedback();
+    build_feedback();
     env_ = &root_env_;
     BodyEmitter(*this).make_vtable_entries();
     reserve_export_records();
@@ -277,24 +271,10 @@ llvm::Value* BodyEmitter::id_value(Signal sig, IdFamily family, uint32_t id) {
     return b_.getInt32(id);
 }
 
-llvm::Value* BodyEmitter::arr_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Arr, design_.arr_idx(sig));
-}
-
-llvm::Value* BodyEmitter::agg_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Agg, design_.agg_buf_idx(sig));
-}
-
-llvm::Value* BodyEmitter::handle_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Handle, design_.handle_buf_idx(sig));
-}
-
-llvm::Value* BodyEmitter::str_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Str, design_.str_buf_idx(sig));
-}
-
-llvm::Value* BodyEmitter::intra_id_value(Signal sig) {
-    return id_value(sig, IdFamily::Intra, design_.intra_idx(sig));
+uint32_t DesignEmitter::inertial_idx(Signal sig) const {
+    const auto it = std::ranges::find(inertial_sigs_, sig);
+    assert(it != inertial_sigs_.end() && "the net has a delayed driver");
+    return static_cast<uint32_t>(it - inertial_sigs_.begin());
 }
 
 // LRM 15.5.5.1. Assigned on first use for declared events.
@@ -320,6 +300,7 @@ std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
     for (uint32_t k = 0; k < inst.externs.size(); ++k) {
         const SignalSlot& s = slot_of(inst.externs[k]);
         key.push_back(inst.extern_at.at(static_cast<uint32_t>(inst.externs[k])));
+        nba_.add_staging(inst.externs[k], key);
         if (mod_.signal(inst.externs[k]).is_event) {
             continue;
         }
@@ -334,6 +315,17 @@ std::vector<uint64_t> DesignEmitter::code_key(uint32_t anchor) const {
         key.push_back(inst.fn_extern_at.at(static_cast<uint32_t>(e)));
     }
     return key;
+}
+
+std::vector<llvm::Function*> DesignEmitter::log_functions(const LoweredBody& body) {
+    std::vector<llvm::Function*> fns;
+    for (const LogCommit& log : body.logged) {
+        fns.push_back(log.fn);
+        if (log.wake != nullptr) {
+            fns.push_back(log.wake);
+        }
+    }
+    return fns;
 }
 
 DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
@@ -353,6 +345,7 @@ DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
         use(used_imports_[body.anchor].signals, body.binds);
         use(used_imports_[body.anchor].functions, body.fbinds);
     }
+    std::vector<llvm::Function*> logged = log_functions(body);
     return SharedBody{ .fn                = body.fn,
                        .anchor            = body.anchor,
                        .taint             = body.taint,
@@ -361,6 +354,7 @@ DesignEmitter::SharedBody DesignEmitter::keep(LoweredBody body) {
                        .first_block_field = body.first_block_field,
                        .binds             = std::move(body.binds),
                        .fbinds            = std::move(body.fbinds),
+                       .logged            = std::move(logged),
                        .text              = {} };
 }
 
@@ -431,10 +425,6 @@ ModuleEnv& DesignEmitter::unit_env(uint32_t anchor) {
         it->second = unit_envs_.back().get();
     }
     return *it->second;
-}
-
-std::string Emitter::unit_symbol(const Instance& inst) const {
-    return inst.decl.unit_key.empty() ? "clotho.inst." + inst.path : inst.decl.unit_key;
 }
 
 static_assert(max_integer_bits == static_cast<uint32_t>(llvm::IntegerType::MAX_INT_BITS),
@@ -554,6 +544,34 @@ void BodyEmitter::store_field(llvm::StructType* sty, llvm::Value* elt, unsigned 
     b_.CreateStore(v, b_.CreateStructGEP(sty, elt, idx));
 }
 
+void report_backend_error(const BackendError& e, const LocResolver& resolve) {
+    SourceText at;
+    if (e.span.valid() && resolve) {
+        at = resolve(e.span);
+        llvm::errs() << at.where << ": ";
+    }
+    llvm::errs() << "error: " << e.message << " [" << error_tag(e.reason) << "]\n";
+    // Preserve leading tabs so the caret aligns regardless of tab width.
+    if (!at.line.empty() && at.column >= 1 && at.column <= at.line.size() + 1) {
+        std::string pad;
+        for (uint32_t i = 0; i + 1 < at.column; ++i) {
+            pad += at.line[i] == '\t' ? '\t' : ' ';
+        }
+        const uint32_t width = at.end_column > at.column ? at.end_column - at.column : 1;
+        llvm::errs() << at.line << '\n' << pad << '^' << std::string(width - 1, '~') << '\n';
+    }
+}
+
+SourceSpan DesignEmitter::current_span() const {
+    return lowering_body_ != nullptr ? lowering_body_->current_span() : SourceSpan{};
+}
+
+void Emitter::internal_error(std::string msg, SourceSpan span) const {
+    const SourceSpan where = span.valid() ? span : current_span();
+    report_backend_error(BackendError{ ErrorReason::Internal, std::move(msg), where }, resolve_);
+    std::abort();
+}
+
 uint32_t Emitter::bits_of(llvm::Value* v) {
     return llvm::cast<llvm::IntegerType>(v->getType())->getBitWidth();
 }
@@ -564,7 +582,7 @@ uint32_t Emitter::width_of(Plane a, bool four) {
 
 llvm::Value* BodyEmitter::must_of(Plane a, bool four) {
     if (a.mm == nullptr) {
-        throw BackendError{ ErrorReason::Internal, "internal: integer plane of a real value" };
+        internal_error("internal: integer plane of a real value");
     }
     return four ? b_.CreateTrunc(a.mm, int_ty(width_of(a, four))) : a.mm;
 }

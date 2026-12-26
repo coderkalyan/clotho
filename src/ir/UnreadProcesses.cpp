@@ -333,9 +333,6 @@ void remove_unread_processes(Design& design) {
             if (f.import != kLocal) {
                 continue;
             }
-            if (f.fn.takes_iface_ctx) {
-                mark(static_cast<uint32_t>(f.fn.ctx_member));
-            }
             // A function may be called from anywhere; everything it names is
             // read, stores included.
             scanner.scan(f.fn.ir, uses);
@@ -358,8 +355,8 @@ void remove_unread_processes(Design& design) {
         // assignment, whose only effect is storing. Such a body always finishes;
         // what can keep a time step from ending is a set of them waking one
         // another, which keep_wake_cycles keeps. Which region a body runs in
-        // (reactive_home) and whether it could spawn (spawn_root, a call's
-        // question) do not matter to a body with no effect.
+        // (reactive_home) and what thread it is to the functions it calls
+        // (caller_kind) do not matter to a body with no effect.
         std::vector<BodyUses> body(np);
         std::vector<uint8_t>  removable(np, 0);
         for (uint32_t k = 0; k < np; ++k) {

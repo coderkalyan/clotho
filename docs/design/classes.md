@@ -49,7 +49,7 @@ represents a pure method as a prototype that is not linked to the methods that
 implement it, so there is no override chain to follow. A virtual task's slot holds
 the entry point of its coroutine, and a call through it behaves like a direct task
 call. An abstract class's unimplemented slot holds a stub with the right
-signature that is never executed. `super.f()` binds statically.
+signature that is never executed. `super.f()` and `Class::f()` bind statically.
 
 **Parameterized classes** need nothing of their own: slang produces a separate,
 fully substituted class for each specialization, and each is lowered as an
@@ -179,9 +179,12 @@ p.clk)` would never wake) or misses a second driver.
 
 A **virtual interface** (25.9) is a 64-bit handle to one interface instance: the
 address of a per-instance *context record* holding that instance's storage
-address and the other per-instance values generated code needs. Instances of one
-interface definition share one layout, so `vif.sig` compiles to the same access
-as a direct reference, with the instance's base address taken from the handle.
+address and the other per-instance values generated code needs. The instances one
+type of handle can name (definition and parameter values) share one layout, so
+`vif.sig` compiles to the same access as a direct reference, with the instance's
+base address taken from the handle. What a design connects to an instance is no
+part of that type, so the layout has a field for every signal any of them has, and
+their signals correspond by name (`Module::vif_members`).
 Slang resolves `vif.sig` against a placeholder copy of the interface body, not a
 real instance, so Clotho matches the placeholder to a real instance of the same
 definition and parameters, which supplies everything that is the same for every
@@ -199,9 +202,13 @@ The rest follows from that:
   Such a write records the target instance when it executes, which is also what
   LRM 10.4.2 requires (the target is evaluated when the statement runs, so
   reassigning the handle afterwards moves nothing).
-- A subroutine of the interface called through a handle is compiled once per
-  definition, with the handle passed as a hidden first argument, as `this` is for
-  a class method.
+- A subroutine of the interface called through a handle is the instance's own, the
+  one a call by instance name runs, and the handle is the record it is passed. So
+  everything in it that belongs to an instance (`%m`, `fork`, `disable`, a
+  covergroup, a DPI scope) needs nothing of its own. Every instance of the type
+  gets its body of each subroutine that some handle call names. Where the
+  instances share their code the call is direct; otherwise the callee is loaded
+  from the record.
 - An event control over an expression of several members (`@(vif.a & vif.b)`) is
   a sampled wait, not a hidden net: a net would read the handle once, at time 0,
   before the testbench has assigned it.

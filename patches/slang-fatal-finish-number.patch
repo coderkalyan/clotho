@@ -1,0 +1,73 @@
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index 3793fa326..ecf627032 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -1080,6 +1080,7 @@ error ExpectedNetRef "expected a reference to a net"
+ warning nonstandard-randomize NonstandardScopeRandomize "element select or member access in std::randomize argument is non-standard"
+ warning format-real FormatRealInt "real value provided for integer format specifier '%{}'"
+ warning finish-num BadFinishNum "finish argument must have value of 0, 1, or 2"
++error BadFatalFinishNum "the finish number of $fatal must be the literal 0, 1, or 2"
+ warning missing-format MissingFormatSpecifier "missing format specifier"
+ warning format-multibit-strength FormatMultibitStrength "formatting strength values for multi-bit nets is non-standard"
+ warning nonstandard-sys-func NonstandardSysFunc "system function '{}' is non-standard"
+diff --git a/source/ast/FmtHelpers.cpp b/source/ast/FmtHelpers.cpp
+index 027e65a7b..0644d726e 100644
+--- a/source/ast/FmtHelpers.cpp
++++ b/source/ast/FmtHelpers.cpp
+@@ -373,4 +373,16 @@ void FmtHelpers::checkFinishNum(const ASTContext& context, const Expression& arg
+     context.addDiag(diag::BadFinishNum, arg.sourceRange);
+ }
+ 
++void FmtHelpers::checkFatalFinishNum(const ASTContext& context, const Expression& arg) {
++    // Syntax 20-11: the finish number is a literal, so a parameter or a variable is refused even
++    // when its value is 0, 1 or 2.
++    if (arg.kind == ExpressionKind::IntegerLiteral) {
++        const auto& val = arg.as<IntegerLiteral>().getValue();
++        if (val == 0 || val == 1 || val == 2)
++            return;
++    }
++
++    context.addDiag(diag::BadFatalFinishNum, arg.sourceRange);
++}
++
+ } // namespace slang::ast
+diff --git a/source/ast/FmtHelpers.h b/source/ast/FmtHelpers.h
+index 4d8a2a906..2887b3d38 100644
+--- a/source/ast/FmtHelpers.h
++++ b/source/ast/FmtHelpers.h
+@@ -50,6 +50,9 @@ public:
+     /// system tasks (e.g. $finish).
+     static void checkFinishNum(const ASTContext& context, const Expression& arg);
+ 
++    /// Checks the finish number of $fatal, which Syntax 20-11 writes as the literal 0, 1 or 2.
++    static void checkFatalFinishNum(const ASTContext& context, const Expression& arg);
++
+ private:
+     FmtHelpers() = default;
+ };
+diff --git a/source/ast/builtins/SystemTasks.cpp b/source/ast/builtins/SystemTasks.cpp
+index 745d257cd..a043a9f9f 100644
+--- a/source/ast/builtins/SystemTasks.cpp
++++ b/source/ast/builtins/SystemTasks.cpp
+@@ -195,7 +195,7 @@ public:
+             if (args[0]->bad())
+                 return comp.getErrorType();
+ 
+-            FmtHelpers::checkFinishNum(context, *args[0]);
++            FmtHelpers::checkFatalFinishNum(context, *args[0]);
+ 
+             if (!FmtHelpers::checkDisplayArgs(context, args.subspan(1)))
+                 return comp.getErrorType();
+diff --git a/source/ast/symbols/MemberSymbols.cpp b/source/ast/symbols/MemberSymbols.cpp
+index 5ebba09b2..0dfbb2dc3 100644
+--- a/source/ast/symbols/MemberSymbols.cpp
++++ b/source/ast/symbols/MemberSymbols.cpp
+@@ -630,7 +630,7 @@ std::optional<std::string_view> ElabSystemTaskSymbol::getMessage() const {
+         if (taskKind == ElabSystemTaskKind::Fatal) {
+             // If this is a $fatal task, check the finish number. We don't use this
+             // for anything, but verify that it's 0, 1, or 2.
+-            FmtHelpers::checkFinishNum(astCtx, *argSpan[0]);
++            FmtHelpers::checkFatalFinishNum(astCtx, *argSpan[0]);
+ 
+             argSpan = argSpan.subspan(1);
+         }

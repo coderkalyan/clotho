@@ -76,6 +76,10 @@ public:
     // also waits on, so that a release reestablishes it (LRM 10.6.2).
     [[nodiscard]] std::vector<ir::Signal> force_sites() const;
 
+    // The nets whose drivers this body writes and that have driver storage of their own
+    // (ir::Module::net_driver_storage).
+    [[nodiscard]] std::vector<ir::Signal> redirected_nets() const;
+
     using BasicBuilder::finish; // $finish
     // Convert the body to MIR. The builder is spent afterwards, and the HIR goes with it. The
     // module's force_states must hold every variable the body assigns that has one, and the
@@ -94,6 +98,11 @@ private:
     // The type of `place` if it holds a struct, a fixed-size array or a container, else
     // Ref::Invalid.
     [[nodiscard]] ir::Ref whole_type(ir::Index place) const;
+
+    // The signal instruction at the root of the place instruction `k` writes, when
+    // that is a net whose drivers write other storage (ir::Module::net_driver_storage)
+    // and the write is not marked; kNoIndex otherwise.
+    [[nodiscard]] ir::Index redirected_write(size_t k) const;
 
     Storage* storage_;
 };

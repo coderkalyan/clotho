@@ -1,16 +1,18 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
-#include <initializer_list>
 #include <filesystem>
+#include <initializer_list>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "Capture.h"
@@ -215,34 +217,111 @@ TEST_CASE("rt_readmem walks the words of a queue's ring from its head slot") {
     std::remove(path);
 }
 
-TEST_CASE("rt_nba_arr slot buffer: distinct slots, counts, reset keeps capacity") {
-    rt_nba_arr_reset();
-    const uint32_t stride = 16;
-    // Two arrays; reserve slots and confirm they are distinct, stride-spaced, and
-    // that the writes round-trip through base + i*stride. Each slot is written
-    // immediately after it is reserved: rt_nba_arr_slot may resize (and thus
-    // reallocate) the buffer, invalidating pointers from earlier calls, so the
-    // backend contract is write-then-advance — a later grow resize-copies the
-    // already-written records forward (runtime/Scheduler.cpp).
-    void* a0 = rt_nba_arr_slot(0, stride);
-    static_cast<uint64_t*>(a0)[0] = 0xAAAA;
-    void* a1 = rt_nba_arr_slot(0, stride);
-    static_cast<uint64_t*>(a1)[0] = 0xBBBB;
-    void* b0 = rt_nba_arr_slot(1, stride);
-    static_cast<uint64_t*>(b0)[0] = 0xCCCC;
-    CHECK(rt_nba_arr_count(0) == 2);
-    CHECK(rt_nba_arr_count(1) == 1);
-    CHECK(rt_nba_arr_any() == 3);
-    auto* base0 = static_cast<uint8_t*>(rt_nba_arr_base(0));
-    CHECK(*reinterpret_cast<uint64_t*>(base0 + 0 * stride) == 0xAAAA);
-    CHECK(*reinterpret_cast<uint64_t*>(base0 + 1 * stride) == 0xBBBB);
+namespace {
 
-    rt_nba_arr_reset();
-    CHECK(rt_nba_arr_count(0) == 0);
-    CHECK(rt_nba_arr_any() == 0);
-    // Capacity retained: a fresh slot reuses the same buffer address.
-    CHECK(rt_nba_arr_slot(0, stride) == base0);
-    rt_nba_arr_reset(); // leave no staged records for the next test
+struct LoggedUpdate {
+    rt_nba_rec header;
+    uint64_t   value;
+};
+
+std::vector<uint64_t> performed;
+bool                  commits_append = false;
+
+LoggedUpdate* log_update(const rt_nba_kind& kind, uint64_t value) {
+    if (static_cast<size_t>(rt_nba_log.end - rt_nba_log.at) >= kind.size) {
+        rt_nba_log.at += kind.size;
+    } else {
+        rt_nba_grow(kind.size);
+    }
+    auto* const u = reinterpret_cast<LoggedUpdate*>(rt_nba_log.at - kind.size);
+    *u            = { .header = { .kind = &kind, .owner = nullptr }, .value = value };
+    return u;
+}
+
+void* commit_one(void* rec, void*) {
+    const auto* u = static_cast<LoggedUpdate*>(rec);
+    performed.push_back(u->value);
+    if (commits_append) {
+        log_update(*u->header.kind, u->value + 1'000'000);
+    }
+    return static_cast<uint8_t*>(rec) + u->header.kind->size;
+}
+
+} // namespace
+
+namespace {
+
+std::vector<int*> woken;
+
+void wake_one(void* owner) {
+    woken.push_back(static_cast<int*>(owner));
+}
+
+// Asks, between other owners, for a wake of one of 1000 owners.
+void* commit_and_wake(void* rec, void*) {
+    static std::array<int, 1000> owners;
+    const auto*                  u = static_cast<LoggedUpdate*>(rec);
+    CHECK(woken.empty()); // no wake before all updates are performed
+    rt_nba_wake_later(wake_one, &owners[u->value % owners.size()]);
+    return static_cast<uint8_t*>(rec) + u->header.kind->size;
+}
+
+} // namespace
+
+TEST_CASE("a wake asked for during a pass runs once, after its updates") {
+    const rt_nba_kind kind{ .commit = commit_and_wake, .size = sizeof(LoggedUpdate) };
+    rt_nba_reset();
+    for (int pass = 0; pass < 2; ++pass) {
+        CAPTURE(pass);
+        for (uint64_t k = 0; k < 3'000; ++k) {
+            log_update(kind, k);
+        }
+        rt_nba_commit(rt_nba_log.at);
+        CHECK(woken.size() == 1000);
+        std::ranges::sort(woken);
+        CHECK(std::ranges::adjacent_find(woken) == woken.end());
+        woken.clear();
+    }
+    rt_nba_reset();
+}
+
+TEST_CASE("the log performs updates in order, and those a commit adds with the next pass") {
+    // Two sizes, one larger than a chunk, so that records cross chunks at every kind of boundary.
+    const rt_nba_kind small{ .commit = commit_one, .size = sizeof(LoggedUpdate) };
+    const rt_nba_kind large{ .commit = commit_one, .size = 200'000 };
+    rt_nba_reset();
+    for (int pass = 0; pass < 3; ++pass) {
+        CAPTURE(pass);
+        performed.clear();
+        std::vector<uint64_t>      want;
+        std::vector<LoggedUpdate*> at;
+        for (uint64_t k = 1; k <= 20'000; ++k) {
+            // Two in a row, one last and, in the second pass, one first, behind a chunk left empty.
+            const bool is_large = k == 7'000 || k == 7'001 || k == 20'000 || (pass == 1 && k == 1);
+            at.push_back(log_update(is_large ? large : small, k));
+            want.push_back(k);
+        }
+        bool kept = true;
+        for (size_t k = 0; k < at.size(); ++k) {
+            kept = kept && at[k]->value == want[k]; // none moved
+        }
+        CHECK(kept);
+
+        commits_append = true;
+        rt_nba_commit(rt_nba_log.at);
+        commits_append = false;
+        CHECK(performed == want);
+        CHECK(rt_nba_log.at != rt_nba_log.start);
+
+        for (uint64_t& value : want) {
+            value += 1'000'000;
+        }
+        performed.clear();
+        rt_nba_commit(rt_nba_log.at);
+        CHECK(performed == want);
+        CHECK(rt_nba_log.at == rt_nba_log.start);
+    }
+    rt_nba_reset();
 }
 
 namespace {
@@ -494,37 +573,97 @@ TEST_CASE("rt_string_to_packed right-justifies with left truncation and zero fil
     CHECK(out8[1] == 0x00);
 }
 
+// The value of the atoi family in `base`: the must plane. Its unknown planes are checked by the
+// tests that have unknown digits.
+int32_t atoi_value(const Str& s, int32_t base) {
+    uint32_t must = 0;
+    uint32_t may  = 0;
+    uint32_t z    = 0;
+    rt_string_atoi_base(&s.s, base, &must, &may, &z);
+    return static_cast<int32_t>(must);
+}
+
 TEST_CASE("rt_string_atoi family scans leading digits, no sign or whitespace") {
     Str s{ "123" };
-    CHECK(rt_string_atoi(&s.s) == 123);
+    CHECK(atoi_value(s, 10) == 123);
 
     Str neg{ "-123" };
-    CHECK(rt_string_atoi(&neg.s) == 0); // no sign handling (LRM 6.16.9)
+    CHECK(atoi_value(neg, 10) == 0); // no sign handling (LRM 6.16.9)
 
     Str ws{ "  123" };
-    CHECK(rt_string_atoi(&ws.s) == 0); // no leading-whitespace skip
+    CHECK(atoi_value(ws, 10) == 0); // no leading-whitespace skip
 
     Str us{ "1_2_3" };
-    CHECK(rt_string_atoi(&us.s) == 123); // '_' separators skipped
+    CHECK(atoi_value(us, 10) == 123); // '_' separators skipped
 
     Str partial{ "12abc" };
-    CHECK(rt_string_atoi(&partial.s) == 12); // stops at the first non-digit
+    CHECK(atoi_value(partial, 10) == 12); // stops at the first non-digit
 
     Str none{ "abc" };
-    CHECK(rt_string_atoi(&none.s) == 0);
+    CHECK(atoi_value(none, 10) == 0);
 
     Str empty;
-    CHECK(rt_string_atoi(&empty.s) == 0);
+    CHECK(atoi_value(empty, 10) == 0);
 
     Str overflow{ "4294967296123" }; // wraps mod 2^32
-    CHECK(rt_string_atoi(&overflow.s) == 123);
+    CHECK(atoi_value(overflow, 10) == 123);
 
     Str hex{ "ff" };
-    CHECK(rt_string_atohex(&hex.s) == 255);
+    CHECK(atoi_value(hex, 16) == 255);
     Str oct{ "17" };
-    CHECK(rt_string_atooct(&oct.s) == 15);
+    CHECK(atoi_value(oct, 8) == 15);
     Str bin{ "101" };
-    CHECK(rt_string_atobin(&bin.s) == 5);
+    CHECK(atoi_value(bin, 2) == 5);
+}
+
+TEST_CASE("rt_string_atoi family reads x and z digits in bases 2, 8 and 16 as unknown bits") {
+    // LRM 5.7.1: an x digit is 4 unknown bits in base 16, 3 in base 8 and 1 in base 2; a z or ?
+    // digit is the same, with the z plane set. Base 10 has no unknown digit (LRM 6.16.9).
+    uint32_t must = 0;
+    uint32_t may  = 0;
+    uint32_t z    = 0;
+
+    Str hex_x{ "1x" };
+    rt_string_atoi_base(&hex_x.s, 16, &must, &may, &z);
+    CHECK(must == 0x10);
+    CHECK(may == 0x1f);
+    CHECK(z == 0);
+
+    Str hex_z{ "1z" };
+    rt_string_atoi_base(&hex_z.s, 16, &must, &may, &z);
+    CHECK(must == 0x10);
+    CHECK(may == 0x1f);
+    CHECK(z == 0x0f);
+
+    Str hex_q{ "1?" };
+    rt_string_atoi_base(&hex_q.s, 16, &must, &may, &z);
+    CHECK(z == 0x0f);
+
+    Str oct_x{ "7x" };
+    rt_string_atoi_base(&oct_x.s, 8, &must, &may, &z);
+    CHECK(must == 0x38);
+    CHECK(may == 0x3f);
+    CHECK(z == 0);
+
+    Str bin_z{ "1z" };
+    rt_string_atoi_base(&bin_z.s, 2, &must, &may, &z);
+    CHECK(must == 0x2);
+    CHECK(may == 0x3);
+    CHECK(z == 0x1);
+
+    // Base 10 stops at x.
+    Str dec_x{ "12x" };
+    rt_string_atoi_base(&dec_x.s, 10, &must, &may, &z);
+    CHECK(must == 12);
+    CHECK(may == 12);
+    CHECK(z == 0);
+
+    // A leading x also fills the bits to its left, as in a literal (LRM 5.7.1).
+    Str lead{ "x1" };
+    rt_string_atoi_base(&lead.s, 16, &must, &may, &z);
+    CHECK(must == 0x01);
+    CHECK(may == 0xfffffff1);
+    CHECK(z == 0);
 }
 
 TEST_CASE("rt_string_atoreal accepts leading whitespace and '+', unlike atoi") {
@@ -542,6 +681,12 @@ TEST_CASE("rt_string_atoreal accepts leading whitespace and '+', unlike atoi") {
 
     Str none{ "abc" };
     CHECK(rt_string_atoreal(&none.s) == 0.0);
+}
+
+// LRM 21.3.4.3 a): a vertical tab is no white space, so the leading white space of atoreal does not skip it.
+TEST_CASE("rt_string_atoreal does not skip a vertical tab") {
+    Str vt{ "\v3.14" };
+    CHECK(rt_string_atoreal(&vt.s) == 0.0);
 }
 
 TEST_CASE("rt_string itoa family formats sign + magnitude, not two's-complement") {
@@ -806,12 +951,12 @@ TEST_CASE("svdpi open array: 1-D descriptor accessors") {
 }
 
 TEST_CASE("svdpi open array: descending bounds normalize the element index") {
-    int       data[3] = { 100, 200, 300 };
-    rt_svopen a{ data, 2, 0, 3, sizeof(int), 32, 0 }; // int a[2:0]: a[2] is elem 0
+    int       data[3] = { 300, 200, 100 };            // C order: a[0], a[1], a[2] (H.7.3)
+    rt_svopen a{ data, 2, 0, 3, sizeof(int), 32, 0 }; // int a[2:0]
     auto*     h = static_cast<svOpenArrayHandle>(&a);
     CHECK(svIncrement(h, 1) == 1); // left >= right
-    CHECK(*static_cast<int*>(svGetArrElemPtr1(h, 2)) == 100); // a[2] -> pos 0
-    CHECK(*static_cast<int*>(svGetArrElemPtr1(h, 0)) == 300); // a[0] -> pos 2
+    CHECK(*static_cast<int*>(svGetArrElemPtr1(h, 2)) == 100); // a[2] -> C index 2
+    CHECK(*static_cast<int*>(svGetArrElemPtr1(h, 0)) == 300); // a[0] -> C index 0
 }
 
 // The element pack/unpack marshal (any width, 2-state / 4-state, x/z, z-elided

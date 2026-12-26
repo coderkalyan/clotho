@@ -1,0 +1,33 @@
+diff --git a/source/ast/types/TypePrinter.cpp b/source/ast/types/TypePrinter.cpp
+index 7a7b427..b5a3d46 100644
+--- a/source/ast/types/TypePrinter.cpp
++++ b/source/ast/types/TypePrinter.cpp
+@@ -467,12 +467,14 @@ void TypePrinter::appendFriendlyMembers(const Scope& scope) {
+     const size_t startSize = buffer->size();
+     bool first = true;
+ 
+-    for (auto& member : scope.members()) {
++    // Enum labels and nested declarations are members of a struct/union scope too;
++    // only fields belong in the type's member list (LRM 20.6.1).
++    for (auto& member : scope.membersOfType<FieldSymbol>()) {
+         const size_t entryStart = buffer->size();
+         if (!first)
+             buffer->append(", ");
+ 
+-        member.as<VariableSymbol>().getType().visit(*this, ""sv);
++        member.getType().visit(*this, ""sv);
+         buffer->format(" {}", member.name);
+ 
+         if (buffer->size() - startSize > options.friendlyMemberCharLimit) {
+@@ -489,8 +491,9 @@ void TypePrinter::appendFriendlyMembers(const Scope& scope) {
+ 
+ void TypePrinter::appendMembers(const Scope& scope) {
+     buffer->append("{");
+-    for (auto& member : scope.members()) {
+-        auto& var = member.as<VariableSymbol>();
++    // Enum labels and nested declarations are members of a struct/union scope too;
++    // only fields belong in the type's member list (LRM 20.6.1).
++    for (auto& var : scope.membersOfType<FieldSymbol>()) {
+         append(var.getType());
+         buffer->format(" {};", var.name);
+     }
