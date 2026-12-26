@@ -547,6 +547,11 @@ FetchContent_Declare(
   # recorded as an upward reference, as a dotted one is, so that a later instance of the
   # same body is not taken for a copy of this one. Not upstream.
   #
+  # slang-concat-item-type: 10.10 takes each item of an unpacked array concatenation
+  # by its self-determined type and assigns it to an element. slang sized the item's
+  # operands by the element type, as for an assignment, so `{a + b}` of bytes into an
+  # `int` queue kept the carry and `{'1}` was -1. Not upstream.
+  #
   # slang-nonblocking-targets: LRM 10.4.2 forbids a nonblocking assignment to an element
   # of a dynamically sized array. slang tested the type of the variable, so it missed one
   # held in a fixed array, and did not pass the kind of assignment to the elements of an
