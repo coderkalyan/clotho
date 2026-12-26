@@ -184,12 +184,12 @@ impl<'a, C: Choose> Drawing<'a, C> {
         choices: &[Choice],
     ) -> Drawn {
         match plan {
-            GroupPlan::Plain(Some(plan), group) => self.planned(state, group, plan),
+            GroupPlan::Plain(plan, group) => self.planned(state, group, plan),
             GroupPlan::Split(split, group) => self.split_draw(state, group, split),
             GroupPlan::Approximate(group, descents) => {
                 self.approximate_draw(state, group, *descents)
             }
-            GroupPlan::Weighted(number, items) if !items.is_empty() => {
+            GroupPlan::Weighted(number, items) => {
                 let weights = items.iter().map(|&(weight, _)| weight);
                 let (_, values) = &items[pick(&mut self.choose, weights)];
                 let index = self.choose.below(count_of(values));
@@ -197,7 +197,6 @@ impl<'a, C: Choose> Drawing<'a, C> {
                 self.work.spend(1);
                 Drawn::Done
             }
-            GroupPlan::Plain(None, _) | GroupPlan::Weighted(..) => Drawn::NoSolution,
             GroupPlan::Stepped(group, first) => self.group(state, group, choices, first),
         }
     }

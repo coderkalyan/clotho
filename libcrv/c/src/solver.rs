@@ -6,7 +6,6 @@ use std::ffi::{CString, c_char, c_void};
 use std::ptr;
 
 use crv::{Cycle, Link, Model, Part, Solution, SolveError, Solver, Value};
-use smallvec::SmallVec;
 
 use crate::{Handle, array, enter, free, give};
 
@@ -432,9 +431,8 @@ fn parts<'a>(
     mut values: &'a [Value],
     mut enabled: &'a [bool],
     mut links: &'a [Link],
-) -> SmallVec<[Part<'a>; 4]> {
-    // Up to this many parts, a call allocates nothing for them.
-    let mut parts = SmallVec::new();
+) -> Vec<Part<'a>> {
+    let mut parts = Vec::with_capacity(shapes.len());
     for shape in shapes {
         let model = solver.model_id(shape.model);
         let (own_values, rest) = values.split_at(shape.values);

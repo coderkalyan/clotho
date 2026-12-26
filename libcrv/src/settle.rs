@@ -15,7 +15,7 @@
 
 use crate::evaluate::evaluate_state;
 use crate::model::{ConstraintId, Expr, Model, Node};
-use crate::request::{Request, Value};
+use crate::request::Value;
 use crate::soft;
 use crate::solver::SolveError;
 
@@ -126,28 +126,6 @@ pub(crate) fn settle_within(
         soft,
         dropped,
     }))
-}
-
-/// Panics unless there is one value per variable, each known value fits its variable,
-/// and there is one flag per block.
-pub(crate) fn check(model: &Model, request: Request) {
-    let variables = model.variables();
-    assert_eq!(
-        request.values.len(),
-        variables.len(),
-        "wrong number of values"
-    );
-    for (number, (&expr, &value)) in variables.iter().zip(request.values).enumerate() {
-        if let Value::Known(value) = value {
-            let fits = value <= model.width(expr).max_value();
-            assert!(fits, "value {value} of variable {number} does not fit");
-        }
-    }
-    assert_eq!(
-        request.enabled.len(),
-        model.blocks(),
-        "wrong number of enable flags"
-    );
 }
 
 /// The value of every expression of the model, given those of the variables.

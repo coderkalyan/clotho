@@ -25,7 +25,6 @@ use std::collections::HashMap;
 use crate::model::{BlockId, ConstraintId, Expr, Model};
 use crate::prepare::{Component, Layout, Prepared, Scratch, prepare};
 use crate::request::Request;
-use crate::settle::check;
 use crate::soft;
 
 /// The most that a solver keeps, in units of about one expression of a narrowed
@@ -136,9 +135,7 @@ impl Cache {
         *self = Cache::default();
     }
 
-    /// Prepares a call of `model`, using what is kept.
-    ///
-    /// Panics if `request` does not fit the model, as described at [`Request`].
+    /// Prepares a call of `model`, which `request` has to fit, using what is kept.
     pub(crate) fn find<'a>(
         &'a mut self,
         model: &'a Model,
@@ -146,7 +143,6 @@ impl Cache {
         store: &mut Store,
         scratch: &mut Scratch,
     ) -> PreparedCall<'a> {
-        check(model, request);
         // Which conditions are random depends on values, so this is found for each
         // call; only a model with such an item pays for it.
         let guarded = model

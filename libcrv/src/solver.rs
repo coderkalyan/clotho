@@ -16,7 +16,7 @@ use crate::model::{BlockId, ConstraintId, Model};
 use crate::prepare::{Prepared, Scratch};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
-use crate::settle::{Unsettled, check};
+use crate::settle::Unsettled;
 use crate::steps::{Drawing, Drawn};
 
 /// Why [`Solver::solve`] has no answer.
@@ -317,7 +317,6 @@ impl Solver {
             };
             (&joined.model, request, Some(&joined.variables))
         };
-        check(model, request);
         self.numbers.clear();
         for cycle in cycles.iter() {
             let count = self.models[parts[cycle.part].model.0].0.variables().len();
@@ -357,10 +356,10 @@ impl Solver {
         }))
     }
 
-    /// Checks the lengths of the parts, and drops what is kept if it is too much.
+    /// Checks the parts, and drops what is kept if it is too much.
     fn begin(&mut self, parts: &[Part]) {
-        for part in parts {
-            check_lengths(&self.models[part.model.0].0, part);
+        for (number, part) in parts.iter().enumerate() {
+            check_part(number, &self.models[part.model.0].0, part);
         }
         // Between calls, as a call works with what is kept.
         if self.store.size > self.store.limit {
@@ -442,20 +441,32 @@ impl Joins {
     }
 }
 
-/// Panics unless the part has one value per variable and one flag per block. The
-/// lengths of the parts together are not enough, as a part's could make up for
-/// another's.
-fn check_lengths(model: &Model, part: &Part) {
+/// Panics unless part `number` of a call has one value per variable and one flag per
+/// block of its model, and each known value fits its variable. A linked variable's
+/// value is ignored.
+fn check_part(number: usize, model: &Model, part: &Part) {
+    let variables = model.variables();
     assert_eq!(
         part.values.len(),
-        model.variables().len(),
-        "wrong number of values"
+        variables.len(),
+        "wrong number of values in part {number}"
     );
     assert_eq!(
         part.enabled.len(),
         model.blocks(),
-        "wrong number of enable flags"
+        "wrong number of enable flags in part {number}"
     );
+    for (variable, (&expr, &value)) in variables.iter().zip(part.values).enumerate() {
+        if let Value::Known(value) = value
+            && value > model.width(expr).max_value()
+        {
+            let linked = part.links.iter().any(|link| link.variable == variable);
+            assert!(
+                linked,
+                "value {value} of variable {variable} of part {number} does not fit"
+            );
+        }
+    }
 }
 
 /// The error of the joined model in the numbers of the parts.
@@ -546,7 +557,7 @@ fn draw(
     let outcomes = found.prepared();
     // Of the errors and the proofs that there is no solution, the first in this order
     // counts, whichever component it is from: an error that settling finds, a
-    // circular order, a constraint that is false or narrowing.
+    // circular order, a constraint that is false, narrowing or planning.
     let failed = outcomes.clone().filter_map(|prepared| match prepared {
         Prepared::Failed(failed) => Some(*failed),
         _ => None,

@@ -288,6 +288,32 @@ fn sorted_arrays_are_exact_at_any_length() {
     }
 }
 
+/// Planning proves that five 2-bit values cannot all differ. A call returns that
+/// proof although another component, which was made first, reaches the limit of work.
+#[test]
+fn a_proof_from_planning_comes_before_drawing() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| {
+        let factor = m.variable(width(32)).expr();
+        m.zero_extend(factor, width(64))
+    });
+    let product = m.multiply(x, y);
+    let target = m.constant(width(64), 1_073_741_789 * 1_073_741_827);
+    let equal = m.equal(product, target);
+    require(&mut m, equal);
+    let few: Vec<_> = (0..5).map(|_| m.variable(width(2)).expr()).collect();
+    let unique = m.unique(&few);
+    require(&mut m, unique);
+    let model = m.finish();
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let result = solve(&mut One::new(model), request, 1);
+    assert_eq!(result, Ok(None));
+}
+
 #[test]
 fn solutions_of_two_groups_are_equally_likely() {
     let mut m = ModelBuilder::new();

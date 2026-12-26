@@ -73,7 +73,8 @@ struct ModelId {
   std::uint32_t index;
 };
 
-// Makes a variable of a part the same as one of an earlier part; see crv.h.
+// Makes a variable of a part the same as one of an earlier part or an earlier one of
+// its own; see crv.h.
 using Link = CrvLink;
 // One of the models that a call solves together, with the call's values for it. It
 // refers to the arrays, which have to be there during the call.
@@ -330,8 +331,9 @@ public:
     return id;
   }
 
-  // Solves the parts together. `random` returns 64 uniform random bits. It must not
-  // use the solver, and an exception from it ends the program.
+  // Solves the parts together. `random` is a function object or a function pointer
+  // that returns 64 uniform random bits. It must not use the solver, and an exception
+  // from it ends the program.
   template <class Random>
   SolveResult solve(std::span<const Part> parts, Random &&random) {
     CrvResult result;

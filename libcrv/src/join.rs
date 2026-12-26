@@ -177,10 +177,9 @@ impl ModelBuilder {
             mentions: at(soft.mentions),
         });
         self.model.softs.extend(softs);
-        let constraints = model.constraints.iter();
-        let constraints = constraints
-            .map(|&(expr, BlockId(block))| (exprs[expr.index()], BlockId(first_block + block)));
-        self.model.constraints.extend(constraints);
+        for &(expr, BlockId(block)) in &model.constraints {
+            self.constraint(BlockId(first_block + block), exprs[expr.index()]);
+        }
         let renumber = |list: &[u32]| {
             list.iter()
                 .map(|&v| {

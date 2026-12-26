@@ -587,7 +587,7 @@ pub(crate) struct Ready {
 #[derive(Clone, Debug)]
 pub(crate) enum GroupPlan {
     /// A group drawn in one step, with its plan, `None` if there is no solution.
-    Plain(Option<Plan>, Group),
+    Plain(Plan, Group),
     /// A group drawn in one step whose plan hits too rarely, split.
     Split(Box<Split>, Group),
     /// The number of a variable that is alone in its group and in one distribution,
@@ -738,19 +738,23 @@ impl Ready {
         let groups = narrowed.groups(model);
         // The groups share the work of splitting, in their order.
         let mut splitting = Budget::new(SPLIT_LIMIT);
-        let mut groups: Vec<GroupPlan> = (groups.into_iter())
+        let groups: Option<Vec<GroupPlan>> = (groups.into_iter())
             .map(|group| {
                 if let Some(kept) = weighted_alone(model, &narrowed, &choices, &group) {
                     kept
                 } else if is_ordered(model, call.heights, &group)
                     || is_weighted(model, &choices, &group)
                 {
-                    GroupPlan::Stepped(group, FirstStep::None)
+                    Some(GroupPlan::Stepped(group, FirstStep::None))
                 } else {
                     plain(model, &narrowed, group, &mut splitting)
                 }
             })
             .collect();
+        // Planning can prove what narrowing does not.
+        let Some(mut groups) = groups else {
+            return Prepared::Unsatisfiable;
+        };
         let buffer = &mut scratch.buffer;
         FirstStep::prepare(
             call,
@@ -815,30 +819,35 @@ fn probe(
     }
 }
 
-/// The plan of a group drawn in one step, split if it hits too rarely.
-fn plain(model: &Model, narrowed: &Narrowed, group: Group, splitting: &mut Budget) -> GroupPlan {
-    let Some(plan) = Plan::new(model, narrowed, &group) else {
-        return GroupPlan::Plain(None, group);
-    };
+/// The plan of a group drawn in one step, split if it hits too rarely; `None` if it
+/// has no solution.
+fn plain(
+    model: &Model,
+    narrowed: &Narrowed,
+    group: Group,
+    splitting: &mut Budget,
+) -> Option<GroupPlan> {
+    let plan = Plan::new(model, narrowed, &group)?;
     // Without a check, a try that misses has no box that would miss less.
     if group.unsettled.is_empty() {
-        return GroupPlan::Plain(Some(plan), group);
+        return Some(GroupPlan::Plain(plan, group));
     }
     match Split::of(model, narrowed, &group, &plan, splitting, groups_of_box) {
-        Outcome::Keep => GroupPlan::Plain(Some(plan), group),
-        Outcome::Split(split) => GroupPlan::Split(Box::new(split), group),
-        Outcome::NoSolution => GroupPlan::Plain(None, group),
+        Outcome::Keep => Some(GroupPlan::Plain(plan, group)),
+        Outcome::Split(split) => Some(GroupPlan::Split(Box::new(split), group)),
+        Outcome::NoSolution => None,
     }
 }
 
-/// [`GroupPlan::Weighted`] for `group`, if it is one. Then nothing of the choice of an item
-/// and a value depends on a draw, so no call has to narrow for it.
+/// [`GroupPlan::Weighted`] for `group`, if it is one, or `Some(None)` if it is one
+/// without a solution. Then nothing of the choice of an item and a value depends on a
+/// draw, so no call has to narrow for it.
 fn weighted_alone(
     model: &Model,
     narrowed: &Narrowed,
     choices: &[Choice],
     group: &Group,
-) -> Option<GroupPlan> {
+) -> Option<Option<GroupPlan>> {
     let [variable] = group.variables[..] else {
         return None;
     };
@@ -867,5 +876,6 @@ fn weighted_alone(
         let values = parts(values, Some(&item.ranges));
         (!values.is_empty()).then_some((item.weight, values))
     });
-    Some(GroupPlan::Weighted(number, items.collect()))
+    let items: Vec<_> = items.collect();
+    Some((!items.is_empty()).then_some(GroupPlan::Weighted(number, items)))
 }
