@@ -67,6 +67,9 @@ ir::Index Lowerer::lower_expr(const Expression& expr, hir::Builder& b) {
         }
     }
     const ir::Index v = lower_expr_value(expr, b);
+    if (constraint_scope_ != nullptr) {
+        constraint_scope_->read(expr, v, b);
+    }
     if (expr.type == nullptr || !expr.type->isIntegral()) {
         if (park_reads_ != nullptr) {
             record_park_read(expr, v, b);
@@ -931,6 +934,9 @@ ir::Index Lowerer::lower_binary(const BinaryExpression& bin, hir::Builder& b) {
     // one type (LRM 11.8.1; slang converts them), and its signedness picks the
     // opcode. The exponent of `**` is self-determined and has its own.
     const bool left_signed = bin.left().type->isSigned();
+    if (constraint_scope_ != nullptr && (bin.op == B::Divide || bin.op == B::Mod)) {
+        constraint_scope_->divisor(bin.right(), rhs, b);
+    }
     switch (bin.op) {
         case B::Add:
             return b.binary(T::Add, lhs, rhs, l);

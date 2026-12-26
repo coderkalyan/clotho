@@ -226,8 +226,16 @@ private:
         const uint32_t      number = variables_ - 1;
         const ir::SourceLoc l      = l_.loc(e);
         out_.open_region();
-        const ir::Index v = l_.lower_expr(e, out_);
-        l_.give_value(out_, word(number, l), v, sound(e, out_), l);
+        const ir::Index v = [&] {
+            const Lowerer::Restore<bool> on(in_input_, true);
+            return l_.lower_expr(e, out_);
+        }();
+        // A call that reads a constant with an x or z bit (`$countones(P)`) is folded without reading it,
+        // so the input fails here.
+        if (has_unknown_constant(e)) {
+            require(out_, out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l), e);
+        }
+        l_.give_value(out_, word(number, l), v, l);
         out_.attempt(out_.close_region(), l);
         return t;
     }
@@ -236,72 +244,63 @@ private:
         return out_.constant(l_.module_.pool.put_int(l_.make_int_type(64, false), v), l);
     }
 
-    // The condition that the input `e` needs for its value to be given, or none where it needs
-    // none. An input has no connective, so no error in it is discarded (LRM 18.5.12, 11.3.5):
-    // each 4-state state operand that `e` reads has no x or z bit, and each integral divisor is
-    // not zero (LRM 11.4.3). `**` is refused in a constraint, so no other operator can give an
-    // error from known operands. Operators over the operands give x from it, and the value of
-    // `e` is tested for x by give_value.
-    std::optional<ir::Index> sound(const Expression& e, hir::Builder& b) {
-        std::optional<ir::Index> all;
-        const auto               require = [&](ir::Index cond) {
-            all = all ? b.binary(hir::Inst::Tag::Land, *all, cond, l_.loc(e)) : cond;
-        };
-        // A read of a state operand is tested as a whole, with the selects applied to it.
-        const auto known = [&](const Expression& n) {
-            if (!n.type->isIntegral() || !n.type->isFourState() || constant_of(n).isInteger()) {
+    // A state read of a 4-state value in an input has no x or z bit (LRM 18.5.12). The test is made
+    // where the read is lowered, so only the reads that the input makes are tested: an arm that
+    // is not chosen is lowered as a branch (lower_lazy_conditional), since its reads are not
+    // speculation-safe.
+    void read(const Expression& e, ir::Index v, hir::Builder& b) override {
+        if (!in_input_ || !e.type->isIntegral() || !e.type->isFourState() || !b.type_of(v).four_state) {
+            return;
+        }
+        switch (e.kind) {
+            case slang::ast::ExpressionKind::NamedValue:
+            case slang::ast::ExpressionKind::HierarchicalValue:
+            case slang::ast::ExpressionKind::MemberAccess:
+            case slang::ast::ExpressionKind::ElementSelect:
+            case slang::ast::ExpressionKind::RangeSelect:
+                break;
+            default:
                 return;
-            }
-            const ir::Index value = l_.lower_expr(n, b);
-            require(b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::IsUnknown, value, l_.loc(n)), l_.loc(n)));
-        };
-        // The operand under a select or a member, unless it is the variable itself: that is
-        // tested by `known` on the select, so that a bit that is not read is not tested.
-        const auto under = [](const Expression& value, auto& v) {
-            if (value.as_if<slang::ast::NamedValueExpression>() == nullptr) {
-                value.visit(v);
-            }
-        };
-        auto scan = slang::ast::makeVisitor(
-          [&](auto&, const slang::ast::NamedValueExpression& n) { known(n); },
-          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-              known(n);
-              under(n.value(), v);
-          },
-          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
-              known(n);
-              under(n.value(), v);
-              n.selector().visit(v);
-          },
-          [&](auto& v, const slang::ast::RangeSelectExpression& n) {
-              known(n);
-              under(n.value(), v);
-              n.left().visit(v);
-              n.right().visit(v);
-          },
-          [&](auto& v, const slang::ast::CallExpression& n) {
-              if (!is_query_call(n)) {
-                  v.visitDefault(n);
-              }
-          },
-          [&](auto& v, const slang::ast::BinaryExpression& n) {
-              const bool divides =
-                n.op == slang::ast::BinaryOperator::Divide || n.op == slang::ast::BinaryOperator::Mod;
-              const slang::ConstantValue divisor       = constant_of(n.right());
-              const auto                 value         = divisor.isInteger() && !divisor.integer().hasUnknown()
-                                                           ? divisor.integer().as<uint64_t>()
-                                                           : std::nullopt;
-              const bool                 nonzero_const = value && *value != 0;
-              if (divides && n.right().type->isIntegral() && !nonzero_const) {
-                  const ir::Index     d   = l_.lower_expr(n.right(), b);
-                  const ir::ValueType t   = b.type_of(d);
-                  const ir::Index     two = t.four_state ? b.to_two(d, l_.make_int_type(t.width, false), l_.loc(n)) : d;
-                  require(b.unary(hir::Inst::Tag::RedOr, two, l_.loc(n)));
-              }
-              v.visitDefault(n);
-          });
-        e.visit(scan);
-        return all;
+        }
+        if (constant_of(e).isInteger()) {
+            return;
+        }
+        const ir::SourceLoc l = l_.loc(e);
+        require(b, b.unary(hir::Inst::Tag::IsUnknown, v, l), e);
+    }
+
+    // The divisor of a `/` or `%` in an input is not zero (LRM 11.4.3). `d` is the divisor as lowered.
+    void divisor(const Expression& right, ir::Index d, hir::Builder& b) override {
+        if (!in_input_ || !right.type->isIntegral()) {
+            return;
+        }
+        const slang::ConstantValue c = constant_of(right);
+        if (c.isInteger() && !c.integer().hasUnknown() && c.integer().as<uint64_t>().value_or(0) != 0) {
+            return;
+        }
+        const ir::SourceLoc l   = l_.loc(right);
+        const ir::ValueType t   = b.type_of(d);
+        const ir::Index     two = t.four_state ? b.to_two(d, l_.make_int_type(t.width, false), l) : d;
+        require(b, b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::RedOr, two, l), l), right);
+    }
+
+    // Where `bad` holds, makes the report of a ConstraintInput fault. In an input's attempt the report
+    // ends the attempt, so the input is given no value. The text is not printed from there.
+    void require(hir::Builder& b, ir::Index bad, const Expression& at) {
+        const ir::SourceLoc l = l_.loc(at);
+        b.open_region();
+        l_.emit_report(b,
+                       static_cast<uint32_t>(ir::Severity::Error),
+                       l_.banner_at(at.sourceRange.start()),
+                       "a constraint reads an x or z bit, or divides by zero",
+                       {},
+                       l,
+                       /*defer=*/0,
+                       ir::FaultKind::ConstraintInput);
+        const ir::ExtraSlice failed = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice passed = b.close_region();
+        b.cond(bad, failed, passed, l);
     }
 
     ir::Index stand_in(Term term, ir::Ref type, ir::SourceLoc l) {
@@ -374,7 +373,25 @@ private:
               v.visitDefault(n);
           });
         e.visit(scan);
-        return selects ? slang::ConstantValue() : fold(e);
+        // Folding a constant with an x or z bit would hide the x: such an expression is left to the call.
+        return selects || has_unknown_constant(e) ? slang::ConstantValue() : fold(e);
+    }
+
+    // Whether `e` reads a constant with an x or z bit, outside a query call, which reads no value.
+    bool has_unknown_constant(const Expression& e) {
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              if (!is_query_call(n)) {
+                  v.visitDefault(n);
+              }
+          },
+          [&](auto&, const slang::ast::NamedValueExpression& n) {
+              const slang::ConstantValue value = fold(n);
+              found |= value.isInteger() && value.integer().hasUnknown();
+          });
+        e.visit(scan);
+        return found;
     }
 
     slang::ConstantValue fold(const Expression& e) {
@@ -408,6 +425,25 @@ private:
         }
     }
 
+    // Whether `t` is, or holds, a 4-state value: an integral type, or an unpacked array or struct that has one.
+    static bool holds_four_state(const slang::ast::Type& t) {
+        const slang::ast::Type& ct = t.getCanonicalType();
+        if (ct.isIntegral()) {
+            return ct.isFourState();
+        }
+        if (const auto* arr = ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+            return holds_four_state(arr->elementType);
+        }
+        if (const auto* st = ct.as_if<slang::ast::UnpackedStructType>()) {
+            for (const auto& f : st->membersOfType<slang::ast::FieldSymbol>()) {
+                if (holds_four_state(f.getType())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     // Refuse what a constraint may not or cannot yet hold.
     void check(const Expression& e) {
         auto scan = slang::ast::makeVisitor(
@@ -432,6 +468,10 @@ private:
               if (n.op == BinaryOperator::Power) {
                   refuse(n, "** in a constraint is not supported");
               }
+                  !n.left().type->isIntegral() &&
+                  (holds_four_state(*n.left().type) || holds_four_state(*n.right().type))) {
+                  refuse(
+                    n, "a comparison of whole arrays or structs with 4-state members is not supported in a constraint");
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::UnaryExpression& n) {
@@ -923,6 +963,7 @@ private:
     hir::Builder                                                      scratch_builder_;
     crv::Builder                                                      model_;
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> prop_index_;
+    bool                                                              in_input_ = false;
     std::vector<StandIn>                                              standins_;
     // The source extent and block name of each constraint, in the order they were made.
     std::vector<std::pair<ir::SourceSpan, std::string_view>> constraints_;
@@ -976,7 +1017,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         b.rand_ctl(ir::RandOp::CrvRandom, random, l);
         const ir::ExtraSlice chosen = b.close_region();
         b.open_region();
-        give_value(b, word(number), b.load(value, l), std::nullopt, l);
+        give_value(b, word(number), b.load(value, l), l);
         const ir::ExtraSlice given = b.close_region();
         b.cond(b.binary(hir::Inst::Tag::Ne, on, word(0), l), chosen, given, l);
     }
@@ -985,30 +1026,23 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     return solve;
 }
 
-void Lowerer::give_value(hir::Builder&            b,
-                         ir::Index                variable,
-                         ir::Index                v,
-                         std::optional<ir::Index> sound,
-                         ir::SourceLoc            l) {
+void Lowerer::give_value(hir::Builder& b, ir::Index variable, ir::Index v, ir::SourceLoc l) {
     const ir::ValueType t    = b.type_of(v);
     const auto          give = [&](ir::Index value) {
         const std::array<ir::Operand, 2> args{ variable, b.convert(value, make_int_type(64, false), false, l) };
         b.rand_ctl(ir::RandOp::CrvPut, args, l);
     };
-    if (t.four_state) {
-        const ir::Index known = b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::IsUnknown, v, l), l);
-        sound                 = sound ? b.binary(hir::Inst::Tag::Land, *sound, known, l) : known;
-    }
-    if (!sound) {
+    if (!t.four_state) {
         give(v);
         return;
     }
+    const ir::Index known = b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::IsUnknown, v, l), l);
     b.open_region();
-    give(t.four_state ? b.to_two(v, make_int_type(t.width, false), l) : v);
+    give(b.to_two(v, make_int_type(t.width, false), l));
     const ir::ExtraSlice given = b.close_region();
     b.open_region();
     const ir::ExtraSlice none = b.close_region();
-    b.cond(*sound, given, none, l);
+    b.cond(known, given, none, l);
 }
 
 } // namespace clotho::lower

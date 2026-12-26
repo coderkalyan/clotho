@@ -581,6 +581,88 @@ TEST_CASE("a static constraint that overrides a non-static pure one is an error"
     CHECK_MESSAGE(r.diagnostic_text().find("mismatch of 'static'") != std::string::npos, r.diagnostic_text());
 }
 
+// An input reads only the arm its condition chooses: an x in the other arm is not an error.
+TEST_CASE("a constraint input reads only the arm its condition chooses") {
+    CHECK(run_capture(R"(
+        module m;
+          class C; rand int y; int s; logic [3:0] w; constraint k { y == (s ? 1 : w); } endclass
+          initial begin
+            C c = new; int r;
+            c.s = 1; c.w = 4'bxxxx; r = c.randomize(); $display("%0d %0d", r, c.y);
+            c.s = 0; c.y = 9; r = c.randomize(); $display("%0d %0d", r, c.y);
+          end
+        endmodule
+    )") == "1 1\n0 9\n");
+}
+
+// A select tests only the bits it reads: an x bit outside the selected one is not an error.
+TEST_CASE("a bit select of a constraint input tests only the bit it reads") {
+    CHECK(run_capture(R"(
+        module m;
+          class C; rand int y; logic [3:0] v; constraint k { y == v[3]; } endclass
+          class D; rand int y; logic [3:0] v; constraint k { y == v[3]; } endclass
+          initial begin
+            C c = new; D d = new; int r;
+            c.v = 4'b0xx1; r = c.randomize(); $display("%0d %0d", r, c.y);
+            d.v = 4'bx001; d.y = 9; r = d.randomize(); $display("%0d %0d", r, d.y);
+          end
+        endmodule
+    )") == "1 0\n0 9\n");
+}
+
+// A divisor that is zero makes the input unknown, so the call fails.
+TEST_CASE("a divisor of zero in a constraint input fails the call") {
+    CHECK(run_capture(R"(
+        module m;
+          class C; rand int y; int d; constraint k { y == 8 / d; } endclass
+          class E; rand int y; int d; constraint k { y == 8 % d; } endclass
+          initial begin
+            C c = new; E e = new; int r;
+            c.d = 0; c.y = 9; r = c.randomize(); $display("%0d %0d", r, c.y);
+            c.d = 2; r = c.randomize(); $display("%0d %0d", r, c.y);
+            e.d = 0; e.y = 9; r = e.randomize(); $display("%0d %0d", r, e.y);
+          end
+        endmodule
+    )") == "0 9\n1 4\n0 9\n");
+}
+
+// A constant with an x bit fails a call that reads it. A query of it reads no value.
+TEST_CASE("a constant with an x bit fails a call that reads it, but not a query of it") {
+    CHECK(run_capture(R"(
+        module m;
+          localparam logic [3:0] P = 4'bx;
+          class C; rand int y; constraint k { y == P; } endclass
+          class D; rand int y; constraint k { y == $countones(P); } endclass
+          class E; rand int y; constraint k { y == $bits(P); } endclass
+          initial begin
+            C c = new; D d = new; E e = new; int r;
+            c.y = 9; r = c.randomize(); $display("%0d %0d", r, c.y);
+            d.y = 9; r = d.randomize(); $display("%0d %0d", r, d.y);
+            e.y = 9; r = e.randomize(); $display("%0d %0d", r, e.y);
+          end
+        endmodule
+    )") == "0 9\n0 9\n1 4\n");
+}
+
+// A compare of whole aggregates reads each element, and only scalar reads are tested for x, so a
+// compare with a 4-state element is refused. A two-state compare is not.
+TEST_CASE("a comparison of whole arrays with 4-state elements is refused in a constraint") {
+    const LowerResult refused = lower_text(R"(
+        class C; rand bit y; logic a[2] = '{1'bx, 1'b1}; logic b[2] = '{1'b1, 1'b0};
+          constraint c { !(a == b); } endclass
+        module top; C c = new; endmodule
+    )");
+    CHECK_FALSE(refused.ok);
+    CHECK_MESSAGE(refused.diagnostic_text().find("whole arrays or structs with 4-state members") != std::string::npos,
+                  refused.diagnostic_text());
+    const LowerResult two_state = lower_text(R"(
+        class C; rand bit y; bit a[2] = '{1'b1, 1'b1}; bit b[2] = '{1'b1, 1'b0};
+          constraint c { !(a == b); } endclass
+        module top; C c = new; endmodule
+    )");
+    CHECK(two_state.ok);
+}
+
 // A chain of additions is one sum for the solver: a budget over eight variables is solved on each
 // call, and never ends the run at the solver's limit (the nested sums of a chain did).
 TEST_CASE("a chain of additions over eight variables is solved on every call") {

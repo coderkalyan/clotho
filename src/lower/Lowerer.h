@@ -1480,6 +1480,10 @@ struct ConstraintScope {
     virtual std::optional<ir::Place> variable_place(const slang::ast::ValueSymbol& vs, hir::Builder& b) = 0;
     // The same for a place that `e` names: a random variable or an array.
     virtual std::optional<ir::Place> lvalue(const slang::ast::Expression& e, hir::Builder& b) = 0;
+    // Called with the value `v` of each rvalue `e` that lowering makes in `b`.
+    virtual void read(const slang::ast::Expression& e, ir::Index v, hir::Builder& b) = 0;
+    // Called with the converted divisor `d` of `right`, the divisor of a `/` or `%` lowered in `b`.
+    virtual void divisor(const slang::ast::Expression& right, ir::Index d, hir::Builder& b) = 0;
 
 protected:
     ~ConstraintScope() = default;
@@ -2025,6 +2029,7 @@ private:
     // is absent. A value with an x or z bit gives the variable none: an evaluation error, which
     // the solver reads as one (LRM 18.3, 18.5.12).
     void give_value(hir::Builder& b, ir::Index variable, ir::Index v, std::optional<ir::Index> sound, ir::SourceLoc l);
+    void             give_value(hir::Builder& b, ir::Index variable, ir::Index v, ir::SourceLoc l);
     ConstraintSolve  emit_constraint_solve(const slang::ast::ClassType&                     clt,
                                            const ClassRand&                                 rd,
                                            ir::Place                                        body,
