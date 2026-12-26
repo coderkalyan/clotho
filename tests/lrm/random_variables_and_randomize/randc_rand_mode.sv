@@ -1,6 +1,5 @@
 // While a randc variable is inactive it keeps its value and its cycle stands still. The cycle goes
-// on when it is active again, and a value assigned meanwhile does not count as used (18.4.2, 18.8;
-// ruling 1 of completion-details).
+// on when it is active again, and a value assigned meanwhile does not count as used (18.4.2, 18.8).
 module t;
   class C;
     randc bit [1:0] x;
