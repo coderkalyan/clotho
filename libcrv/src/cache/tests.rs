@@ -210,7 +210,7 @@ fn near_the_limit() -> Model {
     m.finish()
 }
 
-/// Two factors that multiply to a product of two primes: neither draws nor searches
+/// Two factors that multiply to a product of two primes: draws do not
 /// find them, so a call ends at the limit of work.
 fn factors() -> Model {
     let mut m = ModelBuilder::new();
@@ -303,20 +303,24 @@ fn a_value_is_kept_when_it_comes_again() {
         call(&mut solver, &[part], limit).0.expect("solved");
         solver.kept_size()
     };
+    // What the last call prepared is held, and counts, until the value comes again and
+    // it is kept.
     let first = size_after(1000);
-    let second = size_after(1000);
-    assert!(second > first, "{first} {second}");
-    assert_eq!(size_after(1000), second);
-    // A value that is new in every call is not kept.
-    for limit in 2000..12_000 {
-        assert_eq!(size_after(limit), second);
+    assert_eq!(size_after(1000), first);
+    assert_eq!(size_after(1000), first);
+    // A value that is new in every call is not kept: only what the last one prepared is
+    // held, and the keys that are remembered, of which there are only so many.
+    let held = size_after(2000);
+    assert!(held > first && held - first < first, "{first} {held}");
+    let remembered = held..held + 150;
+    for limit in 2001..12_000 {
+        let size = size_after(limit);
+        assert!(remembered.contains(&size), "{size} {remembered:?}");
     }
+    assert!(remembered.contains(&size_after(1000)));
     // Only the component that reads the value is made again for another one.
     let third = (size_after(3), size_after(3)).1;
-    assert!(
-        third > second && third - second < second,
-        "{first} {second} {third}"
-    );
+    assert!(third - size_after(1000) < held - first + 2, "{third}");
 }
 
 #[test]
@@ -339,6 +343,39 @@ fn what_is_kept_stays_within_the_limit() {
         };
         call(&mut solver, &[part], call_number).0.expect("solved");
         largest = largest.max(solver.kept_size());
+        assert_eq!(solver.kept_size(), solver.recounted_size());
     }
     assert!((100..150).contains(&largest), "{largest}");
+}
+
+/// More layouts than are kept of one model, in turn: what a new one replaces no longer
+/// counts.
+#[test]
+fn replaced_layouts_leave_the_count() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(8)).expr();
+    let limit = m.variable(width(8)).expr();
+    let below = m.less(x, limit);
+    for _ in 0..4 {
+        let block = m.block();
+        m.constraint(block, below);
+    }
+    let mut solver = Solver::new();
+    let id = solver.add(m.finish());
+    let mut largest = 0;
+    for number in 0..1000u64 {
+        let enabled: [bool; 4] = std::array::from_fn(|bit| ((number % 9) >> bit) & 1 == 0);
+        // New values, a value twice and values in turn.
+        let limit = 1 + [number % 200, number / 2 % 200, number % 3][(number % 7 % 3) as usize];
+        let part = Part {
+            model: id,
+            values: &[Value::Random, Value::Known(limit)],
+            enabled: &enabled,
+            links: &[],
+        };
+        call(&mut solver, &[part], number).0.expect("solved");
+        assert_eq!(solver.kept_size(), solver.recounted_size(), "call {number}");
+        largest = largest.max(solver.kept_size());
+    }
+    assert!(largest < 2000, "{largest}");
 }
