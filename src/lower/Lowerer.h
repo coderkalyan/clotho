@@ -6858,6 +6858,8 @@ private:
     // Which elements of an array a draw assigns, by element number: a 64-bit 1 or 0.
     using RandElementFilter = slang::function_ref<ir::Index(ir::Index element)>;
 
+    void emit_randc_assign(const RandProp& p, ir::Index ordinal, ir::Place lv, hir::Builder& b, ir::SourceLoc l);
+
     void emit_rand_assign(const RandProp&                  p,
                           const ClassRand&                 rd,
                           ir::Place                        body,

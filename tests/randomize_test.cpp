@@ -119,7 +119,7 @@ TEST_CASE("std::randomize inside an argument of std::randomize") {
 TEST_CASE("unimplemented constraint forms are warned of, each by its own message") {
     const auto refusal = [](std::string_view item, std::string_view message) {
         const LowerResult r = lower_text(std::string("module m;\n  class N; rand int v; endclass\n  class C;\n"
-                                                   "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r;\n"
+                                                   "    rand bit [3:0] x, y; rand N h; int q[$]; \n"
                                                    "    rand int a[2];\n    constraint k { ") +
                                        std::string(item) +
                                        " }\n    function bit f(); return 1; endfunction\n  endclass\n"
@@ -133,7 +133,6 @@ TEST_CASE("unimplemented constraint forms are warned of, each by its own message
     refusal("x == f();", "a function call in a constraint is not supported");
     refusal("a.sum() == 1;", "an array reduction in a constraint is not supported");
     refusal("$clog2(x) == 2;", "$clog2 of a random variable in a constraint is not supported");
-    refusal("r < 3;", "a constraint on a randc variable is not supported");
     refusal("x inside {q};", "a queue, dynamic array or associative array in an inside set");
 
 }
@@ -789,8 +788,9 @@ TEST_CASE("a refused constraint reached inside a stubbed method is a warning and
     const LowerResult r = lower_text(R"(
         module m;
             class C;
-                randc bit [3:0] x;
-                constraint k { x > 4; }
+                rand bit [3:0] x;
+                constraint k { x > f(); }
+                function bit [3:0] f(); return 4; endfunction
             endclass
             class A;
                 virtual function void f();
@@ -802,7 +802,7 @@ TEST_CASE("a refused constraint reached inside a stubbed method is a warning and
         endmodule
     )");
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    CHECK(r.diagnostic_text().find("a constraint on a randc variable is not supported") != std::string::npos);
+    CHECK(r.diagnostic_text().find("a function call in a constraint is not supported") != std::string::npos);
 }
 
 // The remaining legal-but-unimplemented rand surface, each loud and each carrying

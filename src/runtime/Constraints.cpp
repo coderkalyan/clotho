@@ -10,6 +10,7 @@
 // other file of the runtime refers to this one, so that only a design with constraints
 // links libcrv. A call allocates nothing once its model and its buffers exist.
 
+#include "RandcOrder.h"
 #include "RuntimeInternal.h"
 
 #include <crv.hpp>
@@ -29,6 +30,12 @@ struct Ref {
     const void* shared   = nullptr; // a static variable's address
 };
 
+// A randc variable of a model, and what it keeps between calls.
+struct Randc {
+    uint32_t       variable = 0;
+    CrvCycleState* state    = nullptr;
+};
+
 // What one object, or the inline block of a call, says about itself to a solve.
 struct Part {
     const rt_crv_model*     model  = nullptr;
@@ -37,6 +44,7 @@ struct Part {
     std::vector<crv::Value> values;     // by variable
     std::vector<uint8_t>    enabled;    // by block
     std::vector<Ref>        refs;
+    std::vector<Randc>      cycles;
     // What the solve came to, by variable: the values, and the handle to store through
     // for a variable that only a part that names it declares, else 0.
     std::vector<uint64_t> results;
@@ -248,6 +256,25 @@ struct Declared {
 };
 using Element = std::pair<uint64_t, std::pair<uint32_t, uint64_t>>;
 
+// What the solves of each live randomize() call drew from, by session token and state:
+// the value of rt_crv_cycled.
+std::vector<ankerl::unordered_dense::map<const void*, uint64_t>> g_cycled;
+std::vector<crv::Cycle>                                          g_cycles;
+
+// A randc variable that no constraint of its object may name (rt_crv_free).
+struct Free {
+    uint64_t* state = nullptr;
+    uint32_t  last  = 0;
+};
+std::vector<Free> g_free; // until the next solve
+
+auto& cycled_in(uint64_t session) {
+    if (g_cycled.size() <= session) {
+        g_cycled.resize(session + 1);
+    }
+    return g_cycled[session];
+}
+
 // Buffers of solve_parts, kept for their memory.
 std::vector<Declaration>                       g_declarations;
 ankerl::unordered_dense::map<Element, Declared> g_declared;
@@ -343,8 +370,59 @@ void link_parts(std::span<Part* const> parts, uint64_t session) {
 // Solve `parts`, those that are linked together and each group by itself, in the order
 // of their first parts, so that the error reported and the values drawn depend on
 // nothing else. False if one has no values.
+// Draw the randc variables of `parts`, all of them together and before the rest
+// (LRM 18.4.2), and then those that only their object has, which a solve without a
+// solution leaves drawn too (LRM note 159).
+bool draw_cycles(std::span<Part* const> parts, uint64_t session, uint64_t* rng) {
+    const auto linked = [](uint32_t part, uint32_t variable) {
+        return std::ranges::binary_search(g_links[part], variable, {}, &crv::Link::variable);
+    };
+    g_parts.clear();
+    g_part_models.clear();
+    g_cycles.clear();
+    for (uint32_t p = 0; p < parts.size(); ++p) {
+        const Part& part = *parts[p];
+        g_parts.push_back(crv::part(model_of(part.model), part.values, part.enabled, g_links[p]));
+        g_part_models.push_back(part.model);
+        // A linked variable is that of an earlier part, which has the cycle.
+        for (const Randc& randc : part.cycles) {
+            if (!linked(p, randc.variable)) {
+                g_cycles.push_back({ .part = p, .variable = randc.variable, .state = randc.state });
+            }
+        }
+    }
+    if (!g_cycles.empty()) {
+        const crv::SolveResult drawn = g_solver->cycle(g_parts, g_cycles, [rng] { return xoshiro_next(rng); });
+        if (!solved(drawn, g_part_models)) {
+            return false;
+        }
+        auto value = drawn.values.begin();
+        for (uint32_t p = 0; p < parts.size(); ++p) {
+            Part& part = *parts[p];
+            for (const Randc& randc : part.cycles) {
+                if (!linked(p, randc.variable) && part.values[randc.variable].kind == crv::random_value.kind) {
+                    part.values[randc.variable] = crv::known(value[randc.variable]);
+                    cycled_in(session)[randc.state] = 1;
+                }
+            }
+            value += part.model->variable_count;
+        }
+    }
+    for (const Free& f : g_free) {
+        if (const auto [it, fresh] = cycled_in(session).try_emplace(f.state, 0); fresh) {
+            it->second = 2 + uint64_t{ rt_randc_next(f.state, f.last, rng) };
+        }
+    }
+    return true;
+}
+
 bool solve_parts(std::span<Part* const> parts, uint64_t session, uint64_t* rng) {
     link_parts(parts, session);
+    const bool drawn = draw_cycles(parts, session, rng);
+    g_free.clear();
+    if (!drawn) {
+        return false;
+    }
     for (uint32_t p = 0; p < parts.size(); ++p) {
         // The models are given to the solver before a part refers to their ids.
         (void)model_of(parts[p]->model);
@@ -413,6 +491,7 @@ extern "C" void rt_crv_begin(uint64_t object) {
     g_pending.values.clear();
     g_pending.enabled.clear();
     g_pending.refs.clear();
+    g_pending.cycles.clear();
 }
 
 extern "C" void rt_crv_enable(uint32_t block, uint32_t on) {
@@ -440,6 +519,26 @@ rt_crv_static(uint32_t variable, const void* shared, uint64_t element, uint64_t 
       { .variable = variable, .key = key, .element = element, .object = object, .shared = shared });
 }
 
+extern "C" void rt_crv_cycle(uint32_t variable, uint64_t* state) {
+    static_assert(sizeof(CrvCycleState) == sizeof(RandcState));
+    g_pending.cycles.push_back({ variable, reinterpret_cast<CrvCycleState*>(state) });
+}
+
+extern "C" uint64_t rt_crv_cycled(uint64_t session, const uint64_t* state) {
+    if (session >= g_cycled.size()) {
+        return 0;
+    }
+    const auto it = g_cycled[session].find(state);
+    return it == g_cycled[session].end() ? 0 : it->second;
+}
+
+extern "C" void rt_crv_free(uint64_t session, uint64_t* state, uint32_t last, uint64_t on) {
+    (void)session;
+    if (on != 0) {
+        g_free.push_back({ state, last });
+    }
+}
+
 extern "C" void rt_crv_active(uint64_t session, uint32_t key, uint64_t word, uint64_t bits, uint64_t object) {
     (void)session;
     if (bits != 0) {
@@ -463,6 +562,7 @@ extern "C" uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, ui
         rng = rand_rng(session);
     }
     Part* const own = &g_pending;
+    cycled_in(session).clear();
     const bool  ok  = solve_parts({ &own, 1 }, session, rng);
     if (ok) {
         keep(g_pending, session);
@@ -474,6 +574,7 @@ extern "C" uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, ui
 extern "C" void rt_crv_describe(uint64_t session) {
     g_describing      = session;
     g_described_count = 0;
+    cycled_in(session).clear();
     g_active.clear();
 }
 
@@ -517,6 +618,7 @@ extern "C" void rt_crv_stash(uint64_t session, const rt_crv_model* model) {
     block.part.model   = model;
     block.part.enabled = { 1 };
     block.solved       = false;
+    cycled_in(session).clear();
     rand_has_inline(session) = true;
 }
 

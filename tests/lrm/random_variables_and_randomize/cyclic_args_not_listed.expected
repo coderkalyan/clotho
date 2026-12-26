@@ -1,0 +1,3 @@
+randomize(x) keeps y: ok
+randomize(null) keeps y: ok
+cycle of y: ok

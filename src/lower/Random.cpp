@@ -2349,6 +2349,15 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                         if (!has_rand_values(p)) {
                             continue;
                         }
+                        if (p.cyclic && p.randc_vals != 0) {
+                            const std::array<ir::Operand, 4> args{
+                                session(),
+                                *rand_places(p, rd, *block, class_ref, b, l).history,
+                                word(p.randc_vals - 1),
+                                active(p, random)
+                            };
+                            b.rand_ctl(ir::RandOp::CrvFree, args, l);
+                        }
                         const RandShape shape  = rand_shape(p.sym->getType());
                         const auto      report = [&](ir::Index first, ir::Index bits) {
                             const std::array<ir::Operand, 5> args{
@@ -2424,13 +2433,33 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 if (variables.empty() || std::ranges::any_of(variables, [](const auto& v) { return !v; })) {
                     const auto only = [&](ir::Index k) { return element_random(*p, random, k); };
                     const bool array = !rand_shape(p->sym->getType()).plain();
-                    emit_rand_assign(*p,
-                                     rd,
-                                     *block,
-                                     class_ref,
-                                     array ? std::optional<RandElementFilter>(only) : std::nullopt,
-                                     b,
-                                     l);
+                    const auto draw  = [&] {
+                        emit_rand_assign(*p,
+                                         rd,
+                                         *block,
+                                         class_ref,
+                                         array ? std::optional<RandElementFilter>(only) : std::nullopt,
+                                         b,
+                                         l);
+                    };
+                    // In a design with constraints a solve can have drawn from the cycle
+                    // of a `randc` variable, which then has no draw here.
+                    if (p->cyclic && design_solves() && p->randc_vals != 0) {
+                        const std::array<ir::Operand, 2> args{
+                            session(), *rand_places(*p, rd, *block, class_ref, b, l).history
+                        };
+                        const ir::Index cycled = b.rand_query(ir::RandOp::CrvCycled, args, u64, l);
+                        when(b.binary(hir::Inst::Tag::Eq, cycled, word(0), l), draw);
+                        when(b.binary(hir::Inst::Tag::UGe, cycled, word(2), l), [&] {
+                            emit_randc_assign(*p,
+                                              b.binary(hir::Inst::Tag::Sub, cycled, word(2), l),
+                                              rand_places(*p, rd, *block, class_ref, b, l).value,
+                                              b,
+                                              l);
+                        });
+                    } else {
+                        draw();
+                    }
                 }
                 if (variables.empty()) {
                     return;
@@ -2492,6 +2521,23 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
 }
 
 // One active rand property's assignment (LRM 18.4, unconstrained).
+// Assign the value of ordinal `ordinal` of the cycle of the `randc` property `p`.
+void Lowerer::emit_randc_assign(const RandProp& p, ir::Index ordinal, ir::Place lv, hir::Builder& b, ir::SourceLoc l) {
+    const slang::ast::Type& ty = p.sym->getType().getCanonicalType();
+    const ir::Ref           to = lower_type(p.sym->getType());
+    if (const auto* et = ty.as_if<slang::ast::EnumType>()) {
+        const ir::Index           index  = b.convert(ordinal, make_int_type(64, false), false, l);
+        std::vector<slang::SVInt> values = rand_enum_values(*et);
+        for (slang::SVInt& value : values) {
+            value.setSigned(false);
+        }
+        std::ranges::sort(values, [](const slang::SVInt& a, const slang::SVInt& c) { return static_cast<bool>(a < c); });
+        b.assign(lv, emit_enum_pick(values, to, index, b, l), l);
+        return;
+    }
+    b.assign(lv, b.convert(ordinal, to, p.sym->getType().isSigned(), l), l);
+}
+
 void Lowerer::emit_rand_assign(const RandProp&                  p,
                                const ClassRand&                 rd,
                                ir::Place                        body,
@@ -2512,21 +2558,7 @@ void Lowerer::emit_rand_assign(const RandProp&                  p,
         }
         const ir::Place seen = *places.history;
         const ir::Place rng  = b.member_select(body, rd.rng_field, class_ref, l);
-        const ir::Index v    = b.randc_next(seen, rng, static_cast<uint32_t>(p.randc_vals - 1), l);
-        const ir::Ref   to   = lower_type(p.sym->getType());
-        if (const auto* et = ty.as_if<slang::ast::EnumType>()) {
-            const ir::Index index = b.convert(v, make_int_type(64, false), false, l);
-            std::vector<slang::SVInt> values = rand_enum_values(*et);
-            for (slang::SVInt& value : values) {
-                value.setSigned(false);
-            }
-            std::ranges::sort(values, [](const slang::SVInt& a, const slang::SVInt& c) {
-                return static_cast<bool>(a < c);
-            });
-            b.assign(lv, emit_enum_pick(values, to, index, b, l), l);
-            return;
-        }
-        b.assign(lv, b.convert(v, to, p.sym->getType().isSigned(), l), l);
+        emit_randc_assign(p, b.randc_next(seen, rng, static_cast<uint32_t>(p.randc_vals - 1), l), lv, b, l);
         return;
     }
     const RandDraw draw = [&] { return b.obj_random(b.member_select(body, rd.rng_field, class_ref, l), l); };

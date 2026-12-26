@@ -1095,10 +1095,6 @@ refused "random_variables_and_randomize/rand_real" TODO: rand real, and TODO: Co
 refused "random_variables_and_randomize/rand_spread_dynamic" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/rand_uniform_real" TODO: rand real
 refused "random_variables_and_randomize/randc_array" #139 `randc` on an array property
-bug "random_variables_and_randomize/randc_constrained_cycle" TODO: Constraint blocks
-refused "random_variables_and_randomize/randc_constraint_change" TODO: Inline constraints
-bug "random_variables_and_randomize/randc_failure" TODO: Constraint blocks
-bug "random_variables_and_randomize/randc_solved_first" TODO: Constraint blocks
 refused "random_variables_and_randomize/state_string" TODO: Constraint blocks
 refused "random_variables_and_randomize/unpacked_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/scope_array_size" #182 `rand` property of an unsupported type, and TODO: Inline constraints
@@ -1889,3 +1885,16 @@ refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
 refused "formatted_input/plusargs_string_variable" #87 the search string has to be a literal
 refused "formatted_input/scan_format_variable" #87 the format has to be a literal
+refused "random_variables_and_randomize/cyclic_array_dynamic" TODO: dynamic arrays
+refused "random_variables_and_randomize/cyclic_disable_soft_size" TODO: dynamic arrays
+refused "random_variables_and_randomize/cyclic_resize_limit" TODO: dynamic arrays
+refused "random_variables_and_randomize/cyclic_resize_new_copy" TODO: dynamic arrays
+refused "random_variables_and_randomize/cyclic_resize_removed" TODO: dynamic arrays
+refused "random_variables_and_randomize/cyclic_resize_retained" TODO: dynamic arrays
+bug "random_variables_and_randomize/cyclic_size_dist" TODO: dynamic arrays
+refused "random_variables_and_randomize/cyclic_size_not_cyclic" TODO: dynamic arrays
+bug "random_variables_and_randomize/cyclic_size_solve_before" TODO: dynamic arrays
+refused "random_variables_and_randomize/cyclic_array_elements" TODO: Constraint blocks
+refused "random_variables_and_randomize/cyclic_array_linked" TODO: Constraint blocks
+refused "random_variables_and_randomize/cyclic_struct_member" TODO: Constraint blocks
+bug "random_variables_and_randomize/cyclic_wide_large_set" TODO: Constraint blocks

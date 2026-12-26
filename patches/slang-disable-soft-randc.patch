@@ -1,0 +1,14 @@
+`disable soft` takes a random variable, which a `randc` one is (LRM 18.5.13.2, 18.4).
+slang accepted only `rand`. Not upstream.
+
+--- a/source/ast/Constraints.cpp	2026-12-26 00:56:06.890625767 -0600
++++ b/source/ast/Constraints.cpp	2026-12-26 00:56:06.891292695 -0600
+@@ -506,7 +506,7 @@
+         return badConstraint(comp, result);
+ 
+     auto [sym, sourceRange] = getConstraintPrimary(expr);
+-    if (!sym || context.getRandMode(*sym) != RandMode::Rand) {
++    if (!sym || context.getRandMode(*sym) == RandMode::None) {
+         context.addDiag(diag::BadDisableSoft, sourceRange);
+         return badConstraint(comp, result);
+     }

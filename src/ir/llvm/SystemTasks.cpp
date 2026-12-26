@@ -733,6 +733,15 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::CrvSolveAll:
             call(RUNTIME_FN(rt_crv_solve_all), { word(0) });
             return;
+        case RandOp::CrvCycle:
+            call(RUNTIME_FN(rt_crv_cycle), { u32(0), addr(1) });
+            return;
+        case RandOp::CrvFree:
+            call(RUNTIME_FN(rt_crv_free), { word(0), addr(1), u32(2), word(3) });
+            return;
+        case RandOp::CrvCycled:
+            call(RUNTIME_FN(rt_crv_cycled), { word(0), addr(1) });
+            return;
         case RandOp::CrvTarget:
             call(RUNTIME_FN(rt_crv_target), { word(0), u32(1) });
             return;

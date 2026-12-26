@@ -1301,6 +1301,15 @@ void     rt_crv_begin(uint64_t object);
 void     rt_crv_enable(uint32_t block, uint32_t on);
 void     rt_crv_random(uint32_t variable);
 void     rt_crv_put(uint32_t variable, uint64_t value);
+// The variable is a randc one, whose cycle `state` keeps (RandcOrder.h): a random one is
+// drawn from it, before the rest is solved. rt_crv_cycled says whether a solve of the
+// session drew from a state: 0 it did not, 1 a model has the value, else 2 plus the
+// ordinal drawn.
+void     rt_crv_cycle(uint32_t variable, uint64_t* state);
+uint64_t rt_crv_cycled(uint64_t session, const uint64_t* state);
+// A randc variable of `last + 1` values, which the solve draws after those of the
+// constraints if no model has it and `on` is nonzero.
+void     rt_crv_free(uint64_t session, uint64_t* state, uint32_t last, uint64_t on);
 void     rt_crv_active(uint64_t session, uint32_t key, uint64_t word, uint64_t bits, uint64_t object);
 // The variable is element `element` of the `rand` property `key` of `object`: one with the
 // same element of another model if the object is one of the call, else state.

@@ -179,7 +179,8 @@ public:
                 const ir::Index held = ref.handle != nullptr ? l_.lower_expr(*ref.handle, out_)
                                                              : l_.implicit_this(out_, l).first;
                 const ir::Place body  = out_.handle_deref(held, type, l);
-                const ir::Place value = l_.rand_places(*prop, rd, body, type, out_, l).value;
+                const Lowerer::RandPlaces places = l_.rand_places(*prop, rd, body, type, out_, l);
+                const ir::Place           value  = places.value;
                 const ir::Index now =
                   out_.load(l_.rand_element(value, Lowerer::rand_shape(prop->sym->getType()), uint64_t{ e }, out_, l), l);
                 if (shared) {
@@ -193,6 +194,10 @@ public:
                                                            word(Lowerer::rand_key(prop->ordinal, false), l),
                                                            word(e, l) };
                     out_.rand_ctl(ir::RandOp::CrvRef, args, l);
+                }
+                if (prop->cyclic) {
+                    const std::array<ir::Operand, 2> cycle{ word(number, l), *places.history };
+                    out_.rand_ctl(ir::RandOp::CrvCycle, cycle, l);
                 }
                 give(number, now, l);
                 out_.attempt(out_.close_region(), l);
@@ -1490,9 +1495,6 @@ private:
     // The variable of the model of element `ordinal` of the random variable `prop`.
     Term variable(uint32_t prop, uint32_t ordinal, const Expression& at) {
         const slang::ast::Type* ty = Lowerer::rand_shape(type_of_variable(prop)).group_of(ordinal).leaf;
-        if (is_cyclic(prop)) {
-            refuse(at, "a constraint on a randc variable is not supported");
-        }
         if (!ty->isIntegral()) {
             refuse(at, "a constraint on a random variable of this type is not supported");
         }
@@ -1567,8 +1569,27 @@ private:
         return guard ? model_.select(*guard, when, model_.constant(1, 0)) : when;
     }
 
+    // Whether `e` names a `randc` variable, whichever object's and active or not.
+    static bool names_cyclic(const Expression& e) {
+        bool       found  = false;
+        const auto cyclic = [&](const slang::ast::Symbol& s) {
+            const auto* prop = s.as_if<slang::ast::ClassPropertySymbol>();
+            found |= prop != nullptr && prop->randMode == slang::ast::RandMode::RandC;
+        };
+        auto scan = slang::ast::makeVisitor(
+          [&](auto&, const slang::ast::NamedValueExpression& n) { cyclic(n.symbol); },
+          [&](auto& v, const slang::ast::MemberAccessExpression& m) {
+              cyclic(m.member);
+              v.visitDefault(m);
+          });
+        e.visit(scan);
+        return found;
+    }
+
     // Whether `c` holds a constraint that is one of the model's by itself, under its
-    // condition, so that it cannot be part of an expression.
+    // condition, so that it cannot be part of an expression. One that names a `randc`
+    // variable is, because which variables a constraint reads says when it is solved
+    // (LRM 18.4.2).
     static bool splits(const slang::ast::Constraint& c) {
         using slang::ast::ConstraintKind;
         switch (c.kind) {
@@ -1577,7 +1598,7 @@ private:
                                            [](const slang::ast::Constraint* item) { return splits(*item); });
             case ConstraintKind::Expression: {
                 const auto& item = c.as<slang::ast::ExpressionConstraint>();
-                return item.isSoft || item.expr.kind == ExpressionKind::Dist;
+                return item.isSoft || item.expr.kind == ExpressionKind::Dist || names_cyclic(item.expr);
             }
             case ConstraintKind::Implication:
                 return splits(c.as<slang::ast::ImplicationConstraint>().body);
@@ -2138,6 +2159,10 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                 const std::array<ir::Operand, 5> one{ word(number), places.value, word(e), word(0), word(0) };
                 b.rand_ctl(ir::RandOp::CrvStatic, one, l);
             }
+            if (p.cyclic) {
+                const std::array<ir::Operand, 2> cycle{ word(number), *places.history };
+                b.rand_ctl(ir::RandOp::CrvCycle, cycle, l);
+            }
             const ir::Index chosen_element = active(p, e);
             b.open_region();
             const std::array<ir::Operand, 1> random{ word(number) };
@@ -2209,6 +2234,10 @@ Lowerer::emit_inline_constraints(const slang::ast::CallExpression::RandomizeCall
                     word(number), places.value, word(e), held, word(rand_key(p.ordinal, true))
                 };
                 b.rand_ctl(ir::RandOp::CrvStatic, one, l);
+            }
+            if (p.cyclic) {
+                const std::array<ir::Operand, 2> cycle{ word(number), *places.history };
+                b.rand_ctl(ir::RandOp::CrvCycle, cycle, l);
             }
             // Its value if it turns out not to be random in the call.
             model.give(number, b.load(rand_element(places.value, rand_shape(p.sym->getType()), uint64_t{ e }, b, l), l), l);

@@ -154,6 +154,19 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   each class's model from its first solve. Nothing else in the runtime refers to
   it, so only a design with constraints links libcrv.
 
+## `randc` under constraints
+
+The `randc` variables of a call are drawn first, all of them together
+(`Solver::cycle`, over the same parts and links as the solve), and are then known
+values of it (18.4.2). libcrv skips the constraints that read a `rand` variable,
+so a constraint set under a guard that names a `randc` variable is given to the
+model item by item. The generated code gives each variable's cycle state with it
+(`rt_crv_cycle`); a `randc` property that the object's own model may not have is
+registered (`rt_crv_free`) and drawn after the constrained ones, so that a call
+whose `rand` variables have no solution has used its value (note 159). The assign
+step takes the value from the solve, and draws only a cycle that no solve did
+(`rt_crv_cycled`).
+
 ## Constraints across objects
 
 One solve covers every object of a call (18.5.8). Nothing is stored before it:

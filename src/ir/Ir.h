@@ -1330,6 +1330,11 @@ enum class RandOp : uint32_t {
     CrvRef,    // (variable, object, key, element): an element of an object's rand property
     CrvStatic, // (variable, its lvalue, element, object or 0, key): of a static variable
     CrvTarget, // (session, variable) -> the object to store it to, or null. RandQuery.
+    CrvCycle,  // (variable, its cycle's state lvalue): a randc variable
+    CrvFree,   // (session, state lvalue, last value, 1 if active): a randc variable to draw in the
+               // solve if no model has it
+    CrvCycled, // (session, state lvalue) -> 0 if the solve did not draw from the cycle, 1 if a model
+               // has the value, else 2 plus the ordinal. RandQuery.
     // The inline constraints of a call (LRM 18.7), solved with those of the called
     // object. Their inputs are given as above, then CrvStash keeps them for the session.
     // RandCtl.
