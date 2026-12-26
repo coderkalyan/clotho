@@ -7,9 +7,10 @@
 //! their combinations and checks both directions. The expected answers come from
 //! `evaluate` alone.
 
+use std::collections::BTreeSet;
 use std::thread;
 
-use super::{Domain, backward, cost, forward};
+use super::{Domain, backward, cost, forward, inverse, is_invertible};
 use crate::evaluate::evaluate;
 use crate::model::{BinaryOperator, Expr, ModelBuilder, Node};
 use crate::set::{MAX_RANGES, Range, Set};
@@ -855,6 +856,89 @@ fn product_or_sample(lists: &[Vec<Domain>], mut visit: impl FnMut(&[Domain])) {
             number /= list.len();
         }
         visit(&chosen);
+    }
+}
+
+/// Every operator in every position in which it is invertible, on every combination of
+/// values: the operand comes back from the result and the other operands. So no other
+/// value of it gives that result.
+#[test]
+fn inverses_recover_the_operand() {
+    let mut invertible = BTreeSet::new();
+    for base in [1, 2, 3, 4] {
+        // Base 1 is for a comparison of single bits; some other rows need two.
+        for row in ROWS.iter().filter(|row| base > 1 || row.0 == "equal") {
+            let subject = Subject::new(row, base);
+            let widths = &subject.operand_widths;
+            let values: Vec<Vec<Option<u64>>> = widths
+                .iter()
+                .map(|width| (0..=width.max_value()).map(Some).collect())
+                .collect();
+            for combination in combinations(&values) {
+                let Some(result) = subject.evaluate(&combination) else {
+                    continue;
+                };
+                // The operands are the variables of the model.
+                let known = |expr: Expr| (widths[expr.index()], combination[expr.index()]);
+                for (position, expr) in subject.node.operands().enumerate() {
+                    if !is_invertible(&subject.node, position, Some(result), known) {
+                        continue;
+                    }
+                    invertible.insert(row.0);
+                    let without = |other: Expr| {
+                        let (width, value) = known(other);
+                        (width, value.filter(|_| other != expr))
+                    };
+                    assert_eq!(
+                        inverse(&subject.node, position, result, without),
+                        combination[position],
+                        "{} at {base}, operand {position} of {combination:?}",
+                        row.0
+                    );
+                }
+            }
+        }
+    }
+    let expected = [
+        "not",
+        "not of a Boolean",
+        "zero_extend",
+        "sign_extend",
+        "sign_extend from one bit",
+        "subtract",
+        "multiply",
+        "xor",
+        "concat, wide high part",
+        "concat, wide low part",
+        "equal",
+        "select",
+    ];
+    for name in expected {
+        assert!(invertible.contains(name), "{name} is never invertible");
+    }
+}
+
+/// A product by an odd constant at width 64, and a sum.
+#[test]
+fn inverses_at_width_64() {
+    let width = Width::new(64).unwrap();
+    let mut m = ModelBuilder::new();
+    let [a, b, c] = [(); 3].map(|()| m.variable(width).expr());
+    let product = m.multiply(a, b);
+    let sum = m.sum(width, &[a, b, c]);
+    let model = m.finish();
+    let mut random = Random(64);
+    for _ in 0..1000 {
+        let [x, y, z] = [(); 3].map(|()| random.below(u64::MAX));
+        let factor = y | 1;
+        let operand = |expr: Expr| (width, Some([x, factor, z][expr.index()]));
+        let result = x.wrapping_mul(factor);
+        assert_eq!(inverse(model.node(product), 0, result, operand), Some(x));
+        let result = x.wrapping_add(factor).wrapping_add(z);
+        for (position, expected) in [x, factor, z].into_iter().enumerate() {
+            let found = inverse(model.node(sum), position, result, operand);
+            assert_eq!(found, Some(expected));
+        }
     }
 }
 
