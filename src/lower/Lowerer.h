@@ -2024,6 +2024,9 @@ private:
         std::vector<std::vector<std::optional<uint32_t>>> variables;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
+    static std::vector<uint32_t>
+    constraint_priority(const slang::ast::ClassType&                              clt,
+                        std::span<const slang::ast::ConstraintBlockSymbol* const> blocks);
     ConstraintSolve emit_constraint_solve(const slang::ast::ClassType&                      clt,
                                           const ClassRand&                                 rd,
                                           ir::Place                                        body,

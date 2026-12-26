@@ -573,6 +573,11 @@ llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
     const uint32_t                variables  = u32();
     const uint32_t                blocks     = u32();
     const std::string             class_name = name();
+    std::vector<llvm::Constant*>  block_names;
+    block_names.reserve(blocks);
+    for (uint32_t k = 0; k < blocks; ++k) {
+        block_names.push_back(b_.CreateGlobalString(name(), "crv.block"));
+    }
     const uint32_t                count      = u32();
     auto* const                   entry      = llvm::StructType::get(ctx_, { ptr, ptr });
     std::vector<llvm::Constant*>  entries;
@@ -606,6 +611,8 @@ llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
                       llvm::ConstantInt::get(i32, count),
                       llvm::ConstantInt::get(i32, variables),
                       llvm::ConstantInt::get(i32, blocks),
+                      global(llvm::ConstantArray::get(llvm::ArrayType::get(ptr, block_names.size()), block_names),
+                             "crv.blocks"),
                       global(llvm::ConstantArray::get(llvm::ArrayType::get(slot, slots.size()), slots), "crv.slots"),
                       llvm::ConstantInt::get(i32, slot_count) }),
                   "crv.model");

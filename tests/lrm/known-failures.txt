@@ -1135,7 +1135,6 @@ refused "random_generation_and_stability/scope_constraint_forms" TODO: Inline co
 bug "random_generation_and_stability/scope_failure_keeps_values" TODO: Constraint solver and the random-variable model, libcrv reaches its limit on a < b, b < a
 refused "random_generation_and_stability/scope_real" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 bug "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted
-refused "random_generation_and_stability/scope_soft_no_arguments" TODO: Inline constraints
 refused "randcase_and_randsequence/rs_rand_join_nested" #68 nested `rand join`
 refused "concurrent_statements/action_nonblocking_assignment" #110 intra-assignment timing in an action block
 refused "concurrent_statements/assert_dist_ignores_weight" #651 `dist` in a concurrent assertion is refused
@@ -1928,3 +1927,9 @@ refused "constraint_blocks/arguments" TODO: randomize(x) naming a non-rand prope
 refused "constraint_blocks/inactive_element" TODO: rand_mode() on a subelement
 bug "constraint_blocks/handle_to_object_of_call" TODO: Constraints across objects
 refused "inline_constraints/arguments_with" TODO: randomize(x) naming a non-rand property
+refused "constraint_weights/disable_soft_dist" TODO: Constraint blocks
+refused "constraint_weights/soft_against_dist" TODO: Constraint blocks
+refused "constraint_weights/soft_dist_dropped" TODO: Constraint blocks
+refused "constraint_weights/soft_dist_excluded_value" TODO: Constraint blocks
+refused "constraint_weights/soft_dist_lower_soft" TODO: Constraint blocks
+refused "constraint_weights/soft_solve_before" TODO: Constraint blocks

@@ -1,0 +1,7 @@
+disable soft p: p=0 q=0
+disable soft p: p=0 q=1
+disable soft p: p=1 q=1
+disable soft q: p=0 q=0
+disable soft q: p=0 q=1
+disable soft q: p=1 q=0
+disable soft q: p=1 q=1

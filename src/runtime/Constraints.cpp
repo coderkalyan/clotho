@@ -142,6 +142,17 @@ bool solved(const crv::SolveResult& result, std::span<const rt_crv_model* const>
             return true;
         case crv::Status::NoSolution:
             return false;
+        case crv::Status::InvalidDisable: {
+            const rt_crv_model& at = *models[result.part];
+            assert(result.block.index < at.block_count);
+            print_report({ .kind     = ReportKind::Error,
+                           .headline = fmt::format("the condition of a 'disable soft' in block '{}' of {} cannot be "
+                                                   "evaluated",
+                                                   at.blocks[result.block.index],
+                                                   call_of(at)),
+                           .notes    = { "randomize() returns 0 (LRM 18.5.12)" } });
+            return false;
+        }
         case crv::Status::InvalidConstraint: {
             const rt_crv_model& at = *models[result.part];
             assert(result.constraint.index < at.constraint_count);
@@ -161,9 +172,8 @@ bool solved(const crv::SolveResult& result, std::span<const rt_crv_model* const>
                            .headline = fmt::format("{}: the solver reached its limit without finding or "
                                                    "ruling out a solution",
                                                    call_of(*model)) });
-        // No model has a `solve before` or `disable soft`, which lowering refuses.
+        // No model has a `solve before`, which lowering refuses.
         case crv::Status::CircularOrder:
-        case crv::Status::InvalidDisable:
         case crv::Status::InternalError:
             break;
     }

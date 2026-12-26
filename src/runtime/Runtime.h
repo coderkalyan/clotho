@@ -1297,7 +1297,8 @@ typedef struct rt_crv_model {
     uint32_t                 constraint_count;
     uint32_t                 variable_count;
     uint32_t                 block_count;
-    const rt_crv_slot*       slots; // a class's model: its random variables
+    const char* const*       blocks; // the name of each block
+    const rt_crv_slot*       slots;  // a class's model: its random variables
     uint32_t                 slot_count;
 } rt_crv_model;
 

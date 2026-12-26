@@ -134,6 +134,12 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   there leaves it without a value, which the solver treats as an evaluation
   error (18.5.12). `&&`, `||`, `!`, `->`, `if` and `?:` with a random operand are
   nodes of the model, because they decide which errors are hidden.
+- A `soft` constraint, a `disable soft`, and what the `->`, `if` and `else`
+  around them ask, are not folded into one expression: the walk of a block
+  carries that condition and gives the model each constraint with it. The model
+  ranks soft constraints by the order it gets them, so blocks are filled from
+  the lowest priority up (18.5.13.1), which is not the order of the numbers that
+  `constraint_mode` goes by, and an inline block is a later part.
 - A block's `constraint_mode` is a bit in the object, or one flag for a static
   block (18.9, 18.5.10).
 - The runtime (`runtime/Constraints.cpp`) keeps one solver per run, which holds

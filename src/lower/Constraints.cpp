@@ -77,6 +77,28 @@ std::vector<const slang::ast::ConstraintBlockSymbol*> Lowerer::constraint_blocks
     return blocks;
 }
 
+// The positions in `blocks`, those of the chain of `clt`, from the lowest priority of
+// their soft constraints to the highest: a base class's before a derived one's, and those
+// of one class in the order it declares them, an external block at its prototype
+// (LRM 18.5.13.1). A block that replaces one has the position of the one it replaces.
+std::vector<uint32_t> Lowerer::constraint_priority(const slang::ast::ClassType& clt,
+                                                   std::span<const slang::ast::ConstraintBlockSymbol* const> blocks) {
+    std::vector<const slang::ast::ClassType*> chain;
+    for (const slang::ast::ClassType* k = &clt; k != nullptr; k = base_class_of(*k)) {
+        chain.push_back(k);
+    }
+    std::vector<uint32_t> order;
+    order.reserve(blocks.size());
+    for (auto k = chain.rbegin(); k != chain.rend(); ++k) {
+        for (const auto& member : (*k)->membersOfType<slang::ast::ConstraintBlockSymbol>()) {
+            if (const auto at = std::ranges::find(blocks, &member); at != blocks.end()) {
+                order.push_back(static_cast<uint32_t>(at - blocks.begin()));
+            }
+        }
+    }
+    return order;
+}
+
 // Translates the constraints of one class into a model, emitting into `out` the code that
 // gives the inputs their values.
 class ConstraintBuilder final : public ConstraintScope {
@@ -137,16 +159,26 @@ public:
     // each of its elements that one does.
     std::vector<std::vector<std::optional<crv::Variable>>> vars;
 
-    void block(std::string_view name, const slang::ast::Constraint& body) {
-        block_      = model_.block();
+    // A new block of the model, without constraints yet. The number of a block is what a
+    // call enables it by; the order in which blocks are filled gives their soft constraints
+    // their priorities.
+    crv::BlockId add_block(std::string_view name) {
+        block_names_.push_back(name);
+        return model_.block();
+    }
+
+    void fill(crv::BlockId block, std::string_view name, const slang::ast::Constraint& body) {
+        block_      = block;
         block_name_ = name;
-        ++blocks_;
         // A block without a body, a `pure` one or an unfinished prototype, is empty
         // (LRM 18.5.1).
         if (!body.bad()) {
-            top(body);
+            top(body, std::nullopt);
         }
     }
+
+    // A model of one block, an inline one.
+    void block(std::string_view name, const slang::ast::Constraint& body) { fill(add_block(name), name, body); }
 
     // if (v has no x or z bit) put(number, v)
     void give(uint32_t number, ir::Index v, ir::SourceLoc l) {
@@ -179,8 +211,11 @@ public:
         put_u32(out, static_cast<uint32_t>(finished.model->size()));
         out.append(reinterpret_cast<const char*>(finished.model->data()), finished.model->size());
         put_u32(out, variables_);
-        put_u32(out, blocks_);
+        put_u32(out, static_cast<uint32_t>(block_names_.size()));
         put_name(out, class_name);
+        for (const std::string_view name : block_names_) {
+            put_name(out, name);
+        }
         put_u32(out, static_cast<uint32_t>(constraints_.size()));
         for (const auto& [span, name] : constraints_) {
             put_u64(out, static_cast<uint64_t>(span.start));
@@ -1385,23 +1420,147 @@ private:
         return { model_.select(in, bits, undefined(in, width)), width };
     }
 
-    // The items of a block, each a constraint of the model.
-    void top(const slang::ast::Constraint& c) {
+    // The condition under which a constraint of a block is there, if any: what the `->`,
+    // `if` and `else` around it ask.
+    using Guard = std::optional<crv::Expr>;
+
+    // `guard` and `when` as one condition. An evaluation error in `when` does not count
+    // where `guard` is false (LRM 18.5.12).
+    Guard under(const Guard& guard, crv::Expr when) {
+        return guard ? model_.select(*guard, when, model_.constant(1, 0)) : when;
+    }
+
+    // Whether `c` holds a constraint that is one of the model's by itself, under its
+    // condition, so that it cannot be part of an expression.
+    static bool splits(const slang::ast::Constraint& c) {
         using slang::ast::ConstraintKind;
-        if (c.kind == ConstraintKind::List) {
-            for (const slang::ast::Constraint* item : c.as<slang::ast::ConstraintList>().list) {
-                top(*item);
+        switch (c.kind) {
+            case ConstraintKind::List:
+                return std::ranges::any_of(c.as<slang::ast::ConstraintList>().list,
+                                           [](const slang::ast::Constraint* item) { return splits(*item); });
+            case ConstraintKind::Expression:
+                return c.as<slang::ast::ExpressionConstraint>().isSoft;
+            case ConstraintKind::Implication:
+                return splits(c.as<slang::ast::ImplicationConstraint>().body);
+            case ConstraintKind::Conditional: {
+                const auto& item = c.as<slang::ast::ConditionalConstraint>();
+                return splits(item.ifBody) || (item.elseBody != nullptr && splits(*item.elseBody));
+            }
+            case ConstraintKind::Foreach:
+                return splits(c.as<slang::ast::ForeachConstraint>().body);
+            case ConstraintKind::DisableSoft:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    void add(crv::ConstraintId, const slang::ast::Constraint& c) {
+        constraints_.emplace_back(to_source_span(range_of(c)), block_name_);
+    }
+
+    // The constraints of an item of a block, under `guard`, in the order of their
+    // priorities (LRM 18.5.13.1).
+    void top(const slang::ast::Constraint& c, const Guard& guard) {
+        using slang::ast::ConstraintKind;
+        const auto predicate = [&](const Expression& e) {
+            check(e);
+            return truth(term(e)).expr;
+        };
+        switch (c.kind) {
+            case ConstraintKind::List:
+                for (const slang::ast::Constraint* item : c.as<slang::ast::ConstraintList>().list) {
+                    top(*item, guard);
+                }
+                return;
+            case ConstraintKind::Foreach: {
+                const auto& f = c.as<slang::ast::ForeachConstraint>();
+                unroll(f, 0, [&] { top(f.body, guard); });
+                return;
+            }
+            case ConstraintKind::DisableSoft:
+                disable_soft(c.as<slang::ast::DisableSoftConstraint>(), guard);
+                return;
+            case ConstraintKind::Expression:
+                if (const auto& item = c.as<slang::ast::ExpressionConstraint>(); item.isSoft) {
+                    add(model_.soft(block_, predicate(item.expr), guard), c);
+                    return;
+                }
+                break;
+            case ConstraintKind::Implication:
+                if (splits(c)) {
+                    const auto& item = c.as<slang::ast::ImplicationConstraint>();
+                    top(item.body, under(guard, predicate(item.predicate)));
+                    return;
+                }
+                break;
+            case ConstraintKind::Conditional:
+                if (splits(c)) {
+                    const auto&     item = c.as<slang::ast::ConditionalConstraint>();
+                    const crv::Expr when = predicate(item.predicate);
+                    top(item.ifBody, under(guard, when));
+                    if (item.elseBody != nullptr) {
+                        top(*item.elseBody, under(guard, model_.logical_not(when)));
+                    }
+                    return;
+                }
+                break;
+            default:
+                break;
+        }
+        const crv::Expr condition = holds(c);
+        add(model_.constraint(block_, guard ? model_.implies(*guard, condition) : condition), c);
+    }
+
+    // `disable soft` (LRM 18.5.13.2) of the elements that its operand names. Of a
+    // variable that is not random there is no soft constraint to discard.
+    void disable_soft(const slang::ast::DisableSoftConstraint& c, const Guard& guard) {
+        std::vector<const slang::ast::ElementSelectExpression*> selects;
+        const Expression*                                       base = &c.target;
+        while (!random_variable(*base)) {
+            if (const auto* element = base->as_if<slang::ast::ElementSelectExpression>()) {
+                if (fixed_array(*element->value().type) == nullptr && reads_random(element->value())) {
+                    illegal(*base, "disable soft takes a whole variable or an element of an unpacked array, not a "
+                                   "part of a packed value (LRM 18.5.13.2)");
+                }
+                selects.push_back(element);
+                base = &element->value();
+                continue;
+            }
+            if (base->kind == ExpressionKind::RangeSelect) {
+                illegal(*base, "disable soft takes no part-select or slice (LRM 18.5.13.2)");
+            }
+            if (const auto* member = base->as_if<slang::ast::MemberAccessExpression>();
+                member != nullptr && !member->value().type->isClass() && reads_random(member->value())) {
+                illegal(*base, "disable soft takes a whole variable, not a member of a packed one (LRM 18.5.13.2)");
             }
             return;
         }
-        if (c.kind == ConstraintKind::Foreach) {
-            const auto& f = c.as<slang::ast::ForeachConstraint>();
-            unroll(f, 0, [&] { top(f.body); });
-            return;
+        const StandIn what = *random_variable(*base);
+        if (what.same) {
+            refuse(c.target, "disable soft of a variable named through a handle is not supported");
         }
-        const crv::Expr condition = holds(c);
-        (void)model_.constraint(block_, condition);
-        constraints_.emplace_back(to_source_span(range_of(c)), block_name_);
+        const slang::ast::Type* ty      = &type_of_variable(*what.prop);
+        uint32_t                ordinal = 0;
+        for (auto select = selects.rbegin(); select != selects.rend(); ++select) {
+            const auto*                array = fixed_array(*ty);
+            const slang::ConstantValue index = fold((*select)->selector());
+            if (!index.isInteger()) {
+                refuse((*select)->selector(), "disable soft of an element with a variable index is not supported");
+            }
+            const int32_t i = index.integer().as<int32_t>().value_or(INT32_MIN);
+            if (i < array->range.lower() || i > array->range.upper()) {
+                refuse(**select, "disable soft of an element outside its array is not supported");
+            }
+            ordinal += static_cast<uint32_t>(i - array->range.lower()) * elements(array->elementType);
+            ty = &array->elementType;
+        }
+        std::vector<crv::Variable> named;
+        for (uint32_t e = 0; e < elements(*ty); ++e) {
+            (void)variable(*what.prop, ordinal + e, c.target);
+            named.push_back(*vars[*what.prop][ordinal + e]);
+        }
+        model_.disable_soft(block_, named, guard);
     }
 
     static slang::SourceRange range_of(const slang::ast::Constraint& c) {
@@ -1425,10 +1584,6 @@ private:
             }
             case ConstraintKind::Expression: {
                 const auto& item = c.as<slang::ast::ExpressionConstraint>();
-                if (item.isSoft) {
-                    l_.cur_range_ = range_of(c);
-                    l_.unsupported("soft constraints are not supported");
-                }
                 return predicate(item.expr);
             }
             case ConstraintKind::Implication: {
@@ -1454,9 +1609,7 @@ private:
             case ConstraintKind::SolveBefore:
                 l_.cur_range_ = range_of(c);
                 l_.unsupported("solve ... before is not supported");
-            case ConstraintKind::DisableSoft:
-                l_.cur_range_ = range_of(c);
-                l_.unsupported("disable soft is not supported");
+            case ConstraintKind::DisableSoft: // `splits` keeps it out of expressions
             case ConstraintKind::Invalid:
                 break;
         }
@@ -1616,7 +1769,7 @@ private:
     crv::BlockId                                             block_{};
     std::string_view                                         block_name_;
     uint32_t                                                 variables_ = 0;
-    uint32_t                                                 blocks_    = 0;
+    std::vector<std::string_view>                            block_names_;
 };
 
 // One solve of the constraints of `clt` for the object in `body`: give the values of this
@@ -1642,9 +1795,14 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     {
         const Restore<ConstraintScope*> scope(constraint_scope_, &model);
         const Restore<bool>             input(lowering_constraint_input_, true);
+        std::vector<crv::BlockId> ids;
         for (const slang::ast::ConstraintBlockSymbol* block : rd.blocks) {
-            const DeclScope decl(*this, static_cast<const slang::ast::Scope*>(block));
-            model.block(block->name, block->getConstraints());
+            ids.push_back(model.add_block(block->name));
+        }
+        for (const uint32_t k : constraint_priority(clt, rd.blocks)) {
+            const slang::ast::ConstraintBlockSymbol& block = *rd.blocks[k];
+            const DeclScope                          decl(*this, static_cast<const slang::ast::Scope*>(&block));
+            model.fill(ids[k], block.name, block.getConstraints());
         }
     }
     ConstraintSolve solve;

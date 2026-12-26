@@ -128,10 +128,8 @@ TEST_CASE("unimplemented constraint forms are refused, each by its own message")
         CHECK(err.find(message) != std::string::npos);
         CHECK(err.find(":6:") != std::string::npos);
     };
-    refusal("soft x == 1;", "soft constraints are not supported");
     refusal("x dist {1 := 1, 2 := 2};", "dist constraints are not supported");
     refusal("solve x before y; x < y;", "solve ... before is not supported");
-    refusal("disable soft x;", "disable soft is not supported");
     refusal("x == f();", "a function call in a constraint is not supported");
     refusal("a.sum() == 1;", "an array reduction in a constraint is not supported");
     refusal("$clog2(x) == 2;", "$clog2 of a random variable in a constraint is not supported");
@@ -273,6 +271,26 @@ TEST_CASE("inline constraints of std::randomize on an element named by a variabl
             end
         endmodule
     )") == "1\n1 2 6 4\n1\n9\n0 9\n");
+}
+
+TEST_CASE("a disable soft whose condition cannot be evaluated is reported with its block") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class N; bit on; endclass
+            class C;
+                rand bit [3:0] x;
+                N n;
+                constraint d { soft x == 1; if (n.on) disable soft x; }
+            endclass
+            initial begin
+                automatic C c = new();
+                $display("%0d", c.randomize());
+            end
+        endmodule
+    )");
+    CHECK(test::design_exit_code(run) == 0);
+    CHECK(run.out == "0\n");
+    CHECK(run.err.find("'disable soft' in block 'd' of randomize() of class C") != std::string::npos);
 }
 
 TEST_CASE("constraint_mode() through a class scope on a replaced constraint is a run-time fatal") {
@@ -555,8 +573,8 @@ TEST_CASE("a refused constraint reached inside a stubbed method is a warning and
     const LowerResult r = lower_text(R"(
         module m;
             class C;
-                rand bit [3:0] x;
-                constraint k { soft x > 4; }
+                randc bit [3:0] x;
+                constraint k { x > 4; }
             endclass
             class A;
                 virtual function void f();
@@ -568,7 +586,7 @@ TEST_CASE("a refused constraint reached inside a stubbed method is a warning and
         endmodule
     )");
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    CHECK(r.diagnostic_text().find("soft constraints are not supported") != std::string::npos);
+    CHECK(r.diagnostic_text().find("a constraint on a randc variable is not supported") != std::string::npos);
 }
 
 // The remaining legal-but-unimplemented rand surface, each loud and each carrying
