@@ -4,8 +4,8 @@
 // blocks of its whole chain: its variables are the scalar `rand` variables that a constraint
 // reads, and its inputs stand for the largest subexpressions without random variables or
 // connectives, which the generated code evaluates in each call, each in an `attempt` region
-// of its own. A fault in one, or an x or z bit in its value, leaves the input without a value
-// (LRM 18.5.12, 18.3).
+// of its own. A fault in one, an x or z bit in its value or in a state operand it reads, or a
+// zero divisor in it, leaves the input without a value (LRM 18.5.12, 18.3).
 //
 // An expression is translated through ordinary lowering: it is lowered into a scratch
 // builder in which the random variables are stand-ins, and the HIR that gives is turned
@@ -224,7 +224,8 @@ private:
         const uint32_t      number = variables_ - 1;
         const ir::SourceLoc l      = l_.loc(e);
         out_.open_region();
-        put(number, l_.lower_expr(e, out_), l);
+        const ir::Index v = l_.lower_expr(e, out_);
+        l_.give_value(out_, word(number, l), v, sound(e, out_), l);
         out_.attempt(out_.close_region(), l);
         return t;
     }
@@ -874,29 +875,39 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         b.rand_ctl(ir::RandOp::CrvRandom, random, l);
         const ir::ExtraSlice chosen = b.close_region();
         b.open_region();
-        const ir::Index     current = b.load(value, l);
-        const ir::ValueType t       = b.type_of(current);
-        const auto          put     = [&](ir::Index v) {
-            const std::array<ir::Operand, 2> args{ word(number), b.convert(v, u64, false, l) };
-            b.rand_ctl(ir::RandOp::CrvPut, args, l);
-        };
-        if (t.four_state) {
-            const ir::Index unknown = b.unary(hir::Inst::Tag::IsUnknown, current, l);
-            b.open_region();
-            put(b.to_two(current, make_int_type(t.width, false), l));
-            const ir::ExtraSlice known = b.close_region();
-            b.open_region();
-            const ir::ExtraSlice none = b.close_region();
-            b.cond(b.unary(hir::Inst::Tag::Lnot, unknown, l), known, none, l);
-        } else {
-            put(current);
-        }
+        give_value(b, word(number), b.load(value, l), std::nullopt, l);
         const ir::ExtraSlice given = b.close_region();
         b.cond(b.binary(hir::Inst::Tag::Ne, on, word(0), l), chosen, given, l);
     }
     const std::array<ir::Operand, 2> args{ session, b.member_select(body, rd.rng_field, class_ref, l) };
     solve.ok = b.rand_model(ir::RandOp::CrvSolve, args, model.finish(clt.name), u64, l);
     return solve;
+}
+
+void Lowerer::give_value(hir::Builder&            b,
+                         ir::Index                variable,
+                         ir::Index                v,
+                         std::optional<ir::Index> sound,
+                         ir::SourceLoc            l) {
+    const ir::ValueType t    = b.type_of(v);
+    const auto          give = [&](ir::Index value) {
+        const std::array<ir::Operand, 2> args{ variable, b.convert(value, make_int_type(64, false), false, l) };
+        b.rand_ctl(ir::RandOp::CrvPut, args, l);
+    };
+    if (t.four_state) {
+        const ir::Index known = b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::IsUnknown, v, l), l);
+        sound                 = sound ? b.binary(hir::Inst::Tag::Land, *sound, known, l) : known;
+    }
+    if (!sound) {
+        give(v);
+        return;
+    }
+    b.open_region();
+    give(t.four_state ? b.to_two(v, make_int_type(t.width, false), l) : v);
+    const ir::ExtraSlice given = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice none = b.close_region();
+    b.cond(*sound, given, none, l);
 }
 
 } // namespace clotho::lower

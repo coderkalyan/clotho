@@ -42,8 +42,8 @@ Code: `src/lower/Types.cpp` (`lower_type`), `src/lower/SystemTasks.cpp` (`append
 
 An out-of-range or x/z-indexed array read, and `pop_front` or `pop_back` on an
 empty queue, yield the value Table 7-1 gives the element type: 0 for a 2-state
-element and x for a 4-state one. A 2-state element never reads as x. In a constraint such a read
-is an evaluation error instead (note 268).
+element and x for a 4-state one. A 2-state element never reads as x. In a constraint, an invalid
+index is an evaluation error for every element type (note 268).
 
 Code: `src/ir/llvm/StateLayout.cpp` (`store_slot_default`). Tests: `tests/lrm/packed_and_unpacked_arrays/invalid_constant_index`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_out_of_bounds`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_unknown_index`, `tests/lrm/queues/pop_empty_types`, `tests/lrm/queues/read_invalid_index`.
 
@@ -1597,7 +1597,8 @@ Ruled by the LRM judges (Inferred).
   `1.5 < 4'bxxxx` is x, `1.0 == 4'b000x` is x, `1.5 == 4'b000x` is 0 and `1.5 + 4'bxxxx` is 1.5.
   11.4.4 gives x when "either operand" has an x, and 11.4.5 only when the relation is ambiguous
   "due to unknown or high-impedance bits in the operands". Against it, 11.4.4 also calls this "a
-  comparison between real values", and a real has no x bits.
+  comparison between real values", and a real has no x bits. In a constraint, an x result is an
+  evaluation error, which only `&&`, `||`, `->` and an unselected `?:` arm can discard (note 268).
 
 Ruled by the LRM judges (Inferred).
 
@@ -4712,6 +4713,10 @@ Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReade
   value (7.4.5): 18.5.12 names out-of-bounds indices among the errors that guards avoid, and 18.3
   rules out x. `&&` and `||` discard it in either operand order, as Figure 18-3 gives for an
   error operand after a deciding one (Inferred).
+- Only `&&`, `||`, `->` and the unselected arm of `?:` discard such an error. A cast, a mask or
+  `$countones` over an x operand does not discard it, and a zero divisor in a state expression is
+  an error too. An input tests each 4-state state operand for x and each divisor for zero (11.3.5,
+  11.4.3, 18.5.5, Inferred).
 - The condition of `->` or `?:` must have a value: an error in it is an error of the whole
   construct, whatever the body is (18.5.12, 11.4.7). So `a -> b` differs from `!a || b` when `a`
   is an error.

@@ -264,6 +264,132 @@ TEST_CASE("a null handle that a false side of || does not discard is reported wi
 }
 #endif
 
+// An x or z operand that a state expression reads, or a zero divisor in it, is an evaluation error
+// whatever operators or casts lie over it: only `&&`, `||`, `->` and an unselected arm of `?:`
+// discard an error (LRM 18.3, 18.5.12, 11.3.5). Each call below leaves y at 7 unless it is solved.
+TEST_CASE("an x or a zero divisor inside a state expression is an evaluation error") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class Cast;
+                rand bit [3:0] y;
+                int n = 0;
+                constraint c { y == int'(10 / n); }
+            endclass
+            class Logic;
+                rand bit [3:0] y;
+                logic [3:0] l = 4'bxx01;
+                constraint c { y == int'(l); }
+            endclass
+            class Count;
+                rand bit [3:0] y, z;
+                logic [3:0] l = 4'bxx01;
+                constraint c { y == $countones(l) + z * 0; }
+            endclass
+            class Mask;
+                rand bit [3:0] y;
+                logic [3:0] l = 4'bxx01;
+                constraint c { (l & 4'b0011) == 1; y == 1; }
+            endclass
+            class StateDiv;
+                rand bit [3:0] y;
+                int k = 5, z = 0;
+                constraint c { int'(k / z) == 0; y == 3; }
+            endclass
+            class StateCast;
+                rand bit [3:0] y;
+                logic [3:0] s;
+                constraint c { int'(s) == 0; y == 3; }
+            endclass
+            class StateMask;
+                rand bit [3:0] y;
+                logic [3:0] s;
+                constraint c { (s & 4'h0) == 0; y == 3; }
+            endclass
+            class Wide;
+                rand bit [3:0] y;
+                bit [79:0] w = 0;
+                constraint c { (10 / w) != 2; y == 3; }
+            endclass
+            class Masked;
+                rand bit [3:0] y;
+                int n = 0;
+                constraint c { (n == 0) || (int'(10 / n) == 1); y == 3; }
+            endclass
+            class MaskedOr;
+                rand bit [3:0] y;
+                bit s = 0;
+                logic [3:0] l = 4'bxx01;
+                constraint c { (!s || int'(l) == 1); y == 3; }
+            endclass
+            class MaskedAnd;
+                rand bit [3:0] y;
+                bit s = 0;
+                logic [3:0] l = 4'bxx01;
+                constraint c { (s && int'(l) == 1) == 0; y == 3; }
+            endclass
+            class UnmaskedAnd;
+                rand bit [3:0] y;
+                bit s = 1;
+                logic [3:0] l = 4'bxx01;
+                constraint c { (s && int'(l) == 1) == 0; y == 3; }
+            endclass
+            class WideBits;
+                rand bit [3:0] y;
+                logic [79:0] w = {1'bx, 69'd0, 10'd5};
+                constraint c { y == int'(w[3:0]); }
+            endclass
+            class WideX;
+                rand bit [3:0] y;
+                logic [79:0] w = {1'bx, 69'd0, 10'd5};
+                constraint c { y == int'(w); }
+            endclass
+            class WideDiv;
+                rand bit [3:0] y;
+                bit [79:0] w = 80'd5;
+                constraint c { (10 / w) == 2; y == 3; }
+            endclass
+            initial begin
+                automatic Cast c1 = new; automatic Logic c2 = new; automatic Count c3 = new;
+                automatic Mask c4 = new; automatic StateDiv c5 = new; automatic StateCast c6 = new;
+                automatic StateMask c7 = new; automatic Wide c8 = new; automatic Masked c9 = new;
+                automatic MaskedOr c10 = new; automatic MaskedAnd c11 = new;
+                automatic UnmaskedAnd c12 = new; automatic WideBits c13 = new; automatic WideDiv c14 = new;
+                automatic WideX c15 = new;
+                c1.y = 7; $display("cast %0d %0d", c1.randomize(), c1.y);
+                c2.y = 7; $display("logic %0d %0d", c2.randomize(), c2.y);
+                c3.y = 7; $display("count %0d %0d", c3.randomize(), c3.y);
+                c4.y = 7; $display("mask %0d %0d", c4.randomize(), c4.y);
+                c5.y = 7; $display("state div %0d %0d", c5.randomize(), c5.y);
+                c6.y = 7; $display("state cast %0d %0d", c6.randomize(), c6.y);
+                c7.y = 7; $display("state mask %0d %0d", c7.randomize(), c7.y);
+                c8.w = 0; c8.y = 7; $display("wide div %0d %0d", c8.randomize(), c8.y);
+                c9.y = 7; $display("masked or-left %0d %0d", c9.randomize(), c9.y);
+                c10.y = 7; $display("masked or %0d %0d", c10.randomize(), c10.y);
+                c11.y = 7; $display("masked and %0d %0d", c11.randomize(), c11.y);
+                c12.y = 7; $display("unmasked and %0d %0d", c12.randomize(), c12.y);
+                c13.y = 7; $display("wide bits %0d %0d", c13.randomize(), c13.y);
+                c14.y = 7; $display("wide divisor %0d %0d", c14.randomize(), c14.y);
+                c15.y = 7; $display("wide x %0d %0d", c15.randomize(), c15.y);
+            end
+        endmodule
+    )");
+    CHECK(run.out == "cast 0 7\n"
+                     "logic 0 7\n"
+                     "count 0 7\n"
+                     "mask 0 7\n"
+                     "state div 0 7\n"
+                     "state cast 0 7\n"
+                     "state mask 0 7\n"
+                     "wide div 0 7\n"
+                     "masked or-left 1 3\n"
+                     "masked or 1 3\n"
+                     "masked and 1 3\n"
+                     "unmasked and 0 7\n"
+                     "wide bits 1 5\n"
+                     "wide divisor 1 3\n"
+                     "wide x 0 7\n");
+}
+
 // Clotho's choice (the LRM does not say): a division by a random zero that a connective
 // masks excludes nothing (LRM 11.4.7, 11.4.11), and other combinations are solutions.
 TEST_CASE("a division by a random zero that a connective masks excludes nothing") {
