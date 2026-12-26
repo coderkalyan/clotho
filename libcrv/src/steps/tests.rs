@@ -1390,3 +1390,43 @@ fn a_prepared_table_is_only_for_its_distributions() {
     let third = 1.0 / 3.0;
     check_probabilities(m, &[0], &[(&[1], third), (&[2], third), (&[3], third)]);
 }
+
+/// An order that makes values hard to complete does not make a call fail: here `z`,
+/// drawn before the unrelated `v` and so before `y`, hardly ever divides the product.
+/// The values are then drawn without the order, and marked as approximate.
+#[test]
+fn an_order_that_runs_out_of_work_gives_an_approximate_solution() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let y = m.variable(width(8));
+    let z = m.variable(width(17));
+    let v = m.variable(width(1));
+    let (a, b) = (
+        m.zero_extend(y.expr(), width(19)),
+        m.zero_extend(z.expr(), width(19)),
+    );
+    let product = m.multiply(a, b);
+    let value = number(&mut m, 19, 422_972);
+    let equal = m.equal(product, value);
+    m.constraint(block, equal);
+    let (low, high) = (number(&mut m, 17, 9952), number(&mut m, 17, 14113));
+    let above = m.less_equal(low, z.expr());
+    m.constraint(block, above);
+    let below = m.less_equal(z.expr(), high);
+    m.constraint(block, below);
+    m.solve_before(block, &[z], &[v]);
+    let model = m.finish();
+    let (values, enabled) = call(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut generator = SplitMix64(7);
+    let mut random = move || generator.next();
+    for _ in 0..10 {
+        let solution = solver.solve(request, &mut random);
+        let solution = solution.expect("within the limit").expect("a solution");
+        assert!(solution.approximate.any());
+    }
+}
