@@ -369,6 +369,7 @@ impl Chain {
     }
 
     /// Numbers whose product is `U`.
+    #[cfg(test)]
     pub(super) fn factors(&self) -> Vec<u128> {
         let count = self.terms.len() as u128;
         // `C(M + n - 1, n)` is the number of ways to choose `n` of `M - 1 + n`.
