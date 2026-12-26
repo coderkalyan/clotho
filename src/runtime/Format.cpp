@@ -281,7 +281,7 @@ char unknown_decimal_char(const rt_arg& a, uint32_t words, uint64_t topm) {
 
 // Appends the %s text of the `n` bytes `byte_at` returns, first character first. Leading
 // zeros are never printed (LRM 21.2.1.7; iverilog prints a space for each). A later zero
-// prints as a space (docs/LRM_NOTES.md, note 33).
+// is kept as a NUL byte (docs/LRM_NOTES.md, note 33); string destinations drop it per 6.16.
 template<typename ByteAt>
 static void append_s_text(std::string& field, size_t n, ByteAt byte_at) {
     size_t i = 0;
@@ -289,8 +289,7 @@ static void append_s_text(std::string& field, size_t n, ByteAt byte_at) {
         ++i;
     }
     for (; i < n; ++i) {
-        const char c = byte_at(i);
-        field += c == '\0' ? ' ' : c;
+        field += byte_at(i);
     }
 }
 
