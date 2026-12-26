@@ -1390,3 +1390,32 @@ fn a_condition_drawn_before_a_late_bound_is_kept() {
     ];
     check_probabilities(m, &[0, 1], &expected);
 }
+
+/// A distribution whose condition reads its own expression cannot act once another
+/// has chosen the expression, which marks the call: `x dist A; if (g || x) x dist B`.
+#[test]
+fn a_distribution_that_reads_its_expression_marks_the_call_beside_another() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let x = m.variable(width(1)).expr();
+    let g = m.variable(width(1)).expr();
+    let first = one_to_three(&mut m);
+    m.dist(block, None, x, &first);
+    let either = m.logical_or(g, x);
+    let second = one_to_three(&mut m);
+    m.dist(block, Some(either), x, &second);
+    let model = m.finish();
+    let (values, enabled) = call(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut generator = SplitMix64(3);
+    let mut random = move || generator.next();
+    for _ in 0..50 {
+        let solution = solver.solve(request, &mut random);
+        let solution = solution.expect("no error").expect("a solution");
+        assert!(solution.approximate.any());
+    }
+}
