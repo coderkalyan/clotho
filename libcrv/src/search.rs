@@ -14,15 +14,11 @@
 //! solution.
 
 use crate::budget::Budget;
-use crate::draw::Plan;
 use crate::model::{Expr, Model};
 use crate::narrow::{Group, Narrowed};
-use crate::random::{Choose, SplitMix64, Uniform};
+use crate::random::Choose;
 use crate::rules::Domain;
 use crate::set::Set;
-
-/// The draws of a group that are tried before halving starts.
-const TRIES: u32 = 4;
 
 /// What a search found.
 pub(crate) enum Found {
@@ -44,7 +40,7 @@ pub(crate) fn search(
     variables: &[Expr],
     budget: &mut Budget,
 ) -> Found {
-    find(model, state, variables, budget, true, &mut None)
+    find(model, state, variables, budget, &mut None)
 }
 
 /// The random words of a search that returns its solution, `None` for one that only
@@ -59,7 +55,7 @@ pub(crate) fn search_random(
     budget: &mut Budget,
     choose: &mut dyn Choose,
 ) -> Found {
-    find(model, state, variables, budget, true, &mut Some(choose))
+    find(model, state, variables, budget, &mut Some(choose))
 }
 
 /// The groups of `narrowed` that are made of some of `variables`.
@@ -84,7 +80,6 @@ fn find(
     state: &Narrowed,
     variables: &[Expr],
     budget: &mut Budget,
-    draws: bool,
     words: &mut Words,
 ) -> Found {
     let mut found = state.clone();
@@ -99,16 +94,6 @@ fn find(
         if let Some(next) = one_by_one(model, &found, &group, budget, words) {
             found = next;
             continue;
-        }
-        if draws {
-            match drawn(model, &found, &group, budget, words) {
-                Found::Solution(next) => {
-                    found = next;
-                    continue;
-                }
-                Found::None => return Found::None,
-                Found::Unknown => {}
-            }
         }
         match halves(model, &found, &group, budget, words) {
             Found::Solution(next) => found = next,
@@ -149,41 +134,6 @@ fn one_by_one(
     Some(next)
 }
 
-/// A few tries of the plan of `group`; `Unknown` if all of them miss.
-fn drawn(
-    model: &Model,
-    state: &Narrowed,
-    group: &Group,
-    budget: &mut Budget,
-    words: &mut Words,
-) -> Found {
-    let Some(plan) = Plan::new(model, state, group) else {
-        return Found::None;
-    };
-    // A private stream, so that the answer is a property of the problem.
-    let mut source = SplitMix64(0);
-    let mut private = Uniform::new(&mut source);
-    let choose: &mut dyn Choose = match words {
-        Some(choose) => &mut **choose,
-        None => &mut private,
-    };
-    let mut buffer = vec![None; model.nodes().len()];
-    for _ in 0..TRIES {
-        budget.spend(plan.cost());
-        if plan.attempt(model, &mut buffer, &mut &mut *choose) {
-            let mut next = state.clone();
-            for (&variable, value) in plan.variables().iter().zip(plan.values(&buffer)) {
-                let only = Domain::only(model.width(variable), Some(value));
-                if next.require(model, variable, &only, budget).is_none() {
-                    return Found::Unknown;
-                }
-            }
-            return Found::Solution(next);
-        }
-    }
-    Found::Unknown
-}
-
 /// Searches each half of the set of one variable of `group`, the one with the fewest
 /// values.
 fn halves(
@@ -219,7 +169,7 @@ fn halves(
         if next.require(model, variable, &half, budget).is_none() {
             continue;
         }
-        match find(model, &next, &group.variables, budget, false, words) {
+        match find(model, &next, &group.variables, budget, words) {
             Found::Solution(solution) => return Found::Solution(solution),
             Found::None => {}
             Found::Unknown => unknown = true,

@@ -8,7 +8,7 @@ use std::sync::Mutex;
 
 use super::*;
 use crate::budget::SPLIT_LIMIT;
-use crate::draw::tests::{Fraction, check_tree, walk};
+use crate::draw::tests::{check_tree, walk};
 use crate::model::{Model, ModelBuilder};
 use crate::reference::{Problem, for_seeds, group_solutions, require};
 use crate::request::{Request, Value};
@@ -126,7 +126,6 @@ fn attempt(
 #[derive(Debug, Default)]
 struct Seen {
     walked: u32,
-    rounded: u32,
     apart: u32,
     dead: u32,
 }
@@ -134,14 +133,12 @@ struct Seen {
 impl Seen {
     fn add(&mut self, other: &Seen) {
         self.walked += other.walked;
-        self.rounded += other.rounded;
         self.apart += other.apart;
         self.dead += other.dead;
     }
 }
 
-/// Walks splits of each group of `model` with several numbers of splits and several
-/// sizes of the mantissa.
+/// Walks splits of each group of `model` with several numbers of splits.
 fn check_splits(model: &Model, narrowed: &Narrowed, description: &str, seen: &mut Seen) {
     for group in narrowed.groups(model) {
         let Some(plan) = Plan::new(model, narrowed, &group) else {
@@ -151,31 +148,26 @@ fn check_splits(model: &Model, narrowed: &Narrowed, description: &str, seen: &mu
             continue;
         }
         let solutions = group_solutions(model, narrowed, &group);
-        for bits in [64, 4, 3] {
-            for splits in [1, 2, 3, 6, 100] {
-                let mut splitter = Splitter::new(model, narrowed, &group, plan.clone(), bits);
-                force(&mut splitter, splits);
-                let parts = &splitter.split.parts;
-                let weight = parts[0].weight;
-                let apart = parts.iter().any(|p| matches!(p.kind, Kind::And { .. }));
-                let rounded = parts.iter().any(|p| !p.coins.is_empty());
-                let finished = splitter.finish();
-                if weight == Weight::default() {
-                    assert!(solutions.is_empty(), "{description}");
-                    seen.dead += 1;
-                    continue;
-                }
-                let bound = u128::from(weight.mantissa) << weight.exponent;
-                let Some(tree) = walk(|d| attempt(model, &group, &finished, d)) else {
-                    continue;
-                };
-                check_tree(&tree, &solutions, bound).unwrap_or_else(|problem| {
-                    panic!("{bits} bits, {splits} splits: {problem}\n{description}")
-                });
-                seen.walked += 1;
-                seen.apart += u32::from(apart);
-                seen.rounded += u32::from(rounded);
+        for splits in [1, 2, 3, 6, 100] {
+            let mut splitter = Splitter::new(model, narrowed, &group, plan.clone());
+            force(&mut splitter, splits);
+            let parts = &splitter.split.parts;
+            let weight = parts[0].weight;
+            let apart = parts.iter().any(|p| matches!(p.kind, Kind::And { .. }));
+            let finished = splitter.finish();
+            if weight == Weight::default() {
+                assert!(solutions.is_empty(), "{description}");
+                seen.dead += 1;
+                continue;
             }
+            let bound = u128::from(weight.mantissa) << weight.exponent;
+            let Some(tree) = walk(|d| attempt(model, &group, &finished, d)) else {
+                continue;
+            };
+            check_tree(&tree, &solutions, bound)
+                .unwrap_or_else(|problem| panic!("{splits} splits: {problem}\n{description}"));
+            seen.walked += 1;
+            seen.apart += u32::from(apart);
         }
     }
 }
@@ -218,10 +210,7 @@ fn every_solution_of_a_split_is_equally_likely() {
     let seen = total.into_inner().expect("no panic with the lock held");
     println!("{seen:?}");
     assert!(seen.walked > 500, "{seen:?}");
-    assert!(
-        seen.rounded > 50 && seen.apart > 50 && seen.dead > 0,
-        "{seen:?}"
-    );
+    assert!(seen.apart > 50 && seen.dead > 0, "{seen:?}");
 }
 
 /// The walk has to reject a sampler that tries a half again after it missed, as that
@@ -232,7 +221,7 @@ fn trying_a_half_again_would_be_biased() {
     let narrowed = narrow_random(&model).unwrap();
     let group = &narrowed.groups(&model)[0];
     let plan = Plan::new(&model, &narrowed, group).unwrap();
-    let mut splitter = Splitter::new(&model, &narrowed, group, plan, 64);
+    let mut splitter = Splitter::new(&model, &narrowed, group, plan);
     force(&mut splitter, 1);
     let weight = splitter.split.parts[0].weight;
     let split = splitter.finish();
@@ -255,74 +244,17 @@ fn trying_a_half_again_would_be_biased() {
     check_tree(&tree, &solutions, bound).expect_err("biased");
 }
 
-/// Rounding up and its coin give the number again: the weight is at least the value,
-/// and passing the coin has the probability of value over weight.
+/// Weights whose product or sum does not fit in an integer.
 #[test]
-fn a_rounded_weight_and_its_coin_give_the_value() {
-    for bits in 1..=4 {
-        for value in 1..200u128 {
-            let mut coins = Coins::new();
-            let weight = round(value, 0, bits, &mut coins);
-            let ceiling = u128::from(weight.mantissa) << weight.exponent;
-            assert!(weight.mantissa >> bits == 0 && ceiling >= value, "{value}");
-            assert_eq!(coins.is_empty(), ceiling == value, "{value} to {bits} bits");
-            let Some(&coin) = coins.first() else { continue };
-            let tree = walk(|d| coin.pass(d).then(Vec::new)).expect("a small tree");
-            assert_eq!(
-                tree.hit(),
-                Fraction::new(value, ceiling),
-                "{value} to {bits} bits"
-            );
-        }
-    }
-}
-
-/// Exponents far beyond 128 bits, and weights whose sum or product would not fit.
-#[test]
-fn weights_and_coins_do_not_overflow() {
+fn weights_do_not_overflow() {
     let largest = Weight {
         exponent: 0,
         mantissa: u64::MAX,
     };
-    let mut coins = Coins::new();
-    let square = product([largest, largest].into_iter(), 64, &mut coins);
+    let square = product([largest, largest].into_iter());
     assert_eq!((square.exponent, square.mantissa), (64, u64::MAX));
-    let mut coins = Coins::new();
-    let weight = round(u128::MAX, 0, 64, &mut coins);
+    let weight = round(u128::MAX, 0);
     assert_eq!((weight.exponent, weight.mantissa), (65, 1 << 63));
-    // The coin of this rounding refuses one in 2^128.
-    assert_eq!(coins[0].value, u128::MAX);
-
-    // `value / 2^300`: the blocks above the low 64 bits have to be 0.
-    let coin = Coin {
-        value: 5,
-        ceiling: 1,
-        shift: 300,
-    };
-    for (last, block, passes) in [(4, 0, true), (5, 0, false), (4, 1, false)] {
-        let mut counts = Vec::new();
-        let mut choose = Script {
-            answer: |count: u128| {
-                counts.push(count);
-                if counts.len() < 5 { block } else { last }
-            },
-        };
-        assert_eq!(coin.pass(&mut choose), passes);
-        if passes {
-            // 236 bits of zeros and the low 64.
-            assert_eq!(counts, [1 << 64, 1 << 64, 1 << 64, 1 << 44, 1 << 64]);
-        }
-    }
-}
-
-struct Script<F: FnMut(u128) -> u64> {
-    answer: F,
-}
-
-impl<F: FnMut(u128) -> u64> Choose for Script<F> {
-    fn below(&mut self, count: u128) -> u64 {
-        (self.answer)(count)
-    }
 }
 
 /// The split of the one group of `model`, with the default limits.
@@ -438,15 +370,14 @@ fn splitting_proves_that_there_is_no_solution() {
     assert!(matches!(outcome, Outcome::NoSolution));
 }
 
-/// Children whose weights differ by more than 64 bits: the small one has one unit,
-/// which its coin makes its weight again.
+/// Children whose weights differ by more than 64 bits: the small one has one unit.
 #[test]
 fn children_of_far_apart_weights_keep_their_shares() {
     let model = chain(3, 2);
     let narrowed = narrow_random(&model).unwrap();
     let group = &narrowed.groups(&model)[0];
     let plan = Plan::new(&model, &narrowed, group).unwrap();
-    let mut splitter = Splitter::new(&model, &narrowed, group, plan, 64);
+    let mut splitter = Splitter::new(&model, &narrowed, group, plan);
     force(&mut splitter, 1);
     let weights = [(200, 1 << 63), (100, 7)];
     for (part, (exponent, mantissa)) in splitter.split.parts[1..].iter_mut().zip(weights) {
@@ -464,12 +395,6 @@ fn children_of_far_apart_weights_keep_their_shares() {
         (200, total)
     );
     assert_eq!(branches[1].end, total);
-    let coin = Coin {
-        value: 7,
-        ceiling: 1,
-        shift: 100,
-    };
-    assert_eq!(branches[1].coin, coin);
 }
 
 /// A flag and a wide index say which of a few small regions an address is in: with

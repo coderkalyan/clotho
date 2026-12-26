@@ -86,14 +86,6 @@ pub(crate) struct Tree {
     leaves: usize,
 }
 
-impl Tree {
-    /// The probability that a try does not miss.
-    pub(crate) fn hit(&self) -> Fraction {
-        let none = Fraction(0, 1);
-        self.results.values().fold(none, |sum, &each| sum.add(each))
-    }
-}
-
 /// Walks every way a try can go. `None` if there are more than [`MAX_LEAVES`].
 pub(crate) fn walk(mut attempt: impl FnMut(&mut Decisions) -> Option<Vec<u64>>) -> Option<Tree> {
     let mut decisions = Decisions::default();
