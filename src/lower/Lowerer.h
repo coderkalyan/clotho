@@ -2166,18 +2166,9 @@ private:
     struct IntraNbTiming {
         // `<= #d` form: the scaled delay in wheel ticks.
         ir::Index delay{};
-        // `<= #d` form with a delay that may be zero at run time: the `delay == 0`
-        // predicate that routes the store to the current instant's NBA region as a
-        // plain `<=` instead (LRM 10.4.2, 4.9.4). Empty when the delay is a known
-        // nonzero constant.
-        std::optional<ir::Index> zero{};
-        // `<= @e` / `<= repeat(N) @e` form: the countdown, sampled now.
+        // `<= @e` / `<= repeat(N) @e` form: the countdown, sampled now. Zero for a count
+        // that is not positive or unknown, which does not wait (LRM 9.4.5).
         ir::Index count{};
-        // `repeat(N) @e` with a runtime SIGNED or real count: the `N <= 0`
-        // predicate that routes the store to the current instant instead (LRM
-        // 9.4.5). Empty when the decision folded at lower time, or when the count
-        // is unsigned and so has no non-positive value to test for.
-        std::optional<ir::Index> nonpos{};
         // The (signal, edge) triggers the event form waits on, packed once into the
         // builder's extra buffer so every leaf of a decomposing target shares one
         // list. Several triggers means `@(a or b)`: the first to bring the countdown

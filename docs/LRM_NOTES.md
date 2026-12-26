@@ -731,7 +731,7 @@ occurrence or a `#d` update is involved. Verilator 5.050 orders by source positi
 the `initial` blocks of the first case and its answer changes) and does not support
 `repeat (n) @e`. Neither decides, so the choice is Clotho's, made once.
 
-Code: `src/runtime/Scheduler.cpp` (`intra_ready_push`, `rt_intra_now`, `rt_intra_moment`), `src/ir/llvm/Events.cpp` (`emit_release_moment`, `emit_event_fire`, `emit_event_pend_drain`), `src/ir/llvm/Stores.cpp` (`emit_intra_nba_ordered`, `emit_nba_service`), `src/lower/Timing.cpp` (`event_signal`, `synth_event_net`). Tests: `tests/intra_assign_test.cpp` ("event-controlled updates commit in the order their events occurred", "an edge control on a select shares the moment of the signal's own", "nonblocking event triggers occur in the order they executed"), `tests/lrm/intra_assignment_timing` (`nba_order_*`). Oracle: none that decides; iverilog 13 and Verilator 5.050 differ as above, and iverilog 13 does not implement `->>`.
+Code: `src/runtime/Scheduler.cpp` (`nba_release`, `perform_batch`, `rt_nba_moment`), `src/ir/llvm/Stores.cpp` (`wait_bits`, `emit_nba_commit`), `src/ir/llvm/sched/WaitQueues.cpp` (`emit_release_moment`), `src/ir/llvm/sched/EventNets.cpp`, `src/lower/Timing.cpp` (`event_signal`, `synth_event_net`). Tests: `tests/intra_assign_test.cpp` ("event-controlled updates commit in the order their events occurred", "an edge control on a select shares the moment of the signal's own", "nonblocking event triggers occur in the order they executed"), `tests/lrm/intra_assignment_timing` (`nba_order_*`). Oracle: none that decides; iverilog 13 and Verilator 5.050 differ as above, and iverilog 13 does not implement `->>`.
 
 ## 52. An ambiguous strength against an unambiguous one at an equal level (28.12.3, 28.12.2)
 
@@ -889,7 +889,7 @@ own waits catch what the comparison loses (a pulse that reverts, a second trigge
 the wait began in), and keeping that needs a per-registration fired marker in the wait node.
 A property or a member by itself in a list with signals and events keeps its own wait source
 and the signal's pulse. `->> @(m) e` and `x <= @(m) y` over such a member are refused for the
-same reason: they register a detached subscription on a signal and edge.
+same reason: they wait for an edge of a signal.
 
 8.4 makes an access through a null object handle illegal, with an indeterminate result that
 "implementations may issue an error", and 25.9 says "Attempting to use a null virtual
