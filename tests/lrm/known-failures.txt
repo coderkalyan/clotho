@@ -102,12 +102,10 @@ bug "named_events/nb_trigger_order_two" #512 the condition is read after both ev
 bug "named_events/order_same_step" #456 an event is missed
 bug "named_events/order_same_step_fail" #456 an event is missed
 bug "named_events/triggered_end_of_step" #462 only the first trigger wakes
-bug "intra_assignment_timing/nba_automatic_count" #383 legal code rejected
 bug "intra_assignment_timing/nba_program_region" #484 the update comes in the NBA region
 bug "intra_assignment_timing/repeat_or_events_block" #492 two events at one time count once
 bug "event_control/selected_object_replaced" #457 a re-pointed handle is ignored
 bug "named_events/order_nonblocking" #456 an event is missed
-bug "intra_assignment_timing/nba_automatic_delay" #383 legal code rejected
 bug "continuous_assignments/delay_unpacked_net" #383 legal code rejected, and #487 and TODO: Continuous assignment delay on a select, concatenation or aggregate target
 bug "continuous_assignments/illegal_mixed_concat" #504 illegal code accepted
 bug "continuous_assignments/illegal_variable_strength" #504 illegal code accepted
