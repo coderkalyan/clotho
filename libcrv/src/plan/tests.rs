@@ -812,7 +812,8 @@ fn plan_of(widths: &[u32], constrain: Constrain) -> Plan {
         .collect();
     let constraints = constrain(&mut m, &x);
     for &constraint in &constraints {
-        m.constraint(constraint);
+        let block = m.block();
+        m.constraint(block, constraint);
     }
     let model = m.finish();
     let request = Request {
