@@ -215,8 +215,23 @@ public:
     // A new block of the model, without constraints yet. The number of a block is what a
     // call enables it by; the order in which blocks are filled gives their soft constraints
     // their priorities.
+    // Whether the call is solved in rounds, which a call with a random argument needs
+    // (LRM 18.5.11). Each item of a constraint block then has a block of the model, so
+    // that the runtime can say in which round it is on.
+    void stage() { staged_ = true; }
+    void set_source_block(uint32_t k) { source_ = k; }
+    // The source block of model block `block`, which its constraint_mode is of.
+    uint32_t source_of(uint32_t block) const { return source_of_[block]; }
+    size_t   model_blocks() const { return source_of_.size(); }
+
+    // Whether the block being filled is in force: its functions are called only then.
+    void set_gate(ir::Index on) {
+        gate_ = out_.binary(hir::Inst::Tag::Ne, on, word(0, ir::SourceLoc{}), ir::SourceLoc{});
+    }
+
     crv::BlockId add_block(std::string_view name) {
         block_names_.push_back(name);
+        source_of_.push_back(source_);
         return model_.block();
     }
 
@@ -298,8 +313,20 @@ public:
                 return b.constant(l_.svint_to_ref(value.integer(), l_.lower_type(*e.type)), l_.loc(e));
             }
         }
+        // A random variable in the arguments of a call has the value an earlier round
+        // chose.
+        if (substituting_ && &b == &out_) {
+            if (const std::optional<Selected> s = selected(e)) {
+                return s->count == 1 && fixed_array(*e.type) == nullptr ? chosen(*s, 0, *e.type, e)
+                                                                       : out_.load(chosen_place(*s, e), l_.loc(e));
+            }
+        }
         if (&b != scratch || !e.type->isIntegral()) {
             return std::nullopt;
+        }
+        if (const auto* call = e.as_if<slang::ast::CallExpression>(); call != nullptr && !call->isSystemCall()) {
+            const uint32_t width = e.type->getBitWidth();
+            return stand_in(call_input(*call, width), l_.make_int_type(width, e.type->isFourState()), l_.loc(e));
         }
         if (const std::optional<StandIn> what = random_variable(e)) {
             return scratch->load(array_stand_in(*what, *e.type, l_.loc(e)), l_.loc(e));
@@ -340,6 +367,12 @@ public:
     }
 
     std::optional<ir::Place> lvalue(const Expression& e, hir::Builder& b) override {
+        // A select of a random variable in an argument selects from its chosen value.
+        if (substituting_ && &b == &out_) {
+            if (const std::optional<Selected> s = selected(e)) {
+                return chosen_place(*s, e);
+            }
+        }
         if (&b != scratch) {
             return std::nullopt;
         }
@@ -423,6 +456,143 @@ private:
         return { model_.variable(width).expr, width };
     }
 
+    // The elements of a random variable that `e` names: the variable, or an element or
+    // subarray of it at constant indices.
+    struct Selected {
+        StandIn  what;
+        uint32_t first = 0;
+        uint32_t count = 1;
+    };
+    std::optional<Selected> selected(const Expression& e) {
+        if (std::optional<StandIn> what = random_variable(e)) {
+            return Selected{ .what = std::move(*what), .count = elements(*e.type) };
+        }
+        const auto* select = e.as_if<slang::ast::ElementSelectExpression>();
+        if (select == nullptr || !select->value().type->isUnpackedArray()) {
+            return std::nullopt;
+        }
+        std::optional<Selected> whole = selected(select->value());
+        const auto*             array = fixed_array(*select->value().type);
+        if (!whole || array == nullptr) {
+            return std::nullopt;
+        }
+        const slang::ConstantValue value = constant_of(select->selector());
+        if (!value.isInteger() || value.integer().hasUnknown()) {
+            return std::nullopt;
+        }
+        const int32_t i = value.integer().as<int32_t>().value_or(INT32_MIN);
+        if (i < array->range.lower() || i > array->range.upper()) {
+            return std::nullopt;
+        }
+        const Lowerer::RandShape shape = Lowerer::rand_shape(*select->value().type);
+        whole->first += static_cast<uint32_t>(shape.groups.front().path.front().elements_before(i));
+        whole->count = elements(*e.type);
+        return whole;
+    }
+
+    // What an earlier round chose for element `element` of `s`, of type `type`.
+    ir::Index chosen(const Selected& s, uint32_t element, const slang::ast::Type& type, const Expression& e) {
+        const ir::SourceLoc l = l_.loc(e);
+        if (!s.what.prop || s.what.same || *s.what.prop >= vars.size() ||
+            s.first + element >= vars[*s.what.prop].size() || !vars[*s.what.prop][s.first + element]) {
+            refuse(e, "this argument of a function in a constraint is not supported");
+        }
+        const uint32_t                   number = vars[*s.what.prop][s.first + element]->index;
+        const std::array<ir::Operand, 2> args{ session_, word(number, l) };
+        const ir::Index value = out_.rand_query(ir::RandOp::CrvValue, args, l_.make_int_type(64, false), l);
+        return out_.convert(value, l_.lower_type(type), false, l);
+    }
+
+    // A temporary that holds what earlier rounds chose for `s`, which `e` names.
+    ir::Place chosen_place(const Selected& s, const Expression& e) {
+        const ir::SourceLoc      l     = l_.loc(e);
+        const Lowerer::TempCell  cell  = l_.make_temp_cell(l_.lower_type(*e.type), "constraint_argument");
+        const Lowerer::RandShape shape = Lowerer::rand_shape(*e.type);
+        for (uint32_t k = 0; k < s.count; ++k) {
+            const slang::ast::Type& leaf = *shape.group_of(k).leaf;
+            out_.assign(l_.rand_element(cell.lv(out_, l), shape, uint64_t{ k }, out_, l), chosen(s, k, leaf, e), l);
+        }
+        return cell.lv(out_, l);
+    }
+
+    // The input that holds what a function of the design returns: its arguments are
+    // chosen in rounds before those of the constraint (LRM 18.5.11), and the call is
+    // made in the first round that has them, once.
+    Term call_input(const slang::ast::CallExpression& call, uint32_t width) {
+        const auto [it, fresh] = inputs_.try_emplace(key_of(call, 0));
+        if (!fresh) {
+            return it->second;
+        }
+        check(call);
+        check_width(width, call);
+        const Term          t      = it->second = new_variable(width);
+        const uint32_t      number = variables_ - 1;
+        const ir::SourceLoc l      = l_.loc(call);
+        // TODO: inline constraints and std::randomize, which are not solved in rounds.
+        if (!staged_ && std::ranges::any_of(call.arguments(), [&](const Expression* a) { return reads_random(*a); })) {
+            refuse(call, "a random variable as a function argument is not supported in these constraints");
+        }
+        // The variables of the arguments, which the model then has.
+        std::vector<uint32_t> arguments;
+        if (staged_) {
+            const Lowerer::Restore<bool> collecting(collecting_args_, true);
+            const size_t                 before = call_args_.size();
+            const auto mark = [&](auto& v, const auto& n) {
+                if (const std::optional<Selected> s = selected(n)) {
+                    for (uint32_t k = 0; k < s->count; ++k) {
+                        (void)variable(*s->what.prop, s->first + k, n);
+                    }
+                } else {
+                    v.visitDefault(n);
+                }
+            };
+            auto scan = slang::ast::makeVisitor(
+              [&](auto& v, const slang::ast::NamedValueExpression& n) { mark(v, n); },
+              [&](auto& v, const slang::ast::MemberAccessExpression& n) { mark(v, n); },
+              [&](auto& v, const slang::ast::ElementSelectExpression& n) { mark(v, n); });
+            for (const Expression* argument : call.arguments()) {
+                argument->visit(scan);
+            }
+            arguments.assign(call_args_.begin() + static_cast<ptrdiff_t>(before), call_args_.end());
+        }
+        const auto evaluate = [&] {
+            out_.open_region();
+            const Lowerer::Restore<bool> substituting(substituting_, !arguments.empty());
+            give(number, l_.lower_expr(call, out_), l);
+            out_.attempt(out_.close_region(), l);
+        };
+        gated([&] {
+            if (!staged_) {
+                evaluate();
+                return;
+            }
+            const ir::Ref                    u64 = l_.make_int_type(64, false);
+            ir::Index                        all = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
+            for (const uint32_t argument : arguments) {
+                const std::array<ir::Operand, 2> args{ session_, word(argument, l) };
+                const ir::Index solved = out_.rand_query(ir::RandOp::CrvSolved, args, u64, l);
+                all = out_.binary(hir::Inst::Tag::Band, all, out_.binary(hir::Inst::Tag::Ne, solved, word(0, l), l), l);
+            }
+            when(all, [&] {
+                const std::array<ir::Operand, 2> args{ session_, word(number, l) };
+                const ir::Index                  make = out_.rand_query(ir::RandOp::CrvCall, args, u64, l);
+                when(out_.binary(hir::Inst::Tag::Ne, make, word(0, l), l), evaluate);
+            });
+        });
+        return t;
+    }
+
+    // `emit` only if `cond`.
+    void when(ir::Index cond, slang::function_ref<void()> emit) {
+        const ir::SourceLoc l{};
+        out_.open_region();
+        emit();
+        const ir::ExtraSlice then_region = out_.close_region();
+        out_.open_region();
+        const ir::ExtraSlice else_region = out_.close_region();
+        out_.cond(cond, then_region, else_region, l);
+    }
+
     Term new_input(const Expression& e, uint32_t width) {
         const auto [it, fresh] = inputs_.try_emplace(key_of(e, 0));
         if (!fresh) {
@@ -432,9 +602,13 @@ private:
         const Term          t      = it->second = new_variable(width);
         const uint32_t      number = variables_ - 1;
         const ir::SourceLoc l      = l_.loc(e);
-        out_.open_region();
-        give(number, l_.lower_expr(e, out_), l);
-        out_.attempt(out_.close_region(), l);
+        const auto evaluate = [&] {
+            out_.open_region();
+            give(number, l_.lower_expr(e, out_), l);
+            out_.attempt(out_.close_region(), l);
+        };
+        // A function is called only for a constraint that can apply.
+        evaluate();
         return t;
     }
 
@@ -893,7 +1067,12 @@ private:
               if (query) {
                   refuse(n, std::string(name) + " of a random variable in a constraint is not supported");
               }
-              refuse(n, "a function call in a constraint is not supported");
+              if (n.isSystemCall()) {
+                  refuse(n, "a function call in a constraint is not supported");
+              }
+              // The result is an input of the model (LRM 18.5.11).
+              l_.check_constraint_function(n);
+              v.visitDefault(n);
           });
         e.visit(scan);
     }
@@ -1517,6 +1696,7 @@ private:
             }
             ++variables_;
         }
+        (collecting_args_ ? call_args_ : reads_).push_back(var->index);
         return { var->expr, width };
     }
 
@@ -1569,6 +1749,66 @@ private:
         return guard ? model_.select(*guard, when, model_.constant(1, 0)) : when;
     }
 
+    // Whether `e` calls a function of the design.
+    static bool calls_function(const Expression& e) {
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor([&](auto& v, const slang::ast::CallExpression& n) {
+            found |= !n.isSystemCall();
+            v.visitDefault(n);
+        });
+        e.visit(scan);
+        return found;
+    }
+
+    // Whether the functions that `predicate` guards are called, which they are unless a
+    // predicate without random variables says that the constraints under it do not
+    // apply (LRM 18.5.11): the gate narrowed to when `predicate` is `holds`.
+    std::optional<ir::Index> narrowed(const Expression& predicate, bool holds, std::optional<ir::Index>& value) {
+        if (reads_random(predicate)) {
+            return gate_;
+        }
+        const ir::SourceLoc l = l_.loc(predicate);
+        if (!value) {
+            // 1 if it holds, 2 if not, 0 if it has no value.
+            const ir::Ref           u64  = l_.make_int_type(64, false);
+            const Lowerer::TempCell cell = l_.make_temp_cell(u64, "constraint_guard");
+            out_.assign(cell.lv(out_, l), word(0, l), l);
+            const auto evaluate = [&] {
+                ir::Index           v     = l_.lower_expr(predicate, out_);
+                const ir::ValueType type  = out_.type_of(v);
+                const ir::Ref       plain = l_.make_int_type(type.width, false);
+                if (type.four_state) {
+                    v = out_.to_two(v, plain, l); // an x or z bit is an error either way
+                }
+                const ir::Index set =
+                  out_.binary(hir::Inst::Tag::Ne, v, out_.constant(l_.module_.pool.put_int(plain, 0), l), l);
+                out_.assign(cell.lv(out_, l), out_.select(set, word(1, l), word(2, l), l), l);
+            };
+            gated([&] {
+                out_.open_region();
+                evaluate();
+                out_.attempt(out_.close_region(), l);
+            });
+            value = out_.load(cell.lv(out_, l), l);
+        }
+        return out_.binary(hir::Inst::Tag::Eq, *value, word(holds ? 1 : 2, l), l);
+    }
+
+    // `emit` only when the gate is open.
+    void gated(slang::function_ref<void()> emit) {
+        if (!gate_) {
+            emit();
+            return;
+        }
+        const ir::SourceLoc l{};
+        out_.open_region();
+        emit();
+        const ir::ExtraSlice then_region = out_.close_region();
+        out_.open_region();
+        const ir::ExtraSlice else_region = out_.close_region();
+        out_.cond(*gate_, then_region, else_region, l);
+    }
+
     // Whether `e` names a `randc` variable, whichever object's and active or not.
     static bool names_cyclic(const Expression& e) {
         bool       found  = false;
@@ -1586,6 +1826,16 @@ private:
         return found;
     }
 
+    static bool holds_calls(const slang::ast::Constraint& c) {
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor([&](auto& v, const slang::ast::CallExpression& n) {
+            found |= !n.isSystemCall();
+            v.visitDefault(n);
+        });
+        c.visit(scan);
+        return found;
+    }
+
     // Whether `c` holds a constraint that is one of the model's by itself, under its
     // condition, so that it cannot be part of an expression. One that names a `randc`
     // variable is, because which variables a constraint reads says when it is solved
@@ -1598,7 +1848,8 @@ private:
                                            [](const slang::ast::Constraint* item) { return splits(*item); });
             case ConstraintKind::Expression: {
                 const auto& item = c.as<slang::ast::ExpressionConstraint>();
-                return item.isSoft || item.expr.kind == ExpressionKind::Dist || names_cyclic(item.expr);
+                return item.isSoft || item.expr.kind == ExpressionKind::Dist || names_cyclic(item.expr) ||
+                       calls_function(item.expr);
             }
             case ConstraintKind::Implication:
                 return splits(c.as<slang::ast::ImplicationConstraint>().body);
@@ -1614,6 +1865,58 @@ private:
             default:
                 return false;
         }
+    }
+
+    void begin_item() {
+        reads_.clear();
+        call_args_.clear();
+        if (staged_) {
+            block_ = add_block(block_name_);
+        }
+    }
+
+    // Say which variables the constraint of the item reads and which of them have to be
+    // chosen before which, if the constraint can apply.
+    void end_item(const slang::ast::Constraint& c) {
+        if (!staged_) {
+            return;
+        }
+        const ir::SourceLoc l       = to_source_loc(range_of(c).start());
+        const uint32_t      block   = static_cast<uint32_t>(block_names_.size() - 1);
+        const auto          reads   = [&](uint32_t variable, bool argument) {
+            const std::array<ir::Operand, 3> args{ word(block, l), word(variable, l), word(argument ? 1 : 0, l) };
+            out_.rand_ctl(ir::RandOp::CrvReads, args, l);
+        };
+        const auto order = [&](uint32_t before, uint32_t after) {
+            const std::array<ir::Operand, 3> args{ word(before, l), word(after, l), word(1, l) };
+            out_.rand_ctl(ir::RandOp::CrvOrder, args, l);
+        };
+        std::vector<uint32_t> others = guard_reads_;
+        others.insert(others.end(), reads_.begin(), reads_.end());
+        gated([&] {
+            for (const uint32_t v : others) {
+                reads(v, false);
+            }
+            for (const uint32_t a : call_args_) {
+                reads(a, true);
+                order(a, UINT32_MAX);
+                for (const uint32_t v : others) {
+                    if (std::ranges::find(call_args_, v) == call_args_.end()) {
+                        order(a, v);
+                    }
+                }
+            }
+        });
+    }
+
+    // A block of the model whose constraints are on in every round.
+    void always_on(const slang::ast::Constraint& c) {
+        if (!staged_) {
+            return;
+        }
+        const ir::SourceLoc              l = to_source_loc(range_of(c).start());
+        const std::array<ir::Operand, 3> args{ word(block_names_.size() - 1, l), word(UINT32_MAX, l), word(0, l) };
+        out_.rand_ctl(ir::RandOp::CrvReads, args, l);
     }
 
     void add(crv::ConstraintId, const slang::ast::Constraint& c) {
@@ -1640,40 +1943,66 @@ private:
                 return;
             }
             case ConstraintKind::DisableSoft:
+                begin_item();
                 disable_soft(c.as<slang::ast::DisableSoftConstraint>(), guard);
+                always_on(c);
                 return;
             case ConstraintKind::SolveBefore:
                 if (guard) {
                     l_.cur_range_ = range_of(c);
                     l_.illegal("solve ... before cannot be under a condition (LRM 18.5.9)");
                 }
+                begin_item();
                 order(c.as<slang::ast::SolveBeforeConstraint>());
+                always_on(c);
                 return;
             case ConstraintKind::Expression: {
                 const auto& item = c.as<slang::ast::ExpressionConstraint>();
                 if (const auto* weights = item.expr.as_if<slang::ast::DistExpression>()) {
+                    begin_item();
                     add(dist(*weights, item.isSoft, guard), c);
+                    end_item(c);
                     return;
                 }
                 if (item.isSoft) {
+                    begin_item();
                     add(model_.soft(block_, predicate(item.expr), guard), c);
+                    end_item(c);
                     return;
                 }
                 break;
             }
             case ConstraintKind::Implication:
                 if (splits(c)) {
-                    const auto& item = c.as<slang::ast::ImplicationConstraint>();
-                    top(item.body, under(guard, predicate(item.predicate)));
+                    const auto&                    item = c.as<slang::ast::ImplicationConstraint>();
+                    reads_.clear();
+                    const crv::Expr                when = predicate(item.predicate);
+                    std::optional<ir::Index>       value;
+                    const std::optional<ir::Index> inner =
+                      holds_calls(item.body) ? narrowed(item.predicate, true, value) : gate_;
+                    const Lowerer::Restore<std::optional<ir::Index>> gate(gate_, inner);
+                    const GuardReads                                 reads(*this);
+                    top(item.body, under(guard, when));
                     return;
                 }
                 break;
             case ConstraintKind::Conditional:
                 if (splits(c)) {
                     const auto&     item = c.as<slang::ast::ConditionalConstraint>();
-                    const crv::Expr when = predicate(item.predicate);
-                    top(item.ifBody, under(guard, when));
+                    reads_.clear();
+                    const crv::Expr          when = predicate(item.predicate);
+                    std::optional<ir::Index> value;
+                    const GuardReads         reads(*this);
+                    {
+                        const std::optional<ir::Index> inner =
+                          holds_calls(item.ifBody) ? narrowed(item.predicate, true, value) : gate_;
+                        const Lowerer::Restore<std::optional<ir::Index>> gate(gate_, inner);
+                        top(item.ifBody, under(guard, when));
+                    }
                     if (item.elseBody != nullptr) {
+                        const std::optional<ir::Index> inner =
+                          holds_calls(*item.elseBody) ? narrowed(item.predicate, false, value) : gate_;
+                        const Lowerer::Restore<std::optional<ir::Index>> gate(gate_, inner);
                         top(*item.elseBody, under(guard, model_.logical_not(when)));
                     }
                     return;
@@ -1682,9 +2011,26 @@ private:
             default:
                 break;
         }
+        begin_item();
         const crv::Expr condition = holds(c);
         add(model_.constraint(block_, guard ? model_.implies(*guard, condition) : condition), c);
+        end_item(c);
     }
+
+    // While alive, what the predicate just translated read is read by the constraints
+    // under it.
+    struct GuardReads {
+        ConstraintBuilder& builder;
+        size_t             size;
+        explicit GuardReads(ConstraintBuilder& b)
+          : builder(b)
+          , size(b.guard_reads_.size()) {
+            b.guard_reads_.insert(b.guard_reads_.end(), b.reads_.begin(), b.reads_.end());
+        }
+        ~GuardReads() { builder.guard_reads_.resize(size); }
+        GuardReads(const GuardReads&)            = delete;
+        GuardReads& operator=(const GuardReads&) = delete;
+    };
 
     // A node of `width` bits with the value of `t`, extended as its signedness says.
     Term widen(const Term& t, uint32_t width, bool is_signed) {
@@ -2068,6 +2414,18 @@ private:
     const slang::ast::Symbol*                                         object_;
     // What `this` is in the block being translated: `object_`, or the class block's own.
     const slang::ast::Symbol*                                         this_;
+    // In `out_`, whether the constraints being translated can apply.
+    std::optional<ir::Index> gate_;
+    // Solving in rounds: the variables that the item being translated reads, those of
+    // the arguments of its calls, and those of the guards around it.
+    bool                  staged_          = false;
+    bool                  collecting_args_ = false;
+    bool                  substituting_    = false;
+    uint32_t              source_          = 0;
+    std::vector<uint32_t> source_of_;
+    std::vector<uint32_t> reads_;
+    std::vector<uint32_t> call_args_;
+    std::vector<uint32_t> guard_reads_;
     const Lowerer::TempCell*                                          self_;
     // For std::randomize, its arguments that are no class handles, and their chains.
     const Lowerer::ScopeArguments*                                    args_;
@@ -2094,6 +2452,105 @@ private:
     std::vector<std::string_view>                            block_names_;
 };
 
+void Lowerer::check_constraint_function(const slang::ast::CallExpression& call) {
+    const auto* const* named = std::get_if<const slang::ast::SubroutineSymbol*>(&call.subroutine);
+    assert(named != nullptr && "a call of a function of the design");
+    cur_range_ = call.sourceRange;
+    for (const slang::ast::FormalArgumentSymbol* arg : (*named)->getArguments()) {
+        using slang::ast::ArgumentDirection;
+        if (arg->direction == ArgumentDirection::Out || arg->direction == ArgumentDirection::InOut ||
+            (arg->direction == ArgumentDirection::Ref && !arg->flags.has(slang::ast::VariableFlags::Const))) {
+            illegal("a function in a constraint takes no output, inout or ref argument (LRM 18.5.11)");
+        }
+    }
+    // What the function does, and those it calls.
+    std::vector<const slang::ast::SubroutineSymbol*>                pending{ *named };
+    ankerl::unordered_dense::set<const slang::ast::SubroutineSymbol*> seen{ *named };
+    const slang::ast::SubroutineSymbol*                             at     = *named;
+    bool                                                            effect = false;
+    // Whether writing `target` changes what a call leaves behind.
+    const auto outlives = [&](const Expression& target) {
+        const Expression* root = &target;
+        while (true) {
+            if (const auto* element = root->as_if<slang::ast::ElementSelectExpression>()) {
+                root = &element->value();
+            } else if (const auto* range = root->as_if<slang::ast::RangeSelectExpression>()) {
+                root = &range->value();
+            } else if (const auto* member = root->as_if<slang::ast::MemberAccessExpression>();
+                       member != nullptr && !member->value().type->isClass()) {
+                root = &member->value();
+            } else {
+                break;
+            }
+        }
+        const auto* value = root->as_if<slang::ast::NamedValueExpression>();
+        if (value == nullptr) {
+            return true;
+        }
+        if (const auto* variable = value->symbol.as_if<slang::ast::VariableSymbol>();
+            variable != nullptr && variable->lifetime == slang::ast::VariableLifetime::Static) {
+            return true;
+        }
+        for (const slang::ast::Scope* scope = value->symbol.getParentScope(); scope != nullptr;
+             scope = scope->asSymbol().getParentScope()) {
+            if (&scope->asSymbol() == at) {
+                return false;
+            }
+        }
+        return true;
+    };
+    auto scan = slang::ast::makeVisitor(
+      [&](auto& v, const slang::ast::AssignmentExpression& n) {
+          effect |= outlives(n.left());
+          v.visitDefault(n);
+      },
+      [&](auto& v, const slang::ast::UnaryExpression& n) {
+          using slang::ast::UnaryOperator;
+          if (n.op == UnaryOperator::Preincrement || n.op == UnaryOperator::Postincrement ||
+              n.op == UnaryOperator::Predecrement || n.op == UnaryOperator::Postdecrement) {
+              effect |= outlives(n.operand());
+          }
+          v.visitDefault(n);
+      },
+      [&](auto& v, const slang::ast::NewClassExpression& n) {
+          effect = true;
+          v.visitDefault(n);
+      },
+      [&](auto& v, const slang::ast::CallExpression& n) {
+          const std::string_view name = n.getSubroutineName();
+          if (name == "rand_mode" || name == "constraint_mode") {
+              // Its query form changes nothing.
+              if (!n.arguments().empty()) {
+                  illegal("a function in a constraint cannot change the constraints (LRM 18.5.11)");
+              }
+          } else if (!n.isSystemCall()) {
+              const auto* const* callee = std::get_if<const slang::ast::SubroutineSymbol*>(&n.subroutine);
+              if (callee != nullptr && seen.insert(*callee).second) {
+                  pending.push_back(*callee);
+              }
+          } else {
+              effect |= n.getSubroutineKind() == slang::ast::SubroutineKind::Task || name.starts_with("$urandom") ||
+                        name == "$random" || name == "randomize" || name == "shuffle" || name == "srandom";
+          }
+          v.visitDefault(n);
+      });
+    while (!pending.empty()) {
+        at = pending.back();
+        pending.pop_back();
+        at->getBody().visit(scan);
+    }
+    // LRM 18.5.11 wants no side effects and no state kept between calls, without saying
+    // what a tool does about one. The call is made, and warned of.
+    if (effect) {
+        report_once(Severity::Warning,
+                    "constraint-function-side-effect",
+                    "the function '" + std::string((*named)->name) +
+                      "' has a side effect, which a function in a constraint should not have (LRM 18.5.11); "
+                      "how often it is called is unspecified",
+                    to_source_span(call.sourceRange));
+    }
+}
+
 // One solve of the constraints of `clt` for the object in `body`: give the values of this
 // call to the runtime and solve. `active` says whether a random variable is random in this
 // call (LRM 18.8, 18.11).
@@ -2115,15 +2572,25 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     const hir::Builder::Mark body_mark = b.mark();
     const std::array<ir::Operand, 1> object{ b.load(b.local(0, class_ref, l), l) };
     b.rand_ctl(ir::RandOp::CrvBegin, object, l);
-    ConstraintBuilder model(*this, rd.props, b, session);
+    ConstraintBuilder      model(*this, rd.props, b, session);
+    std::vector<ir::Index> on; // by block
     try {
         const Restore<ConstraintScope*> scope(constraint_scope_, &model);
         std::vector<crv::BlockId> ids;
         for (const slang::ast::ConstraintBlockSymbol* block : rd.blocks) {
+            model.set_source_block(static_cast<uint32_t>(ids.size()));
             ids.push_back(model.add_block(block->name));
+        }
+        if (design_staged()) {
+            model.stage();
+        }
+        for (size_t k = 0; k < rd.blocks.size(); ++k) {
+            on.push_back(get_mode(constraint_mode_bit(rd, k, body, class_ref, b, l), b, l));
         }
         for (const uint32_t k : constraint_priority(clt, rd.blocks)) {
             const slang::ast::ConstraintBlockSymbol& block = *rd.blocks[k];
+            model.set_gate(on[k]);
+            model.set_source_block(k);
             const DeclScope                          decl(*this, static_cast<const slang::ast::Scope*>(&block));
             model.fill(ids[k], block.name, block.thisVar, block.getConstraints());
         }
@@ -2178,9 +2645,8 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         const Restore<ConstraintScope*> scope(constraint_scope_, &model);
         solve.refs = model.emit_references();
     }
-    for (size_t k = 0; k < rd.blocks.size(); ++k) {
-        const ModeBit                    mode = constraint_mode_bit(rd, k, body, class_ref, b, l);
-        const std::array<ir::Operand, 2> args{ word(k), get_mode(mode, b, l) };
+    for (size_t k = 0; k < model.model_blocks(); ++k) {
+        const std::array<ir::Operand, 2> args{ word(k), on[model.source_of(static_cast<uint32_t>(k))] };
         b.rand_ctl(ir::RandOp::CrvEnable, args, l);
     }
     const std::array<ir::Operand, 2> args{ session, b.member_select(body, rd.rng_field, class_ref, l) };

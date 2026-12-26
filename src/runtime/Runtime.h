@@ -1307,6 +1307,19 @@ void     rt_crv_put(uint32_t variable, uint64_t value);
 // ordinal drawn.
 void     rt_crv_cycle(uint32_t variable, uint64_t* state);
 uint64_t rt_crv_cycled(uint64_t session, const uint64_t* state);
+// A call whose constraints are solved in rounds (LRM 18.5.11): rt_crv_rounds before the
+// first, then the solve, which returns 2 for another round, until it does not. In each
+// round the models give the orders between their variables (rt_crv_order: `before` is
+// chosen before `after`, or before the last round with `after` UINT32_MAX) and the
+// variables of each block's constraint (rt_crv_reads), ask what was chosen
+// (rt_crv_solved, rt_crv_value) and which calls are to be made (rt_crv_call, 0 if the
+// variable has the result of an earlier round already).
+void     rt_crv_rounds(uint64_t session);
+void     rt_crv_order(uint32_t before, uint32_t after, uint32_t strict);
+void     rt_crv_reads(uint32_t block, uint32_t variable, uint32_t argument);
+uint64_t rt_crv_solved(uint64_t session, uint32_t variable);
+uint64_t rt_crv_value(uint64_t session, uint32_t variable);
+uint64_t rt_crv_call(uint64_t session, uint32_t variable);
 // A randc variable of `last + 1` values, which the solve draws after those of the
 // constraints if no model has it and `on` is nonzero.
 void     rt_crv_free(uint64_t session, uint64_t* state, uint32_t last, uint64_t on);

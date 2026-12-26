@@ -1331,6 +1331,13 @@ enum class RandOp : uint32_t {
     CrvStatic, // (variable, its lvalue, element, object or 0, key): of a static variable
     CrvTarget, // (session, variable) -> the object to store it to, or null. RandQuery.
     CrvCycle,  // (variable, its cycle's state lvalue): a randc variable
+    // RandCtl. A call solved in rounds (rt_crv_rounds).
+    CrvRounds, // (session)
+    CrvOrder,  // (before, after, strict)
+    CrvReads,  // (block, variable, argument)
+    CrvSolved, // (session, variable) -> 1 if an earlier round chose it. RandQuery.
+    CrvValue,  // (session, variable) -> what it chose. RandQuery.
+    CrvCall,   // (session, variable) -> 0 if it has the result of its call. RandQuery.
     CrvFree,   // (session, state lvalue, last value, 1 if active): a randc variable to draw in the
                // solve if no model has it
     CrvCycled, // (session, state lvalue) -> 0 if the solve did not draw from the cycle, 1 if a model

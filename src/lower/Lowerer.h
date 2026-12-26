@@ -675,10 +675,16 @@ struct RngClasses {
     bool constraints = false;
     // Some call of randomize() on an object has them.
     bool inline_constraints = false;
+    // Some constraint calls a function with a random argument, so that constraints are
+    // solved in rounds (LRM 18.5.11).
+    bool staged = false;
     // The properties that are not rand and are an argument of some randomize() call,
     // which makes them random for it (LRM 18.11).
     ankerl::unordered_dense::set<const slang::ast::Symbol*> named;
 };
+
+// Whether `c` calls a function with a random variable in an argument.
+bool calls_with_random_argument(const slang::ast::Constraint& c);
 
 struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::AllGood> {
     RngClasses*                   out = nullptr;
@@ -2033,6 +2039,10 @@ private:
         const slang::ast::ClassPropertySymbol* prop     = nullptr;
         uint32_t                               element  = 0;
     };
+    // Whether a constraint may call the function that `call` names (LRM 18.5.11): what
+    // the standard says it may not do is illegal or, a side effect, warned of.
+    void check_constraint_function(const slang::ast::CallExpression& call);
+
     void emit_ref_stores(std::span<const RefStore> stores,
                          ir::Index                 session,
                          ir::RandOp                has,
@@ -6759,6 +6769,10 @@ private:
     }
     // Whether some call of randomize() on an object has inline constraints, so that
     // every class takes part in such a call.
+    // Whether its constraints are solved in rounds.
+    bool design_staged() const {
+        return rng_classes_ != nullptr && rng_classes_->staged;
+    }
     bool design_inlines() const {
         return rng_classes_ != nullptr && rng_classes_->inline_constraints;
     }

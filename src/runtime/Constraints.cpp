@@ -36,6 +36,24 @@ struct Randc {
     CrvCycleState* state    = nullptr;
 };
 
+// `before` is chosen before `after`, or, with `after` no_variable, before the last
+// round; not later than it if not `strict`.
+struct Order {
+    uint32_t before = 0;
+    uint32_t after  = 0;
+    bool     strict = false;
+};
+constexpr uint32_t no_variable = UINT32_MAX;
+constexpr uint32_t inline_slot = UINT32_MAX; // Part::slot of an inline block
+
+// The constraint of block `block` reads `variable`, or takes it as an argument of a call
+// if `argument`; a block with `variable` no_variable is on in every round.
+struct Read {
+    uint32_t block    = 0;
+    uint32_t variable = 0;
+    bool     argument = false;
+};
+
 // What one object, or the inline block of a call, says about itself to a solve.
 struct Part {
     const rt_crv_model*     model  = nullptr;
@@ -45,6 +63,13 @@ struct Part {
     std::vector<uint8_t>    enabled;    // by block
     std::vector<Ref>        refs;
     std::vector<Randc>      cycles;
+    // The orders between variables that a solve in rounds goes by (rt_crv_order), the
+    // variables of each block's constraint (rt_crv_reads), and the variables that are
+    // the results of calls made for this round (rt_crv_call).
+    std::vector<Order>    orders;
+    std::vector<Read>     reads;
+    std::vector<uint32_t> calls;
+    uint32_t              slot = 0; // which part of each round this is
     // What the solve came to, by variable: the values, and the handle to store through
     // for a variable that only a part that names it declares, else 0.
     std::vector<uint64_t> results;
@@ -53,6 +78,23 @@ struct Part {
 
 // What the calls since rt_crv_begin said.
 Part g_pending;
+
+// A randomize() call whose constraints are solved in rounds (LRM 18.5.11): the round
+// that is next, and what the rounds so far chose and the calls came to, by part and
+// variable.
+struct Rounds {
+    uint32_t round = 1;
+    ankerl::unordered_dense::map<std::pair<uint32_t, uint32_t>, uint64_t> chosen;
+    ankerl::unordered_dense::map<std::pair<uint32_t, uint32_t>, uint64_t> called;
+};
+std::vector<Rounds> g_rounds; // by session token
+
+Rounds& rounds_of(uint64_t session) {
+    if (g_rounds.size() <= session) {
+        g_rounds.resize(session + 1);
+    }
+    return g_rounds[session];
+}
 
 // The results of the last solve of each object of each live randomize() call: [session
 // token][object of the session]; token 0 is a call without a session.
@@ -367,13 +409,107 @@ void link_parts(std::span<Part* const> parts, uint64_t session) {
     }
 }
 
+// What a round does: which variables it chooses and which blocks are on.
+struct Steps {
+    uint32_t                           count = 1; // of rounds
+    std::vector<uint32_t>              first;     // by part: where its variables start
+    std::vector<uint32_t>              step;      // by variable of a part, the linked one's root's
+};
+Steps                 g_steps;
+std::vector<uint32_t> g_root;
+std::vector<uint32_t> g_depth_of;
+
+// The variable of parts[p] as a number among all the parts', the one it is linked to if
+// it is.
+uint32_t root_of(uint32_t p, uint32_t variable) {
+    return g_root[g_steps.first[p] + variable];
+}
+
+// Number the rounds of `parts`: a variable is chosen in the latest round that its orders
+// allow (LRM 18.5.11; completion ruling 3). False if they are circular.
+bool number_steps(std::span<Part* const> parts) {
+    g_steps.first.clear();
+    g_root.clear();
+    for (uint32_t p = 0; p < parts.size(); ++p) {
+        const uint32_t first = static_cast<uint32_t>(g_root.size());
+        g_steps.first.push_back(first);
+        for (uint32_t v = 0; v < parts[p]->model->variable_count; ++v) {
+            g_root.push_back(first + v);
+        }
+        for (const crv::Link& link : g_links[p]) {
+            g_root[first + link.variable] = g_root[g_steps.first[link.part] + link.other];
+        }
+    }
+    // depth: how many rounds have to follow the variable's.
+    g_depth_of.assign(g_root.size(), 0);
+    const auto nodes = static_cast<uint32_t>(g_root.size());
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (uint32_t p = 0; p < parts.size(); ++p) {
+            for (const Order& order : parts[p]->orders) {
+                const uint32_t after = order.after == no_variable ? 0 : g_depth_of[root_of(p, order.after)];
+                const uint32_t least = after + (order.strict ? 1 : 0);
+                uint32_t&      depth = g_depth_of[root_of(p, order.before)];
+                if (depth < least) {
+                    if (least > nodes) {
+                        return false;
+                    }
+                    depth   = least;
+                    changed = true;
+                }
+            }
+        }
+    }
+    const uint32_t count = g_depth_of.empty() ? 1 : 1 + *std::ranges::max_element(g_depth_of);
+    g_steps.count        = count;
+    g_steps.step.resize(g_root.size());
+    for (uint32_t k = 0; k < g_root.size(); ++k) {
+        g_steps.step[k] = count - g_depth_of[g_root[k]];
+    }
+    return true;
+}
+
+// Make `parts` those of round `round`: a variable of an earlier round has its value, one
+// of a later round is read by no block that is on, and only the blocks of this round are.
+void enter_round(std::span<Part* const> parts, uint32_t round, Rounds& rounds) {
+    for (uint32_t p = 0; p < parts.size(); ++p) {
+        Part& part = *parts[p];
+        for (uint32_t v = 0; v < part.model->variable_count; ++v) {
+            const uint32_t step = g_steps.step[g_steps.first[p] + v];
+            if (part.values[v].kind != crv::random_value.kind || step == round) {
+                continue;
+            }
+            const auto it = rounds.chosen.find({ part.slot, v });
+            part.values[v] = crv::known(step < round && it != rounds.chosen.end() ? it->second : 0);
+        }
+        // A constraint is solved in the round of its latest variable, and after those of
+        // the arguments of its calls.
+        std::vector<uint32_t> latest(part.model->block_count, 0);
+        std::vector<bool>     always(part.model->block_count, false);
+        for (const Read& read : part.reads) {
+            if (read.variable == no_variable) {
+                always[read.block] = true;
+                continue;
+            }
+            const uint32_t step = g_steps.step[g_steps.first[p] + read.variable] + (read.argument ? 1 : 0);
+            latest[read.block]  = std::max(latest[read.block], std::min(step, g_steps.count));
+        }
+        for (uint32_t b = 0; b < part.model->block_count; ++b) {
+            const uint32_t step = latest[b] == 0 ? g_steps.count : latest[b];
+            part.enabled[b] = part.enabled[b] != 0 && (always[b] || step == round) ? 1 : 0;
+        }
+    }
+}
+
+enum class Solve : uint64_t { Failed = 0, Done = 1, Again = 2 };
+
 // Solve `parts`, those that are linked together and each group by itself, in the order
 // of their first parts, so that the error reported and the values drawn depend on
 // nothing else. False if one has no values.
 // Draw the randc variables of `parts`, all of them together and before the rest
 // (LRM 18.4.2), and then those that only their object has, which a solve without a
 // solution leaves drawn too (LRM note 159).
-bool draw_cycles(std::span<Part* const> parts, uint64_t session, uint64_t* rng) {
+bool draw_cycles(std::span<Part* const> parts, uint64_t session, uint64_t* rng, bool last) {
     const auto linked = [](uint32_t part, uint32_t variable) {
         return std::ranges::binary_search(g_links[part], variable, {}, &crv::Link::variable);
     };
@@ -408,7 +544,7 @@ bool draw_cycles(std::span<Part* const> parts, uint64_t session, uint64_t* rng) 
             value += part.model->variable_count;
         }
     }
-    for (const Free& f : g_free) {
+    for (const Free& f : last ? std::span<const Free>(g_free) : std::span<const Free>()) {
         if (const auto [it, fresh] = cycled_in(session).try_emplace(f.state, 0); fresh) {
             it->second = 2 + uint64_t{ rt_randc_next(f.state, f.last, rng) };
         }
@@ -416,12 +552,44 @@ bool draw_cycles(std::span<Part* const> parts, uint64_t session, uint64_t* rng) 
     return true;
 }
 
-bool solve_parts(std::span<Part* const> parts, uint64_t session, uint64_t* rng) {
+Solve solve_parts(std::span<Part* const> parts, uint64_t session, uint64_t* rng) {
     link_parts(parts, session);
-    const bool drawn = draw_cycles(parts, session, rng);
+    const bool staged = std::ranges::any_of(parts, [](const Part* part) { return !part->reads.empty(); });
+    Rounds&    rounds = rounds_of(session);
+    bool       last   = true;
+    if (staged) {
+        // A call whose result is kept is not made again.
+        for (const Part* part : parts) {
+            for (const uint32_t v : part->calls) {
+                if (part->values[v].kind == crv::known(0).kind) {
+                    rounds.called[{ part->slot, v }] = part->values[v].value;
+                }
+            }
+        }
+        if (!number_steps(parts)) {
+            const rt_crv_model& model = *parts.front()->model;
+            print_report({ .kind     = ReportKind::Error,
+                           .headline = fmt::format("the order of the random variables of {} that function arguments "
+                                                   "and 'solve ... before' give is circular",
+                                                   call_of(model)),
+                           .notes    = { "randomize() returns 0 (LRM 18.5.11)" } });
+            g_free.clear();
+            return Solve::Failed;
+        }
+        // TODO: inline constraints of a call that is solved in more than one round.
+        if (g_steps.count > 1 &&
+            std::ranges::any_of(parts, [](const Part* part) { return part->slot == inline_slot; })) {
+            fatal_report({ .kind     = ReportKind::Fatal,
+                           .headline = "inline constraints are not supported yet on a call whose constraints pass "
+                                       "random variables to functions" });
+        }
+        last = rounds.round >= g_steps.count;
+        enter_round(parts, rounds.round, rounds);
+    }
+    const bool drawn = draw_cycles(parts, session, rng, last);
     g_free.clear();
     if (!drawn) {
-        return false;
+        return Solve::Failed;
     }
     for (uint32_t p = 0; p < parts.size(); ++p) {
         // The models are given to the solver before a part refers to their ids.
@@ -460,7 +628,7 @@ bool solve_parts(std::span<Part* const> parts, uint64_t session, uint64_t* rng) 
         }
         const crv::SolveResult result = g_solver->solve(g_parts, [rng] { return xoshiro_next(rng); });
         if (!solved(result, g_part_models)) {
-            return false;
+            return Solve::Failed;
         }
         auto values = result.values.begin();
         for (const uint32_t p : g_members) {
@@ -469,7 +637,23 @@ bool solve_parts(std::span<Part* const> parts, uint64_t session, uint64_t* rng) 
             values = end;
         }
     }
-    return true;
+    if (last) {
+        return Solve::Done;
+    }
+    for (uint32_t p = 0; p < parts.size(); ++p) {
+        for (uint32_t v = 0; v < parts[p]->model->variable_count; ++v) {
+            const uint32_t at = g_steps.first[p] + v;
+            if (g_steps.step[at] != rounds.round) {
+                continue;
+            }
+            // A linked variable has the value of its root.
+            const uint32_t root  = g_root[at];
+            const auto     first = std::ranges::upper_bound(g_steps.first, root) - g_steps.first.begin() - 1;
+            rounds.chosen[{ parts[p]->slot, v }] = parts[static_cast<size_t>(first)]->results[root - g_steps.first[first]];
+        }
+    }
+    ++rounds.round;
+    return Solve::Again;
 }
 
 // Give what the solve of `part` came to to the object it is of.
@@ -492,6 +676,10 @@ extern "C" void rt_crv_begin(uint64_t object) {
     g_pending.enabled.clear();
     g_pending.refs.clear();
     g_pending.cycles.clear();
+    g_pending.orders.clear();
+    g_pending.reads.clear();
+    g_pending.calls.clear();
+    g_pending.slot = g_describing != 0 ? static_cast<uint32_t>(g_described_count) : 0;
 }
 
 extern "C" void rt_crv_enable(uint32_t block, uint32_t on) {
@@ -517,6 +705,46 @@ extern "C" void
 rt_crv_static(uint32_t variable, const void* shared, uint64_t element, uint64_t object, uint32_t key) {
     g_pending.refs.push_back(
       { .variable = variable, .key = key, .element = element, .object = object, .shared = shared });
+}
+
+extern "C" void rt_crv_rounds(uint64_t session) {
+    // While the session is described its rounds are those of all its objects, which
+    // the driver starts.
+    if (g_describing != 0 && g_describing == session) {
+        return;
+    }
+    Rounds& rounds = rounds_of(session);
+    rounds.round   = 1;
+    rounds.chosen.clear();
+    rounds.called.clear();
+}
+
+extern "C" void rt_crv_order(uint32_t before, uint32_t after, uint32_t strict) {
+    g_pending.orders.push_back({ before, after, strict != 0 });
+}
+
+extern "C" void rt_crv_reads(uint32_t block, uint32_t variable, uint32_t argument) {
+    g_pending.reads.push_back({ block, variable, argument != 0 });
+}
+
+extern "C" uint64_t rt_crv_solved(uint64_t session, uint32_t variable) {
+    return rounds_of(session).chosen.contains({ g_pending.slot, variable }) ? 1 : 0;
+}
+
+extern "C" uint64_t rt_crv_value(uint64_t session, uint32_t variable) {
+    const auto& chosen = rounds_of(session).chosen;
+    const auto  it     = chosen.find({ g_pending.slot, variable });
+    return it == chosen.end() ? 0 : it->second;
+}
+
+extern "C" uint64_t rt_crv_call(uint64_t session, uint32_t variable) {
+    const auto& called = rounds_of(session).called;
+    if (const auto it = called.find({ g_pending.slot, variable }); it != called.end()) {
+        set_value(variable, crv::known(it->second));
+        return 0;
+    }
+    g_pending.calls.push_back(variable);
+    return 1;
 }
 
 extern "C" void rt_crv_cycle(uint32_t variable, uint64_t* state) {
@@ -562,19 +790,23 @@ extern "C" uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, ui
         rng = rand_rng(session);
     }
     Part* const own = &g_pending;
-    cycled_in(session).clear();
-    const bool  ok  = solve_parts({ &own, 1 }, session, rng);
-    if (ok) {
+    if (rounds_of(session).round == 1) {
+        cycled_in(session).clear();
+    }
+    const Solve result = solve_parts({ &own, 1 }, session, rng);
+    if (result == Solve::Done) {
         keep(g_pending, session);
     }
     g_active.clear();
-    return ok ? 1 : 0;
+    return static_cast<uint64_t>(result);
 }
 
 extern "C" void rt_crv_describe(uint64_t session) {
     g_describing      = session;
     g_described_count = 0;
-    cycled_in(session).clear();
+    if (rounds_of(session).round == 1) {
+        cycled_in(session).clear();
+    }
     g_active.clear();
 }
 
@@ -597,8 +829,9 @@ extern "C" uint64_t rt_crv_solve_all(uint64_t session) {
     if (block != nullptr) {
         g_solved.push_back(&block->part); // of the highest priority
     }
-    if (!solve_parts(g_solved, session, rand_rng(session))) {
-        return 0;
+    const Solve result = solve_parts(g_solved, session, rand_rng(session));
+    if (result != Solve::Done) {
+        return static_cast<uint64_t>(result);
     }
     for (size_t k = 0; k < g_described_count; ++k) {
         keep(g_described[k], session);
@@ -617,6 +850,7 @@ extern "C" void rt_crv_stash(uint64_t session, const rt_crv_model* model) {
     block.part         = g_pending;
     block.part.model   = model;
     block.part.enabled = { 1 };
+    block.part.slot    = inline_slot;
     block.solved       = false;
     cycled_in(session).clear();
     rand_has_inline(session) = true;
@@ -628,7 +862,7 @@ extern "C" uint64_t rt_crv_rest(uint64_t session) {
         return 1; // with the objects' constraints
     }
     Part* const own = &block.part;
-    return solve_parts({ &own, 1 }, session, rand_rng(session)) ? 1 : 0;
+    return static_cast<uint64_t>(solve_parts({ &own, 1 }, session, rand_rng(session)));
 }
 
 extern "C" uint64_t rt_crv_has(uint64_t session, uint32_t variable) {

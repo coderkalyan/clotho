@@ -1038,8 +1038,27 @@ void RngReceiverScan::handle(const ClassType& cls) {
     in_class.pop_back();
 }
 
-void RngReceiverScan::handle(const slang::ast::ConstraintBlockSymbol& /*block*/) {
+bool calls_with_random_argument(const slang::ast::Constraint& c) {
+    bool found  = false;
+    auto random = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) {
+        const auto* prop = n.symbol.as_if<slang::ast::ClassPropertySymbol>();
+        found |= prop != nullptr && prop->randMode != slang::ast::RandMode::None;
+    });
+    auto calls = slang::ast::makeVisitor([&](auto& v, const slang::ast::CallExpression& n) {
+        if (!n.isSystemCall()) {
+            for (const slang::ast::Expression* argument : n.arguments()) {
+                argument->visit(random);
+            }
+        }
+        v.visitDefault(n);
+    });
+    c.visit(calls);
+    return found;
+}
+
+void RngReceiverScan::handle(const slang::ast::ConstraintBlockSymbol& block) {
     out->constraints = true;
+    out->staged |= calls_with_random_argument(block.getConstraints());
 }
 
 void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
@@ -1065,6 +1084,7 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
             info != nullptr && info->inlineConstraints != nullptr) {
             out->constraints        = true;
             out->inline_constraints = true;
+            out->staged |= calls_with_random_argument(*info->inlineConstraints);
         }
     }
     if (!scope_randomize && call.getSubroutineName() == "randomize") {

@@ -1931,9 +1931,23 @@ ir::FunctionId Lowerer::rand_solve(ir::Ref any_ref) {
     const ir::SourceLoc              l{};
     hir::Builder                     b(module_);
     const std::array<ir::Operand, 1> session{ b.load(b.local(0, u64, l), l) };
+    // Rounds until the solve does not ask for another (LRM 18.5.11).
+    // Local 2 holds the result between the rounds.
+    const auto result = [&] { return b.local(2, u64, l); };
+    b.rand_ctl(ir::RandOp::CrvRounds, session, l);
+    b.open_region();
     b.rand_ctl(ir::RandOp::CrvDescribe, session, l);
     emit_rand_all(any_ref, kRandStepSolve, b);
-    b.ret(b.convert(b.rand_query(ir::RandOp::CrvSolveAll, session, u64, l), i32, false, l), l);
+    b.assign(result(), b.rand_query(ir::RandOp::CrvSolveAll, session, u64, l), l);
+    const ir::ExtraSlice round = b.close_region();
+    b.open_region();
+    const ir::Index      again =
+      b.binary(hir::Inst::Tag::Eq, b.load(result(), l), b.constant(module_.pool.put_int(u64, 2), l), l);
+    const ir::ExtraSlice cond  = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice step = b.close_region();
+    b.loop(cond, again, round, step, /*bottom_test=*/true, l);
+    b.ret(b.convert(b.load(result(), l), i32, false, l), l);
     rand_solve_ = add_rand_glue("$rand.solve", { u64, any_ref, u64 }, b, i32);
     return *rand_solve_;
 }
@@ -2343,7 +2357,18 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 ? in_turn
                 : b.binary(hir::Inst::Tag::Bor, in_turn, step_is(hir::Inst::Tag::ULe, kRandStepStartNamed), l);
             when(here, [&] {
-                const Random random = random_variables(is_value);
+              // A class whose calls have random arguments solves in rounds, each of which
+              // describes all again; an object of a session describes once (rt_crv_solve).
+              const bool             staged = !rd.blocks.empty() && design_staged();
+              const ir::SourceLoc    at{};
+              std::optional<TempCell> result;
+              if (staged) {
+                  result = make_temp_cell(u64, "constraint_round");
+                  const std::array<ir::Operand, 1> call{ session() };
+                  b.rand_ctl(ir::RandOp::CrvRounds, call, at);
+                  b.open_region();
+              }
+              const Random random = random_variables(is_value);
                 if (actives) {
                     for (const RandProp& p : rd.props) {
                         if (!has_rand_values(p)) {
@@ -2403,6 +2428,16 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 refs   = std::move(solve.refs);
                 when(b.binary(hir::Inst::Tag::Eq, solve.ok, word(0), l),
                      [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
+                if (staged) {
+                    b.assign(result->lv(b, at), solve.ok, at);
+                    const ir::ExtraSlice round = b.close_region();
+                    b.open_region();
+                    const ir::Index      again = b.binary(hir::Inst::Tag::Eq, b.load(result->lv(b, at), at), word(2), at);
+                    const ir::ExtraSlice cond  = b.close_region();
+                    b.open_region();
+                    const ir::ExtraSlice step = b.close_region();
+                    b.loop(cond, again, round, step, /*bottom_test=*/true, at);
+                }
             });
         }
         when(step_is(hir::Inst::Tag::Eq, kRandStepSolve), one_result);

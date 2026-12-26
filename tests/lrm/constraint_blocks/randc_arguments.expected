@@ -1,0 +1,5 @@
+failures: 0
+cycle of the argument: ok
+cycle of the other: ok
+value of the other: ok
+v is not cyclic: 1

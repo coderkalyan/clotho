@@ -4,6 +4,11 @@
 
 #include <doctest/doctest.h>
 
+#include "runtime/RandcOrder.h"
+#include "runtime/Runtime.h"
+#include "runtime/RuntimeInternal.h"
+
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -44,4 +49,38 @@ TEST_CASE("libcrv solves constraints and reports that there is no solution") {
     }
     values = { crv::known(5), crv::known(0), crv::known(10) };
     CHECK(solver.solve({ &call_part, 1 }, random).status == crv::Status::NoSolution);
+}
+
+// A `randc` cycle that no constraint limits runs in the runtime, and a constrained one in
+// libcrv, under one definition (runtime/RandcOrder.h): from one state and one generator
+// both give the same ordinals and leave the same state.
+TEST_CASE("the runtime and libcrv order a randc cycle alike") {
+    for (const std::uint64_t count : { std::uint64_t{ 1 }, std::uint64_t{ 3 }, std::uint64_t{ 64 },
+                                       std::uint64_t{ 65 }, std::uint64_t{ 256 }, std::uint64_t{ 257 },
+                                       std::uint64_t{ 1000 }, std::uint64_t{ 1 } << 32 }) {
+        CAPTURE(count);
+        std::array<std::uint64_t, 4> rng{};
+        std::array<std::uint64_t, 4> other{};
+        rt_urandom_seed(rng.data(), count);
+        rt_urandom_seed(other.data(), count);
+        rt_internal::RandcState state{};
+        CrvCycleState           library{};
+        const auto              next = [](void* words) {
+            return rt_internal::xoshiro_next(static_cast<std::uint64_t*>(words));
+        };
+        for (std::uint64_t draw = 0; draw < 600; ++draw) {
+            CAPTURE(draw);
+            if (draw == 300) {
+                // Constraints narrowed the cycle meanwhile, so it starts over.
+                state.permitted = library.permitted = 7;
+            }
+            const std::uint32_t mine = rt_randc_next(
+              reinterpret_cast<std::uint64_t*>(&state), static_cast<std::uint32_t>(count - 1), rng.data());
+            REQUIRE(mine == crv_cycle_next(&library, count, next, other.data()));
+            REQUIRE(state.seed == library.seed);
+            REQUIRE(state.permitted == library.permitted);
+            REQUIRE(std::equal(state.used, state.used + 4, library.used));
+            REQUIRE(rng == other);
+        }
+    }
 }

@@ -130,7 +130,6 @@ TEST_CASE("unimplemented constraint forms are warned of, each by its own message
         CHECK(err.find(message) != std::string::npos);
         CHECK(err.find(":6:") != std::string::npos);
     };
-    refusal("x == f();", "a function call in a constraint is not supported");
     refusal("a.sum() == 1;", "an array reduction in a constraint is not supported");
     refusal("$clog2(x) == 2;", "$clog2 of a random variable in a constraint is not supported");
     refusal("x inside {q};", "a queue, dynamic array or associative array in an inside set");
@@ -492,8 +491,8 @@ TEST_CASE("an unsupported constraint stops only a call on an object of its class
             endclass
             class C;
                 rand bit [3:0] x;
-                function bit f(); return 1; endfunction
-                constraint k { x == f(); }
+                int q[$];
+                constraint k { x == q.sum(); }
             endclass
             initial begin
                 automatic C c = new();
@@ -505,7 +504,7 @@ TEST_CASE("an unsupported constraint stops only a call on an object of its class
     )");
     CHECK(test::design_exit_code(run) != 0);
     CHECK(run.out == "before\n");
-    CHECK(run.err.find("a function call in a constraint is not supported") != std::string::npos);
+    CHECK(run.err.find("an array reduction in a constraint is not supported") != std::string::npos);
 }
 
 TEST_CASE("constraint_mode() through a class scope on a replaced constraint is a run-time fatal") {
@@ -789,8 +788,8 @@ TEST_CASE("a refused constraint reached inside a stubbed method is a warning and
         module m;
             class C;
                 rand bit [3:0] x;
-                constraint k { x > f(); }
-                function bit [3:0] f(); return 4; endfunction
+                int q[$] = '{ 4 };
+                constraint k { x > q.sum(); }
             endclass
             class A;
                 virtual function void f();
@@ -802,7 +801,7 @@ TEST_CASE("a refused constraint reached inside a stubbed method is a warning and
         endmodule
     )");
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    CHECK(r.diagnostic_text().find("a function call in a constraint is not supported") != std::string::npos);
+    CHECK(r.diagnostic_text().find("an array reduction in a constraint is not supported") != std::string::npos);
 }
 
 // The remaining legal-but-unimplemented rand surface, each loud and each carrying

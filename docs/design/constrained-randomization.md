@@ -167,6 +167,26 @@ whose `rand` variables have no solution has used its value (note 159). The assig
 step takes the value from the solve, and draws only a cycle that no solve did
 (`rt_crv_cycled`).
 
+## Functions in constraints
+
+A call of a function of the design is an input of the model (18.5.11). One
+function, `check_constraint_function`, says what such a function may not do:
+`output` and `ref` arguments and changes of `rand_mode` or `constraint_mode`
+are errors, a side effect is warned of. The call is made only for a constraint
+whose block is on and whose guards without random variables hold.
+
+A random variable in an argument is chosen before the other variables of the
+constraint, so a call of `randomize()` in a design with such constraints is
+solved in rounds (`runtime/Constraints.cpp`). Each item of a block is then a
+block of the model. In each round the generated code describes the objects as
+for one solve, and also which variables each item reads and which have to be
+chosen before which (`rt_crv_reads`, `rt_crv_order`); the runtime numbers the
+rounds so that a variable is chosen in the latest one that the orders allow,
+turns on the items of the round, gives the values of the earlier rounds, and
+asks for another until the last. A call is made in the first round that has its
+arguments, and its result is kept. Nothing is stored before the last round, so
+a function reads the members with the values they had before the call.
+
 ## Constraints across objects
 
 One solve covers every object of a call (18.5.8). Nothing is stored before it:

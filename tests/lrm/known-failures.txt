@@ -1898,3 +1898,9 @@ refused "random_variables_and_randomize/cyclic_array_elements" TODO: Constraint 
 refused "random_variables_and_randomize/cyclic_array_linked" TODO: Constraint blocks
 refused "random_variables_and_randomize/cyclic_struct_member" TODO: Constraint blocks
 bug "random_variables_and_randomize/cyclic_wide_large_set" TODO: Constraint blocks
+refused "constraint_blocks/function_inline" TODO: Constraint blocks
+bug "constraint_blocks/function_wide" TODO: Constraint blocks
+bug "constraint_blocks/illegal_function_side_effect" TODO: Constraint blocks
+bug "constraint_blocks/illegal_function_side_effect_nested" TODO: Constraint blocks
+bug "constraint_blocks/illegal_function_state" TODO: Constraint blocks
+refused "constraint_blocks/randc_array" #139 `randc` on an array property

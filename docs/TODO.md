@@ -360,8 +360,9 @@ milestones its shapes fall in:
   an integral property, a fixed array or an unpacked structure of them, each element and
   member with its own mode.
   - [ ] **Constraint blocks** — array
-    reductions, function calls, and dynamic-array or over-64-bit variables. `randc`
-    arrays and structure members.
+    reductions, and dynamic-array, over-64-bit or array `randc` variables.
+  - [ ] **Functions in constraints** — a random argument in an inline block or in
+    `std::randomize`, and an error for side effects, once the maintainer decides.
   - [ ] **Constraints across objects** — a handle that a random variable selects in a
     constraint.
   - [ ] **`rand` dynamic arrays, queues and associative arrays** — not accepted as random
