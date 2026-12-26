@@ -51,9 +51,9 @@ pub(crate) enum FirstStep {
     None,
     /// The distribution of a constraint that is taken first and alone.
     Items(ConstraintId, Vec<ItemStep>),
-    /// Linked distributions, those of these constraints: their table, `None` if they
-    /// are taken one after the other, and the work it took.
-    Table(Box<[ConstraintId]>, Option<Table>, u64),
+    /// Linked distributions, those of these constraints: what fitting their table
+    /// gave, and the work it took.
+    Table(Box<[ConstraintId]>, Result<Table, bool>, u64),
     /// A step without distributions: its plan, and the split if the plan hits too
     /// rarely.
     Plan(Box<Plan>, Option<Box<Split>>),

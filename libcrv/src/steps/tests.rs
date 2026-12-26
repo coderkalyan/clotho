@@ -1504,3 +1504,45 @@ fn a_condition_drawn_before_a_late_bound_is_kept() {
     ];
     check_probabilities(m, &[0, 1], &expected);
 }
+
+/// Two distributions that cannot both have their weights are marked as approximate
+/// in either order: `x dist {0 := 1, 1 := 3}; x dist {[0:1] := 3}`.
+#[test]
+fn weights_that_no_table_meets_are_marked_in_either_order() {
+    for swapped in [false, true] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let x = m.variable(width(1)).expr();
+        let (zero, one) = (number(&mut m, 1, 0), number(&mut m, 1, 1));
+        let three = number(&mut m, 4, 3);
+        let skewed = one_to_three(&mut m);
+        let even = [DistItem {
+            range: DistRange::Values {
+                low: zero,
+                high: one,
+            },
+            weight: three,
+            per: Per::Value,
+        }];
+        let (first, second): (&[DistItem], &[DistItem]) = match swapped {
+            true => (&even, &skewed),
+            false => (&skewed, &even),
+        };
+        m.dist(block, None, x, first);
+        m.dist(block, None, x, second);
+        let model = m.finish();
+        let (values, enabled) = call(&model);
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let mut solver = One::new(model);
+        let mut generator = SplitMix64(3);
+        let mut random = move || generator.next();
+        for _ in 0..50 {
+            let solution = solver.solve(request, &mut random);
+            let solution = solution.expect("no error").expect("a solution");
+            assert!(solution.approximate.any(), "swapped {swapped}");
+        }
+    }
+}
