@@ -1548,7 +1548,7 @@ struct PcaTargets {
 };
 
 // Walks the elaborated AST of one top module into an ir::Module.
-class Lowerer {
+class Lowerer : public hir::Storage {
 public:
     // `tick_fs` is the femtoseconds-per-wheel-tick (design-wide smallest time
     // unit), or 0 when no design unit set a timescale (unitless ticks).
@@ -2209,13 +2209,6 @@ private:
     // Stops the compilation when `lhs` is rooted at a force / procedural `assign` target.
     void reject_timed_force_write(const Expression& lhs);
 
-    void emit_struct_store(ir::Place         lhs_base,
-                           ir::Ref           sty,
-                           const Expression& rhs,
-                           hir::Builder&     b,
-                           ir::SourceLoc     l,
-                           WriteWhen         when = {});
-
     static bool struct_has_field_defaults(const slang::ast::Type& t);
 
     void emit_struct_field_defaults(ir::Place               lhs,
@@ -2228,15 +2221,19 @@ private:
 
     void emit_field_defaults(ir::Place lv, const slang::ast::Type& sv_type, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_string_literal_array_store(ir::Place        lhs,
-                                         ir::Ref          type,
-                                         const ir::Type&  t,
-                                         std::string_view text,
-                                         hir::Builder&    b,
-                                         ir::SourceLoc    l,
-                                         WriteWhen        when = {});
-
     void emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Index lower_value(const Expression& expr, hir::Builder& b, WriteWhen when = {});
+
+    ir::Index lower_pattern_value(const Expression& expr, hir::Builder& b, WriteWhen when);
+
+    ir::Index lower_container_value(const Expression& expr, hir::Builder& b, WriteWhen when);
+
+    ir::Place hold_value(ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
+
+    void store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
+
+    ir::Index lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when, bool value_used);
 
     void emit_agg_store(ir::Place         lhs,
                         ir::Ref           type,
@@ -2288,15 +2285,9 @@ private:
                                   std::span<const Expression* const> elems,
                                   uint32_t                           reps,
                                   hir::Builder&                      b,
-                                  ir::SourceLoc                      l,
-                                  WriteWhen                          when);
+                                  ir::SourceLoc                      l);
 
-    void emit_assoc_literal_init(ir::Place         lhs,
-                                 ir::Ref           type,
-                                 const Expression& rhs,
-                                 hir::Builder&     b,
-                                 ir::SourceLoc     l,
-                                 WriteWhen         when = {});
+    void emit_assoc_literal_init(ir::Place lhs, ir::Ref type, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_assoc_value(const Expression& e, const slang::ast::Type& elem, hir::Builder& b, ir::SourceLoc l);
 
@@ -2309,12 +2300,7 @@ private:
                        ir::SourceLoc l,
                        WriteWhen     when = {});
 
-    void emit_handle_member_copy(ir::Place         lhs,
-                                 const Expression& rhs,
-                                 ir::Ref           type,
-                                 hir::Builder&     b,
-                                 ir::SourceLoc     l,
-                                 WriteWhen         when);
+    void emit_handle_member_copy(ir::Place lhs, const Expression& rhs, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
     static bool is_whole_array_lvalue(const Expression& e);
 
@@ -2801,7 +2787,7 @@ private:
 
     void check_mos_switch_strength(const PrimitiveInstanceSymbol& gi, const Expression& out_left);
 
-    void store_every_element(ir::Place lv, ir::Ref ty, ir::Index val, hir::Builder& b, ir::SourceLoc l);
+    ir::Index every_element(ir::Ref ty, ir::Index val, hir::Builder& b, ir::SourceLoc l);
 
     // -- Processes --
 
@@ -3011,7 +2997,7 @@ private:
                 }
             }
         }
-        hir::Builder    rb(module_);
+        hir::Builder    rb(module_, this);
         const ir::Index pred = pred_fn(rb);
         rb.open_region();
         const ir::Place dst   = rb.signal(v, l);
@@ -4273,12 +4259,13 @@ private:
         uint32_t   local    = 0;
         ir::Signal sig{};
 
-        ir::Place lv(hir::Builder& b, ir::SourceLoc l) const {
+        template<class Builder>
+        ir::Place lv(Builder& b, ir::SourceLoc l) const {
             return is_local ? b.local(local, type, l) : b.signal(sig, l);
         }
     };
 
-    TempCell make_temp_cell(ir::Ref type, std::string_view role);
+    TempCell make_temp_cell(ir::Ref type, std::string_view role, bool force_agg = false);
 
     // What the park of a wait takes from the test before it (plan_park_reads).
     struct ParkRead {
@@ -5174,7 +5161,9 @@ private:
 
     void check_nba_target(const Expression& lhs);
 
-    ir::Operand lower_assign(const AssignmentExpression& a, hir::Builder& b);
+    // `value_used` says that the caller reads the value of an unpacked struct or array
+    // assignment.
+    ir::Operand lower_assign(const AssignmentExpression& a, hir::Builder& b, bool value_used = false);
 
     void emit_dyn_array_new_expr(ir::Place                             dst,
                                  const slang::ast::NewArrayExpression& na,
@@ -5851,27 +5840,9 @@ private:
 
     ir::Place lower_array_operand(const Expression& e, hir::Builder& b);
 
-    ir::Place array_rvalue_lvalue(const Expression&       src,
-                                  const slang::ast::Type& dst,
-                                  ir::Ref                 ty,
-                                  hir::Builder&           b,
-                                  ir::SourceLoc           l);
-
-    // Whether `src` is a call whose result a copy into an array of type `dst` can read as it
-    // is. A system call's result arrives with any cast stripped, and `q.find` returns a queue.
-    static bool is_array_call(const Expression& src, const slang::ast::Type& dst);
-
-    static bool is_array_lvalue_shape(const Expression& e);
-
     static bool selects_property(const Expression& e);
 
     bool may_share_storage(const Expression& a, const Expression& b);
-
-    ir::Place array_copy_source(const Expression& dst,
-                                const Expression& src,
-                                ir::Ref           ty,
-                                hir::Builder&     b,
-                                ir::SourceLoc     l);
 
     ir::Place lower_packed_element_lvalue(const ElementSelectExpression& es,
                                           ir::Place                      base,
@@ -7122,6 +7093,9 @@ private:
     ir::Place make_arg_temp(ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
     ir::Place make_canonical_agg_temp(ir::Ref type, hir::Builder& b, ir::SourceLoc l);
+
+    // What hir::Builder::finish() needs of the body being lowered.
+    ir::Place temporary(ir::Ref type, ir::Builder& mir, ir::SourceLoc loc) override;
 
     ir::Module& module_;
     // Scope tree of the top instance this Lowerer walks, handed to the module in

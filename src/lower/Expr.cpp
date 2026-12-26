@@ -1643,10 +1643,8 @@ void Lowerer::guard_indexed_array_slice(const RangeSelectExpression& rs) {
 // type, as a constant index: position 0 is the array's own left bound, walking
 // toward its right bound for either endianness.
 ir::Index Lowerer::elem_coord_const(const ir::Type& t, uint32_t pos, hir::Builder& b, ir::SourceLoc l) {
-    const int32_t coord = t.left <= t.right ? static_cast<int32_t>(t.left) + static_cast<int32_t>(pos)
-                                            : static_cast<int32_t>(t.left) - static_cast<int32_t>(pos);
-    return b.constant(
-      module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
+    const int64_t index = ir::types::array_index(t, pos);
+    return b.constant(module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(index)), l);
 }
 
 // Copy between a positional array slice `rs` (see is_positional_array_slice)
@@ -1785,48 +1783,6 @@ ir::Place Lowerer::lower_array_operand(const Expression& e, hir::Builder& b) {
     return lower_lvalue(e, b, Access::Read);
 }
 
-// Any supported unpacked-array rvalue as an array lvalue of type `ty`, for a
-// consumer that can only read through an anchored array (the indexed-slice
-// write path). An lvalue shape passes straight through; a `'{...}` pattern, a
-// string literal, a call result, or an indexed slice is staged in a temp of
-// `ty`. The staging stores are always BLOCKING: the temp is a private cell
-// holding the value as evaluated now, and it is the copy OUT of it that the
-// caller may defer (LRM 10.4.2 evaluates a nonblocking RHS at execution time).
-ir::Place Lowerer::array_rvalue_lvalue(const Expression&       src,
-                                       const slang::ast::Type& dst,
-                                       ir::Ref                 ty,
-                                       hir::Builder&           b,
-                                       ir::SourceLoc           l) {
-    if (is_positional_array_slice(src)) {
-        return materialize_indexed_slice(src.as<RangeSelectExpression>(), b, l);
-    }
-    if (is_whole_array_lvalue(src) || (src.kind == ExpressionKind::RangeSelect && is_unpacked_array(src))) {
-        return lower_lvalue(src, b, Access::Read);
-    }
-    if (as_assignment_pattern(src) != nullptr || src.kind == ExpressionKind::StringLiteral) {
-        const ir::Place temp = make_canonical_agg_temp(ty, b, l);
-        emit_agg_store(temp, ty, src, b, l);
-        return temp;
-    }
-    if (is_array_call(src, dst)) {
-        return lower_call_place(src.as<CallExpression>(), b);
-    }
-    // TODO: a concatenation / streaming rvalue as an array slice source (the
-    // same by-value array read gap the general rvalue path has).
-    unsupported("unsupported source for an unpacked-array slice assignment");
-}
-
-bool Lowerer::is_array_call(const Expression& src, const slang::ast::Type& dst) {
-    return src.kind == ExpressionKind::Call &&
-           (!src.as<CallExpression>().isSystemCall() || src.type->isEquivalent(dst));
-}
-
-// Whether an expression is an unpacked-array lvalue shape a copy can read
-// directly: a whole array (variable / member / element) or any slice of one.
-bool Lowerer::is_array_lvalue_shape(const Expression& e) {
-    return is_whole_array_lvalue(e) || (e.kind == ExpressionKind::RangeSelect && is_unpacked_array(e));
-}
-
 // Whether `e` selects a class property, which two different handles can both reach.
 bool Lowerer::selects_property(const Expression& e) {
     switch (e.kind) {
@@ -1871,26 +1827,6 @@ bool Lowerer::may_share_storage(const Expression& a, const Expression& b) {
     const bool x_port = x.getFirstPortBackref() != nullptr;
     const bool y_port = y.getFirstPortBackref() != nullptr;
     return (x_port || y_port) && !(x_port != y_port && x.getParentScope() == y.getParentScope());
-}
-
-// The source of a whole-array / slice copy into `dst`, as an array lvalue of
-// `ty`: an overlapping lvalue source is staged in a temp first, everything else
-// (a `'{...}` pattern, a call result, an indexed slice) is already a private
-// temp built by array_rvalue_lvalue.
-ir::Place Lowerer::array_copy_source(const Expression& dst,
-                                     const Expression& src,
-                                     ir::Ref           ty,
-                                     hir::Builder&     b,
-                                     ir::SourceLoc     l) {
-    const ir::Place lv = array_rvalue_lvalue(src, *dst.type, ty, b, l);
-    // An element-wise copy between storage that overlaps could read what it has written,
-    // and LRM 10.4.1 takes the right-hand side first: `a[1:3] = a[0:2]`.
-    if (is_positional_array_slice(src) || !is_array_lvalue_shape(src) || !may_share_storage(dst, src)) {
-        return lv;
-    }
-    const ir::Place temp = make_canonical_agg_temp(ty, b, l);
-    emit_agg_copy(temp, lv, ty, b, l);
-    return temp;
 }
 
 // Lower an element select on a packed place. A 1-bit

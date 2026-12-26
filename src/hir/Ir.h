@@ -19,6 +19,15 @@ namespace ty = ir::ty;
 // When the update of an `assign` happens: at once (LRM 10.4.1) or in the NBA region (10.4.2).
 enum class When : uint32_t { Now, Nonblocking };
 
+// The record of `make`.
+struct MakeInfo {
+    // The values of the members in declaration order, or of the elements from the left bound.
+    ir::ExtraRun<ir::Index> values;
+    ir::Ref                 type;
+
+    static constexpr auto fields = std::tuple{ &MakeInfo::values, &MakeInfo::type };
+};
+
 #define CLOTHO_OWN_OPCODES "hir/HirOpcodes.def"
 #include "ir/OpcodeSet.inc"
 #undef CLOTHO_OWN_OPCODES

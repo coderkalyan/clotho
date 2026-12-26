@@ -1093,7 +1093,7 @@ void Lowerer::store_driver_slot(ir::Signal        net,
         }
         const slang::SVInt seed = parts.size() == 1 ? parts.front() : slang::SVInt::concat(parts);
         if (!preinit_) {
-            preinit_.emplace(module_);
+            preinit_.emplace(module_, this);
         }
         hir::Builder& pb = *preinit_;
         pb.assign(pb.signal(slot, l), pb.constant(svint_to_ref(seed, make_int_type(net_w, true)), l), l);
@@ -1118,41 +1118,14 @@ void Lowerer::emit_resolved_driver(ir::Signal                  net,
     add_continuous_process(continuous_events(a), l, b);
 }
 
-// Store `val` into `lv` of type `ty`: one store for a packed value, and for a fixed
-// unpacked array a loop per dimension over its declared range (ascending or
-// descending as declared) that stores into every leaf element. `val` is the value
-// of one leaf element. A loop, not a store per element, so the code does not grow
-// with the array: a 64K-element array took seconds to lower unrolled.
-void Lowerer::store_every_element(ir::Place lv, ir::Ref ty, ir::Index val, hir::Builder& b, ir::SourceLoc l) {
-    const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
+// The value of type `ty` all of whose leaf elements are `val`, the value of one: `val`
+// itself for a packed type, else a `fill` per array dimension.
+ir::Index Lowerer::every_element(ir::Ref ty, ir::Index val, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Type& t = ir::types::type_of(module_.pool, ty);
     if (t.kind != ir::Type::Kind::UnpackedArray) {
-        b.assign(lv, val, l);
-        return;
+        return val;
     }
-    const ir::Ref  i32       = make_int_type(32, false);
-    const bool     ascending = t.left <= t.right;
-    const TempCell iter      = make_temp_cell(i32, "net_fill");
-    b.assign(iter.lv(b, l), iconst(i32, t.left, b, l), l);
-
-    b.open_region();
-    const ir::Index cur = b.load(iter.lv(b, l), l);
-    const ir::Index pred =
-      b.binary(ascending ? hir::Inst::Tag::SLe : hir::Inst::Tag::SGe, cur, iconst(i32, t.right, b, l), l);
-    const ir::ExtraSlice cond = b.close_region();
-
-    b.open_region();
-    const ir::Place el = b.elem_select(lv, b.load(iter.lv(b, l), l), ty, l);
-    store_every_element(el, t.element, val, b, l);
-    const ir::ExtraSlice body = b.close_region();
-
-    b.open_region();
-    const ir::Index step_cur = b.load(iter.lv(b, l), l);
-    const ir::Index next =
-      b.binary(ascending ? hir::Inst::Tag::Add : hir::Inst::Tag::Sub, step_cur, iconst(i32, 1, b, l), l);
-    b.assign(iter.lv(b, l), next, l);
-    const ir::ExtraSlice step = b.close_region();
-
-    b.loop(cond, pred, body, step, /*bottom_test=*/false, l);
+    return b.fill(every_element(t.element, val, b, l), ty, l);
 }
 
 // Resolve every resolved net's driver slots at once (WireRes / WandRes / WorRes /
@@ -1220,7 +1193,7 @@ void Lowerer::emit_wire_resolvers() {
 
         const uint32_t net_w = module_.pool.layout(module_.signal(net).type).width;
 
-        hir::Builder b(module_);
+        hir::Builder b(module_, this);
         // Fold the driver slots (a driverless tri0/tri1 net seeds all-Z, so
         // the pull sees only Z and fills the whole net with its pull value).
         ir::Index acc           = ir::kNoIndex;
@@ -1322,7 +1295,7 @@ void Lowerer::emit_wire_resolvers() {
             if (!stored) {
                 b.assign(cell(), value, l);
             } else if (pi != net_pull_.end()) {
-                store_every_element(cell(), net_ty, acc, b, l);
+                b.assign(cell(), every_element(net_ty, acc, b, l), l);
             } else {
                 b.agg_copy(cell(), b.signal(driven->second, l), net_ty, l);
             }
@@ -1353,7 +1326,7 @@ void Lowerer::emit_wire_resolvers() {
             // An unpacked array net reaches here only when nothing drives it (a
             // driver's slot is refused for one), and the pull, or the z, of a
             // driverless net lands in every element alike.
-            store_every_element(b.signal(net, l), net_ty, acc, b, l);
+            b.assign(b.signal(net, l), every_element(net_ty, acc, b, l), l);
         }
 
         std::vector<ir::WaitEvent> wait_events;
@@ -1422,10 +1395,10 @@ void Lowerer::emit_wire_resolvers() {
                             .return_type = module_.pool.void_type,
                             .param_types = {},
                             .arg_dirs    = {},
-                            .local_types = next ? std::vector<ir::Ref>{} : std::vector<ir::Ref>{ net_ty },
                             .is_task     = false,
-                            .ir          = b.finish() });
-            hir::Builder pb(module_);
+                            .ir          = b.finish(),
+                            .local_types = next ? std::vector<ir::Ref>{} : std::vector<ir::Ref>{ net_ty } });
+            hir::Builder pb(module_, this);
             pb.call(fid, {}, l);
             body = pb.finish();
         }
@@ -1481,7 +1454,7 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
         return;
     }
 
-    hir::Builder        b(module_);
+    hir::Builder        b(module_, this);
     const ir::SourceLoc l = to_source_loc(sym.location);
     if (const std::optional<ir::Signal> net = driver_net_of(left)) {
         // Multiply-driven net: this driver stages its value into its own
@@ -2083,7 +2056,7 @@ void Lowerer::add_net_force_reeval(const AssignmentExpression& a,
                                    const NetForceSite&         site,
                                    uint32_t                    id,
                                    ir::SourceLoc               l) {
-    hir::Builder  rb(module_);
+    hir::Builder  rb(module_, this);
     const ir::Ref i32   = make_int_type(32, false);
     const auto    first = static_cast<uint32_t>(site.bits.lo - leaf.lo);
     const auto    count = static_cast<uint32_t>(site.bits.width);
@@ -2590,7 +2563,7 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         // A whole unpacked-struct / aggregate net initializer is a whole-object
         // continuous copy (one process on the source's sensitivity), the same
         // as a bare `assign n = ...` on a struct.
-        hir::Builder        ab(module_);
+        hir::Builder        ab(module_, this);
         const ir::SourceLoc al = loc(*init);
         emit_agg_store(value_lvalue(ns, ab, al), lower_type(ns.getType()), *init, ab, al);
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), ab);
@@ -2610,7 +2583,7 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         unsupported("net declaration assignment rise/fall/turn-off delays (wire #(a,b,c) w = ...) "
                     "are not supported");
     }
-    hir::Builder        b(module_);
+    hir::Builder        b(module_, this);
     const ir::SourceLoc l = loc(*init);
     if (resolved) {
         // A net-declaration assignment is a whole-net driver: stage the
@@ -2859,7 +2832,7 @@ Lowerer::GateInput Lowerer::lower_gate_input(const Expression& e, std::string_vi
     info.type            = module_.pool.logic_type;
     const ir::Signal tmp = module_.add_signal(std::move(info));
 
-    hir::Builder        b(module_);
+    hir::Builder        b(module_, this);
     const ir::SourceLoc l   = loc(e);
     const ir::Place     dst = b.signal(tmp, l);
     const ir::Index     rhs = b.convert(lower_expr(e, b), module_.pool.logic_type, false, l);
@@ -3019,7 +2992,7 @@ void Lowerer::emit_pull_driver(
     const uint32_t   w   = module_.pool.layout(module_.signal(net).type).width;
     // (highz0, level1) for a pull up, (level0, highz1) for a pull down.
     const uint16_t   strength = up ? static_cast<uint16_t>(level) : static_cast<uint16_t>(level << 8);
-    hir::Builder     b(module_);
+    hir::Builder     b(module_, this);
     ir::Signal       slot;
     ir::Index        val;
     if (part == nullptr) {
@@ -3120,7 +3093,7 @@ void Lowerer::lower_cmos_switch(const PrimitiveInstanceSymbol& gi) {
     // device (confirmed against iverilog 13: `cmos #5` and `nmos #5` + `pmos #5`
     // produce identical waveforms).
     const auto emit_half = [&](TriGate tg, const GateInput& ctrl) {
-        hir::Builder               b(module_);
+        hir::Builder               b(module_, this);
         std::vector<ir::WaitEvent> wait_events;
         const ir::Index            folded = gate_tristate_value(tg, data, ctrl, wait_events, b, l, /*pass_z=*/true);
         const ir::Index            val    = gate_output_value(left, folded, b, l);
@@ -3453,7 +3426,7 @@ void Lowerer::lower_gate(const PrimitiveInstanceSymbol& gi) {
         // Fold the gate value into this output's own builder / process (a
         // tri-state gate drives Z, so it never forces z to x like the
         // combinational fold does).
-        hir::Builder               b(module_);
+        hir::Builder               b(module_, this);
         std::vector<ir::WaitEvent> wait_events;
         const ir::Index            folded =
           mos   ? gate_tristate_value(*mos, inputs[0], inputs[1], wait_events, b, loc, /*pass_z=*/true)

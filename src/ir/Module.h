@@ -748,9 +748,6 @@ struct Function {
     // formal is non-In (tasks always, and a function with a ref formal); empty for
     // a plain all-input function.
     std::vector<ArgDir> arg_dirs;
-    // Storage type of every frame local, indexed by the Local handle's index:
-    // the parameter copies, the return variable, and body-local declarations.
-    std::vector<Ref> local_types;
     // As Process's, for a body the runtime runs with no thread of its own ($strobe and
     // $monitor arguments). Any other function runs on its caller's: Allowed.
     CallerKind caller_kind  = CallerKind::Allowed;
@@ -840,6 +837,11 @@ struct Function {
     std::string unit_key;
     // The lowered body.
     Ir ir;
+    // Storage type of every frame local, indexed by the Local handle's index:
+    // the parameter copies, the return variable, body-local declarations and
+    // temporaries. It follows `ir` so that an initializer takes it after the
+    // body is built, which adds temporaries to it (hir::Builder::finish()).
+    std::vector<Ref> local_types;
 
     bool operator==(const Function&) const = default;
 };
@@ -1526,10 +1528,53 @@ private:
     uint32_t next_scope_id_ = 0;
 };
 
-// The type of the storage that the lvalue `lv` of `body` names, bit and part selects aside;
-// for a slice, of the array it is cut from. It comes from the variable, not from a type an
-// instruction names, except in an object, whose class names it. Invalid if `lv` is no place.
-// `fn` is the function `body` belongs to, or null.
-Ref place_type(const Module& m, const Function* fn, const Ir& body, Index lv);
+// The type of the storage that the lvalue `lv` of `body` names, bit and part selects aside.
+// It comes from the variable, not from a type an instruction names, except in an object,
+// whose class names it, and in a slice, which has a type of its own. Invalid if `lv` is no
+// place. `fn` is the function `body` belongs to; without one a local has the type its
+// instruction names. `Body` is an Ir, or the Builder of one.
+template<class Body>
+Ref place_type(const Module& m, const Function* fn, const Body& body, Index lv) {
+    using Tag           = std::remove_cvref_t<decltype(body.tag(lv))>;
+    const auto& p       = body.payload(lv);
+    const auto  element = [&](Index container) {
+        return types::type_of(m.pool, place_type(m, fn, body, container)).element;
+    };
+    switch (body.tag(lv)) {
+        case Tag::Signal:
+            return m.signal(p.signal).type;
+        case Tag::Local:
+            return fn != nullptr ? fn->local_types[p.local.index] : p.local.type;
+        case Tag::IfaceSignal:
+            return m.signal(body.template extra_data<IfaceMember>(p.op_extra.extra).signal).type;
+        case Tag::Call:
+            return m.function(body.template extra_data<CallInfo>(p.extra).func).return_type;
+        case Tag::CallVirtual:
+            return m.function(body.template extra_data<VirtualCallInfo>(p.extra).func).return_type;
+        case Tag::HandleDeref:
+            return p.op_type.type;
+        case Tag::MemberSelect: {
+            const Type& t = types::type_of(m.pool, place_type(m, fn, body, p.op_extra.op));
+            const auto  i = body.template extra_data<MemberSelect>(p.op_extra.extra).field_index;
+            return m.pool.struct_fields(t.fields_id)[i].type;
+        }
+        case Tag::ElemSelect:
+        case Tag::AssocSelect:
+            return element(p.op_extra.op);
+        case Tag::AssocDefault:
+        case Tag::QueuePopBack:
+        case Tag::QueuePopFront:
+            return element(p.op_type.op);
+        case Tag::ArrSlice:
+            return body.template extra_data<ArrSlice>(p.op_extra.extra).slice_type;
+        case Tag::BitSelect:
+            return place_type(m, fn, body, p.binary.l);
+        case Tag::PartSelect:
+        case Tag::DynPartSelect:
+            return place_type(m, fn, body, p.op_extra.op);
+        default:
+            return Ref::Invalid;
+    }
+}
 
 } // namespace clotho::ir

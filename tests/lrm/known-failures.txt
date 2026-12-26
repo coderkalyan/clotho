@@ -113,7 +113,6 @@ bug "continuous_assignments/illegal_mixed_concat" #504 illegal code accepted
 bug "continuous_assignments/illegal_variable_strength" #504 illegal code accepted
 bug "continuous_assignments/nettype_whole" #383 legal code rejected, and TODO: User-defined nettypes
 bug "continuous_assignments/strength_vector_supply" #501 the strength is not ignored
-bug "nonblocking_assignments/blocking_pattern_swap" #489 the new values are read
 bug "nonblocking_assignments/nba_every_update_performed" #344 only the last update of a time step is seen
 bug "procedural_continuous_assignments/assign_struct_member" #494 legal code rejected
 bug "procedural_continuous_assignments/force_array_element" #494 legal target rejected
@@ -486,21 +485,20 @@ bug "assignment_patterns/dynamic_default_only" #383 legal code rejected
 bug "assignment_patterns/dynamic_index_keys" #383 legal code rejected
 bug "assignment_patterns/illegal_empty_pattern" #504 illegal code accepted
 bug "assignment_patterns/illegal_lhs_typed_width" #504 illegal code accepted
-bug "assignment_patterns/lhs_array" #776 a pattern target that is also the source reads elements already written
+bug "assignment_patterns/replication_struct_conversion" #1027 a replicated item takes the type of the first member it gives a value to
 bug "assignment_patterns/queue_replication_zero" #383 legal code rejected, and #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_replication" #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_self_reference" #749 assigning a replication pattern to a queue ignores the count
-bug "assignment_patterns/self_reference" #489 the new values are read
 bug "type_compatibility_and_casting/bitstream_from_class" #757 a bit-stream cast of a class handle does not read the object
 bug "type_compatibility_and_casting/bitstream_from_this" #757 a bit-stream cast of a class handle does not read the object
 bug "type_compatibility_and_casting/bitstream_dynamic_elements" #744 a bit-stream cast between two aggregate types is refused or crashes
-bug "type_compatibility_and_casting/bitstream_nested" #744 a bit-stream cast between two aggregate types is refused or crashes
-bug "type_compatibility_and_casting/bitstream_greedy" #744 a bit-stream cast between two aggregate types is refused or crashes
+refused "type_compatibility_and_casting/bitstream_nested" #744 a bit-stream cast between two aggregate types is refused or crashes
+refused "type_compatibility_and_casting/bitstream_greedy" #744 a bit-stream cast between two aggregate types is refused or crashes
 bug "type_compatibility_and_casting/bitstream_from_null" #757 a bit-stream cast of a class handle does not read the object
 bug "type_compatibility_and_casting/chandle_event" #504 illegal code accepted
 bug "type_compatibility_and_casting/chandle_not" #504 illegal code accepted
 bug "type_compatibility_and_casting/match_packed_shape" #759 `type(logic)` and `type(logic [0:0])` compare equal
-bug "type_compatibility_and_casting/bitstream_wide" #744 a bit-stream cast between two aggregate types is refused or crashes
+refused "type_compatibility_and_casting/bitstream_wide" #744 a bit-stream cast between two aggregate types is refused or crashes
 bug "type_compatibility_and_casting/type_dynamic_element" #504 illegal code accepted
 bug "tasks_and_arguments/ref_nonexistent_fixed" #225 member initializers ignored in array elements
 bug "dynamic_arrays/new_size_real" #383 legal code rejected
@@ -721,7 +719,6 @@ refused "set_membership_and_streaming/stream_with_unpack_resizes" TODO: Bit-leve
 refused "assignment_operators/legal_constraint" TODO: Constraint solver and the random-variable model: Constraint blocks
 refused "assignment_operators/target_dynamic_elements" #164 `$+1` as an index
 refused "assignment_operators/value_queue" #343 the inner assignment is dropped
-refused "assignment_operators/value_struct" #343 the inner assignment is dropped
 refused "set_membership_and_streaming/inside_queue_of_arrays" TODO: By-value aggregate and container values: `inside` set member that is a container with non-singular elements
 refused "set_membership_and_streaming/stream_dynamic_target_partial" TODO: Bit-level stream buffer: Width not a multiple of the destination granule
 refused "set_membership_and_streaming/stream_queue_from_itself_reversed" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
@@ -1764,12 +1761,10 @@ refused "unions_and_pattern_matching/unpacked_members" TODO: Unpacked union with
 refused "unions_and_pattern_matching/unpacked_tagged_nested" TODO: Non-integral member of an unpacked tagged union
 refused "assignment_patterns/ctx_dynamic_argument" TODO: Assignment pattern as a queue or dynamic-array actual or return value
 refused "assignment_patterns/ctx_inout_argument" #747 an assignment pattern target is refused outside an assignment
-refused "assignment_patterns/ctx_mintypmax" #743 a mintypmax expression of an unpacked array or struct is refused
 refused "assignment_patterns/ctx_output_port" #747 an assignment pattern target is refused outside an assignment
 refused "assignment_patterns/ctx_return" TODO: Assignment pattern as a queue or dynamic-array actual or return value
 refused "assignment_patterns/illegal_inout_port" #504 illegal code accepted
 refused "assignment_patterns/lhs_queue_source" #349 an assignment pattern cannot be assigned from a queue or dynamic array, and TODO: Assignment-pattern lvalue over a container, handle or non-variable source
-refused "assignment_patterns/lhs_typed" TODO: Assignment-pattern lvalue over a container, handle or non-variable source
 refused "type_compatibility_and_casting/bitstream_dynamic" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: Bit-stream casting
 refused "type_compatibility_and_casting/bitstream_descending" #744 a cast between a packed value and an unpacked array is refused
 refused "type_compatibility_and_casting/bitstream_assoc" TODO: Bit-stream casting
@@ -1803,19 +1798,12 @@ refused "array_assignment_and_arguments/assign_wakes_dynamic" #724 a concatenati
 refused "array_assignment_and_arguments/cast_packed_unpacked" #744 a cast between a packed value and an unpacked array is refused
 refused "array_assignment_and_arguments/concat_assoc_item" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/concat_bounded_queue" TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_cast" TODO: Whole-array or slice assignment from a concatenation or streaming result
 refused "array_assignment_and_arguments/concat_conditional" TODO: ?: over a queue, dynamic array or associative array, or a fixed array of them
-refused "array_assignment_and_arguments/concat_context" TODO: Whole-array or slice assignment from a concatenation or streaming result
-refused "array_assignment_and_arguments/concat_continuous" TODO: Whole-array or slice assignment from a concatenation or streaming result
 refused "array_assignment_and_arguments/concat_element_convert" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/concat_empty_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value
-refused "array_assignment_and_arguments/concat_enum_items" TODO: Whole-array or slice assignment from a concatenation or streaming result
-refused "array_assignment_and_arguments/concat_fixed_target" TODO: Whole-array or slice assignment from a concatenation or streaming result
 refused "array_assignment_and_arguments/concat_item_order" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/concat_null" TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_pattern_expression" TODO: Whole-array or slice assignment from a concatenation or streaming result
 refused "array_assignment_and_arguments/concat_self_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_self_fixed" TODO: Whole-array or slice assignment from a concatenation or streaming result
 refused "array_assignment_and_arguments/concat_size_mismatch" TODO: Whole-array or slice assignment from a concatenation or streaming result
 refused "array_assignment_and_arguments/concat_string_slices" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/concat_struct_items" TODO: Dynamic or unpacked array spliced into a queue concatenation

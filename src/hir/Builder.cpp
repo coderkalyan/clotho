@@ -11,6 +11,7 @@
 #include <ankerl/unordered_dense.h>
 
 #include "ir/BuilderImpl.h"
+#include "ir/TypeModel.h"
 
 template class clotho::ir::BasicBuilder<clotho::hir::Inst>;
 
@@ -26,7 +27,15 @@ inline constexpr size_t kSharedOpcodes = 0
 
 // finish() gives every shared instruction the MIR opcode of the same number, and expresses
 // `assign` and `assign_nb`, the opcodes only HIR has, in MIR's.
-static_assert(std::size(opcode_table) == kSharedOpcodes + 2, "an opcode only HIR has needs a conversion");
+static_assert(std::size(opcode_table) == kSharedOpcodes + 4, "an opcode only HIR has needs a conversion");
+
+// The most leaf elements an array has for a write of each to be an instruction of its own,
+// which the analyses of MIR see; a larger one is written by a loop. A store costs a fraction
+// of an instruction at run time and the loop about ten per element, but the compile time of
+// stores grows faster than the array: measured with a fill in a process, by a blocking and by
+// a nonblocking assignment, the stores of 64 elements add about a quarter to the compile time
+// of a ten-line design and those of 256 more than double it.
+inline constexpr uint32_t kMaxElementStores = 64;
 
 // One value says that a record names no instruction, whatever the member.
 static_assert(ir::kNoWaitHandle == ir::kNoIndex && ir::kNoFormatValue == ir::kNoIndex);
@@ -37,15 +46,32 @@ template<class T>
 concept NamesNoInstruction = (std::is_enum_v<T> && !std::is_same_v<T, ir::Index>) || std::is_integral_v<T> ||
                              std::is_same_v<T, ir::LayoutSignal> || std::is_same_v<T, ir::TickScale>;
 
+// Whether executing `tag` can change storage that a value was loaded from. A pure instruction
+// cannot, and neither can a load or one that only names a place.
+bool may_write(Inst::Tag tag) {
+    switch (tag) {
+        case Inst::Tag::Load:
+        case Inst::Tag::MemberSelect:
+        case Inst::Tag::IfaceSignal:
+        case Inst::Tag::HandleDeref:
+        case Inst::Tag::AssocSelect:
+        case Inst::Tag::AssocDefault:
+            return false;
+        default:
+            return !ir::tag_info(tag).pure;
+    }
+}
+
 // Converts the instruction indices an HIR body holds to those of its MIR body, whose extra
 // table starts as a copy of the HIR one. It reads the HIR table and writes the MIR one, so
 // a word two records view is converted once however often it is visited.
 class Conversion {
 public:
-    Conversion(std::span<const uint32_t> from, std::vector<uint32_t>& to, size_t insts)
+    // `count` is the number of HIR instructions.
+    Conversion(std::span<const uint32_t> from, std::vector<uint32_t>& to, size_t count)
       : from_(from)
       , to_(to) {
-        mir_.reserve(insts);
+        mir_.reserve(count);
     }
 
     // Record that the next HIR instruction computes what the MIR instruction `mir` does.
@@ -53,7 +79,8 @@ public:
         mir_.push_back(mir);
     }
 
-    // As above, for one that a region lists as `members` instead of as `mir` alone.
+    // As above, for one that a region lists as `members` instead of as `mir` alone. `mir` is
+    // kNoIndex for a value that only assign, make and fill take, which has no instruction.
     void add(ir::Index mir, std::span<const ir::Index> members) {
         expanded_.try_emplace(static_cast<uint32_t>(mir_.size()), members.begin(), members.end());
         add(mir);
@@ -77,6 +104,13 @@ public:
         if (i == ir::kNoIndex) {
             return i;
         }
+        const ir::Index mir = find(i);
+        assert(mir != ir::kNoIndex && "only assign, make and fill take a struct, array or container value");
+        return mir;
+    }
+
+    // As above, and kNoIndex for a value that has no MIR instruction.
+    ir::Index find(ir::Index i) const {
         assert(static_cast<uint32_t>(i) < mir_.size() && "an instruction names one that does not precede it");
         return mir_[static_cast<uint32_t>(i)];
     }
@@ -194,6 +228,406 @@ ir::Index emit_assign(ir::Builder&          mir,
 
 } // namespace
 
+ir::Ref Builder::whole_type(ir::Index place) const {
+    const ir::Ref type = ir::place_type(mod_, nullptr, *this, place);
+    return type != ir::Ref::Invalid && ir::types::is_by_address(pool_, type) ? type : ir::Ref::Invalid;
+}
+
+std::optional<ir::Place> Builder::result_of(ir::Index value) const {
+    const auto k = static_cast<uint32_t>(value);
+    if (tags_[k] != Tag::Load) {
+        return std::nullopt;
+    }
+    const ir::Place place = place_at(payloads_[k].unary);
+    switch (tags_[static_cast<uint32_t>(root(place))]) {
+        case Tag::Call:
+        case Tag::CallVirtual:
+        case Tag::QueuePopBack:
+        case Tag::QueuePopFront:
+            return place;
+        default:
+            return std::nullopt;
+    }
+}
+
+// The MIR of the values that are not one MIR value: the structs, arrays and containers, and the
+// strings that are copied. A `load` of a whole value is a place, and a `make` or `fill` is
+// nothing until an `assign` takes it, which expands into writes.
+class Builder::Values {
+public:
+    Values(Builder& hir, ir::Builder& mir, const Conversion& convert)
+      : hir_(hir)
+      , mir_(mir)
+      , convert_(convert) {}
+
+    // Decide which values are copied where they are computed. A struct, array, container or
+    // string that is read from a variable is copied into a temporary where it is read, unless
+    // one `assign` or `assign_nb` takes the load, nothing in between may write, and, for a
+    // blocking assignment of a struct or array, neither place goes through a slice. A string
+    // that any other instruction but `make` or `fill` takes is read as it is. A function's
+    // result or a queue pop is storage of its own, which is not copied.
+    //
+    // That is enough. Every operand of a `make` or `fill` is then a finished value, or lies in
+    // storage that nothing writes again, so the writes of either go straight into the target.
+    // A value copied straight from its variable is still what was read, and overlaps the
+    // target only as the same storage: two places of one type are otherwise disjoint, since no
+    // type contains itself (a union is a packed value, with no place inside it) and only a
+    // slice is part of an array of its own shape. Copying storage onto itself changes nothing,
+    // and a nonblocking assignment writes nothing before all of its value is read.
+    void find_copies() {
+        // One past the last instruction that may write.
+        size_t written = 0;
+        for (size_t k = 0; k < hir_.tags_.size(); ++k) {
+            const Tag              tag = hir_.tags_[k];
+            const ir::InstPayload& p   = hir_.payloads_[k];
+            switch (tag) {
+                case Tag::Assign:
+                case Tag::AssignNb: {
+                    const auto v = static_cast<uint32_t>(p.binary.r);
+                    if (written > v ||
+                        (tag == Tag::Assign &&
+                         (in_slice(p.binary.l) || (hir_.tags_[v] == Tag::Load && in_slice(hir_.payloads_[v].unary))))) {
+                        keep(p.binary.r);
+                    }
+                    break;
+                }
+                case Tag::Make:
+                    for (const ir::Index e : made(p.extra)) {
+                        keep(e);
+                    }
+                    break;
+                case Tag::Fill:
+                    keep(p.op_type.op);
+                    break;
+                default:
+                    break;
+            }
+            if (may_write(tag)) {
+                written = k + 1;
+            }
+        }
+    }
+
+    [[nodiscard]] bool copied(size_t k) const {
+        return !copied_.empty() && copied_.contains(static_cast<uint32_t>(k));
+    }
+
+    // The whole `load` at `k`.
+    void load(uint32_t k, ir::Ref type) {
+        begin(hir_.locs_[k]);
+        ir::Place place = place_of(convert_(hir_.payloads_[k].unary));
+        if (copied(k)) {
+            const ir::Place temp = temporary(type);
+            copy(temp, place, type);
+            place = temp;
+        }
+        places_.emplace(k, place);
+    }
+
+    // A copy of the string `value`, the MIR value of an instruction that is copied.
+    ir::Index keep_string(ir::Index value, ir::SourceLoc loc) {
+        begin(loc);
+        const ir::Place temp = temporary(hir_.pool_.string_type);
+        mir_.store(temp, value, loc);
+        return mir_.load(temp, loc);
+    }
+
+    // The writes of the `assign` or `assign_nb` of a whole value at `k`.
+    void assign(uint32_t k, const ir::ForceState* state, ir::Index handle) {
+        const ir::InstPayload& p   = hir_.payloads_[k];
+        const ir::Place        dst = place_of(convert_(p.binary.l));
+        begin(hir_.locs_[k], hir_.tags_[k] == Tag::Assign ? When::Now : When::Nonblocking, state, handle);
+        put(dst, p.binary.r, hir_.whole_type(p.binary.l));
+    }
+
+private:
+    // Copy `v` where it is computed, if it reads a variable's own storage.
+    void keep(ir::Index v) {
+        const auto k = static_cast<uint32_t>(v);
+        switch (hir_.tags_[k]) {
+            case Tag::Load:
+                if ((hir_.whole_type(hir_.payloads_[k].unary) != ir::Ref::Invalid || hir_.type_of(v).is_string) &&
+                    !hir_.result_of(v)) {
+                    copied_.insert(k);
+                }
+                return;
+            case Tag::Select:
+            case Tag::SelectLazy:
+                // A string is either arm's storage.
+                if (hir_.type_of(v).is_string) {
+                    copied_.insert(k);
+                }
+                return;
+            default:
+                return;
+        }
+    }
+
+    // Whether the path to `place` goes through a slice.
+    bool in_slice(ir::Index place) const {
+        for (; place != ir::kNoIndex; place = ir::select_base(hir_, place)) {
+            if (hir_.tags_[static_cast<uint32_t>(place)] == Tag::ArrSlice) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The write being expanded.
+    void begin(ir::SourceLoc         loc,
+               When                  when   = When::Now,
+               const ir::ForceState* state  = nullptr,
+               ir::Index             handle = ir::kNoIndex) {
+        loc_    = loc;
+        when_   = when;
+        state_  = state;
+        handle_ = handle;
+    }
+
+    static ir::Place place_of(ir::Index i) {
+        return Builder::place_at(i);
+    }
+
+    ir::Place temporary(ir::Ref type) {
+        assert(hir_.storage_ != nullptr && "a value is copied in a body that has storage");
+        return hir_.storage_->temporary(type, mir_, loc_);
+    }
+
+    // The operands of the `make` whose record is at `extra`.
+    std::span<const ir::Index> made(ir::ExtraIndex extra) const {
+        const auto info = ir::decode_extra<MakeInfo>(hir_.extra_, extra);
+        return ir::decode_run(std::span(hir_.extra_), info.values);
+    }
+
+    ir::Index constant_i32(int64_t v) {
+        const ir::Ref i32 = hir_.pool_.int_type(32, false);
+        return mir_.constant(hir_.pool_.put_int(i32, static_cast<uint64_t>(v)), loc_);
+    }
+
+    // A position of an array, counted from its left bound: `offset`, past the value of
+    // `counter` where a loop runs over the positions.
+    struct Position {
+        ir::Index counter = ir::kNoIndex;
+        uint32_t  offset  = 0;
+    };
+
+    // The element of the array at `agg`, of type `type`, at `at`.
+    ir::Place element(ir::Place agg, ir::Ref type, Position at) {
+        // By value: interning the index can move the pool's types.
+        const ir::Type t     = ir::types::type_of(hir_.pool_, type);
+        ir::Index      index = constant_i32(ir::types::array_index(t, at.offset));
+        if (at.counter != ir::kNoIndex) {
+            const auto toward_right = t.left <= t.right ? ir::Inst::Tag::Add : ir::Inst::Tag::Sub;
+            index                   = mir_.binary(toward_right, index, at.counter, loc_);
+        }
+        return mir_.elem_select(agg, index, type, loc_);
+    }
+
+    // Run `body` on each position of the array `type`: on one after another, or in a loop for
+    // an array of more than kMaxElementStores leaves. The loop counts positions, so it ends
+    // where the range ends at a limit of `int`.
+    template<class Body>
+    void for_each_element(ir::Ref type, const Body& body) {
+        const uint32_t n = ir::types::array_dim(ir::types::type_of(hir_.pool_, type));
+        if (ir::types::array_leaf_count(hir_.pool_, type) <= kMaxElementStores) {
+            for (uint32_t i = 0; i < n; ++i) {
+                body(Position{ .offset = i });
+            }
+            return;
+        }
+        const ir::Place next = temporary(hir_.pool_.int_type(32, false));
+        mir_.store(next, constant_i32(0), loc_);
+
+        mir_.open_region();
+        const ir::Index      position = mir_.load(next, loc_);
+        const ir::Index      more     = mir_.binary(ir::Inst::Tag::ULt, position, constant_i32(n), loc_);
+        const ir::ExtraSlice cond     = mir_.close_region();
+
+        mir_.open_region();
+        body(Position{ .counter = mir_.load(next, loc_) });
+        const ir::ExtraSlice run = mir_.close_region();
+
+        mir_.open_region();
+        const ir::Index last = mir_.load(next, loc_);
+        mir_.store(next, mir_.binary(ir::Inst::Tag::Add, last, constant_i32(1), loc_), loc_);
+        const ir::ExtraSlice step = mir_.close_region();
+
+        mir_.loop(cond, more, run, step, /*bottom_test=*/false, loc_);
+    }
+
+    // The type of the member or element of `type` at `i`, and its place in `agg`.
+    ir::Ref part_type(ir::Ref type, uint32_t i) const {
+        const ir::Type& t = ir::types::type_of(hir_.pool_, type);
+        return t.kind == ir::Type::Kind::UnpackedArray ? t.element : hir_.pool_.struct_fields(t.fields_id)[i].type;
+    }
+
+    ir::Place part(ir::Place agg, ir::Ref type, uint32_t i) {
+        if (ir::types::type_of(hir_.pool_, type).kind == ir::Type::Kind::UnpackedArray) {
+            return element(agg, type, { .offset = i });
+        }
+        return mir_.member_select(agg, i, type, loc_);
+    }
+
+    // The type of the operand `v` of a `make` of `type` if it is an array whose elements join
+    // the array `type`, as one of as many dimensions is, else Ref::Invalid.
+    ir::Ref joined_type(ir::Index v, ir::Ref type) const {
+        const auto k    = static_cast<uint32_t>(v);
+        ir::Ref    from = ir::Ref::Invalid;
+        switch (hir_.tags_[k]) {
+            case Tag::Make:
+                from = ir::decode_extra<MakeInfo>(hir_.extra_, hir_.payloads_[k].extra).type;
+                break;
+            case Tag::Fill:
+                from = hir_.payloads_[k].op_type.type;
+                break;
+            case Tag::Load:
+                from = hir_.whole_type(hir_.payloads_[k].unary);
+                break;
+            default:
+                break;
+        }
+        const uint32_t rank = from == ir::Ref::Invalid ? 0 : ir::types::array_rank(hir_.pool_, from);
+        return rank != 0 && rank == ir::types::array_rank(hir_.pool_, type) ? from : ir::Ref::Invalid;
+    }
+
+    // Whether a slice of the array at `place` has a place (arr_slice): it lies in a module
+    // variable stored flat. Aggregate storage, a frame's included, has none.
+    bool has_slices(ir::Place place) const {
+        const ir::Index root = ir::lvalue_root(mir_, ir::place_as_value(place)).root;
+        if (mir_.tag(root) != ir::Inst::Tag::Signal) {
+            return false;
+        }
+        const ir::SignalInfo& s = hir_.mod_.signal(mir_.payload(root).signal);
+        return !s.force_agg && ir::types::type_of(hir_.pool_, s.type).kind == ir::Type::Kind::UnpackedArray &&
+               !ir::types::needs_agg_storage(hir_.pool_, s.type);
+    }
+
+    // Write the elements of the array `v`, of type `from`, which lowering gives as a load, to
+    // those of the array `dst` from position `at` on.
+    void join(ir::Place dst, ir::Ref type, uint32_t at, ir::Index v, ir::Ref from) {
+        const ir::Place src = places_.at(static_cast<uint32_t>(v));
+        if (when_ == When::Now && has_slices(dst)) {
+            copy(mir_.arr_slice(dst, from, at, loc_), src, from);
+            return;
+        }
+        const ir::Ref sub = ir::types::type_of(hir_.pool_, type).element;
+        for_each_element(from, [&](Position k) {
+            const ir::Place to  = element(dst, type, { k.counter, at + k.offset });
+            const ir::Place its = element(src, from, k);
+            copy(to, its, sub);
+        });
+    }
+
+    // Write the value `v`, of `type`, to `dst`.
+    void put(ir::Place dst, ir::Index v, ir::Ref type) {
+        const auto k = static_cast<uint32_t>(v);
+        switch (hir_.tags_[k]) {
+            case Tag::Make: {
+                uint32_t at = 0;
+                for (const ir::Index value : made(hir_.payloads_[k].extra)) {
+                    if (const ir::Ref from = joined_type(value, type); from != ir::Ref::Invalid) {
+                        join(dst, type, at, value, from);
+                        at += ir::types::array_dim(ir::types::type_of(hir_.pool_, from));
+                        continue;
+                    }
+                    const ir::Ref   sub = part_type(type, at);
+                    const ir::Place to  = part(dst, type, at);
+                    put(to, value, sub);
+                    ++at;
+                }
+                return;
+            }
+            case Tag::Fill:
+                fill(dst, hir_.payloads_[k].op_type.op, type);
+                return;
+            case Tag::Load:
+                if (const auto it = places_.find(k); it != places_.end()) {
+                    copy(dst, it->second, type);
+                    return;
+                }
+                break;
+            default:
+                break;
+        }
+        leaf(dst, convert_(v));
+    }
+
+    // Write `v` to every element of the array `dst`.
+    void fill(ir::Place dst, ir::Index v, ir::Ref type) {
+        const ir::Ref sub = ir::types::type_of(hir_.pool_, type).element;
+        for_each_element(type, [&](Position at) { put(element(dst, type, at), v, sub); });
+    }
+
+    // Copy the value at `src` to `dst`, both of `type`. A blocking copy is one instruction; a
+    // nonblocking one is a deferred store of each leaf, which lowering asks for only where no
+    // leaf is a container.
+    void copy(ir::Place dst, ir::Place src, ir::Ref type) {
+        switch (ir::types::storage_class(hir_.pool_, type)) {
+            case ir::types::StorageClass::Aggregate: {
+                if (when_ == When::Now) {
+                    mir_.agg_copy(dst, src, type, loc_);
+                    return;
+                }
+                // By value: interning an index can move the pool's types.
+                const ir::Type t = ir::types::type_of(hir_.pool_, type);
+                if (t.kind == ir::Type::Kind::UnpackedArray) {
+                    for_each_element(type, [&](Position at) {
+                        const ir::Place to   = element(dst, type, at);
+                        const ir::Place from = element(src, type, at);
+                        copy(to, from, t.element);
+                    });
+                    return;
+                }
+                const auto n = static_cast<uint32_t>(hir_.pool_.struct_fields(t.fields_id).size());
+                for (uint32_t i = 0; i < n; ++i) {
+                    const ir::Ref   sub  = part_type(type, i);
+                    const ir::Place to   = part(dst, type, i);
+                    const ir::Place from = part(src, type, i);
+                    copy(to, from, sub);
+                }
+                return;
+            }
+            case ir::types::StorageClass::Managed:
+                if (ir::types::is_container(hir_.pool_, type)) {
+                    assert(when_ == When::Now && "lowering refuses a nonblocking copy of a container");
+                    mir_.container_copy(dst, src, loc_);
+                    return;
+                }
+                break;
+            default:
+                break;
+        }
+        leaf(dst, mir_.load(src, loc_));
+    }
+
+    void leaf(ir::Place dst, ir::Index value) {
+        emit_assign(mir_, hir_.pool_, dst, value, when_, state_, handle_, loc_);
+    }
+
+    Builder&          hir_;
+    ir::Builder&      mir_;
+    const Conversion& convert_;
+    // The write being expanded.
+    When                  when_   = When::Now;
+    const ir::ForceState* state_  = nullptr;
+    ir::Index             handle_ = ir::kNoIndex;
+    ir::SourceLoc         loc_{};
+    // The values that are copied, and the MIR place of each whole load.
+    ankerl::unordered_dense::set<uint32_t>            copied_;
+    ankerl::unordered_dense::map<uint32_t, ir::Place> places_;
+};
+
+ir::Index Builder::make(std::span<const ir::Index> values, ir::Ref type, ir::SourceLoc loc) {
+    const ir::ExtraRun<ir::Index> run = add_slice(values);
+    const ir::ExtraIndex          at  = add_extra(MakeInfo{ run, type });
+
+    return emit({ Tag::Make, ir::builder_detail::pay(&ir::InstPayload::extra, at) }, loc);
+}
+
+ir::Index Builder::fill(ir::Index value, ir::Ref type, ir::SourceLoc loc) {
+    return emit({ Tag::Fill, ir::InstPayload{ .op_type = { value, type } } }, loc);
+}
+
 ir::Index Builder::assign(ir::Place place, ir::Index value, ir::SourceLoc loc, When when) {
     const Tag tag = when == When::Now ? Tag::Assign : Tag::AssignNb;
 
@@ -299,26 +733,47 @@ ir::Ir Builder::finish() {
     mir.extra_.assign(extra_.begin(), extra_.end());
 
     Conversion convert(extra_, mir.extra_, insts);
-    for (size_t k = 0; k < insts; ++k) {
+    Values     values(*this, mir, convert);
+    values.find_copies();
+    for (uint32_t k = 0; k < insts; ++k) {
         const Tag             tag  = tags_[k];
         const ir::PayloadKind kind = ir::payload_kind(tag);
         ir::InstPayload       p    = payloads_[k];
+        // Where the top-level MIR instructions of this HIR one start.
+        const size_t first   = mir.scratch_.size();
+        const auto   emitted = [&] { return std::span<const ir::Index>(mir.scratch_).subspan(first); };
+        if (tag == Tag::Make || tag == Tag::Fill) {
+            convert.add(ir::kNoIndex, {});
+            continue;
+        }
+        if (tag == Tag::Load) {
+            if (const ir::Ref whole = whole_type(p.unary); whole != ir::Ref::Invalid) {
+                values.load(k, whole);
+                convert.add(ir::kNoIndex, emitted());
+                continue;
+            }
+        }
         if (tag == Tag::Assign || tag == Tag::AssignNb) {
             ir::Index             handle;
             const ir::ForceState* state = gate_of(k, handle);
-            const size_t          first = mir.scratch_.size();
-            const auto            store = emit_assign(mir,
-                                                      pool_,
-                                                      place_at(convert(p.binary.l)),
-                                                      convert(p.binary.r),
-                                                      tag == Tag::AssignNb ? When::Nonblocking : When::Now,
-                                                      state,
-                                                      convert(handle),
-                                                      locs_[k]);
+            // A struct, array or container has no MIR value.
+            if (convert.find(p.binary.r) == ir::kNoIndex) {
+                values.assign(k, state, convert(handle));
+                convert.add(mir.scratch_.back(), emitted());
+                continue;
+            }
+            const auto store = emit_assign(mir,
+                                           pool_,
+                                           place_at(convert(p.binary.l)),
+                                           convert(p.binary.r),
+                                           tag == Tag::AssignNb ? When::Nonblocking : When::Now,
+                                           state,
+                                           convert(handle),
+                                           locs_[k]);
             if (state == nullptr) {
                 convert.add(store);
             } else {
-                convert.add(store, std::span(mir.scratch_).subspan(first));
+                convert.add(store, emitted());
             }
             continue;
         }
@@ -329,7 +784,13 @@ ir::Ir Builder::finish() {
           [&] {
               with_record(tag, [&]<class R>(std::type_identity<R>) { convert.record<R>(ir::record_at(kind, p)); });
           });
-        convert.add(mir.emit({ static_cast<ir::Inst::Tag>(tag), p }, locs_[k]));
+        const ir::Index m = mir.emit({ static_cast<ir::Inst::Tag>(tag), p }, locs_[k]);
+        if (values.copied(k)) {
+            const ir::Index copy = values.keep_string(m, locs_[k]);
+            convert.add(copy, emitted());
+        } else {
+            convert.add(m);
+        }
     }
 
     // emit() put every instruction in the open region; the root holds what this one's does.
@@ -339,7 +800,9 @@ ir::Ir Builder::finish() {
     }
     mir.ends_.reserve(ends_.size());
     for (const auto& [i, end] : ends_) {
-        mir.set_end(convert(static_cast<ir::Index>(i)), end);
+        if (const ir::Index m = convert.find(static_cast<ir::Index>(i)); m != ir::kNoIndex) {
+            mir.set_end(m, end);
+        }
     }
     mir.override_marks_.reserve(override_marks_.size());
     for (const auto& [i, mark] : override_marks_) {

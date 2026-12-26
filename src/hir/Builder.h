@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+#include <span>
 #include <vector>
 
 #include "hir/Ir.h"
@@ -11,11 +13,25 @@ extern template class BasicBuilder<clotho::hir::Inst>;
 
 namespace clotho::hir {
 
+// What finish() needs of the lowering of a body, to copy a value.
+class Storage {
+public:
+    // A new variable of `type`, in the scope and frame being lowered, that only the body
+    // `mir` names.
+    virtual ir::Place temporary(ir::Ref type, ir::Builder& mir, ir::SourceLoc loc) = 0;
+
+protected:
+    ~Storage() = default;
+};
+
 // Builds the body of one process or subroutine in HIR, and hands it on as MIR.
 class Builder : public ir::BasicBuilder<Inst> {
 public:
-    explicit Builder(ir::Module& m)
-      : BasicBuilder(m) {}
+    // `storage` is that of the body being lowered. A body in which finish() copies no value
+    // needs none.
+    explicit Builder(ir::Module& m, Storage* storage = nullptr)
+      : BasicBuilder(m)
+      , storage_(storage) {}
 
     // -- Partial-emission rollback --
     // A record of every growable column's length, for discarding a self-contained
@@ -35,14 +51,6 @@ public:
     using BasicBuilder::mark;
     using BasicBuilder::rollback;
 
-    // The tag and payload of an instruction already emitted, for lowering to look back at
-    // an lvalue it built.
-    [[nodiscard]] Tag tag(ir::Index i) const {
-        return tags_[static_cast<uint32_t>(i)];
-    }
-    [[nodiscard]] const ir::InstPayload& payload(ir::Index i) const {
-        return payloads_[static_cast<uint32_t>(i)];
-    }
     // The instruction at the root of `p`'s select chain (lvalue_root).
     [[nodiscard]] ir::Index root(ir::Place p) const {
         return ir::lvalue_root(*this, ir::place_as_value(p)).root;
@@ -52,6 +60,16 @@ public:
     // procedural `assign` owns the variable, the update is dropped (LRM 10.6), unless
     // mark_override names the write as one of theirs: that one is never tested.
     ir::Index assign(ir::Place place, ir::Index value, ir::SourceLoc loc, When when = When::Now);
+
+    // The struct or array of `type` whose members or elements are `values`, in declaration
+    // order or from the left bound. A value of an array may be an array of its elements, all
+    // of which join it (LRM 10.10); it is a load.
+    ir::Index make(std::span<const ir::Index> values, ir::Ref type, ir::SourceLoc loc);
+    // The array of `type` whose elements all have the value `value`.
+    ir::Index fill(ir::Index value, ir::Ref type, ir::SourceLoc loc);
+    // The place of `value`, if it is a load from a function's result or a queue pop: storage
+    // that nothing writes again.
+    [[nodiscard]] std::optional<ir::Place> result_of(ir::Index value) const;
 
     // The `force_site` of each variable the body assigns by name that has force state, once each,
     // in the order of the first assignments, marked writes aside: what a continuous assignment
@@ -64,19 +82,29 @@ public:
 
     using BasicBuilder::finish; // $finish
     // Convert the body to MIR. The builder is spent afterwards, and the HIR goes with it. The
-    // module's force_states must hold every variable the body assigns that has one.
+    // module's force_states must hold every variable the body assigns that has one, and the
+    // scope and frame of the body must be the ones being lowered, since its temporaries are
+    // made there.
     ir::Ir finish();
 
 private:
+    // What finish() adds for the values that are not one MIR value.
+    class Values;
+
     // The force state that gates the `assign` or `assign_nb` at instruction `k`, or null: that of the variable
     // its place is rooted at, unless mark_override names the write. `handle` gets the virtual
     // interface handle the place reaches the variable through, or kNoIndex.
     [[nodiscard]] const ir::ForceState* gate_of(size_t k, ir::Index& handle) const;
+    // The type of `place` if it holds a struct, a fixed-size array or a container, else
+    // Ref::Invalid.
+    [[nodiscard]] ir::Ref whole_type(ir::Index place) const;
 
     // The signal instruction at the root of the place instruction `k` writes, when
     // that is a net whose drivers write other storage (ir::Module::net_driver_storage)
     // and the write is not marked; kNoIndex otherwise.
     [[nodiscard]] ir::Index redirected_write(size_t k) const;
+
+    Storage* storage_;
 };
 
 } // namespace clotho::hir

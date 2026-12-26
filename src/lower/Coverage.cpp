@@ -1066,7 +1066,7 @@ ir::FunctionId Lowerer::build_cover_sample(const slang::ast::CovergroupType&    
     }
     const FnScope fn_scope(*this, &ctx);
 
-    hir::Builder              b(module_);
+    hir::Builder              b(module_, this);
     std::optional<LowerError> failure;
     try {
         const ir::Place handle = b.local(0, word, l);
@@ -1105,9 +1105,9 @@ ir::FunctionId Lowerer::build_cover_sample(const slang::ast::CovergroupType&    
                                        .return_type = module_.pool.void_type,
                                        .param_types = { word },
                                        .arg_dirs    = { ir::ArgDir::In },
-                                       .local_types = std::move(ctx.local_types),
                                        .is_task     = false,
-                                       .ir          = b.finish() });
+                                       .ir          = b.finish(),
+                                       .local_types = std::move(ctx.local_types) });
     if (failure) {
         throw *failure;
     }
@@ -1162,7 +1162,7 @@ void Lowerer::cover_event_process(const slang::ast::CovergroupType& cgt, uint32_
     const ir::Signal prev = declare_temp(mask_type(1), "cover_clk");
     const TempCell   cur  = make_temp_cell(word, "cover_inst");
 
-    hir::Builder    b(module_);
+    hir::Builder    b(module_, this);
     const ir::Index clk_now = b.convert(load_signal(clock, b, l), module_.pool.bit_type, false, l);
     const ir::Index clk_was = load_signal(prev, b, l);
     ir::Index       fired   = ir::Index{};

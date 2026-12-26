@@ -2026,7 +2026,7 @@ ir::Signal Lowerer::const_table_signal(const ValueSymbol& vs) {
         // before the first reader — including a declaration initializer that
         // reads it, whose own store is appended after these.
         if (!preinit_) {
-            preinit_.emplace(module_);
+            preinit_.emplace(module_, this);
         }
         hir::Builder&       pb = *preinit_;
         const ir::SourceLoc pl = to_source_loc(vs.location);
@@ -2158,7 +2158,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
     if (const Expression* init = prop.getInitializer()) {
         HomePreInit home_init(*this, home);
         if (!preinit_) {
-            preinit_.emplace(module_);
+            preinit_.emplace(module_, this);
         }
         hir::Builder&       pb = *preinit_;
         const ir::SourceLoc il = loc(*init);
@@ -2179,7 +2179,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
             // handle-aware path a module-level declaration initializer takes
             // (lower_var_initializer). A plain scalar `assign` would bit-blast the
             // container's handle instead.
-            emit_struct_store(pb.signal(sig, il), pty, *init, pb, il);
+            emit_agg_store(pb.signal(sig, il), pty, *init, pb, il);
         } else if (prop.getType().getCanonicalType().isString()) {
             // A string assigns as a whole handle, never through coerce: an integer
             // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.
@@ -2197,7 +2197,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
         // declares (LRM 7.2.1), once, as for a module-level variable.
         HomePreInit home_init(*this, home);
         if (!preinit_) {
-            preinit_.emplace(module_);
+            preinit_.emplace(module_, this);
         }
         const ir::SourceLoc                    pl = to_source_loc(prop.location);
         const Restore<FnCtx*>                  no_frame(fn_ctx_, nullptr);
