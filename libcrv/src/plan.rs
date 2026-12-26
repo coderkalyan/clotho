@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: MIT
+
+//! Drawing a solution of one group of variables, all solutions equally likely
+//! (18.5.9).
+//!
+//! - A *try* runs the steps of a [`Plan`]. A step that chooses takes one of the
+//!   values it offers, each equally likely and independently of the other steps.
+//!   With `U` the product of the numbers of values offered, each combination of
+//!   choices comes out with probability `1 / U`.
+//! - A variable is offered its narrowed set of values, or the part of that set in
+//!   the lists of the `inside` expressions that have to hold. Narrowing loses no
+//!   solution, and every solution satisfies those expressions, so every solution is
+//!   among these combinations.
+//! - The try then accepts the combination exactly if it is a solution, which depends
+//!   on the chosen values and nothing else. So each solution comes out of a try with
+//!   probability `1 / U`, and otherwise the try misses.
+//! - Tries are independent and repeated until one does not miss. With `S` solutions
+//!   and `m = 1 - S / U` the probability of a miss, a given solution is the result
+//!   with probability `(1 + m + m^2 + ...) / U = 1 / S`.
+//!
+//! This would no longer hold if whether a try accepts depended on anything but its
+//! drawn values; if a try reused the value of a variable from a try that missed; or if
+//! drawing stopped early in a way that depends on which solution it would arrive at.
+//! Ending a try at its first failed check is allowed, as that combination is no
+//! solution. So is giving up after a number of tries, as the number of misses before
+//! a solution says nothing about which solution follows.
+
+mod build;
+mod computed;
+
+use smallvec::{SmallVec, smallvec};
+
+use self::build::Builder;
+use self::computed::Computation;
+use crate::evaluate::evaluate;
+use crate::model::{Expr, Model};
+use crate::narrow::{Group, Narrowed};
+use crate::random::Choose;
+use crate::rules::{Domain, inverse};
+use crate::set::{Range, Set};
+
+/// Disjoint nonempty sets, each with the number of members in it and in those before
+/// it.
+type Parts = SmallVec<[(Set, u128); 1]>;
+
+/// One step of a try. It writes the values of expressions into the buffer.
+enum Step {
+    /// Writes a variable: one of the members of `parts`, all equally likely.
+    Draw { variable: Expr, parts: Parts },
+    /// Writes a variable: the one value with which the computation's path gives its
+    /// value. The try misses if the variable cannot have it.
+    Compute {
+        variable: Expr,
+        parts: Parts,
+        computation: Computation,
+    },
+    /// Writes an operator, applied to the values of its operands. With `check`, the
+    /// try misses unless the result is one of its possibilities.
+    Evaluate { expr: Expr, check: Option<Domain> },
+}
+
+/// What one try of a group does.
+///
+/// A try works in a buffer with one value for each expression of the model, at its
+/// [`Expr::index`], `None` if undefined. All plans of a model can share a buffer,
+/// because a try reads only what it has written itself.
+pub(crate) struct Plan {
+    variables: Vec<Expr>,
+    /// The operands with one possibility, written at the start of every try. A step
+    /// that also evaluates one of them misses unless it gets the same value.
+    constants: Vec<(usize, Option<u64>)>,
+    /// In the order they run.
+    steps: Vec<Step>,
+    cost: u64,
+}
+
+impl Plan {
+    /// The plan for `group`, one of `narrowed.groups(model)`. `None`: a variable has
+    /// no value left, so there is no solution.
+    pub(crate) fn new(model: &Model, narrowed: &Narrowed, group: &Group) -> Option<Plan> {
+        let mut builder = Builder::new(model, narrowed, group)?;
+        let computations = builder.computations();
+        Some(builder.order(computations))
+    }
+
+    /// The variables of the group, in the order of [`values`](Self::values).
+    pub(crate) fn variables(&self) -> &[Expr] {
+        &self.variables
+    }
+
+    /// One try. `true`: [`values`](Self::values) gives a solution of the group; the
+    /// next try that uses `buffer` overwrites it. The `model` is the one the plan was
+    /// made for.
+    pub(crate) fn attempt(
+        &self,
+        model: &Model,
+        buffer: &mut [Option<u64>],
+        choose: &mut impl Choose,
+    ) -> bool {
+        for &(at, value) in &self.constants {
+            buffer[at] = value;
+        }
+        for step in &self.steps {
+            match step {
+                Step::Draw { variable, parts } => {
+                    let index = choose.below(count_of(parts));
+                    buffer[variable.index()] = Some(member(parts, index));
+                }
+                Step::Compute {
+                    variable,
+                    parts,
+                    computation,
+                } => {
+                    let mut value = computation.value;
+                    for &(expr, position) in &computation.path {
+                        let operand =
+                            |operand: Expr| (model.width(operand), buffer[operand.index()]);
+                        let node = model.node(expr);
+                        let Some(found) = inverse(node, position, value, operand) else {
+                            return false;
+                        };
+                        value = found;
+                    }
+                    if !holds(parts, value) {
+                        return false;
+                    }
+                    buffer[variable.index()] = Some(value);
+                }
+                Step::Evaluate { expr, check } => {
+                    let operand = |operand: Expr| (model.width(operand), buffer[operand.index()]);
+                    // Variables are drawn, so `evaluate` needs none.
+                    let result = evaluate(model.node(*expr), model.width(*expr), &[], operand);
+                    if check.as_ref().is_some_and(|check| !check.contains(result)) {
+                        return false;
+                    }
+                    buffer[expr.index()] = result;
+                }
+            }
+        }
+        true
+    }
+
+    /// One value per variable of the group. Meaningful after a try that succeeded.
+    pub(crate) fn values(&self, buffer: &[Option<u64>]) -> impl Iterator<Item = u64> {
+        self.variables
+            .iter()
+            .map(|variable| buffer[variable.index()].expect("a variable has a value"))
+    }
+
+    /// What a try counts as work: 1, plus 1 for every 16 steps and values read or
+    /// written. It is the same for every try, whatever the outcome.
+    pub(crate) fn cost(&self) -> u64 {
+        self.cost
+    }
+
+    /// The number of variables that a try computes.
+    #[cfg(test)]
+    pub(crate) fn computed(&self) -> usize {
+        let computes = |step: &&Step| matches!(step, Step::Compute { .. });
+        self.steps.iter().filter(computes).count()
+    }
+
+    /// `U`, the product of the numbers of values that the steps choose from, or `None`
+    /// if it does not fit: each solution comes out of a try with probability `1 / U`.
+    #[cfg(test)]
+    pub(crate) fn bound(&self) -> Option<u128> {
+        self.steps
+            .iter()
+            .try_fold(1u128, |product, step| match step {
+                Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
+                Step::Compute { .. } | Step::Evaluate { .. } => Some(product),
+            })
+    }
+}
+
+/// The number of members of all `parts`, which are not empty.
+fn count_of(parts: &Parts) -> u128 {
+    parts.last().expect("a value").1
+}
+
+/// The member of `parts` with `index` smaller ones.
+fn member(parts: &Parts, index: u64) -> u64 {
+    let at = parts.partition_point(|&(_, end)| end <= u128::from(index));
+    // The members before this part are fewer than `index`.
+    let before = at.checked_sub(1).map_or(0, |last| parts[last].1 as u64);
+    parts[at].0.nth(index - before)
+}
+
+/// Whether `value` is a member of `parts`.
+fn holds(parts: &Parts, value: u64) -> bool {
+    let at = parts.partition_point(|(set, _)| set.max() < Some(value));
+    parts.get(at).is_some_and(|(set, _)| set.contains(value))
+}
+
+/// The members of `values`, restricted to the ranges of `list` if there is one.
+fn parts(values: &Set, list: Option<&[Range]>) -> Parts {
+    let Some(list) = list else {
+        return smallvec![(values.clone(), values.count())];
+    };
+    let mut before = 0;
+    list.iter()
+        .filter_map(|range| {
+            let listed = Set::range(values.width(), range.low, range.high);
+            let part = values.intersect(&listed);
+            let count = part.count();
+            before += count;
+            (count > 0).then_some((part, before))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

@@ -41,7 +41,7 @@ void BodyEmitter::lower_region(std::span<const Index> region) {
             break;
         }
         if (held) {
-            emit_event_net_release();
+            emit_event_net_release(NetHold::Change);
         }
         emit_xz_audit(i);
         if (tag_info(t).suspends) {
@@ -424,11 +424,6 @@ void BodyEmitter::lower_inst(Index i) {
             const uint32_t leaf   = design_.nba_.leaf_of(*ir_, lv_i);
             const bool     shadow = design_.nba_.of(lv.sig)[leaf].route == NbaRoute::Shadow;
             const NbaHold  hold   = gated ? nba_hold_of(*ir_, i) : NbaHold{};
-            // The commit of a timed record does not test the force state.
-            if (gated && design_.is_intra_target(lv.sig)) {
-                internal_error("internal: a gated nonblocking assignment whose commit does not test the "
-                               "force state");
-            }
             lv.when_valid(b_, [&](const LValue& v) {
                 if (shadow) {
                     // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
@@ -437,11 +432,6 @@ void BodyEmitter::lower_inst(Index i) {
                     lower_store_nb(v, rhs, leaf, hold);
                 } else {
                     log_bits(v, rhs, hold);
-                }
-                // Timed-NBA signals use the member's record list; the record carries the instance.
-                if (!gated && design_.is_intra_target(v.sig)) {
-                    ov.reset();
-                    emit_intra_nba_ordered(v, rhs);
                 }
             });
             return;
@@ -460,8 +450,7 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         }
 
-        // Nonblocking intra-assignment delay (`x <= #d y`, LRM 9.4.5): sample the RHS now
-        // into a deferred record, arm it on the wheel for `now + d`, and continue without suspending.
+        // `x <= #d y` (LRM 9.4.5): the value is sampled now, and its update created in `d`.
         case Inst::Tag::StoreNbDelay: {
             const auto    info  = ir_->extra_data<StoreNbDelayInfo>(p.op_extra.extra);
             const Guarded lv    = place(p.op_extra.op, Access::Create);
@@ -473,7 +462,7 @@ void BodyEmitter::lower_inst(Index i) {
             emit_encoding_check(rhs, type_of(info.value).four_state, i);
             llvm::Value*  ticks = cast(must_of(info.delay), 64, false);
             // LRM 7.4.5, 11.5.1. Do not arm an invalid index.
-            lv.when_valid(b_, [&](const LValue& v) { emit_intra_nba_arm(v, rhs, ticks, /*restates=*/false); });
+            lv.when_valid(b_, [&](const LValue& v) { store_nb_after(v, rhs, ticks); });
             return;
         }
 
@@ -498,7 +487,7 @@ void BodyEmitter::lower_inst(Index i) {
             emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
             const Plane  rhs   = value_of(info.value);
             emit_encoding_check(rhs, type_of(info.value).four_state, i);
-            llvm::Value* count = must_of(info.count);
+            llvm::Value*                       count = cast(must_of(info.count), 64, false);
             llvm::SmallVector<llvm::Value*, 4> ids;
             for (const IntraTrigger& tr : ir_->intra_trigs(p.op_extra.extra)) {
                 ids.push_back(trigger_id_value(tr.signal, tr.edge));
@@ -512,7 +501,7 @@ void BodyEmitter::lower_inst(Index i) {
                 }
             }
             // Out-of-range variable index: register nothing.
-            lv.when_valid(b_, [&](const LValue& v) { emit_intra_event_arm(v, rhs, count, ids, traced); });
+            lv.when_valid(b_, [&](const LValue& v) { store_nb_on(v, rhs, count, ids, traced); });
             return;
         }
 
@@ -1115,40 +1104,21 @@ void BodyEmitter::lower_inst(Index i) {
 
         case Inst::Tag::EventTriggerNb:
             // LRM 15.5.1.
-            emit_event_pend_guarded(must_of(p.unary));
+            b_.CreateCall(RUNTIME_FN(rt_nba_event), { must_of(p.unary) });
             return;
 
         case Inst::Tag::EventTriggerNbEvent: {
             const auto info = ir_->extra_data<EventDetachInfo>(p.op_extra.extra);
-            b_.CreateCall(RUNTIME_FN(rt_event_detach_register),
-                          { trigger_id_value(info.signal, info.edge),
-                            must_of(p.op_extra.op), b_.getInt32(info.count) });
+            b_.CreateCall(
+              RUNTIME_FN(rt_nba_event_on),
+              { must_of(p.op_extra.op), b_.getInt64(info.count), trigger_id_value(info.signal, info.edge) });
             return;
         }
 
-        case Inst::Tag::EventTriggerNbDelayed: {
-            // LRM 15.5.1. rt_wheel_schedule_rel requires a delay above 0, so a zero delay links
-            // onto the pending chain like `->> e`.
-            llvm::Value* handle   = must_of(p.binary.r);
-            llvm::Value* ticks    = cast(must_of(p.binary.l), 64, false);
-            auto         schedule = [&] {
-                llvm::Value* node = b_.CreateCall(RUNTIME_FN(rt_event_timer_new), { handle });
-                b_.CreateCall(RUNTIME_FN(rt_wheel_schedule_rel), { wheel_, node, ticks, design_.event_delay_thunk() });
-            };
-            auto* fn    = b_.GetInsertBlock()->getParent();
-            auto* zbb   = llvm::BasicBlock::Create(ctx_, "evdelay.zero", fn);
-            auto* nzbb  = llvm::BasicBlock::Create(ctx_, "evdelay.sched", fn);
-            auto* contb = llvm::BasicBlock::Create(ctx_, "evdelay.armed", fn);
-            b_.CreateCondBr(b_.CreateICmpEQ(ticks, b_.getInt64(0)), zbb, nzbb);
-            b_.SetInsertPoint(zbb);
-            emit_event_pend_guarded(handle);
-            b_.CreateBr(contb);
-            b_.SetInsertPoint(nzbb);
-            schedule();
-            b_.CreateBr(contb);
-            b_.SetInsertPoint(contb);
+        case Inst::Tag::EventTriggerNbDelayed:
+            b_.CreateCall(RUNTIME_FN(rt_nba_event_after),
+                          { wheel_, must_of(p.binary.r), cast(must_of(p.binary.l), 64, false) });
             return;
-        }
 
         case Inst::Tag::Display:
             lower_display(i);

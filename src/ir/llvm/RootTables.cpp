@@ -300,7 +300,7 @@ void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function
         uint32_t        subs = 0;
     };
     std::vector<Row>      rows;
-    std::vector<llvm::Constant*> event_nets;
+    std::vector<std::pair<uint32_t, llvm::Constant*>> event_nets;
     std::vector<uint32_t> row_of(procs.size(), ~0u);
     std::vector<uint32_t> late;
     std::array<bool, 4>   rings{};
@@ -345,7 +345,7 @@ void BodyEmitter::emit_seed(llvm::Value* wheel, const std::vector<llvm::Function
                 break;
         }
         if (design_.sched_state_.event_net[k]) {
-            event_nets.push_back(design_.sched_flag_ptr(k));
+            event_nets.emplace_back(k, design_.sched_flag_ptr(k));
             continue;
         }
         Row row;

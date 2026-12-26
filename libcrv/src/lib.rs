@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: MIT
+
+//! Random values that satisfy constraints, with the distribution IEEE 1800-2023
+//! clause 18 requires.
+//!
+//! A problem is a [`Model`]: variables and Boolean constraints over them, made with
+//! a [`ModelBuilder`].
+//!
+//! ```
+//! use crv::{ModelBuilder, Width};
+//!
+//! // rand bit [7:0] len;  rand bit [1:0] kind;  bit [7:0] max_len;
+//! // constraint c { kind == 0 -> len < 4;  len <= max_len; }
+//! let byte = Width::new(8).unwrap();
+//! let mut m = ModelBuilder::new();
+//! let len = m.variable(byte).expr();
+//! let kind = m.variable(Width::new(2).unwrap()).expr();
+//! let max_len = m.variable(byte).expr();
+//!
+//! let zero = m.constant(Width::new(2).unwrap(), 0);
+//! let four = m.constant(byte, 4);
+//! let is_zero = m.equal(kind, zero);
+//! let short = m.less(len, four);
+//! let c1 = m.implies(is_zero, short);
+//! m.constraint(c1);
+//! let c2 = m.less_equal(len, max_len);
+//! m.constraint(c2);
+//!
+//! let model = m.finish();
+//! assert!(model.accepts(&[/* len */ 3, /* kind */ 0, /* max_len */ 10]));
+//! assert!(!model.accepts(&[5, 0, 10]));
+//! ```
+//!
+//! A [`Solver`] draws the values of one call, all solutions equally likely. Here
+//! `len` and `kind` are random and `max_len` is given:
+//!
+//! ```
+//! # use crv::{ModelBuilder, Width};
+//! use crv::{Request, Solver, Value};
+//!
+//! # let byte = Width::new(8).unwrap();
+//! # let mut m = ModelBuilder::new();
+//! # let len = m.variable(byte).expr();
+//! # let kind = m.variable(Width::new(2).unwrap()).expr();
+//! # let max_len = m.variable(byte).expr();
+//! # let zero = m.constant(Width::new(2).unwrap(), 0);
+//! # let four = m.constant(byte, 4);
+//! # let is_zero = m.equal(kind, zero);
+//! # let short = m.less(len, four);
+//! # let c1 = m.implies(is_zero, short);
+//! # m.constraint(c1);
+//! # let c2 = m.less_equal(len, max_len);
+//! # m.constraint(c2);
+//! # let model = m.finish();
+//! // The model of the first example.
+//! let mut solver = Solver::new(model);
+//!
+//! // SplitMix64; any source of uniform 64-bit words does.
+//! let mut state = 1u64;
+//! let mut random = move || {
+//!     state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+//!     let mixed = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+//!     let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+//!     mixed ^ (mixed >> 31)
+//! };
+//!
+//! let request = Request {
+//!     values: &[Value::Random, Value::Random, Value::Known(10)],
+//!     enabled: &[true, true],
+//! };
+//! let values = solver.solve(request, &mut random)?.expect("there are solutions");
+//! let values = values.to_vec();
+//! assert_eq!(values[2], 10);
+//! assert!(solver.model().accepts(&values));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+mod evaluate;
+mod model;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "not all of narrowing is used by solving")
+)]
+mod narrow;
+mod plan;
+mod random;
+#[cfg(test)]
+mod reference;
+mod request;
+mod rules;
+mod set;
+mod settle;
+mod solver;
+mod width;
+
+pub use model::{ConstraintId, Expr, Model, ModelBuilder, Variable};
+pub use random::RandomSource;
+pub use request::{Request, Value};
+pub use solver::{SolveError, Solver};
+pub use width::Width;

@@ -29,33 +29,6 @@ llvm::Value* BodyEmitter::awaiter() {
     return coro().awaiter;
 }
 
-// JIT-local forwarder for a native wheel-expiry callback: JITLink mis-relocates a
-// runtime symbol address stored in memory on AArch64 COFF, so materialize this local
-// wrapper instead.
-llvm::Function* BodyEmitter::native_cb_trampoline(const char* name, llvm::FunctionCallee target, llvm::Function*& cache) {
-    if (cache == nullptr) {
-        InRoot in_root(*this);
-        auto*  ptr  = llvm::PointerType::getUnqual(ctx_);
-        auto*  fnty = llvm::FunctionType::get(b_.getVoidTy(), { ptr, ptr }, false);
-        cache       = llvm::Function::Create(fnty, llvm::Function::InternalLinkage, name, env_->llmod);
-
-        LlvmBuilder tb(ctx_);
-        tb.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", cache));
-        tb.CreateCall(env_->llmod.getOrInsertFunction(target.getCallee()->getName(), target.getFunctionType()),
-                      { cache->getArg(0), cache->getArg(1) });
-        tb.CreateRetVoid();
-    }
-    return design_.sym(cache);
-}
-
-llvm::Function* BodyEmitter::intra_cb_trampoline() {
-    return native_cb_trampoline("clotho.intra_cb", RUNTIME_FN(rt_intra_cb), decls_.intra_cb_tramp);
-}
-
-llvm::Function* BodyEmitter::inertial_cb_trampoline() {
-    return native_cb_trampoline("clotho.inertial_cb", RUNTIME_FN(rt_inertial_cb), decls_.inertial_cb_tramp);
-}
-
 llvm::Function* DesignEmitter::enqueue_trampoline() {
     if (decls_.enqueue_fn == nullptr) {
         InRoot in_root(*this);
@@ -440,7 +413,8 @@ void BodyEmitter::emit_main(const std::vector<llvm::Function*>& procs) {
     // Must run before anything allocates so rt_gc_init validates our DataLayout offsets.
     b_.CreateCall(RUNTIME_FN(rt_gc_init), { gc_config_global() });
     // Reset global runtime pools before any allocation or wait-queue setup.
-    b_.CreateCall(RUNTIME_FN(rt_run_init), { design_.sym(design_.sched_state_.event_pend_head_gv) });
+    b_.CreateCall(RUNTIME_FN(rt_run_init),
+                  { design_.sym(design_.sched_state_.event_pend_head_gv), design_.event_commit() });
     // LRM 19. Must run before any `new` registers a covergroup instance.
     if (!mod_.cover_types.empty() || (!config_.coverage_report.empty() && design_.queries_->has_cover_sites())) {
         b_.CreateCall(RUNTIME_FN(rt_cover_init), { cover_config_global() });
@@ -937,10 +911,6 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
     if (design_.uses_nba_log_) {
         b_.CreateCall(RUNTIME_FN(rt_nba_reset), {});
     }
-    // Reclaim residual intra-assignment records left by a prior run.
-    if (!design_.intra_nba_sigs_.empty()) {
-        b_.CreateCall(RUNTIME_FN(rt_intra_reset), {});
-    }
 
     // LRM 6.8. Run before process creation so initializers generate no events. A function an
     // initializer calls stores as it does at any time, so until the processes exist every
@@ -1004,8 +974,7 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         auto* const rec   = b_.CreateLoad(ptr_ty, b_.CreateStructGEP(wake_ty(), wake, 3));
         b_.CreateCall(thunk_fnty, entry, { wake, rec, wheel });
     };
-    const bool has_nba  = design_.uses_nba_log_ || !design_.block_commits_.empty() || design_.design_uses_nb_events_ ||
-                          !design_.intra_nba_sigs_.empty();
+    const bool has_nba  = design_.uses_nba_log_ || !design_.block_commits_.empty();
     auto*      ncheck  = has_nba ? llvm::BasicBlock::Create(ctx_, "nba.check", fn) : wcheck;
     auto*      ncommit = has_nba ? llvm::BasicBlock::Create(ctx_, "nba.commit", fn) : nullptr;
     auto* icheck   = has_inactive ? llvm::BasicBlock::Create(ctx_, "inactive.check", fn) : ncheck;
@@ -1123,7 +1092,7 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         b_.CreateCondBr(any, ncommit, wcheck);
 
         b_.SetInsertPoint(ncommit);
-        emit_nba_commit(wheel, RT_TRACE_REG_NBA);
+        emit_nba_commit(RT_TRACE_REG_NBA);
         b_.CreateBr(active_in);
     }
 
@@ -1288,7 +1257,7 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
                 b_.CreateCondBr(emit_nba_any_staged(), rncommit, rdone);
 
                 b_.SetInsertPoint(rncommit);
-                emit_nba_commit(wheel, RT_TRACE_REG_RE_NBA);
+                emit_nba_commit(RT_TRACE_REG_RE_NBA);
                 b_.CreateBr(reactive_in);
             } else {
                 b_.CreateBr(rdone);
@@ -1379,8 +1348,8 @@ void BodyEmitter::emit_active_run(llvm::Value* state, llvm::Value* wheel, const 
         emit_run_once(Activation::Preponed, wheel, procs);
     }
     // LRM 10.3.3.
-    for (const Signal sig : design_.inertial_sigs_) {
-        emit_intra_commit(sig);
+    if (!design_.inertial_sigs_.empty()) {
+        b_.CreateCall(RUNTIME_FN(rt_inertial_commit), {});
     }
     b_.CreateBr(active_in);
 

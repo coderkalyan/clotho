@@ -148,10 +148,10 @@ milestones its shapes fall in:
 ### Assignment, events and processes
 
 - [~] **Deferred record with an owned payload or a target that is not a signal** (10.4.2,
-  9.4.5; M1, M2, M3) — a timed record holds flat bits for a signal; it owns no handle,
-  has no heap-side payload, and cannot name a frame or an object.
-  - [ ] **String or whole-container target of a timed form** (`s <= #5 t`, `q <= #2 r`) — the
-    record has no owned-handle tail; needs an owned copy freed on every drop path.
+  9.4.5; M1, M2, M3) — the record of a timed update is filled for bits only
+  (`wait_bits`), a record that is dropped frees nothing, and none names a frame or an object.
+  - [ ] **String or whole-container target of a timed form** (`s <= #5 t`, `q <= #2 r`) — needs an
+    owned copy freed on every drop path.
   - [ ] **String or container operand of a streaming target in a nonblocking form** — refused.
   - [ ] **Nonblocking assignment to a string character** (10.4.2) — `s[i] <= c` is refused; it
     needs a masked character record rather than a whole-string one.
@@ -164,8 +164,6 @@ milestones its shapes fall in:
     queue or dynamic-array member, and the timed form onto one with any container member.
   - [ ] **Conditional RHS over a whole aggregate in a timed form** (9.4.5) — refused.
   - [ ] **Indexed array-slice target in a timed form** (`a[i +: n] <= #5 x`) — refused.
-  - [ ] **Runtime-offset select of a very wide vector as a timed target** — needs a heap-side
-    record payload; also refused for a plain NBA to a vector that takes a timed one.
   - [ ] **Class property target** — `c.x <= v` and an unqualified `x <= v` inside a method, of
     any type including `string`, are refused; staging is keyed by signal and an object body
     has none.

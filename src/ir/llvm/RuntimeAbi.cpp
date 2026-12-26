@@ -155,13 +155,6 @@ llvm::StructType* Emitter::assoc_slot_ty() {
     return decls_.assoc_slot_ty;
 }
 
-// -- Deferred nonblocking intra-assignment stores (LRM 9.4.5) --
-
-// The runtime rt_intra_total word: records waiting on any ready list.
-llvm::Constant* Emitter::intra_total_gv() {
-    return RUNTIME_VAR(rt_intra_total);
-}
-
 // -- DPI open arrays (LRM 35.5.6.2) --
 
 llvm::StructType* Emitter::rt_svopen_ty() {
