@@ -85,6 +85,25 @@ TEST_CASE("std::randomize selects an element argument at the call") {
     CHECK(run_capture(src) == "1 0\n1 0\n1 1 1\n1 1 1\n");
 }
 
+// Clotho accepts a property reached through a handle, which 18.12 does not provide for
+// (docs/LRM_NOTES.md, note 162). Only that property changes, and no hook runs.
+TEST_CASE("std::randomize takes a property through a handle") {
+    constexpr std::string_view src = R"(
+        module m;
+            class C;
+                bit [63:0] addr, other = 5;
+                function void pre_randomize(); other = 6; endfunction
+            endclass
+            initial begin
+                automatic C c = new();
+                automatic int ok = std::randomize(c.addr);
+                $display("%0d %0d %0d", ok, c.addr != 0, c.other);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 1 5\n");
+}
+
 // The index of an argument can make a call of its own, which is separate from the
 // one it is an argument of.
 TEST_CASE("std::randomize inside an argument of std::randomize") {

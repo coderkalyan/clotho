@@ -2792,6 +2792,8 @@ Ruled by the LRM judges (Inferred).
 - An element of an unpacked array, or a member of an unpacked structure, is a legal argument:
   6.24.3 passes members, and 18.8 has each as a random variable of its own. A part of a packed
   value is not. Against it, Syntax 18-11 has identifiers only.
+- Extension: Clotho also accepts a property through a handle, `std::randomize(h.x)`, with a
+  warning. 18.12 works on "the variables of the current scope", and `h.x` is part of an object.
 - An argument is drawn as a plain variable, also if it is a `randc` property of an object in the
   same call: the function assigns variables of the scope, and a property's `randc` belongs to
   its class's `randomize()`. Against it, 18.4.2 speaks of `randomize()` without saying which.
