@@ -78,9 +78,36 @@ pub(crate) enum Outcome {
 /// A number of at least 0, `mantissa * 2^exponent`. The mantissa has all of its bits
 /// if the exponent is not 0, so that the order of the fields is that of the numbers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct Weight {
+pub(crate) struct Weight {
     exponent: u32,
     mantissa: u64,
+}
+
+impl Weight {
+    pub(crate) const ONE: Weight = Weight {
+        exponent: 0,
+        mantissa: 1,
+    };
+
+    /// The product with `count`, which is above 0, rounded up.
+    pub(crate) fn times(self, count: u128) -> Weight {
+        // What rounding leaves out has no coin here, so this is for estimates only.
+        let mut coins = Coins::new();
+        let count = round(count, 0, 64, &mut coins);
+        product([self, count].into_iter(), 64, &mut coins)
+    }
+
+    /// This weight, at most `largest`, in units of 2 to the exponent of `largest`,
+    /// rounded up.
+    pub(crate) fn units_at(self, largest: Weight) -> u128 {
+        let shift = largest.exponent - self.exponent;
+        let mantissa = u128::from(self.mantissa);
+        if shift < 64 {
+            mantissa.div_ceil(1 << shift)
+        } else {
+            u128::from(self.mantissa > 0)
+        }
+    }
 }
 
 /// To be passed with the probability `value / (ceiling * 2^shift)`, which is at most

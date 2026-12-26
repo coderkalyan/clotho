@@ -60,7 +60,7 @@ pub(crate) trait Choose {
     }
 }
 
-impl<C: Choose> Choose for &mut C {
+impl<C: Choose + ?Sized> Choose for &mut C {
     fn below(&mut self, count: u128) -> u64 {
         (**self).below(count)
     }

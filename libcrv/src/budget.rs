@@ -21,6 +21,16 @@ pub(crate) const PREPARE_LIMIT: u64 = 1_000_000;
 /// drawing of every call that uses the split.
 pub(crate) const SPLIT_LIMIT: u64 = 100_000;
 
+/// The units that the descents of a guided draw may spend, and the most of them that
+/// end that one is taken from.
+pub(crate) const GUIDED_LIMIT: u64 = 32_000;
+pub(crate) const GUIDED_CANDIDATES: usize = 16;
+
+/// The units of the last search when it takes random values, so that results vary.
+/// Where it finds nothing with them, the search with the least values follows, with
+/// [`FINAL_LIMIT`].
+pub(crate) const RANDOM_SEARCH_LIMIT: u64 = FINAL_LIMIT / 4;
+
 /// The units of the last search for any solution, made where exact tries give up.
 pub(crate) const FINAL_LIMIT: u64 = 1_000_000;
 

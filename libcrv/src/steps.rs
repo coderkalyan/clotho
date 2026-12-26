@@ -34,17 +34,18 @@
 
 use std::borrow::Cow;
 
-use crate::budget::{Budget, FINAL_LIMIT, SEARCH_SHARE};
+use crate::budget::{Budget, FINAL_LIMIT, GUIDED_LIMIT, RANDOM_SEARCH_LIMIT, SEARCH_SHARE};
 use crate::dist::{self, Choice, Item, value_of};
 use crate::draw::split::{Outcome, Split};
 use crate::draw::{Plan, count_of, member};
+use crate::guided;
 use crate::model::{BlockId, Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::prepare::{First, GroupPlan, Open};
 use crate::random::Choose;
 use crate::request::{Request, Value};
 use crate::rules::{Domain, Possibility};
-use crate::search::{Found, keep_of, search, value};
+use crate::search::{Found, keep_of, search, search_random, value};
 
 /// The orderings that count in a call, as pairs of variable numbers with the block
 /// that says so: those of the enabled blocks in which both variables are random
@@ -541,14 +542,38 @@ impl<'a, C: Choose> Drawing<'a, C> {
         }
     }
 
-    /// Takes for `group` a solution that the search finds, where drawing gives up.
+    /// Takes for `group` a guided draw, where drawing gives up, and if that finds
+    /// none, a solution that the search finds: with random values, or as a last
+    /// resort with the least ones, which find one where few values can be taken. The
+    /// values that `state` has from earlier steps stay.
     fn give_up(&mut self, state: &Narrowed, group: &Group) -> Drawn {
-        let mut budget = Budget::new(FINAL_LIMIT);
-        match search(self.model, state, &group.variables, &mut budget) {
+        let variables = &group.variables;
+        let mut budget = Budget::new(GUIDED_LIMIT);
+        let guided = guided::draw(self.model, state, variables, &mut budget, &mut self.choose);
+        self.work.spend(budget.used());
+        let found = match guided {
+            Some(next) => Found::Solution(next),
+            None => {
+                let mut budget = Budget::new(RANDOM_SEARCH_LIMIT);
+                let choose = &mut self.choose;
+                let mut found = search_random(self.model, state, variables, &mut budget, choose);
+                self.work.spend(budget.used());
+                if matches!(found, Found::Unknown) {
+                    let mut budget = Budget::new(FINAL_LIMIT);
+                    found = search(self.model, state, variables, &mut budget);
+                    self.work.spend(budget.used());
+                }
+                found
+            }
+        };
+        match found {
             Found::Solution(found) => {
                 self.approximate = true;
-                for &variable in &group.variables {
-                    self.solution[number(self.model, variable)] = value(&found, variable);
+                for &variable in variables {
+                    let number = number(self.model, variable);
+                    let values = &found.domain(variable).values;
+                    // What nothing is left to check of can be any of its values.
+                    self.solution[number] = values.nth(self.choose.below(values.count()));
                 }
                 Drawn::Done
             }
