@@ -1,0 +1,54 @@
+diff --git a/source/ast/symbols/ClassSymbols.cpp b/source/ast/symbols/ClassSymbols.cpp
+index ced8b0a..94c74c8 100644
+--- a/source/ast/symbols/ClassSymbols.cpp
++++ b/source/ast/symbols/ClassSymbols.cpp
+@@ -796,7 +796,7 @@ void ClassType::handleImplements(const ImplementsClauseSyntax& implementsClause,
+                         auto derivedSub = derived.getSubroutine();
+                         if (parentSub && derivedSub) {
+                             SubroutineSymbol::checkVirtualMethodMatch(
+-                                *this, *parentSub, *derivedSub, /* allowDerivedReturn */ false);
++                                *this, *parentSub, *derivedSub, /* allowDerivedReturn */ true);
+                         }
+ 
+                         if (auto overrides = parent.getOverride())
+@@ -872,7 +872,7 @@ void ClassType::handleImplements(const ImplementsClauseSyntax& implementsClause,
+                     reportAt = nameSyntax->sourceRange();
+ 
+                 SubroutineSymbol::checkVirtualMethodMatch(*this, *methodSub, implSub,
+-                                                          /* allowDerivedReturn */ false,
++                                                          /* allowDerivedReturn */ true,
+                                                           reportAt);
+             }
+ 
+diff --git a/source/ast/symbols/SubroutineSymbols.cpp b/source/ast/symbols/SubroutineSymbols.cpp
+index 68df7cd..699e32a 100644
+--- a/source/ast/symbols/SubroutineSymbols.cpp
++++ b/source/ast/symbols/SubroutineSymbols.cpp
+@@ -514,9 +514,24 @@ void SubroutineSymbol::checkVirtualMethodMatch(const Scope& scope,
+ 
+     // Check that return type and arguments match what was declared in the superclass method.
+     // If the return type is a class type, it can be one that derives from the return type
+-    // declared in the superclass method.
+-    if (!retType.isMatching(parentRetType) && (!allowDerivedReturn || !retType.isClass() ||
+-                                               !parentRetType.isAssignmentCompatible(retType))) {
++    // declared in the superclass method. For an interface class method, an interface return
++    // type accepts only an extending interface class, not an implementing class (LRM 8.20, 8.26).
++    auto isDerivedReturn = [&] {
++        if (!retType.isClass() || !parentRetType.isAssignmentCompatible(retType))
++            return false;
++        auto parentClass = parentMethod.getParentScope();
++        if (parentClass && parentClass->asSymbol().kind == SymbolKind::ClassType &&
++            parentClass->asSymbol().as<ClassType>().isInterface) {
++            auto& pc = parentRetType.getCanonicalType();
++            if (pc.isClass() && pc.as<ClassType>().isInterface) {
++                auto& rc = retType.getCanonicalType();
++                return rc.isClass() && rc.as<ClassType>().isInterface;
++            }
++            return retType.isDerivedFrom(parentRetType);
++        }
++        return true;
++    };
++    if (!retType.isMatching(parentRetType) && (!allowDerivedReturn || !isDerivedReturn())) {
+         Diagnostic* diag;
+         auto typeSyntax = derivedMethod.declaredReturnType.getTypeSyntax();
+         if (typeSyntax)
