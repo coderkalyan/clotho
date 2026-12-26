@@ -221,7 +221,7 @@ fn a_split_group_is_drawn_exactly_and_the_same_from_a_kept_split() {
         let solve = |solver: &mut One, random: &mut _| {
             let drawn = solver.solve(request, random).expect("within the limit");
             let drawn = drawn.expect("there are solutions");
-            assert!(!drawn.approximate);
+            assert!(!drawn.approximate.any());
             drawn.to_vec()
         };
         for call in 0..draws {
@@ -275,7 +275,7 @@ fn sorted_arrays_are_exact_at_any_length() {
                     .solve(request, &mut random)
                     .expect("within the limit");
                 let drawn = drawn.expect("there are solutions");
-                assert!(!drawn.approximate);
+                assert!(!drawn.approximate.any());
                 let drawn = drawn.to_vec();
                 assert!(solver.model().accepts(&drawn), "{drawn:?}");
                 sum += drawn[length / 2] as f64;
@@ -689,7 +689,7 @@ fn a_call_does_not_run_out_of_work_for_having_many_groups() {
     with_limits_divided(200, || {
         let mut random = seeded(0);
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
-        assert!(!solution.approximate);
+        assert!(!solution.approximate.any());
         assert!(solution.values.chunks(2).all(|pair| pair[0] < pair[1]));
     });
 }

@@ -74,7 +74,7 @@ fn solutions(solver: &mut One, known: &[Option<u64>]) -> Vec<Vec<u64>> {
     let mut found = Vec::new();
     for _ in 0..400 {
         let solution = solver.solve(request, &mut random).unwrap().unwrap();
-        assert!(!solution.approximate);
+        assert!(!solution.approximate.any());
         found.push(solution.to_vec());
     }
     found.sort_unstable();
@@ -302,7 +302,7 @@ fn an_undecided_soft_constraint_is_dropped() {
     let mut generator = SplitMix64(1);
     let mut random = move || generator.next();
     let solution = solver.solve(request, &mut random).unwrap().unwrap();
-    assert!(solution.approximate);
+    assert!(solution.approximate.any());
 }
 
 /// Testing in chunks keeps what testing one at a time keeps.

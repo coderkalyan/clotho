@@ -135,7 +135,7 @@ impl Harness {
         match self.solver.solve(&[part], &mut random) {
             Ok(Some(solution)) => {
                 let start = self.solutions.len();
-                self.approximate += u64::from(solution.approximate);
+                self.approximate += u64::from(solution.approximate.any());
                 self.solutions.extend_from_slice(solution.values);
                 self.given.extend_from_slice(&self.values);
                 self.results.push(Result_ {

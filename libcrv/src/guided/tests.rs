@@ -148,7 +148,7 @@ fn draws_that_give_up_exact_tries_differ_between_calls() {
     for _ in 0..20 {
         let solution = solver.solve(request, &mut random).expect("a solution");
         let solution = solution.expect("there are solutions");
-        approximate += u32::from(solution.approximate);
+        approximate += u32::from(solution.approximate.any());
         let values = solution.to_vec();
         assert!(solver.model().accepts(&values), "{values:?}");
         found.insert(values);
@@ -215,7 +215,7 @@ fn no_call_tries_what_preparing_could_not_draw() {
     };
     for _ in 0..5 {
         let solution = solver.solve(request, &mut random).expect("a solution");
-        assert!(solution.expect("there are solutions").approximate);
+        assert!(solution.expect("there are solutions").approximate.any());
     }
     assert!(words / 5 < 2_000, "{} words a call", words / 5);
 }

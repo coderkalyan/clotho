@@ -116,5 +116,5 @@ pub use model::{
 };
 pub use random::RandomSource;
 pub use request::{Link, ModelId, Part, Value};
-pub use solver::{Solution, SolveError, Solver};
+pub use solver::{Approximation, Solution, SolveError, Solver};
 pub use width::Width;

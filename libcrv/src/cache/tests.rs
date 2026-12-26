@@ -32,7 +32,7 @@ fn call(solver: &mut Solver, parts: &[Part], seed: u64) -> Outcome {
     };
     let result = solver
         .solve(parts, &mut random)
-        .map(|solution| solution.map(|solution| (solution.to_vec(), solution.approximate)));
+        .map(|solution| solution.map(|solution| (solution.to_vec(), solution.approximate.any())));
     (result, words)
 }
 

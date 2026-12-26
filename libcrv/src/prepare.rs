@@ -19,7 +19,8 @@ use crate::random::{SplitMix64, Uniform};
 use crate::request::{Request, Value};
 use crate::settle::{self, Unsettled, Within, settle_within};
 use crate::soft;
-use crate::steps::{self, Drawing, Drawn, Inexact, is_ordered, is_weighted};
+use crate::solver::Approximation;
+use crate::steps::{self, Drawing, Drawn, is_ordered, is_weighted};
 
 /// The seed of the stream of the exact tries of preparing.
 const PROBE_SEED: u64 = 0x2b99_2ddf_a232_49d6;
@@ -109,7 +110,7 @@ impl First {
         let mut drawing = Drawing {
             model,
             heights: call.heights,
-            inexact: Inexact::default(),
+            inexact: Approximation::default(),
             first: None,
             choose: (),
             work: Budget::new(DRAW_LIMIT),
@@ -508,7 +509,7 @@ pub(crate) struct Open {
     /// bounds are known.
     pub(crate) choices: Vec<Choice>,
     /// Why the values are inexact before anything is drawn.
-    pub(crate) inexact: Inexact,
+    pub(crate) inexact: Approximation,
     pub(crate) groups: Vec<GroupPlan>,
     /// Which drawing in steps narrows further, and the search of a group that
     /// drawing gives up on starts from.
@@ -616,11 +617,11 @@ impl Open {
             soft,
             mut dropped,
         } = open;
-        let mut inexact = Inexact::default();
+        let mut inexact = Approximation::default();
         if !soft.is_empty() {
             let (kept, unproved) = soft::kept(model, states, within, &constraints, &soft);
             if unproved {
-                inexact.mark(Inexact::SOFT);
+                inexact.mark(Approximation::SOFT);
             }
             for &(id, _) in &soft {
                 dropped[id.index()] = true;
@@ -640,7 +641,7 @@ impl Open {
                 && guard.is_some_and(|guard| model.can_be_undefined(guard))
         });
         if unsure {
-            inexact.mark(Inexact::WEIGHTS);
+            inexact.mark(Approximation::WEIGHTS);
         }
         // What drawing asks about, beside what the constraints need.
         let links = steps::links(model, &choices);
@@ -720,7 +721,7 @@ fn probe(
         let mut drawing = Drawing {
             model,
             heights: call.heights,
-            inexact: Inexact::default(),
+            inexact: Approximation::default(),
             first: Some((narrowed, first)),
             choose: Uniform::new(&mut stream),
             work: Budget::probe(PROBE_LIMIT),
