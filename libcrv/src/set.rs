@@ -19,6 +19,8 @@
 //! [`Set::intersect`] and [`Set::without`] also return only members of `self`, so they never make a
 //! set larger.
 
+use std::borrow::Cow;
+
 use smallvec::SmallVec;
 
 use crate::Width;
@@ -28,11 +30,38 @@ use crate::Width;
 /// [`Set::without`] do something else, because closing a gap can add a value that `self` lacks.
 pub(crate) const MAX_RANGES: usize = 64;
 
+/// The most pairs of ranges that [`Set::add`] combines, and quotients likewise. With more, both
+/// sets are first coarsened to [`PAIRED_RANGES`].
+const MAX_PAIRS: usize = 256;
+
+/// The square root of [`MAX_PAIRS`].
+const PAIRED_RANGES: usize = 16;
+
 /// The values from `low` to `high`, both included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Range {
     pub low: u64,
     pub high: u64,
+}
+
+impl Range {
+    /// The range that holds `value` alone.
+    pub(crate) fn single(value: u64) -> Range {
+        Range {
+            low: value,
+            high: value,
+        }
+    }
+}
+
+/// The values from 0 to `max` that are in none of `ranges`, which are sorted and disjoint.
+pub(crate) fn gaps(ranges: &[Range], max: u64) -> impl Iterator<Item = Range> {
+    let lows = std::iter::once(Some(0)).chain(ranges.iter().map(|range| range.high.checked_add(1)));
+    let highs = ranges.iter().map(|range| range.low.checked_sub(1));
+    lows.zip(highs.chain([Some(max)]))
+        .filter_map(|(low, high)| Some((low?, high?)))
+        .filter(move |&(low, high)| low <= high && low <= max)
+        .map(|(low, high)| Range { low, high })
 }
 
 type Ranges = SmallVec<[Range; 2]>;
@@ -117,7 +146,7 @@ impl Set {
             ones |= range_ones;
         }
         // Merging keeps range ends, so they stay members.
-        limit_ranges(&mut ranges);
+        limit_ranges(&mut ranges, MAX_RANGES);
         let set = Set {
             width,
             zeros,
@@ -224,14 +253,9 @@ impl Set {
         debug_assert!(self.has_known_bits(value));
         let mut rank = 0;
         let mut position = 0;
-        let mut free = self.free_bits();
-        while free != 0 {
-            let lowest_free = free.isolate_lowest_one();
-            if value & lowest_free != 0 {
-                rank |= 1 << position;
-            }
-            position += 1;
-            free ^= lowest_free;
+        for (low, mask) in runs(self.free_bits()) {
+            rank |= (value >> low & mask) << position;
+            position += mask.count_ones();
         }
         rank
     }
@@ -240,14 +264,10 @@ impl Set {
     /// `rank`, lowest first.
     fn value_of_rank(&self, mut rank: u64) -> u64 {
         let mut value = self.ones;
-        let mut free = self.free_bits();
-        while free != 0 {
-            let lowest_free = free.isolate_lowest_one();
-            if rank & 1 != 0 {
-                value |= lowest_free;
-            }
-            rank >>= 1;
-            free ^= lowest_free;
+        for (low, mask) in runs(self.free_bits()) {
+            value |= (rank & mask) << low;
+            // A run of all 64 bits leaves nothing of the rank.
+            rank = rank.checked_shr(mask.count_ones()).unwrap_or(0);
         }
         value
     }
@@ -276,6 +296,12 @@ impl Set {
             .iter()
             .map(|&range| u128::from(self.last_offset(range)) + 1)
             .sum()
+    }
+
+    /// The members in ascending order, if there are at most `limit`.
+    pub(crate) fn members_up_to(&self, limit: u64) -> Option<impl Iterator<Item = u64>> {
+        let count = self.count();
+        (count <= u128::from(limit)).then(|| (0..count as u64).map(|index| self.nth(index)))
     }
 
     /// The member with `index` smaller members. Panics if there are not that many members.
@@ -325,10 +351,22 @@ impl Set {
     /// the largest common member.
     pub(crate) fn intersect(&self, other: &Set) -> Set {
         self.assert_same_width(other);
+        self.intersect_sorted(&other.ranges, other.zeros, other.ones)
+    }
+
+    /// The members that lie in one of `ranges`, which are sorted, disjoint and within the width,
+    /// and may be any number. What is kept when the result would have too many ranges is as for
+    /// [`Set::intersect`].
+    pub(crate) fn intersect_ranges(&self, ranges: &[Range]) -> Set {
+        self.intersect_sorted(ranges, 0, 0)
+    }
+
+    /// The members that lie in one of `theirs_ranges` and have the known bits.
+    fn intersect_sorted(&self, theirs_ranges: &[Range], zeros: u64, ones: u64) -> Set {
         let mut overlaps = Ranges::new();
         let (mut mine, mut theirs) = (0, 0);
-        while mine < self.ranges.len() && theirs < other.ranges.len() {
-            let (first, second) = (self.ranges[mine], other.ranges[theirs]);
+        while mine < self.ranges.len() && theirs < theirs_ranges.len() {
+            let (first, second) = (self.ranges[mine], theirs_ranges[theirs]);
             let low = first.low.max(second.low);
             let high = first.high.min(second.high);
             if low <= high {
@@ -342,7 +380,7 @@ impl Set {
             }
         }
         let max = self.width.max_value();
-        let (zeros, ones) = (self.zeros | other.zeros, self.ones | other.ones);
+        let (zeros, ones) = (self.zeros | zeros, self.ones | ones);
         let mut ranges = matching_ranges(max, zeros, ones, overlaps);
         if ranges.len() > MAX_RANGES {
             // Clipping the ranges of `self` adds no range and no value to them.
@@ -378,32 +416,6 @@ impl Set {
         )
     }
 
-    /// The values that are not members, and possibly more.
-    pub(crate) fn complement(&self) -> Set {
-        let max = self.width.max_value();
-        let mut rest = Ranges::new();
-        // The smallest value after the ranges left out so far, if the width has one.
-        let mut next = Some(0);
-        // Leave out only the ranges in which every value is a member. A range with a value that
-        // lacks the known bits stays, because that value belongs in the result.
-        for range in &self.ranges {
-            if !self.holds_every_value(*range) {
-                continue;
-            }
-            if let Some(low) = next
-                && low < range.low
-            {
-                rest.push(Range {
-                    low,
-                    high: range.low - 1,
-                });
-            }
-            next = (range.high < max).then(|| range.high + 1);
-        }
-        rest.extend(next.map(|low| Range { low, high: max }));
-        Set::normalized(self.width, 0, 0, rest)
-    }
-
     /// The members other than `value`, and never a value that `self` lacks. Exact unless the result
     /// would need more than [`MAX_RANGES`] ranges; then it is `self` unchanged. Panics if `value`
     /// does not fit the width.
@@ -437,14 +449,44 @@ impl Set {
         Set::assemble(self.width, self.zeros, self.ones, ranges)
     }
 
+    /// The same set with its smallest gaps closed until at most `limit` ranges are left, which is
+    /// at least 1. It has every member of `self`, the same known bits and the same ends, and is
+    /// `self` if that has no more ranges.
+    pub(crate) fn coarsened(&self, limit: usize) -> Set {
+        let mut set = self.clone();
+        // Merging keeps range ends, so they stay members.
+        limit_ranges(&mut set.ranges, limit);
+        if cfg!(debug_assertions) {
+            set.check();
+        }
+        set
+    }
+
+    /// Both sets, coarsened if they have more than [`MAX_PAIRS`] pairs of ranges, for an
+    /// operation that goes through all pairs.
+    pub(crate) fn pairable<'a>(&'a self, other: &'a Set) -> [Cow<'a, Set>; 2] {
+        let many = self.ranges.len() * other.ranges.len() > MAX_PAIRS;
+        [self, other].map(|set| {
+            if many {
+                Cow::Owned(set.coarsened(PAIRED_RANGES))
+            } else {
+                Cow::Borrowed(set)
+            }
+        })
+    }
+
     /// The sums `x + y`, modulo 2 to the power of the width, of all members `x` of this set and
     /// `y` of `other`, and possibly more.
+    ///
+    /// Exact if the ranges of both sets contain only members, they have at most 256 pairs of
+    /// ranges, and the sums fit in [`MAX_RANGES`] ranges.
     pub(crate) fn add(&self, other: &Set) -> Set {
         self.assert_same_width(other);
+        let [left, right] = self.pairable(other);
         let max = self.width.max_value();
         let mut sums = Ranges::new();
-        for first in &self.ranges {
-            for second in &other.ranges {
+        for first in &left.ranges {
+            for second in &right.ranges {
                 // The sums of two ranges are all the integers from the sum of the lows to the sum
                 // of the highs.
                 let low = u128::from(first.low) + u128::from(second.low);
@@ -467,7 +509,7 @@ impl Set {
             }
         }
         sums.sort_unstable_by_key(|range| range.low);
-        let (zeros, ones) = self.known_bits_of_sum(other);
+        let (zeros, ones) = left.known_bits_of_sum(&right);
         Set::normalized(self.width, zeros, ones, sums)
     }
 
@@ -489,26 +531,16 @@ impl Set {
     /// `y` with those of `other`, as `(zeros, ones)`, as far as each bit of `x` and `y` and the
     /// carry into it are known.
     fn known_bits_of_sum(&self, other: &Set) -> (u64, u64) {
-        let (mut zeros, mut ones) = (0, 0);
-        for bit in 0..self.width.bits() {
-            let mask = 1 << bit;
-            let below = mask - 1;
-            // The carry into this bit does not decrease as the lower bits of `x` or `y` grow, so
-            // it is known if the smallest and the largest lower bits they can have give the same
-            // carry. The sums cannot overflow: each term is below 2^63.
-            let least_carry = (self.ones & below) + (other.ones & below) >= mask;
-            let most_carry = (!self.zeros & below) + (!other.zeros & below) >= mask;
-            let both_known = (self.zeros | self.ones) & (other.zeros | other.ones) & mask != 0;
-            if !both_known || least_carry != most_carry {
-                continue;
-            }
-            if ((self.ones ^ other.ones) & mask != 0) != least_carry {
-                ones |= mask;
-            } else {
-                zeros |= mask;
-            }
-        }
-        (zeros, ones)
+        // The carries into all bits of a sum are `(x + y) ^ x ^ y`. The carry into a bit does not
+        // decrease as the lower bits of `x` or `y` grow, so it is known if the smallest and the
+        // largest values they can have give the same one. Bits above the width do not matter.
+        let max = self.width.max_value();
+        let carries = |x: u64, y: u64| x.wrapping_add(y) ^ x ^ y;
+        let least = carries(self.ones, other.ones);
+        let most = carries(!self.zeros & max, !other.zeros & max);
+        let known = (self.zeros | self.ones) & (other.zeros | other.ones) & !(least ^ most);
+        let sum = self.ones ^ other.ones ^ least;
+        (known & !sum, known & sum)
     }
 
     /// The complements `!x`, within the width, of all members `x`.
@@ -521,6 +553,19 @@ impl Set {
         });
         Set::normalized(self.width, self.ones, self.zeros, mirrored)
     }
+}
+
+/// The runs of adjacent set bits of `bits`, lowest first, each as its lowest position and as many
+/// ones as it is long.
+fn runs(mut bits: u64) -> impl Iterator<Item = (u32, u64)> {
+    std::iter::from_fn(move || {
+        (bits != 0).then(|| {
+            let low = bits.trailing_zeros();
+            let mask = u64::MAX >> (64 - (bits >> low).trailing_ones());
+            bits &= !(mask << low);
+            (low, mask)
+        })
+    })
 }
 
 /// Panics if `value` has a bit above `width`.
@@ -599,9 +644,10 @@ fn matching_at_most(value: u64, zeros: u64, ones: u64, max: u64) -> Option<u64> 
     matching_at_least(value ^ max, ones, zeros, max).map(|found| found ^ max)
 }
 
-/// Closes the smallest gaps between sorted, separate ranges until at most [`MAX_RANGES`] are left.
-fn limit_ranges(ranges: &mut Ranges) {
-    if ranges.len() <= MAX_RANGES {
+/// Closes the smallest gaps between sorted, separate ranges until at most `limit` are left, which
+/// is at least 1.
+fn limit_ranges(ranges: &mut Ranges, limit: usize) {
+    if ranges.len() <= limit {
         return;
     }
     // Closing one gap leaves the sizes of the others alone, so they can all be chosen at once.
@@ -614,7 +660,7 @@ fn limit_ranges(ranges: &mut Ranges) {
     gaps.sort_unstable();
     // `joins[i]` says that range `i` is merged into the one before it.
     let mut joins = vec![false; ranges.len()];
-    for &(_, position) in &gaps[..ranges.len() - MAX_RANGES] {
+    for &(_, position) in &gaps[..ranges.len() - limit] {
         joins[position + 1] = true;
     }
     let mut last = 0;
