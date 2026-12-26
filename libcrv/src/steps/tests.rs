@@ -381,6 +381,35 @@ fn a_chain_through_a_fixed_variable_is_solved_together() {
 }
 
 /// Two groups with an ordering each, and one variable without constraints.
+/// A search copies the whole state, of which its constraints are a small part, and
+/// pays for that.
+#[test]
+fn a_search_pays_for_its_copies() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let [x, y] = [(); 2].map(|()| m.variable(width(8)).expr());
+    let below = m.less(x, y);
+    m.constraint(block, below);
+    for _ in 0..1000 {
+        let other = m.variable(width(8)).expr();
+        let limit = m.constant(width(8), 100);
+        let below = m.less(other, limit);
+        m.constraint(block, below);
+    }
+    let model = m.finish();
+    let (values, enabled) = call(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let state = narrow(&model, request).unwrap();
+    let group = state.groups(&model).remove(0);
+    let mut budget = Budget::default();
+    let found = search(&model, &state, &group.variables, &mut budget);
+    assert!(matches!(found, Found::Solution(_)));
+    assert!(budget.used() >= state.len() as u64, "{}", budget.used());
+}
+
 /// An ordering of one array before another: one edge for each element, not for each
 /// pair, of which there would be 400 million.
 #[test]

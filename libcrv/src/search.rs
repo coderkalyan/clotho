@@ -58,6 +58,14 @@ pub(crate) fn search_random(
     find(model, state, variables, budget, &mut Some(choose))
 }
 
+/// A copy of `state`, which takes time in proportion to its domains, so that it is
+/// work: a state with many variables would otherwise make a search slow while it
+/// spends little.
+fn copy(state: &Narrowed, budget: &mut Budget) -> Narrowed {
+    budget.spend(state.len() as u64);
+    state.clone()
+}
+
 /// The groups of `narrowed` that are made of some of `variables`.
 pub(crate) fn groups_of(model: &Model, narrowed: &Narrowed, variables: &[Expr]) -> Vec<Group> {
     let mut groups = narrowed.groups(model);
@@ -82,7 +90,7 @@ fn find(
     budget: &mut Budget,
     words: &mut Words,
 ) -> Found {
-    let mut found = state.clone();
+    let mut found = copy(state, budget);
     let mut unknown = false;
     for group in groups_of(model, state, variables) {
         if group.unsettled.is_empty() {
@@ -118,7 +126,7 @@ fn one_by_one(
     budget: &mut Budget,
     words: &mut Words,
 ) -> Option<Narrowed> {
-    let mut next = state.clone();
+    let mut next = copy(state, budget);
     for &variable in &group.variables {
         if next.decided(variable).is_some() {
             continue;
@@ -165,7 +173,7 @@ fn halves(
     }
     for (from, to) in both {
         let half = Domain::defined(set.intersect(&Set::range(width, from, to)));
-        let mut next = state.clone();
+        let mut next = copy(state, budget);
         if next.require(model, variable, &half, budget).is_none() {
             continue;
         }
