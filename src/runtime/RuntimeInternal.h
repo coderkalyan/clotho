@@ -30,6 +30,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <optional>
 #include <queue>
 #include <random>
 #include <string>
@@ -672,6 +673,8 @@ uint32_t rand_object_index(uint64_t token);
 // Take a static variable of the call `token`, so that no object assigns it from a draw;
 // false if it was taken already.
 bool rand_claim(uint64_t token, const void* variable);
+// Whether `object` is one of those the call `token` randomizes.
+bool rand_in_call(uint64_t token, uint64_t object);
 // Set by Constraints.cpp, so that nothing else refers to it and libcrv is linked only
 // into designs that have constraints: drops the solvers when a run starts.
 inline void (*g_crv_reset)() = nullptr;

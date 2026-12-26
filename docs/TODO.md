@@ -370,8 +370,6 @@ milestones its shapes fall in:
   - [ ] **`randomize(x)` naming a non-`rand` property** — in-line random variable control over
     a state variable.
   - [ ] **`rand_mode()` on a subelement** — mode control below a whole property.
-  - [ ] **`std::randomize` of a class handle** (18.12) — needs the handle's own virtual
-    `randomize`.
   - [ ] **`randomize()` of a class in a property-type cycle** (18.6) — a call reached while
     that class is still being laid out is refused.
 

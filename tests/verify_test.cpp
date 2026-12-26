@@ -441,6 +441,7 @@ TEST_CASE("typing: every custom opcode is typed") {
           typedef struct { int a; byte b; } st;
           class c; virtual function int get(); return 0; endfunction endclass
           class d extends c; endclass
+          class r; rand r next; endclass
           wire w; wand wa; wor wo; tri0 t0; wire ws;
           assign w = 1'b0, w = 1'b1, wa = 1'b0, wa = 1'b1, wo = 1'b0, wo = 1'b1, t0 = 1'bz;
           assign (strong0, weak1) ws = 1'b0;
@@ -452,6 +453,7 @@ TEST_CASE("typing: every custom opcode is typed") {
           int i, q[$], aa[int];
           st x, y;
           c obj;
+          r robj = new;
           string s;
           process p;
           covergroup cg; coverpoint v; endgroup
@@ -473,6 +475,7 @@ TEST_CASE("typing: every custom opcode is typed") {
             aa = '{default: 1};
             i = aa[3];
             p = process::self();
+            i = robj.randomize();
             i = $rtoi(g.get_coverage());
             b = i ? v[0] : v[1];
             b = (i != 0) && (i++ != 0);

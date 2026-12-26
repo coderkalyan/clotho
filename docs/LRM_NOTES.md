@@ -2787,6 +2787,14 @@ Ruled by the LRM judges (Inferred).
   thread's generator: 18.12 "behaves exactly the same as a class randomize method", and 18.14.2
   gives `std::randomize` to the thread. The handle is unchanged and the object's own RNG does not
   move. Against it, 18.12 presents the function for data "that do not belong to a class".
+  Every `pre_randomize()` runs before any argument gets a value, and every `post_randomize()`
+  after all have theirs (18.6.2).
+- The indices and objects that select an argument are evaluated at the call too, and every
+  argument is identified by them after the hooks.
+- Handle arguments are evaluated once, at the call: a `pre_randomize()` that assigns a variable
+  passed to `std::randomize` does not change which object takes part. 18.12 gives the arguments as
+  "the variables that are to be assigned random values", and they are identified when the call is
+  made. Against it, a handle held by an object follows what the hooks leave.
 - A method may pass a property of its class to `std::randomize`; the class's constraints, modes and
   hooks play no part. 18.12 takes "the variables that are visible in the scope". Against it, it
   offers the function "instead of class member variables".

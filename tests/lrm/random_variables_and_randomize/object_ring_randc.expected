@@ -2,3 +2,4 @@ ring from a: ok=16 a=ffff b=ffff
 ring from b: ok=16 a=ffff b=ffff
 itself: ok=16 seen=ffff
 two handles: ok=16 seen=ffff
+two elements: ok=16 seen=ffff

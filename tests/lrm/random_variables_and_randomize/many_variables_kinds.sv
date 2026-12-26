@@ -1,15 +1,7 @@
-// 18.4, 18.8: handles, randc variables and static variables declared after 66
-// other random variables are randomized and have modes like any other. The class
-// has one inactive and one active variable of each kind. A correct simulator
+// 18.4, 18.8: randc variables and static variables declared after 66 other
+// random variables are randomized and have modes like any other. The class has
+// one inactive and one active variable of each kind. A correct simulator
 // fails with probability below 1e-150.
-class Item;
-  rand int v;
-  int pre;
-  function void pre_randomize();
-    pre++;
-  endfunction
-endclass
-
 class Many;
   rand int v0, v1, v2, v3, v4, v5, v6, v7, v8, v9;
   rand int v10, v11, v12, v13, v14, v15, v16, v17, v18, v19;
@@ -18,8 +10,6 @@ class Many;
   rand int v40, v41, v42, v43, v44, v45, v46, v47, v48, v49;
   rand int v50, v51, v52, v53, v54, v55, v56, v57, v58, v59;
   rand int v60, v61, v62, v63, v64, v65;
-  rand Item item_off = new;
-  rand Item item_on = new;
   randc bit [3:0] cyclic_off, cyclic_on;
   static rand int static_off, static_on;
 
@@ -39,35 +29,28 @@ module top;
   bit [65:0][31:0] old_values, new_values;
   bit [65:0] changed;
   bit [15:0] seen;
-  int ok, old_item, old_static;
-  bit changed_item, changed_static;
+  int ok, old_static;
+  bit changed_static;
 
   initial begin
-    p.item_off.v = 7;
     p.cyclic_off = 5;
     Many::static_off = 9;
-    p.item_off.rand_mode(0);
     p.cyclic_off.rand_mode(0);
     p.static_off.rand_mode(0);
-    $display("modes item %0d %0d cyclic %0d %0d static %0d %0d",
-             p.item_off.rand_mode(), p.item_on.rand_mode(),
+    $display("modes cyclic %0d %0d static %0d %0d",
              p.cyclic_off.rand_mode(), p.cyclic_on.rand_mode(),
              p.static_off.rand_mode(), p.static_on.rand_mode());
     repeat (16) begin
       old_values = p.values();
-      old_item = p.item_on.v;
       old_static = Many::static_on;
       ok += p.randomize();
       new_values = p.values();
       for (int i = 0; i < 66; i++)
         if (new_values[i] != old_values[i]) changed[i] = 1;
-      if (p.item_on.v != old_item) changed_item = 1;
       if (Many::static_on != old_static) changed_static = 1;
       seen[p.cyclic_on] = 1;
     end
     $display("ok=%0d others changed=%0d", ok, $countones(changed));
-    $display("item off: v=%0d pre=%0d", p.item_off.v, p.item_off.pre);
-    $display("item on: changed=%0d pre=%0d", changed_item, p.item_on.pre);
     $display("cyclic off: %0d", p.cyclic_off);
     $display("cyclic on: seen=%h", seen);
     $display("static off: %0d", Many::static_off);

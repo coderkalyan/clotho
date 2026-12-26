@@ -22,18 +22,14 @@ using test::run_capture;
 // comment says so.
 //
 // Draws are run-stable (a process seeds from its index, an object from one draw of
-// its creating thread), but exact values are pinned in ONE place only -- the stream
-// test below. Everything else asserts the property under test, computed in
-// the design so the expected stdout stays exact.
+// its creating thread), but no test pins their values: each asserts the property
+// under test, computed in the design so the expected stdout stays exact.
 
 // -- 6. Random stability (LRM 18.14.2) --------------------------------------
 
-// The object stream is run-stable, so it can be pinned. This is the ONE test that
-// fixes actual values: it locks the whole contract -- the per-object seeding, the
-// one draw per `new`, the draw order over properties, and the 32-bit draw shape.
-// A deliberate change to any of those is expected to update this string; an
-// accidental one is what it exists to catch. (The stream is clotho's own; LRM
-// 18.13 leaves the algorithm unspecified, exactly as for $urandom.)
+// Two runs of one design draw the same values. The values themselves are not
+// checked: the stream is clotho's own, as LRM 18.13 leaves the algorithm
+// unspecified, exactly as for $urandom.
 TEST_CASE("the per-object stream is reproducible run to run (LRM 18.14.2)") {
     constexpr std::string_view src = R"(
         module m;
@@ -53,6 +49,62 @@ TEST_CASE("the per-object stream is reproducible run to run (LRM 18.14.2)") {
     const std::string first = run_capture(src);
     CHECK(first == run_capture(src));
     CHECK(first.find('\n') != std::string::npos);
+}
+
+// -- std::randomize with class handles (LRM 18.12) ----------------------------
+
+// slang takes an element as an argument, beyond the identifiers of 18.12's syntax.
+// Its index is that of the call, also when a hook changes the variable that gave it,
+// and an element of a static array leaves the array's other elements to the object.
+TEST_CASE("std::randomize selects an element argument at the call") {
+    constexpr std::string_view src = R"(
+        module m;
+            int i;
+            bit [63:0] a [2];
+            class C;
+                static rand bit [63:0] s [3];
+                function void pre_randomize(); i = 1; endfunction
+            endclass
+            initial begin
+                automatic C c = new();
+                void'(std::randomize(a[i], c));
+                $display("%0d %0d", a[0] != 0, a[1] != 0);
+                C::s = '{0, 0, 0};
+                void'(std::randomize(C::s[0], c));
+                $display("%0d %0d %0d", C::s[0] != 0, C::s[1] != 0, C::s[2] != 0);
+                i = 2;
+                C::s = '{0, 0, 0};
+                void'(std::randomize(C::s[i], c));
+                $display("%0d %0d %0d", C::s[0] != 0, C::s[1] != 0, C::s[2] != 0);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 0\n1 1 1\n1 1 1\n");
+}
+
+// The index of an argument can make a call of its own, which is separate from the
+// one it is an argument of.
+TEST_CASE("std::randomize inside an argument of std::randomize") {
+    constexpr std::string_view src = R"(
+        module m;
+            class C; rand bit [63:0] v; endclass
+            C h, inner;
+            bit g;
+            bit [63:0] a [2];
+            initial begin
+                h = new();
+                inner = new();
+                for (int k = 0; k < 3; k++) begin
+                    a = '{0, 0};
+                    h.v = 0;
+                    inner.v = 0;
+                    void'(std::randomize(a[std::randomize(g, inner)], h));
+                    $display("%0d %0d %0d %0d", a[0] != 0, a[1] != 0, h.v != 0, inner.v != 0);
+                end
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "0 1 1 1\n0 1 1 1\n0 1 1 1\n");
 }
 
 // -- 7. The refusal surface --------------------------------------------------

@@ -76,8 +76,6 @@ struct FunctionExit {
     llvm::BasicBlock* copyout_bb  = nullptr;
     llvm::BasicBlock* teardown_bb = nullptr;
     llvm::AllocaInst* result      = nullptr; // null for a void function
-    // The randomize() session this activation began, 0 for none; null when it begins none.
-    llvm::AllocaInst* rand_session = nullptr;
 };
 
 // What the instructions of one member have lowered to. A fused group lowers several processes
@@ -106,7 +104,9 @@ struct MemberState {
     bool       checks_schedule = false;
 };
 
-// `remote` is kNoDisableTarget for purely lexical targets.
+// A scope that an exit has to leave: a targeted block, or an open randomize() session
+// (RandOp::Begin to RandOp::End). `remote` is kNoDisableTarget for purely lexical
+// targets and for a session.
 struct OpenNamedBlock {
     uint32_t          label;
     uint32_t          remote;
@@ -121,6 +121,8 @@ struct OpenNamedBlock {
     // LRM 9.7.
     bool              ends_thread = false;
     llvm::BasicBlock* kill        = nullptr;
+    // A session's token, 0 when it was not begun; null for a block.
+    llvm::AllocaInst* session = nullptr;
 };
 
 // The dump-var touch of the store being serviced, while service_wait_queue

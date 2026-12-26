@@ -1017,17 +1017,6 @@ void BodyEmitter::lower_function(FunctionId id) {
     fn_exit_->teardown_bb->insertInto(fn_);
     b_.SetInsertPoint(fn_exit_->teardown_bb);
     deinit_body_strings();
-    // Every way out of the function ends here, a $finish, kill or disable included.
-    if (fn_exit_->rand_session != nullptr) {
-        llvm::Value* const session = b_.CreateLoad(b_.getInt64Ty(), fn_exit_->rand_session);
-        auto* const        end     = llvm::BasicBlock::Create(ctx_, "rand.end", fn_);
-        auto* const        done    = llvm::BasicBlock::Create(ctx_, "rand.done", fn_);
-        b_.CreateCondBr(b_.CreateICmpNE(session, b_.getInt64(0)), end, done);
-        b_.SetInsertPoint(end);
-        b_.CreateCall(RUNTIME_FN(rt_rand_end), { session });
-        b_.CreateBr(done);
-        b_.SetInsertPoint(done);
-    }
     if (fn_exit_->result == nullptr) {
         b_.CreateRetVoid();
     } else if (auto* rty = llvm::dyn_cast<llvm::StructType>(fn_->getReturnType())) {
@@ -1527,8 +1516,10 @@ llvm::Value* BodyEmitter::load_vtable_callee(const VirtualCallInfo& vci, Index a
     llvm::Value*                 handle = must_of(args[0]);
     emit_null_handle_check(handle, at);
     llvm::Value* body = b_.CreateIntToPtr(handle, raw_ptr_ty());
+    // The vptr is the first word of every object, so a receiver of any class needs no layout.
     llvm::Value* vptr = b_.CreateLoad(
-        raw_ptr_ty(), b_.CreateStructGEP(design_.members_ty(vci.class_ref), body, 0));
+      raw_ptr_ty(),
+      vci.iface_index == kAnyClass ? body : b_.CreateStructGEP(design_.members_ty(vci.class_ref), body, 0));
     if (vci.via_iface()) {
         // LRM 8.26. The interface method table sits at a constant negative offset from the vptr.
         const int64_t off = desc_field_vptr_offset(/*field=*/0) +

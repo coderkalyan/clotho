@@ -53,30 +53,6 @@ const slang::ast::FixedSizeUnpackedArrayType* fixed_array(const slang::ast::Type
 
 } // namespace
 
-// The number of scalar elements of a value of type `ty`, a fixed unpacked array counting
-// its elements.
-uint32_t Lowerer::rand_elements(const slang::ast::Type& ty) {
-    const auto* array = fixed_array(ty);
-    return array == nullptr ? 1 : array->range.width() * rand_elements(array->elementType);
-}
-
-// The place of element `ordinal` of `value`, numbered as for_each_rand_element visits them.
-ir::Place Lowerer::rand_element(ir::Place               value,
-                                const slang::ast::Type& ty,
-                                uint32_t                ordinal,
-                                hir::Builder&           b,
-                                ir::SourceLoc           l) {
-    const auto* array = fixed_array(ty);
-    if (array == nullptr) {
-        return value;
-    }
-    const uint32_t  each  = rand_elements(array->elementType);
-    const int32_t   coord = array->range.lower() + static_cast<int32_t>(ordinal / each);
-    const ir::Index index =
-      b.constant(module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
-    return rand_element(b.elem_select(value, index, lower_type(ty), l), array->elementType, ordinal % each, b, l);
-}
-
 // The blocks of the chain of `clt`, the base's first: one for each name, the declaration of
 // the most derived class that has the name (LRM 18.5.2). A name keeps the position that its
 // first declaration gave it, so the positions of a base hold in every class derived from it.
@@ -215,6 +191,11 @@ public:
     }
 
 private:
+    // The number of elements of a value of type `ty`, an array counting its elements.
+    static uint32_t elements(const slang::ast::Type& ty) {
+        return static_cast<uint32_t>(Lowerer::rand_shape(ty).count);
+    }
+
     // What a local of the scratch builder stands for: a node, a random variable of the
     // class, or an array that is no random variable.
     struct StandIn {
@@ -903,7 +884,7 @@ private:
         }
         const auto info = scratch->extra_data<ir::ElemSelect>(scratch->payload(steps[next].instruction).op_extra.extra);
         const Term index        = translate(info.index, at);
-        const uint32_t each     = Lowerer::rand_elements(array->elementType);
+        const uint32_t each     = elements(array->elementType);
         const size_t   rest     = ++next;
         const auto     at_coord = [&](int32_t coord) {
             next = rest;
@@ -970,7 +951,7 @@ private:
             const uint32_t number = variables_ - 1;
             out_.open_region();
             const ir::Place whole = l_.lower_lvalue(*what.state, out_, Access::Read);
-            put(number, out_.load(l_.rand_element(whole, *what.state->type, ordinal, out_, l), l), l);
+            put(number, out_.load(l_.rand_element(whole, Lowerer::rand_shape(*what.state->type), uint64_t{ ordinal }, out_, l), l), l);
             out_.attempt(out_.close_region(), l);
         }
         return it->second;
@@ -992,7 +973,7 @@ private:
         const uint32_t width = ty->getBitWidth();
         check_width(width, at);
         if (vars[prop].empty()) {
-            vars[prop].resize(Lowerer::rand_elements(p.sym->getType()));
+            vars[prop].resize(elements(p.sym->getType()));
         }
         std::optional<crv::Variable>& var = vars[prop][ordinal];
         if (!var) {
@@ -1206,7 +1187,7 @@ private:
                       : &whole->as<slang::ast::RangeSelectExpression>().value();
         }
         const slang::ast::Type* ty    = whole->type;
-        uint32_t                count = Lowerer::rand_elements(*ty);
+        uint32_t                count = elements(*ty);
         std::ranges::reverse(selects);
         const auto coordinate = [&](const Expression& index) {
             const slang::ConstantValue value = fold(index);
@@ -1217,7 +1198,7 @@ private:
         };
         for (const Expression* select : selects) {
             const auto*    array = fixed_array(*ty);
-            const uint32_t each  = Lowerer::rand_elements(array->elementType);
+            const uint32_t each  = elements(array->elementType);
             if (select->kind == ExpressionKind::ElementSelect) {
                 const int32_t i = coordinate(select->as<slang::ast::ElementSelectExpression>().selector());
                 if (i < array->range.lower() || i > array->range.upper()) {
@@ -1337,7 +1318,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             b.rand_ctl(ir::RandOp::CrvRandom, random, l);
             const ir::ExtraSlice chosen = b.close_region();
             b.open_region();
-            const ir::Index     value = b.load(rand_element(places.value, p.sym->getType(), e, b, l), l);
+            const ir::Index     value = b.load(rand_element(places.value, rand_shape(p.sym->getType()), uint64_t{ e }, b, l), l);
             const ir::ValueType t     = b.type_of(value);
             const auto          put   = [&](ir::Index v) {
                 const std::array<ir::Operand, 2> args{ word(number), b.convert(v, u64, false, l) };
