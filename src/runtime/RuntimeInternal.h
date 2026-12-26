@@ -30,6 +30,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <optional>
 #include <queue>
 #include <random>
 #include <string>

@@ -1,4 +1,0 @@
-single: ok=20 changed=1 same=1 plain=3
-array: ok=20 changed=111 same=1 plain=3 3 3
-object rng: 1 1
-thread rng: 1

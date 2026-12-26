@@ -663,6 +663,7 @@ void Lowerer::compute_vtable(const slang::ast::ClassType& clt, ir::Ref class_ref
     // can dispatch on an object of whatever class it reaches (ir::kAnyClass). The
     // other reserved slots follow the class's own virtual methods.
     if (base == nullptr) {
+        assert(size == ir::kRandomizeVslot);
         slots.emplace(kRandomizeSlot, size++);
     }
     for (const auto& m : clt.membersOfType<slang::ast::SubroutineSymbol>()) {

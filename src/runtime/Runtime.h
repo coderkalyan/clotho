@@ -1270,11 +1270,10 @@ uint32_t rt_randc_next(uint64_t* seen, uint32_t nvals, uint64_t* rng);
 // One per call of randomize() that reaches objects through handles or has arguments, and
 // per std::randomize of class handles; the token is its depth among the calls in
 // progress. `key` identifies a random variable of an object: twice its ordinal, plus 1
-// for a static one.
-void     rt_rand_name(uint32_t key);
-void     rt_rand_root(uint64_t object);
-uint64_t rt_rand_begin(uint32_t named, uint64_t object, uint64_t* rng);
+// for a static one. The code that begins a session ends it.
+uint64_t rt_rand_begin(const uint64_t* names, uint64_t object, uint64_t* rng);
 uint64_t rt_rand_begin_scope(uint64_t seed);
+void     rt_rand_root(uint64_t session, uint64_t object);
 uint64_t rt_rand_next(uint64_t session);
 uint64_t rt_rand_ask(uint64_t session);
 uint64_t rt_rand_key(uint64_t session);
@@ -1285,9 +1284,10 @@ uint64_t rt_rand_rewalk(uint64_t session);
 uint64_t rt_rand_at(uint64_t session, uint64_t index);
 void     rt_rand_link(uint64_t session, uint64_t object, uint32_t key, uint64_t index);
 uint64_t rt_rand_named(uint64_t session, uint64_t object);
-uint64_t rt_rand_chosen(uint64_t session, uint32_t key);
+uint64_t rt_rand_names(uint64_t session, uint32_t shared, uint32_t index);
+void     rt_rand_leave_out(uint64_t session, const void* variable);
+uint64_t rt_rand_left_out(uint64_t session, const void* variable);
 uint64_t rt_rand_take(uint64_t session, const void* variable);
-uint64_t rt_rand_taken(uint64_t session, const void* variable);
 void     rt_rand_swap(uint64_t session, uint64_t* rng);
 void     rt_rand_end(uint64_t session);
 

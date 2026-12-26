@@ -891,9 +891,17 @@ void BodyEmitter::emit_kill_check() {
         b_.CreateCondBr(b_.CreateIsNotNull(pcb_), threaded, alive);
         b_.SetInsertPoint(threaded);
     }
-    llvm::Value* ctl = b_.CreateLoad(b_.getInt32Ty(), pcb_field<&rt_proc::ctl>(pcb_));
-    b_.CreateCondBr(b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)),
-                    leave_blocks(0, exit), alive);
+    llvm::Value*      ctl   = b_.CreateLoad(b_.getInt32Ty(), pcb_field<&rt_proc::ctl>(pcb_));
+    llvm::BasicBlock* leave = leave_blocks(0, exit);
+    if (member_.rand_open) {
+        auto*                                       end = llvm::BasicBlock::Create(ctx_, "kill.rand", fn);
+        const llvm::IRBuilderBase::InsertPointGuard guard(b_);
+        b_.SetInsertPoint(end);
+        emit_rand_end();
+        b_.CreateBr(leave);
+        leave = end;
+    }
+    b_.CreateCondBr(b_.CreateICmpNE(b_.CreateAnd(ctl, b_.getInt32(RT_PROC_ABORT)), b_.getInt32(0)), leave, alive);
     b_.SetInsertPoint(alive);
 }
 

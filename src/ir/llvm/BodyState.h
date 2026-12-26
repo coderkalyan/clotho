@@ -76,13 +76,15 @@ struct FunctionExit {
     llvm::BasicBlock* copyout_bb  = nullptr;
     llvm::BasicBlock* teardown_bb = nullptr;
     llvm::AllocaInst* result      = nullptr; // null for a void function
-    // The randomize() session this activation began, 0 for none; null when it begins none.
-    llvm::AllocaInst* rand_session = nullptr;
 };
 
 // What the instructions of one member have lowered to. A fused group lowers several processes
 // into one LLVM function, each with its own; every other body has one member.
 struct MemberState {
+    // The randomize() session the body begins (RandOp::Begin), and whether the code
+    // being emitted runs between that and its End.
+    llvm::AllocaInst*                   rand_session = nullptr;
+    bool                                rand_open    = false;
     std::vector<Plane>                  values;
     std::vector<std::optional<Guarded>> lvals;
     // The type of every instruction (ir/Typing.h).

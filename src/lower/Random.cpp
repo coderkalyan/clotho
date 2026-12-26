@@ -105,15 +105,19 @@ Lowerer::ModeBit Lowerer::static_mode(const slang::ast::ClassPropertySymbol& pro
                     .bit  = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l) };
 }
 
-// The rand_mode of one variable, as a 64-bit 1 (active) or 0. A stored bit is set
-// for a variable that is OFF, so that zeroed storage starts active (LRM 18.8);
-// only this function and set_mode know it.
-ir::Index Lowerer::get_mode(const ModeBit& m, hir::Builder& b, ir::SourceLoc l) {
+// The rand_modes of the variables that share the word of `m`, as 64 bits, set for
+// an active one. A stored bit is set for a variable that is OFF, so that zeroed
+// storage starts active (LRM 18.8); only this function and set_mode know it.
+ir::Index Lowerer::get_modes(const ModeBit& m, hir::Builder& b, ir::SourceLoc l) {
     const ir::Ref   u64  = make_int_type(64, false);
-    const ir::Index one  = b.constant(module_.pool.put_int(u64, 1), l);
     const ir::Index word = b.convert(b.load(m.word, l), u64, false, l);
-    const ir::Index off  = b.binary(hir::Inst::Tag::Band, b.binary(hir::Inst::Tag::Srl, word, m.bit, l), one, l);
-    return b.binary(hir::Inst::Tag::Bxor, off, one, l);
+    return b.unary(hir::Inst::Tag::Bnot, word, l);
+}
+
+// The rand_mode of one variable, as a 64-bit 1 (active) or 0.
+ir::Index Lowerer::get_mode(const ModeBit& m, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Index one = b.constant(module_.pool.put_int(make_int_type(64, false), 1), l);
+    return b.binary(hir::Inst::Tag::Band, b.binary(hir::Inst::Tag::Srl, get_modes(m, b, l), m.bit, l), one, l);
 }
 
 // Set the rand_mode of one variable to `on`, a 64-bit 1 or 0.
@@ -156,10 +160,7 @@ Lowerer::RandPlaces Lowerer::rand_places(const RandProp&  p,
 // statically. Both callers (a class property, `std::randomize`) refuse at
 // compile time.
 const char* Lowerer::rand_type_unsupported(const slang::ast::Type& ty) {
-    const slang::ast::Type* ct = &ty.getCanonicalType();
-    while (const auto* arr = ct->as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
-        ct = &arr->elementType.getCanonicalType();
-    }
+    const slang::ast::Type* ct = rand_shape(ty).leaf;
     if (ct->isIntegral() || ct->isClass()) {
         return nullptr;
     }
@@ -1691,44 +1692,13 @@ void Lowerer::emit_rand_hook(const slang::ast::ClassType& clt,
 // Whether the variable is a class handle, or an array of them: what randomize()
 // follows to further objects instead of assigning (LRM 18.4).
 bool Lowerer::is_rand_handle(const RandProp& p) {
-    const slang::ast::Type* leaf = &p.sym->getType().getCanonicalType();
-    while (const auto* arr = leaf->as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
-        leaf = &arr->elementType.getCanonicalType();
-    }
-    return leaf->isClass();
+    return rand_shape(p.sym->getType()).leaf->isClass();
 }
 
 // The key of a random variable among those of one object, object and static variables
 // being numbered apart.
 uint32_t Lowerer::rand_key(uint32_t ordinal, bool shared) {
     return ordinal * 2 + (shared ? 1 : 0);
-}
-
-// Element `index` of `lv`, of type `ty`, counted as for_each_rand_element visits them.
-ir::Place Lowerer::rand_element(ir::Place               lv,
-                                const slang::ast::Type& ty,
-                                ir::Index               index,
-                                hir::Builder&           b,
-                                ir::SourceLoc           l) {
-    const auto* arr = ty.as_if<slang::ast::FixedSizeUnpackedArrayType>();
-    if (arr == nullptr) {
-        return lv;
-    }
-    const ir::Ref u64    = make_int_type(64, false);
-    const auto    word   = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
-    uint64_t      stride = 1;
-    for (const slang::ast::Type* t     = &arr->elementType.getCanonicalType();
-         const auto*             inner = t->as_if<slang::ast::FixedSizeUnpackedArrayType>();
-         t                             = &inner->elementType.getCanonicalType()) {
-        stride *= inner->range.width();
-    }
-    const ir::Index at   = b.binary(hir::Inst::Tag::Add,
-                                    b.binary(hir::Inst::Tag::UDiv, index, word(stride), l),
-                                    word(static_cast<uint64_t>(static_cast<int64_t>(arr->range.lower()))),
-                                    l);
-    const ir::Place elem = b.elem_select(lv, b.convert(at, make_int_type(32, false), false, l), lower_type(ty), l);
-    return rand_element(
-      elem, arr->elementType.getCanonicalType(), b.binary(hir::Inst::Tag::UMod, index, word(stride), l), b, l);
 }
 
 // Give a function of the whole design, called from any unit, its name.
@@ -1739,73 +1709,147 @@ void Lowerer::record_glue_function(ir::FunctionId id, std::string name) {
     record_function(id, ir::Owner{ .kind = ir::Owner::Kind::Glue }, std::move(name));
 }
 
+// Register a function of the steps of a randomize() call: `name(session)`.
+ir::FunctionId Lowerer::add_rand_glue(std::string name, std::vector<ir::Ref> locals, hir::Builder& b) {
+    b.ret_void(ir::SourceLoc{});
+    const ir::FunctionId id = module_.reserve_function(module_.pool.void_type);
+    module_.set_function(id,
+                         ir::Function{ .name        = name,
+                                       .return_type = module_.pool.void_type,
+                                       .param_types = std::vector<ir::Ref>{ make_int_type(64, false) },
+                                       .arg_dirs    = std::vector<ir::ArgDir>{ ir::ArgDir::In },
+                                       .local_types = std::move(locals),
+                                       .ir          = b.finish() });
+    record_glue_function(id, std::move(name));
+    return id;
+}
+
+// `while (o = next_object()) o.$randomize(session, step); advance;` in the body of a
+// function above, whose Local 0 is the session and Local 1 the object. The object
+// can be of any class; `any_ref` only types its handle.
+void Lowerer::emit_rand_each(ir::Ref                          any_ref,
+                             uint64_t                         step,
+                             slang::function_ref<ir::Index()> next_object,
+                             slang::function_ref<void()>      advance,
+                             hir::Builder&                    b) {
+    const ir::Ref        u64 = make_int_type(64, false);
+    const ir::SourceLoc  l{};
+    const ir::FunctionId sig    = iface_rand_sig(any_ref, /*ops=*/false);
+    const auto           object = [&] { return b.local(1, any_ref, l); };
+    b.open_region();
+    b.assign(object(), next_object(), l);
+    const ir::Index more =
+      b.binary(hir::Inst::Tag::Ne, b.load(object(), l), b.constant(module_.pool.put_int(any_ref, 0), l), l);
+    const ir::ExtraSlice cond = b.close_region();
+    b.open_region();
+    const std::array<ir::Operand, 3> args{ b.load(object(), l),
+                                           b.load(b.local(0, u64, l), l),
+                                           b.constant(module_.pool.put_int(u64, step), l) };
+    (void)b.call_virtual(sig, ir::kRandomizeVslot, any_ref, args, l, ir::kAnyClass);
+    const ir::ExtraSlice body = b.close_region();
+    b.open_region();
+    advance();
+    const ir::ExtraSlice next = b.close_region();
+    b.loop(cond, more, body, next, /*bottom_test=*/false, l);
+}
+
 // `$rand.check(session)`: before an object's pre_randomize, ask each object on the
 // path to it what the handle leading on holds now (LRM 18.6.2: a hook can change it).
 ir::FunctionId Lowerer::rand_check(ir::Ref any_ref) {
     if (rand_check_) {
         return *rand_check_;
     }
-    const ir::Ref        u64 = make_int_type(64, false);
-    const ir::SourceLoc  l{};
-    const ir::FunctionId sig = iface_rand_sig(any_ref, /*ops=*/false);
-    hir::Builder         b(module_);
-    const auto           session = [&] { return b.load(b.local(0, u64, l), l); };
-    const auto           object  = [&] { return b.local(1, any_ref, l); };
-    b.open_region();
-    const std::array<ir::Operand, 1> query{ session() };
-    b.assign(object(), b.rand_query(ir::RandOp::Ask, query, any_ref, l), l);
-    const ir::Index more =
-      b.binary(hir::Inst::Tag::Ne, b.load(object(), l), b.constant(module_.pool.put_int(any_ref, 0), l), l);
-    const ir::ExtraSlice cond = b.close_region();
-    b.open_region();
-    const std::array<ir::Operand, 3> args{ b.load(object(), l),
-                                           session(),
-                                           b.constant(module_.pool.put_int(u64, kRandStepHolds), l) };
-    (void)b.call_virtual(sig, /*slot=*/0, any_ref, args, l, ir::kAnyClass);
-    const ir::ExtraSlice body = b.close_region();
-    b.open_region();
-    const ir::ExtraSlice step = b.close_region();
-    b.loop(cond, more, body, step, /*bottom_test=*/false, l);
-    b.ret_void(l);
-    const ir::FunctionId id = module_.reserve_function(module_.pool.void_type);
-    module_.set_function(id,
-                         ir::Function{ .name        = "$rand.check",
-                                       .return_type = module_.pool.void_type,
-                                       .param_types = std::vector<ir::Ref>{ u64 },
-                                       .arg_dirs    = std::vector<ir::ArgDir>{ ir::ArgDir::In },
-                                       .local_types = std::vector<ir::Ref>{ u64, any_ref },
-                                       .ir          = b.finish() });
-    record_glue_function(id, "$rand.check");
-    rand_check_ = id;
-    return id;
+    const ir::Ref       u64 = make_int_type(64, false);
+    const ir::SourceLoc l{};
+    hir::Builder        b(module_);
+    emit_rand_each(
+      any_ref,
+      kRandStepHolds,
+      [&] {
+          const std::array<ir::Operand, 1> session{ b.load(b.local(0, u64, l), l) };
+          return b.rand_query(ir::RandOp::Ask, session, any_ref, l);
+      },
+      [] {},
+      b);
+    rand_check_ = add_rand_glue("$rand.check", { u64, any_ref }, b);
+    return *rand_check_;
 }
 
-// `$rand.scope(seed)`: the randomize() steps over the objects a std::randomize was
-// given (rt_rand_root), with no called object (LRM 18.12).
-ir::FunctionId Lowerer::rand_scope(ir::Ref any_ref) {
-    if (rand_scope_) {
-        return *rand_scope_;
+// `$rand.gather(session)`: the first half of a randomize() call, which finds its
+// objects and runs their pre_randomize (LRM 18.6.2), in loops, so that no depth of
+// handles recurses:
+//
+//   do { while (o = next) o.visit; } while (another walk);
+ir::FunctionId Lowerer::rand_gather(ir::Ref any_ref) {
+    if (rand_gather_) {
+        return *rand_gather_;
     }
-    const ir::Ref                    u64 = make_int_type(64, false);
-    const ir::SourceLoc              l{};
-    const ir::FunctionId             driver = rand_driver(any_ref);
-    hir::Builder                     b(module_);
-    const std::array<ir::Operand, 1> seed{ b.load(b.local(0, u64, l), l) };
-    b.assign(b.local(1, u64, l), b.rand_query(ir::RandOp::BeginScope, seed, u64, l), l);
-    const std::array<ir::Operand, 1> session{ b.load(b.local(1, u64, l), l) };
-    b.call(driver, session, l);
-    b.ret_void(l);
-    const ir::FunctionId id = module_.reserve_function(module_.pool.void_type);
-    module_.set_function(id,
-                         ir::Function{ .name        = "$rand.scope",
-                                       .return_type = module_.pool.void_type,
-                                       .param_types = std::vector<ir::Ref>{ u64 },
-                                       .arg_dirs    = std::vector<ir::ArgDir>{ ir::ArgDir::In },
-                                       .local_types = std::vector<ir::Ref>{ u64, u64 },
-                                       .ir          = b.finish() });
-    record_glue_function(id, "$rand.scope");
-    rand_scope_ = id;
-    return id;
+    const ir::Ref       u64 = make_int_type(64, false);
+    const ir::SourceLoc l{};
+    hir::Builder        b(module_);
+    const auto          query = [&](ir::RandOp op, ir::Ref type) {
+        const std::array<ir::Operand, 1> session{ b.load(b.local(0, u64, l), l) };
+        return b.rand_query(op, session, type, l);
+    };
+    b.open_region();
+    const ir::Index again =
+      b.binary(hir::Inst::Tag::Ne, query(ir::RandOp::Rewalk, u64), b.constant(module_.pool.put_int(u64, 0), l), l);
+    const ir::ExtraSlice cond = b.close_region();
+    b.open_region();
+    emit_rand_each(any_ref, kRandStepVisit, [&] { return query(ir::RandOp::Next, any_ref); }, [] {}, b);
+    const ir::ExtraSlice walk = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice step = b.close_region();
+    b.loop(cond, again, walk, step, /*bottom_test=*/true, l);
+    rand_gather_ = add_rand_glue("$rand.gather", { u64, any_ref }, b);
+    return *rand_gather_;
+}
+
+// `$rand.finish(session)`: the second half, over the objects gathered:
+//
+//   for (o of the call) o.assign;
+//   for (o of the call) o.post;
+ir::FunctionId Lowerer::rand_finish(ir::Ref any_ref) {
+    if (rand_finish_) {
+        return *rand_finish_;
+    }
+    const ir::Ref       u64 = make_int_type(64, false);
+    const ir::SourceLoc l{};
+    hir::Builder        b(module_);
+    const auto          word  = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    const auto          index = [&] { return b.local(2, u64, l); };
+    for (const uint64_t step : { kRandStepAssign, kRandStepPost }) {
+        b.assign(index(), word(0), l);
+        emit_rand_each(
+          any_ref,
+          step,
+          [&] {
+              const std::array<ir::Operand, 2> args{ b.load(b.local(0, u64, l), l), b.load(index(), l) };
+              return b.rand_query(ir::RandOp::At, args, any_ref, l);
+          },
+          [&] { b.assign(index(), b.binary(hir::Inst::Tag::Add, b.load(index(), l), word(1), l), l); },
+          b);
+    }
+    rand_finish_ = add_rand_glue("$rand.finish", { u64, any_ref, u64 }, b);
+    return *rand_finish_;
+}
+
+// `$rand.drive(session)`: all of a randomize() call over the objects of its session.
+ir::FunctionId Lowerer::rand_driver(ir::Ref any_ref) {
+    if (rand_driver_) {
+        return *rand_driver_;
+    }
+    const ir::Ref        u64 = make_int_type(64, false);
+    const ir::SourceLoc  l{};
+    const ir::FunctionId gather = rand_gather(any_ref);
+    const ir::FunctionId finish = rand_finish(any_ref);
+    hir::Builder         b(module_);
+    for (const ir::FunctionId half : { gather, finish }) {
+        const std::array<ir::Operand, 1> session{ b.load(b.local(0, u64, l), l) };
+        b.call(half, session, l);
+    }
+    rand_driver_ = add_rand_glue("$rand.drive", { u64 }, b);
+    return *rand_driver_;
 }
 
 // Build `clt`'s `$randomize(this, session, step) -> int` (LRM 18.4). A call works on
@@ -1814,7 +1858,8 @@ ir::FunctionId Lowerer::rand_scope(ir::Ref any_ref) {
 //
 //  - Start / StartNamed, from the call site: an object of a class without rand
 //    handles is all there is to the call, which is done here. Otherwise a session
-//    is begun and `$rand.drive` runs the other steps over its objects.
+//    is begun and `$rand.drive` runs the other steps over its objects. With
+//    StartNamed, `session` is the address of the table of the names.
 //  - Visit: pre_randomize (LRM 18.6.2), then the handles to follow.
 //  - Holds: what one handle holds now, to check a path after hooks.
 //  - Assign: the object's variables, drawn from the generator of the called object.
@@ -1873,15 +1918,17 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         b.cond(cond, then_region, else_region, l);
     };
     const auto is_nonzero = [&](ir::Index v) { return b.binary(hir::Inst::Tag::Ne, v, word(0), l); };
-    // `query()` in a session, `otherwise` outside one.
-    const auto in_session = [&](auto&& query, ir::Index otherwise) {
-        const ir::Index in = is_nonzero(session());
+    // `query()` if `cond`, `otherwise` if not.
+    const auto query_if = [&](ir::Index cond, auto&& query, ir::Index otherwise) {
         b.open_region();
         const ir::Index      answer      = query();
         const ir::ExtraSlice then_region = b.close_region();
         b.open_region();
         const ir::ExtraSlice else_region = b.close_region();
-        return b.select_lazy(in, then_region, answer, else_region, otherwise, l);
+        return b.select_lazy(cond, then_region, answer, else_region, otherwise, l);
+    };
+    const auto in_session = [&](auto&& query, ir::Index otherwise) {
+        return query_if(is_nonzero(session()), query, otherwise);
     };
     // Only a class with a rand block has random variables or a generator.
     const std::optional<ir::Place> block =
@@ -1897,63 +1944,107 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         const std::array<ir::Operand, 2> args{ session(), what };
         return b.rand_query(op, args, u64, l);
     };
-    // Whether the arguments of the call say which of this object's variables are
-    // random, asked once for all of them.
-    const auto arguments_apply = [&] {
-        return in_session([&] { return ask_about(ir::RandOp::Named, self); }, word(0));
+    const auto name_word = [&](bool shared, uint32_t index) {
+        const std::array<ir::Operand, 3> args{ session(),
+                                               b.constant(module_.pool.put_int(i32, shared ? 1 : 0), l),
+                                               b.constant(module_.pool.put_int(i32, index), l) };
+        return b.rand_query(ir::RandOp::NameWord, args, u64, l);
     };
-    // Whether the variable is random in this call, as a 64-bit 1 or 0: what the
-    // arguments of the call say of it, or its rand_mode.
-    const auto active = [&](const RandProp& p, const ModeBit& m, ir::Index applies) {
-        const ir::Index mode = get_mode(m, b, l);
-        const ir::Index in   = is_nonzero(applies);
-        b.open_region();
-        const ir::Index      chosen      = ask_about(ir::RandOp::Chosen, key(p));
-        const ir::ExtraSlice then_region = b.close_region();
-        b.open_region();
-        const ir::ExtraSlice else_region = b.close_region();
-        return b.select_lazy(in, then_region, chosen, else_region, mode, l);
+    const auto bit_of = [&](ir::Index bits, uint32_t ordinal) {
+        return b.binary(hir::Inst::Tag::Band, b.binary(hir::Inst::Tag::Srl, bits, word(ordinal % 64), l), word(1), l);
     };
-    // Begin the call's session, and leave out the static variables its arguments do
-    // not name: taken as if assigned already.
-    const auto begin = [&](ir::Index named) {
-        const std::array<ir::Operand, 3> args{ named, self, rng() };
+
+    // Which variables of this object are random in the call: what its arguments name
+    // if they apply to the object, and rand_mode says otherwise. Asked once for all
+    // the variables of a word.
+    struct Random {
+        ir::Index                             applies;
+        std::vector<std::optional<ir::Index>> object; // by word, a bit for each variable
+        std::vector<std::optional<ir::Index>> shared; // the names of static ones
+    };
+    const auto random_variables = [&](auto&& wanted) {
+        Random r{ .applies = in_session([&] { return ask_about(ir::RandOp::Named, self); }, word(0)) };
+        r.object.resize(rd.mode_words);
+        for (const RandProp& p : rd.props) {
+            if (!wanted(p)) {
+                continue;
+            }
+            const uint32_t w = p.ordinal / 64;
+            if (p.fields) {
+                if (!r.object[w]) {
+                    const ModeBit   m    = object_mode(rd, *block, class_ref, word(p.ordinal), b, l);
+                    const ir::Index mode = get_modes(m, b, l);
+                    r.object[w]          = query_if(is_nonzero(r.applies), [&] { return name_word(false, w); }, mode);
+                }
+                continue;
+            }
+            r.shared.resize(std::max<size_t>(r.shared.size(), w + 1));
+            if (!r.shared[w]) {
+                r.shared[w] = query_if(is_nonzero(r.applies), [&] { return name_word(true, w); }, word(0));
+            }
+        }
+        return r;
+    };
+    // Whether one of them is, as a 64-bit 1 or 0.
+    const auto active = [&](const RandProp& p, const Random& r) {
+        if (p.fields) {
+            return bit_of(*r.object[p.ordinal / 64], p.ordinal);
+        }
+        const ir::Index mode     = get_mode(static_mode(*p.sym, b, l), b, l);
+        const ir::Index left_out = in_session(
+          [&] { return ask_about(ir::RandOp::LeftOut, rand_places(p, rd, *block, class_ref, b, l).value); }, word(0));
+        return b.select(is_nonzero(r.applies),
+                        bit_of(*r.shared[p.ordinal / 64], p.ordinal),
+                        b.select(is_nonzero(left_out), word(0), mode, l),
+                        l);
+    };
+
+    // Begin the call's session, and record the static variables that its arguments,
+    // if it has any, do not name.
+    const auto begin = [&] {
+        const std::array<ir::Operand, 3> args{ session(), self, rng() };
         b.assign(b.local(1, u64, l), b.rand_query(ir::RandOp::Begin, args, u64, l), l);
-        when(is_nonzero(named), [&] {
+        when(step_is(hir::Inst::Tag::Eq, kRandStepStartNamed), [&] {
             for (const RandProp& p : rd.props) {
                 if (p.fields) {
                     continue;
                 }
-                const ir::Index chosen = ask_about(ir::RandOp::Chosen, key(p));
-                when(b.binary(hir::Inst::Tag::Eq, chosen, word(0), l),
-                     [&] { (void)ask_about(ir::RandOp::Take, rand_places(p, rd, *block, class_ref, b, l).value); });
+                const ir::Index named = bit_of(name_word(true, p.ordinal / 64), p.ordinal);
+                when(b.binary(hir::Inst::Tag::Eq, named, word(0), l), [&] {
+                    const std::array<ir::Operand, 2> what{ session(),
+                                                           rand_places(p, rd, *block, class_ref, b, l).value };
+                    b.rand_ctl(ir::RandOp::LeaveOut, what, l);
+                });
             }
         });
     };
-    // Call `act` with what the handle variable `p` holds if the call follows it: the
-    // one rule of which handles lead to objects, for the walk and for the check of a
-    // path. `p`'s elements are numbered in the order of for_each_rand_element.
-    const auto if_followed = [&](const RandProp& p, ir::Index applies, auto&& act) {
-        const RandPlaces places = rand_places(p, rd, *block, class_ref, b, l);
-        ir::Index        on     = active(p, places.mode, applies);
-        if (!p.fields) {
-            const ir::Index left_out = ask_about(ir::RandOp::Taken, places.value);
-            on                       = b.select(is_nonzero(left_out), word(0), on, l);
-        }
-        when(is_nonzero(on), [&] { act(places.value, p.sym->getType().getCanonicalType()); });
+    const auto end = [&] { b.rand_ctl(ir::RandOp::End, {}, l); };
+    // Call `act` with the place and type of the handle variable `p` if the call
+    // follows it: the one rule of which handles lead to objects, for the walk and
+    // for the check of a path.
+    const auto if_followed = [&](const RandProp& p, const Random& r, auto&& act) {
+        when(is_nonzero(active(p, r)),
+             [&] { act(rand_places(p, rd, *block, class_ref, b, l).value, p.sym->getType().getCanonicalType()); });
     };
+    const auto is_handle = [&](const RandProp& p) { return is_rand_handle(p); };
+    const auto is_value  = [&](const RandProp& p) { return !is_rand_handle(p); };
 
     when(step_is(hir::Inst::Tag::ULe, kRandStepStartNamed), [&] {
         if (has_handles) {
-            begin(b.convert(step_is(hir::Inst::Tag::Eq, kRandStepStartNamed), u64, false, l));
+            begin();
             const std::array<ir::Operand, 1> drive{ session() };
             b.call(rand_driver(class_ref), drive, l);
+            end();
             one_result();
             return;
         }
-        if (!rd.props.empty()) {
-            when(step_is(hir::Inst::Tag::Eq, kRandStepStartNamed), [&] { begin(word(1)); });
-        }
+        when(step_is(hir::Inst::Tag::Eq, kRandStepStartNamed), [&] {
+            if (rd.props.empty()) {
+                b.assign(b.local(1, u64, l), word(0), l); // no variable for a name to apply to
+            } else {
+                begin();
+            }
+        });
         emit_rand_hook(clt, "pre_randomize", self, b, l);
     });
 
@@ -1967,12 +2058,12 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                  [&] { emit_rand_hook(clt, "pre_randomize", self, b, l); });
         }
         if (has_handles) {
-            const ir::Index applies = arguments_apply();
+            const Random random = random_variables(is_handle);
             for (const RandProp& p : rd.props) {
                 if (!is_rand_handle(p)) {
                     continue;
                 }
-                if_followed(p, applies, [&](ir::Place value, const slang::ast::Type& ty) {
+                if_followed(p, random, [&](ir::Place value, const slang::ast::Type& ty) {
                     uint64_t element = 0;
                     for_each_rand_element(
                       value,
@@ -1983,8 +2074,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                               const std::array<ir::Operand, 4> args{
                                   session(),
                                   handle,
-                                  b.constant(
-                                    module_.pool.put_int(make_int_type(32, false), rand_key(p.ordinal, !p.fields)), l),
+                                  b.constant(module_.pool.put_int(i32, rand_key(p.ordinal, !p.fields)), l),
                                   word(element)
                               };
                               b.rand_ctl(ir::RandOp::Link, args, l);
@@ -2003,15 +2093,15 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // longer follows it.
     if (has_handles) {
         when(step_is(hir::Inst::Tag::Eq, kRandStepHolds), [&] {
-            const ir::Index applies = arguments_apply();
-            const ir::Index asked   = ask(ir::RandOp::Key);
+            const Random    random = random_variables(is_handle);
+            const ir::Index asked  = ask(ir::RandOp::Key);
             for (const RandProp& p : rd.props) {
                 if (!is_rand_handle(p)) {
                     continue;
                 }
                 when(b.binary(hir::Inst::Tag::Eq, asked, key(p), l), [&] {
-                    if_followed(p, applies, [&](ir::Place value, const slang::ast::Type& ty) {
-                        const ir::Place                  elem = rand_element(value, ty, ask(ir::RandOp::Index), b, l);
+                    if_followed(p, random, [&](ir::Place value, const slang::ast::Type& ty) {
+                        const ir::Place elem = rand_element(value, rand_shape(ty), ask(ir::RandOp::Index), b, l);
                         const std::array<ir::Operand, 2> args{ session(), b.load(elem, l) };
                         b.rand_ctl(ir::RandOp::Answer, args, l);
                     });
@@ -2022,7 +2112,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     }
 
     when(step_is(hir::Inst::Tag::Ne, kRandStepPost), [&] {
-        if (std::ranges::all_of(rd.props, [&](const RandProp& p) { return is_rand_handle(p); })) {
+        if (std::ranges::all_of(rd.props, is_handle)) {
             return;
         }
         // In a session the draws come from the generator of the called object.
@@ -2032,12 +2122,12 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 b.rand_ctl(ir::RandOp::SwapRng, args, l);
             });
         };
+        const Random                                       random = random_variables(is_value);
         std::vector<std::pair<const RandProp*, ir::Index>> chosen;
         chosen.reserve(rd.props.size());
-        const ir::Index applies = arguments_apply();
         for (const RandProp& p : rd.props) {
             if (!is_rand_handle(p)) {
-                chosen.emplace_back(&p, active(p, rand_places(p, rd, *block, class_ref, b, l).mode, applies));
+                chosen.emplace_back(&p, active(p, random));
             }
         }
         swap_rng();
@@ -2049,11 +2139,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 }
                 // One variable however many objects of the call share it (LRM 18.4.2).
                 const ir::Index first = in_session(
-                  [&] {
-                      const std::array<ir::Operand, 2> take{ session(),
-                                                             rand_places(*p, rd, *block, class_ref, b, l).value };
-                      return b.rand_query(ir::RandOp::Take, take, u64, l);
-                  },
+                  [&] { return ask_about(ir::RandOp::Take, rand_places(*p, rd, *block, class_ref, b, l).value); },
                   word(1));
                 when(is_nonzero(first), [&] { emit_rand_assign(*p, rd, *block, class_ref, b, l); });
             });
@@ -2062,89 +2148,11 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     });
 
     when(step_is(hir::Inst::Tag::Ne, kRandStepAssign), [&] { emit_rand_hook(clt, "post_randomize", self, b, l); });
+    // The session of a named call of a class without handles.
+    if (!has_handles && !rd.props.empty()) {
+        when(step_is(hir::Inst::Tag::Eq, kRandStepStartNamed), end);
+    }
     finish();
-}
-
-// `$rand.drive(session)`: the steps of a randomize() call over the objects of its
-// session, in loops, so that no depth of handles recurses. It is one function for
-// every class; `any_ref` only types the handle it dispatches on.
-//
-//   do { while (o = next) o.visit; } while (another walk);
-//   for (o of the call) o.assign;
-//   for (o of the call) o.post;
-ir::FunctionId Lowerer::rand_driver(ir::Ref any_ref) {
-    if (rand_driver_) {
-        return *rand_driver_;
-    }
-    const ir::Ref        u64 = make_int_type(64, false);
-    const ir::SourceLoc  l{};
-    const ir::FunctionId sig = iface_rand_sig(any_ref, /*ops=*/false);
-    hir::Builder         b(module_);
-    const auto           word    = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
-    const auto           session = [&] { return b.load(b.local(0, u64, l), l); };
-    const auto           object  = [&] { return b.local(1, any_ref, l); };
-    const auto           call    = [&](uint64_t step) {
-        const std::array<ir::Operand, 3> args{ b.load(object(), l), session(), word(step) };
-        (void)b.call_virtual(sig, /*slot=*/0, any_ref, args, l, ir::kAnyClass);
-    };
-    const auto region = [&](auto&& emit) {
-        b.open_region();
-        emit();
-        return b.close_region();
-    };
-    const auto is_nonzero = [&](ir::Index v) { return b.binary(hir::Inst::Tag::Ne, v, word(0), l); };
-    const auto nothing    = [] {};
-    // `while (o = next_object()) o.step; advance;`
-    const auto each = [&](uint64_t step, auto&& next_object, auto&& advance) {
-        ir::Index            more{};
-        const ir::ExtraSlice cond = region([&] {
-            b.assign(object(), next_object(), l);
-            more =
-              b.binary(hir::Inst::Tag::Ne, b.load(object(), l), b.constant(module_.pool.put_int(any_ref, 0), l), l);
-        });
-        const ir::ExtraSlice body = region([&] { call(step); });
-        const ir::ExtraSlice next = region(advance);
-        b.loop(cond, more, body, next, /*bottom_test=*/false, l);
-    };
-
-    ir::Index            again{};
-    const ir::ExtraSlice cond = region([&] {
-        const std::array<ir::Operand, 1> args{ session() };
-        again = is_nonzero(b.rand_query(ir::RandOp::Rewalk, args, u64, l));
-    });
-    const ir::ExtraSlice walk = region([&] {
-        each(
-          kRandStepVisit,
-          [&] {
-              const std::array<ir::Operand, 1> args{ session() };
-              return b.rand_query(ir::RandOp::Next, args, any_ref, l);
-          },
-          nothing);
-    });
-    b.loop(cond, again, walk, region(nothing), /*bottom_test=*/true, l);
-    const auto index = [&] { return b.local(2, u64, l); };
-    for (const uint64_t step : { kRandStepAssign, kRandStepPost }) {
-        b.assign(index(), word(0), l);
-        each(
-          step,
-          [&] {
-              const std::array<ir::Operand, 2> args{ session(), b.load(index(), l) };
-              return b.rand_query(ir::RandOp::At, args, any_ref, l);
-          },
-          [&] { b.assign(index(), b.binary(hir::Inst::Tag::Add, b.load(index(), l), word(1), l), l); });
-    }
-    b.ret_void(l);
-    const ir::FunctionId id = module_.reserve_function(module_.pool.void_type);
-    module_.set_function(id,
-                         ir::Function{ .name        = "$rand.drive",
-                                       .return_type = module_.pool.void_type,
-                                       .param_types = std::vector<ir::Ref>{ u64 },
-                                       .arg_dirs    = std::vector<ir::ArgDir>{ ir::ArgDir::In },
-                                       .local_types = std::vector<ir::Ref>{ u64, any_ref, u64 },
-                                       .ir          = b.finish() });
-    record_glue_function(id, "$rand.drive");
-    rand_driver_ = id;
-    return id;
 }
 
 // One active rand property's assignment (LRM 18.4, unconstrained).
@@ -2181,40 +2189,73 @@ void Lowerer::emit_rand_assign(const RandProp&  p,
     emit_rand_value(lv, ty, draw, b, l);
 }
 
-// Call `act` with the place and type of each element of `lv`, of type `ty`: of a
-// fixed unpacked array, its elements, recursively, each dimension from its lowest
-// index to its highest; of any other type, `lv` itself. The order is the draw
-// order, which is reproducible (LRM 18.14).
+// The shape of a random variable of type `ty`.
+Lowerer::RandShape Lowerer::rand_shape(const slang::ast::Type& ty) {
+    RandShape shape{ .leaf = &ty.getCanonicalType() };
+    while (const auto* arr = shape.leaf->as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+        shape.dims.push_back({ .array = shape.leaf, .lower = arr->range.lower(), .width = arr->range.width() });
+        shape.count *= arr->range.width();
+        shape.leaf = &arr->elementType.getCanonicalType();
+    }
+    return shape;
+}
+
+// Element `k` of `lv`, counted from each dimension's lowest index to its highest,
+// the last dimension fastest.
+ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, uint64_t k, hir::Builder& b, ir::SourceLoc l) {
+    uint64_t stride = shape.count;
+    for (const RandShape::Dim& d : shape.dims) {
+        stride /= d.width;
+        const int64_t at = d.lower + static_cast<int64_t>(k / stride);
+        k %= stride;
+        lv = b.elem_select(lv,
+                           b.constant(module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(at)), l),
+                           lower_type(*d.array),
+                           l);
+    }
+    return lv;
+}
+
+// The same for a `k` computed at run time.
+ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Ref u64    = make_int_type(64, false);
+    const auto    word   = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    uint64_t      stride = shape.count;
+    for (const RandShape::Dim& d : shape.dims) {
+        stride /= d.width;
+        const ir::Index at = b.binary(hir::Inst::Tag::Add,
+                                      b.binary(hir::Inst::Tag::UDiv, k, word(stride), l),
+                                      word(static_cast<uint64_t>(static_cast<int64_t>(d.lower))),
+                                      l);
+        k                  = b.binary(hir::Inst::Tag::UMod, k, word(stride), l);
+        lv = b.elem_select(lv, b.convert(at, make_int_type(32, false), false, l), lower_type(*d.array), l);
+    }
+    return lv;
+}
+
+// Call `act` with the place and type of each element of `lv`, of type `ty`, in the
+// order rand_element counts them: of a fixed unpacked array, its elements; of any
+// other type, `lv` itself. The order is the draw order, which is reproducible (LRM
+// 18.14).
 void Lowerer::for_each_rand_element(ir::Place               lv,
                                     const slang::ast::Type& ty,
                                     RandElementAction       act,
                                     hir::Builder&           b,
                                     ir::SourceLoc           l) {
-    if (const auto* arr = ty.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
-        const ir::Ref                aty = lower_type(ty);
-        const slang::ConstantRange   r   = arr->range;
-        const slang::ast::Type&      et  = arr->elementType.getCanonicalType();
-        for (int32_t c = r.lower(); c <= r.upper(); ++c) {
-            const ir::Index idx = b.constant(
-              module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(c))), l);
-            for_each_rand_element(b.elem_select(lv, idx, aty, l), et, act, b, l);
-        }
-        return;
+    const RandShape shape = rand_shape(ty);
+    for (uint64_t k = 0; k < shape.count; ++k) {
+        act(rand_element(lv, shape, k, b, l), *shape.leaf);
     }
-    act(lv, ty);
 }
 
-// Draw into the lvalue `lv` of type `ty`, element by element. A class handle is not
-// assigned (LRM 18.4).
+// Draw into the lvalue `lv` of type `ty`, element by element. `ty` holds no class
+// handle: those are followed, not assigned (LRM 18.4).
 void Lowerer::emit_rand_value(ir::Place               lv,
                               const slang::ast::Type& ty,
                               const RandDraw&         draw,
                               hir::Builder&           b,
                               ir::SourceLoc           l) {
     const auto draw_element = [&](ir::Place elem, const slang::ast::Type& et) {
-        if (et.isClass()) {
-            return;
-        }
         if (const std::optional<ir::Index> value = draw_rand_value(et, draw, b, l)) {
             b.assign(elem, *value, l);
         }
@@ -2397,6 +2438,9 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
     // The arguments, `null` naming nothing, are the random variables of this call
     // (LRM 18.11); the callee's session takes the names.
     const bool named = k < args.size();
+    // By ordinal, a bit for each named variable: of the object's, then of the static
+    // ones (rt_rand_begin).
+    std::vector<uint64_t> names[2];
     if (named) {
         for (; k < args.size(); ++k) {
             if (args[k]->type->isNull()) {
@@ -2418,26 +2462,40 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
                 // making it random for that call only; it has no ordinal to name it by.
                 unsupported("randomize() argument naming a non-rand property is not supported");
             }
-            const std::array<ir::Operand, 1> name{ b.constant(
-              module_.pool.put_int(make_int_type(32, false), rand_key(it->second, shared)), l) };
-            b.rand_ctl(ir::RandOp::Name, name, l);
+            std::vector<uint64_t>& words = names[shared ? 1 : 0];
+            words.resize(std::max<size_t>(words.size(), it->second / 64 + 1));
+            words[it->second / 64] |= uint64_t{ 1 } << (it->second % 64);
         }
     }
-    return emit_randomize_dispatch(*clt, self, named ? kRandStepStartNamed : kRandStepStart, b, l);
+    const ir::Ref u64   = make_int_type(64, false);
+    const auto    word  = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    ir::Index     table = word(0);
+    if (named) {
+        std::vector<ir::Operand> words{ word(names[0].size()), word(names[1].size()) };
+        for (const std::vector<uint64_t>& kind : names) {
+            for (const uint64_t bits : kind) {
+                words.emplace_back(word(bits));
+            }
+        }
+        table = b.rand_query(ir::RandOp::Names, words, u64, l);
+    }
+    return emit_randomize_dispatch(*clt, self, table, named ? kRandStepStartNamed : kRandStepStart, b, l);
 }
 
 // `std::randomize(a, b, ...)` (LRM 18.12). With no argument it changes nothing and
-// only checks its constraints, of which there are none. The targets are ordinary variables, so
-// there is no object and the draws come from the CALLING THREAD's RNG — which is
-// also why this needs no new machinery: `$urandom`'s existing analysis already
-// gives the process its own stream.
+// only checks its constraints, of which there are none. It "behaves exactly the same
+// as a class randomize method", on variables of the scope: no object is called, and
+// the variables are drawn from the CALLING THREAD's RNG — which needs no new
+// machinery, as `$urandom`'s analysis already gives the process its own stream.
+//
+// The objects that class handle arguments refer to are randomized as the rand members
+// of an object are (LRM 18.5.8), in a session: its pre_randomize hooks run before any
+// variable is assigned, and its post_randomize hooks after (LRM 18.6.2).
 ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
-    const auto  draw = [&] { return b.urandom(l); };
-    std::function<ir::Index()> drawer = draw;
-    // The objects the handle arguments refer to are randomized as the rand members of
-    // an object are (LRM 18.12, 18.5.8), all in one session.
-    std::vector<ir::Index> roots;
-    ir::Ref                root_ref = ir::Ref::Invalid;
+    const auto                       draw   = [&] { return b.urandom(l); };
+    const std::function<ir::Index()> drawer = draw;
+    std::vector<const Expression*>   values;
+    std::vector<const Expression*>   handles;
     for (const Expression* arg : call.arguments()) {
         const Expression& target = arg->kind == ExpressionKind::Assignment
                                      ? arg->as<slang::ast::AssignmentExpression>().left()
@@ -2446,42 +2504,97 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
         if (const char* why = rand_type_unsupported(ty); why != nullptr) {
             unsupported(why);
         }
-        const slang::ast::Type* leaf = &ty;
-        while (const auto* arr = leaf->as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
-            leaf = &arr->elementType.getCanonicalType();
-        }
-        if (leaf->isClass()) {
-            root_ref = lower_type(*leaf);
-            if (ty.isClass()) {
-                roots.push_back(lower_expr(target, b));
-            } else {
-                const AssignTarget bound = bind_place(target, b);
-                for_each_rand_element(
-                  std::get<ir::Place>(bound.storage),
-                  ty,
-                  [&](ir::Place elem, const slang::ast::Type&) { roots.push_back(b.load(elem, loc(target))); },
-                  b,
-                  loc(target));
-            }
-            continue;
-        }
-        const AssignTarget bound = bind_place(target, b);
+        (rand_shape(ty).leaf->isClass() ? handles : values).push_back(&target);
+    }
+    const auto assign = [&](const Expression& target, const AssignTarget& bound) {
+        const slang::ast::Type& ty = target.type->getCanonicalType();
         if (ty.isUnpackedArray()) {
             emit_rand_value(std::get<ir::Place>(bound.storage), ty, drawer, b, loc(target));
         } else if (const std::optional<ir::Index> value = draw_rand_value(ty, drawer, b, loc(target))) {
             write_target(bound, *value, b, loc(target));
         }
-    }
-    if (root_ref != ir::Ref::Invalid) {
-        // Given after every argument has been evaluated, which can call randomize().
-        for (const ir::Index object : roots) {
-            const std::array<ir::Operand, 1> root{ object };
-            b.rand_ctl(ir::RandOp::Root, root, l);
+    };
+    const ir::Index result = b.constant(module_.pool.put_int(lower_type(*call.type), 1), l);
+    if (handles.empty()) {
+        for (const Expression* target : values) {
+            assign(*target, bind_place(*target, b));
         }
-        const std::array<ir::Operand, 1> seed{ b.convert(draw(), make_int_type(64, false), false, l) };
-        b.call(rand_scope(root_ref), seed, l);
+        return result;
     }
-    return b.constant(module_.pool.put_int(lower_type(*call.type), 1), l);
+
+    const ir::Ref u64 = make_int_type(64, false);
+    // The handles are evaluated once, here, which can call randomize().
+    struct Roots {
+        std::optional<ir::Index> object; // a single handle
+        std::optional<ir::Place> array;
+        RandShape                shape;
+    };
+    std::vector<Roots> roots;
+    ir::Ref            any_ref = ir::Ref::Invalid;
+    for (const Expression* target : handles) {
+        const slang::ast::Type& ty    = target->type->getCanonicalType();
+        Roots                   given = { .shape = rand_shape(ty) };
+        any_ref                       = lower_type(*given.shape.leaf);
+        if (given.shape.dims.empty()) {
+            given.object = lower_expr(*target, b);
+        } else {
+            given.array = std::get<ir::Place>(bind_place(*target, b).storage);
+        }
+        roots.push_back(std::move(given));
+    }
+    const std::array<ir::Operand, 1> seed{ b.convert(draw(), u64, false, l) };
+    const ir::Index                  session = b.rand_query(ir::RandOp::BeginScope, seed, u64, l);
+    for (const Roots& given : roots) {
+        const auto add = [&](ir::Index object) {
+            const std::array<ir::Operand, 2> args{ session, object };
+            b.rand_ctl(ir::RandOp::Root, args, l);
+        };
+        if (given.object) {
+            add(*given.object);
+            continue;
+        }
+        const TempCell  at = make_temp_cell(u64, "rand_root");
+        const ir::Place k  = at.lv(b, l);
+        b.assign(k, iconst(u64, 0, b, l), l);
+        b.open_region();
+        const ir::Index more =
+          b.binary(hir::Inst::Tag::ULt, b.load(at.lv(b, l), l), iconst(u64, given.shape.count, b, l), l);
+        const ir::ExtraSlice cond = b.close_region();
+        b.open_region();
+        add(b.load(rand_element(*given.array, given.shape, b.load(at.lv(b, l), l), b, l), l));
+        const ir::ExtraSlice body = b.close_region();
+        b.open_region();
+        const ir::Place next = at.lv(b, l);
+        b.assign(next, b.binary(hir::Inst::Tag::Add, b.load(at.lv(b, l), l), iconst(u64, 1, b, l), l), l);
+        const ir::ExtraSlice step = b.close_region();
+        b.loop(cond, more, body, step, /*bottom_test=*/false, l);
+    }
+    // A static variable that is an argument is assigned by this call, not again as a
+    // variable of one of its objects.
+    std::vector<std::optional<AssignTarget>> bound(values.size());
+    for (size_t k = 0; k < values.size(); ++k) {
+        const slang::ast::Symbol* sym  = values[k]->getSymbolReference();
+        const auto*               prop = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
+        if (prop == nullptr || prop->lifetime != slang::ast::VariableLifetime::Static) {
+            continue;
+        }
+        bound[k] = bind_place(*values[k], b);
+        if (const auto* place = std::get_if<ir::Place>(&bound[k]->storage)) {
+            const std::array<ir::Operand, 2> args{ session, *place };
+            (void)b.rand_query(ir::RandOp::Take, args, u64, l);
+        }
+    }
+    const std::array<ir::Operand, 1> token{ session };
+    b.call(rand_gather(any_ref), token, l);
+    // Every pre_randomize has run: the variables of the scope are assigned here, and
+    // those of the objects in the other half. (Constraints over both are solved
+    // between the two.) Bound only now, as a hook can move an element's storage.
+    for (size_t k = 0; k < values.size(); ++k) {
+        assign(*values[k], bound[k] ? *bound[k] : bind_place(*values[k], b));
+    }
+    b.call(rand_finish(any_ref), token, l);
+    b.rand_ctl(ir::RandOp::End, {}, l);
+    return result;
 }
 
 // The `on_off` argument of rand_mode as a 64-bit 1 or 0. The formal is a `bit`
@@ -2620,12 +2733,9 @@ ir::FunctionId Lowerer::iface_rand_sig(ir::Ref iface_ref, bool ops) {
     // The stub belongs to no class, so it belongs to no unit: every unit that
     // dispatches through the interface imports it from the glue unit, under a
     // name unique per interface type (and per Lowerer that built one).
-    std::string name =
-      std::string(ops ? "$iface.randops." : "$iface.randomize.") + std::to_string(static_cast<uint32_t>(iface_ref));
-    if (const uint32_t seen = owners_->names["glue:" + name]++; seen != 0) {
-        name += "#" + std::to_string(seen + 1);
-    }
-    record_function(id, ir::Owner{ .kind = ir::Owner::Kind::Glue }, std::move(name));
+    record_glue_function(id,
+                         std::string(ops ? "$iface.randops." : "$iface.randomize.") +
+                           std::to_string(static_cast<uint32_t>(iface_ref)));
     cache.emplace(iface_ref, id);
     return id;
 }
@@ -2648,17 +2758,17 @@ ir::Index Lowerer::emit_randops_dispatch(const slang::ast::ClassType& clt,
     return ir::as_value(b.call_virtual(rand_slot_sig(clt, randops_fn_), rand_slot_of(clt, kRandOpsSlot), ref, args, l));
 }
 
-// Call `self.$randomize` for one step of a call, outside any session.
+// Call `self.$randomize` for one step of a call, outside any session. `names` is 0,
+// or the address of the table of what a named call's arguments name.
 ir::Index Lowerer::emit_randomize_dispatch(const slang::ast::ClassType& clt,
                                            ir::Index                    self,
+                                           ir::Index                    names,
                                            uint64_t                     step,
                                            hir::Builder&                b,
                                            ir::SourceLoc                l) {
     const ir::Ref                    ref = lower_class_type(clt);
     const ir::Ref                    u64 = make_int_type(64, false);
-    const std::array<ir::Operand, 3> args{ self,
-                                           b.constant(module_.pool.put_int(u64, 0), l),
-                                           b.constant(module_.pool.put_int(u64, step), l) };
+    const std::array<ir::Operand, 3> args{ self, names, b.constant(module_.pool.put_int(u64, step), l) };
     if (clt.isInterface) {
         return ir::as_value(
           b.call_virtual(iface_rand_sig(ref, /*ops=*/false), 0, ref, args, l, iface_slot(kRandomizeSlot)));

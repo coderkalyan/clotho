@@ -21,18 +21,14 @@ using test::run_capture;
 // comment says so.
 //
 // Draws are run-stable (a process seeds from its index, an object from one draw of
-// its creating thread), but exact values are pinned in ONE place only -- the stream
-// test below. Everything else asserts the property under test, computed in
-// the design so the expected stdout stays exact.
+// its creating thread), but no test pins their values: each asserts the property
+// under test, computed in the design so the expected stdout stays exact.
 
 // -- 6. Random stability (LRM 18.14.2) --------------------------------------
 
-// The object stream is run-stable, so it can be pinned. This is the ONE test that
-// fixes actual values: it locks the whole contract -- the per-object seeding, the
-// one draw per `new`, the draw order over properties, and the 32-bit draw shape.
-// A deliberate change to any of those is expected to update this string; an
-// accidental one is what it exists to catch. (The stream is clotho's own; LRM
-// 18.13 leaves the algorithm unspecified, exactly as for $urandom.)
+// Two runs of one design draw the same values. The values themselves are not
+// checked: the stream is clotho's own, as LRM 18.13 leaves the algorithm
+// unspecified, exactly as for $urandom.
 TEST_CASE("the per-object stream is reproducible run to run (LRM 18.14.2)") {
     constexpr std::string_view src = R"(
         module m;

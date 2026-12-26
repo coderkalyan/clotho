@@ -8,6 +8,7 @@
 // handles from its roots (LRM 18.5.8). The roots are the called object or, for
 // std::randomize, the objects its arguments refer to (18.12). The generated code drives
 // it, reads every handle and runs all user code; this keeps the sets and the order.
+// The code that begins a session ends it, on every way out of its body.
 //
 // A call first runs every pre_randomize (LRM 18.6.2), then randomizes what can be
 // reached in the state the hooks left. A hook can change handles and rand_mode, so:
@@ -39,32 +40,29 @@ struct Link {
 };
 
 struct Session {
-    std::vector<Link>                         links;   // the roots, then what the walk follows
-    std::vector<uint32_t> stack;   // links still to follow, the next one last
-    std::vector<uint32_t> found;   // links of the object being visited, in declaration order
-    std::vector<uint32_t> order;   // the link that reached each visited object first
-    std::vector<bool>                         names;   // by key, the variables the arguments of the call name
-    ankerl::unordered_dense::set<uint64_t>    visited; // objects in `order`
-    ankerl::unordered_dense::set<uint64_t>    hooked;  // objects whose pre_randomize was called
-    ankerl::unordered_dense::set<const void*> statics; // static variables not to assign or follow
-    std::array<uint64_t, 4>                   own_rng{};            // the generator of a std::randomize call
-    uint64_t*                                 rng        = nullptr; // the called object's, null for own_rng
+    std::vector<Link>                         links;     // the roots, then what the walk follows
+    std::vector<uint32_t>                     stack;     // links still to follow, the next one last
+    std::vector<uint32_t>                     found;     // links of the object being visited, in declaration order
+    std::vector<uint32_t>                     order;     // the link that reached each visited object first
+    ankerl::unordered_dense::set<uint64_t>    visited;   // objects in `order`
+    ankerl::unordered_dense::set<uint64_t>    hooked;    // objects whose pre_randomize was called
+    ankerl::unordered_dense::set<const void*> left_out;  // static variables no argument names
+    ankerl::unordered_dense::set<const void*> assigned;  // static variables already assigned
+    std::array<uint64_t, 4>                   own_rng{}; // the generator of a std::randomize call
+    std::optional<uint64_t*>                  rng;       // the called object's
+    const uint64_t*                           names      = nullptr; // what the call's arguments name, if it has any
     uint64_t                                  answer     = 0;       // what the handle last asked about leads to
     uint32_t                                  roots      = 0;       // links that are roots
+    uint32_t                                  next_root  = 0;       // the first root the walk has not followed
     uint32_t                                  current    = 0;       // the link of the object being visited
     uint32_t                                  asked      = kNoLink; // the link being checked, if a path is
     bool                                      reached    = true;    // no handle of that path has changed
-    bool                                      named      = false;   // the call has arguments (LRM 18.11)
     bool                                      walk_again = false;
 };
 
 // Sessions nest as calls do. Those past `g_depth` are kept for their memory.
 std::vector<Session> g_sessions;
 size_t               g_depth = 0;
-// The arguments of a call whose session has not begun: the keys a randomize() names,
-// and the objects of a std::randomize.
-std::vector<uint32_t> g_names;
-std::vector<uint64_t> g_roots;
 
 Session& session(uint64_t token) {
     assert(token >= 1 && token <= g_depth && "a live randomize session");
@@ -84,15 +82,19 @@ void reset(Set& set) {
 void start_walk(Session& s) {
     s.links.resize(s.roots);
     s.stack.clear();
-    for (uint32_t k = s.roots; k-- > 0;) {
-        s.stack.push_back(k);
-    }
     s.found.clear();
     s.order.clear();
     reset(s.visited);
+    s.next_root  = 0;
     s.current    = 0;
     s.asked      = kNoLink;
     s.walk_again = false;
+}
+
+void add_root(Session& s, uint64_t object) {
+    assert(s.links.size() == s.roots && "the roots are given before the walk");
+    s.links.push_back(Link{ .object = object });
+    ++s.roots;
 }
 
 // A new session, with no root yet.
@@ -102,58 +104,43 @@ Session& open_session() {
     }
     Session& s = g_sessions[g_depth++];
     s.links.clear();
-    s.names.clear();
+    s.roots = 0;
+    start_walk(s);
     reset(s.hooked);
-    reset(s.statics);
-    s.rng   = nullptr;
-    s.named = false;
+    reset(s.left_out);
+    reset(s.assigned);
+    s.rng   = std::nullopt;
+    s.names = nullptr;
     return s;
 }
 
 } // namespace
 
-extern "C" void rt_rand_name(uint32_t key) {
-    g_names.push_back(key);
-}
-
-extern "C" void rt_rand_root(uint64_t object) {
-    if (object != 0) {
-        g_roots.push_back(object);
-    }
-}
-
-// The session of a call of randomize() on `object`, whose generator is `rng`.
-extern "C" uint64_t rt_rand_begin(uint32_t named, uint64_t object, uint64_t* rng) {
+// The session of a call of randomize() on `object`, whose generator is `rng`. `names`
+// is what its arguments name (LRM 18.11), or null when it has none: the number of
+// words for object variables, the number for static ones, then those words, with bit
+// `ordinal % 64` of word `ordinal / 64` set for a variable they name.
+extern "C" uint64_t rt_rand_begin(const uint64_t* names, uint64_t object, uint64_t* rng) {
     Session& s = open_session();
-    s.links.push_back(Link{ .object = object });
-    s.roots = 1;
+    add_root(s, object);
     s.rng   = rng;
-    s.named = named != 0;
-    if (s.named) {
-        for (const uint32_t key : g_names) {
-            s.names.resize(std::max<size_t>(s.names.size(), size_t{ key } + 1));
-            s.names[key] = true;
-        }
-        g_names.clear();
-    }
-    assert(g_names.empty() && "the arguments of a call belong to its session");
-    start_walk(s);
+    s.names = names;
     return g_depth;
 }
 
-// The session of a std::randomize call on the objects given by rt_rand_root. No object
-// is called, so the values come from a generator seeded by the calling thread (LRM
-// 18.14.2).
+// The session of a std::randomize call, on the objects then given by rt_rand_root. No
+// object is called, so the values come from a generator seeded by the calling thread
+// (LRM 18.14.2).
 extern "C" uint64_t rt_rand_begin_scope(uint64_t seed) {
     Session& s = open_session();
-    for (const uint64_t object : g_roots) {
-        s.links.push_back(Link{ .object = object });
-    }
-    g_roots.clear();
-    s.roots = static_cast<uint32_t>(s.links.size());
     rt_urandom_seed(s.own_rng.data(), seed);
-    start_walk(s);
     return g_depth;
+}
+
+extern "C" void rt_rand_root(uint64_t token, uint64_t object) {
+    if (object != 0) {
+        add_root(session(token), object);
+    }
 }
 
 // The next object of the walk, or 0 when it is complete.
@@ -161,9 +148,14 @@ extern "C" uint64_t rt_rand_next(uint64_t token) {
     Session& s = session(token);
     s.stack.insert(s.stack.end(), s.found.rbegin(), s.found.rend());
     s.found.clear();
-    while (!s.stack.empty()) {
-        const uint32_t k = s.stack.back();
-        s.stack.pop_back();
+    while (!s.stack.empty() || s.next_root < s.roots) {
+        uint32_t k = 0;
+        if (s.stack.empty()) {
+            k = s.next_root++;
+        } else {
+            k = s.stack.back();
+            s.stack.pop_back();
+        }
         if (s.visited.insert(s.links[k].object).second) {
             s.current = k;
             s.order.push_back(k);
@@ -178,10 +170,10 @@ extern "C" uint64_t rt_rand_next(uint64_t token) {
 // rt_rand_index, answered by rt_rand_answer), or 0 when there is nothing left to ask.
 extern "C" uint64_t rt_rand_ask(uint64_t token) {
     Session& s = session(token);
-    if (s.hooked.contains(s.links[s.current].object)) {
-        return 0;
-    }
     if (s.asked == kNoLink) {
+        if (s.hooked.contains(s.links[s.current].object)) {
+            return 0;
+        }
         s.asked   = s.current;
         s.reached = true;
     } else if (s.answer != s.links[s.asked].object) {
@@ -258,22 +250,33 @@ extern "C" void rt_rand_link(uint64_t token, uint64_t object, uint32_t key, uint
 // they do for the object it is called on (LRM 18.11).
 extern "C" uint64_t rt_rand_named(uint64_t token, uint64_t object) {
     const Session& s = session(token);
-    return s.named && object == s.links[0].object ? 1 : 0;
+    return s.names != nullptr && object == s.links[0].object ? 1 : 0;
 }
 
-extern "C" uint64_t rt_rand_chosen(uint64_t token, uint32_t key) {
-    const Session& s = session(token);
-    return key < s.names.size() && s.names[key] ? 1 : 0;
+// Word `index` of what the arguments name, among object or static variables.
+extern "C" uint64_t rt_rand_names(uint64_t token, uint32_t shared, uint32_t index) {
+    const uint64_t* const names = session(token).names;
+    assert(names != nullptr && "a call with arguments");
+    if (index >= names[shared]) {
+        return 0;
+    }
+    return names[2 + (shared != 0 ? names[0] : 0) + index];
 }
 
-// 1 the first time a call asks for a static variable, which is one variable however many
+// A static variable the arguments leave out is random for no object of the call: its
+// rand_mode is one for all of them (LRM 18.8, 18.11).
+extern "C" void rt_rand_leave_out(uint64_t token, const void* variable) {
+    session(token).left_out.insert(variable);
+}
+
+extern "C" uint64_t rt_rand_left_out(uint64_t token, const void* variable) {
+    return session(token).left_out.contains(variable) ? 1 : 0;
+}
+
+// 1 the first time a call assigns a static variable, which is one variable however many
 // objects share it (LRM 18.4.2, 18.8).
 extern "C" uint64_t rt_rand_take(uint64_t token, const void* variable) {
-    return session(token).statics.insert(variable).second ? 1 : 0;
-}
-
-extern "C" uint64_t rt_rand_taken(uint64_t token, const void* variable) {
-    return session(token).statics.contains(variable) ? 1 : 0;
+    return session(token).assigned.insert(variable).second ? 1 : 0;
 }
 
 // Exchange `rng`, an object's generator, with the call's, around the draws of that
@@ -281,25 +284,23 @@ extern "C" uint64_t rt_rand_taken(uint64_t token, const void* variable) {
 // no other object's advances.
 extern "C" void rt_rand_swap(uint64_t token, uint64_t* rng) {
     Session&        s    = session(token);
-    uint64_t* const from = s.rng != nullptr ? s.rng : s.own_rng.data();
+    uint64_t* const from = s.rng.value_or(s.own_rng.data());
     if (from != rng) {
         std::swap_ranges(rng, rng + 4, from);
     }
 }
 
-// Ends the session `token` and any begun inside it that a $finish, kill or disable left
-// open.
+// Ends the session `token`, if any, and any begun inside it that was left open.
 extern "C" void rt_rand_end(uint64_t token) {
-    assert(token >= 1 && "a session token");
-    g_depth = std::min(g_depth, static_cast<size_t>(token - 1));
+    if (token != 0) {
+        g_depth = std::min(g_depth, static_cast<size_t>(token - 1));
+    }
 }
 
 namespace rt_internal {
 
 void rand_reset() {
     g_depth = 0;
-    g_names.clear();
-    g_roots.clear();
 }
 
 void rand_gc_roots(void (*visit)(void* handle)) {

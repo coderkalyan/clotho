@@ -74,9 +74,12 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   (18.14.3, 18.15), and a static variable is assigned once. For a class without
   `rand` handles the set is the object itself and the body does all of it
   inline. Otherwise the runtime keeps a **session** (`runtime/Randomize.cpp`)
-  with the objects and their order, and one generated driver, `$rand.drive`,
-  runs the steps over them in loops, so that no chain of handles recurses. The
-  driver dispatches on objects of any class, which is why `$randomize` has one
+  with the objects and their order, and generated functions run the steps over
+  them in loops, so that no chain of handles recurses: `$rand.gather` finds the
+  objects and runs `pre_randomize`, `$rand.finish` assigns and runs
+  `post_randomize`, and `$rand.drive` is one after the other. The code that
+  begins a session ends it, and the backend ends it on a `$finish` or a kill.
+  The loops dispatch on objects of any class, which is why `$randomize` has one
   slot everywhere.
 - A hook can change handles and modes, and the state the last `pre_randomize`
   left decides the set. Before an object's hook, each object on the path to it
@@ -84,8 +87,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   that followed the handle), and the walk is repeated until one runs no hook. The check
   costs the depth of the object, so hooks on a long chain cost its square;
   without hooks one walk is enough.
-- `randomize(x, y)` and `randomize(null)` give the session the names, which
-  replace `rand_mode` for the called object (18.11).
+- `randomize(x, y)` and `randomize(null)` give the session a constant table of
+  the names, a bit per variable laid out as the mode words are, which replaces
+  `rand_mode` for the called object (18.11).
 - A link of the walk is an element of a variable of an object, never an address,
   so that the storage of a handle may move.
 - Step 1's solve region is straight-line `if active[k]: <field rule k>` in
@@ -158,7 +162,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - No object, so it draws from the calling thread's RNG via the existing
   `Urandom` tag, inheriting `ir_draws_rng` and thunk-blocking. Field rules as
   above minus `randc`. The objects of class handle arguments are the roots of
-  one session with no called object, whose generator is seeded from the thread's. Discriminated from class randomize (they
+  one session with no called object, whose generator is seeded from the thread's;
+  the scope's own variables are assigned between the gather and the finish. Discriminated from class randomize (they
   share a name and carry no class pointer) by slang binding scope-randomize
   arguments inside a throwaway `AssignmentExpression`.
 

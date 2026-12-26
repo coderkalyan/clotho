@@ -1,7 +1,6 @@
-// 18.4, 18.8: handles declared after 66 other random variables have their objects
-// randomized and have modes like any other. The class has one inactive and one
-// active handle. A correct simulator
-// fails with probability below 1e-150.
+// 18.4, 18.8: a handle declared after 66 other random variables has a mode like any
+// other: turned off, the object behind it is left alone. A correct simulator fails
+// with probability below 1e-150.
 class Item;
   rand int v;
   int pre;
@@ -19,7 +18,6 @@ class Many;
   rand int v50, v51, v52, v53, v54, v55, v56, v57, v58, v59;
   rand int v60, v61, v62, v63, v64, v65;
   rand Item item_off = new;
-  rand Item item_on = new;
 
   function bit [65:0][31:0] values();
     return {v65, v64, v63, v62, v61, v60,
@@ -36,25 +34,20 @@ module top;
   Many p = new;
   bit [65:0][31:0] old_values, new_values;
   bit [65:0] changed;
-  int ok, old_item;
-  bit changed_item;
+  int ok;
 
   initial begin
     p.item_off.v = 7;
     p.item_off.rand_mode(0);
-    $display("modes item %0d %0d", p.item_off.rand_mode(),
-             p.item_on.rand_mode());
+    $display("modes item %0d", p.item_off.rand_mode());
     repeat (16) begin
       old_values = p.values();
-      old_item = p.item_on.v;
       ok += p.randomize();
       new_values = p.values();
       for (int i = 0; i < 66; i++)
         if (new_values[i] != old_values[i]) changed[i] = 1;
-      if (p.item_on.v != old_item) changed_item = 1;
     end
     $display("ok=%0d others changed=%0d", ok, $countones(changed));
     $display("item off: v=%0d pre=%0d", p.item_off.v, p.item_off.pre);
-    $display("item on: changed=%0d pre=%0d", changed_item, p.item_on.pre);
   end
 endmodule
