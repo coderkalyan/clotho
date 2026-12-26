@@ -245,6 +245,37 @@ fn disable_conditions(model: &Model, request: Request, soft: ConstraintId) -> Op
     Some(conditions)
 }
 
+/// Whether the constraint has a `dist` of which the condition, the expression, a
+/// weight or a bound is an error (18.5.3), which the constraint itself can hide. A
+/// condition that is known to be false eliminates the `dist`, so that nothing in it
+/// is evaluated (18.5.12).
+pub(crate) fn has_distribution_error(
+    model: &Model,
+    values: &[Value],
+    constraint: ConstraintId,
+) -> bool {
+    let Some(dist) = model
+        .dists()
+        .iter()
+        .find(|dist| dist.constraint == constraint)
+    else {
+        return false;
+    };
+    let state = |expr: Expr| state_value(model, values, expr);
+    if dist
+        .guard
+        .is_some_and(|guard| state(guard) == Value::Known(0))
+    {
+        return false;
+    }
+    let mut parts: Vec<Expr> = dist.guard.into_iter().chain([dist.expr]).collect();
+    for item in &dist.items {
+        parts.push(item.weight);
+        parts.extend(item.bounds.into_iter().flat_map(|(low, high)| [low, high]));
+    }
+    parts.into_iter().any(|part| state(part) == Value::Error)
+}
+
 /// The answer to `request`.
 ///
 /// Its solutions satisfy the hard constraints and the soft ones that are kept: from
@@ -266,6 +297,9 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
         let Some(mut any_of) = disable_conditions(model, request, id) else {
             continue;
         };
+        if has_distribution_error(model, request.values, id) {
+            return Answer::Invalid(id);
+        }
         any_of.push(expr);
         // Figure 18-3, Disjunction.
         let states: Vec<Value> = any_of

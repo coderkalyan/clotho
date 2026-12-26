@@ -599,17 +599,11 @@ impl Open {
             }
         }
         let constraints = &constraints;
-        let (choices, rounded) = match dist::choices(
-            model,
-            call.request,
-            &component.dists,
-            states,
-            &dropped,
-            call.heights,
-        ) {
-            Ok(choices) => choices,
-            Err(InvalidConstraint(constraint)) => return Prepared::InvalidWeight(constraint),
-        };
+        let (choices, rounded) =
+            match dist::choices(model, call.request, &component.dists, states, &dropped) {
+                Ok(choices) => choices,
+                Err(InvalidConstraint(constraint)) => return Prepared::InvalidWeight(constraint),
+            };
         // What drawing asks about, beside what the constraints need.
         let weighted: Vec<Expr> = choices
             .iter()
@@ -632,7 +626,7 @@ impl Open {
                 _ => None,
             })
             .collect();
-        let groups = narrowed.linked_groups(model, &steps::links(&choices));
+        let groups = narrowed.linked_groups(model, &steps::links(model, &choices));
         let groups: Vec<GroupPlan> = (groups.into_iter())
             .map(|group| {
                 if let Some(kept) = weighted_alone(model, &narrowed, &choices, &group) {

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::budget::Budget;
 use crate::draw::tests::{Decisions, check_tree, walk};
-use crate::model::{ModelBuilder, Variable};
+use crate::model::{DistItem, DistRange, ModelBuilder, Per, Variable};
 use crate::random::Uniform;
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, group_solutions};
 use crate::search::{Found, groups_of, search};
@@ -587,4 +587,389 @@ fn a_small_limit_keeps_the_earlier_values() {
         }
         assert!((160..=240).contains(&ones), "{limit}: {ones}");
     }
+}
+
+/// Draws the model with every variable random and compares how often the variables
+/// `shown`, by number, have each of the values of `expected`.
+fn check_probabilities(model: ModelBuilder, shown: &[usize], expected: &[(&[u64], f64)]) {
+    const CALLS: u32 = 8_000;
+    let model = model.finish().unwrap();
+    let (values, enabled) = call(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut generator = SplitMix64(17);
+    let mut random = move || generator.next();
+    let mut seen = BTreeMap::new();
+    for _ in 0..CALLS {
+        let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        let values = solution.to_vec();
+        assert!(solver.model().accepts(&values), "{values:?}");
+        let shown: Vec<u64> = shown.iter().map(|&number| values[number]).collect();
+        *seen.entry(shown).or_insert(0u32) += 1;
+    }
+    let total: u32 = expected
+        .iter()
+        .map(|&(values, share)| {
+            let found = seen.get(values).copied().unwrap_or(0);
+            let frequency = f64::from(found) / f64::from(CALLS);
+            assert!((frequency - share).abs() < 0.025, "{values:?}: {seen:?}");
+            found
+        })
+        .sum();
+    assert_eq!(total, CALLS, "{seen:?}");
+}
+
+/// The item of one value with a weight per value.
+fn item(value: Expr, weight: Expr) -> DistItem {
+    DistItem {
+        range: DistRange::Values {
+            low: value,
+            high: value,
+        },
+        weight,
+        per: Per::Value,
+    }
+}
+
+fn number(m: &mut ModelBuilder, bits: u32, value: u64) -> Expr {
+    m.constant(width(bits), value)
+}
+
+/// `0 := first` and `1 := second` for a one-bit expression.
+fn two_items(m: &mut ModelBuilder, first: Expr, second: Expr) -> [DistItem; 2] {
+    let (zero, one) = (number(m, 1, 0), number(m, 1, 1));
+    [item(zero, first), item(one, second)]
+}
+
+/// `0 := 1, 1 := 9`.
+fn one_to_nine(m: &mut ModelBuilder) -> [DistItem; 2] {
+    let (first, second) = (number(m, 4, 1), number(m, 4, 9));
+    two_items(m, first, second)
+}
+
+/// A weight that narrowing has decided, while the variables it reads are drawn
+/// later, has its value: `a + b == 5; x dist {0 := a + b, 1 := w}`, and the same with
+/// a condition that is decided.
+#[test]
+fn a_decided_weight_or_condition_has_its_value() {
+    for guarded in [false, true] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let x = m.variable(Width::BOOLEAN).expr();
+        let w = m.variable(width(2)).expr();
+        let [a, b] = [(); 2].map(|()| m.variable(width(3)).expr());
+        let sum = m.add(a, b);
+        let (guard, first, share) = if guarded {
+            let below = m.less(a, b);
+            m.constraint(block, below);
+            (
+                Some(below),
+                number(&mut m, 1, 1),
+                1.0 / 2.0 + 2.0 / 3.0 + 3.0 / 4.0,
+            )
+        } else {
+            let five = number(&mut m, 3, 5);
+            let equal = m.equal(sum, five);
+            m.constraint(block, equal);
+            (None, sum, 1.0 / 6.0 + 2.0 / 7.0 + 3.0 / 8.0)
+        };
+        let items = two_items(&mut m, first, w);
+        m.dist(block, guard, x, &items);
+        // `w` is 0, where `x` is too, with probability 1/7, and each other value
+        // with 2/7.
+        let one = share * 2.0 / 7.0;
+        check_probabilities(m, &[0], &[(&[0], 1.0 - one), (&[1], one)]);
+    }
+}
+
+/// The values of an earlier step are there for the weights of a later one: `solve w
+/// before g, x; if (g) x dist {0 := w, 1 := 1}` and `solve w before v, x; x dist {0
+/// := w + v, 1 := 1}`.
+#[test]
+fn weights_leave_an_earlier_variable_uniform() {
+    let quarter: [(&[u64], f64); 4] = [(&[0], 0.25), (&[1], 0.25), (&[2], 0.25), (&[3], 0.25)];
+    for guarded in [false, true] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let w = m.variable(width(2));
+        let other = m.variable(width(if guarded { 1 } else { 2 }));
+        let x = m.variable(Width::BOOLEAN);
+        let one = number(&mut m, 2, 1);
+        let (guard, first) = if guarded {
+            (Some(other.expr()), w.expr())
+        } else {
+            (None, m.add(w.expr(), other.expr()))
+        };
+        let items = two_items(&mut m, first, one);
+        m.dist(block, guard, x.expr(), &items);
+        m.solve_before(block, &[w], &[other, x]);
+        check_probabilities(m, &[0], &quarter);
+    }
+}
+
+/// A condition or weight on a variable with a distribution of its own has the
+/// probabilities of that one, in either order of the constraints.
+#[test]
+fn inputs_keep_their_own_weights() {
+    for swapped in [false, true] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let y = m.variable(Width::BOOLEAN).expr();
+        let x = m.variable(Width::BOOLEAN).expr();
+        let items = one_to_nine(&mut m);
+        let order = if swapped {
+            [(None, y), (Some(y), x)]
+        } else {
+            [(Some(y), x), (None, y)]
+        };
+        for (guard, expr) in order {
+            m.dist(block, guard, expr, &items);
+        }
+        let expected: [(&[u64], f64); 4] = [
+            (&[0, 0], 0.05),
+            (&[0, 1], 0.05),
+            (&[1, 0], 0.09),
+            (&[1, 1], 0.81),
+        ];
+        check_probabilities(m, &[0, 1], &expected);
+    }
+    // `x dist {0 := w, 1 := 1}; w dist {1 := 1, 3 := 9}`
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let x = m.variable(Width::BOOLEAN).expr();
+    let w = m.variable(width(2)).expr();
+    let one = number(&mut m, 2, 1);
+    let items = two_items(&mut m, w, one);
+    m.dist(block, None, x, &items);
+    let (three, light, heavy) = (
+        number(&mut m, 2, 3),
+        number(&mut m, 4, 1),
+        number(&mut m, 4, 9),
+    );
+    m.dist(block, None, w, &[item(one, light), item(three, heavy)]);
+    check_probabilities(m, &[1], &[(&[1], 0.1), (&[3], 0.9)]);
+}
+
+/// A variable that the constraints leave one value is settled from the start,
+/// whenever it is solved: `solve x before z, q; z == 0; x || q; x + z dist {0 := 1, 1
+/// := 9}`, and `solve x, g before z, q; z == 1; if (g && z) x dist {0 := 1, 1 := 9}`.
+#[test]
+fn a_variable_with_one_value_does_not_delay_weights() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let [x, z, q] = [(); 3].map(|()| m.variable(Width::BOOLEAN));
+    let zero = number(&mut m, 1, 0);
+    let equal = m.equal(z.expr(), zero);
+    m.constraint(block, equal);
+    let sum = m.add(x.expr(), z.expr());
+    let items = one_to_nine(&mut m);
+    m.dist(block, None, sum, &items);
+    let either = m.logical_or(x.expr(), q.expr());
+    m.constraint(block, either);
+    m.solve_before(block, &[x], &[z, q]);
+    check_probabilities(m, &[0], &[(&[0], 0.1), (&[1], 0.9)]);
+
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let [x, g, z, q] = [(); 4].map(|()| m.variable(Width::BOOLEAN));
+    let one = number(&mut m, 1, 1);
+    let equal = m.equal(z.expr(), one);
+    m.constraint(block, equal);
+    let guard = m.logical_and(g.expr(), z.expr());
+    let items = one_to_nine(&mut m);
+    m.dist(block, Some(guard), x.expr(), &items);
+    m.solve_before(block, &[x, g], &[z, q]);
+    let expected: [(&[u64], f64); 4] = [
+        (&[0, 0], 0.25),
+        (&[0, 1], 0.25),
+        (&[1, 0], 0.05),
+        (&[1, 1], 0.45),
+    ];
+    check_probabilities(m, &[1, 0], &expected);
+}
+
+/// Where the value of the expression fixes the condition, the weights act among the
+/// values that fix it: `solve x before g; x < 2 -> g; if (g) x dist {0 := 1, 1 := 1,
+/// 3 := 8}`. 2 and 3 fix nothing, so each keeps the quarter that it has without the
+/// distribution.
+#[test]
+fn weights_act_among_the_values_that_fix_the_condition() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let x = m.variable(width(2));
+    let g = m.variable(Width::BOOLEAN);
+    let [zero, one, two, three] = [0, 1, 2, 3].map(|value| number(&mut m, 2, value));
+    let below = m.less(x.expr(), two);
+    let implied = m.implies(below, g.expr());
+    m.constraint(block, implied);
+    let (light, heavy) = (number(&mut m, 4, 1), number(&mut m, 4, 8));
+    let items = [item(zero, light), item(one, light), item(three, heavy)];
+    m.dist(block, Some(g.expr()), x.expr(), &items);
+    m.solve_before(block, &[x], &[g]);
+    let expected: [(&[u64], f64); 5] = [
+        (&[0, 1], 0.25),
+        (&[1, 1], 0.25),
+        (&[2, 0], 0.25),
+        (&[3, 0], 0.125),
+        (&[3, 1], 0.125),
+    ];
+    check_probabilities(m, &[0, 1], &expected);
+}
+
+/// An undefined weight makes the distribution undefined, whichever item holds the
+/// value: with a random divisor the combination is not legal, and from a state value
+/// alone it is an error of the call.
+#[test]
+fn an_undefined_weight_or_expression_is_not_accepted() {
+    // `x dist {0 := 4 / d, [1:2] := 1}`
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let d = m.variable(width(3)).expr();
+    let x = m.variable(width(2)).expr();
+    let [zero, one, two] = [0, 1, 2].map(|value| number(&mut m, 2, value));
+    let four = number(&mut m, 3, 4);
+    let quotient = m.divide_unsigned(four, d);
+    let rest = DistItem {
+        range: DistRange::Values {
+            low: one,
+            high: two,
+        },
+        weight: one,
+        per: Per::Value,
+    };
+    m.dist(block, None, x, &[item(zero, quotient), rest]);
+    let model = m.finish().unwrap();
+    assert!(!model.accepts(&[0, 1]));
+    let mut solver = One::new(model);
+    let mut generator = SplitMix64(3);
+    let mut random = move || generator.next();
+    let request = Request {
+        values: &[Value::Random; 2],
+        enabled: &[true],
+    };
+    for _ in 0..1000 {
+        let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        assert!(
+            solution[0] != 0,
+            "{solution:?}",
+            solution = solution.to_vec()
+        );
+    }
+
+    // A state value in error as a weight, and as an expression with no weight.
+    for (soft, weighs_error) in [(false, true), (false, false), (true, false)] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let x = m.variable(Width::BOOLEAN).expr();
+        let e = m.variable(width(4)).expr();
+        let zero = number(&mut m, 1, 0);
+        let constraint = if weighs_error {
+            let one = number(&mut m, 1, 1);
+            let items = two_items(&mut m, e, one);
+            m.dist(block, None, x, &items)
+        } else {
+            let none = number(&mut m, 4, 0);
+            let zero = number(&mut m, 4, 0);
+            let items = [item(zero, none)];
+            if soft {
+                m.soft_dist(block, None, e, &items)
+            } else {
+                m.dist(block, None, e, &items)
+            }
+        };
+        let _ = zero;
+        let mut solver = One::new(m.finish().unwrap());
+        for value in [Value::Random, Value::Known(1)] {
+            let request = Request {
+                values: &[value, Value::Error],
+                enabled: &[true],
+            };
+            let found = solver.solve(request, &mut || 0).map(|_| ());
+            let expected = SolveError::InvalidConstraint {
+                part: 0,
+                constraint,
+            };
+            assert_eq!(found, Err(expected), "{soft} {weighs_error} {value:?}");
+        }
+    }
+}
+
+/// A call with only soft constraints does not fail where no draw meets them.
+#[test]
+fn a_hard_to_draw_soft_constraint_is_met() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let d = m.variable(width(32)).expr();
+    let one = number(&mut m, 32, 1);
+    let less = m.subtract(d, one);
+    let both = m.and(d, less);
+    let zero = number(&mut m, 32, 0);
+    let equal = m.equal(both, zero);
+    m.soft(block, None, equal);
+    let mut solver = One::new(m.finish().unwrap());
+    let mut generator = SplitMix64(5);
+    let mut random = move || generator.next();
+    let request = Request {
+        values: &[Value::Random],
+        enabled: &[true],
+    };
+    for _ in 0..3 {
+        let solution = solver.solve(request, &mut random).unwrap().unwrap();
+        assert!(solution[0] & solution[0].wrapping_sub(1) == 0);
+    }
+}
+
+/// `y[0]; x[0] == (x[0] != y[0])` is 0 in every solution; `x[0] == ... dist {0 :=
+/// x[0], 1 := 8}` still has the solutions with `x[0]` 1.
+#[test]
+fn a_weight_read_from_the_expression_loses_no_solution() {
+    for (bits, guarded) in [(2, false), (2, true), (33, false), (33, true)] {
+        let mut m = ModelBuilder::new();
+        let block = m.block();
+        let y = m.variable(width(bits)).expr();
+        let x = m.variable(width(bits)).expr();
+        let low_x = m.truncate(x, Width::BOOLEAN);
+        let low_y = m.truncate(y, Width::BOOLEAN);
+        let differ = m.not_equal(low_x, low_y);
+        let same = m.equal(low_x, differ);
+        m.constraint(block, low_y);
+        let eight = number(&mut m, 4, 8);
+        let items = two_items(&mut m, low_x, eight);
+        m.dist(block, guarded.then_some(low_y), same, &items);
+        let mut solver = One::new(m.finish().unwrap());
+        let mut generator = SplitMix64(5);
+        let mut random = move || generator.next();
+        let request = Request {
+            values: &[Value::Random; 2],
+            enabled: &[true],
+        };
+        for _ in 0..200 {
+            let solution = solver.solve(request, &mut random).unwrap();
+            assert!(solution.is_some(), "{bits} {guarded}");
+        }
+    }
+}
+
+/// `solve n, y before x; if (!(n[0] >> x[5:0])) x dist {1 << 31 := 1}` does not fail
+/// because of the ordering.
+#[test]
+fn a_condition_on_the_expression_under_an_ordering_does_not_fail() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let n = m.variable(width(8));
+    let y = m.variable(width(2));
+    let x = m.variable(width(32));
+    let low = m.truncate(n.expr(), Width::BOOLEAN);
+    let amount = m.truncate(x.expr(), width(6));
+    let shifted = m.shift_right(low, amount);
+    let guard = m.logical_not(shifted);
+    let top = number(&mut m, 32, 1 << 31);
+    let one = number(&mut m, 4, 1);
+    m.dist(block, Some(guard), x.expr(), &[item(top, one)]);
+    m.solve_before(block, &[n, y], &[x]);
+    let quarter: [(&[u64], f64); 4] = [(&[0], 0.25), (&[1], 0.25), (&[2], 0.25), (&[3], 0.25)];
+    check_probabilities(m, &[1], &quarter);
 }

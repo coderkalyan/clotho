@@ -2,8 +2,8 @@
 
 //! Constraints as a graph of expressions.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::ops::RangeInclusive;
@@ -144,6 +144,18 @@ pub(crate) struct Distribution {
     pub(crate) expr: Expr,
     pub(crate) signed: bool,
     pub(crate) items: Box<[Weighted]>,
+}
+
+impl Distribution {
+    /// The condition, the expression and every weight and bound. If one of them is
+    /// undefined, so is the distribution (18.5.3, 18.5.12).
+    pub(crate) fn parts(&self) -> impl Iterator<Item = Expr> {
+        let items = self.items.iter().flat_map(|item| {
+            let (low, high) = item.bounds.unzip();
+            [Some(item.weight), low, high].into_iter().flatten()
+        });
+        self.guard.into_iter().chain([self.expr]).chain(items)
+    }
 }
 
 /// A [`DistItem`] as a model keeps it; no bounds are the default.
@@ -1193,11 +1205,58 @@ impl ModelBuilder {
             }
             any = Some(self.either(any, part));
         }
-        let member = any.unwrap_or_else(|| self.constant(Width::BOOLEAN, 0));
+        let mut member = any.unwrap_or_else(|| self.constant(Width::BOOLEAN, 0));
+        // An undefined operand makes the distribution undefined, whichever item
+        // holds the value, so it is not 1 then (18.5.12).
+        let bounds = items.iter().flat_map(|item| {
+            let (low, high) = item.bounds.unzip();
+            [Some(item.weight), low, high].into_iter().flatten()
+        });
+        for part in std::iter::once(expr).chain(bounds) {
+            member = self.and_defined(member, part);
+        }
         match guard {
-            Some(guard) => self.implies(guard, member),
+            Some(guard) => {
+                let implied = self.implies(guard, member);
+                self.and_defined(implied, guard)
+            }
             None => member,
         }
+    }
+
+    /// `boolean`, and that `part` is defined if the values of variables can make it
+    /// undefined. An error of a state value is found by settling instead.
+    fn and_defined(&mut self, boolean: Expr, part: Expr) -> Expr {
+        if !self.can_be_undefined(part) {
+            return boolean;
+        }
+        let defined = self.equal(part, part);
+        self.logical_and(boolean, defined)
+    }
+
+    /// Whether `expr` divides by what may be 0 or reads past the end of a table.
+    fn can_be_undefined(&self, expr: Expr) -> bool {
+        use BinaryOperator::{DivideSigned, DivideUnsigned, RemainderSigned, RemainderUnsigned};
+        let mut seen = HashSet::new();
+        let mut left = vec![expr];
+        while let Some(expr) = left.pop() {
+            if !seen.insert(expr.index()) {
+                continue;
+            }
+            let node = self.model.node(expr);
+            match *node {
+                Node::Binary {
+                    operator: DivideUnsigned | DivideSigned | RemainderUnsigned | RemainderSigned,
+                    right,
+                    ..
+                } if !matches!(*self.model.node(right), Node::Constant(value) if value != 0) => {
+                    return true;
+                }
+                Node::Table { .. } => return true,
+                _ => left.extend(node.operands()),
+            }
+        }
+        false
     }
 
     fn either(&mut self, so_far: Option<Expr>, part: Expr) -> Expr {

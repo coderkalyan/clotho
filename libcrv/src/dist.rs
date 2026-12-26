@@ -39,10 +39,9 @@ pub(crate) struct Choice {
     pub(crate) items: Option<Vec<Item>>,
     /// The numbers of the random variables that `expr` is computed from, ascending.
     pub(crate) variables: Vec<usize>,
-    /// The height of the step in which the expression is complete.
-    pub(crate) step: usize,
-    /// Whether an input is solved after that step.
-    pub(crate) later_inputs: bool,
+    /// The numbers of the random variables that `inputs` are computed from,
+    /// ascending.
+    pub(crate) input_variables: Vec<usize>,
 }
 
 impl Choice {
@@ -74,7 +73,6 @@ pub(crate) fn choices(
     dists: &[usize],
     values: &[Value],
     dropped: &[bool],
-    heights: &[usize],
 ) -> Result<(Vec<Choice>, bool), InvalidConstraint> {
     let mut choices = Vec::new();
     let mut rounded = false;
@@ -99,7 +97,7 @@ pub(crate) fn choices(
         let mut random = Vec::new();
         for part in parts {
             match values[part.index()] {
-                Value::Error => return Err(InvalidConstraint(dist.constraint)),
+                Value::Error => unreachable!("settling finds it"),
                 Value::Random => random.push(part),
                 Value::Known(_) => {}
             }
@@ -119,16 +117,9 @@ pub(crate) fn choices(
             variables.retain(|&number| request.values[number] == Value::Random);
             variables
         };
-        let height = |variables: &[usize]| {
-            let heights = variables
-                .iter()
-                .map(|&v| heights.get(v).copied().unwrap_or(0));
-            heights.min()
-        };
         let variables = below(&[dist.expr]);
-        let step = height(&variables).unwrap_or(0);
         let inputs: Vec<Expr> = guard.into_iter().chain(random).collect();
-        let later_inputs = height(&below(&inputs)).is_some_and(|after| after < step);
+        let input_variables = below(&inputs);
         choices.push(Choice {
             constraint: dist.constraint,
             expr: dist.expr,
@@ -136,8 +127,7 @@ pub(crate) fn choices(
             guarded: guard.is_some(),
             items: weights,
             variables,
-            step,
-            later_inputs,
+            input_variables,
         });
     }
     Ok((choices, rounded))
@@ -242,15 +232,28 @@ pub(crate) fn variables_below(model: &Model, exprs: &[Expr]) -> Vec<usize> {
     variables
 }
 
-/// The value of `expr` when the variables have the values of `solution`.
-pub(crate) fn value_of(model: &Model, expr: Expr, solution: &[u64]) -> Option<u64> {
+/// The value of `expr` when the variables have the values of `solution`, except for
+/// the expressions of which `decided` has it.
+pub(crate) fn value_with(
+    model: &Model,
+    expr: Expr,
+    solution: &[u64],
+    decided: impl Fn(Expr) -> Option<Option<u64>>,
+) -> Option<u64> {
     let mut results: Vec<Option<u64>> = Vec::with_capacity(expr.index() + 1);
     for (node, width) in &model.nodes()[..=expr.index()] {
         let operand = |e: Expr| (model.width(e), results[e.index()]);
-        let result = evaluate(node, *width, solution, operand);
+        let each = model.expression(results.len());
+        let result = decided(each).unwrap_or_else(|| evaluate(node, *width, solution, operand));
         results.push(result);
     }
     results[expr.index()]
+}
+
+/// [`value_with`] where nothing is decided already.
+#[cfg(test)]
+pub(crate) fn value_of(model: &Model, expr: Expr, solution: &[u64]) -> Option<u64> {
+    value_with(model, expr, solution, |_| None)
 }
 
 #[cfg(test)]
