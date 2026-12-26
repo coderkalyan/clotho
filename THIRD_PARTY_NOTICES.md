@@ -57,7 +57,7 @@ an executable contains them only if something in it refers to libcrv.
 | Component | License | Text |
 |---|---|---|
 | [smallvec](https://github.com/servo/rust-smallvec) | MIT or Apache-2.0; used under MIT | `LICENSES/smallvec.txt` |
-| The [Rust standard library](https://github.com/rust-lang/rust), with the crates built into it (compiler_builtins, gimli, addr2line, rustc-demangle, hashbrown, miniz_oxide, adler2, memchr, cfg-if, libc) | MIT or Apache-2.0, used under MIT; compiler_builtins also Apache-2.0 WITH LLVM-exception | `LICENSES/rust-std.txt`, `LICENSES/LLVM.txt` |
+| The [Rust standard library](https://github.com/rust-lang/rust), with the crates built into it (compiler_builtins, gimli, addr2line, object, rustc-demangle, hashbrown, miniz_oxide, adler2, memchr, cfg-if, libc) | MIT or Apache-2.0, used under MIT; compiler_builtins also Apache-2.0 WITH LLVM-exception | `LICENSES/rust-std.txt`, `LICENSES/LLVM.txt` |
 | The standard library's Unicode tables | Unicode-3.0 | `LICENSES/Unicode-3.0.txt` |
 | LLVM's libunwind (in executables on Linux and Windows) | Apache-2.0 WITH LLVM-exception, whose exception waives notices for code embedded by compilation | `LICENSES/LLVM.txt` |
 
