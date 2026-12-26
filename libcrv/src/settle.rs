@@ -150,6 +150,17 @@ pub(crate) fn settle_within(
         if dropped[id.index()] {
             continue;
         }
+        // One that a false condition eliminates is not evaluated (18.5.12).
+        if let Some(dist) = model.find_dist(id)
+            && dist
+                .guard
+                .is_none_or(|guard| values[guard.index()] != Value::Known(0))
+            && dist
+                .parts()
+                .any(|part| values[part.index()] == Value::Error)
+        {
+            return Err(Unsettled::Constraint(id));
+        }
         match values[expr.index()] {
             Value::Error => return Err(Unsettled::Constraint(id)),
             Value::Known(0) if model.is_soft(id) => dropped[id.index()] = true,

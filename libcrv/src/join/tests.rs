@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use super::*;
 use crate::model::{ConstraintId, DistItem, DistRange, Expr, Node, Per};
-use crate::reference::{Answer, Problem, SplitMix64, answer, operands, state_value};
+use crate::reference::{
+    Answer, Problem, SplitMix64, answer, has_distribution_error, operands, state_value,
+};
 use crate::reference::{for_seeds, require};
 use crate::request::{ModelId, Request, Value};
 use crate::solver::{SolveError, Solver};
@@ -278,7 +280,8 @@ fn split_problems_have_the_solutions_of_the_whole() {
             let at = side.constraints.iter().position(|&id| {
                 let (_, expr) = whole.constraints().nth(id.index()).expect("a constraint");
                 problem.enabled[whole.block(id).index()]
-                    && state_value(whole, &problem.values, expr) == Value::Error
+                    && (state_value(whole, &problem.values, expr) == Value::Error
+                        || has_distribution_error(whole, &problem.values, id))
             });
             at.map(|constraint| (part, constraint))
         });

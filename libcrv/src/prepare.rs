@@ -17,7 +17,7 @@ use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::request::{Request, Value};
 use crate::settle::{self, InvalidConstraint, Unsettled, Within, settle_within};
 use crate::soft;
-use crate::steps::{self, Drawing, is_ordered, is_weighted};
+use crate::steps::{self, Drawing, Inexact, is_ordered, is_weighted};
 
 /// What preparing works in, kept to reuse the allocations.
 #[derive(Clone, Debug, Default)]
@@ -41,8 +41,8 @@ pub(crate) struct First {
     /// item, whether it has a value that may be taken, and the work that told.
     items: Vec<(ConstraintId, Vec<(bool, u64)>)>,
     /// For linked distributions, the first of them: their table, `None` if they are
-    /// taken one after the other, the work it took and whether it marks the call.
-    tables: Vec<(ConstraintId, Option<Table>, u64, bool)>,
+    /// taken one after the other, and the work it took.
+    tables: Vec<(ConstraintId, Option<Table>, u64)>,
     /// For a step without distributions whose plan hits too rarely: the first
     /// variable of its group and the split.
     splits: Vec<(Expr, Split)>,
@@ -55,11 +55,11 @@ impl First {
         found.map(|(_, items)| items[item])
     }
 
-    /// The table of the linked distributions of which this is the first, the work to
-    /// charge and whether to mark the call.
-    pub(crate) fn table(&self, constraint: ConstraintId) -> Option<(Option<&Table>, u64, bool)> {
+    /// The table of the linked distributions of which this is the first, and the work
+    /// to charge.
+    pub(crate) fn table(&self, constraint: ConstraintId) -> Option<(Option<&Table>, u64)> {
         let found = self.tables.iter().find(|table| table.0 == constraint);
-        found.map(|(_, table, work, marks)| (table.as_ref(), *work, *marks))
+        found.map(|(_, table, work)| (table.as_ref(), *work))
     }
 
     /// The split of the first step of the group whose first variable this is.
@@ -98,7 +98,7 @@ impl First {
         let mut drawing = Drawing {
             model,
             heights: call.heights,
-            approximate: false,
+            inexact: Inexact::default(),
             first: None,
             choose: (),
             work: Budget::new(DRAW_LIMIT),
@@ -124,12 +124,10 @@ impl First {
                 continue;
             }
             drawing.work = Budget::new(DRAW_LIMIT);
-            drawing.approximate = false;
             if dists.len() > 1 {
                 let table = drawing.table(narrowed, group, &dists);
                 let work = drawing.work.used();
-                let marks = drawing.approximate;
-                first.tables.push((choice.constraint, table, work, marks));
+                first.tables.push((choice.constraint, table, work));
                 continue;
             }
             let weighted = drawing.items_of(narrowed, choice);
@@ -212,7 +210,12 @@ impl Layout {
             .filter(|(_, disable)| request.enabled[disable.block.index()])
             .map(|(at, disable)| {
                 let mut mentions = Vec::new();
-                soft::mentioned(model, disable, |id| mentions.push(id));
+                // A constraint of a disabled block is not there to be discarded.
+                soft::mentioned(model, disable, |id| {
+                    if request.enabled[model.block(id).index()] {
+                        mentions.push(id);
+                    }
+                });
                 (at, mentions)
             })
             .collect();
@@ -499,9 +502,8 @@ pub(crate) struct Open {
     /// The distributions on its variables, with the items of those whose weights and
     /// bounds are known.
     pub(crate) choices: Vec<Choice>,
-    /// Whether the probabilities are approximate before anything is drawn: weights
-    /// had to be rounded, or a soft constraint was dropped without a proof.
-    pub(crate) approximate: bool,
+    /// Why the values are inexact before anything is drawn.
+    pub(crate) inexact: Inexact,
     pub(crate) groups: Vec<GroupPlan>,
     /// Which drawing in steps narrows further, and the search of a group that
     /// drawing gives up on starts from.
@@ -605,10 +607,12 @@ impl Open {
             soft,
             mut dropped,
         } = open;
-        let mut approximate = false;
+        let mut inexact = Inexact::default();
         if !soft.is_empty() {
             let (kept, unproved) = soft::kept(model, states, within, &constraints, &soft);
-            approximate = unproved;
+            if unproved {
+                inexact.mark(Inexact::SOFT);
+            }
             for &(id, _) in &soft {
                 dropped[id.index()] = true;
             }
@@ -618,26 +622,25 @@ impl Open {
             }
         }
         let constraints = &constraints;
-        let (choices, rounded) = match dist::choices(
-            model,
-            call.request,
-            &component.dists,
-            states,
-            &dropped,
-            call.heights,
-        ) {
+        let choices = match dist::choices(model, call.request, &component.dists, states, &dropped) {
             Ok(choices) => choices,
             Err(InvalidConstraint(constraint)) => return Prepared::InvalidWeight(constraint),
         };
+        // Under a `disable soft` whose condition can be undefined, the condition of
+        // a soft distribution cannot say when exactly its weights apply.
+        let unsure = choices.iter().any(|choice| {
+            let guard = model.dist(choice.constraint).guard;
+            model.is_soft(choice.constraint)
+                && guard.is_some_and(|guard| model.can_be_undefined(guard))
+        });
+        if unsure {
+            inexact.mark(Inexact::WEIGHTS);
+        }
         // What drawing asks about, beside what the constraints need.
-        let weighted: Vec<Expr> = choices
-            .iter()
-            .flat_map(|choice| std::iter::once(&choice.expr).chain(&choice.inputs))
-            .copied()
-            .collect();
+        let links = steps::links(model, &choices);
         let mut work = Budget::new(DRAW_LIMIT);
         let Some(narrowed) =
-            Narrowed::within(model, states, constraints, &weighted, within, &mut work)
+            Narrowed::within(model, states, constraints, &links, within, &mut work)
         else {
             return Prepared::Unsatisfiable;
         };
@@ -651,7 +654,7 @@ impl Open {
                 _ => None,
             })
             .collect();
-        let groups = narrowed.linked_groups(model, &steps::links(&choices));
+        let groups = narrowed.groups(model);
         // The groups share the work of splitting, in their order.
         let mut splitting = Budget::new(SPLIT_LIMIT);
         let groups: Vec<GroupPlan> = (groups.into_iter())
@@ -673,7 +676,7 @@ impl Open {
             work: work.used() + splitting.used(),
             decided,
             choices,
-            approximate: approximate || rounded,
+            inexact,
             groups,
             narrowed,
             first,

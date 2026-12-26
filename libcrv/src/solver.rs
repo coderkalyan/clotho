@@ -14,7 +14,7 @@ use crate::model::{BlockId, ConstraintId, Model};
 use crate::prepare::{Prepared, Scratch};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
-use crate::steps::{Drawing, Drawn};
+use crate::steps::{Drawing, Drawn, Inexact};
 
 /// Why [`Solver::solve`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -407,13 +407,13 @@ fn draw(
     }
     // What preparing took, for every component before any is drawn.
     let mut work = Budget::new(DRAW_LIMIT);
-    let mut approximate = false;
+    let mut inexact = Inexact::default();
     for prepared in outcomes.clone() {
         let Prepared::Open(open) = prepared else {
             return Ok(None);
         };
         work.spend(open.work);
-        approximate |= open.approximate;
+        inexact.mark(open.inexact);
     }
 
     solution.clear();
@@ -429,7 +429,7 @@ fn draw(
     let mut drawing = Drawing {
         model,
         heights,
-        approximate,
+        inexact,
         first: None,
         choose: Uniform::new(random),
         work,
@@ -446,7 +446,7 @@ fn draw(
             Drawn::OutOfWork => return Err(SolveError::LimitReached),
         }
     }
-    Ok(Some(drawing.approximate))
+    Ok(Some(drawing.inexact.any()))
 }
 
 #[cfg(test)]

@@ -28,14 +28,21 @@
 //! empties a set, or the [search](crate::search) finds nothing. If the search does not
 //! decide, the value is kept.
 //!
+//! The search runs only where it is needed. A draw of the later steps that succeeds is
+//! itself a proof, so a candidate goes to the later steps as it is, and they ask the
+//! search about it after [`MISSES`] failures. A candidate is kept exactly if it can be
+//! completed, however that is found out, so the distribution is the same as if each
+//! one were searched first. Once one has turned out to have no completion, the step
+//! searches each further one first.
+//!
 //! Where the tries of a step use up the work of the call, the values of the earlier
 //! steps stay, and the step takes a solution that the search finds with them, which
 //! is legal but not drawn with the probabilities asked for.
 
 use std::borrow::Cow;
 
-use crate::budget::{Budget, FINAL_LIMIT, SEARCH_SHARE};
-use crate::dist::{self, Choice, Item, value_of};
+use crate::budget::{Budget, DRAW_LIMIT, FINAL_LIMIT, SEARCH_SHARE};
+use crate::dist::{self, Choice, Item, value_with};
 use crate::draw::split::{Outcome, Split};
 use crate::draw::{Plan, count_of, member};
 use crate::model::{BlockId, Expr, Model, Node};
@@ -45,6 +52,7 @@ use crate::random::Choose;
 use crate::request::{Request, Value};
 use crate::rules::{Domain, Possibility};
 use crate::search::{Found, keep_of, search, value};
+use crate::set::Range;
 
 /// The orderings that count in a call, as pairs of variable numbers with the block
 /// that says so: those of the enabled blocks in which both variables are random
@@ -112,6 +120,38 @@ pub(crate) fn heights(model: &Model, request: Request) -> Result<Vec<usize>, Blo
     Err(next(at).2)
 }
 
+/// The failures of a step after which the search is asked whether there is a solution
+/// at all: enough that a step which has one rarely asks, few enough that one without
+/// does not use up the work.
+const MISSES: u32 = 8;
+
+/// The most values of an expression that are each tried for whether they fix the
+/// inputs of its distribution.
+const FIXING_VALUES: u128 = 1024;
+
+/// Why the values of a call may not be as asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Inexact(u8);
+
+impl Inexact {
+    /// Drawing gave up, and a solution that the search found was taken, so orderings
+    /// and uniformity do not hold for it.
+    pub(crate) const GAVE_UP: Inexact = Inexact(1);
+    /// A distribution may not have its weights.
+    pub(crate) const WEIGHTS: Inexact = Inexact(2);
+    /// A soft constraint was dropped without a proof that it cannot be kept.
+    pub(crate) const SOFT: Inexact = Inexact(4);
+
+    pub(crate) fn mark(&mut self, cause: Inexact) {
+        self.0 |= cause.0;
+    }
+
+    /// Whether there is any cause.
+    pub(crate) fn any(self) -> bool {
+        self.0 != 0
+    }
+}
+
 /// How drawing a group ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Drawn {
@@ -130,8 +170,7 @@ pub(crate) struct Drawing<'a, C> {
     pub(crate) model: &'a Model,
     /// [`heights`] of the call.
     pub(crate) heights: &'a [usize],
-    /// Set when a draw may not have the probabilities that the call asks for.
-    pub(crate) approximate: bool,
+    pub(crate) inexact: Inexact,
     /// What is worked out for the first step, and the state it holds for.
     pub(crate) first: Option<(&'a Narrowed, &'a First)>,
     pub(crate) choose: C,
@@ -179,9 +218,33 @@ impl<'a, C: Choose> Drawing<'a, C> {
         match self.steps(state, group, choices) {
             // A step found neither a solution for the values of the earlier ones nor
             // a proof that there is none, so as a last resort those are given up.
+            // Orderings and weights make no call fail, so what tries without them
+            // find is found. The search can miss it where narrowing shows little.
+            Drawn::OutOfWork if self.without_them(state, group) => Drawn::Done,
             Drawn::OutOfWork => self.give_up(state, group),
             drawn => drawn,
         }
+    }
+
+    /// Draws `group` in one step, without orderings and weights, within a limit of
+    /// its own; whether a try hit.
+    fn without_them(&mut self, state: &Narrowed, group: &Group) -> bool {
+        let Some(plan) = Plan::new(self.model, state, group) else {
+            return false;
+        };
+        let mut work = Budget::new(DRAW_LIMIT);
+        work.spend(plan.build_cost());
+        while !plan.attempt(self.model, self.buffer, &mut self.choose) {
+            work.spend(plan.cost());
+            if work.is_spent() {
+                return false;
+            }
+        }
+        self.inexact.mark(Inexact::GAVE_UP);
+        for (&variable, value) in plan.variables().iter().zip(plan.values(self.buffer)) {
+            self.solution[number(self.model, variable)] = value;
+        }
+        true
     }
 
     fn steps(&mut self, state: &Narrowed, group: &Group, choices: &[Choice]) -> Drawn {
@@ -189,13 +252,47 @@ impl<'a, C: Choose> Drawing<'a, C> {
         if due.is_empty() {
             return self.tuple(state, group, choices);
         }
-        let open = due
-            .iter()
-            .find(|choice| choice.inputs.iter().any(|&p| state.decided(p).is_none()));
-        match open {
-            Some(choice) => self.conditions(state, group, choices, choice),
-            None => self.values(state, group, choices, &due),
+        let ready = |choice: &Choice| choice.inputs.iter().all(|&p| state.decided(p).is_some());
+        let (chosen, waiting): (Vec<&Choice>, Vec<&Choice>) =
+            due.iter().copied().partition(|c| ready(c));
+        // Whether one is computed from what another chooses, by the expressions.
+        let feeds = |from: &Choice, to: &Choice| {
+            let inputs = &to.input_variables;
+            !std::ptr::eq(from, to)
+                && from
+                    .variables
+                    .iter()
+                    .any(|v| inputs.binary_search(v).is_ok())
+        };
+        // Those that can choose act before the inputs of the others are drawn: what
+        // they choose may be what those are computed from, and a distribution that
+        // cannot act yet must not fix its expression by an even draw first.
+        if !chosen.is_empty() {
+            // One that does not feed a waiting one may still be linked with its
+            // inputs by constraints, or not: then the order can matter.
+            let unrelated = |from: &&Choice| !waiting.iter().any(|to| feeds(from, to));
+            if !waiting.is_empty() && chosen.iter().any(unrelated) {
+                self.inexact.mark(Inexact::WEIGHTS);
+            }
+            // Those on what the condition or weights of another are computed from act
+            // before it, also where narrowing has decided these already.
+            let fed = |to: &&Choice| chosen.iter().any(|from| feeds(from, to));
+            let mut first: Vec<&Choice> = chosen.iter().copied().filter(|c| !fed(c)).collect();
+            if first.is_empty() {
+                self.inexact.mark(Inexact::WEIGHTS);
+                first = chosen;
+            }
+            return self.values(state, group, choices, &first);
         }
+        // One that no other waiting one feeds, if there is such. Without, they use
+        // each other's expressions, and no order gives all their weights.
+        let first = waiting
+            .iter()
+            .find(|to| !waiting.iter().any(|from| feeds(from, to)));
+        if first.is_none() {
+            self.inexact.mark(Inexact::WEIGHTS);
+        }
+        self.conditions(state, group, choices, first.unwrap_or(&waiting[0]))
     }
 
     /// Draws a solution without the distributions and keeps of it the values of the
@@ -217,45 +314,110 @@ impl<'a, C: Choose> Drawing<'a, C> {
         if drawn != Drawn::Done {
             return drawn;
         }
-        let parts = &choice.inputs;
-        let drawn: Vec<Possibility> = parts
-            .iter()
-            .map(|&part| value_of(model, part, self.solution))
-            .collect();
-        let values = if choice.later_inputs {
-            let value = value_of(model, choice.expr, self.solution);
-            let only = Domain::only(model.width(choice.expr), value);
-            let Some((fixed, _)) = self.restricted(state, group, choice.expr, &only) else {
-                return Drawn::NoSolution;
-            };
-            // Under a condition that the value drawn has as false, there is nothing
-            // to weigh.
-            let holds = choice
-                .guard()
-                .is_none_or(|guard| value_of(model, guard, self.solution) == Some(1));
-            let settled = holds
-                && parts.iter().zip(&drawn).all(|(&part, &value)| {
-                    let found = self.is_fixed(&fixed, group, part, value);
-                    // The weights would act if the part were fixed.
-                    self.approximate |= found.is_none();
-                    found == Some(true)
-                });
-            if !settled {
-                return self.next_steps(&fixed, &group.variables, choices);
-            }
-            drawn
-        } else {
-            drawn
+        let value = |solution: &[u64], expr: Expr| {
+            value_with(model, expr, solution, |each| state.decided_if_known(each))
         };
+        let parts: Vec<(Expr, Possibility)> = (choice.inputs.iter())
+            .map(|&part| (part, value(self.solution, part)))
+            .collect();
+        // Those solved after the expression. The others are chosen with it at the
+        // latest, so they have their values when the weights act.
+        let step = self.step(state, &choice.variables);
+        let (late, early): (Vec<_>, Vec<_>) = parts.into_iter().partition(|&(part, _)| {
+            // Only the random ones are there to be solved.
+            let mut variables = dist::variables_below(model, &[part]);
+            variables.retain(|v| choice.input_variables.binary_search(v).is_ok());
+            // One with a single possible value is solved at no step.
+            let solved = self.step(state, &variables);
+            solved.is_some_and(|solved| Some(solved) < step)
+        });
         let mut next = state.clone();
-        for (&part, value) in parts.iter().zip(values) {
+        for &(part, value) in &early {
+            // The solution drawn has these values.
             let only = Domain::only(model.width(part), value);
-            match self.restricted(&next, group, part, &only) {
-                Some((restricted, _)) => next = restricted,
+            match self.required(&next, part, &only) {
+                Some(required) => next = required,
                 None => return Drawn::NoSolution,
             }
         }
-        self.next_steps(&next, &group.variables, choices)
+        if late.is_empty() {
+            return self.next_steps(&next, &group.variables, choices);
+        }
+        let expr = value(self.solution, choice.expr);
+        let only = Domain::only(model.width(choice.expr), expr);
+        let Some(fixed) = self.required(state, choice.expr, &only) else {
+            return Drawn::NoSolution;
+        };
+        // Under a condition that the value drawn has as false, there is nothing to
+        // weigh.
+        let holds = choice
+            .guard()
+            .is_none_or(|guard| value(self.solution, guard) == Some(1));
+        let (inputs, drawn): (Vec<Expr>, Vec<Possibility>) = late.iter().copied().unzip();
+        if !holds || self.all_fixed(&fixed, group, &inputs, &drawn) != Some(true) {
+            return self.next_steps(&fixed, &group.variables, choices);
+        }
+        // The weights act among the values that fix the inputs as drawn, and the
+        // others keep the share that the draw gave them.
+        let before = next.clone();
+        for &(part, value) in &late {
+            let only = Domain::only(model.width(part), value);
+            match self.required(&next, part, &only) {
+                Some(required) => next = required,
+                None => return Drawn::NoSolution,
+            }
+        }
+        match self.fixing(&before, &next, group, choice.expr, &inputs, &drawn) {
+            Some(next) => self.next_steps(&next, &group.variables, choices),
+            None => Drawn::NoSolution,
+        }
+    }
+
+    /// `next`, which is `state` with `inputs` at `drawn`, with `expr` restricted to
+    /// the values that fix them so. `None`: there are none.
+    fn fixing(
+        &mut self,
+        state: &Narrowed,
+        next: &Narrowed,
+        group: &Group,
+        expr: Expr,
+        inputs: &[Expr],
+        drawn: &[Possibility],
+    ) -> Option<Narrowed> {
+        let left = next.domain(expr).clone();
+        let mut among = state.clone();
+        among.require(self.model, expr, &left, &mut self.work)?;
+        if self.all_fixed(&among, group, inputs, drawn) == Some(true) {
+            return Some(next.clone());
+        }
+        if left.values.count() > FIXING_VALUES {
+            self.inexact.mark(Inexact::WEIGHTS);
+            return Some(next.clone());
+        }
+        let width = self.model.width(expr);
+        let mut found = Vec::new();
+        for index in 0..left.values.count() as u64 {
+            let value = left.values.nth(index);
+            let only = Domain::only(width, Some(value));
+            let Some((one, _)) = self.restricted(state, group, expr, &only) else {
+                continue;
+            };
+            match self.all_fixed(&one, group, inputs, drawn) {
+                Some(true) => found.push(Range {
+                    low: value,
+                    high: value,
+                }),
+                Some(false) => {}
+                None => self.inexact.mark(Inexact::WEIGHTS),
+            }
+        }
+        let set = left.values.intersect_ranges(&found);
+        if set.is_empty() {
+            return None;
+        }
+        let mut next = next.clone();
+        next.require(self.model, expr, &Domain::defined(set), &mut self.work)?;
+        Some(next)
     }
 
     /// Chooses the values of the distributions `due`, whose conditions, bounds and
@@ -299,20 +461,21 @@ impl<'a, C: Choose> Drawing<'a, C> {
             let picked = pick(&mut self.choose, weights);
             let ranges = &weighted[items[picked]].ranges;
             let set = state.domain(choice.expr).values.intersect_ranges(ranges);
-            let known = self
-                .first
-                .filter(|&(of, _)| std::ptr::eq(of, state))
-                .and_then(|(_, first)| first.item(choice.constraint, items[picked]));
-            let possible = match known {
-                Some((possible, work)) => {
-                    self.work.spend(work);
-                    possible
-                }
-                None => {
-                    let only = Domain::defined(set.clone());
-                    !set.is_empty() && self.restricted(state, group, choice.expr, &only).is_some()
-                }
-            };
+            // Whether the item is known to have a value that may be taken.
+            let mut proved = false;
+            let possible = !set.is_empty()
+                && match self
+                    .first
+                    .filter(|&(of, _)| std::ptr::eq(of, state))
+                    .and_then(|(_, first)| first.item(choice.constraint, items[picked]))
+                {
+                    Some((possible, work)) => {
+                        self.work.spend(work);
+                        proved = true;
+                        possible
+                    }
+                    None => true,
+                };
             if !possible {
                 items.remove(picked);
                 if self.work.is_spent() {
@@ -320,26 +483,48 @@ impl<'a, C: Choose> Drawing<'a, C> {
                 }
                 continue;
             }
-            // The item has a value that may be taken: all of those equally likely.
+            // All values of the item that may be taken are equally likely. An item
+            // without one is removed, which leaves the weights of the others.
+            let (mut failures, mut search_first) = (0, false);
             loop {
                 let index = self.choose.below(set.count());
                 let value = set.nth(index);
                 // The set can be wider than the ranges.
                 let listed = ranges.iter().any(|r| (r.low..=r.high).contains(&value));
                 let only = Domain::only(width, Some(value));
-                if listed && let Some((next, _)) = self.restricted(state, group, choice.expr, &only)
-                {
-                    self.mark_exclusions(before, &next, group, later);
+                let next = if !listed {
+                    None
+                } else if search_first {
+                    let found = self.restricted(state, group, choice.expr, &only);
+                    found.map(|(next, _)| next)
+                } else {
+                    self.required(state, choice.expr, &only)
+                };
+                if let Some(next) = next {
                     match self.one_after_another(before, &next, group, choices, later) {
-                        Drawn::NoSolution => {}
-                        drawn => return drawn,
+                        Drawn::NoSolution => search_first = true,
+                        drawn => {
+                            if drawn == Drawn::Done {
+                                self.mark_exclusions(before, &next, group, later);
+                            }
+                            return drawn;
+                        }
                     }
                 }
                 self.work.spend(1);
                 if self.work.is_spent() {
                     return self.give_up(state, group);
                 }
+                failures += 1;
+                if !proved && failures == MISSES {
+                    proved = true;
+                    let all = Domain::defined(set.clone());
+                    if self.restricted(state, group, choice.expr, &all).is_none() {
+                        break;
+                    }
+                }
             }
+            items.remove(picked);
         }
         Drawn::NoSolution
     }
@@ -354,7 +539,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
         later: &[&Choice],
     ) {
         for other in later {
-            if self.approximate || !self.is_open(before, group, other) {
+            if self.inexact.any() || !self.is_open(before, group, other) {
                 continue;
             }
             for item in self.items_of(before, other).iter() {
@@ -371,7 +556,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
                 };
                 // Unless it is shown to be possible still, or not to have been.
                 if possible(next) != Some(true) && possible(before) != Some(false) {
-                    self.approximate = true;
+                    self.inexact.mark(Inexact::WEIGHTS);
                     break;
                 }
             }
@@ -395,6 +580,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
         self.work.spend(plan.build_cost());
         let prepared = self.first.filter(|&(of, _)| std::ptr::eq(of, state));
         let prepared = prepared.and_then(|(_, first)| first.split(group.variables[0]));
+        let (mut failures, mut search_first) = (0, false);
         loop {
             let next = match prepared {
                 Some(split) => {
@@ -405,24 +591,23 @@ impl<'a, C: Choose> Drawing<'a, C> {
                         self.solution,
                         &mut self.work,
                     );
-                    found
-                        .ok()
-                        .and_then(|()| self.completion(state, plan.variables(), &rest))
+                    found.ok().and_then(|()| {
+                        self.completion(state, plan.variables(), &rest, search_first)
+                    })
                 }
-                None => self.candidate(state, &plan, &rest),
+                None => self.candidate(state, &plan, &rest, search_first),
             };
             if let Some(next) = next {
                 match self.next_steps(&next, &rest, choices) {
                     // The values just drawn cannot be completed after all.
-                    Drawn::NoSolution => {}
-                    Drawn::Done => {
-                        // A later step has used the buffer, so read them from the
-                        // narrowing.
-                        self.write(&next, plan.variables());
-                        return Drawn::Done;
-                    }
+                    Drawn::NoSolution => search_first = true,
+                    Drawn::Done => return Drawn::Done,
                     Drawn::OutOfWork => return Drawn::OutOfWork,
                 }
+            }
+            failures += 1;
+            if failures == MISSES && self.has_none(state, &group.variables) {
+                return Drawn::NoSolution;
             }
             if self.work.is_spent() {
                 return self.give_up(state, group);
@@ -431,13 +616,14 @@ impl<'a, C: Choose> Drawing<'a, C> {
     }
 
     /// One try of a step: the narrowing with the values it drew for the variables of
-    /// `plan`, if the try did not miss and they are not proved to have no completion
-    /// in `rest`.
+    /// `plan`, if the try did not miss and narrowing does not rule them out, nor, with
+    /// `search_first`, the search of a completion in `rest`.
     pub(crate) fn candidate(
         &mut self,
         state: &Narrowed,
         plan: &Plan,
         rest: &[Expr],
+        search_first: bool,
     ) -> Option<Narrowed> {
         let found = plan.attempt(self.model, self.buffer, &mut self.choose);
         self.work.spend(plan.cost());
@@ -445,24 +631,27 @@ impl<'a, C: Choose> Drawing<'a, C> {
             return None;
         }
         self.take(plan);
-        self.completion(state, plan.variables(), rest)
+        self.completion(state, plan.variables(), rest, search_first)
     }
 
     /// The narrowing with the values that the solution has for `variables`, unless
-    /// they are proved to have no completion in `rest`.
+    /// narrowing rules them out, or, with `search_first`, the search of a completion
+    /// in `rest`.
     fn completion(
         &mut self,
         state: &Narrowed,
         variables: &[Expr],
         rest: &[Expr],
+        search_first: bool,
     ) -> Option<Narrowed> {
         let mut next = state.clone();
-        for &variable in variables {
-            let value = self.solution[number(self.model, variable)];
-            let only = Domain::only(self.model.width(variable), Some(value));
-            next.require(self.model, variable, &only, &mut self.work)?;
-        }
-        (!matches!(self.search(&next, rest), Found::None)).then_some(next)
+        let (model, solution) = (self.model, &*self.solution);
+        let drawn = variables.iter().map(|&v| {
+            let value = solution[number(model, v)];
+            (v, Domain::only(model.width(v), Some(value)))
+        });
+        next.require_each(model, drawn, &mut self.work)?;
+        (!search_first || !self.has_none(&next, rest)).then_some(next)
     }
 
     /// Writes into the solution the values that a try of `plan` drew.
@@ -485,7 +674,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
             }
         }
         // What is left may have fallen apart into independent groups.
-        let mut groups = state.linked_groups(self.model, &links(choices));
+        let mut groups = state.groups(self.model);
         keep_of(&mut groups, rest);
         for group in groups {
             let drawn = self.steps(state, &group, choices);
@@ -507,11 +696,16 @@ impl<'a, C: Choose> Drawing<'a, C> {
     /// The draw of `group` in one step, with its plan.
     fn planned(&mut self, state: &Narrowed, group: &Group, plan: &Plan) -> Drawn {
         self.work.spend(plan.build_cost());
+        let mut misses = 0;
         loop {
             let found = plan.attempt(self.model, self.buffer, &mut self.choose);
             self.work.spend(plan.cost());
             if found {
                 break;
+            }
+            misses += 1;
+            if misses == MISSES && self.has_none(state, &group.variables) {
+                return Drawn::NoSolution;
             }
             // Only after a miss, so a try that cannot miss is always made.
             if self.work.is_spent() {
@@ -546,7 +740,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
         let mut budget = Budget::new(FINAL_LIMIT);
         match search(self.model, state, &group.variables, &mut budget) {
             Found::Solution(found) => {
-                self.approximate = true;
+                self.inexact.mark(Inexact::GAVE_UP);
                 for &variable in &group.variables {
                     self.solution[number(self.model, variable)] = value(&found, variable);
                 }
@@ -554,13 +748,6 @@ impl<'a, C: Choose> Drawing<'a, C> {
             }
             Found::None => Drawn::NoSolution,
             Found::Unknown => Drawn::OutOfWork,
-        }
-    }
-
-    /// Writes the values of `variables`, each of which has one possibility.
-    fn write(&mut self, state: &Narrowed, variables: &[Expr]) {
-        for &variable in variables {
-            self.solution[number(self.model, variable)] = value(state, variable);
         }
     }
 }
@@ -587,7 +774,7 @@ impl<C> Drawing<'_, C> {
     /// is complete there.
     fn is_due(&self, state: &Narrowed, group: &Group, choice: &Choice) -> bool {
         let top = group.variables.iter().map(|&v| self.height(v)).max();
-        self.is_open(state, group, choice) && Some(choice.step) >= top
+        self.is_open(state, group, choice) && self.step(state, &choice.variables) >= top
     }
 
     /// The distributions of `choices` that act in the step of `group` that comes
@@ -614,15 +801,47 @@ impl<C> Drawing<'_, C> {
                     let value = if choice.random().contains(&expr) {
                         state.decided(expr).flatten()
                     } else {
-                        value_of(model, expr, self.solution)
+                        value_with(model, expr, self.solution, |e| state.decided_if_known(e))
                     };
                     value.expect("a weight or bound has a value")
                 };
                 let mut items = dist::items(model, choice.constraint, value);
-                self.approximate |= dist::round(&mut items);
+                dist::round(&mut items);
                 Cow::Owned(items)
             }
         }
+    }
+
+    /// The height of the step in which the last of `variables`, given by number, is
+    /// solved; `None` if all have one possible value.
+    fn step(&self, state: &Narrowed, variables: &[usize]) -> Option<usize> {
+        let open = variables
+            .iter()
+            .filter(|&&v| state.decided(self.model.variables()[v]).is_none());
+        open.map(|&v| self.heights.get(v).copied().unwrap_or(0))
+            .min()
+    }
+
+    /// Whether [`is_fixed`](Self::is_fixed) holds for each of `parts` with its value
+    /// of `values`. What is not decided marks the call.
+    fn all_fixed(
+        &mut self,
+        state: &Narrowed,
+        group: &Group,
+        parts: &[Expr],
+        values: &[Possibility],
+    ) -> Option<bool> {
+        for (&part, &value) in parts.iter().zip(values) {
+            let found = self.is_fixed(state, group, part, value);
+            // The weights would act if the part were fixed.
+            if found.is_none() {
+                self.inexact.mark(Inexact::WEIGHTS);
+            }
+            if found != Some(true) {
+                return found;
+            }
+        }
+        Some(true)
     }
 
     /// Whether no completion of `state` has another value of `part` than `value`, so
@@ -634,8 +853,8 @@ impl<C> Drawing<'_, C> {
         part: Expr,
         value: Possibility,
     ) -> Option<bool> {
-        if state.decided(part).is_some() {
-            return Some(true);
+        if let Some(only) = state.decided(part) {
+            return Some(only == value);
         }
         let domain = state.domain(part);
         let other = Domain::defined(match value {
@@ -654,6 +873,24 @@ impl<C> Drawing<'_, C> {
             Found::None => Some(true),
             Found::Unknown => None,
         }
+    }
+
+    /// Whether it is proved that the groups of `variables` have no solution.
+    fn has_none(&mut self, state: &Narrowed, variables: &[Expr]) -> bool {
+        matches!(self.search(state, variables), Found::None)
+    }
+
+    /// `state` with `expr` restricted to `allowed`, unless narrowing shows that there
+    /// is no solution then.
+    pub(crate) fn required(
+        &mut self,
+        state: &Narrowed,
+        expr: Expr,
+        allowed: &Domain,
+    ) -> Option<Narrowed> {
+        let mut next = state.clone();
+        next.require(self.model, expr, allowed, &mut self.work)?;
+        Some(next)
     }
 
     /// The search, with its share of the work of the call.
@@ -716,11 +953,16 @@ fn number(model: &Model, variable: Expr) -> usize {
 }
 
 /// What the distributions connect: the variables of an expression with each other and
-/// with those of its condition, bounds and weights.
-pub(crate) fn links(choices: &[Choice]) -> Vec<(Expr, Option<Expr>)> {
+/// with those of its condition, bounds and weights. Those variables that the
+/// expression reads through decided nodes alone are among them, so that the group
+/// which the distribution is due in has its inputs too.
+pub(crate) fn links(model: &Model, choices: &[Choice]) -> Vec<(Expr, Option<Expr>)> {
     let links = choices.iter().flat_map(|choice| {
-        let inputs = choice.inputs.iter().map(|&part| (choice.expr, Some(part)));
-        std::iter::once((choice.expr, None)).chain(inputs)
+        let variables = choice.variables.iter().chain(&choice.input_variables);
+        let others = variables.map(|&number| model.variables()[number]);
+        let parts = choice.inputs.iter().copied().chain(others);
+        let paired = parts.map(|part| (choice.expr, Some(part)));
+        std::iter::once((choice.expr, None)).chain(paired)
     });
     links.collect()
 }
