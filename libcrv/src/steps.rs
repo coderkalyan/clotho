@@ -54,6 +54,7 @@ use crate::request::{Request, Value};
 use crate::rules::{Domain, Possibility};
 use crate::search::{Found, keep_of, search, search_random};
 use crate::set::Range;
+use crate::solver::Approximation;
 
 /// The orderings that count in a call, as pairs of variable numbers with the block
 /// that says so: those of the enabled blocks in which both variables are random
@@ -130,34 +131,6 @@ const MISSES: u32 = 8;
 /// inputs of its distribution.
 const FIXING_VALUES: u128 = 1024;
 
-/// Why the values of a call may not be as asked for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Inexact(u8);
-
-impl Inexact {
-    /// Drawing gave up, and a solution that the search found was taken, so orderings
-    /// and uniformity do not hold for it.
-    pub(crate) const GAVE_UP: Inexact = Inexact(1);
-    /// A distribution may not have its weights.
-    pub(crate) const WEIGHTS: Inexact = Inexact(2);
-    /// A soft constraint was dropped without a proof that it cannot be kept.
-    pub(crate) const SOFT: Inexact = Inexact(4);
-
-    pub(crate) fn mark(&mut self, cause: Inexact) {
-        self.0 |= cause.0;
-    }
-
-    /// A bit for each cause, in the order of the constants.
-    pub(crate) fn bits(self) -> u8 {
-        self.0
-    }
-
-    /// Whether there is any cause.
-    pub(crate) fn any(self) -> bool {
-        self.0 != 0
-    }
-}
-
 /// How drawing a group ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Drawn {
@@ -176,7 +149,7 @@ pub(crate) struct Drawing<'a, C> {
     pub(crate) model: &'a Model,
     /// [`heights`] of the call.
     pub(crate) heights: &'a [usize],
-    pub(crate) inexact: Inexact,
+    pub(crate) inexact: Approximation,
     pub(crate) choose: C,
     pub(crate) work: Budget,
     pub(crate) buffer: &'a mut [Option<u64>],
@@ -278,14 +251,14 @@ impl<'a, C: Choose> Drawing<'a, C> {
             // inputs by constraints, or not: then the order can matter.
             let unrelated = |from: &&Choice| !waiting.iter().any(|to| feeds(from, to));
             if !waiting.is_empty() && chosen.iter().any(unrelated) {
-                self.inexact.mark(Inexact::WEIGHTS);
+                self.inexact.mark(Approximation::WEIGHTS);
             }
             // Those on what the condition or weights of another are computed from act
             // before it, also where narrowing has decided these already.
             let fed = |to: &&Choice| chosen.iter().any(|from| feeds(from, to));
             let mut acting: Vec<&Choice> = chosen.iter().copied().filter(|c| !fed(c)).collect();
             if acting.is_empty() {
-                self.inexact.mark(Inexact::WEIGHTS);
+                self.inexact.mark(Approximation::WEIGHTS);
                 acting = chosen;
             }
             return self.values(state, group, choices, &acting, first);
@@ -296,7 +269,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
             .iter()
             .find(|to| !waiting.iter().any(|from| feeds(from, to)));
         if unfed.is_none() {
-            self.inexact.mark(Inexact::WEIGHTS);
+            self.inexact.mark(Approximation::WEIGHTS);
         }
         self.conditions(state, group, choices, unfed.unwrap_or(&waiting[0]))
     }
@@ -397,7 +370,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
             return Some(next.clone());
         }
         if left.values.count() > FIXING_VALUES {
-            self.inexact.mark(Inexact::WEIGHTS);
+            self.inexact.mark(Approximation::WEIGHTS);
             return Some(next.clone());
         }
         let width = self.model.width(expr);
@@ -414,7 +387,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
                     high: value,
                 }),
                 Some(false) => {}
-                None => self.inexact.mark(Inexact::WEIGHTS),
+                None => self.inexact.mark(Approximation::WEIGHTS),
             }
         }
         let set = left.values.intersect_ranges(&found);
@@ -562,7 +535,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
                 };
                 // Unless it is shown to be possible still, or not to have been.
                 if possible(next) != Some(true) && possible(before) != Some(false) {
-                    self.inexact.mark(Inexact::WEIGHTS);
+                    self.inexact.mark(Approximation::WEIGHTS);
                     break;
                 }
             }
@@ -783,7 +756,7 @@ impl<'a, C: Choose> Drawing<'a, C> {
         };
         match found {
             Found::Solution(found) => {
-                self.inexact.mark(Inexact::GAVE_UP);
+                self.inexact.mark(Approximation::GAVE_UP);
                 for &variable in variables {
                     let number = number(self.model, variable);
                     let values = &found.domain(variable).values;
@@ -901,7 +874,7 @@ impl<C> Drawing<'_, C> {
             let found = self.is_fixed(state, group, part, value);
             // The weights would act if the part were fixed.
             if found.is_none() {
-                self.inexact.mark(Inexact::WEIGHTS);
+                self.inexact.mark(Approximation::WEIGHTS);
             }
             if found != Some(true) {
                 return found;

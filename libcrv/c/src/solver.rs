@@ -160,6 +160,8 @@ pub struct CrvSolver {
     shapes: Vec<Shape>,
     /// The message of a panic, after which the solver is not used.
     panic: Option<CString>,
+    /// Why the values of the last solve that found some are approximate, or 0.
+    cause: u8,
 }
 
 /// What [`CrvPart`] says apart from the elements.
@@ -188,6 +190,7 @@ pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
             cycles: Vec::new(),
             shapes: Vec::new(),
             panic: None,
+            cause: 0,
         })
     })
 }
@@ -258,7 +261,7 @@ pub unsafe extern "C" fn crv_solver_error(solver: *const CrvSolver) -> *const c_
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crv_solver_approximate_cause(solver: *const CrvSolver) -> u32 {
     // SAFETY: the caller's guarantee.
-    unsafe { solver.as_ref() }.map_or(0, |solver| solver.solver.approximate_causes().into())
+    unsafe { solver.as_ref() }.map_or(0, |solver| solver.cause.into())
 }
 
 /// Draws values that satisfy the enabled constraints of all parts together, all
@@ -401,7 +404,11 @@ impl CrvSolver {
             &self.enabled,
             &self.links,
         );
-        CrvResult::from(self.solver.solve(&parts, random))
+        let solved = self.solver.solve(&parts, random);
+        if let Ok(found) = &solved {
+            self.cause = found.map_or(0, |solution| solution.approximate.bits());
+        }
+        CrvResult::from(solved)
     }
 
     /// [`solve`](Self::solve) for the cycles that were loaded.
@@ -452,7 +459,7 @@ impl From<Result<Option<Solution<'_>>, SolveError>> for CrvResult {
             Ok(Some(solution)) => CrvResult {
                 values: solution.as_ptr(),
                 value_count: solution.len(),
-                approximate: solution.approximate,
+                approximate: solution.approximate.any(),
                 ..CrvResult::of(CrvStatus::Solved)
             },
             Ok(None) => CrvResult::of(CrvStatus::NoSolution),

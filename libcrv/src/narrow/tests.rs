@@ -3,6 +3,8 @@
 //! [`Narrowed`] against the enumeration of [`reference`](crate::reference) on random
 //! problems, and its precision on small cases.
 
+use crate::reference::settle;
+use crate::settle::Open;
 use std::sync::Mutex;
 
 use super::*;
@@ -12,7 +14,6 @@ use crate::reference::{
     group_solutions, operands, require, variable_number,
 };
 use crate::request::{Request, Value};
-use crate::settle::{Settled, settle};
 use crate::width::Width;
 
 /// The expressions that a kept constraint needs and the random variables, ascending:
@@ -100,12 +101,7 @@ struct Statistics {
 fn check(problem: &Problem, limit: Option<u64>, statistics: &mut Statistics) -> u64 {
     let model = &problem.model;
     let description = &problem.description;
-    let Ok(Settled::Open {
-        values,
-        constraints,
-        ..
-    }) = settle(model, problem.request())
-    else {
+    let Ok(Some((values, Open { constraints, .. }))) = settle(model, problem.request()) else {
         return 0;
     };
     let Answer::Solutions(solutions) = answer(model, problem.request()) else {
@@ -246,12 +242,8 @@ fn narrow(model: &Model, values: &[Value], work: &mut Budget) -> Option<Narrowed
         enabled: &enabled,
     };
     match settle(model, request).expect("no constraint is invalid") {
-        Settled::NoSolution => panic!("settled without narrowing"),
-        Settled::Open {
-            values,
-            constraints,
-            ..
-        } => Narrowed::new(model, &values, &constraints, work),
+        None => panic!("settled without narrowing"),
+        Some((values, open)) => Narrowed::new(model, &values, &open.constraints, work),
     }
 }
 
@@ -626,12 +618,7 @@ fn a_narrowing_of_what_changed_is_that_of_everything() {
     for seed in 0..1000 {
         let problem = Problem::generate(seed);
         let model = &problem.model;
-        let Ok(Settled::Open {
-            values,
-            constraints,
-            ..
-        }) = settle(model, problem.request())
-        else {
+        let Ok(Some((values, Open { constraints, .. }))) = settle(model, problem.request()) else {
             continue;
         };
         // With little work, propagation stops early, and the pass has more to do.

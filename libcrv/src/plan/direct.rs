@@ -218,11 +218,6 @@ impl Cuts {
             .try_fold(1u128, u128::checked_mul)
     }
 
-    /// The memory the step keeps, in units of about one step.
-    pub(super) fn size(&self) -> usize {
-        self.terms.len() / 8
-    }
-
     /// Writes the values into `buffer`; `false` is a miss.
     pub(super) fn attempt(&self, buffer: &mut [Option<u64>], choose: &mut impl Choose) -> bool {
         let points = self.points();
@@ -361,11 +356,6 @@ impl Chain {
     /// The variables of the chain.
     pub(super) fn variables(&self) -> impl Iterator<Item = Expr> {
         self.terms.iter().map(|&(variable, ..)| variable)
-    }
-
-    /// The memory the step keeps, in units of about one step.
-    pub(super) fn size(&self) -> usize {
-        self.terms.len() / 4
     }
 
     /// Writes the values into `buffer`; `false` is a miss.

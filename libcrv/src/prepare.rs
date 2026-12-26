@@ -17,9 +17,10 @@ use crate::plan::split::{Outcome, Split, groups_of_box};
 use crate::plan::{Parts, Plan, parts};
 use crate::random::{SplitMix64, Uniform};
 use crate::request::{Request, Value};
-use crate::settle::{self, InvalidConstraint, Unsettled, Within, settle_within};
+use crate::settle::{self, Unsettled, Within, settle_within};
 use crate::soft;
-use crate::steps::{self, Drawing, Drawn, Inexact, is_ordered, is_weighted};
+use crate::solver::Approximation;
+use crate::steps::{self, Drawing, Drawn, is_ordered, is_weighted};
 
 /// The seed of the stream of the exact tries of preparing.
 const PROBE_SEED: u64 = 0x2b99_2ddf_a232_49d6;
@@ -57,14 +58,12 @@ pub(crate) enum FirstStep {
 }
 
 impl FirstStep {
-    fn size(&self) -> usize {
+    /// The work that the items and the table took.
+    fn work(&self) -> u64 {
         match self {
-            FirstStep::None => 0,
-            FirstStep::Items(_, items) => items.len() / 4,
-            FirstStep::Table(_, table, _) => table.as_ref().map_or(0, |(tuples, _)| tuples.len()),
-            FirstStep::Plan(plan, split) => {
-                plan.size() + split.as_ref().map_or(0, |split| split.size())
-            }
+            FirstStep::Items(_, items) => items.iter().map(|&(_, work)| work).sum(),
+            FirstStep::Table(_, _, work) => *work,
+            FirstStep::None | FirstStep::Plan(..) => 0,
         }
     }
 
@@ -89,7 +88,7 @@ impl FirstStep {
         let mut drawing = Drawing {
             model,
             heights: call.heights,
-            inexact: Inexact::default(),
+            inexact: Approximation::default(),
             choose: (),
             work: Budget::new(DRAW_LIMIT),
             buffer,
@@ -227,14 +226,7 @@ impl Connections {
 
         let dists: Vec<(usize, ConstraintId, Vec<Expr>)> = (model.dists().iter().enumerate())
             .filter(|(_, dist)| request.enabled[model.block(dist.constraint).index()])
-            .map(|(at, dist)| {
-                let items = dist.items.iter().flat_map(|item| {
-                    let (low, high) = item.bounds.unzip();
-                    [Some(item.weight), low, high].into_iter().flatten()
-                });
-                let exprs = [Some(dist.expr), dist.guard].into_iter().flatten();
-                (at, dist.constraint, exprs.chain(items).collect())
-            })
+            .map(|(at, dist)| (at, dist.constraint, dist.parts().collect()))
             .collect();
 
         let disables: Vec<(usize, Vec<ConstraintId>)> = (model.disables().iter().enumerate())
@@ -514,16 +506,10 @@ impl Component {
 /// layout of the call and the values that the component reads.
 #[derive(Clone, Debug)]
 pub(crate) enum Prepared {
-    /// The condition of the `disable soft` at this position of [`Model::disables`] is
-    /// an error.
-    InvalidDisable(usize),
-    /// Evaluating this constraint fails.
-    Invalid(ConstraintId),
-    /// A constraint is false whatever the random variables are.
-    False,
-    /// A weight or bound of this constraint's distribution is an error.
-    InvalidWeight(ConstraintId),
-    /// Narrowing finds that there is no solution.
+    /// Settling finds an error.
+    Failed(Unsettled),
+    /// A constraint is false whatever the random variables are, or narrowing finds
+    /// that there is no solution.
     Unsatisfiable,
     Ready(Box<Ready>),
 }
@@ -539,7 +525,7 @@ pub(crate) struct Ready {
     /// bounds are known.
     pub(crate) choices: Vec<Choice>,
     /// Why the values are inexact before anything is drawn.
-    pub(crate) inexact: Inexact,
+    pub(crate) inexact: Approximation,
     pub(crate) groups: Vec<GroupPlan>,
     /// Which drawing in steps narrows further, and the search of a group that
     /// drawing gives up on starts from.
@@ -582,9 +568,8 @@ pub(crate) fn prepare(
         disables: &component.disables,
     };
     match settle_within(model, request.values, &within, &mut scratch.states) {
-        Err(Unsettled::Disable(at)) => Prepared::InvalidDisable(at),
-        Err(Unsettled::Constraint(constraint)) => Prepared::Invalid(constraint),
-        Ok(None) => Prepared::False,
+        Err(failed) => Prepared::Failed(failed),
+        Ok(None) => Prepared::Unsatisfiable,
         Ok(Some(open)) => {
             let call = Call {
                 model,
@@ -597,29 +582,18 @@ pub(crate) fn prepare(
 }
 
 impl Prepared {
-    /// As [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it.
+    /// As [`KEEP_LIMIT`](crate::cache::KEEP_LIMIT) counts it: the expressions kept,
+    /// and for what is made from them the work that took.
     pub(crate) fn size(&self) -> usize {
         let Prepared::Ready(open) = self else {
             return 2;
         };
-        let groups = open.groups.iter().map(|group| match group {
-            GroupPlan::Plain(plan, group) => {
-                let plan = plan.as_ref().map_or(0, Plan::size);
-                plan + group.evaluated.len() / 8
-            }
-            GroupPlan::Split(split, group) => split.size() + group.evaluated.len() / 8,
-            GroupPlan::Weighted(_, items) => items.iter().map(|(_, parts)| parts.len()).sum(),
-            GroupPlan::Stepped(group, first) => {
-                group.variables.len() + group.evaluated.len() + first.size()
-            }
-            GroupPlan::Approximate(group, _) => group.variables.len() + group.evaluated.len(),
+        let first = open.groups.iter().map(|group| match group {
+            GroupPlan::Stepped(_, first) => first.work(),
+            _ => 0,
         });
-        let items = open.choices.iter().flat_map(|choice| &choice.items);
-        let ranges = items.flatten().map(|item| 1 + item.ranges.len() / 8);
-        let narrowed = open.narrowed.len();
-        let choices = 2 * open.choices.len() + ranges.sum::<usize>();
-        let sizes = groups.sum::<usize>() + narrowed + choices;
-        2 + sizes + open.decided.len() / 8
+        let work = (open.work + first.sum::<u64>()) / 8;
+        2 + open.narrowed.len() + work as usize
     }
 }
 
@@ -661,11 +635,11 @@ impl Ready {
             soft,
             mut dropped,
         } = open;
-        let mut inexact = Inexact::default();
+        let mut inexact = Approximation::default();
         if !soft.is_empty() {
             let (kept, unproved) = soft::kept(model, states, within, &constraints, &soft);
             if unproved {
-                inexact.mark(Inexact::SOFT);
+                inexact.mark(Approximation::SOFT);
             }
             for &(id, _) in &soft {
                 dropped[id.index()] = true;
@@ -676,10 +650,7 @@ impl Ready {
             }
         }
         let constraints = &constraints;
-        let choices = match dist::choices(model, call.request, &component.dists, states, &dropped) {
-            Ok(choices) => choices,
-            Err(InvalidConstraint(constraint)) => return Prepared::InvalidWeight(constraint),
-        };
+        let choices = dist::choices(model, call.request, &component.dists, states, &dropped);
         // Under a `disable soft` whose condition can be undefined, the condition of
         // a soft distribution cannot say when exactly its weights apply.
         let unsure = choices.iter().any(|choice| {
@@ -688,7 +659,7 @@ impl Ready {
                 && guard.is_some_and(|guard| model.can_be_undefined(guard))
         });
         if unsure {
-            inexact.mark(Inexact::WEIGHTS);
+            inexact.mark(Approximation::WEIGHTS);
         }
         // What drawing asks about, beside what the constraints need.
         let links = steps::links(model, &choices);
@@ -772,7 +743,7 @@ fn probe(
         let mut drawing = Drawing {
             model,
             heights: call.heights,
-            inexact: Inexact::default(),
+            inexact: Approximation::default(),
             choose: Uniform::new(&mut stream),
             work: Budget::probe(PROBE_LIMIT),
             buffer,

@@ -17,11 +17,9 @@
 //! them solved after the expression, the distribution only says which values are
 //! legal, unless the value of the expression fixes them.
 
-use crate::model::{ConstraintId, Expr, Model, Node};
+use crate::model::{ConstraintId, Expr, Model, Node, Weighted};
 use crate::request::{Request, Value};
-use crate::set::{Range, gaps};
-use crate::settle::InvalidConstraint;
-use crate::width::Width;
+use crate::set::{Range, bit_ranges, gaps};
 
 /// One distribution of a call whose expression depends on random variables.
 #[derive(Clone, Debug)]
@@ -63,15 +61,14 @@ pub(crate) struct Item {
 }
 
 /// Those of the distributions at the positions `dists` of [`Model::dists`] that apply
-/// in a call, given the value of each expression from settling. The error is a
-/// distribution whose weights or bounds are an error.
+/// in a call, given the value of each expression from settling.
 pub(crate) fn choices(
     model: &Model,
     request: Request,
     dists: &[usize],
     values: &[Value],
     dropped: &[bool],
-) -> Result<Vec<Choice>, InvalidConstraint> {
+) -> Vec<Choice> {
     let mut choices = Vec::new();
     for dist in dists.iter().map(|&at| &model.dists()[at]) {
         if dropped[dist.constraint.index()] {
@@ -87,12 +84,8 @@ pub(crate) fn choices(
         if values[dist.expr.index()] != Value::Random {
             continue;
         }
-        let parts = dist.items.iter().flat_map(|item| {
-            let (low, high) = item.bounds.unzip();
-            [Some(item.weight), low, high].into_iter().flatten()
-        });
         let mut random = Vec::new();
-        for part in parts {
+        for part in dist.items.iter().flat_map(Weighted::parts) {
             match values[part.index()] {
                 Value::Error => unreachable!("settling finds it"),
                 Value::Random => random.push(part),
@@ -127,7 +120,7 @@ pub(crate) fn choices(
             input_variables,
         });
     }
-    Ok(choices)
+    choices
 }
 
 /// The items of the distribution of a constraint that have a weight above 0, given
@@ -176,22 +169,6 @@ pub(crate) fn items(model: &Model, id: ConstraintId, value: impl Fn(Expr) -> u64
         }
     }
     items
-}
-
-/// The values from `low` to `high` as ascending ranges of bit patterns; with
-/// `signed`, both are two's complement numbers.
-pub(crate) fn bit_ranges(width: Width, signed: bool, low: u64, high: u64) -> Vec<Range> {
-    let max = width.max_value();
-    let sign = if signed { max ^ (max >> 1) } else { 0 };
-    // Flipping the sign bit turns signed order into unsigned order.
-    if low ^ sign > high ^ sign {
-        Vec::new()
-    } else if low <= high {
-        vec![Range { low, high }]
-    } else {
-        // Only a signed range that crosses 0 is left.
-        vec![Range { low: 0, high }, Range { low, high: max }]
-    }
 }
 
 /// Halves the weights until their sum fits 128 bits; a weight above 0 stays so.

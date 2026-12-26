@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::model::{Model, ModelBuilder};
+use crate::reference::settle;
 use crate::reference::{
     Answer, Problem, answer, combinations, evaluate_all, for_seeds, operands, require, state_value,
 };
@@ -27,22 +28,19 @@ fn check(model: &Model, request: Request, description: &str) -> Answer {
     let settled = settle(model, request);
     let solutions = match &expected {
         Answer::Invalid(id) => {
-            assert_eq!(settled, Err(Unsettled::Constraint(*id)), "{description}");
+            let failed = settled.err();
+            assert_eq!(failed, Some(Unsettled::Constraint(*id)), "{description}");
             return expected;
         }
         Answer::Solutions(solutions) => solutions,
     };
     let (values, constraints) = match settled {
         Err(invalid) => panic!("{invalid:?}, but no constraint is invalid\n{description}"),
-        Ok(Settled::NoSolution) => {
+        Ok(None) => {
             assert!(solutions.is_empty(), "there are solutions\n{description}");
             return expected;
         }
-        Ok(Settled::Open {
-            values,
-            constraints,
-            ..
-        }) => (values, constraints),
+        Ok(Some((values, open))) => (values, open.constraints),
     };
     assert_eq!(values.len(), model.nodes().len(), "{description}");
     // Every expression under a constraint in force, a declaration included, has the
@@ -129,15 +127,11 @@ fn settled_value(model: &Model, values: &[Value]) -> Value {
     check(model, request, &format!("{model:?} with {values:?}"));
     match settle(model, request) {
         Err(_) => E,
-        Ok(Settled::NoSolution) => k(0),
-        Ok(Settled::Open {
-            values,
-            constraints,
-            ..
-        }) => {
+        Ok(None) => k(0),
+        Ok(Some((values, open))) => {
             let (_, expr) = model.constraints().next().expect("one constraint");
             let value = values[expr.index()];
-            assert_eq!(constraints.is_empty(), value == k(1));
+            assert_eq!(open.constraints.is_empty(), value == k(1));
             value
         }
     }

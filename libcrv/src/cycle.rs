@@ -9,10 +9,13 @@
 //! contained in the set of another one, and one of them is chosen uniformly: no cycle
 //! starts over while a solution does without that.
 
-use crate::evaluate::{evaluate, evaluate_state};
+use crate::evaluate::evaluate;
 use crate::model::{ConstraintId, Expr, Model, Node};
+use crate::narrow::DisjointSets;
 use crate::random::Choose;
 use crate::request::{Request, Value};
+use crate::settle::{Within, settle_within};
+use crate::solver::SolveError;
 
 /// The most combinations of values of linked `randc` variables that a call enumerates.
 /// Beyond it, a call ends without an answer.
@@ -43,14 +46,6 @@ impl Cycle {
     }
 }
 
-/// Why a call has no values.
-pub(crate) enum Failure {
-    /// The constraint cannot be evaluated (18.3, 18.5.12).
-    Invalid(ConstraintId),
-    /// More than [`LINK_LIMIT`] combinations.
-    TooMany,
-}
-
 /// No slot, for an expression that reads no variable.
 const NONE: usize = usize::MAX;
 /// The slot of an expression that reads a random variable that is not cycled.
@@ -59,8 +54,12 @@ const UNLISTED: usize = usize::MAX - 1;
 /// The allocations of a call, kept for the next one.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Scratch {
-    /// Whether an enabled constraint or a declaration reads each expression.
+    /// The enabled constraints and the declarations of the cycled variables.
+    constraints: Vec<(ConstraintId, Expr)>,
+    declared: Vec<Expr>,
+    /// Whether one of those reads each expression, and these expressions, ascending.
     needed: Vec<bool>,
+    expressions: Vec<Expr>,
     /// What the values of the call say about each needed expression.
     state: Vec<Value>,
     /// The values of the expressions in one combination.
@@ -71,12 +70,12 @@ pub(crate) struct Scratch {
     variables: Vec<u64>,
     /// The slot, a position in the cycles of the call, of each variable.
     slots: Vec<usize>,
-    /// Union-find over the slots: linked ones have one root.
-    linked: Vec<usize>,
+    /// The slots that constraints link.
+    linked: DisjointSets,
     groups: Vec<Group>,
     /// Groups of earlier calls, kept to reuse their allocations.
     spare: Vec<Group>,
-    /// The group of each root of [`linked`](Self::linked).
+    /// The group of each set of [`linked`](Self::linked).
     group_of: Vec<usize>,
     order: Vec<usize>,
     /// [`choose_values`]'s flags, one per set of members.
@@ -98,14 +97,6 @@ struct Group {
     bits: u32,
     /// The combinations that satisfy the constraints.
     permitted: Vec<u64>,
-}
-
-fn find(linked: &mut [usize], mut slot: usize) -> usize {
-    while linked[slot] != slot {
-        linked[slot] = linked[linked[slot]];
-        slot = linked[slot];
-    }
-    slot
 }
 
 /// The finalizer of SplitMix64, which spreads a change of one bit over all.
@@ -132,11 +123,11 @@ pub(crate) fn draw(
     choose: &mut impl Choose,
     scratch: &mut Scratch,
     solution: &mut Vec<u64>,
-) -> Result<bool, Failure> {
+) -> Result<bool, SolveError> {
     let mut satisfiable = prepare(model, request, numbers, scratch)?;
     for group in &mut scratch.groups {
         if LINK_LIMIT.checked_shr(group.bits).unwrap_or(0) == 0 {
-            return Err(Failure::TooMany);
+            return Err(SolveError::LimitReached);
         }
         enumerate(
             model,
@@ -184,7 +175,7 @@ fn prepare(
     request: Request,
     numbers: &[usize],
     scratch: &mut Scratch,
-) -> Result<bool, Failure> {
+) -> Result<bool, SolveError> {
     let enabled = |id| request.enabled[model.block(id).index()];
     assert!(
         model.softs().iter().all(|soft| !enabled(soft.constraint)),
@@ -206,20 +197,19 @@ fn prepare(
         assert!(scratch.slots[number] == NONE, "two cycles of one variable");
         scratch.slots[number] = slot;
     }
-    let constraints = || model.constraints().filter(|&(id, _)| enabled(id));
-    let declared = || {
-        let declared = model.declared().iter();
-        declared.filter(|&&(number, _)| scratch.slots[number] != NONE)
-    };
+    scratch.constraints.clear();
+    let constraints = model.constraints().filter(|&(id, _)| enabled(id));
+    scratch.constraints.extend(constraints);
+    scratch.declared.clear();
+    let declared = model.declared().iter();
+    let declared = declared.filter(|&&(number, _)| scratch.slots[number] != NONE);
+    scratch.declared.extend(declared.map(|&(_, inside)| inside));
 
     let needed = &mut scratch.needed;
     needed.clear();
     needed.resize(count, false);
-    for (_, expr) in constraints() {
+    for expr in roots(&scratch.constraints, &scratch.declared) {
         needed[expr.index()] = true;
-    }
-    for &(_, inside) in declared() {
-        needed[inside.index()] = true;
     }
     // Operands come before the expressions that use them.
     for index in (0..count).rev() {
@@ -229,52 +219,56 @@ fn prepare(
             }
         }
     }
+    scratch.expressions.clear();
+    let needed = (0..count).filter(|&index| needed[index]);
+    scratch
+        .expressions
+        .extend(needed.map(|index| model.expression(index)));
 
-    scratch.state.clear();
     scratch.state.resize(count, Value::Error);
+    let within = Within {
+        expressions: &scratch.expressions,
+        constraints: &scratch.constraints,
+        declared: &scratch.declared,
+        disables: &[],
+    };
+    let open = settle_within(model, request.values, &within, &mut scratch.state);
+    let holds = open.map_err(|failed| failed.error(model))?.is_some();
+
     scratch.reads.clear();
     scratch.reads.resize(count, NONE);
-    scratch.values.clear();
     scratch.values.resize(count, None);
-    scratch.linked.clear();
-    scratch.linked.extend(0..numbers.len());
-    let (state, reads, linked) = (&mut scratch.state, &mut scratch.reads, &mut scratch.linked);
-    for index in (0..count).filter(|&index| needed[index]) {
-        let expr = model.expression(index);
-        let node = model.node(expr);
-        state[index] = match node {
-            Node::Variable(number) => request.values[*number],
-            _ => {
-                let operand = |expr: Expr| (model.width(expr), state[expr.index()]);
-                evaluate_state(node, model.width(expr), operand)
-            }
+    scratch.linked.reset(numbers.len());
+    let (state, reads, linked) = (&scratch.state, &mut scratch.reads, &mut scratch.linked);
+    for &expr in &scratch.expressions {
+        let index = expr.index();
+        scratch.values[index] = match state[index] {
+            Value::Known(value) => Some(value),
+            Value::Random | Value::Error => None,
         };
-        match state[index] {
-            Value::Known(value) => scratch.values[index] = Some(value),
-            Value::Error => {}
-            Value::Random => {
-                if let Node::Variable(number) = *node {
-                    reads[index] = match scratch.slots[number] {
-                        NONE => UNLISTED,
-                        slot => slot,
-                    };
-                    continue;
-                }
-                let known = |expr: Expr| match state[expr.index()] {
-                    Value::Known(value) => Some(value),
-                    Value::Random | Value::Error => None,
-                };
-                for operand in node.relevant_operands(known) {
-                    let other = reads[operand.index()];
-                    if other == UNLISTED {
-                        reads[index] = UNLISTED;
-                    } else if other != NONE && reads[index] == NONE {
-                        reads[index] = other;
-                    } else if other != NONE && reads[index] != UNLISTED {
-                        let (one, two) = (find(linked, reads[index]), find(linked, other));
-                        linked[one.max(two)] = one.min(two);
-                    }
-                }
+        if state[index] != Value::Random {
+            continue;
+        }
+        let node = model.node(expr);
+        if let Node::Variable(number) = *node {
+            reads[index] = match scratch.slots[number] {
+                NONE => UNLISTED,
+                slot => slot,
+            };
+            continue;
+        }
+        let known = |expr: Expr| match state[expr.index()] {
+            Value::Known(value) => Some(value),
+            Value::Random | Value::Error => None,
+        };
+        for operand in node.relevant_operands(known) {
+            let other = reads[operand.index()];
+            if other == UNLISTED {
+                reads[index] = UNLISTED;
+            } else if other != NONE && reads[index] == NONE {
+                reads[index] = other;
+            } else if other != NONE && reads[index] != UNLISTED {
+                linked.join(reads[index], other);
             }
         }
     }
@@ -289,7 +283,7 @@ fn prepare(
     // the cycles.
     scratch.order.sort_unstable_by_key(|&slot| numbers[slot]);
     for &slot in &scratch.order {
-        let at = &mut scratch.group_of[find(linked, slot)];
+        let at = &mut scratch.group_of[linked.find(slot)];
         if *at == NONE {
             *at = scratch.groups.len();
             let mut group = scratch.spare.pop().unwrap_or_default();
@@ -305,16 +299,7 @@ fn prepare(
     }
 
     let group_of = &scratch.group_of;
-    let mut holds = true;
-    for (id, expr) in constraints() {
-        match state[expr.index()] {
-            Value::Error => return Err(Failure::Invalid(id)),
-            Value::Known(value) => holds &= value == 1,
-            Value::Random => {}
-        }
-    }
-    let roots = constraints().map(|(_, expr)| expr);
-    for expr in roots.chain(declared().map(|&(_, inside)| inside)) {
+    for expr in roots(&scratch.constraints, &scratch.declared) {
         if state[expr.index()] != Value::Random {
             continue;
         }
@@ -323,15 +308,25 @@ fn prepare(
             slot != UNLISTED,
             "a constraint on a randc variable reads a rand variable"
         );
-        let group = group_of[find(linked, slot)];
+        let group = group_of[linked.find(slot)];
         scratch.groups[group].roots.push(expr);
     }
-    let random = (0..count).filter(|&index| needed[index] && state[index] == Value::Random);
-    for index in random.filter(|&index| reads[index] < UNLISTED) {
-        let group = group_of[find(linked, reads[index])];
-        scratch.groups[group].nodes.push(model.expression(index));
+    for &expr in &scratch.expressions {
+        if state[expr.index()] == Value::Random && reads[expr.index()] < UNLISTED {
+            let group = group_of[linked.find(reads[expr.index()])];
+            scratch.groups[group].nodes.push(expr);
+        }
     }
     Ok(holds)
+}
+
+/// What has to be 1: the constraints, then the declarations.
+fn roots<'a>(
+    constraints: &'a [(ConstraintId, Expr)],
+    declared: &'a [Expr],
+) -> impl Iterator<Item = Expr> + 'a {
+    let constraints = constraints.iter().map(|&(_, expr)| expr);
+    constraints.chain(declared.iter().copied())
 }
 
 /// The values of the members of `group` in `combination`, each with its slot.

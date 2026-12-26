@@ -243,16 +243,6 @@ impl Split {
         }
         Ok(())
     }
-
-    /// The memory the split keeps, in units of about one step of a plan.
-    pub(crate) fn size(&self) -> usize {
-        let parts = self.parts.iter().map(|part| match &part.kind {
-            Kind::Leaf { plan, .. } => 1 + plan.size(),
-            Kind::Or { .. } => 1,
-            Kind::And { fixed, .. } => 1 + fixed.len() / 8,
-        });
-        parts.sum()
-    }
 }
 
 /// A split being made.
@@ -410,7 +400,7 @@ impl<'a> Splitter<'a> {
         let mut plans = Vec::with_capacity(groups.len());
         for group in groups {
             let plan = Plan::new(model, next, &group)?;
-            work.spend(1 + plan.size() as u64);
+            work.spend(1 + group.evaluated.len() as u64);
             let open = Some(Box::new((next.clone(), group)));
             let plan = Box::new(plan);
             plans.push(Kind::Leaf { plan, open });

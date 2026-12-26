@@ -10,13 +10,14 @@ use std::ops::Deref;
 use crate::budget::{Budget, DRAW_LIMIT};
 use crate::cache::{Cache, KEEP_LIMIT, PreparedCall, Store};
 use crate::cycle::{self, Cycle};
+use crate::fields::Fields;
 use crate::join::{Joined, join};
 use crate::model::{BlockId, ConstraintId, Model};
 use crate::prepare::{Prepared, Scratch};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
-use crate::settle::check;
-use crate::steps::{Drawing, Drawn, Inexact};
+use crate::settle::{Unsettled, check};
+use crate::steps::{Drawing, Drawn};
 
 /// Why [`Solver::solve`] has no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,15 +82,47 @@ impl Error for SolveError {}
 pub struct Solution<'a> {
     /// The values.
     pub values: &'a [u64],
-    /// Whether the values may be drawn with other probabilities than the variable
-    /// orderings and distributions ask for, or a soft constraint was dropped without
-    /// a proof that it cannot be kept. They are legal in any case.
+    /// Why the values may be drawn with other probabilities than asked for. They are
+    /// legal in any case.
+    pub approximate: Approximation,
+}
+
+/// The reasons for which values are not as asked for, none if they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Approximation(u8);
+
+impl Approximation {
+    /// Drawing gave up, and a solution that the search found was taken, so orderings
+    /// and uniformity do not hold for it.
+    pub const GAVE_UP: Approximation = Approximation(1);
+    /// A distribution may not have its weights.
     ///
     /// Distributions that are taken one after the other, being too large to fit
-    /// together, set it only if an item of a later one that was possible by itself was
-    /// excluded by the earlier choices. Within an item, values can then be uneven
+    /// together, have this only if an item of a later one that was possible by itself
+    /// was excluded by the earlier choices. Within an item, values can then be uneven
     /// without it.
-    pub approximate: bool,
+    pub const WEIGHTS: Approximation = Approximation(2);
+    /// A soft constraint was dropped without a proof that it cannot be kept.
+    pub const SOFT: Approximation = Approximation(4);
+
+    /// Whether there is any reason.
+    pub fn any(self) -> bool {
+        self.0 != 0
+    }
+
+    /// Whether `cause` is one of the reasons.
+    pub fn contains(self, cause: Approximation) -> bool {
+        self.0 & cause.0 != 0
+    }
+
+    /// A bit for each reason: 1, 2 and 4 in the order of the constants.
+    pub fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub(crate) fn mark(&mut self, cause: Approximation) {
+        self.0 |= cause.0;
+    }
 }
 
 impl Deref for Solution<'_> {
@@ -108,6 +141,9 @@ impl Deref for Solution<'_> {
 pub struct Solver {
     /// Each at its [`ModelId::index`], with what is kept of its calls.
     models: Vec<(Model, Cache)>,
+    /// Each model's split, at the same index, if it has one; its kept calls are then
+    /// those of the split model.
+    fields: Vec<Option<Fields>>,
     joins: Joins,
     store: Store,
     scratch: Scratch,
@@ -118,8 +154,7 @@ pub struct Solver {
     values: Vec<Value>,
     enabled: Vec<bool>,
     joint: Vec<u64>,
-    /// Why the values of the last call of [`solve`](Self::solve) are approximate.
-    inexact: Inexact,
+    pieces: Pieces,
     cycles: cycle::Scratch,
     /// The variable of each cycle of a call.
     numbers: Vec<usize>,
@@ -143,22 +178,16 @@ impl Solver {
             values: Vec::new(),
             enabled: Vec::new(),
             joint: Vec::new(),
-            inexact: Inexact::default(),
+            pieces: Pieces::default(),
+            fields: Vec::new(),
             cycles: cycle::Scratch::default(),
             numbers: Vec::new(),
         }
     }
 
-    /// Why the values of the last call of [`solve`](Self::solve) that found some are
-    /// approximate: bit 0 drawing gave up and took a solution that a search found, bit 1
-    /// a distribution may not have its weights, bit 2 a soft constraint was dropped
-    /// without a proof that it cannot be kept. 0 if they are exact.
-    pub fn approximate_causes(&self) -> u8 {
-        self.inexact.bits()
-    }
-
     /// Takes `model`, to be solved in later calls.
     pub fn add(&mut self, model: Model) -> ModelId {
+        self.fields.push(Fields::of(&model));
         self.models.push((model, Cache::default()));
         ModelId(self.models.len() - 1)
     }
@@ -203,18 +232,18 @@ impl Solver {
                 values: part.values,
                 enabled: part.enabled,
             };
-            let found = cache.find(model, request, &mut self.store, &mut self.scratch);
-            let approximate = draw(
-                &found,
+            let approximate = draw_through(
+                self.fields[part.model.0].as_ref(),
+                (model, cache),
                 request,
                 random,
-                &mut self.scratch.buffer,
+                (&mut self.store, &mut self.scratch),
+                &mut self.pieces,
                 &mut self.solution,
             )?;
-            self.inexact = approximate.unwrap_or_default();
-            return Ok(approximate.map(|inexact| Solution {
+            return Ok(approximate.map(|approximate| Solution {
                 values: &self.solution,
-                approximate: inexact.any(),
+                approximate,
             }));
         }
         let (joined, cache) = self.joins.get(&self.models, parts, &mut self.store);
@@ -223,12 +252,13 @@ impl Solver {
             values: &self.values,
             enabled: &self.enabled,
         };
-        let found = cache.find(&joined.model, request, &mut self.store, &mut self.scratch);
-        let approximate = draw(
-            &found,
+        let approximate = draw_through(
+            joined.fields.as_ref(),
+            (&joined.model, cache),
             request,
             random,
-            &mut self.scratch.buffer,
+            (&mut self.store, &mut self.scratch),
+            &mut self.pieces,
             &mut self.joint,
         )
         .map_err(|error| in_parts(error, &self.models, parts))?;
@@ -237,10 +267,9 @@ impl Solver {
             let joint = joined.variables.iter().map(|&number| self.joint[number]);
             self.solution.extend(joint);
         }
-        self.inexact = approximate.unwrap_or_default();
-        Ok(approximate.map(|inexact| Solution {
+        Ok(approximate.map(|approximate| Solution {
             values: &self.solution,
-            approximate: inexact.any(),
+            approximate,
         }))
     }
 
@@ -310,18 +339,9 @@ impl Solver {
             &mut self.cycles,
             &mut self.joint,
         )
-        .map_err(|failure| {
-            let error = match failure {
-                cycle::Failure::Invalid(constraint) => SolveError::InvalidConstraint {
-                    part: 0,
-                    constraint,
-                },
-                cycle::Failure::TooMany => SolveError::LimitReached,
-            };
-            match joined {
-                Some(_) => in_parts(error, &self.models, parts),
-                None => error,
-            }
+        .map_err(|error| match joined {
+            Some(_) => in_parts(error, &self.models, parts),
+            None => error,
         })?;
         self.solution.clear();
         match joined {
@@ -333,7 +353,7 @@ impl Solver {
         }
         Ok(satisfiable.then_some(Solution {
             values: &self.solution,
-            approximate: false,
+            approximate: Approximation::default(),
         }))
     }
 
@@ -411,7 +431,9 @@ impl Joins {
         }
         if !self.kept.contains_key(self.key.as_slice()) {
             let joined = join(|id: ModelId| &models[id.0].0, parts);
-            store.size += joined.model.nodes().len() + self.key.len();
+            let split = joined.fields.as_ref();
+            let split = split.map_or(0, |fields| fields.model.nodes().len());
+            store.size += joined.model.nodes().len() + split + self.key.len();
             let made = (joined, Cache::default());
             self.kept.insert(self.key.as_slice().into(), made);
         }
@@ -470,8 +492,48 @@ fn in_parts(error: SolveError, models: &[(Model, Cache)], parts: &[Part]) -> Sol
     }
 }
 
-/// Writes a solution of a prepared call into `solution` and returns whether the
-/// probabilities are approximate; `None` if there is no solution. The part that an
+/// The buffers of a call of a split model: its values, then what it draws.
+#[derive(Clone, Debug, Default)]
+struct Pieces {
+    values: Vec<Value>,
+    solution: Vec<u64>,
+}
+
+/// [`draw`] for `model`, through its split if it has one.
+fn draw_through(
+    fields: Option<&Fields>,
+    (model, cache): (&Model, &mut Cache),
+    request: Request,
+    random: &mut impl RandomSource,
+    (store, scratch): (&mut Store, &mut Scratch),
+    pieces: &mut Pieces,
+    solution: &mut Vec<u64>,
+) -> Result<Option<Approximation>, SolveError> {
+    let Some(fields) = fields else {
+        let found = cache.find(model, request, store, scratch);
+        return draw(&found, request, random, &mut scratch.buffer, solution);
+    };
+    fields.values(request.values, &mut pieces.values);
+    let request = Request {
+        values: &pieces.values,
+        enabled: request.enabled,
+    };
+    let found = cache.find(&fields.model, request, store, scratch);
+    let result = draw(
+        &found,
+        request,
+        random,
+        &mut scratch.buffer,
+        &mut pieces.solution,
+    )?;
+    if result.is_some() {
+        fields.solution(&pieces.solution, solution);
+    }
+    Ok(result)
+}
+
+/// Writes a solution of a prepared call into `solution` and returns why it is
+/// approximate; `None` if there is no solution. The part that an
 /// error names is 0.
 fn draw(
     found: &PreparedCall,
@@ -479,34 +541,18 @@ fn draw(
     random: &mut impl RandomSource,
     buffer: &mut Vec<Option<u64>>,
     solution: &mut Vec<u64>,
-) -> Result<Option<Inexact>, SolveError> {
+) -> Result<Option<Approximation>, SolveError> {
     let model = found.model;
     let outcomes = found.prepared();
     // Of the errors and the proofs that there is no solution, the first in this order
-    // counts, whichever component it is from: a `disable soft` with an error, an
-    // invalid constraint, a circular order, a constraint that is false, an invalid
-    // weight or bound, narrowing.
-    let disable = outcomes.clone().filter_map(|prepared| match prepared {
-        Prepared::InvalidDisable(at) => Some(*at),
+    // counts, whichever component it is from: an error that settling finds, a
+    // circular order, a constraint that is false or narrowing.
+    let failed = outcomes.clone().filter_map(|prepared| match prepared {
+        Prepared::Failed(failed) => Some(*failed),
         _ => None,
     });
-    if let Some(at) = disable.min() {
-        let block = model.disables()[at].block;
-        return Err(SolveError::InvalidDisable { part: 0, block });
-    }
-    let first = |of: fn(&Prepared) -> Option<ConstraintId>| {
-        let invalid = outcomes.clone().filter_map(of);
-        let constraint = invalid.min_by_key(|constraint| constraint.index())?;
-        Some(SolveError::InvalidConstraint {
-            part: 0,
-            constraint,
-        })
-    };
-    if let Some(error) = first(|prepared| match prepared {
-        Prepared::Invalid(constraint) => Some(*constraint),
-        _ => None,
-    }) {
-        return Err(error);
+    if let Some(failed) = failed.min_by_key(Unsettled::rank) {
+        return Err(failed.error(model));
     }
     let heights = match found.heights {
         Ok(heights) => heights,
@@ -515,19 +561,7 @@ fn draw(
             return Err(SolveError::CircularOrder { part: 0, block });
         }
     };
-    if outcomes
-        .clone()
-        .any(|prepared| matches!(prepared, Prepared::False))
-    {
-        return Ok(None);
-    }
-    if let Some(error) = first(|prepared| match prepared {
-        Prepared::InvalidWeight(constraint) => Some(*constraint),
-        _ => None,
-    }) {
-        return Err(error);
-    }
-    let mut inexact = Inexact::default();
+    let mut inexact = Approximation::default();
     for prepared in outcomes.clone() {
         let Prepared::Ready(open) = prepared else {
             return Ok(None);

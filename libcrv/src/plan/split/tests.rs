@@ -3,6 +3,8 @@
 //! Every decision that a try of a [`Split`] can make is walked: every solution has to
 //! come out with the probability `1 / W` and nothing else may come out (18.5.9).
 
+use crate::reference::settle;
+use crate::settle::Open;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -13,7 +15,6 @@ use crate::plan::tests::{check_tree, walk};
 use crate::plan::weight::{product, round};
 use crate::reference::{Problem, for_seeds, group_solutions, require};
 use crate::request::{Request, Value};
-use crate::settle::{Settled, settle};
 use crate::width::Width;
 
 fn width(bits: u32) -> Width {
@@ -21,12 +22,7 @@ fn width(bits: u32) -> Width {
 }
 
 fn narrow(model: &Model, request: Request) -> Option<Narrowed> {
-    let Ok(Settled::Open {
-        values,
-        constraints,
-        ..
-    }) = settle(model, request)
-    else {
+    let Ok(Some((values, Open { constraints, .. }))) = settle(model, request) else {
         return None;
     };
     Narrowed::new(model, &values, &constraints, &mut Budget::default())
@@ -297,7 +293,9 @@ fn powers_of_two_are_split_and_equally_likely() {
         panic!("not split");
     };
     // What is kept does not include the boxes that splitting narrowed.
-    assert!(split.size() < 1_000, "{}", split.size());
+    let boxes = split.parts.iter();
+    let kept = boxes.filter(|part| matches!(part.kind, Kind::Leaf { open: Some(_), .. }));
+    assert_eq!(kept.count(), 0);
     let mut stream = SplitMix64(1);
     let mut random = move || stream.next();
     let mut choose = Uniform::new(&mut random);

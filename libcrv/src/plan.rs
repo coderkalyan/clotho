@@ -203,16 +203,6 @@ impl Plan {
         self.cost
     }
 
-    /// The memory the plan keeps, in units of about one step.
-    pub(crate) fn size(&self) -> usize {
-        let tables = self.steps.iter().map(|step| match step {
-            Step::Cuts(cuts) => cuts.size(),
-            Step::Chain(chain) => chain.size(),
-            _ => 0,
-        });
-        self.steps.len() + self.constants.len() + tables.sum::<usize>()
-    }
-
     /// The number of steps that write several variables.
     #[cfg(test)]
     pub(crate) fn direct(&self) -> usize {

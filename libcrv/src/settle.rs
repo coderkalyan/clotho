@@ -16,43 +16,41 @@
 use crate::evaluate::evaluate_state;
 use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::request::{Request, Value};
-use crate::soft::{self, InvalidDisable};
+use crate::soft;
+use crate::solver::SolveError;
 
-/// What the values of a call leave to be solved.
-#[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Settled {
-    /// An enabled constraint is false whatever the random variables are.
-    NoSolution,
-    /// The solutions are the values of the random variables for which every one of
-    /// `constraints` is defined and 1.
-    Open {
-        /// The value of each expression, at its [`Expr::index`].
-        values: Vec<Value>,
-        /// The enabled constraints that depend on random variables, in the order they
-        /// were made, then [`Model::declared`] of each random variable that has one,
-        /// in the order of the variables (18.3).
-        constraints: Vec<Expr>,
-        /// The soft constraints that depend on random variables and that no
-        /// `disable soft` discards, in ascending priority.
-        soft: Vec<(ConstraintId, Expr)>,
-        /// For each constraint, whether it is a soft one that the call drops already:
-        /// discarded, or false.
-        dropped: Vec<bool>,
-    },
-}
-
-/// An enabled constraint whose evaluation is an error (18.5.12), which fails the call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct InvalidConstraint(pub(crate) ConstraintId);
-
-/// Why [`settle`] fails.
+/// Why [`settle_within`] fails: what evaluating is an error, which fails the call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unsettled {
+    /// An enabled constraint (18.5.12).
     Constraint(ConstraintId),
-    /// The position in [`Model::disables`] of a `disable soft` whose condition is an
-    /// error.
+    /// The condition of the `disable soft` at this position of [`Model::disables`].
     Disable(usize),
+}
+
+impl Unsettled {
+    /// Which of several counts: that of a `disable soft` before that of a
+    /// constraint, and of each kind the first.
+    pub(crate) fn rank(&self) -> (bool, usize) {
+        match *self {
+            Unsettled::Disable(at) => (false, at),
+            Unsettled::Constraint(constraint) => (true, constraint.index()),
+        }
+    }
+
+    /// As [`SolveError`] says it, in part 0.
+    pub(crate) fn error(self, model: &Model) -> SolveError {
+        match self {
+            Unsettled::Constraint(constraint) => SolveError::InvalidConstraint {
+                part: 0,
+                constraint,
+            },
+            Unsettled::Disable(at) => SolveError::InvalidDisable {
+                part: 0,
+                block: model.disables()[at].block,
+            },
+        }
+    }
 }
 
 /// What [`settle_within`] leaves to be solved.
@@ -81,46 +79,6 @@ pub(crate) struct Within<'a> {
     pub(crate) disables: &'a [usize],
 }
 
-/// Evaluates what `request` determines. The error is the first enabled constraint that
-/// is one, even if an earlier constraint is false.
-///
-/// Panics if `request` does not fit `model`, as described at [`Request`].
-#[cfg(test)]
-pub(crate) fn settle(model: &Model, request: Request) -> Result<Settled, Unsettled> {
-    check(model, request);
-    let expressions: Vec<Expr> = (0..model.nodes().len())
-        .map(|index| model.expression(index))
-        .collect();
-    let constraints: Vec<(ConstraintId, Expr)> = model
-        .constraints()
-        .filter(|&(id, _)| request.enabled[model.block(id).index()])
-        .collect();
-    let declared: Vec<Expr> = (model.declared().iter())
-        .filter(|&&(number, _)| request.values[number] == Value::Random)
-        .map(|&(_, inside)| inside)
-        .collect();
-    let disables: Vec<usize> = (0..model.disables().len())
-        .filter(|&at| request.enabled[model.disables()[at].block.index()])
-        .collect();
-    let within = Within {
-        expressions: &expressions,
-        constraints: &constraints,
-        declared: &declared,
-        disables: &disables,
-    };
-    let mut values = vec![Value::Random; expressions.len()];
-    let open = settle_within(model, request.values, &within, &mut values)?;
-    Ok(match open {
-        None => Settled::NoSolution,
-        Some(open) => Settled::Open {
-            values,
-            constraints: open.constraints,
-            soft: open.soft,
-            dropped: open.dropped,
-        },
-    })
-}
-
 /// Evaluates what the values of the variables determine in a part of a model. Writes
 /// the value of each of its expressions into `values`, which has one element for every
 /// expression of the model, and returns what is left to be solved, or `None` if a
@@ -131,17 +89,9 @@ pub(crate) fn settle_within(
     within: &Within,
     values: &mut [Value],
 ) -> Result<Option<Open>, Unsettled> {
-    for &expr in within.expressions {
-        values[expr.index()] = match model.node(expr) {
-            Node::Variable(number) => variables[*number],
-            node => {
-                let operand = |expr: Expr| (model.width(expr), values[expr.index()]);
-                evaluate_state(node, model.width(expr), operand)
-            }
-        };
-    }
-    let mut dropped = soft::discarded(model, within.disables, values)
-        .map_err(|InvalidDisable(at)| Unsettled::Disable(at))?;
+    let expressions = within.expressions.iter().copied();
+    evaluate_states(model, variables, expressions, values);
+    let mut dropped = soft::discarded(model, within.disables, values)?;
     let mut constraints = Vec::new();
     let mut soft = Vec::new();
     let mut is_false = false;
@@ -202,18 +152,30 @@ pub(crate) fn check(model: &Model, request: Request) {
 
 /// The value of every expression of the model, given those of the variables.
 pub(crate) fn values(model: &Model, variables: &[Value]) -> Vec<Value> {
-    let mut values: Vec<Value> = Vec::with_capacity(model.nodes().len());
-    for (node, width) in model.nodes() {
-        let value = match node {
+    let count = model.nodes().len();
+    let mut values = vec![Value::Error; count];
+    let expressions = (0..count).map(|index| model.expression(index));
+    evaluate_states(model, variables, expressions, &mut values);
+    values
+}
+
+/// Writes into `values` the value of each of `expressions`, which are ascending with
+/// every operand of one among them.
+fn evaluate_states(
+    model: &Model,
+    variables: &[Value],
+    expressions: impl Iterator<Item = Expr>,
+    values: &mut [Value],
+) {
+    for expr in expressions {
+        values[expr.index()] = match model.node(expr) {
             Node::Variable(number) => variables[*number],
-            _ => {
+            node => {
                 let operand = |expr: Expr| (model.width(expr), values[expr.index()]);
-                evaluate_state(node, *width, operand)
+                evaluate_state(node, model.width(expr), operand)
             }
         };
-        values.push(value);
     }
-    values
 }
 
 #[cfg(test)]
