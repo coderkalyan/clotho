@@ -77,6 +77,26 @@ std::vector<const slang::ast::ConstraintBlockSymbol*> Lowerer::constraint_blocks
     return blocks;
 }
 
+void Lowerer::stop_at_refused_constraint(const slang::ast::ClassType& clt, const LowerError& e, hir::Builder& b) {
+    Diagnostic warning = e.diagnostic(Severity::Warning);
+    warning.message += "; randomize() of class " + std::string(clt.name) + " stops the run";
+    // Each class that inherits the constraint says the same of its own.
+    if (std::ranges::none_of(diags_, [&](const Diagnostic& d) {
+            return d.message == warning.message && d.span.start == warning.span.start;
+        })) {
+        diags_.push_back(std::move(warning));
+    }
+    const ir::SourceLoc l      = to_source_loc(cur_range_.start());
+    const std::string   banner = banner_at(cur_range_.start());
+    // The report's text is a format string, and a message may name a specifier.
+    std::string text = e.message + " [" + std::string(error_tag(e.reason)) + "]";
+    for (size_t at = text.find('%'); at != std::string::npos; at = text.find('%', at + 2)) {
+        text.insert(at, 1, '%');
+    }
+    emit_report(b, static_cast<uint32_t>(ir::Severity::Fatal), banner, text, {}, l);
+    b.finish(banner + "$fatal", 1, l);
+}
+
 // The positions in `blocks`, those of the chain of `clt`, from the lowest priority of
 // their soft constraints to the highest: a base class's before a derived one's, and those
 // of one class in the order it declares them, an external block at its prototype
@@ -1997,9 +2017,10 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             fn_ctx_->localmap.emplace(block->thisVar, 0);
         }
     }
+    const hir::Builder::Mark body_mark = b.mark();
     b.rand_ctl(ir::RandOp::CrvBegin, {}, l);
     ConstraintBuilder model(*this, rd.props, b, session);
-    {
+    try {
         const Restore<ConstraintScope*> scope(constraint_scope_, &model);
         const Restore<bool>             input(lowering_constraint_input_, true);
         std::vector<crv::BlockId> ids;
@@ -2011,6 +2032,16 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             const DeclScope                          decl(*this, static_cast<const slang::ast::Scope*>(&block));
             model.fill(ids[k], block.name, block.getConstraints());
         }
+    } catch (const LowerError& e) {
+        // Only a call can tell whether these constraints are needed (LRM 18.5): a class
+        // with a construct that cannot be solved compiles, and randomize() on one of its
+        // objects stops the run.
+        if (e.reason != ErrorReason::Unsupported) {
+            throw;
+        }
+        b.rollback(body_mark);
+        stop_at_refused_constraint(clt, e, b);
+        return { .ok = word(0), .variables = std::vector<std::vector<std::optional<uint32_t>>>(rd.props.size()) };
     }
     ConstraintSolve solve;
     solve.variables.resize(rd.props.size());

@@ -1104,12 +1104,12 @@ refused "random_variables_and_randomize/enum_domain_nested_constrained" TODO: In
 refused "random_variables_and_randomize/enum_domain_struct_constrained" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_variables_and_randomize/enum_domain_struct" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/failure_retains" #182 `rand` property of an unsupported type, and TODO: Inline constraints
-refused "random_variables_and_randomize/hooks_around_solve" TODO: Constraints across objects
+bug "random_variables_and_randomize/hooks_around_solve" TODO: Constraints across objects
 refused "random_variables_and_randomize/hooks_build_members" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/hooks_resized_array" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/illegal_rand_mode_query_struct" #182 `rand` property of an unsupported type, and #566 a query of a whole array is accepted
 refused "random_variables_and_randomize/many_elements" TODO: rand_mode() on a subelement
-refused "random_variables_and_randomize/object_handle" TODO: Constraints across objects
+bug "random_variables_and_randomize/object_handle" TODO: Constraints across objects
 refused "random_variables_and_randomize/object_ring" TODO: Constraints across objects
 refused "random_variables_and_randomize/rand_mode_array" TODO: Inline constraints, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: rand_mode() on a subelement, and TODO: Inline constraints
@@ -1121,10 +1121,10 @@ refused "random_variables_and_randomize/rand_spread_dynamic" #182 `rand` propert
 refused "random_variables_and_randomize/rand_spread_struct" #182 `rand` property of an unsupported type
 refused "random_variables_and_randomize/rand_uniform_real" TODO: rand real
 refused "random_variables_and_randomize/randc_array" #139 `randc` on an array property
-refused "random_variables_and_randomize/randc_constrained_cycle" TODO: Constraint blocks
+bug "random_variables_and_randomize/randc_constrained_cycle" TODO: Constraint blocks
 refused "random_variables_and_randomize/randc_constraint_change" TODO: Inline constraints
-refused "random_variables_and_randomize/randc_failure" TODO: Constraint blocks
-refused "random_variables_and_randomize/randc_solved_first" TODO: Constraint blocks
+bug "random_variables_and_randomize/randc_failure" TODO: Constraint blocks
+bug "random_variables_and_randomize/randc_solved_first" TODO: Constraint blocks
 refused "random_variables_and_randomize/state_string" TODO: Constraint blocks
 refused "random_variables_and_randomize/unpacked_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints
 refused "random_generation_and_stability/object_without_rand" TODO: randomize(x) naming a non-rand property

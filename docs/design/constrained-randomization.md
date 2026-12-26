@@ -143,6 +143,10 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - `dist` items are given to the model with the block's other constraints, and
   `solve ... before` as orderings of its variables; the model and the solver do
   the rest (18.5.3, 18.5.9). Circular orderings are found when the call runs.
+- A class whose blocks hold a construct that is not supported compiles with a
+  warning, and its solve is a fatal that names the construct: the class may
+  never be randomized, as many in a large library are not. Illegal constraints
+  are errors.
 - A block's `constraint_mode` is a bit in the object, or one flag for a static
   block (18.9, 18.5.10).
 - The runtime (`runtime/Constraints.cpp`) keeps one solver per run, which holds

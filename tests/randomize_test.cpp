@@ -113,18 +113,20 @@ TEST_CASE("std::randomize inside an argument of std::randomize") {
 
 // -- 7. The refusal surface --------------------------------------------------
 
-// Every constraint form Clotho does not solve is refused by its own name, at the
-// construct (PRINCIPLES.md: never silently accept), whether or not anything randomizes
-// the class.
-TEST_CASE("unimplemented constraint forms are refused, each by its own message") {
+// Every constraint form Clotho does not solve is named at the construct (PRINCIPLES.md:
+// never silently accept). Whether a call reaches the class is known when it runs, so the
+// design compiles with a warning, and such a call stops the run.
+TEST_CASE("unimplemented constraint forms are warned of, each by its own message") {
     const auto refusal = [](std::string_view item, std::string_view message) {
-        const std::string err = reject(std::string("module m;\n  class N; rand int v; endclass\n  class C;\n"
+        const LowerResult r = lower_text(std::string("module m;\n  class N; rand int v; endclass\n  class C;\n"
                                                    "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r;\n"
                                                    "    rand int a[2];\n    constraint k { ") +
                                        std::string(item) +
                                        " }\n    function bit f(); return 1; endfunction\n  endclass\n"
-                                       "  initial begin automatic C c = new(); end\nendmodule\n");
+                                       "  initial begin automatic C c = new(); $display(c.randomize()); end\nendmodule\n");
         CAPTURE(item);
+        REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+        const std::string err = r.diagnostic_text();
         CHECK(err.find(message) != std::string::npos);
         CHECK(err.find(":6:") != std::string::npos);
     };
@@ -337,6 +339,32 @@ TEST_CASE("approximate values are warned of once, and a call that cannot be deci
     CHECK(run.err.find("class C: the solver gave up drawing", warned + 1) == std::string::npos);
     CHECK(run.err.find("reached its limit") != std::string::npos);
     CHECK(run.err.find("a constraint of block 'k' at ") != std::string::npos);
+}
+
+TEST_CASE("an unsupported constraint stops only a call on an object of its class") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class Unused;
+                rand bit [3:0] x;
+                rand int q[$];
+                constraint k { foreach (q[i]) q[i] < x; }
+            endclass
+            class C;
+                rand bit [3:0] x;
+                function bit f(); return 1; endfunction
+                constraint k { x == f(); }
+            endclass
+            initial begin
+                automatic C c = new();
+                $display("before");
+                $display("%0d", c.randomize());
+                $display("after");
+            end
+        endmodule
+    )");
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.out == "before\n");
+    CHECK(run.err.find("a function call in a constraint is not supported") != std::string::npos);
 }
 
 TEST_CASE("constraint_mode() through a class scope on a replaced constraint is a run-time fatal") {

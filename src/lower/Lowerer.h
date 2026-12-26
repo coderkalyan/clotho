@@ -2024,6 +2024,9 @@ private:
         std::vector<std::vector<std::optional<uint32_t>>> variables;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
+    // The body of a solve of constraints that hold a construct that is not supported,
+    // `e`, with `cur_range_` on it: a warning now, and a fatal when it runs.
+    void stop_at_refused_constraint(const slang::ast::ClassType& clt, const LowerError& e, hir::Builder& b);
     static std::vector<uint32_t>
     constraint_priority(const slang::ast::ClassType&                              clt,
                         std::span<const slang::ast::ConstraintBlockSymbol* const> blocks);
