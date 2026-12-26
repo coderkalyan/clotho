@@ -468,10 +468,13 @@ private:
               if (n.op == BinaryOperator::Power) {
                   refuse(n, "** in a constraint is not supported");
               }
+              // A compare of whole aggregates reads each element, and only scalar reads are tested for x.
+              if ((n.op == BinaryOperator::Equality || n.op == BinaryOperator::Inequality) &&
                   !n.left().type->isIntegral() &&
                   (holds_four_state(*n.left().type) || holds_four_state(*n.right().type))) {
                   refuse(
                     n, "a comparison of whole arrays or structs with 4-state members is not supported in a constraint");
+              }
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::UnaryExpression& n) {
@@ -963,6 +966,7 @@ private:
     hir::Builder                                                      scratch_builder_;
     crv::Builder                                                      model_;
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> prop_index_;
+    // Whether new_input is lowering an input: its reads and divisors are tested (see read).
     bool                                                              in_input_ = false;
     std::vector<StandIn>                                              standins_;
     // The source extent and block name of each constraint, in the order they were made.
