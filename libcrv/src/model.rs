@@ -686,15 +686,28 @@ impl Model {
             let fits = value <= self.width(expr).max_value();
             assert!(fits, "value {value} of variable {number} does not fit");
         }
-        let mut results: Vec<Option<u64>> = Vec::with_capacity(self.nodes.len());
-        for (node, width) in &self.nodes {
-            let operand = |expr: Expr| (self.width(expr), results[expr.index()]);
-            let result = evaluate(node, *width, values, operand);
-            results.push(result);
-        }
+        let results = self.values_up_to(self.nodes.len(), values, |_| None);
         self.constraints
             .iter()
             .all(|(expr, _)| results[expr.index()] == Some(1))
+    }
+
+    /// The values of the first `count` expressions when the variables have the values
+    /// of `values`, except for those of which `decided` has it. `None` is undefined.
+    pub(crate) fn values_up_to(
+        &self,
+        count: usize,
+        values: &[u64],
+        decided: impl Fn(Expr) -> Option<Option<u64>>,
+    ) -> Vec<Option<u64>> {
+        let mut results: Vec<Option<u64>> = Vec::with_capacity(count);
+        for (node, width) in &self.nodes[..count] {
+            let operand = |expr: Expr| (self.width(expr), results[expr.index()]);
+            let result = decided(self.expression(results.len()))
+                .unwrap_or_else(|| evaluate(node, *width, values, operand));
+            results.push(result);
+        }
+        results
     }
 }
 

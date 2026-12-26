@@ -70,7 +70,7 @@ fn check_step(
             model,
             heights: &[],
             first: None,
-            approximate: false,
+            inexact: Inexact::default(),
             choose: decisions,
             work: Budget::default(),
             buffer: &mut buffer,
@@ -574,7 +574,7 @@ fn a_small_limit_keeps_the_earlier_values() {
             let mut drawing = Drawing {
                 model: &model,
                 heights: &heights,
-                approximate: false,
+                inexact: Inexact::default(),
                 first: None,
                 choose: Uniform::new(&mut random),
                 work: Budget::new(limit),

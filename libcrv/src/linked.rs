@@ -49,9 +49,8 @@ impl<C: Choose> Drawing<'_, C> {
             .filter(|&(state, _)| std::ptr::eq(state, narrowed))
             .and_then(|(_, first)| first.table(dists[0].constraint));
         let table = match prepared {
-            Some((table, work, marks)) => {
+            Some((table, work)) => {
                 self.work.spend(work);
-                self.approximate |= marks;
                 Cow::Borrowed(table?)
             }
             None => Cow::Owned(self.table(narrowed, group, dists)?),

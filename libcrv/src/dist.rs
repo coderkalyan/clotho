@@ -17,7 +17,6 @@
 //! them solved after the expression, the distribution only says which values are
 //! legal, unless the value of the expression fixes them.
 
-use crate::evaluate::evaluate;
 use crate::model::{ConstraintId, Expr, Model, Node};
 use crate::request::{Request, Value};
 use crate::set::{Range, gaps};
@@ -64,18 +63,16 @@ pub(crate) struct Item {
 }
 
 /// Those of the distributions at the positions `dists` of [`Model::dists`] that apply
-/// in a call, given the value of each expression from settling, and whether weights
-/// had to be rounded. The error is a distribution
-/// whose weights or bounds are an error.
+/// in a call, given the value of each expression from settling. The error is a
+/// distribution whose weights or bounds are an error.
 pub(crate) fn choices(
     model: &Model,
     request: Request,
     dists: &[usize],
     values: &[Value],
     dropped: &[bool],
-) -> Result<(Vec<Choice>, bool), InvalidConstraint> {
+) -> Result<Vec<Choice>, InvalidConstraint> {
     let mut choices = Vec::new();
-    let mut rounded = false;
     for dist in dists.iter().map(|&at| &model.dists()[at]) {
         if dropped[dist.constraint.index()] {
             continue;
@@ -109,7 +106,7 @@ pub(crate) fn choices(
                 Value::Random | Value::Error => unreachable!("all are known"),
             };
             let mut known_items = items(model, dist.constraint, known);
-            rounded |= round(&mut known_items);
+            round(&mut known_items);
             weights = Some(known_items);
         }
         let below = |exprs: &[Expr]| {
@@ -130,7 +127,7 @@ pub(crate) fn choices(
             input_variables,
         });
     }
-    Ok((choices, rounded))
+    Ok(choices)
 }
 
 /// The items of the distribution of a constraint that have a weight above 0, given
@@ -198,21 +195,20 @@ pub(crate) fn bit_ranges(width: Width, signed: bool, low: u64, high: u64) -> Vec
 }
 
 /// Halves the weights until their sum fits 128 bits; a weight above 0 stays so.
-pub(crate) fn round(items: &mut [Item]) -> bool {
+/// Only weights with a sum beyond that are changed, and no probability by more than
+/// 2^-60, far within the 2^-20 that a distribution is met to.
+pub(crate) fn round(items: &mut [Item]) {
     let fits = |items: &[Item]| {
         items
             .iter()
             .try_fold(0u128, |sum, item| sum.checked_add(item.weight))
             .is_some()
     };
-    let mut rounded = false;
     while !fits(items) {
-        rounded = true;
         for item in &mut *items {
             item.weight = (item.weight / 2).max(1);
         }
     }
-    rounded
 }
 
 pub(crate) fn variables_below(model: &Model, exprs: &[Expr]) -> Vec<usize> {
@@ -240,17 +236,9 @@ pub(crate) fn value_with(
     solution: &[u64],
     decided: impl Fn(Expr) -> Option<Option<u64>>,
 ) -> Option<u64> {
-    let mut results: Vec<Option<u64>> = Vec::with_capacity(expr.index() + 1);
-    for (node, width) in &model.nodes()[..=expr.index()] {
-        let operand = |e: Expr| (model.width(e), results[e.index()]);
-        let each = model.expression(results.len());
-        let result = decided(each).unwrap_or_else(|| evaluate(node, *width, solution, operand));
-        results.push(result);
-    }
-    results[expr.index()]
+    model.values_up_to(expr.index() + 1, solution, decided)[expr.index()]
 }
 
-/// [`value_with`] where nothing is decided already.
 #[cfg(test)]
 pub(crate) fn value_of(model: &Model, expr: Expr, solution: &[u64]) -> Option<u64> {
     value_with(model, expr, solution, |_| None)

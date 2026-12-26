@@ -38,17 +38,19 @@ struct Graph {
     /// place: the rules of `?:` do not read it.
     operands: Vec<SmallVec<[usize; 3]>>,
     users: Vec<Vec<usize>>,
+    /// Pairs of expressions whose variables [`Narrowed::groups`] puts together.
+    links: Box<[(Expr, Option<Expr>)]>,
 }
 
 impl Graph {
     /// The graph of the part of `model` in `within`: expressions in ascending order
-    /// that include the `constraints`, the `further` ones and every operand of one of
-    /// them.
+    /// that include the `constraints`, the expressions of the `links` and every
+    /// operand of one of them.
     fn new(
         model: &Model,
         values: &[Value],
         constraints: &[Expr],
-        further: &[Expr],
+        links: &[(Expr, Option<Expr>)],
         within: &[Expr],
     ) -> Graph {
         let mut needed = vec![false; model.nodes().len()];
@@ -59,7 +61,9 @@ impl Graph {
         let random = |expr: &&Expr| {
             matches!(model.node(**expr), Node::Variable(_)) && values[expr.index()] == Value::Random
         };
-        let further = further.iter().chain(within.iter().filter(random));
+        let linked = links.iter();
+        let linked = linked.flat_map(|(first, second)| std::iter::once(first).chain(second));
+        let further = linked.chain(within.iter().filter(random));
         for expr in constraints.iter().chain(further) {
             needed[expr.index()] = true;
         }
@@ -76,6 +80,7 @@ impl Graph {
             expressions: Vec::new(),
             operands: Vec::new(),
             users: Vec::new(),
+            links: links.into(),
         };
         let mut positions = vec![0; needed.len()];
         for &expr in within {
@@ -182,19 +187,19 @@ impl Narrowed {
     /// solution.
     ///
     /// Only the expressions of `within` are looked at: they are in ascending order and
-    /// include the `constraints`, the `further` expressions and every operand of one of
-    /// them. `values` has an element for every expression of the model, of which those
-    /// of `within` count. [`domain`](Self::domain) also accepts `further`, of which
-    /// nothing is required.
+    /// include the `constraints`, the expressions of the `links` and every operand of
+    /// one of them. `values` has an element for every expression of the model, of which those
+    /// of `within` count. [`domain`](Self::domain) also accepts the expressions of the
+    /// `links`, of which nothing is required.
     pub(crate) fn within(
         model: &Model,
         values: &[Value],
         constraints: &[Expr],
-        further: &[Expr],
+        links: &[(Expr, Option<Expr>)],
         within: &[Expr],
         work: &mut Budget,
     ) -> Option<Narrowed> {
-        let graph = Arc::new(Graph::new(model, values, constraints, further, within));
+        let graph = Arc::new(Graph::new(model, values, constraints, links, within));
         let used = work.used();
         let mut narrowed = Narrowed {
             domains: Vec::with_capacity(graph.expressions.len()),
@@ -435,24 +440,18 @@ impl Narrowed {
     /// combination that passes all checks. Such an operand therefore ends the walk
     /// down: if it restricts its own operands, it is unsettled itself and starts a
     /// walk of its own.
+    ///
+    /// The variables below both expressions of a link of
+    /// [`within`](Self::within) are in one group, also where no constraint connects
+    /// them.
     pub(crate) fn groups(&self, model: &Model) -> Vec<Group> {
-        self.linked_groups(model, &[])
-    }
-
-    /// [`groups`](Self::groups) with the variables below both expressions of a link
-    /// in one group, also where no constraint connects them.
-    pub(crate) fn linked_groups(
-        &self,
-        model: &Model,
-        links: &[(Expr, Option<Expr>)],
-    ) -> Vec<Group> {
         let graph = &*self.graph;
         let length = graph.expressions.len();
         let mut sets = DisjointSets::new(length);
         let mut evaluated = vec![false; length];
         let mut unsettled = vec![false; length];
         let mut reached = vec![false; length];
-        for &(first, second) in links {
+        for &(first, second) in &graph.links {
             let open = |expr: Expr| {
                 let at = graph.position(expr)?;
                 self.domains[at].as_only().is_none().then_some(at)
