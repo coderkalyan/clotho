@@ -1,14 +1,12 @@
-# Constrained randomization, step 1: the unconstrained core (LRM 18)
+# Constrained randomization (LRM 18)
 
 Tier-3 design doc. Normative: the maintainer's decisions for `rand`/`randc`,
 `randomize()`, `std::randomize`, hooks, `rand_mode`, `srandom` and the
 per-object RNG; code that disagrees is a bug unless the decision changes
 first.
 
-Status: P0–P5 landed (the randstate codec included, via `$randops`). Every
-randomization construct with no attached constraint works.
-The split is deliberate: the solver is the part whose API is unknown and it
-touches the least code.
+Constraint blocks over one object's own variables are solved by libcrv (see
+"Constraints"); the rest of this document describes the objects, calls and draws.
 
 Owned here: object layout, dispatch, per-field draw rules, random stability.
 The `process` class owns the *thread*-side `srandom`/randstate trio;
@@ -69,8 +67,10 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   `obj.x.rand_mode(0)` resolves the ordinal statically; only the block's
   address is dynamic.
 - A call works on the set of objects its active `rand` handles reach (18.5.8),
-  each once, in three phases: every `pre_randomize`, then every variable, then
-  every `post_randomize`. All draws come from the called object's generator
+  each once, in phases: every `pre_randomize`, then in a design with constraints
+  every solve, then every variable, then every `post_randomize`. A solve that
+  fails ends the call with 0: nothing is stored and no `post_randomize` runs.
+  All draws come from the called object's generator
   (18.14.3, 18.15), and a static variable is assigned once. For a class without
   `rand` handles the set is the object itself and the body does all of it
   inline. Otherwise the runtime keeps a **session** (`runtime/Randomize.cpp`)
@@ -85,8 +85,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   without hooks one walk is enough.
 - `randomize(x, y)` and `randomize(null)` give the session the names, which
   replace `rand_mode` for the called object (18.11).
-- Step 1's solve region is straight-line `if active[k]: <field rule k>` in
-  ordinal order.
+- A variable that no constraint reads is assigned by straight-line
+  `if active[k]: <field rule k>` in ordinal order.
 - Hooks are not chained by the caller: `find_rand_hook` walks the class chain
   most-derived-first and calls the first *user* declaration (slang's synthesized
   empty built-in is filtered out). Reaching a base's hook is the override's job
@@ -112,8 +112,26 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   rejection. The one field rule that is a runtime call (`rt_randc_next`; the
   backend passes pointers, not offsets).
 - The draw order (ordinal order, one rule per field) is a contract, not an
-  accident: it is what lets a later solver leave unconstrained fields
-  bit-identical.
+  accident: a class without constraints draws the same values as it would if no
+  class had any.
+
+## Constraints
+
+- `lower/Constraints.cpp` makes one model per class with constraint blocks, of
+  the blocks of its whole chain, a later declaration of a name replacing an
+  earlier one (18.5.2). Expressions are translated from the HIR that ordinary
+  lowering gives them, so widths and signs are decided in one place.
+- The model's variables are the `rand` elements that constraints read. Every
+  largest subexpression without random variables is an input, computed by the
+  generated code of each solve in an `attempt` region: a fault or an x or z bit
+  there leaves it without a value, which the solver treats as an evaluation
+  error (18.5.12). `&&`, `||`, `!`, `->`, `if` and `?:` with a random operand are
+  nodes of the model, because they decide which errors are hidden.
+- A block's `constraint_mode` is a bit in the object, or one flag for a static
+  block (18.9, 18.5.10).
+- The runtime (`runtime/Constraints.cpp`) keeps one solver per run, which holds
+  each class's model from its first solve. Nothing else in the runtime refers to
+  it, so only a design with constraints links libcrv.
 
 ## Random stability (18.14.2)
 
@@ -147,7 +165,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   `OpExtra` arm of `Ir::operands` handles it (fails silently). None is
   synthesizable; none embeds a `Signal`/`FunctionId`; none suspends
   (`pre_`/`post_randomize` are functions and lower as atomic calls).
-- `RandQuery` and `RandCtl` are the steps of a session (`RandOp`). The function
+- `RandQuery` and `RandCtl` are the steps of a session and of a solve
+  (`RandOp`); `CrvSolve` carries the model and the names and locations of its
+  constraints as bytes. The function
   that begins a session ends it in its epilogue, whichever way it is left.
 
 ## `std::randomize`

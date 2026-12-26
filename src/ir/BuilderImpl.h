@@ -1290,13 +1290,17 @@ Index BasicBuilder<I>::rand_ctl(RandOp op, std::span<const Operand> args, Source
 }
 
 template<class I>
-Index BasicBuilder<I>::crv_solve(std::span<const Operand> args, std::string_view model, Ref type, SourceLoc loc) {
+Index BasicBuilder<I>::rand_named(RandOp                   op,
+                                  std::span<const Operand> args,
+                                  std::string_view         bytes,
+                                  Ref                      type,
+                                  SourceLoc                loc) {
     const ExtraRun<Index> run = add_slice(args);
-    const ExtraIndex      at  = add_bytes(model);
-    const ExtraIndex      extra =
-      add_extra(RandInfo{ run, type, RandOp::CrvSolve, at, static_cast<uint32_t>(model.size()) });
+    const ExtraIndex      at    = add_bytes(bytes);
+    const ExtraIndex      extra = add_extra(RandInfo{ run, type, op, at, static_cast<uint32_t>(bytes.size()) });
+    const Tag             tag   = type == Ref::Invalid ? Tag::RandCtl : Tag::RandQuery;
 
-    return emit({ Tag::RandQuery, InstPayload{ .extra = extra } }, loc);
+    return emit({ tag, InstPayload{ .extra = extra } }, loc);
 }
 
 template<class I>

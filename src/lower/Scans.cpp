@@ -1038,6 +1038,10 @@ void RngReceiverScan::handle(const ClassType& cls) {
     in_class.pop_back();
 }
 
+void RngReceiverScan::handle(const slang::ast::ConstraintBlockSymbol& /*block*/) {
+    out->constraints = true;
+}
+
 void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
     bool scope_randomize = false;
     if (call.subroutine.index() == 0) {

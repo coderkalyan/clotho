@@ -820,6 +820,12 @@ private:
                 text  = true;
                 start = field;
             } else {
+                // A session or solve step without bytes (RandInfo::model) prints none.
+                if constexpr (std::is_same_v<R, RandInfo> && std::is_same_v<T, uint32_t>) {
+                    if (text && field == 0) {
+                        return;
+                    }
+                }
                 os_ << sep;
                 sep = ", ";
                 if constexpr (std::is_same_v<T, uint32_t>) {

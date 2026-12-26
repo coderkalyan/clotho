@@ -48,6 +48,10 @@ public:
     [[nodiscard]] T extra_data(ir::ExtraIndex at) const {
         return ir::decode_extra<T>(extra_, at);
     }
+    template<class T>
+    [[nodiscard]] std::span<const T> run(ir::ExtraRun<T> r) const {
+        return ir::decode_run(std::span<const uint32_t>(extra_), r);
+    }
     // The instruction at the root of `p`'s select chain (lvalue_root).
     [[nodiscard]] ir::Index root(ir::Place p) const {
         return ir::lvalue_root(*this, ir::place_as_value(p)).root;

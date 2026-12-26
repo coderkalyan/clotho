@@ -140,6 +140,16 @@ extern "C" uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, ui
                                            g_solver->error() != nullptr ? g_solver->error() : "") });
 }
 
+extern "C" void rt_crv_claim(uint64_t session, const void* variable, const char* name) {
+    if (session != 0 && !rand_claim(session, variable)) {
+        // TODO: constraints across the objects of a call (LRM 18.5.8).
+        fatal_report({ .kind     = ReportKind::Fatal,
+                       .headline = fmt::format("a constraint on the static variable '{}' in more than one object "
+                                               "of a randomize() call is not supported yet",
+                                               name) });
+    }
+}
+
 extern "C" uint64_t rt_crv_result(uint64_t session, uint32_t variable) {
     const std::vector<uint64_t>& values = results_of(session);
     assert(variable < values.size() && "a solved variable");

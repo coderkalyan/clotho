@@ -861,9 +861,16 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
             // LRM 8.26.9, as for rand_mode above.
             illegal("constraint_mode through an interface class handle is not legal (LRM 8.26.9)");
         }
-        // TODO: constraint_mode (LRM 18.9) — nothing to enable until constraints
-        // are solved at all.
-        unsupported("constraint_mode is not supported");
+        const auto [self, clt] =
+          call.thisClass() != nullptr
+            ? std::pair<ir::Index, const slang::ast::ClassType*>{ lower_expr(*call.thisClass(), b),
+                                                                  &call.thisClass()
+                                                                     ->type->getCanonicalType()
+                                                                     .as<slang::ast::ClassType>() }
+            : implicit_this(b, l);
+        const ir::Index op = b.constant(module_.pool.put_int(u64, kRandOpConAll), l);
+        emit_randops_dispatch(*clt, self, op, rand_mode_on(*args[0], b, l), b, l);
+        return std::nullopt;
     }
     if (sub.name == "get_randstate" || sub.name == "set_randstate") {
         // LRM 18.13.4 / 18.13.5 on an object. Its generator state sits in the rand block,

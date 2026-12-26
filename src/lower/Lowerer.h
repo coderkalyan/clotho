@@ -670,6 +670,8 @@ struct SharedNotifiers {
 // class keeps no generator and draws nothing at `new`. docs/LRM_NOTES.md note 63.
 struct RngClasses {
     ankerl::unordered_dense::set<const ClassType*> marked;
+    // Some class of the design declares a constraint block.
+    bool constraints = false;
 };
 
 struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::AllGood> {
@@ -679,6 +681,8 @@ struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::All
     void handle(const slang::ast::CallExpression& call);
 
     void handle(const ClassType& cls);
+
+    void handle(const slang::ast::ConstraintBlockSymbol& block);
 };
 
 void collect_class_types(const Scope& scope, std::vector<const ClassType*>& out);
@@ -1474,6 +1478,8 @@ struct ConstraintScope {
     virtual std::optional<ir::Index> input(const slang::ast::Expression& e, hir::Builder& b) = 0;
     // The place in `scratch` that stands for `vs`, a variable of the model.
     virtual std::optional<ir::Place> variable_place(const slang::ast::ValueSymbol& vs, hir::Builder& b) = 0;
+    // The same for a place that `e` names: a random variable or an array.
+    virtual std::optional<ir::Place> lvalue(const slang::ast::Expression& e, hir::Builder& b) = 0;
 
 protected:
     ~ConstraintScope() = default;
@@ -1995,14 +2001,18 @@ private:
         uint32_t              mode_field = 0;
         uint32_t              mode_words = 0;
         std::vector<RandProp> props;
-        // The constraint blocks of the chain (constraint_blocks).
+        // The constraint blocks of the chain (constraint_blocks), and, if there are any, the
+        // body words that keep constraint_mode, one bit per block.
         std::vector<const slang::ast::ConstraintBlockSymbol*> blocks;
+        uint32_t                                              con_mode_field = 0;
+        uint32_t                                              con_mode_words = 0;
     };
     // A solve of a class's constraints as emitted: whether it succeeded, and for each of
     // ClassRand::props that a constraint reads, its variable of the model.
     struct ConstraintSolve {
-        ir::Index                            ok{};
-        std::vector<std::optional<uint32_t>> variables;
+        ir::Index ok{};
+        // By property and then by element; empty for a property no constraint reads.
+        std::vector<std::vector<std::optional<uint32_t>>> variables;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
     ConstraintSolve emit_constraint_solve(const slang::ast::ClassType&                      clt,
@@ -2012,7 +2022,17 @@ private:
                                           ir::Index                                        session,
                                           const std::function<ir::Index(const RandProp&)>& active,
                                           hir::Builder&                                    b);
+    static uint32_t                                              rand_elements(const slang::ast::Type& ty);
+    ir::Place                                                    rand_element(ir::Place               value,
+                                                                              const slang::ast::Type& ty,
+                                                                              uint32_t                ordinal,
+                                                                              hir::Builder&           b,
+                                                                              ir::SourceLoc           l);
     ConstraintScope* constraint_scope_ = nullptr;
+    // Set while the inputs of a model are lowered: they run inside an `attempt` region,
+    // where an arm or operand that is not selected must not be evaluated, since its
+    // out-of-range index would fault there.
+    bool lowering_constraint_input_ = false;
     friend class ConstraintBuilder;
     // The bit rand_mode keeps for one variable (get_mode, set_mode).
     struct ModeBit {
@@ -2027,6 +2047,14 @@ private:
         ModeBit                  mode;
     };
 
+    ir::Signal static_constraint_state(const slang::ast::ConstraintBlockSymbol& block);
+    ModeBit    constraint_mode_bit(const ClassRand& rd,
+                                   size_t           block,
+                                   ir::Place        body,
+                                   ir::Ref          class_ref,
+                                   hir::Builder&    b,
+                                   ir::SourceLoc    l);
+    ir::Index  lower_constraint_mode_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
     void bind_class_type(const slang::ast::ClassType& clt, ir::Ref ref);
 
     ir::Ref lower_class_type(const slang::ast::ClassType& clt);
@@ -6650,6 +6678,10 @@ private:
 
     static bool is_rand_handle(const RandProp& p);
 
+    // Whether randomize() of this design has constraints to solve.
+    bool design_solves() const {
+        return rng_classes_ != nullptr && rng_classes_->constraints;
+    }
     ir::FunctionId rand_driver(ir::Ref any_ref);
 
     // A source of one 32-bit draw. The object's own RNG inside a generated
@@ -7486,6 +7518,13 @@ private:
     static constexpr uint64_t kRandOpModeAll   = 1;
     static constexpr uint64_t kRandOpModeOne   = 2;
     static constexpr uint64_t kRandOpModeQuery = 3;
+    // constraint_mode (LRM 18.9): `arg` is the on/off bit for ConAll, `position << 1 | on`
+    // for ConOne and the position of the block for ConQuery and ConDecl, which gives the
+    // identity of the declaration the object has there.
+    static constexpr uint64_t kRandOpConAll   = 4;
+    static constexpr uint64_t kRandOpConOne   = 5;
+    static constexpr uint64_t kRandOpConQuery = 6;
+    static constexpr uint64_t kRandOpConDecl  = 7;
     // The randstate pair (LRM 18.13.4, 18.13.5). The state is four 64-bit words and the
     // call returns one i64, so it crosses a word at a time: StateGet + k returns word k of
     // it, and StateSet + k stores `arg` into word k.
@@ -7504,6 +7543,12 @@ private:
     // stable for the same reason: prefix layout gives an inherited property the same
     // ordinal in the base and in every class derived from it.
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> rand_ordinal_;
+    // The identity of each constraint block declaration that a scoped constraint_mode
+    // names, or that a class's `$randops` answers ConDecl with; 0 is none.
+    ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> constraint_decl_ids_;
+    // The signal of each static constraint block's mode (static_constraint_state).
+    ankerl::unordered_dense::map<const slang::ast::Symbol*, ir::Signal> constraint_off_;
+    uint64_t constraint_decl_id(const slang::ast::ConstraintBlockSymbol& block);
     // Class -> the FunctionIds of its two synthesized bodies. The ids are reserved by
     // compute_vtable and the bodies are built later, by drain_rand_bodies: a body
     // dispatches into the classes its `rand` handles point at, and with a cycle

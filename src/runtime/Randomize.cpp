@@ -249,6 +249,10 @@ uint32_t rand_object_index(uint64_t token) {
     return session(token).at;
 }
 
+bool rand_claim(uint64_t token, const void* variable) {
+    return session(token).statics.insert(variable).second;
+}
+
 void rand_reset() {
     g_depth = 0;
     g_names.clear();

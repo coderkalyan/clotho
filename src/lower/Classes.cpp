@@ -367,6 +367,10 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         rand.mode_field = block++;
         // One bit per object variable, and one word when there is none.
         rand.mode_words = object_rands / 64 + 1;
+        if (!rand.blocks.empty()) {
+            rand.con_mode_field = block++;
+            rand.con_mode_words = static_cast<uint32_t>(rand.blocks.size() + 63) / 64;
+        }
         for (RandProp& p : rand.props) {
             if (p.cyclic && p.fields) {
                 p.fields->history = block++;
@@ -394,6 +398,9 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
         const ir::Ref state_ty = rng_state_type();
         fields.push_back({ "$rand.rng", state_ty, rand.rng_field });
         fields.push_back({ "$rand.mode", word_array_type(rand.mode_words), rand.mode_field });
+        if (!rand.blocks.empty()) {
+            fields.push_back({ "$rand.constraint_mode", word_array_type(rand.con_mode_words), rand.con_mode_field });
+        }
         for (const RandProp& p : rand.props) {
             if (p.cyclic && p.fields) {
                 fields.push_back({ "$rand.randc", state_ty, p.fields->history });

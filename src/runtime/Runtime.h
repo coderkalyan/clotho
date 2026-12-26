@@ -1306,6 +1306,9 @@ void     rt_crv_random(uint32_t variable);
 void     rt_crv_put(uint32_t variable, uint64_t value);
 uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, uint64_t* rng);
 uint64_t rt_crv_result(uint64_t session, uint32_t variable);
+// The object whose turn it is solves the static variable `name` at `variable`: fatal if
+// another object of the call has.
+void     rt_crv_claim(uint64_t session, const void* variable, const char* name);
 uint64_t rt_rand_begin(uint32_t named, uint64_t object, uint64_t* rng);
 uint64_t rt_rand_next(uint64_t session);
 uint64_t rt_rand_hook(uint64_t session);

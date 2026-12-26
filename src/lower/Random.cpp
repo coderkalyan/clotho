@@ -1734,8 +1734,6 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         const ir::ExtraSlice else_region = b.close_region();
         return b.select_lazy(in, then_region, answer, else_region, otherwise, l);
     };
-    // A class without constraint blocks has nothing to solve.
-    const bool constrained = !rd.blocks.empty();
     // Only a class with a rand block has random variables or a generator.
     const std::optional<ir::Place> block =
       rd.present ? std::optional(b.handle_deref(self, class_ref, l)) : std::nullopt;
@@ -1785,11 +1783,18 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         });
     };
 
+    // Start: begin the session, or run the first object's hook.
     when(step_is(hir::Inst::Tag::ULe, kRandStepStartNamed), [&] {
         if (has_handles) {
             begin(b.convert(step_is(hir::Inst::Tag::Eq, kRandStepStartNamed), u64, false, l));
             const std::array<ir::Operand, 1> drive{ session() };
-            b.ret(b.call(rand_driver(class_ref), drive, l), l);
+            // In a design with constraints the call can fail, and the driver says.
+            if (design_solves()) {
+                b.ret(b.call(rand_driver(class_ref), drive, l), l);
+                return;
+            }
+            b.call(rand_driver(class_ref), drive, l);
+            one_result();
             return;
         }
         if (!rd.props.empty()) {
@@ -1798,6 +1803,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         emit_rand_hook(clt, "pre_randomize", self, b, l);
     });
 
+    // Visit: the hook of an object of a set, then the handles to follow.
     when(step_is(hir::Inst::Tag::Eq, kRandStepVisit), [&] {
         if (find_rand_hook(clt, "pre_randomize") != nullptr) {
             const std::array<ir::Operand, 1> query{ session() };
@@ -1832,38 +1838,36 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         one_result();
     });
 
-    // The variable of each random variable that the solve chooses (ConstraintSolve).
-    std::vector<std::optional<uint32_t>> solved(rd.props.size());
-    // Solve, for one object: in its turn of a session, or here if the call has no session
-    // of its own to drive.
-    if (constrained) {
-        const ir::Index in_turn = step_is(hir::Inst::Tag::Eq, kRandStepSolve);
-        const ir::Index here    = has_handles
-                                    ? in_turn
-                                    : b.binary(hir::Inst::Tag::Bor,
-                                               in_turn,
-                                               step_is(hir::Inst::Tag::ULe, kRandStepStartNamed),
-                                               l);
-        when(here, [&] {
-            ConstraintSolve solve = emit_constraint_solve(
-              clt,
-              rd,
-              *block,
-              class_ref,
-              session(),
-              [&](const RandProp& p) { return active(p, rand_places(p, rd, *block, class_ref, b, l).mode); },
-              b);
-            solved = std::move(solve.variables);
-            when(b.binary(hir::Inst::Tag::Eq, solve.ok, word(0), l),
-                 [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
-        });
-    }
-    when(step_is(hir::Inst::Tag::Eq, kRandStepSolve), one_result);
-
-    when(step_is(hir::Inst::Tag::Ne, kRandStepPost), [&] {
-        if (std::ranges::all_of(rd.props, [&](const RandProp& p) { return is_rand_handle(p); })) {
-            return;
+    // Solve, in a design with constraints: in this object's turn of a session, or here if
+    // the call has no session of its own to drive. A call that cannot satisfy the
+    // constraints ends, with nothing stored and no post_randomize (LRM 18.6.3).
+    std::vector<std::vector<std::optional<uint32_t>>> solved(rd.props.size());
+    if (design_solves()) {
+        if (!rd.blocks.empty()) {
+            const ir::Index in_turn = step_is(hir::Inst::Tag::Eq, kRandStepSolve);
+            const ir::Index here =
+              has_handles
+                ? in_turn
+                : b.binary(hir::Inst::Tag::Bor, in_turn, step_is(hir::Inst::Tag::ULe, kRandStepStartNamed), l);
+            when(here, [&] {
+                ConstraintSolve solve = emit_constraint_solve(
+                  clt,
+                  rd,
+                  *block,
+                  class_ref,
+                  session(),
+                  [&](const RandProp& p) { return active(p, rand_places(p, rd, *block, class_ref, b, l).mode); },
+                  b);
+                solved = std::move(solve.variables);
+                when(b.binary(hir::Inst::Tag::Eq, solve.ok, word(0), l),
+                     [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
+            });
         }
+        when(step_is(hir::Inst::Tag::Eq, kRandStepSolve), one_result);
+    }
+
+    // Assign: the values of the active variables, from the solve or drawn.
+    const auto assign_step = [&] {
         // In a session the draws come from the generator of the called object.
         const auto swap_rng = [&] {
             when(is_nonzero(session()), [&] {
@@ -1880,20 +1884,34 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         }
         swap_rng();
         for (const auto& [p, on] : chosen) {
-            const std::optional<uint32_t> variable = solved[static_cast<size_t>(p - rd.props.data())];
-            const auto                    assign   = [&, p = p] {
-                if (!variable) {
+            const std::vector<std::optional<uint32_t>>& variables = solved[static_cast<size_t>(p - rd.props.data())];
+            const auto                                  assign    = [&, p = p] {
+                // Elements that no constraint reads are drawn.
+                if (variables.empty() || std::ranges::any_of(variables, [](const auto& v) { return !v; })) {
                     emit_rand_assign(*p, rd, *block, class_ref, b, l);
+                }
+                if (variables.empty()) {
                     return;
                 }
-                const std::array<ir::Operand, 2> args{ session(), word(*variable) };
-                const ir::Index                  value = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
-                b.assign(rand_places(*p, rd, *block, class_ref, b, l).value,
-                         b.convert(value, lower_type(p->sym->getType()), false, l),
-                         l);
+                const slang::ast::Type& ty   = p->sym->getType().getCanonicalType();
+                const slang::ast::Type* leaf = &ty;
+                while (const auto* array = leaf->as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+                    leaf = &array->elementType.getCanonicalType();
+                }
+                const ir::Place place = rand_places(*p, rd, *block, class_ref, b, l).value;
+                for (uint32_t e = 0; e < variables.size(); ++e) {
+                    if (!variables[e]) {
+                        continue;
+                    }
+                    const std::array<ir::Operand, 2> args{ session(), word(*variables[e]) };
+                    const ir::Index                  value = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
+                    b.assign(rand_element(place, ty, e, b, l), b.convert(value, lower_type(*leaf), false, l), l);
+                }
             };
             when(is_nonzero(on), [&] {
-                if (p->fields) {
+                // A static variable that this object solved was claimed by it
+                // (CrvClaim), so it is this object that stores it.
+                if (p->fields || !variables.empty()) {
                     assign();
                     return;
                 }
@@ -1909,8 +1927,14 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
             });
         }
         swap_rng();
+    };
+    when(step_is(hir::Inst::Tag::Ne, kRandStepPost), [&] {
+        if (!std::ranges::all_of(rd.props, [&](const RandProp& p) { return is_rand_handle(p); })) {
+            assign_step();
+        }
     });
 
+    // Post.
     when(step_is(hir::Inst::Tag::Ne, kRandStepAssign), [&] { emit_rand_hook(clt, "post_randomize", self, b, l); });
     one_result();
     module_.set_function(id,
@@ -1992,7 +2016,13 @@ ir::FunctionId Lowerer::rand_driver(ir::Ref any_ref) {
     });
     b.loop(cond, again, walk, region(nothing), /*bottom_test=*/true, l);
     const auto index = [&] { return b.local(2, u64, l); };
+    // Every object's constraints are solved before any value is stored (LRM 18.6.3). A
+    // design without constraints has no such pass.
+    const bool solves = design_solves();
     for (const uint64_t step : { kRandStepSolve, kRandStepAssign, kRandStepPost }) {
+        if (step == kRandStepSolve && !solves) {
+            continue;
+        }
         b.assign(index(), word(0), l);
         each(
           step,
@@ -2002,11 +2032,16 @@ ir::FunctionId Lowerer::rand_driver(ir::Ref any_ref) {
           },
           [&] { b.assign(index(), b.binary(hir::Inst::Tag::Add, b.load(index(), l), word(1), l), l); });
     }
-    b.ret(b.constant(module_.pool.put_int(i32, 1), l), l);
-    const ir::FunctionId id = module_.reserve_function(i32);
+    const ir::Ref result = solves ? i32 : module_.pool.void_type;
+    if (solves) {
+        b.ret(b.constant(module_.pool.put_int(i32, 1), l), l);
+    } else {
+        b.ret_void(l);
+    }
+    const ir::FunctionId id = module_.reserve_function(result);
     module_.set_function(id,
                          ir::Function{ .name        = "$rand.drive",
-                                       .return_type = i32,
+                                       .return_type = result,
                                        .param_types = std::vector<ir::Ref>{ u64 },
                                        .arg_dirs    = std::vector<ir::ArgDir>{ ir::ArgDir::In },
                                        .local_types = std::vector<ir::Ref>{ u64, any_ref, u64 },
@@ -2211,6 +2246,45 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
             set_mode(object_mode(rd, body, class_ref, ord, b, l), on, b, l);
         });
         arm(kRandOpModeQuery, [&] { b.ret(get_mode(object_mode(rd, body, class_ref, arg, b, l), b, l), l); });
+        if (!rd.blocks.empty()) {
+            const auto block_mode = [&](size_t k) { return constraint_mode_bit(rd, k, body, class_ref, b, l); };
+            arm(kRandOpConAll, [&] {
+                const ir::Index on = b.convert(b.binary(hir::Inst::Tag::Ne, arg, zero, l), u64, false, l);
+                for (size_t k = 0; k < rd.blocks.size(); ++k) {
+                    set_mode(block_mode(k), on, b, l);
+                }
+            });
+            const auto at_block = [&](ir::Index position, size_t k, auto&& emit) {
+                b.open_region();
+                emit();
+                const ir::ExtraSlice then_region = b.close_region();
+                b.open_region();
+                const ir::ExtraSlice else_region = b.close_region();
+                b.cond(b.binary(hir::Inst::Tag::Eq, position, b.constant(module_.pool.put_int(u64, k), l), l),
+                       then_region,
+                       else_region,
+                       l);
+            };
+            arm(kRandOpConOne, [&] {
+                const ir::Index position = b.binary(hir::Inst::Tag::Srl, arg, one, l);
+                const ir::Index on       = b.binary(hir::Inst::Tag::Band, arg, one, l);
+                for (size_t k = 0; k < rd.blocks.size(); ++k) {
+                    at_block(position, k, [&] { set_mode(block_mode(k), on, b, l); });
+                }
+            });
+            arm(kRandOpConQuery, [&] {
+                for (size_t k = 0; k < rd.blocks.size(); ++k) {
+                    at_block(arg, k, [&] { b.ret(get_mode(block_mode(k), b, l), l); });
+                }
+            });
+            arm(kRandOpConDecl, [&] {
+                for (size_t k = 0; k < rd.blocks.size(); ++k) {
+                    at_block(arg, k, [&] {
+                        b.ret(b.constant(module_.pool.put_int(u64, constraint_decl_id(*rd.blocks[k])), l), l);
+                    });
+                }
+            });
+        }
         for (uint32_t k = 0; k < 4; ++k) {
             // Declared-range index k of the state array, the coordinate the call
             // site's copy uses too, so a state read here and restored there lands in

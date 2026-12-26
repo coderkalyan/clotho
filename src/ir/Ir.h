@@ -1312,6 +1312,9 @@ enum class RandOp : uint32_t {
     // RandQuery.
     CrvSolve,  // (session, generator's lvalue) -> 1 if solved. RandInfo::model has the model
     CrvResult, // (session, variable) -> its value
+    // RandCtl. A static variable that this object's constraints solve. RandInfo::model
+    // has its name.
+    CrvClaim, // (session, the variable's lvalue)
 };
 
 // Extra payload for the two randomization session tags.
