@@ -53,8 +53,8 @@ use smallvec::{SmallVec, smallvec};
 use self::computed::{Computation, Needs};
 use self::direct::{Chain, Cuts, Sum, Unfit, Unique};
 use crate::evaluate::evaluate;
-use crate::model::{BinaryOperator, Expr, Model, Node, UnaryOperator};
-use crate::narrow::{DisjointSets, Group, Narrowed};
+use crate::model::{Expr, Model, Node, UnaryOperator};
+use crate::narrow::{DisjointSets, Group, Narrowed, comparison};
 use crate::random::Choose;
 use crate::rules::{Domain, factor_of, inverse};
 use crate::set::{Range, Set, overlaps};
@@ -567,23 +567,10 @@ fn chains(
     // Collected first, as most groups have none and then nothing has to be set up.
     let mut links = SmallVec::<[(usize, usize, bool, u64); 8]>::new();
     for &expr in &group.evaluated {
-        let Node::Binary {
-            operator: operator @ (BinaryOperator::Less | BinaryOperator::LessSigned),
-            left,
-            right,
-        } = *model.node(expr)
-        else {
+        let Some(found) = comparison(model, narrowed, expr) else {
             continue;
         };
-        // A comparison that is decided is so in every solution: `left < right`, or
-        // else `right <= left`.
-        let Some(Some(value)) = narrowed.decided(expr) else {
-            continue;
-        };
-        let (from, to, strict) = match value {
-            1 => (left, right, true),
-            _ => (right, left, false),
-        };
+        let (from, to, strict) = (found.from, found.to, found.strict);
         let (Some(from), Some(to)) = (item(from), item(to)) else {
             continue;
         };
@@ -592,9 +579,9 @@ fn chains(
         {
             continue;
         }
-        let flip = match operator {
-            BinaryOperator::LessSigned => 1 << (model.width(left).bits() - 1),
-            _ => 0,
+        let flip = match found.signed {
+            true => 1 << (model.width(found.from).bits() - 1),
+            false => 0,
         };
         links.push((from, to, strict, flip));
     }

@@ -419,12 +419,18 @@ fn a_split_cut_short_gives_solutions() {
     }
 }
 
-/// `x < y < x`: narrowing creeps one value at a time, but every half is soon empty.
+/// `x < y` and, signed, `y < x` for values that are not negative: narrowing creeps
+/// one value at a time and the two orders make no circle, but every half is soon
+/// empty.
 #[test]
 fn splitting_proves_that_there_is_no_solution() {
     let mut m = ModelBuilder::new();
-    let [x, y] = [(); 2].map(|()| m.variable(width(8)).expr());
-    for less in [m.less(x, y), m.less(y, x)] {
+    let [x, y] = [(); 2].map(|()| {
+        m.variable_in(width(8), std::slice::from_ref(&(0..=127)))
+            .expr()
+    });
+    let (below, above) = (m.less(x, y), m.less_signed(y, x));
+    for less in [below, above] {
         require(&mut m, less);
     }
     let model = m.finish().unwrap();

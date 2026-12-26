@@ -222,7 +222,8 @@ impl Narrowed {
         let holds = Domain::only(Width::BOOLEAN, Some(1));
         let every_rule = 0..graph.expressions.len();
         narrowed.require_all(model, constraints, &holds, every_rule, work, stop)?;
-        Some(narrowed)
+        // Which narrowing alone can take far too long to find.
+        (!order::contradicts(model, &narrowed)).then_some(narrowed)
     }
 
     /// The number of expressions.
@@ -536,6 +537,10 @@ impl DisjointSets {
         self.0[first] = second;
     }
 }
+
+mod order;
+
+pub(crate) use order::comparison;
 
 #[cfg(test)]
 mod tests;
