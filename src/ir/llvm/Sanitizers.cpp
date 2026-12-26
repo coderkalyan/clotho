@@ -243,7 +243,7 @@ void BodyEmitter::emit_report_when(llvm::Value* hit, llvm::FunctionCallee report
 void BodyEmitter::leave_attempt(FaultKind kind) {
     assert(in_attempt() && "a check is left only from an attempt body");
     if (holds_event_nets_) {
-        emit_event_net_release();
+        emit_event_net_release(NetHold::Change);
     }
     for (llvm::Value* snap : str_chg_open_) {
         b_.CreateCall(RUNTIME_FN(rt_string_deinit), { snap });
