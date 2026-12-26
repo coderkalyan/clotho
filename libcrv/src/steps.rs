@@ -1125,8 +1125,8 @@ pub(crate) fn split_first(
 /// [`GroupsOfBox`] for a step over some of the variables of a group: what the step
 /// can check in the box, in one group, as the groups of the box can join variables of
 /// the step only through later ones.
-fn step_box(model: &Model, next: &Narrowed, parent: &Group) -> Vec<Group> {
-    let open: Vec<Expr> = (parent.variables.iter().copied())
+fn step_box(model: &Model, next: &Narrowed, variables: &[Expr]) -> Vec<Group> {
+    let open: Vec<Expr> = (variables.iter().copied())
         .filter(|&v| next.decided(v).is_none())
         .collect();
     if open.is_empty() {
@@ -1138,7 +1138,7 @@ fn step_box(model: &Model, next: &Narrowed, parent: &Group) -> Vec<Group> {
         unsettled: Vec::new(),
     };
     let has = |v: &Expr| open.binary_search_by_key(&v.index(), |e| e.index()).is_ok();
-    for group in next.box_groups(model, parent) {
+    for group in next.groups(model) {
         if group.variables.iter().any(has) {
             joined.evaluated.extend(group.evaluated);
             joined.unsettled.extend(group.unsettled);

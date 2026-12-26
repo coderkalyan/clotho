@@ -475,7 +475,7 @@ fn scattered(random: &mut SplitMix64, count: u64) -> Vec<RangeInclusive<u64>> {
 /// set has, so that a box of a split can know less about an expression than the group
 /// did. Every other seed also has `x < 2^31 -> d < 10` and `x < 2^31 -> d > 20`, which
 /// no `x < 2^31` satisfies.
-fn many_ranges(seed: u64) -> Model {
+pub(crate) fn many_ranges(seed: u64) -> Model {
     let mut random = SplitMix64(seed);
     let mut m = ModelBuilder::new();
     let c = m.variable(width(1)).expr();
