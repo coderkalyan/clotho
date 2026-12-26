@@ -6,7 +6,7 @@
 use super::*;
 use crate::model::{Model, ModelBuilder};
 use crate::reference::{
-    Answer, Problem, answer, combinations, evaluate_all, operands, state_value,
+    Answer, Problem, answer, combinations, evaluate_all, operands, require, state_value,
 };
 use crate::request::{Request, Value};
 use crate::width::Width;
@@ -48,7 +48,7 @@ fn check(model: &Model, request: Request, description: &str) -> Answer {
     let mut needed = vec![false; values.len()];
     let enabled = model
         .constraints()
-        .filter(|(id, _)| request.enabled[id.index()]);
+        .filter(|&(id, _)| request.enabled[model.block(id).index()]);
     let mut below: Vec<Expr> = enabled.map(|(_, expr)| expr).collect();
     below.extend(&constraints);
     while let Some(expr) = below.pop() {
@@ -164,7 +164,7 @@ fn conjunction_and_disjunction_follow_figure_18_3() {
         } else {
             m.logical_or(left, right)
         };
-        m.constraint(expr);
+        require(&mut m, expr);
         let model = m.finish();
         for (row, &left) in operands.iter().enumerate() {
             for (column, &right) in operands.iter().enumerate() {
@@ -191,7 +191,7 @@ fn implication_needs_a_defined_condition() {
     let left = m.variable(Width::BOOLEAN).expr();
     let right = m.variable(Width::BOOLEAN).expr();
     let expr = m.implies(left, right);
-    m.constraint(expr);
+    require(&mut m, expr);
     let model = m.finish();
     for (row, &left) in operands.iter().enumerate() {
         for (column, &right) in operands.iter().enumerate() {
@@ -213,7 +213,7 @@ fn select_follows_the_selected_operand() {
     let then = m.variable(Width::BOOLEAN).expr();
     let otherwise = m.variable(Width::BOOLEAN).expr();
     let expr = m.select(condition, then, otherwise);
-    m.constraint(expr);
+    require(&mut m, expr);
     let model = m.finish();
     for (row, &then) in operands.iter().enumerate() {
         for (column, &otherwise) in operands.iter().enumerate() {
@@ -249,7 +249,7 @@ fn known_zero_divisor_is_an_error_unless_guarded() {
         } else {
             divides
         };
-        let id = m.constraint(constraint);
+        let id = require(&mut m, constraint);
         let model = m.finish();
         let request = Request {
             values: &[R, k(0)],
@@ -302,7 +302,7 @@ fn example(guard: Guard, a_x: Value, b_x: Value, generated: Generated) {
     let sum = m.add(x, y);
     let is_ten = m.equal(sum, ten);
     let constraint = m.implies(guard, is_ten);
-    let id = m.constraint(constraint);
+    let id = require(&mut m, constraint);
     let model = m.finish();
     let values = [R, R, a_x, b_x];
     let request = Request {

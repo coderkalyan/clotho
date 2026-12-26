@@ -160,9 +160,9 @@ pub(crate) fn combinations(model: &Model, values: &[Value]) -> impl Iterator<Ite
     let bits: u32 = random.iter().map(|(_, width)| width.bits()).sum();
     assert!(bits <= MAX_RANDOM_BITS, "{bits} random bits are too many");
     // The expressions that say a random variable has one of its declared values.
-    let declared: Vec<Expr> = random
-        .iter()
-        .filter_map(|&(number, _)| model.declared(number))
+    let declared: Vec<Expr> = (model.declared().iter())
+        .filter(|&&(number, _)| values[number] == Value::Random)
+        .map(|&(_, inside)| inside)
         .collect();
     let combinations = (0..1u64 << bits).map(move |code| {
         let mut combination = fixed.clone();
@@ -185,11 +185,11 @@ pub(crate) fn combinations(model: &Model, values: &[Value]) -> impl Iterator<Ite
 /// The answer to `request`.
 pub(crate) fn answer(model: &Model, request: Request) -> Answer {
     let flags = request.enabled.len();
-    assert_eq!(flags, model.constraints().count(), "wrong number of flags");
-    // A disabled constraint is not considered at all (18.9).
+    assert_eq!(flags, model.blocks(), "wrong number of flags");
+    // The constraints of a disabled block are not considered at all (18.9).
     let in_force: Vec<(ConstraintId, Expr)> = model
         .constraints()
-        .filter(|(id, _)| request.enabled[id.index()])
+        .filter(|&(id, _)| request.enabled[model.block(id).index()])
         .collect();
     let invalid = in_force
         .iter()
@@ -330,9 +330,20 @@ impl Problem {
             let variable = generator.variable(common);
             generator.variables.push(variable);
         }
-        for _ in 0..1 + generator.random.below(3) {
+        // Drawn from their own stream, so that how the constraints are put in blocks
+        // does not change what they are.
+        let mut grouping = SplitMix64(!seed);
+        let blocks: Vec<_> = (0..3).map(|_| generator.builder.block()).collect();
+        for number in 0..1 + generator.random.below(3) {
             let constraint = generator.constraint();
-            generator.builder.constraint(constraint);
+            // Mostly a block of its own, and now and then an earlier one.
+            let block = match grouping.below(3) {
+                0 => grouping.below(number + 1),
+                _ => number,
+            };
+            generator
+                .builder
+                .constraint(blocks[block as usize], constraint);
         }
         let Generator {
             mut random,
@@ -349,15 +360,18 @@ impl Problem {
                 _ => Value::Random,
             })
             .collect();
-        let enabled: Vec<bool> = model.constraints().map(|_| random.below(10) != 0).collect();
+        let enabled: Vec<bool> = (0..model.blocks()).map(|_| random.below(10) != 0).collect();
         let mut description = format!("problem {seed}\n");
         for (number, (node, width)) in model.nodes().iter().enumerate() {
             let bits = width.bits();
             writeln!(description, "  {number}, {bits} bits: {node:?}").unwrap();
         }
-        let constraints: Vec<_> = model.constraints().map(|(_, expr)| expr).collect();
+        let constraints: Vec<_> = model
+            .constraints()
+            .map(|(id, expr)| (expr, model.block(id)))
+            .collect();
         writeln!(description, "  constraints: {constraints:?}").unwrap();
-        let declared: Vec<_> = (0..variables.len()).map(|n| model.declared(n)).collect();
+        let declared = model.declared();
         writeln!(description, "  declared: {declared:?}").unwrap();
         writeln!(description, "  values: {values:?}").unwrap();
         writeln!(description, "  enabled: {enabled:?}").unwrap();
@@ -376,6 +390,13 @@ impl Problem {
             enabled: &self.enabled,
         }
     }
+}
+
+/// Requires `expr` in a block of its own, so that a test has one flag per
+/// constraint.
+pub(crate) fn require(builder: &mut ModelBuilder, expr: Expr) -> ConstraintId {
+    let block = builder.block();
+    builder.constraint(block, expr)
 }
 
 /// Makes the expressions of a [`Problem`].
@@ -489,7 +510,7 @@ impl Generator {
                 };
                 let end = start + self.random.below(width.max_value() + 1 - start);
                 let inside = self.builder.inside(variable, &[start..=end, end..=end]);
-                self.builder.constraint(inside);
+                require(&mut self.builder, inside);
             }
         }
         if self.random.below(5) == 0 {

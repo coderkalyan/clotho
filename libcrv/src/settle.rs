@@ -47,8 +47,10 @@ pub(crate) fn settle(model: &Model, request: Request) -> Result<Settled, Invalid
     let values = values(model, request.values);
     let mut constraints = Vec::new();
     let mut is_false = false;
-    let enabled = model.constraints().zip(request.enabled);
-    for ((id, expr), _) in enabled.filter(|&(_, &enabled)| enabled) {
+    let enabled = model
+        .constraints()
+        .filter(|&(id, _)| request.enabled[model.block(id).index()]);
+    for (id, expr) in enabled {
         match values[expr.index()] {
             Value::Error => return Err(InvalidConstraint(id)),
             Value::Known(0) => is_false = true,
@@ -56,9 +58,9 @@ pub(crate) fn settle(model: &Model, request: Request) -> Result<Settled, Invalid
             Value::Random => constraints.push(expr),
         }
     }
-    let random = request.values.iter().enumerate();
-    let random = random.filter(|&(_, &value)| value == Value::Random);
-    constraints.extend(random.filter_map(|(number, _)| model.declared(number)));
+    let declared = model.declared().iter();
+    let random = declared.filter(|&&(number, _)| request.values[number] == Value::Random);
+    constraints.extend(random.map(|&(_, inside)| inside));
     Ok(if is_false {
         Settled::NoSolution
     } else {
@@ -70,7 +72,7 @@ pub(crate) fn settle(model: &Model, request: Request) -> Result<Settled, Invalid
 }
 
 /// Panics unless there is one value per variable, each known value fits its variable,
-/// and there is one flag per constraint.
+/// and there is one flag per block.
 fn check(model: &Model, request: Request) {
     let variables = model.variables();
     assert_eq!(
@@ -86,7 +88,7 @@ fn check(model: &Model, request: Request) {
     }
     assert_eq!(
         request.enabled.len(),
-        model.constraints().count(),
+        model.blocks(),
         "wrong number of enable flags"
     );
 }

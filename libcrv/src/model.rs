@@ -19,6 +19,13 @@ use crate::width::Width;
 pub struct Expr(u32);
 
 impl Expr {
+    /// The number of the expression, from 0 in the order the expressions were made,
+    /// for a caller that keeps expressions as integers.
+    /// [`ModelBuilder::expression`] is the inverse.
+    pub fn number(self) -> u32 {
+        self.0
+    }
+
     /// The number of the expression, from 0. An operand has a smaller number than
     /// the expressions that use it.
     pub(crate) fn index(self) -> usize {
@@ -46,6 +53,19 @@ impl Variable {
     }
 }
 
+/// A group of constraints that a call enables or disables together, as
+/// `constraint_mode` does with a constraint block (18.9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BlockId(usize);
+
+impl BlockId {
+    /// The number of the block, from 0 in the order the blocks were made.
+    /// [`ModelBuilder::block_id`] is the inverse.
+    pub fn index(self) -> usize {
+        self.0
+    }
+}
+
 /// A constraint of a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ConstraintId(usize);
@@ -57,15 +77,33 @@ impl ConstraintId {
     }
 }
 
-/// An operator with one operand. Each is described at the [`ModelBuilder`] method of
-/// the same name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum UnaryOperator {
-    Not,
-    ZeroExtend,
-    SignExtend,
-    Truncate,
-    CountOnes,
+/// Defines an operator enum together with the list of its variants, so that the list
+/// is complete.
+macro_rules! operators {
+    ($(#[$attribute:meta])* $name:ident { $($variant:ident,)* }) => {
+        $(#[$attribute])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub(crate) enum $name {
+            $($variant,)*
+        }
+
+        impl $name {
+            /// Every operator, each at the position `operator as usize`.
+            pub(crate) const ALL: &[$name] = &[$($name::$variant,)*];
+        }
+    };
+}
+
+operators! {
+    /// An operator with one operand. Each is described at the [`ModelBuilder`] method
+    /// of the same name.
+    UnaryOperator {
+        Not,
+        ZeroExtend,
+        SignExtend,
+        Truncate,
+        CountOnes,
+    }
 }
 
 impl UnaryOperator {
@@ -82,28 +120,29 @@ impl UnaryOperator {
     }
 }
 
-/// An operator with two operands. Each is described at the [`ModelBuilder`] method of
-/// the same name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum BinaryOperator {
-    Subtract,
-    Multiply,
-    DivideUnsigned,
-    RemainderUnsigned,
-    DivideSigned,
-    RemainderSigned,
-    And,
-    Or,
-    Xor,
-    ShiftLeft,
-    ShiftRight,
-    ShiftRightSigned,
-    Concat,
-    Equal,
-    Less,
-    LessSigned,
-    LogicalAnd,
-    LogicalOr,
+operators! {
+    /// An operator with two operands. Each is described at the [`ModelBuilder`] method
+    /// of the same name.
+    BinaryOperator {
+        Subtract,
+        Multiply,
+        DivideUnsigned,
+        RemainderUnsigned,
+        DivideSigned,
+        RemainderSigned,
+        And,
+        Or,
+        Xor,
+        ShiftLeft,
+        ShiftRight,
+        ShiftRightSigned,
+        Concat,
+        Equal,
+        Less,
+        LessSigned,
+        LogicalAnd,
+        LogicalOr,
+    }
 }
 
 impl BinaryOperator {
@@ -247,10 +286,12 @@ pub struct Model {
     /// Each node with its width, operands before the nodes that use them.
     nodes: Vec<(Node, Width)>,
     variables: Vec<Expr>,
-    /// For each variable made with [`ModelBuilder::variable_in`], the Boolean that
-    /// says whether it has one of its values.
-    declared: Vec<Option<Expr>>,
-    constraints: Vec<Expr>,
+    /// The number of each variable made with [`ModelBuilder::variable_in`] and the
+    /// Boolean that says whether it has one of its values, ascending.
+    declared: Vec<(usize, Expr)>,
+    constraints: Vec<(Expr, BlockId)>,
+    /// The number of blocks.
+    blocks: usize,
 }
 
 impl Model {
@@ -275,11 +316,11 @@ impl Model {
         &self.variables
     }
 
-    /// The constraint that the variable with this number is subject to while it is
-    /// random, if it was made with [`ModelBuilder::variable_in`]. It is not among the
+    /// The Booleans that hold while a variable is random, each with the number of the
+    /// variable, in the order of the variables. They are not among the
     /// [`constraints`](Self::constraints).
-    pub(crate) fn declared(&self, number: usize) -> Option<Expr> {
-        self.declared[number]
+    pub(crate) fn declared(&self) -> &[(usize, Expr)] {
+        &self.declared
     }
 
     /// The expression with this [`Expr::index`], which the model has to have.
@@ -292,7 +333,17 @@ impl Model {
     /// The constraints, in the order they were made.
     pub(crate) fn constraints(&self) -> impl Iterator<Item = (ConstraintId, Expr)> {
         let constraints = self.constraints.iter().enumerate();
-        constraints.map(|(number, &expr)| (ConstraintId(number), expr))
+        constraints.map(|(number, &(expr, _))| (ConstraintId(number), expr))
+    }
+
+    /// The block of a constraint.
+    pub(crate) fn block(&self, constraint: ConstraintId) -> BlockId {
+        self.constraints[constraint.0].1
+    }
+
+    /// The number of blocks.
+    pub(crate) fn blocks(&self) -> usize {
+        self.blocks
     }
 
     /// Whether every constraint holds, that is, is defined and 1, for these values of
@@ -318,7 +369,7 @@ impl Model {
         }
         self.constraints
             .iter()
-            .all(|expr| results[expr.index()] == Some(1))
+            .all(|(expr, _)| results[expr.index()] == Some(1))
     }
 }
 
@@ -336,8 +387,8 @@ impl Model {
 /// Unless a method says otherwise, its operands have the same width, the logical
 /// operators take Booleans and the amount of a shift has any width. A wrong operand is
 /// a mistake of the caller, so the method given one panics: an operand of a wrong
-/// width, a constant that does not fit, or an [`Expr`] of another builder that is out
-/// of range here.
+/// width, a constant that does not fit, or an [`Expr`] or [`BlockId`] of another builder
+/// that is out of range here.
 ///
 /// A division or remainder by 0 and a [`table`](Self::table) index past the end are
 /// *undefined*: the LRM makes them evaluation errors in a constraint (11.4.3, 18.3,
@@ -365,7 +416,6 @@ impl ModelBuilder {
         let number = self.model.variables.len();
         let expr = self.push(Node::Variable(number), width);
         self.model.variables.push(expr);
-        self.model.declared.push(None);
         Variable { number, expr }
     }
 
@@ -387,8 +437,26 @@ impl ModelBuilder {
         let variable = self.variable(width);
         let value = variable.expr;
         let inside = self.push(Node::Inside { value, ranges }, Width::BOOLEAN);
-        self.model.declared[variable.number] = Some(inside);
+        self.model.declared.push((variable.number, inside));
         variable
+    }
+
+    /// Declares that the variable with this number has only the values for which
+    /// `inside` holds while it is random. `false`, and nothing is declared, unless
+    /// `inside` is a nonempty membership of that variable and the variables come in
+    /// ascending order.
+    pub(crate) fn declare(&mut self, number: usize, inside: Expr) -> bool {
+        let Some(&variable) = self.model.variables.get(number) else {
+            return false;
+        };
+        let last = self.model.declared.last();
+        let fits = last.is_none_or(|&(last, _)| last < number)
+            && matches!(self.model.node(inside), Node::Inside { value, ranges }
+                if *value == variable && !ranges.is_empty());
+        if fits {
+            self.model.declared.push((number, inside));
+        }
+        fits
     }
 
     /// The constant `value`, which has to fit `width`.
@@ -409,13 +477,79 @@ impl ModelBuilder {
         self.model.width(expr)
     }
 
-    /// Requires `expr`, a Boolean, to hold.
+    /// The expression with this [`Expr::number`], or `None` if the builder has none.
+    pub fn expression(&self, number: u32) -> Option<Expr> {
+        let count = self.model.nodes.len();
+        ((number as usize) < count).then_some(Expr(number))
+    }
+
+    /// The model as far as it is made.
+    pub(crate) fn model(&self) -> &Model {
+        &self.model
+    }
+
+    /// The expression that the method for `node` makes with `width`. The operands of
+    /// `node` have to be expressions of this builder; a variable is a new one.
+    pub(crate) fn rebuild(&mut self, node: &Node, width: Width) -> Expr {
+        use BinaryOperator::*;
+        use UnaryOperator::*;
+        match *node {
+            Node::Variable(_) => self.variable(width).expr,
+            Node::Constant(value) => self.constant(width, value),
+            Node::Unary { operator, operand } => match operator {
+                Not => self.not(operand),
+                CountOnes => self.count_ones(operand, width),
+                ZeroExtend | SignExtend | Truncate => self.resize(operator, operand, width),
+            },
+            Node::Binary {
+                operator,
+                left,
+                right,
+            } => match operator {
+                ShiftLeft | ShiftRight | ShiftRightSigned => self.shift(operator, left, right),
+                Concat => self.concat(left, right),
+                _ => self.apply(operator, left, right),
+            },
+            Node::Select {
+                condition,
+                then,
+                otherwise,
+            } => self.select(condition, then, otherwise),
+            Node::Inside { value, ref ranges } => {
+                let ranges = ranges.iter().map(|range| range.low..=range.high);
+                self.inside(value, &ranges.collect::<Vec<_>>())
+            }
+            Node::Table { index, ref entries } => self.table(index, width, entries),
+            Node::Unique(ref operands) => self.unique(operands),
+            Node::Sum(ref operands) => self.sum(width, operands),
+        }
+    }
+
+    /// A new block without constraints.
+    pub fn block(&mut self) -> BlockId {
+        self.model.blocks += 1;
+        BlockId(self.model.blocks - 1)
+    }
+
+    /// Adds `count` blocks without constraints.
+    pub(crate) fn add_blocks(&mut self, count: usize) {
+        self.model.blocks += count;
+    }
+
+    /// The block with this [`BlockId::index`], or `None` if the builder has none.
+    pub fn block_id(&self, number: u32) -> Option<BlockId> {
+        let number = number as usize;
+        (number < self.model.blocks).then_some(BlockId(number))
+    }
+
+    /// Requires `expr`, a Boolean, to hold while `block` is enabled.
     ///
-    /// Panics if it is not one.
+    /// Panics if it is not one or the builder does not have the block.
     #[track_caller]
-    pub fn constraint(&mut self, expr: Expr) -> ConstraintId {
+    pub fn constraint(&mut self, block: BlockId, expr: Expr) -> ConstraintId {
+        assert!(block.0 < self.model.blocks, "a block of another builder");
         self.require("constraint", 0, expr, Width::BOOLEAN);
-        self.model.constraints.push(expr);
+        self.model.constraints.push((expr, block));
         ConstraintId(self.model.constraints.len() - 1)
     }
 

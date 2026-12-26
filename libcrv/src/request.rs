@@ -25,7 +25,7 @@ pub enum Value {
 pub struct Request<'a> {
     /// One per variable, in the order the variables were made.
     pub values: &'a [Value],
-    /// One per constraint, in the order of [`ConstraintId::index`](crate::ConstraintId::index):
-    /// whether it is in force (18.9).
+    /// One per block, in the order of [`BlockId::index`](crate::BlockId::index):
+    /// whether its constraints are in force (18.9).
     pub enabled: &'a [bool],
 }

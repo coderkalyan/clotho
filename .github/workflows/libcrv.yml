@@ -21,5 +21,7 @@ jobs:
       # Installs the toolchain pinned in libcrv/rust-toolchain.toml.
       - run: rustup toolchain install
       - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      # The C header and the C++ wrapper, with g++ and clang++, with and without ASan.
+      - run: c/tests/run.sh g++ clang++

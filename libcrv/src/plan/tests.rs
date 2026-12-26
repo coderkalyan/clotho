@@ -10,7 +10,7 @@ use super::*;
 use crate::model::{Model, ModelBuilder};
 use crate::narrow::{Group, Narrowed, Work};
 use crate::random::{Choose, Uniform};
-use crate::reference::{Problem, group_solutions};
+use crate::reference::{Problem, group_solutions, require};
 use crate::request::{Request, Value};
 use crate::rules::Domain;
 use crate::set::Set;
@@ -233,8 +233,8 @@ fn a_try_writes_undefined_constants() {
     let five = m.constant(width, 5);
     let is_five = m.equal(chosen, five);
     let either = m.logical_or(c, is_five);
-    m.constraint(divisor_is_zero);
-    m.constraint(either);
+    require(&mut m, divisor_is_zero);
+    require(&mut m, either);
     let model = m.finish();
     let request = Request {
         values: &[Value::Random; 5],
@@ -341,11 +341,11 @@ fn several_lists_on_one_variable_never_miss() {
     let mut m = ModelBuilder::new();
     let x = m.variable_in(width, &singles(&values)).expr();
     let first = m.inside(x, &singles(&even));
-    m.constraint(first);
+    require(&mut m, first);
     // Ranges around every third label.
     let third: Vec<_> = values.iter().step_by(3).map(|&v| v..=v + 1).collect();
     let second = m.inside(x, &third);
-    m.constraint(second);
+    require(&mut m, second);
     let expected: Vec<u64> = values.iter().copied().step_by(6).collect();
     check_listed(&m.finish(), 2, &expected);
 }
@@ -361,7 +361,7 @@ fn a_long_list_is_restricted_to_the_narrowed_values() {
     let one = m.constant(width, 1);
     let low = m.and(x, one);
     let odd = m.equal(low, one);
-    m.constraint(odd);
+    require(&mut m, odd);
     let expected: Vec<u64> = values.iter().copied().filter(|v| v % 2 == 1).collect();
     check_listed(&m.finish(), 1, &expected);
 }
@@ -391,7 +391,7 @@ fn check_bytes(listed: usize, variables: usize, constrain: Constrain, solutions:
         .collect();
     let constraints = constrain(&mut m, &x);
     for &constraint in &constraints {
-        m.constraint(constraint);
+        require(&mut m, constraint);
     }
     let model = m.finish();
     let values = vec![Value::Random; variables];
@@ -495,7 +495,7 @@ fn check_small(width: u32, variables: usize, constrain: Constrain) -> (usize, us
     let x: Vec<Expr> = (0..variables).map(|_| m.variable(width).expr()).collect();
     let constraints = constrain(&mut m, &x);
     for &constraint in &constraints {
-        m.constraint(constraint);
+        require(&mut m, constraint);
     }
     let model = m.finish();
     let values = vec![Value::Random; variables];
@@ -822,7 +822,8 @@ fn plan_of(widths: &[u32], constrain: Constrain) -> Plan {
         .collect();
     let constraints = constrain(&mut m, &x);
     for &constraint in &constraints {
-        m.constraint(constraint);
+        let block = m.block();
+        m.constraint(block, constraint);
     }
     let model = m.finish();
     let request = Request {
@@ -899,7 +900,7 @@ fn a_sum_with_more_ways_than_a_number_holds_is_cut() {
     let sum = total(&mut m, &x, 40);
     let k = number(&mut m, sum, 1000);
     let equal = m.equal(sum, k);
-    m.constraint(equal);
+    require(&mut m, equal);
     let model = m.finish();
     let request = Request {
         values: &[Value::Random; 20],
@@ -1007,7 +1008,7 @@ fn two_states_share_a_buffer() {
     let [x, a, b] = [(); 3].map(|()| m.variable(width).expr());
     let sum = m.add(x, a);
     let equal = m.equal(sum, b);
-    m.constraint(equal);
+    require(&mut m, equal);
     let model = m.finish();
     let request = Request {
         values: &[Value::Random; 3],
@@ -1076,8 +1077,8 @@ fn the_exact_check_finds_faults() {
     let [a, b, c] = [(); 3].map(|()| m.variable(width).expr());
     let first = m.less(a, b);
     let second = m.less(b, c);
-    m.constraint(first);
-    m.constraint(second);
+    require(&mut m, first);
+    require(&mut m, second);
     let model = m.finish();
     let request = Request {
         values: &[Value::Random; 3],
