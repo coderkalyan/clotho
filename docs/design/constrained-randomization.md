@@ -135,7 +135,10 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   fault or an x or z bit there leaves it without a value, which the solver treats
   as an evaluation error (18.5.12). `&&`, `||`, `!`, `->`, `<->` and `?:` are
   nodes of the model wherever they stand, because they decide which errors are
-  hidden.
+  hidden. A constraint `a -> C` or `if (a) C else D` is the same nodes over the
+  bodies: a false guard leaves its body out (LRM 18.5.5, 18.5.6). An `inside` over a
+  random variable is one node: its constant members and ranges make one `inside` of the
+  solver, and its other members are equalities and comparisons (LRM 11.4.13).
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
   out) is a state value in the solve (18.8, 18.11).
 - A constraint form that is not supported is a compile error at its construct
@@ -195,9 +198,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 ## Refusal surface
 
 A constraint form that the solver does not support is refused at its construct by
-`unsupported`: `inside`, `->` and `if`/`else` constraints, `foreach`, `unique`,
-`dist`, `soft`, `disable soft`, `solve … before`, `**`, tolerance ranges, array
-reductions, random array elements, random indexes, `randc` and `static rand`
+`unsupported`: `foreach`, `unique`, `dist`, `soft`, `disable soft`, `solve … before`, `**`,
+tolerance ranges, `inside` over an array, a string or a real, array reductions, random array
+elements, random indexes, `randc` and `static rand`
 variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own, and `constraint_mode()` and inline
 `with` constraints. A function call is refused too, except a cast (LRM 6.24.1)

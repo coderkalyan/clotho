@@ -750,9 +750,24 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("x dist {1 := 1, 2 := 2};", "dist constraints are not supported", "E0405");
     refused("solve x before y; x < y;", "solve ... before is not supported", "E0405");
     refused("disable soft x;", "disable soft is not supported", "E0405");
-    refused("x inside {1, 2};", "inside in a constraint is not supported", "E0405");
-    refused("x -> y == 1;", "-> constraints are not supported", "E0405");
-    refused("if (x == 1) y == 2;", "if and else constraints are not supported", "E0405");
+    refused("x inside {st};", "inside over an array, string or real is not supported in a constraint", "E0405");
+    refused(
+      "(x inside {st}) || y == 1;", "inside over an array, string or real is not supported in a constraint", "E0405");
+    refused(
+      "if (x inside {st}) y == 1;", "inside over an array, string or real is not supported in a constraint", "E0405");
+    refused("y inside {[0 : (x inside {st})]};",
+            "inside over an array, string or real is not supported in a constraint",
+            "E0405");
+    refused(
+      "x == 1 -> x inside {st};", "inside over an array, string or real is not supported in a constraint", "E0405");
+    refused("if (x == 1) x inside {st}; else y == 2;",
+            "inside over an array, string or real is not supported in a constraint",
+            "E0405");
+    refused("x inside {[4 +/- 1]};", "a tolerance range in a constraint is not supported", "E0405");
+    refused("(x inside {[4 +/- 1]}) == 1;", "a tolerance range in a constraint is not supported", "E0405");
+    refused("y inside {[0 : (x inside {[4 +/- 1]})]};", "a tolerance range in a constraint is not supported", "E0405");
+    refused(
+      "if (x == 1) x inside {[4 +/- 1]}; else y == 2;", "a tolerance range in a constraint is not supported", "E0405");
     refused("foreach (a[i]) a[i] < 4;", "foreach constraints are not supported", "E0405");
     refused("unique { x, y };", "unique constraints are not supported", "E0405");
     refused("x == (y ** 2);", "** in a constraint is not supported", "E0406");

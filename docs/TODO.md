@@ -351,8 +351,8 @@ milestones its shapes fall in:
 
 - [~] **Constraint solver and the random-variable model** (18; M4) — a random variable is a
   whole integral property with one mode bit.
-  - [ ] **Constraint blocks** — `inside`, `->`, `if`/`else`, `foreach`, `unique`, `dist`, `soft`,
-    `disable soft`, `solve … before`, `**`, tolerance ranges and function calls.
+  - [ ] **Constraint blocks** — `foreach`, `unique`, `dist`, `soft`, `disable soft`,
+    `solve … before`, `**`, `inside` over an array, tolerance ranges and function calls.
   - [ ] **Random variables in constraints** — array reductions, random array elements and random
     indexes, `randc` and `static rand` variables, variables wider than 64 bits, and reads of a
     `rand` variable through a handle.

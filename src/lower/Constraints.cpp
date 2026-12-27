@@ -383,8 +383,34 @@ private:
           });
         e.visit(scan);
         // Folding an expression with a constant error would hide the error: such an expression is left to
-        // the call, where each node that has the error fails the input.
-        return selects || holds_constant_error(e) ? slang::ConstantValue() : fold(e);
+        // the call, where each node that has the error fails the input. So is one with a member that does
+        // not fold (see holds_open_member).
+        return selects || holds_constant_error(e) || holds_open_member(e) ? slang::ConstantValue() : fold(e);
+    }
+
+    // slang folds `inside` to its first match and does not evaluate the members after it, so `1 inside {1, s}`
+    // folds to 1 whatever `s` holds. `inside` does not discard an error (LRM 18.5.12), so an expression with
+    // a member that does not fold is not constant.
+    bool holds_open_member(const Expression& e) {
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor([&](auto& v, const slang::ast::InsideExpression& n) {
+            for (const Expression* m : n.rangeList()) {
+                if (m->kind == ExpressionKind::ValueRange) {
+                    const auto& vr = m->as<slang::ast::ValueRangeExpression>();
+                    found |= open_bound(vr.left()) || open_bound(vr.right());
+                } else {
+                    found |= !fold(*m);
+                }
+            }
+            v.visitDefault(n);
+        });
+        e.visit(scan);
+        return found;
+    }
+
+    // A bound of a range that does not fold. A `$` bound is no expression to fold.
+    bool open_bound(const Expression& b) {
+        return !Lowerer::is_unbounded_bound(b) && !fold(b);
     }
 
     // Whether `e` holds an evaluation error that is constant (LRM 18.3, 18.5.12): a node that folds to an
@@ -621,8 +647,34 @@ private:
               }
               v.visitDefault(n);
           },
-          [&](auto&, const slang::ast::InsideExpression& n) {
-              refuse(E(405), n, "inside in a constraint is not supported");
+          [&](auto& v, const slang::ast::InsideExpression& n) {
+              // A random `inside` is translated only over integral values and plain ranges (LRM 11.4.13).
+              // An unpacked array, a string or a real set is lowered with control flow, which a constraint
+              // does not translate, and a tolerance range is not solved. An `inside` that reads no random
+              // variable is an input, computed by ordinary code, so its set is not checked here.
+              if (reads_random(n)) {
+                  const auto integral = [](const Expression& x) {
+                      return x.kind == ExpressionKind::UnboundedLiteral || x.type->isIntegral();
+                  };
+                  if (!n.left().type->isIntegral()) {
+                      refuse(E(405), n, "inside over an array, string or real is not supported in a constraint");
+                  }
+                  for (const Expression* m : n.rangeList()) {
+                      if (m->kind == ExpressionKind::ValueRange) {
+                          const auto& vr = m->as<slang::ast::ValueRangeExpression>();
+                          if (vr.rangeKind != slang::ast::ValueRangeKind::Simple) {
+                              refuse(E(405), n, "a tolerance range in a constraint is not supported");
+                          }
+                          if (!integral(vr.left()) || !integral(vr.right())) {
+                              refuse(
+                                E(405), n, "inside over an array, string or real is not supported in a constraint");
+                          }
+                      } else if (!m->type->isIntegral()) {
+                          refuse(E(405), n, "inside over an array, string or real is not supported in a constraint");
+                      }
+                  }
+              }
+              v.visitDefault(n);
           },
           [&](auto&, const slang::ast::DistExpression& n) { refuse(E(405), n, "dist constraints are not supported"); },
           [&](auto& v, const slang::ast::ElementSelectExpression& n) {
@@ -935,6 +987,10 @@ private:
                 }
                 return whole;
             }
+            case T::InsideSet: {
+                const auto info = scratch->extra_data<ir::InsideSetInfo>(payload.op_extra.extra);
+                return node(inside(sub(payload.op_extra.op), info, at));
+            }
             case T::ZExt:
             case T::SExt:
             case T::Trunc:
@@ -1064,29 +1120,103 @@ private:
         return model_.table(model_.logical_not(defined), width, zero);
     }
 
+    // `value inside {...}` (LRM 11.4.13). The constant members and the ranges of constant bounds make one
+    // `inside` of the model, which the solver draws from. Any other member is an equality, and any other
+    // range two comparisons, signed when the operand is (`ranges_signed`). A range whose start is above its
+    // end is empty, and the model's `inside` holds nothing in it.
+    crv::Expr inside(const Term& value, const ir::InsideSetInfo& info, const Expression& at) {
+        const bool signed_order = info.ranges_signed != 0;
+        const auto number       = [&](uint64_t bits) {
+            const bool negative = ((bits >> (value.width - 1)) & 1) != 0;
+            return static_cast<int64_t>(negative ? bits | ~mask(value.width) : bits);
+        };
+        std::vector<crv::Range>       ranges;
+        std::vector<crv::SignedRange> signed_ranges;
+        // The tests that are not ranges of constants, or-ed.
+        std::optional<crv::Expr> any;
+        const auto               either     = [&](crv::Expr test) { any = any ? model_.logical_or(*any, test) : test; };
+        const auto               less_equal = [&](crv::Expr a, crv::Expr b) {
+            return signed_order ? model_.less_equal_signed(a, b) : model_.less_equal(a, b);
+        };
+        const auto constant_range = [&](uint64_t low, uint64_t high) {
+            if (signed_order) {
+                signed_ranges.push_back({ number(low), number(high) });
+            } else {
+                ranges.push_back({ low, high });
+            }
+        };
+        for (const ir::Index member : scratch->run(info.values)) {
+            const Term x = translate(member, at);
+            if (x.known) {
+                constant_range(*x.known, *x.known);
+            } else {
+                either(model_.equal(value.expr, x.expr));
+            }
+        }
+        const std::span<const ir::Index> bounds = scratch->run(info.ranges);
+        for (size_t k = 0; k + 1 < bounds.size(); k += 2) {
+            const Term low  = translate(bounds[k], at);
+            const Term high = translate(bounds[k + 1], at);
+            if (low.known && high.known) {
+                constant_range(*low.known, *high.known);
+            } else {
+                either(model_.logical_and(less_equal(low.expr, value.expr), less_equal(value.expr, high.expr)));
+            }
+        }
+        if (!ranges.empty()) {
+            either(model_.inside(value.expr, ranges));
+        }
+        if (!signed_ranges.empty()) {
+            either(model_.inside_signed(value.expr, signed_ranges));
+        }
+        return any ? *any : model_.constant(1, 0);
+    }
+
     // The items of a block, each a constraint of the model.
     void top(const slang::ast::Constraint& c) {
+        if (c.kind == slang::ast::ConstraintKind::List) {
+            for (const slang::ast::Constraint* item : c.as<slang::ast::ConstraintList>().list) {
+                top(*item);
+            }
+            return;
+        }
+        (void)model_.constraint(block_, holds(c));
+        constraints_.emplace_back(to_source_span(range_of(c)), block_name_);
+    }
+
+    // Whether the constraint `c` holds (LRM 18.5). An implication and an if-else are guards: a false guard
+    // leaves its body out, so the body restricts nothing (LRM 18.5.5, 18.5.6). The guard is a node of the
+    // model, so an evaluation error in it is an error of the whole constraint (LRM 18.5.12).
+    crv::Expr holds(const slang::ast::Constraint& c) {
         using slang::ast::ConstraintKind;
         switch (c.kind) {
-            case ConstraintKind::List:
+            case ConstraintKind::List: {
+                std::optional<crv::Expr> all;
                 for (const slang::ast::Constraint* item : c.as<slang::ast::ConstraintList>().list) {
-                    top(*item);
+                    const crv::Expr h = holds(*item);
+                    all               = all ? model_.logical_and(*all, h) : h;
                 }
-                return;
+                return all ? *all : model_.constant(1, 1);
+            }
             case ConstraintKind::Expression: {
                 const auto& item = c.as<slang::ast::ExpressionConstraint>();
                 if (item.isSoft) {
                     refuse_range(E(405), range_of(c), "soft constraints are not supported");
                 }
-                const crv::Expr condition = predicate(item.expr);
-                (void)model_.constraint(block_, condition);
-                constraints_.emplace_back(to_source_span(range_of(c)), block_name_);
-                return;
+                return predicate(item.expr);
             }
-            case ConstraintKind::Implication:
-                refuse_range(E(405), range_of(c), "-> constraints are not supported");
-            case ConstraintKind::Conditional:
-                refuse_range(E(405), range_of(c), "if and else constraints are not supported");
+            case ConstraintKind::Implication: {
+                const auto&     item = c.as<slang::ast::ImplicationConstraint>();
+                const crv::Expr when = predicate(item.predicate);
+                return model_.implies(when, holds(item.body));
+            }
+            case ConstraintKind::Conditional: {
+                const auto&     item = c.as<slang::ast::ConditionalConstraint>();
+                const crv::Expr when = predicate(item.predicate);
+                const crv::Expr then = holds(item.ifBody);
+                return item.elseBody != nullptr ? model_.select(when, then, holds(*item.elseBody))
+                                                : model_.implies(when, then);
+            }
             case ConstraintKind::Uniqueness:
                 refuse_range(E(405), range_of(c), "unique constraints are not supported");
             case ConstraintKind::Foreach:
