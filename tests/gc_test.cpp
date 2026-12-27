@@ -669,7 +669,7 @@ TEST_CASE("gc: an object reachable only through a ref into a class property surv
 // not the `automatic` keyword: declare_local gives every procedural local static,
 // signal-like storage (lower/Types.cpp), and a process has no frame at all --
 // "frame_slots_.clear(); // a process has no frame; deinit sees only temps"
-// (ir/llvm/Subroutines.cpp, lower_group). So a container declared in an `always` block is a
+// (ir/llvm/ProcessBodies.cpp, lower_group). So a container declared in an `always` block is a
 // SignalSlot in the first row, and only a task's or function's locals, which do get
 // real frame slots (build_frame_layout, ir/llvm/Subroutines.cpp), take the
 // second.
