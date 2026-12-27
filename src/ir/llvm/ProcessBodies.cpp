@@ -278,9 +278,10 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
         rng_slot_ = design_.sym(design_.rng_global_);
     }
     // LRM 9.7.
-    pcb_ = design_.design_uses_process_ ? proc_pcb_slot(proc_index) : nullptr;
+    pcb_           = design_.design_uses_process_ ? proc_pcb_slot(proc_index) : nullptr;
+    completes_pcb_ = true;
     emit_proc_publish_rng();
-    emit_pcb_acts_link();
+    open_activation();
     // LRM 24.7. pcb->acts is linked after the initial suspend, so a queued program initial has no activation.
     if (in_program_body_) {
         emit_kill_check();
@@ -349,12 +350,7 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
 
     b_.CreateBr(coro().exit_bb);
     b_.SetInsertPoint(coro().exit_bb);
-    release_body_values();
-    // Off the thread's activation list: the frame is freed, and the control block outlives it.
-    emit_pcb_acts_unlink();
-    emit_fork_record_abandon();
-    // LRM 9.7.
-    emit_proc_complete();
+    close_activation();
     close_coroutine();
     return fn_;
 }

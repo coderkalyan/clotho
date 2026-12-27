@@ -521,8 +521,11 @@ void BodyEmitter::lower_task(FunctionId id) {
         b_.CreateStore(init, gen_slot_);
     }
     // And, for a task some `disable` names, this activation's list node.
-    coro().disable_node =
-      f.disable_target != kNoDisableTarget ? entry_alloca(design_.disable_node_ty(), "disable_node") : nullptr;
+    assert((f.disable_target == kNoDisableTarget || !f.is_fork_child) && (f.fork_targets.empty() || f.is_fork_child) &&
+           "a `disable` target is a called task, and only a fork branch joins the lists around a fork");
+    if (f.disable_target != kNoDisableTarget) {
+        coro().disable_nodes.emplace_back(f.disable_target, entry_alloca(design_.disable_node_ty(), "disable_node"));
+    }
     // The RNG (LRM 18.13). A fork child or runtime-ramped body seeds its own state
     // from one draw (LRM 18.14.1), since it can outlive the ramp.
     if (design_.queries_->fn_owns_rng(id)) {
@@ -537,7 +540,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     // does an assertion action block, and the block it gets is that of the property's process,
     // which has finished by the time the action runs (#623).
     const bool postponed   = run == DesignQueries::BodyRun::Postponed;
-    const bool own_process = f.is_fork_child || postponed;
+    completes_pcb_         = f.is_fork_child || postponed;
     if (design_.design_uses_process_) {
         llvm::Value* caller = fn_->getArg(sig_->process);
         if (postponed) {
@@ -551,8 +554,8 @@ void BodyEmitter::lower_task(FunctionId id) {
                 rng_slot_ = copy;
             }
         }
-        pcb_ = own_process ? b_.CreateCall(RUNTIME_FN(rt_proc_alloc), { caller }) : caller;
-        if (own_process) {
+        pcb_ = completes_pcb_ ? b_.CreateCall(RUNTIME_FN(rt_proc_alloc), { caller }) : caller;
+        if (completes_pcb_) {
             emit_proc_publish_rng();
         }
     }
@@ -564,7 +567,7 @@ void BodyEmitter::lower_task(FunctionId id) {
         for (const uint32_t target : f.fork_targets) {
             llvm::Value* node = entry_alloca(design_.disable_node_ty(), "fork_node");
             emit_disable_link(target, node, spawn_sched, /*ends_thread=*/true);
-            coro().fork_disable_nodes.emplace_back(target, node);
+            coro().disable_nodes.emplace_back(target, node);
         }
     }
 
@@ -576,23 +579,19 @@ void BodyEmitter::lower_task(FunctionId id) {
     coro().exit_bb    = epilogue_bb;
 
     open_frame();
-    // LRM 9.6.2.
-    if (f.disable_target != kNoDisableTarget) {
-        emit_disable_link(f.disable_target, coro().disable_node, nullptr, f.is_fork_child);
-    }
-    emit_pcb_acts_link();
+    open_activation();
     // A fork child or a runtime-ramped body is its own thread: publish its generation.
     if (gen_slot_ != nullptr && run != DesignQueries::BodyRun::Called) {
         store_gen(b_.CreateLoad(raw_ptr_ty(), gen_slot_));
     }
-    if (!coro().fork_disable_nodes.empty()) {
+    if (f.is_fork_child && !coro().disable_nodes.empty()) {
         // The body is starting: publish the real scheduled flag in place of the one the
         // ramp held at 1 ...
-        for (const auto& [target, node] : coro().fork_disable_nodes) {
+        for (const auto& [target, node] : coro().disable_nodes) {
             b_.CreateStore(sched_ptr_, b_.CreateStructGEP(design_.disable_node_ty(), node, 4));
         }
         // Exit immediately if disabled while queued, before any other poll runs.
-        for (const auto& [target, node] : coro().fork_disable_nodes) {
+        for (const auto& [target, node] : coro().disable_nodes) {
             auto*        alive = llvm::BasicBlock::Create(ctx_, "fork.child.enabled", fn_);
             llvm::Value* mark  = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), node, 5));
             b_.CreateCondBr(b_.CreateICmpNE(mark, b_.getInt32(0)), epilogue_bb, alive);
@@ -608,18 +607,17 @@ void BodyEmitter::lower_task(FunctionId id) {
 
     // Epilogue: copy output / inout formals back, then resume the caller.
     b_.SetInsertPoint(epilogue_bb);
-    // Off every list this child joined in its ramp, before anything can wake it.
-    for (const auto& [target, node] : coro().fork_disable_nodes) {
-        emit_disable_unlink(target, node);
-    }
-    if (f.disable_target != kNoDisableTarget) {
-        emit_disable_unlink(f.disable_target, coro().disable_node);
+    close_activation([&] {
+        if (f.disable_target == kNoDisableTarget) {
+            emit_copyout();
+            return;
+        }
         // LRM 9.6.2. Skip copy-out on abort; still resume the caller.
         auto* skip = llvm::BasicBlock::Create(ctx_, "task.copyout.skip", fn_);
         auto* copy = llvm::BasicBlock::Create(ctx_, "task.copyout", fn_);
-        llvm::Value* aborted =
-          b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), coro().disable_node, 5));
-        if (design_.design_uses_status_ && pcb_ != nullptr && !f.is_fork_child) {
+        llvm::Value* aborted = b_.CreateLoad(
+          b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), coro().disable_nodes.front().second, 5));
+        if (design_.design_uses_status_ && pcb_ != nullptr) {
             // Tell a fork branch that is directly this task (emit_proc_disable_kill) whether a
             // `disable` ended the activation: its thread was then terminated, not finished.
             llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
@@ -635,22 +633,7 @@ void BodyEmitter::lower_task(FunctionId id) {
         emit_copyout();
         b_.CreateBr(skip);
         b_.SetInsertPoint(skip);
-    } else {
-        emit_copyout();
-    }
-    release_body_values(); // string locals + temps die with the call
-    // Off the thread's activation stack before the frame goes away: a `kill`
-    // walking it must never reach a dead frame.
-    emit_pcb_acts_unlink();
-    emit_fork_record_abandon();
-    if (f.is_fork_child) {
-        // A fork child is a thread (LRM 9.7): publish FINISHED, wake `await`ers and a
-        // parent in `wait fork`. A `disable`-ended one is KILLED.
-        emit_proc_disable_kill();
-    }
-    if (own_process) {
-        emit_proc_complete();
-    }
+    });
     auto* const  null   = llvm::ConstantPointerNull::get(ptr_ty);
     llvm::Value* rec    = fn_->getArg(sig_->caller);
     auto*        has_bb = llvm::BasicBlock::Create(ctx_, "task.wake", fn_);
