@@ -945,4 +945,72 @@ Plane BodyEmitter::dpi_c_to_plane(DpiCType t, llvm::Value* r) {
     }
 }
 
+// The native LLVM type of a DPI-C scalar (LRM 35.5.6): the by-value C type
+// each SV scalar maps to. Wider SV types never reach here (frontend-guarded).
+llvm::Type* Emitter::dpi_c_llvm_ty(DpiCType t) {
+    switch (t) {
+        case DpiCType::Void:
+            return b_.getVoidTy();
+        case DpiCType::Byte:
+        case DpiCType::BitScalar:   // svBit
+        case DpiCType::LogicScalar: // svLogic
+            return b_.getInt8Ty();
+        case DpiCType::Shortint:
+            return b_.getInt16Ty();
+        case DpiCType::Int:
+            return b_.getInt32Ty();
+        case DpiCType::Longint:
+            return b_.getInt64Ty();
+        case DpiCType::Real:
+            return b_.getDoubleTy();
+        case DpiCType::Shortreal:
+            return b_.getFloatTy();
+        case DpiCType::Chandle:
+            return raw_ptr_ty(); // void*
+        case DpiCType::String:
+            return raw_ptr_ty(); // char* (input const char* by value; return char*)
+        case DpiCType::BitVec:
+        case DpiCType::LogicVec:
+        case DpiCType::OpenArray:
+            internal_error("internal: DPI vec / open array has no by-value C type");
+    }
+    internal_error("internal: unknown DPI C type");
+}
+
+bool Emitter::is_dpi_vec(DpiCType ct) {
+    return ct == DpiCType::BitVec || ct == DpiCType::LogicVec;
+}
+
+// Declare a DPI-C import (LRM 35) as an external C function. A `pure` import
+// is marked readnone + willreturn + nounwind.
+llvm::Function* Emitter::declare_dpi_import(FunctionId id) {
+    const Function&          f   = mod_.function(id);
+    auto*                    ptr = llvm::PointerType::getUnqual(ctx_);
+    std::vector<llvm::Type*> params;
+    params.reserve(f.dpi_arg_ctypes.size());
+    for (size_t k = 0; k < f.dpi_arg_ctypes.size(); ++k) {
+        const ArgDir   dir = f.arg_dirs.empty() ? ArgDir::In : f.arg_dirs[k];
+        const DpiCType ct  = f.dpi_arg_ctypes[k];
+        const bool by_ptr = is_dpi_vec(ct) || ct == DpiCType::OpenArray || dir != ArgDir::In;
+        params.push_back(by_ptr ? ptr : dpi_c_llvm_ty(ct));
+    }
+    // An import task returns `int` even though the SV task has no return value
+    // (LRM 35.8). The SV side ignores it; reading it is the disable protocol (LRM 35.9).
+    llvm::Type* rty  = f.is_dpi_task ? b_.getInt32Ty() : dpi_c_llvm_ty(f.dpi_ret_ctype);
+    auto* fnty   = llvm::FunctionType::get(rty, params, false);
+    auto  callee = env_->llmod.getOrInsertFunction(f.extern_name, fnty);
+    auto* fn     = llvm::dyn_cast<llvm::Function>(callee.getCallee());
+    if (fn == nullptr) {
+        // A C identifier (LRM 35.5.4) has no '.', which every other symbol declared by now has.
+        internal_error("internal: DPI import '" + f.extern_name + "' takes the name of a variable of the design",
+                       f.span);
+    }
+    if (f.is_pure) {
+        fn->setDoesNotAccessMemory();
+        fn->setWillReturn();
+        fn->setDoesNotThrow();
+    }
+    return fn;
+}
+
 } // namespace clotho::ir::backend
