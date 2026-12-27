@@ -1102,6 +1102,37 @@ refused "random_variables_and_randomize/rand_mode_array" TODO: Inline constraint
 refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: rand_mode() on a subelement, and TODO: Inline constraints
 refused "random_variables_and_randomize/rand_mode_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: Constraint solver and the random-variable model
+refused "constraint_blocks/dangling_else" TODO: Constraint blocks
+refused "constraint_blocks/else_if_overlap" TODO: Constraint blocks
+refused "constraint_blocks/error_in_connective" TODO: Constraint blocks
+refused "constraint_blocks/implication_backward" TODO: Constraint blocks
+refused "constraint_blocks/implication_chain" TODO: Constraint blocks
+refused "constraint_blocks/implication_set" TODO: Constraint blocks
+refused "constraint_blocks/inside_dollar" TODO: Constraint blocks
+refused "constraint_blocks/inside_empty_range" TODO: Constraint blocks
+refused "constraint_blocks/inside_negated" TODO: Constraint blocks
+refused "constraint_blocks/truth_value" TODO: Constraint blocks
+refused "constraint_blocks/uniform_implication" TODO: Constraint blocks
+refused "constraint_blocks/uniform_inside" TODO: Constraint blocks
+refused "constraint_blocks/uniform_repeat" TODO: Constraint blocks
+refused "constraint_blocks/guard_and" TODO: Constraint blocks
+refused "constraint_blocks/guard_or" TODO: Constraint blocks
+refused "constraint_blocks/guard_nested" TODO: Constraint blocks
+refused "constraint_blocks/guard_and_error" TODO: Constraint blocks
+refused "constraint_blocks/guard_or_error" TODO: Constraint blocks
+refused "constraint_blocks/guard_null_handle" TODO: Constraint blocks
+refused "constraint_blocks/extern_forms" TODO: Constraint blocks
+refused "constraint_blocks/inside_state_members" TODO: Constraint blocks
+refused "constraint_blocks/inside_random_bounds" TODO: Constraint blocks
+refused "constraint_blocks/inside_state_error" TODO: Constraint blocks
+refused "constraint_blocks/error_implication_guard" TODO: Constraint blocks
+refused "constraint_blocks/error_guarded_divisor" TODO: Constraint blocks
+refused "constraint_blocks/uniform_guard_five" TODO: Constraint blocks
+refused "constraint_blocks/inside_below_operator" TODO: Constraint blocks
+refused "constraint_blocks/inside_array" TODO: Constraint blocks
+refused "constraint_blocks/inside_absolute_tolerance" TODO: Constraint blocks
+refused "constraint_blocks/inside_relative_tolerance" TODO: Constraint blocks
+refused "constraint_blocks/inside_random_set" TODO: Random variables in constraints
 refused "random_variables_and_randomize/rand_range" TODO: Inline constraints
 refused "random_variables_and_randomize/rand_real" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
 refused "random_variables_and_randomize/rand_spread_dynamic" TODO: Constraint solver and the random-variable model
