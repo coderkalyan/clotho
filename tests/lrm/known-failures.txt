@@ -1106,6 +1106,7 @@ refused "constraint_blocks/inside_array" TODO: Constraint blocks
 refused "constraint_blocks/inside_absolute_tolerance" TODO: Constraint blocks
 refused "constraint_blocks/inside_relative_tolerance" TODO: Constraint blocks
 refused "constraint_blocks/inside_random_set" TODO: Random variables in constraints
+refused "constraint_blocks/inside_mixed_sign" #473 one sign and width for the whole set, where a member of another sign is refused in a constraint
 refused "random_variables_and_randomize/rand_range" TODO: Inline constraints
 refused "random_variables_and_randomize/rand_real" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
 refused "random_variables_and_randomize/rand_spread_dynamic" TODO: Constraint solver and the random-variable model

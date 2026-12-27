@@ -648,6 +648,7 @@ private:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::InsideExpression& n) {
+              check_inside_types(n);
               // A random `inside` is translated only over integral values and plain ranges (LRM 11.4.13).
               // An unpacked array, a string or a real set is lowered with control flow, which a constraint
               // does not translate, and a tolerance range is not solved. An `inside` that reads no random
@@ -738,6 +739,152 @@ private:
         return bin != nullptr &&
                (bin->op == BinaryOperator::LogicalAnd || bin->op == BinaryOperator::LogicalOr ||
                 bin->op == BinaryOperator::LogicalImplication || bin->op == BinaryOperator::LogicalEquivalence);
+    }
+
+    // Whether `e` is a `$` bound, under the conversions that slang puts around it.
+    static bool is_unbounded(const Expression& e) {
+        const Expression* x = &e;
+        while (const auto* c = x->as_if<slang::ast::ConversionExpression>()) {
+            if (!c->isImplicit()) {
+                break;
+            }
+            x = &c->operand();
+        }
+        return x->kind == ExpressionKind::UnboundedLiteral;
+    }
+
+    // The width and sign that the integral `e` has on its own (LRM 11.8.1, 11.8.2). slang propagates the type of a
+    // set into the arithmetic, bitwise and conditional operators of its operands, so their own type is rebuilt from
+    // their operands here.
+    static std::pair<uint32_t, bool> self_type(const Expression& e) {
+        using U = slang::ast::UnaryOperator;
+        using B = slang::ast::BinaryOperator;
+        if (const auto* c = e.as_if<slang::ast::ConversionExpression>(); c != nullptr && c->isImplicit()) {
+            return self_type(c->operand());
+        }
+        if (const auto* u = e.as_if<slang::ast::UnaryExpression>();
+            u != nullptr && (u->op == U::Plus || u->op == U::Minus || u->op == U::BitwiseNot)) {
+            return self_type(u->operand());
+        }
+        if (const auto* b = e.as_if<slang::ast::BinaryExpression>()) {
+            switch (b->op) {
+                case B::Add:
+                case B::Subtract:
+                case B::Multiply:
+                case B::Divide:
+                case B::Mod:
+                case B::BinaryAnd:
+                case B::BinaryOr:
+                case B::BinaryXor:
+                case B::BinaryXnor: {
+                    const auto [lw, ls] = self_type(b->left());
+                    const auto [rw, rs] = self_type(b->right());
+                    return { std::max(lw, rw), ls && rs };
+                }
+                case B::LogicalShiftLeft:
+                case B::LogicalShiftRight:
+                case B::ArithmeticShiftLeft:
+                case B::ArithmeticShiftRight:
+                    return self_type(b->left());
+                default:
+                    break;
+            }
+        }
+        if (const auto* c = e.as_if<slang::ast::ConditionalExpression>()) {
+            const auto [lw, ls] = self_type(c->left());
+            const auto [rw, rs] = self_type(c->right());
+            return { std::max(lw, rw), ls && rs };
+        }
+        return { e.type->getBitWidth(), e.type->isSigned() };
+    }
+
+    // Whether the value of `e` depends on the width it is evaluated at: an operator whose bits depend on the
+    // width of its operands, such as arithmetic, a shift or `~` (LRM 11.8.2).
+    static bool width_dependent(const Expression& e) {
+        using U = slang::ast::UnaryOperator;
+        using B = slang::ast::BinaryOperator;
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::UnaryExpression& n) {
+              found |= n.op == U::Minus || n.op == U::BitwiseNot || n.op == U::BitwiseNand ||
+                       n.op == U::BitwiseNor || n.op == U::BitwiseXnor;
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::BinaryExpression& n) {
+              switch (n.op) {
+                  case B::Add:
+                  case B::Subtract:
+                  case B::Multiply:
+                  case B::Divide:
+                  case B::Mod:
+                  case B::Power:
+                  case B::BinaryXnor:
+                  case B::LogicalShiftLeft:
+                  case B::LogicalShiftRight:
+                  case B::ArithmeticShiftLeft:
+                  case B::ArithmeticShiftRight:
+                      found = true;
+                      break;
+                  default:
+                      break;
+              }
+              v.visitDefault(n);
+          });
+        e.visit(scan);
+        return found;
+    }
+
+    // An `inside` compares each member and bound with the value in the type that slang gives the whole set (LRM
+    // 11.4.13, 11.8.1). A member compared with the value alone has another type when the two differ in sign, or
+    // differ in width and an operand's value depends on the width. Then the set would compare the member in the
+    // wrong type, so the set is refused: each comparison is written out instead. A pair of constants is folded
+    // by slang in its own types, so it is not refused.
+    void check_inside_types(const slang::ast::InsideExpression& n) {
+        const Expression& value = n.left();
+        if (!value.type->isIntegral()) {
+            return;
+        }
+        // The operands of the set: the value, and each member and bound that is not `$`.
+        std::vector<const Expression*> members;
+        for (const Expression* m : n.rangeList()) {
+            if (m->kind == ExpressionKind::ValueRange) {
+                const auto& vr = m->as<slang::ast::ValueRangeExpression>();
+                members.push_back(&vr.left());
+                members.push_back(&vr.right());
+            } else {
+                members.push_back(m);
+            }
+        }
+        // slang puts the set in the type of all its operands, which is signed only when all are.
+        const auto [value_width, value_signed] = self_type(value);
+        bool     set_signed = value_signed;
+        uint32_t set_width  = value_width;
+        for (const Expression* operand : members) {
+            if (is_unbounded(*operand)) {
+                continue;
+            }
+            if (!operand->type->isIntegral()) {
+                return;
+            }
+            const auto [width, is_signed] = self_type(*operand);
+            set_signed &= is_signed;
+            set_width = std::max(set_width, width);
+        }
+        for (const Expression* operand : members) {
+            if (is_unbounded(*operand)) {
+                continue;
+            }
+            if (fold(value).isInteger() && fold(*operand).isInteger()) {
+                continue;
+            }
+            const auto [width, is_signed] = self_type(*operand);
+            const bool     alone_signed = value_signed && is_signed;
+            const uint32_t alone_width  = std::max(value_width, width);
+            if (alone_signed != set_signed ||
+                (alone_width != set_width && (width_dependent(value) || width_dependent(*operand)))) {
+                refuse(E(405), n, "inside with a member of another sign or width than the set is not supported in a constraint; write each comparison out");
+            }
+        }
     }
 
     static bool holds_connective(const Expression& e) {
