@@ -4756,5 +4756,8 @@ Ruled by the LRM judges (Inferred). Code: `src/lower/Constraints.cpp`. Tests:
   an evaluation error and not an empty array, whatever its kind and whether or not the body reads
   it. A state guard that is false removes the `foreach`; a random guard does not (18.5.12,
   18.5.7.1, 8.4, Inferred).
+- A constraint `foreach` with no loop variable, as `foreach (aa[])`, iterates no dimension, and
+  its body holds once, also when the array is empty (18.5.7.1, Inferred). The procedural
+  `foreach` of that form still runs its body zero times (note 47).
 
 Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`. Tests: `tests/lrm/constraint_blocks`.

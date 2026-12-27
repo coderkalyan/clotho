@@ -1714,7 +1714,13 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         }
         where(runs, [&] {
             b.assign(count.lv(b, l), word(0), l);
-            lower_foreach(over, b);
+            // With no loop variable no dimension is iterated, and the body holds once (LRM
+            // 18.5.7.1, LRM_NOTES 269).
+            if (std::ranges::none_of(over.dims, [](const auto& d) { return d.loopVar != nullptr; })) {
+                over.body(b);
+            } else {
+                lower_foreach(over, b);
+            }
         });
     };
     // A refused block is one error at its declaration, whichever class inherits the block and
