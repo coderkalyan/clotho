@@ -1183,13 +1183,13 @@ const SignalEventControl& Lowerer::clocking_event(const ClockingBlockSymbol& cb)
     }
     const SignalEventControl& ev = tc.as<SignalEventControl>();
     if (ev.iffCondition != nullptr) {
-        unsupported(E(348), "an `iff` qualifier on a clocking event is not supported");
+        unsupported(E(34), "an `iff` qualifier on a clocking event is not supported");
     }
     if (ev.edge != slang::ast::EdgeKind::PosEdge && ev.edge != slang::ast::EdgeKind::NegEdge) {
         // TODO: a level-sensitive (`@(clk)`) or `edge` clocking event. Both step
         // the block on more than one kind of transition, and 14.4's edge-based
         // skews are defined against them.
-        unsupported(E(349), "a clocking event must be a posedge or a negedge");
+        unsupported(E(35), "a clocking event must be a posedge or a negedge");
     }
     return ev;
 }

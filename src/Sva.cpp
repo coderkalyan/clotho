@@ -2045,7 +2045,7 @@ Result lower(const Request& request) {
                 // earns the same question every time it fires. Both routes are exact
                 // rather than approximations: a bounded antecedent is countable, and an
                 // unbounded CONSEQUENT is what the counted discipline exists for.
-                failed(E(391),
+                failed(E(348),
                        ErrorReason::Unsupported,
                        "the antecedent of an implication has no bounded longest match "
                        "-- `a ##[1:$] b`, `b[=2]` or `b[->2]` on the left of `|->` or "

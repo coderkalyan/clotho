@@ -3057,8 +3057,9 @@ void ForkCaptureDetector::handle(const CallExpression& call) {
     visitDefault(call);
 }
 
-void ReactiveSafetyChecker::reject(std::string_view what, std::string_view why) {
+void ReactiveSafetyChecker::reject(Code rule, std::string_view what, std::string_view why) {
     if (reason.empty()) {
+        code   = rule;
         reason = std::string(what)
                    .append(copy == Copy::Pended ? " in an assertion action block is not supported: "
                                                 : " in the action block of a strong assertion is not supported: ")
@@ -3078,7 +3079,7 @@ void ReactiveSafetyChecker::reject(std::string_view what, std::string_view why) 
 // a region to come back through; the fold is gone with the distinction.
 void ReactiveSafetyChecker::suspends(std::string_view what) {
     if (copy == Copy::Inlined) {
-        reject(what, kFinalCopy);
+        reject(E(40), what, kFinalCopy);
     }
 }
 
@@ -3096,7 +3097,8 @@ void ReactiveSafetyChecker::handle(const AssignmentExpression& a) {
     // is refused rather than guessed; check_backend
     // (ir/BackendCheck.cpp) refuses the same three tags.
     if (a.timingControl != nullptr) {
-        reject("an intra-assignment delay",
+        reject(E(2),
+               "an intra-assignment delay",
                "the update commits in a later time slot's ordinary NBA region rather than that "
                "slot's Re-NBA region, and which of the two LRM 4.4.2.8 means for an assignment "
                "issued from reactive code is not settled");
@@ -3122,7 +3124,8 @@ void ReactiveSafetyChecker::handle(const CallExpression& c) {
     // control in one, so calling it cannot suspend, and a function that cannot
     // suspend is safe to share between reactive and ordinary callers.
     if (c.subroutine.index() == 0 && std::get<0>(c.subroutine)->subroutineKind == SubroutineKind::Task) {
-        reject("a task call",
+        reject(E(405),
+               "a task call",
                "clotho does not trace the body, so it cannot rule out a construct there that "
                "would be refused if it were written here");
     }

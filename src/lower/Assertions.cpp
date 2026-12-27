@@ -1880,7 +1880,7 @@ void Lowerer::require_reactive_safe(const Statement& action) {
     ReactiveSafetyChecker checker;
     action.visit(checker);
     if (!checker.reason.empty()) {
-        unsupported(E(40), checker.reason);
+        unsupported(checker.code, checker.reason);
     }
 }
 
@@ -1906,7 +1906,7 @@ void Lowerer::require_finish_inlinable(const Statement& action) {
     checker.copy = ReactiveSafetyChecker::Copy::Inlined;
     action.visit(checker);
     if (!checker.reason.empty()) {
-        unsupported(E(40), checker.reason);
+        unsupported(checker.code, checker.reason);
     }
 }
 
