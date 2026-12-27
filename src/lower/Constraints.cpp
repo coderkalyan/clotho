@@ -11,9 +11,9 @@
 // builder in which the random variables are stand-ins, and the HIR that gives is turned
 // into nodes of the model. Widths, signs and conversions are therefore decided where those
 // of any other expression are. Casts (LRM 6.24.1) and `$countones`, `$onehot` and `$onehot0`
-// (LRM 20.9) are translated, also over random variables. A bit-vector or size system function
-// that reads no random variable is an input. Every other call, a user function included, is
-// refused.
+// (LRM 20.9) are translated, also over random variables. A bit-vector or size system function, and
+// the size method of an array, that reads no random variable is an input. Every other call, a user
+// function included, is refused.
 
 #include "lower/Lowerer.h"
 
@@ -706,16 +706,16 @@ private:
           [&](auto& v, const slang::ast::CallExpression& n) {
               // A query does not read its operand, so the operand is not visited. A cast (LRM 6.24.1),
               // a count of ones or a one-hot test is translated, also over random variables, and a
-              // bit-vector function or $clog2 that reads no random variable is an input. Any other
-              // function call is not supported.
+              // bit-vector function, $clog2 or the size method of an array (LRM 7.5.2, 7.10.2) that reads no
+              // random variable is an input. Any other function call is not supported.
               if (is_query_call(n)) {
                   return;
               }
               const std::string_view name  = n.getSubroutineName();
               const bool             cast  = n.isSystemCall() && (name == "$signed" || name == "$unsigned");
               const bool count = n.isSystemCall() && (name == "$countones" || name == "$onehot" || name == "$onehot0");
-              const bool state =
-                n.isSystemCall() && !reads_random(n) && (Lowerer::is_pure_bitvec_sysfn(name) || name == "$clog2");
+              const bool state = n.isSystemCall() && !reads_random(n) &&
+                                 (Lowerer::is_pure_bitvec_sysfn(name) || name == "$clog2" || name == "size");
               if (!cast && !count && !state) {
                   refuse(E(407), n, "a function call in a constraint is not supported");
               }
