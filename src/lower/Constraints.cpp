@@ -1642,14 +1642,15 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         for (const slang::ast::ConstraintBlockSymbol* block : rd.blocks) {
             const DeclScope decl(*this, static_cast<const slang::ast::Scope*>(block));
             const size_t    loops = model.loops.size();
+            bool            translated = false;
             refusable(block, [&] {
-                try {
-                    model.block(*block);
-                } catch (const LowerError&) {
-                    model.loops.erase(model.loops.begin() + static_cast<ptrdiff_t>(loops), model.loops.end());
-                    throw;
-                }
+                model.block(*block);
+                translated = true;
             });
+            // The loops of a refused block do not run: their fault values are rolled back.
+            if (!translated) {
+                model.loops.erase(model.loops.begin() + static_cast<ptrdiff_t>(loops), model.loops.end());
+            }
         }
     }
     part(model);
