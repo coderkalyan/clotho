@@ -1004,14 +1004,21 @@ private:
         return { var->expr, width };
     }
 
-    // The index of a select. Lowering sign-extends a 64-bit index to 67 bits; a select reads only the
-    // low bits of its value, so the index is translated without the extension, and a negative index
-    // is still out of range.
-    Term select_index(ir::Index i, const Expression& at) {
-        using T = hir::Inst::Tag;
-        while ((scratch->tag(i) == T::SExt || scratch->tag(i) == T::ZExt) &&
-               scratch->type_of(scratch->payload(i).op_type.op).width <= 64) {
-            i = scratch->payload(i).op_type.op;
+    // The index of a select of `width` bits from a value of `value_width` bits. An extension that
+    // changes no offset in range is stripped: a zero extension, and a sign extension from 64 bits, whose
+    // negative values read as 2^64 minus their magnitude, beyond any offset. A sign extension from fewer
+    // bits is stripped only when the least unsigned value of its negatives, 2^(W-1), is beyond the
+    // greatest offset, so a negative index is still out of range (LRM 11.5.1, 18.5.12).
+    Term select_index(ir::Index i, uint32_t value_width, uint32_t width, const Expression& at) {
+        using T                = hir::Inst::Tag;
+        const uint64_t last    = value_width >= width ? value_width - width : 0;
+        while (scratch->tag(i) == T::ZExt || scratch->tag(i) == T::SExt) {
+            const ir::Index operand = scratch->payload(i).op_type.op;
+            const uint32_t  w       = scratch->type_of(operand).width;
+            if (w > 64 || (scratch->tag(i) == T::SExt && w < 64 && last >= (uint64_t{1} << (w - 1)))) {
+                break;
+            }
+            i = operand;
         }
         return translate(i, at);
     }
@@ -1030,9 +1037,9 @@ private:
         } else if (step.tag == T::DynPartSelect) {
             const auto info = scratch->extra_data<ir::DynPartSelect>(payload.op_extra.extra);
             width           = info.width;
-            offset          = select_index(info.offset, at);
+            offset          = select_index(info.offset, value.width, width, at);
         } else {
-            offset = select_index(payload.binary.r, at);
+            offset = select_index(payload.binary.r, value.width, width, at);
         }
         if (width > value.width) {
             refuse(at, "a select wider than its value is not supported in a constraint");
