@@ -1491,6 +1491,8 @@ struct ConstraintScope {
     virtual void read(const slang::ast::Expression& e, ir::Index v, hir::Builder& b) = 0;
     // Called with the converted divisor `d` of `right`, the divisor of a `/` or `%` lowered in `b`.
     virtual void divisor(const slang::ast::Expression& right, ir::Index d, hir::Builder& b) = 0;
+    // Whether an input is being lowered: its arms of `?:` are lowered only where they are chosen.
+    virtual bool in_input() const = 0;
 
 protected:
     ~ConstraintScope() = default;

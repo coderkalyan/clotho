@@ -209,7 +209,7 @@ a state array (`a[k ? 0 : 1]`) is refused with the lowering's message, `this
 expression is not supported in a constraint`, although the index reads only state.
 A string operand is refused too, even an equality of two strings:
 `'string' type is not valid in a constraint expression`. So is an `==` or `!=` of
-whole arrays or unpacked structs with a 4-state element.
+whole arrays, dynamic arrays, queues or unpacked structs with a 4-state element.
 
 Unimplemented `BuiltIn` class
 methods are a **whitelist** in `lower_user_call`, so a new slang built-in fails

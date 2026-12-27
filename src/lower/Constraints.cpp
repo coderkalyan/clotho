@@ -230,11 +230,6 @@ private:
             const Lowerer::Restore<bool> on(in_input_, true);
             return l_.lower_expr(e, out_);
         }();
-        // A call that reads a constant with an x or z bit (`$countones(P)`) is folded without reading it,
-        // so the input fails here.
-        if (has_unknown_constant(e)) {
-            require(out_, out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l), e);
-        }
         l_.give_value(out_, word(number, l), v, l);
         out_.attempt(out_.close_region(), l);
         return t;
@@ -244,12 +239,26 @@ private:
         return out_.constant(l_.module_.pool.put_int(l_.make_int_type(64, false), v), l);
     }
 
+    bool in_input() const override {
+        return in_input_;
+    }
+
     // A state read of a 4-state value in an input has no x or z bit (LRM 18.5.12). The test is made
     // where the read is lowered, so only the reads that the input makes are tested: an arm that
     // is not chosen is lowered as a branch (lower_lazy_conditional), since its reads are not
     // speculation-safe.
     void read(const Expression& e, ir::Index v, hir::Builder& b) override {
-        if (!in_input_ || !e.type->isIntegral() || !e.type->isFourState() || !b.type_of(v).four_state) {
+        if (!in_input_) {
+            return;
+        }
+        // A node with a constant error fails the input where it is lowered, so an arm that is not chosen
+        // does not fail it. A call is folded as a whole when its arguments are constant (`$countones`), so
+        // a call that holds an error in its arguments fails here, not at the node of the error.
+        if (constant_error(e, true) || (e.kind == slang::ast::ExpressionKind::Call && holds_constant_error(e))) {
+            require(b, b.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l_.loc(e)), e);
+            return;
+        }
+        if (!e.type->isIntegral() || !e.type->isFourState() || !b.type_of(v).four_state) {
             return;
         }
         switch (e.kind) {
@@ -292,7 +301,7 @@ private:
         l_.emit_report(b,
                        static_cast<uint32_t>(ir::Severity::Error),
                        l_.banner_at(at.sourceRange.start()),
-                       "a constraint reads an x or z bit, or divides by zero",
+                       "a constraint reads an x or z bit, divides by zero, or indexes out of range",
                        {},
                        l,
                        /*defer=*/0,
@@ -373,12 +382,37 @@ private:
               v.visitDefault(n);
           });
         e.visit(scan);
-        // Folding a constant with an x or z bit would hide the x: such an expression is left to the call.
-        return selects || has_unknown_constant(e) ? slang::ConstantValue() : fold(e);
+        // Folding an expression with a constant error would hide the error: such an expression is left to
+        // the call, where each node that has the error fails the input.
+        return selects || holds_constant_error(e) ? slang::ConstantValue() : fold(e);
     }
 
-    // Whether `e` reads a constant with an x or z bit, outside a query call, which reads no value.
-    bool has_unknown_constant(const Expression& e) {
+    // Whether `e` holds an evaluation error that is constant (LRM 18.3, 18.5.12): a node that folds to an
+    // x or z value, a division or remainder by a zero (or unknown) divisor, or a constant index outside
+    // the fixed range that it selects from. The base of a select or a member is not read as a whole, so
+    // it is not tested as a value. A query call reads no value.
+    bool holds_constant_error(const Expression& e) {
+        std::vector<const Expression*> bases;
+        auto collect = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              if (!is_query_call(n)) {
+                  v.visitDefault(n);
+              }
+          },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              bases.push_back(&n.value());
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              bases.push_back(&n.value());
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::RangeSelectExpression& n) {
+              bases.push_back(&n.value());
+              v.visitDefault(n);
+          });
+        e.visit(collect);
+        const auto is_base = [&](const Expression& n) { return std::ranges::find(bases, &n) != bases.end(); };
         bool found = false;
         auto scan  = slang::ast::makeVisitor(
           [&](auto& v, const slang::ast::CallExpression& n) {
@@ -386,12 +420,112 @@ private:
                   v.visitDefault(n);
               }
           },
-          [&](auto&, const slang::ast::NamedValueExpression& n) {
-              const slang::ConstantValue value = fold(n);
-              found |= value.isInteger() && value.integer().hasUnknown();
+          [&](auto& v, const slang::ast::NamedValueExpression& n) {
+              found |= constant_error(n, !is_base(n));
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::HierarchicalValueExpression& n) {
+              found |= constant_error(n, !is_base(n));
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              found |= constant_error(n, !is_base(n));
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              found |= constant_error(n, !is_base(n));
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::RangeSelectExpression& n) {
+              found |= constant_error(n, !is_base(n));
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::BinaryExpression& n) {
+              found |= constant_error(n, false);
+              v.visitDefault(n);
           });
         e.visit(scan);
         return found;
+    }
+
+    // Whether the node `n` alone holds a constant error (see holds_constant_error). `named` says whether
+    // the node is read as a value, rather than as the base of a select or a member.
+    bool constant_error(const Expression& n, bool named) {
+        if (named && unknown_value(n)) {
+            return true;
+        }
+        if (const auto* es = n.as_if<slang::ast::ElementSelectExpression>()) {
+            return index_error(es->value().type->getCanonicalType(), es->selector());
+        }
+        if (const auto* rs = n.as_if<slang::ast::RangeSelectExpression>()) {
+            const slang::ast::Type& vt = rs->value().type->getCanonicalType();
+            if (!vt.hasFixedRange()) {
+                return false;
+            }
+            const slang::ConstantRange range = vt.getFixedRange();
+            if (rs->getSelectionKind() == slang::ast::RangeSelectionKind::Simple) {
+                return index_error(range, rs->left()) || index_error(range, rs->right());
+            }
+            // `+:` and `-:` select the bits from the base up or down, `width` of them.
+            const slang::ConstantValue base  = fold(rs->left());
+            const slang::ConstantValue width = fold(rs->right());
+            if (!base.isInteger() || !width.isInteger()) {
+                return false;
+            }
+            if (base.integer().hasUnknown() || width.integer().hasUnknown()) {
+                return true;
+            }
+            const auto start = base.integer().as<int64_t>();
+            const auto count = width.integer().as<int64_t>();
+            if (!start || !count) {
+                return true;
+            }
+            const bool up = rs->getSelectionKind() == slang::ast::RangeSelectionKind::IndexedUp;
+            const int64_t lo = up ? *start : *start - *count + 1;
+            const int64_t hi = up ? *start + *count - 1 : *start;
+            return !in_range(lo, range) || !in_range(hi, range);
+        }
+        if (const auto* bin = n.as_if<slang::ast::BinaryExpression>()) {
+            const bool divides =
+              bin->op == slang::ast::BinaryOperator::Divide || bin->op == slang::ast::BinaryOperator::Mod;
+            if (!divides || !bin->right().type->isIntegral()) {
+                return false;
+            }
+            const slang::ConstantValue divisor = fold(bin->right());
+            return divisor.isInteger() && (divisor.integer().hasUnknown() || divisor.integer().as<uint64_t>() == 0);
+        }
+        return false;
+    }
+
+    // The value of `n` is a constant with an x or z bit.
+    bool unknown_value(const Expression& n) {
+        const slang::ConstantValue value = fold(n);
+        return value.isInteger() && value.integer().hasUnknown();
+    }
+
+    // An index of a select of a value of type `vt` is constant and out of range, or unknown. A type with no
+    // fixed range (a dynamic array, a queue, an associative array or a string) is indexed at run time.
+    bool index_error(const slang::ast::Type& vt, const Expression& index) {
+        if (!vt.hasFixedRange()) {
+            return false;
+        }
+        return index_error(vt.getFixedRange(), index);
+    }
+
+    bool index_error(const slang::ConstantRange& range, const Expression& index) {
+        const slang::ConstantValue value = fold(index);
+        if (!value.isInteger()) {
+            return false;
+        }
+        if (value.integer().hasUnknown()) {
+            return true;
+        }
+        const auto i = value.integer().as<int64_t>();
+        return !i || !in_range(*i, range);
+    }
+
+    static bool in_range(int64_t i, const slang::ConstantRange& range) {
+        return i >= range.lower() && i <= range.upper();
     }
 
     slang::ConstantValue fold(const Expression& e) {
@@ -425,14 +559,15 @@ private:
         }
     }
 
-    // Whether `t` is, or holds, a 4-state value: an integral type, or an unpacked array or struct that has one.
+    // Whether `t` is, or holds, a 4-state value: an integral type, or an array (fixed, dynamic, queue or
+    // associative) or a struct that has one.
     static bool holds_four_state(const slang::ast::Type& t) {
         const slang::ast::Type& ct = t.getCanonicalType();
         if (ct.isIntegral()) {
             return ct.isFourState();
         }
-        if (const auto* arr = ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
-            return holds_four_state(arr->elementType);
+        if (ct.isArray()) {
+            return holds_four_state(*ct.getArrayElementType());
         }
         if (const auto* st = ct.as_if<slang::ast::UnpackedStructType>()) {
             for (const auto& f : st->membersOfType<slang::ast::FieldSymbol>()) {
@@ -869,6 +1004,18 @@ private:
         return { var->expr, width };
     }
 
+    // The index of a select. Lowering sign-extends a 64-bit index to 67 bits; a select reads only the
+    // low bits of its value, so the index is translated without the extension, and a negative index
+    // is still out of range.
+    Term select_index(ir::Index i, const Expression& at) {
+        using T = hir::Inst::Tag;
+        while ((scratch->tag(i) == T::SExt || scratch->tag(i) == T::ZExt) &&
+               scratch->type_of(scratch->payload(i).op_type.op).width <= 64) {
+            i = scratch->payload(i).op_type.op;
+        }
+        return translate(i, at);
+    }
+
     // A select of bits of a packed value. An offset that no bit has is an evaluation error
     // (LRM 18.5.12).
     Term packed_select(const Term& value, const Step& step, const Expression& at) {
@@ -883,9 +1030,9 @@ private:
         } else if (step.tag == T::DynPartSelect) {
             const auto info = scratch->extra_data<ir::DynPartSelect>(payload.op_extra.extra);
             width           = info.width;
-            offset          = translate(info.offset, at);
+            offset          = select_index(info.offset, at);
         } else {
-            offset = translate(payload.binary.r, at);
+            offset = select_index(payload.binary.r, at);
         }
         if (width > value.width) {
             refuse(at, "a select wider than its value is not supported in a constraint");

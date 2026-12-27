@@ -235,7 +235,11 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // ambiguous one evaluates both and blends). A speculation-safe arm
             // keeps the branchless select — evaluating the unchosen arm is then
             // unobservable.
-            if (!is_speculation_safe(c.left()) || !is_speculation_safe(c.right())) {
+            // An input lowers only the arm that is chosen, so an error in the other arm is not an error of the
+            // input (LRM 11.4.11). An arm with no read may still hold a constant error, so the speculation
+            // check does not decide this.
+            if (!is_speculation_safe(c.left()) || !is_speculation_safe(c.right()) ||
+                (constraint_scope_ != nullptr && constraint_scope_->in_input())) {
                 return lower_lazy_conditional(c, pred, b);
             }
             const ir::Index a  = lower_expr(c.left(), b);

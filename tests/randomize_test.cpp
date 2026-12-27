@@ -465,6 +465,39 @@ TEST_CASE("a constraint over a vector wider than 64 bits is refused") {
                   refused.diagnostic_text());
 }
 
+// A compare of whole dynamic arrays or queues is refused like one of fixed arrays when an element has a
+// 4-state value: each element is read, and a read of x is an evaluation error (LRM 18.3).
+TEST_CASE("a comparison of dynamic arrays and queues with 4-state elements is refused in a constraint") {
+    const LowerResult dyn = lower_text(R"(
+        class C; rand bit y; logic a[] = '{1'bx, 1'b1}; logic b[] = '{1'b1, 1'b0};
+          constraint c { a != b; } endclass
+        module top; C c = new; endmodule
+    )");
+    CHECK_FALSE(dyn.ok);
+    CHECK_MESSAGE(dyn.diagnostic_text().find("whole arrays or structs with 4-state members") != std::string::npos,
+                  dyn.diagnostic_text());
+    const LowerResult queue = lower_text(R"(
+        class C; rand bit y; logic q1[$] = '{1'bx}; logic q2[$] = '{1'b1};
+          constraint c { q1 != q2; } endclass
+        module top; C c = new; endmodule
+    )");
+    CHECK_FALSE(queue.ok);
+    CHECK_MESSAGE(queue.diagnostic_text().find("whole arrays or structs with 4-state members") != std::string::npos,
+                  queue.diagnostic_text());
+    const LowerResult fixed_elements = lower_text(R"(
+        class C; rand bit y; logic q1[$][2]; logic q2[$][2];
+          constraint c { q1 == q2; } endclass
+        module top; C c = new; endmodule
+    )");
+    CHECK_FALSE(fixed_elements.ok);
+    const LowerResult two_state = lower_text(R"(
+        class C; rand bit y; bit q1[$] = '{1'b1}; bit q2[$] = '{1'b1};
+          constraint c { q1 == q2; } endclass
+        module top; C c = new; endmodule
+    )");
+    CHECK(two_state.ok);
+}
+
 // A chain of additions is one sum for the solver: a budget over eight variables is solved on each
 // call, and never ends the run at the solver's limit (the nested sums of a chain did).
 TEST_CASE("a chain of additions over eight variables is solved on every call") {
