@@ -123,6 +123,18 @@ inline uint32_t array_dim(const Type& t) {
     return static_cast<uint32_t>((span >= 0 ? span : -span) + 1);
 }
 
+// The declared index of the element at 0-based position `pos` of one unpacked-array
+// dimension, which counts from the left bound toward the right one.
+inline int64_t array_index(const Type& t, uint32_t pos) {
+    return t.left <= t.right ? int64_t{ t.left } + pos : int64_t{ t.left } - pos;
+}
+
+// The number of unpacked-array dimensions of a type.
+inline uint32_t array_rank(const InternPool& pool, Ref ref) {
+    const Type& t = type_of(pool, ref);
+    return t.kind == Type::Kind::UnpackedArray ? 1 + array_rank(pool, t.element) : 0;
+}
+
 // Zero-based storage position along one unpacked-array dimension of the
 // declared-range index `index`, normalized the way the backend's fixed_elem_pos
 // does for a run-time index: an ascending `[l:r]` counts up from `l`, a

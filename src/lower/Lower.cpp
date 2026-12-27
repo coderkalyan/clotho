@@ -669,6 +669,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     // whole set, not a single root.
     const auto t_an         = std::chrono::steady_clock::now();
     auto       module       = std::make_unique<ir::Module>();
+    module->element_loops   = !as_written;
     bool       any_explicit = false;
     uint64_t   prec_fs      = 0;
     uint64_t   min_prec_fs  = 0;

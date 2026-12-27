@@ -1,0 +1,5 @@
+bit to logic: 1 2 7
+byte to int: -3 4 9
+int to real: -5.0 70000.0 1.5
+shortreal to real: 1.50 -2.25 3.50
+int to shortint: 1 -1 5

@@ -252,6 +252,53 @@ TEST_CASE("associative array literal: unsupported shapes are rejected") {
     )").find("aggregate value element") != std::string::npos);
 }
 
+// The LRM leaves open whether a target's index or the right side is evaluated first (10.4.1,
+// 10.4.2), and in which order the elements of a pattern are (10.9). Clotho's choice, documented
+// at Lowerer::lower_whole_assign, is the right side before the target, and elements left to
+// right: a function called by a target's index or by a later element does not change what was
+// read before it. This case guards that choice.
+TEST_CASE("assignment: the right side is read before the target's index and before later elements run") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { int x; int y; } P;
+            typedef struct { P p; int k; } R;
+            typedef struct { string s; int k; } S;
+            P a, kept [2];
+            R r;
+            S s;
+            int arr [2], mat [2][2];
+            string t, names [2], table_ [int];
+            function automatic int clobber();
+                a = '{8, 9};
+                arr = '{8, 9};
+                t = "new";
+                return 1;
+            endfunction
+            function automatic void reset();
+                a = '{1, 2};
+                arr = '{1, 2};
+                t = "old";
+            endfunction
+            initial begin
+                reset(); kept[clobber()] = a;
+                $display("%0d %0d", kept[1].x, kept[1].y);
+                reset(); kept[clobber()] <= a;
+                #1 $display("%0d %0d", kept[1].x, kept[1].y);
+                reset(); names[clobber()] = t;
+                $display("%s", names[1]);
+                reset(); table_[clobber()] = t;
+                $display("%s", table_[1]);
+                reset(); r = '{a, clobber()};
+                $display("%0d %0d %0d", r.p.x, r.p.y, r.k);
+                reset(); s = '{t, clobber()};
+                $display("%s %0d", s.s, s.k);
+                reset(); mat = '{arr, '{clobber(), 7}};
+                $display("%0d %0d %0d %0d", mat[0][0], mat[0][1], mat[1][0], mat[1][1]);
+            end
+        endmodule
+    )") == "1 2\n1 2\nold\nold\n1 2 1\nold 1\n1 2 1 7\n");
+}
+
 // A keyed pattern over an integer type selects bits as it does over a packed array: index n-1 is the
 // MSB (LRM 7.4.1, 10.9.1). The run-time value and the constant value (slang folds it at elaboration)
 // must agree, so both are checked. A keyed pattern over an ascending range keeps index 0 at the MSB.
@@ -403,4 +450,83 @@ TEST_CASE("replicated structure pattern binds each repetition to its member type
            "q: 300 24930.0 44 ab\n"
            "p: 10 20 2\n"
            "ps: 5a 5a\n");
+}
+
+// LRM 5.9, 13.5.1: a string literal is assigned to an array of bytes element by element, wherever
+// the assignment comes from.
+TEST_CASE("a string literal becomes a byte array as an argument, a result, a port and a queue element") {
+    CHECK(run_capture(R"(
+        module sub(input byte p [3]);
+            initial #1 $display("%p", p);
+        endmodule
+        module t;
+            typedef byte b2 [2];
+            b2 q [$];
+            function automatic void f(input byte v [2], input b2 w = "zz"); $display("%p %p", v, w); endfunction
+            function automatic b2 r(); return "ok"; endfunction
+            sub s(.p("abc"));
+            initial begin
+                b2 x;
+                f("ok"); f("a", "bcd");
+                x = r(); $display("%p", x);
+                q.push_back("cd"); q.push_front("ab"); q.insert(1, "xy");
+                $display("%p", q);
+                q = '{"mn", "op"}; $display("%p", q);
+            end
+        endmodule
+    )") == "'{111, 107} '{122, 122}\n'{97, 0} '{98, 99}\n'{111, 107}\n"
+           "'{'{97, 98}, '{120, 121}, '{99, 100}}\n'{'{109, 110}, '{111, 112}}\n'{97, 98, 99}\n");
+}
+
+// LRM 7.4.5, 7.6, 10.4.1: a slice of a dynamic array of structures is assigned from every kind of
+// source, which is read first. A position that does not exist takes no write.
+TEST_CASE("a slice of a dynamic array of structures is an assignment target") {
+    CHECK(run_capture(R"(
+        module t;
+            typedef struct { int x; string s; } S;
+            S d [], f [2], g [2];
+            bit c = 1;
+            function automatic void show(); foreach (d[i]) $write("%0d%s ", d[i].x, d[i].s); $write("\n"); endfunction
+            initial begin
+                d = new[4];
+                foreach (d[i]) d[i] = '{i, "a"};
+                f = '{'{8, "f"}, '{9, "g"}};
+                d[1:2] = d[0:1]; show();
+                d[0:1] = f; show();
+                d[2:3] = '{'{5, "p"}, '{6, "q"}}; show();
+                d[0:1] = c ? d[2:3] : f; show();
+                g = (d[2:3] = f); show(); $display("%0d%s", g[1].x, g[1].s);
+                d[3:4] = f; show(); $display("%0d", d.size());
+            end
+        endmodule
+    )") == "0a 0a 1a 3a \n8f 9g 1a 3a \n8f 9g 5p 6q \n5p 6q 5p 6q \n5p 6q 8f 9g \n9g\n5p 6q 8f 8f \n4\n");
+}
+
+// LRM 6.24.3: a cast between two arrays regroups their bits, so its operand is not its value.
+// TODO: #744.
+TEST_CASE("a bit-stream cast between unpacked arrays is refused as part of a value") {
+    for (const std::string_view statement : { "z = {X'(y), 8'd5};", "x <= X'(y);", "x = X'(Y'{y[0], y[1]});" }) {
+        CHECK(reject("module t; typedef byte X [4]; typedef byte Y [2][2];\n"
+                     "Y y = '{'{1, 2}, '{3, 4}}; X x; byte z [5];\n"
+                     "initial begin " +
+                     std::string(statement) + " end endmodule\n")
+                .find("whole unpacked array assignment is not supported") != std::string::npos);
+    }
+}
+
+TEST_CASE("a cast between structures with the same members is their value") {
+    CHECK(run_capture(R"(
+        module t;
+            typedef struct { int a; byte b [2]; } S;
+            typedef struct { int c; byte d [2]; } R;
+            typedef struct { S s; int k; } N;
+            S s, t2; R r = '{5, '{6, 7}}; N n;
+            initial begin
+                s <= S'(r);
+                n = '{S'(r), 8};
+                #1 $display("%p %p", s, n);
+                t2 = S'(r); $display("%p", t2);
+            end
+        endmodule
+    )") == "'{a:5, b:'{6, 7}} '{s:'{a:5, b:'{6, 7}}, k:8}\n'{a:5, b:'{6, 7}}\n");
 }

@@ -871,7 +871,6 @@ Function signature_of(const Function& f) {
         .return_type         = f.return_type,
         .param_types         = f.param_types,
         .arg_dirs            = f.arg_dirs,
-        .local_types         = f.local_types,
         .is_task             = f.is_task,
         .is_fork_child       = f.is_fork_child,
         .disable_target      = f.disable_target,
@@ -889,6 +888,7 @@ Function signature_of(const Function& f) {
         .dpi_scope           = f.dpi_scope,
         .span                = f.span,
         .scope               = f.scope,
+        .local_types         = f.local_types,
     };
 }
 
