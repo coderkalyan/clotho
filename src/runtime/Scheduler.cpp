@@ -1574,6 +1574,9 @@ extern "C" void rt_run_init(void* event_pend_head, void* (*trigger_event)(void* 
     rt_nba_reset();
     rt_internal::rand_reset();
     nba_event_kind.commit = trigger_event;
+    if (rt_internal::g_crv_reset != nullptr) {
+        rt_internal::g_crv_reset();
+    }
 
     // 4. File I/O. An unclosed $fopen holds its channel forever and the MCD space
     // is 30 wide, so ~30 leaky designs in one process make $fopen return 0 for

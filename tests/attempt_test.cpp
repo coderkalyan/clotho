@@ -119,6 +119,7 @@ constexpr uint64_t kNull  = static_cast<uint64_t>(FaultKind::NullHandle);
 constexpr uint64_t kIndex = static_cast<uint64_t>(FaultKind::Index);
 constexpr uint64_t kTag   = static_cast<uint64_t>(FaultKind::TagMismatch);
 constexpr uint64_t kSize  = static_cast<uint64_t>(FaultKind::BadSize);
+constexpr uint64_t kInput = static_cast<uint64_t>(FaultKind::ConstraintInput);
 
 std::string lines(std::initializer_list<std::string> ls) {
     std::string out;
@@ -602,6 +603,27 @@ TEST_CASE("attempt: the other fatal errors of an expression become faults") {
     });
     t.print({ k_tag, k_negative, k_unknown, k_report, t.get(ran) });
     CHECK(t.run() == lines({ kind(kTag) + " " + kind(kSize) + " " + kind(kSize) + " " + kind(kNull) + " 0" }));
+}
+
+// A report that a constraint input makes ends the body with its fault, and is not printed from it.
+TEST_CASE("attempt: a report of a constraint input ends the body and prints nothing") {
+    Body         t;
+    const Signal ran = t.var();
+    const Index  k   = t.attempt([&] {
+        t.b.severity(static_cast<uint32_t>(Severity::Fatal),
+                     "",
+                     "constraint input",
+                     {},
+                     kLoc,
+                     0,
+                     kNoIndex,
+                     {},
+                     FaultKind::ConstraintInput);
+        t.b.finish("", 1, kLoc);
+        t.set(ran, t.num(1));
+    });
+    t.print({ k, t.get(ran) });
+    CHECK(t.run() == lines({ kind(kInput) + " 0" }));
 }
 
 // LRM 11.9, 11.4.12.2 and the string operators of 6.16.

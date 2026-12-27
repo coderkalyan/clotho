@@ -308,6 +308,15 @@ bool Lowerer::is_pure_bitvec_sysfn(std::string_view name) {
            name == "$onehot0";
 }
 
+// The system functions that give a property of the type or declaration of their operand, and
+// do not read its value (LRM 20.6.2, 20.7): a call of one is constant in the operand's
+// variables, so the operand may be a variable that is not read.
+bool Lowerer::is_query_sysfn(std::string_view name) {
+    return name == "$bits" || name == "$size" || name == "$left" || name == "$right" || name == "$low" ||
+           name == "$high" || name == "$increment" || name == "$dimensions" || name == "$unpacked_dimensions" ||
+           name == "$typename";
+}
+
 // entries[n - 1] of the ring `live` keeps for `gate`: the value its shadow held
 // n advances of that ring ago. A null `gate` names the ungated ring, which is
 // what every $past without a third argument -- and every value change function,

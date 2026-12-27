@@ -61,7 +61,15 @@ ir::Index Lowerer::convert_lowered(ir::Index               v,
 
 // Lower an expression as an rvalue, returning the SSA value index.
 ir::Index Lowerer::lower_expr(const Expression& expr, hir::Builder& b) {
+    if (constraint_scope_ != nullptr) {
+        if (const std::optional<ir::Index> v = constraint_scope_->input(expr, b)) {
+            return *v;
+        }
+    }
     const ir::Index v = lower_expr_value(expr, b);
+    if (constraint_scope_ != nullptr) {
+        constraint_scope_->read(expr, v, b);
+    }
     if (expr.type == nullptr || !expr.type->isIntegral()) {
         if (park_reads_ != nullptr) {
             record_park_read(expr, v, b);
@@ -227,7 +235,11 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // ambiguous one evaluates both and blends). A speculation-safe arm
             // keeps the branchless select — evaluating the unchosen arm is then
             // unobservable.
-            if (!is_speculation_safe(c.left()) || !is_speculation_safe(c.right())) {
+            // An input lowers only the arm that is chosen, so an error in the other arm is not an error of the
+            // input (LRM 11.4.11). An arm with no read may still hold a constant error, so the speculation
+            // check does not decide this.
+            if (!is_speculation_safe(c.left()) || !is_speculation_safe(c.right()) ||
+                (constraint_scope_ != nullptr && constraint_scope_->in_input())) {
                 return lower_lazy_conditional(c, pred, b);
             }
             const ir::Index a  = lower_expr(c.left(), b);
@@ -932,6 +944,9 @@ ir::Index Lowerer::lower_binary(const BinaryExpression& bin, hir::Builder& b) {
     // one type (LRM 11.8.1; slang converts them), and its signedness picks the
     // opcode. The exponent of `**` is self-determined and has its own.
     const bool left_signed = bin.left().type->isSigned();
+    if (constraint_scope_ != nullptr && (bin.op == B::Divide || bin.op == B::Mod)) {
+        constraint_scope_->divisor(bin.right(), rhs, b);
+    }
     switch (bin.op) {
         case B::Add:
             return b.binary(T::Add, lhs, rhs, l);
@@ -2284,6 +2299,11 @@ ir::Place Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
 
 // Lower an expression as an lvalue: the place it names (no load).
 ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access access) {
+    if (constraint_scope_ != nullptr) {
+        if (const std::optional<ir::Place> p = constraint_scope_->lvalue(expr, b)) {
+            return *p;
+        }
+    }
     const ir::SourceLoc l = loc(expr);
     switch (expr.kind) {
         case ExpressionKind::Assignment:
@@ -2557,6 +2577,11 @@ ir::Index Lowerer::packed_bit_index(const ElementSelectExpression& es, hir::Buil
 // symbol is one of the current function's locals, else a module Signal (which
 // a function may also reference directly). signal_of fails loudly if unknown.
 ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::SourceLoc l) {
+    if (constraint_scope_ != nullptr) {
+        if (const std::optional<ir::Place> p = constraint_scope_->variable_place(vs, b)) {
+            return *p;
+        }
+    }
     // An earlier formal that a default argument value reads is the argument of the call
     // being lowered, ahead of the frame, which in a recursive call holds the same symbol.
     if (const ir::Operand* arg = earlier_arg(vs)) {

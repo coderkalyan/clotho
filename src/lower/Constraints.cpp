@@ -1,0 +1,1203 @@
+// Constraint blocks (LRM 18.5): the model of a class, and the code of one solve.
+//
+// This file alone calls crv::Builder. A class with constraint blocks has one model, of the
+// blocks of its whole chain: its variables are the scalar `rand` variables that a constraint
+// reads, and its inputs stand for the largest subexpressions without random variables or
+// connectives, which the generated code evaluates in each call, each in an `attempt` region
+// of its own. A fault in one, an x or z bit in its value or in a state operand it reads, or a
+// zero divisor in it, leaves the input without a value (LRM 18.5.12, 18.3).
+//
+// An expression is translated through ordinary lowering: it is lowered into a scratch
+// builder in which the random variables are stand-ins, and the HIR that gives is turned
+// into nodes of the model. Widths, signs and conversions are therefore decided where those
+// of any other expression are. Casts (LRM 6.24.1) and `$countones`, `$onehot` and `$onehot0`
+// (LRM 20.9) are translated, also over random variables. A bit-vector or size system function
+// that reads no random variable is an input. Every other call, a user function included, is
+// refused.
+
+#include "lower/Lowerer.h"
+
+#include <crv.hpp>
+
+#include <slang/ast/Constraints.h>
+
+namespace clotho::lower {
+
+namespace {
+
+// Local slots from here on are the stand-ins of the scratch builder. Nothing emits them.
+constexpr uint32_t kStandIn = 1u << 30;
+
+uint64_t mask(uint32_t width) {
+    return width >= 64 ? ~uint64_t{ 0 } : (uint64_t{ 1 } << width) - 1;
+}
+
+} // namespace
+
+// The blocks of the chain of `clt`, the base's first: one for each name, the declaration of
+// the most derived class that has the name (LRM 18.5.2). A name keeps the position that its
+// first declaration gave it, so the positions of a base hold in every class derived from it.
+std::vector<const slang::ast::ConstraintBlockSymbol*> Lowerer::constraint_blocks(const slang::ast::ClassType& clt) {
+    std::vector<const slang::ast::ClassType*> chain;
+    for (const slang::ast::ClassType* k = &clt; k != nullptr; k = base_class_of(*k)) {
+        chain.push_back(k);
+    }
+    std::vector<const slang::ast::ConstraintBlockSymbol*>  blocks;
+    ankerl::unordered_dense::map<std::string_view, size_t> at;
+    for (auto k = chain.rbegin(); k != chain.rend(); ++k) {
+        // A class's own members only: an inherited one is wrapped, and not unwrapped here.
+        for (const auto& block : (*k)->membersOfType<slang::ast::ConstraintBlockSymbol>()) {
+            const auto [it, fresh] = at.try_emplace(block.name, blocks.size());
+            if (fresh) {
+                blocks.push_back(&block);
+            } else {
+                blocks[it->second] = &block;
+            }
+        }
+    }
+    return blocks;
+}
+
+// Translates the constraints of one class into a model, emitting into `out` the code that
+// gives the inputs their values.
+class ConstraintBuilder final : public ConstraintScope {
+public:
+    // A node of the model: its width, and its value where that is the same in every call.
+    struct Term {
+        crv::Expr               expr{};
+        uint32_t                width = 0;
+        std::optional<uint64_t> known{};
+    };
+
+    ConstraintBuilder(Lowerer& lowerer, const std::vector<Lowerer::RandProp>& props, hir::Builder& out)
+      : l_(lowerer)
+      , props_(props)
+      , out_(out)
+      , scratch_builder_(lowerer.module_) {
+        scratch = &scratch_builder_;
+        block_  = model_.block();
+        vars.resize(props.size());
+        // A rand handle is not assigned (LRM 18.4), and a variable with nothing to assign is
+        // not a variable of the model: reading either is reading state.
+        for (uint32_t k = 0; k < props.size(); ++k) {
+            if (!Lowerer::is_rand_handle(props[k]) &&
+                l_.rand_domain(props[k].sym->getType()).kind != Lowerer::RandDomain::Kind::None) {
+                prop_index_.emplace(props[k].sym, k);
+            }
+        }
+    }
+
+    // For each random variable that some constraint reads, its variable of the model.
+    std::vector<std::optional<crv::Variable>> vars;
+
+    void block(const slang::ast::ConstraintBlockSymbol& block) {
+        block_name_                        = block.name;
+        this_                              = block.thisVar;
+        const slang::ast::Constraint& body = block.getConstraints();
+        // A block without a body, a `pure` one or an unfinished prototype, is empty
+        // (LRM 18.5.1).
+        if (!body.bad()) {
+            top(body);
+        }
+    }
+
+    // What the CrvSolve instruction holds.
+    ir::CrvModel finish(std::string_view class_name) {
+        crv::Finished finished = model_.finish();
+        if (!finished.model) {
+            l_.internal_error("internal: the model of a class's constraints: " + finished.error);
+        }
+        return { .model = std::string(reinterpret_cast<const char*>(finished.model->data()), finished.model->size()),
+                 .class_name  = std::string(class_name),
+                 .variables   = variables_,
+                 .constraints = std::move(constraints_) };
+    }
+
+    std::optional<ir::Index> input(const Expression& e, hir::Builder& b) override {
+        if (&b != scratch || !e.type->isIntegral()) {
+            return std::nullopt;
+        }
+        if (const std::optional<uint32_t> prop = property_of(e)) {
+            return scratch->load(array_stand_in(StandIn{ .prop = *prop }, *e.type, l_.loc(e)), l_.loc(e));
+        }
+        // An input is a largest state expression without a connective: the connectives
+        // are nodes of the model wherever they stand, since they decide which
+        // evaluation errors a constraint hides (LRM 18.5.12).
+        if (!reads_random(e) && !holds_connective(e)) {
+            const uint32_t width = e.type->getBitWidth();
+            if (const slang::ConstantValue value = constant_of(e); value.isInteger()) {
+                if (value.integer().hasUnknown()) {
+                    check_width(width, e);
+                    return stand_in(error(width), l_.make_int_type(width, e.type->isFourState()), l_.loc(e));
+                }
+                return std::nullopt;
+            }
+            return stand_in(new_input(e, width), l_.make_int_type(width, e.type->isFourState()), l_.loc(e));
+        }
+        if (is_connective(e)) {
+            const Term t = term(e);
+            return stand_in(t, l_.make_int_type(t.width, e.type->isFourState()), l_.loc(e));
+        }
+        return std::nullopt;
+    }
+
+    std::optional<ir::Place> variable_place(const slang::ast::ValueSymbol& vs, hir::Builder& b) override {
+        const auto it = prop_index_.find(&vs);
+        if (&b != scratch || it == prop_index_.end()) {
+            return std::nullopt;
+        }
+        return array_stand_in(StandIn{ .prop = it->second }, vs.getType(), to_source_loc(vs.location));
+    }
+
+    std::optional<ir::Place> lvalue(const Expression& e, hir::Builder& b) override {
+        if (&b != scratch) {
+            return std::nullopt;
+        }
+        if (const std::optional<uint32_t> prop = property_of(e)) {
+            return array_stand_in(StandIn{ .prop = *prop }, *e.type, l_.loc(e));
+        }
+        return std::nullopt;
+    }
+
+private:
+    // What a local of the scratch builder stands for: a node or a random variable of the
+    // class.
+    struct StandIn {
+        std::optional<Term>     term{};
+        std::optional<uint32_t> prop{};
+    };
+    // One step of a select from a stand-in to what is read.
+    struct Step {
+        ir::Index      instruction;
+        hir::Inst::Tag tag;
+    };
+
+    [[noreturn]] void refuse(Code code, const Expression& e, std::string why) {
+        l_.cur_range_ = e.sourceRange;
+        l_.unsupported(code, std::move(why));
+    }
+    [[noreturn]] void refuse_range(Code code, slang::SourceRange range, std::string why) {
+        l_.cur_range_ = range;
+        l_.unsupported(code, std::move(why));
+    }
+    [[noreturn]] void illegal(Code code, const Expression& e, std::string why) {
+        l_.cur_range_ = e.sourceRange;
+        l_.illegal(code, std::move(why));
+    }
+    void check_width(uint32_t width, const Expression& e) {
+        if (width > 64) {
+            refuse(E(416), e, "a constraint over a vector wider than 64 bits is not supported");
+        }
+    }
+
+    Term constant(uint32_t width, uint64_t value) {
+        return { model_.constant(width, value & mask(width)), width, value & mask(width) };
+    }
+
+    // `t` cut or extended to `width` bits.
+    Term resize(const Term& t, uint32_t width, bool is_signed) {
+        if (width == t.width) {
+            return t;
+        }
+        if (t.known) {
+            const bool negative = is_signed && ((*t.known >> (t.width - 1)) & 1) != 0;
+            return constant(width, negative ? *t.known | ~mask(t.width) : *t.known);
+        }
+        if (width < t.width) {
+            return { model_.truncate(t.expr, width), width };
+        }
+        return { is_signed ? model_.sign_extend(t.expr, width) : model_.zero_extend(t.expr, width), width };
+    }
+
+    // A variable of the model that the calls give a value, or leave without one.
+    Term new_variable(uint32_t width) {
+        ++variables_;
+        return { model_.variable(width).expr, width };
+    }
+
+    // A node that no call gives a value: an evaluation error.
+    Term error(uint32_t width) {
+        return new_variable(width);
+    }
+
+    Term new_input(const Expression& e, uint32_t width) {
+        check_width(width, e);
+        const Term          t      = new_variable(width);
+        const uint32_t      number = variables_ - 1;
+        const ir::SourceLoc l      = l_.loc(e);
+        out_.open_region();
+        const ir::Index v = [&] {
+            const Lowerer::Restore<bool> on(in_input_, true);
+            return l_.lower_expr(e, out_);
+        }();
+        l_.give_value(out_, word(number, l), v, l);
+        out_.attempt(out_.close_region(), l);
+        return t;
+    }
+
+    ir::Index word(uint64_t v, ir::SourceLoc l) {
+        return out_.constant(l_.module_.pool.put_int(l_.make_int_type(64, false), v), l);
+    }
+
+    bool in_input() const override {
+        return in_input_;
+    }
+
+    // A state read of a 4-state value in an input has no x or z bit (LRM 18.5.12). The test is made
+    // where the read is lowered, so only the reads that the input makes are tested: an arm that
+    // is not chosen is lowered as a branch (lower_lazy_conditional), since its reads are not
+    // speculation-safe.
+    void read(const Expression& e, ir::Index v, hir::Builder& b) override {
+        if (!in_input_) {
+            return;
+        }
+        // A node with a constant error fails the input where it is lowered, so an arm that is not chosen
+        // does not fail it. A call is folded as a whole when its arguments are constant (`$countones`), so
+        // a call that holds an error in its arguments fails here, not at the node of the error.
+        if (constant_error(e, true) || (e.kind == slang::ast::ExpressionKind::Call && holds_constant_error(e))) {
+            require(b, b.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l_.loc(e)), e);
+            return;
+        }
+        if (!e.type->isIntegral() || !e.type->isFourState() || !b.type_of(v).four_state) {
+            return;
+        }
+        switch (e.kind) {
+            case slang::ast::ExpressionKind::NamedValue:
+            case slang::ast::ExpressionKind::HierarchicalValue:
+            case slang::ast::ExpressionKind::MemberAccess:
+            case slang::ast::ExpressionKind::ElementSelect:
+            case slang::ast::ExpressionKind::RangeSelect:
+                break;
+            default:
+                return;
+        }
+        if (constant_of(e).isInteger()) {
+            return;
+        }
+        const ir::SourceLoc l = l_.loc(e);
+        require(b, b.unary(hir::Inst::Tag::IsUnknown, v, l), e);
+    }
+
+    // The divisor of a `/` or `%` in an input is not zero (LRM 11.4.3). `d` is the divisor as lowered.
+    void divisor(const Expression& right, ir::Index d, hir::Builder& b) override {
+        if (!in_input_ || !right.type->isIntegral()) {
+            return;
+        }
+        const slang::ConstantValue c = constant_of(right);
+        if (c.isInteger() && !c.integer().hasUnknown() && c.integer().as<uint64_t>().value_or(0) != 0) {
+            return;
+        }
+        const ir::SourceLoc l   = l_.loc(right);
+        const ir::ValueType t   = b.type_of(d);
+        const ir::Index     two = t.four_state ? b.to_two(d, l_.make_int_type(t.width, false), l) : d;
+        require(b, b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::RedOr, two, l), l), right);
+    }
+
+    // Where `bad` holds, makes the report of a ConstraintInput fault. In an input's attempt the report
+    // ends the attempt, so the input is given no value. The text is not printed from there.
+    void require(hir::Builder& b, ir::Index bad, const Expression& at) {
+        const ir::SourceLoc l = l_.loc(at);
+        b.open_region();
+        l_.emit_report(b,
+                       static_cast<uint32_t>(ir::Severity::Error),
+                       l_.banner_at(at.sourceRange.start()),
+                       "a constraint reads an x or z bit, divides by zero, or indexes out of range",
+                       {},
+                       l,
+                       /*defer=*/0,
+                       ir::FaultKind::ConstraintInput);
+        const ir::ExtraSlice failed = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice passed = b.close_region();
+        b.cond(bad, failed, passed, l);
+    }
+
+    ir::Index stand_in(Term term, ir::Ref type, ir::SourceLoc l) {
+        const auto local = kStandIn + static_cast<uint32_t>(standins_.size());
+        standins_.push_back(StandIn{ .term = term });
+        return scratch->load(scratch->local(local, type, l), l);
+    }
+
+    ir::Place array_stand_in(StandIn what, const slang::ast::Type& ty, ir::SourceLoc l) {
+        const auto local = kStandIn + static_cast<uint32_t>(standins_.size());
+        standins_.push_back(what);
+        return scratch->local(local, l_.lower_type(ty), l);
+    }
+
+    // Whether `e` is the object of the block, as its `this` names it.
+    bool is_own_object(const Expression& e) const {
+        const auto* named = e.as_if<slang::ast::NamedValueExpression>();
+        return named != nullptr && this_ != nullptr && &named->symbol == this_;
+    }
+
+    // The random variable that `e` names, if it names one of the object's own: as a name, or as
+    // `this.name`.
+    std::optional<uint32_t> property_of(const Expression& e) {
+        const slang::ast::Symbol* symbol = nullptr;
+        if (const auto* named = e.as_if<slang::ast::NamedValueExpression>()) {
+            symbol = &named->symbol;
+        } else if (const auto* member = e.as_if<slang::ast::MemberAccessExpression>();
+                   member != nullptr && is_own_object(member->value())) {
+            symbol = &member->member;
+        }
+        const auto it = symbol != nullptr ? prop_index_.find(symbol) : prop_index_.end();
+        return it == prop_index_.end() ? std::nullopt : std::optional(it->second);
+    }
+
+    // Whether `n` is a query of its operand's type or declaration (LRM 20.6.2, 20.7).
+    static bool is_query_call(const slang::ast::CallExpression& n) {
+        return n.isSystemCall() && Lowerer::is_query_sysfn(n.getSubroutineName());
+    }
+
+    // Whether `e` reads a random variable of the object.
+    bool reads_random(const Expression& e) {
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor(
+          [&](auto&, const slang::ast::NamedValueExpression& n) { found |= prop_index_.contains(&n.symbol); },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              found |= property_of(n).has_value();
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              if (!is_query_call(n)) {
+                  v.visitDefault(n);
+              }
+          });
+        e.visit(scan);
+        return found;
+    }
+
+    // The value of `e` if it is the same in every call and can be computed here. An element
+    // that an index does not reach is folded to the default of its type, so a select of an
+    // unpacked array is left to the call, where it is an evaluation error.
+    slang::ConstantValue constant_of(const Expression& e) {
+        bool selects = false;
+        auto scan    = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              selects |= n.value().type->isUnpackedArray();
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::RangeSelectExpression& n) {
+              selects |= n.value().type->isUnpackedArray();
+              v.visitDefault(n);
+          });
+        e.visit(scan);
+        // Folding an expression with a constant error would hide the error: such an expression is left to
+        // the call, where each node that has the error fails the input.
+        return selects || holds_constant_error(e) ? slang::ConstantValue() : fold(e);
+    }
+
+    // Whether `e` holds an evaluation error that is constant (LRM 18.3, 18.5.12): a node that folds to an
+    // x or z value, a division or remainder by a zero (or unknown) divisor, or a constant index outside
+    // the fixed range that it selects from. The base of a select or a member is not read as a whole, so
+    // it is not tested as a value. A query call reads no value.
+    bool holds_constant_error(const Expression& e) {
+        std::vector<const Expression*> bases;
+        auto collect = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              if (!is_query_call(n)) {
+                  v.visitDefault(n);
+              }
+          },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              bases.push_back(&n.value());
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              bases.push_back(&n.value());
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::RangeSelectExpression& n) {
+              bases.push_back(&n.value());
+              v.visitDefault(n);
+          });
+        e.visit(collect);
+        const auto is_base = [&](const Expression& n) { return std::ranges::find(bases, &n) != bases.end(); };
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              if (!is_query_call(n)) {
+                  v.visitDefault(n);
+              }
+          },
+          [&](auto& v, const slang::ast::NamedValueExpression& n) {
+              found |= constant_error(n, !is_base(n));
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::HierarchicalValueExpression& n) {
+              found |= constant_error(n, !is_base(n));
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              found |= constant_error(n, !is_base(n));
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              found |= constant_error(n, !is_base(n));
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::RangeSelectExpression& n) {
+              found |= constant_error(n, !is_base(n));
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::BinaryExpression& n) {
+              found |= constant_error(n, false);
+              v.visitDefault(n);
+          });
+        e.visit(scan);
+        return found;
+    }
+
+    // Whether the node `n` alone holds a constant error (see holds_constant_error). `named` says whether
+    // the node is read as a value, rather than as the base of a select or a member.
+    bool constant_error(const Expression& n, bool named) {
+        if (named && unknown_value(n)) {
+            return true;
+        }
+        if (const auto* es = n.as_if<slang::ast::ElementSelectExpression>()) {
+            return index_error(es->value().type->getCanonicalType(), es->selector());
+        }
+        if (const auto* rs = n.as_if<slang::ast::RangeSelectExpression>()) {
+            const slang::ast::Type& vt = rs->value().type->getCanonicalType();
+            if (!vt.hasFixedRange()) {
+                return false;
+            }
+            const slang::ConstantRange range = vt.getFixedRange();
+            if (rs->getSelectionKind() == slang::ast::RangeSelectionKind::Simple) {
+                return index_error(range, rs->left()) || index_error(range, rs->right());
+            }
+            // `+:` and `-:` select the bits from the base up or down, `width` of them.
+            const slang::ConstantValue base  = fold(rs->left());
+            const slang::ConstantValue width = fold(rs->right());
+            if (!base.isInteger() || !width.isInteger()) {
+                return false;
+            }
+            if (base.integer().hasUnknown() || width.integer().hasUnknown()) {
+                return true;
+            }
+            const auto start = base.integer().as<int64_t>();
+            const auto count = width.integer().as<int64_t>();
+            if (!start || !count) {
+                return true;
+            }
+            const bool up = rs->getSelectionKind() == slang::ast::RangeSelectionKind::IndexedUp;
+            const int64_t lo = up ? *start : *start - *count + 1;
+            const int64_t hi = up ? *start + *count - 1 : *start;
+            return !in_range(lo, range) || !in_range(hi, range);
+        }
+        if (const auto* bin = n.as_if<slang::ast::BinaryExpression>()) {
+            const bool divides =
+              bin->op == slang::ast::BinaryOperator::Divide || bin->op == slang::ast::BinaryOperator::Mod;
+            if (!divides || !bin->right().type->isIntegral()) {
+                return false;
+            }
+            const slang::ConstantValue divisor = fold(bin->right());
+            return divisor.isInteger() && (divisor.integer().hasUnknown() || divisor.integer().as<uint64_t>() == 0);
+        }
+        return false;
+    }
+
+    // The value of `n` is a constant with an x or z bit.
+    bool unknown_value(const Expression& n) {
+        const slang::ConstantValue value = fold(n);
+        return value.isInteger() && value.integer().hasUnknown();
+    }
+
+    // An index of a select of a value of type `vt` is constant and out of range, or unknown. A type with no
+    // fixed range (a dynamic array, a queue, an associative array or a string) is indexed at run time.
+    bool index_error(const slang::ast::Type& vt, const Expression& index) {
+        if (!vt.hasFixedRange()) {
+            return false;
+        }
+        return index_error(vt.getFixedRange(), index);
+    }
+
+    bool index_error(const slang::ConstantRange& range, const Expression& index) {
+        const slang::ConstantValue value = fold(index);
+        if (!value.isInteger()) {
+            return false;
+        }
+        if (value.integer().hasUnknown()) {
+            return true;
+        }
+        const auto i = value.integer().as<int64_t>();
+        return !i || !in_range(*i, range);
+    }
+
+    static bool in_range(int64_t i, const slang::ConstantRange& range) {
+        return i >= range.lower() && i <= range.upper();
+    }
+
+    slang::ConstantValue fold(const Expression& e) {
+        const slang::ast::ASTContext context(*l_.scope_, slang::ast::LookupLocation::max);
+        return l_.fold_const(e, Lowerer::Fold::Runtime, context);
+    }
+
+    // A rand variable of the object that `e` names as a whole: it is a variable of the model
+    // only if it is scalar, not randc and not static.
+    void check_own_variable(const Expression& e, const slang::ast::Symbol& symbol) {
+        const auto it = prop_index_.find(&symbol);
+        if (it == prop_index_.end()) {
+            // Not an own variable of the model: a state property, a rand handle, or a property
+            // with no domain reads state. Any other rand property belongs to another object.
+            const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
+            if (prop == nullptr || prop->randMode == slang::ast::RandMode::None || prop->getType().isClass() ||
+                l_.rand_domain(prop->getType()).kind == Lowerer::RandDomain::Kind::None) {
+                return;
+            }
+            refuse(E(409), e, "a rand variable of another object in a constraint is not supported");
+        }
+        const Lowerer::RandProp& p = props_[it->second];
+        if (p.cyclic) {
+            refuse(E(410), e, "a randc variable in a constraint is not supported");
+        }
+        if (!p.fields) {
+            refuse(E(411), e, "a static rand variable in a constraint is not supported");
+        }
+        if (p.sym->getType().getCanonicalType().isUnpackedArray()) {
+            refuse(E(412), e, "a random array in a constraint is not supported");
+        }
+    }
+
+    // Whether `t` is, or holds, a 4-state value: an integral type, or an array (fixed, dynamic, queue or
+    // associative) or a struct that has one.
+    static bool holds_four_state(const slang::ast::Type& t) {
+        const slang::ast::Type& ct = t.getCanonicalType();
+        if (ct.isIntegral()) {
+            return ct.isFourState();
+        }
+        if (ct.isArray()) {
+            return holds_four_state(*ct.getArrayElementType());
+        }
+        if (const auto* st = ct.as_if<slang::ast::UnpackedStructType>()) {
+            for (const auto& f : st->membersOfType<slang::ast::FieldSymbol>()) {
+                if (holds_four_state(f.getType())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // Refuse what a constraint may not or cannot yet hold. slang rejects assignments and `++`.
+    void check(const Expression& e) {
+        auto scan = slang::ast::makeVisitor(
+          [&](auto&, const slang::ast::IntegerLiteral& n) {
+              if (n.getValue().hasUnknown()) {
+                  illegal(E(418), n, "a constraint may not hold x or z values (LRM 18.3)");
+              }
+          },
+          [&](auto&, const slang::ast::UnbasedUnsizedIntegerLiteral& n) {
+              if (n.getValue().hasUnknown()) {
+                  illegal(E(418), n, "a constraint may not hold x or z values (LRM 18.3)");
+              }
+          },
+          [&](auto& v, const slang::ast::ConditionalExpression& n) {
+              if (n.conditions.size() != 1 || n.conditions[0].pattern != nullptr) {
+                  refuse(E(408), n, "a pattern in a constraint is not supported");
+              }
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::BinaryExpression& n) {
+              using slang::ast::BinaryOperator;
+              if (n.op == BinaryOperator::CaseEquality || n.op == BinaryOperator::CaseInequality ||
+                  n.op == BinaryOperator::WildcardEquality || n.op == BinaryOperator::WildcardInequality) {
+                  illegal(E(418),
+                          n,
+                          "4-state operators are illegal in a constraint (LRM 18.3); write the mask form, such "
+                          "as (x & 4'b1010) == 4'b1000");
+              }
+              if (n.op == BinaryOperator::Power) {
+                  refuse(E(406), n, "** in a constraint is not supported");
+              }
+              // A compare of whole aggregates reads each element, and only scalar reads are tested for x.
+              if ((n.op == BinaryOperator::Equality || n.op == BinaryOperator::Inequality) &&
+                  !n.left().type->isIntegral() &&
+                  (holds_four_state(*n.left().type) || holds_four_state(*n.right().type))) {
+                  refuse(
+                    E(417),
+                    n,
+                    "a comparison of whole arrays or structs with 4-state members is not supported in a constraint");
+              }
+              v.visitDefault(n);
+          },
+          [&](auto&, const slang::ast::InsideExpression& n) {
+              refuse(E(405), n, "inside in a constraint is not supported");
+          },
+          [&](auto&, const slang::ast::DistExpression& n) { refuse(E(405), n, "dist constraints are not supported"); },
+          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              if (reads_random(n.selector())) {
+                  refuse(E(412), n, "a random index in a constraint is not supported");
+              }
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::RangeSelectExpression& n) {
+              if (reads_random(n.left()) || reads_random(n.right())) {
+                  refuse(E(412), n, "a random index in a constraint is not supported");
+              }
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::NamedValueExpression& n) {
+              check_own_variable(n, n.symbol);
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              if (is_own_object(n.value())) {
+                  check_own_variable(n, n.member);
+              } else if (const auto* prop = n.member.as_if<slang::ast::ClassPropertySymbol>();
+                         prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
+                         !prop->getType().isClass()) {
+                  refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
+              }
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              // A query does not read its operand, so the operand is not visited. A cast (LRM 6.24.1),
+              // a count of ones or a one-hot test is translated, also over random variables, and a
+              // bit-vector function or $clog2 that reads no random variable is an input. Any other
+              // function call is not supported.
+              if (is_query_call(n)) {
+                  return;
+              }
+              const std::string_view name  = n.getSubroutineName();
+              const bool             cast  = n.isSystemCall() && (name == "$signed" || name == "$unsigned");
+              const bool count = n.isSystemCall() && (name == "$countones" || name == "$onehot" || name == "$onehot0");
+              const bool state =
+                n.isSystemCall() && !reads_random(n) && (Lowerer::is_pure_bitvec_sysfn(name) || name == "$clog2");
+              if (!cast && !count && !state) {
+                  refuse(E(407), n, "a function call in a constraint is not supported");
+              }
+              v.visitDefault(n);
+          });
+        e.visit(scan);
+    }
+
+    // Whether `e` is a connective of a constraint, a node of the model (LRM 18.5.12).
+    static bool is_connective(const Expression& e) {
+        using slang::ast::BinaryOperator;
+        // A `?:` that selects a handle is no predicate and no node.
+        if (e.kind == ExpressionKind::ConditionalOp) {
+            return e.type->isIntegral();
+        }
+        if (const auto* u = e.as_if<slang::ast::UnaryExpression>()) {
+            return u->op == slang::ast::UnaryOperator::LogicalNot;
+        }
+        const auto* bin = e.as_if<slang::ast::BinaryExpression>();
+        return bin != nullptr &&
+               (bin->op == BinaryOperator::LogicalAnd || bin->op == BinaryOperator::LogicalOr ||
+                bin->op == BinaryOperator::LogicalImplication || bin->op == BinaryOperator::LogicalEquivalence);
+    }
+
+    static bool holds_connective(const Expression& e) {
+        bool found = false;
+        auto scan  = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::ConditionalExpression& n) {
+              found |= is_connective(n);
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::BinaryExpression& n) {
+              found |= is_connective(n);
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::UnaryExpression& n) {
+              found |= is_connective(n);
+              v.visitDefault(n);
+          });
+        e.visit(scan);
+        return found;
+    }
+
+    Term truth(Term t) {
+        if (t.width == 1) {
+            return t;
+        }
+        return { model_.not_equal(t.expr, model_.constant(t.width, 0)), 1 };
+    }
+
+    // The node of an expression of a constraint. The connectives are nodes also where no
+    // random variable is below them, since they decide which errors a constraint hides
+    // (LRM 18.5.12).
+    Term term(const Expression& e) {
+        using slang::ast::BinaryOperator;
+        if (const auto* bin = e.as_if<slang::ast::BinaryExpression>(); bin != nullptr && is_connective(e)) {
+            const Term x = truth(term(bin->left()));
+            const Term y = truth(term(bin->right()));
+            switch (bin->op) {
+                case BinaryOperator::LogicalAnd:
+                    return { model_.logical_and(x.expr, y.expr), 1 };
+                case BinaryOperator::LogicalOr:
+                    return { model_.logical_or(x.expr, y.expr), 1 };
+                case BinaryOperator::LogicalImplication:
+                    return { model_.implies(x.expr, y.expr), 1 };
+                default:
+                    return { model_.equivalent(x.expr, y.expr), 1 };
+            }
+        }
+        if (const auto* u = e.as_if<slang::ast::UnaryExpression>();
+            u != nullptr && u->op == slang::ast::UnaryOperator::LogicalNot) {
+            return { model_.logical_not(truth(term(u->operand())).expr), 1 };
+        }
+        if (e.type == nullptr || !e.type->isIntegral()) {
+            refuse(E(413), e, "a constraint over a value that is not integral is not supported");
+        }
+        const uint32_t width = e.type->getBitWidth();
+        check_width(width, e);
+        if (const slang::ConstantValue value = constant_of(e); value.isInteger()) {
+            return value.integer().hasUnknown() ? error(width) : constant(width, *value.integer().getRawPtr());
+        }
+        if (const auto* c = e.as_if<slang::ast::ConditionalExpression>()) {
+            const Term select = truth(term(*c->conditions[0].expr));
+            const Term a      = term(c->left());
+            const Term b      = term(c->right());
+            return { model_.select(select.expr, a.expr, b.expr), width };
+        }
+        if (!reads_random(e) && !holds_connective(e)) {
+            return new_input(e, width);
+        }
+        return translate(l_.lower_expr(e, *scratch), e);
+    }
+
+    // The operands of the chain of additions of `width` that `i` is. An addition of that width is
+    // flattened into its operands; any other value, such as a width change or a subtraction, is one.
+    void add_operands(ir::Index i, uint32_t width, std::vector<ir::Index>& out) {
+        using T = hir::Inst::Tag;
+        if (scratch->tag(i) != T::Add || scratch->type_of(i).width != width) {
+            out.push_back(i);
+            return;
+        }
+        const ir::InstPayload payload = scratch->payload(i);
+        add_operands(payload.binary.l, width, out);
+        add_operands(payload.binary.r, width, out);
+    }
+
+    // The node of one instruction of the scratch builder.
+    Term translate(ir::Index i, const Expression& at) {
+        using T                       = hir::Inst::Tag;
+        const T               tag     = scratch->tag(i);
+        const ir::InstPayload payload = scratch->payload(i);
+        if (tag == T::Load) {
+            return load(payload.unary, at);
+        }
+        const uint32_t width = scratch->type_of(i).width;
+        check_width(width, at);
+        const auto sub  = [&](ir::Index operand) { return translate(operand, at); };
+        const auto lhs  = [&] { return sub(payload.binary.l).expr; };
+        const auto rhs  = [&] { return sub(payload.binary.r).expr; };
+        const auto node = [&](crv::Expr expr) { return Term{ expr, width }; };
+        const auto both = [&](auto&& make) {
+            const crv::Expr x = lhs();
+            const crv::Expr y = rhs();
+            return make(x, y);
+        };
+        switch (tag) {
+            case T::Constant: {
+                const std::span<const uint8_t> bytes = l_.module_.pool.bytes(payload.ref);
+                uint64_t                       value = 0;
+                for (uint32_t k = 0; k < (width + 7) / 8; ++k) {
+                    value |= static_cast<uint64_t>(bytes[k]) << (8 * k);
+                }
+                return constant(width, value);
+            }
+            case T::Add: {
+                // A chain of additions is one sum, which the solver draws operand by operand; a sum
+                // that is an operand of another sum is not drawn that way.
+                std::vector<ir::Index> operands;
+                add_operands(i, width, operands);
+                std::vector<crv::Expr> exprs;
+                uint64_t               known = 0;
+                for (const ir::Index operand : operands) {
+                    const Term t = sub(operand);
+                    if (t.known) {
+                        known = (known + *t.known) & mask(width);
+                    } else {
+                        exprs.push_back(t.expr);
+                    }
+                }
+                if (exprs.empty()) {
+                    return constant(width, known);
+                }
+                if (known != 0) {
+                    exprs.push_back(model_.constant(width, known));
+                }
+                return node(exprs.size() == 1 ? exprs[0] : model_.sum(width, exprs));
+            }
+            case T::Sub: {
+                const Term x = sub(payload.binary.l);
+                const Term y = sub(payload.binary.r);
+                if (x.known && y.known) {
+                    return constant(width, *x.known - *y.known);
+                }
+                return node(model_.subtract(x.expr, y.expr));
+            }
+            case T::Mul:
+                return node(both([&](auto x, auto y) { return model_.multiply(x, y); }));
+            case T::UDiv:
+                return node(both([&](auto x, auto y) { return model_.divide_unsigned(x, y); }));
+            case T::SDiv:
+                return node(both([&](auto x, auto y) { return model_.divide_signed(x, y); }));
+            case T::UMod:
+                return node(both([&](auto x, auto y) { return model_.remainder_unsigned(x, y); }));
+            case T::SMod:
+                return node(both([&](auto x, auto y) { return model_.remainder_signed(x, y); }));
+            case T::Band:
+                return node(both([&](auto x, auto y) { return model_.and_(x, y); }));
+            case T::Bor:
+                return node(both([&](auto x, auto y) { return model_.or_(x, y); }));
+            case T::Bxor:
+                return node(both([&](auto x, auto y) { return model_.xor_(x, y); }));
+            case T::Bxnor:
+                return node(both([&](auto x, auto y) { return model_.not_(model_.xor_(x, y)); }));
+            case T::Bnot:
+                return node(model_.not_(sub(payload.unary).expr));
+            case T::Sll:
+                return node(both([&](auto x, auto y) { return model_.shift_left(x, y); }));
+            case T::Srl:
+                return node(both([&](auto x, auto y) { return model_.shift_right(x, y); }));
+            case T::Sra:
+                return node(both([&](auto x, auto y) { return model_.shift_right_signed(x, y); }));
+            case T::Eq:
+                return node(both([&](auto x, auto y) { return model_.equal(x, y); }));
+            case T::Ne:
+                return node(both([&](auto x, auto y) { return model_.not_equal(x, y); }));
+            case T::ULt:
+                return node(both([&](auto x, auto y) { return model_.less(x, y); }));
+            case T::ULe:
+                return node(both([&](auto x, auto y) { return model_.less_equal(x, y); }));
+            case T::UGt:
+                return node(both([&](auto x, auto y) { return model_.less(y, x); }));
+            case T::UGe:
+                return node(both([&](auto x, auto y) { return model_.less_equal(y, x); }));
+            case T::SLt:
+                return node(both([&](auto x, auto y) { return model_.less_signed(x, y); }));
+            case T::SLe:
+                return node(both([&](auto x, auto y) { return model_.less_equal_signed(x, y); }));
+            case T::SGt:
+                return node(both([&](auto x, auto y) { return model_.less_signed(y, x); }));
+            case T::SGe:
+                return node(both([&](auto x, auto y) { return model_.less_equal_signed(y, x); }));
+            case T::Land:
+            case T::Lor:
+            case T::Limplies:
+            case T::Lequiv: {
+                const Term x = truth(sub(payload.binary.l));
+                const Term y = truth(sub(payload.binary.r));
+                return node(tag == T::Land       ? model_.logical_and(x.expr, y.expr)
+                            : tag == T::Lor      ? model_.logical_or(x.expr, y.expr)
+                            : tag == T::Limplies ? model_.implies(x.expr, y.expr)
+                                                 : model_.equivalent(x.expr, y.expr));
+            }
+            case T::Lnot:
+                return node(model_.logical_not(truth(sub(payload.unary)).expr));
+            case T::Select: {
+                const auto info      = scratch->extra_data<ir::Select>(payload.op_extra.extra);
+                const Term condition = truth(sub(payload.op_extra.op));
+                const Term a         = sub(info.a);
+                const Term b         = sub(info.b);
+                return node(model_.select(condition.expr, a.expr, b.expr));
+            }
+            case T::RedAnd: {
+                const Term x = sub(payload.unary);
+                return node(model_.equal(x.expr, model_.constant(x.width, mask(x.width))));
+            }
+            case T::RedOr:
+                return truth(sub(payload.unary));
+            case T::RedXor: {
+                const Term x = sub(payload.unary);
+                return node(model_.count_ones(x.expr, 1));
+            }
+            case T::CountBits: {
+                const auto info = scratch->extra_data<ir::CountBitsInfo>(payload.op_extra.extra);
+                if (info.mask != ir::CountOne) {
+                    break;
+                }
+                return node(model_.count_ones(sub(payload.op_extra.op).expr, width));
+            }
+            case T::OneHot:
+            case T::OneHot0: {
+                const crv::Expr ones = model_.count_ones(sub(payload.unary).expr, 7);
+                const crv::Expr one  = model_.constant(7, 1);
+                return node(tag == T::OneHot ? model_.equal(ones, one) : model_.less_equal(ones, one));
+            }
+            case T::Concat: {
+                const auto run = scratch->extra_data<ir::ExtraRun<ir::Index>>(payload.extra);
+                Term       whole{};
+                for (const ir::Index part : scratch->run(run)) {
+                    const Term x = sub(part);
+                    whole = whole.width == 0 ? x : Term{ model_.concat(whole.expr, x.expr), whole.width + x.width };
+                }
+                return whole;
+            }
+            case T::Repl: {
+                const Term x     = sub(payload.repl.value);
+                Term       whole = x;
+                for (uint32_t k = 1; k < payload.repl.count; ++k) {
+                    whole = { model_.concat(whole.expr, x.expr), whole.width + x.width };
+                }
+                return whole;
+            }
+            case T::ZExt:
+            case T::SExt:
+            case T::Trunc:
+            case T::ToTwo:
+            case T::ToFour:
+                return resize(sub(payload.op_type.op), width, tag == T::SExt);
+            default:
+                break;
+        }
+        refuse(E(415), at, "this expression is not supported in a constraint");
+    }
+
+    // What `place` of the scratch builder holds: the stand-in it starts from and the
+    // selects that follow.
+    Term load(ir::Index place, const Expression& at) {
+        using T = hir::Inst::Tag;
+        std::vector<Step> steps;
+        while (scratch->tag(place) != T::Local) {
+            const T tag = scratch->tag(place);
+            if (tag != T::PartSelect && tag != T::DynPartSelect && tag != T::BitSelect) {
+                refuse(E(415), at, "this expression is not supported in a constraint");
+            }
+            steps.push_back({ place, tag });
+            place = tag == T::BitSelect ? scratch->payload(place).binary.l : scratch->payload(place).op_extra.op;
+        }
+        std::ranges::reverse(steps);
+        const uint32_t local = scratch->payload(place).local.index;
+        if (local < kStandIn) {
+            refuse(E(415), at, "this expression is not supported in a constraint");
+        }
+        // A copy: translating an index makes further stand-ins.
+        const StandIn what  = standins_[local - kStandIn];
+        Term          value = what.term ? *what.term : variable(*what.prop, at);
+        for (const Step& step : steps) {
+            value = packed_select(value, step, at);
+        }
+        return value;
+    }
+
+    // The variable of the model of the random variable `prop`.
+    Term variable(uint32_t prop, const Expression& at) {
+        const Lowerer::RandProp& p  = props_[prop];
+        const slang::ast::Type&  ty = p.sym->getType().getCanonicalType();
+        if (!ty.isIntegral()) {
+            refuse(E(413), at, "a constraint on a random variable of this type is not supported");
+        }
+        const uint32_t width = ty.getBitWidth();
+        check_width(width, at);
+        std::optional<crv::Variable>& var = vars[prop];
+        if (!var) {
+            const Lowerer::RandDomain domain = l_.rand_domain(ty);
+            if (domain.kind == Lowerer::RandDomain::Kind::List) {
+                std::vector<crv::Range> values;
+                for (const slang::SVInt& v : domain.values) {
+                    const uint64_t bits = *v.getRawPtr() & mask(width);
+                    values.push_back({ bits, bits });
+                }
+                var = model_.variable_in(width, values);
+            } else {
+                var = model_.variable(width);
+            }
+            ++variables_;
+        }
+        return { var->expr, width };
+    }
+
+    // The index of a select of `width` bits from a value of `value_width` bits. An extension that
+    // changes no offset in range is stripped: a zero extension, and a sign extension from 64 bits, whose
+    // negative values read as 2^64 minus their magnitude, beyond any offset. A sign extension from fewer
+    // bits is stripped only when the least unsigned value of its negatives, 2^(W-1), is beyond the
+    // greatest offset, so a negative index is still out of range (LRM 11.5.1, 18.5.12).
+    Term select_index(ir::Index i, uint32_t value_width, uint32_t width, const Expression& at) {
+        using T                = hir::Inst::Tag;
+        const uint64_t last    = value_width >= width ? value_width - width : 0;
+        while (scratch->tag(i) == T::ZExt || scratch->tag(i) == T::SExt) {
+            const ir::Index operand = scratch->payload(i).op_type.op;
+            const uint32_t  w       = scratch->type_of(operand).width;
+            if (w > 64 || (scratch->tag(i) == T::SExt && w < 64 && last >= (uint64_t{1} << (w - 1)))) {
+                break;
+            }
+            i = operand;
+        }
+        return translate(i, at);
+    }
+
+    // A select of bits of a packed value. An offset that no bit has is an evaluation error
+    // (LRM 18.5.12).
+    Term packed_select(const Term& value, const Step& step, const Expression& at) {
+        using T                       = hir::Inst::Tag;
+        const ir::InstPayload payload = scratch->payload(step.instruction);
+        uint32_t              width   = 1;
+        Term                  offset{};
+        if (step.tag == T::PartSelect) {
+            const auto info = scratch->extra_data<ir::PartSelect>(payload.op_extra.extra);
+            width           = info.msb - info.lsb + 1;
+            offset          = constant(32, info.lsb);
+        } else if (step.tag == T::DynPartSelect) {
+            const auto info = scratch->extra_data<ir::DynPartSelect>(payload.op_extra.extra);
+            width           = info.width;
+            offset          = select_index(info.offset, value.width, width, at);
+        } else {
+            offset = select_index(payload.binary.r, value.width, width, at);
+        }
+        if (width > value.width) {
+            refuse(E(414), at, "a select wider than its value is not supported in a constraint");
+        }
+        const uint64_t last = value.width - width;
+        if (offset.known && *offset.known > last) {
+            return new_variable(width);
+        }
+        // The offset, at the width of the value or its own if that is wider.
+        const uint32_t  w      = std::max(value.width, offset.width);
+        const crv::Expr amount = offset.width == w ? offset.expr : model_.zero_extend(offset.expr, w);
+        const crv::Expr whole  = value.width == w ? value.expr : model_.zero_extend(value.expr, w);
+        const crv::Expr moved  = model_.shift_right(whole, amount);
+        const crv::Expr bits   = width == w ? moved : model_.truncate(moved, width);
+        if (offset.known || mask(offset.width) <= last) {
+            return { bits, width };
+        }
+        const crv::Expr in = model_.less_equal(amount, model_.constant(w, last));
+        return { model_.select(in, bits, undefined(in, width)), width };
+    }
+
+    // A value of `width` bits that is defined only where `defined` is 1.
+    crv::Expr undefined(crv::Expr defined, uint32_t width) {
+        static constexpr uint64_t zero[] = { 0 };
+        return model_.table(model_.logical_not(defined), width, zero);
+    }
+
+    // The items of a block, each a constraint of the model.
+    void top(const slang::ast::Constraint& c) {
+        using slang::ast::ConstraintKind;
+        switch (c.kind) {
+            case ConstraintKind::List:
+                for (const slang::ast::Constraint* item : c.as<slang::ast::ConstraintList>().list) {
+                    top(*item);
+                }
+                return;
+            case ConstraintKind::Expression: {
+                const auto& item = c.as<slang::ast::ExpressionConstraint>();
+                if (item.isSoft) {
+                    refuse_range(E(405), range_of(c), "soft constraints are not supported");
+                }
+                const crv::Expr condition = predicate(item.expr);
+                (void)model_.constraint(block_, condition);
+                constraints_.emplace_back(to_source_span(range_of(c)), block_name_);
+                return;
+            }
+            case ConstraintKind::Implication:
+                refuse_range(E(405), range_of(c), "-> constraints are not supported");
+            case ConstraintKind::Conditional:
+                refuse_range(E(405), range_of(c), "if and else constraints are not supported");
+            case ConstraintKind::Uniqueness:
+                refuse_range(E(405), range_of(c), "unique constraints are not supported");
+            case ConstraintKind::Foreach:
+                refuse_range(E(405), range_of(c), "foreach constraints are not supported");
+            case ConstraintKind::SolveBefore:
+                refuse_range(E(405), range_of(c), "solve ... before is not supported");
+            case ConstraintKind::DisableSoft:
+                refuse_range(E(405), range_of(c), "disable soft is not supported");
+            case ConstraintKind::Invalid:
+                break;
+        }
+        refuse_range(E(405), range_of(c), "this form of constraint is not supported");
+    }
+
+    static slang::SourceRange range_of(const slang::ast::Constraint& c) {
+        return c.syntax != nullptr ? c.syntax->sourceRange() : slang::SourceRange{};
+    }
+
+    // Whether a constraint holds.
+    crv::Expr predicate(const Expression& e) {
+        check(e);
+        return truth(term(e)).expr;
+    }
+
+    Lowerer&                                                          l_;
+    const std::vector<Lowerer::RandProp>&                             props_;
+    hir::Builder&                                                     out_;
+    hir::Builder                                                      scratch_builder_;
+    crv::Builder                                                      model_;
+    ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> prop_index_;
+    // Whether new_input is lowering an input: its reads and divisors are tested (see read).
+    bool                                                              in_input_ = false;
+    std::vector<StandIn>                                              standins_;
+    // The source extent and block name of each constraint, in the order they were made.
+    std::vector<std::pair<ir::SourceSpan, std::string_view>> constraints_;
+    crv::BlockId                                             block_{};
+    std::string_view                                         block_name_;
+    // The object of the block being translated: `this` names it, and its variables.
+    const slang::ast::Symbol* this_ = nullptr;
+    uint32_t                                                 variables_ = 0;
+};
+
+// One solve of the constraints of `clt` for the object in `body`: give the values of this
+// call to the runtime and solve. `active` says whether a random variable is random in this
+// call (LRM 18.8, 18.11).
+Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassType&                     clt,
+                                                        const ClassRand&                                 rd,
+                                                        ir::Place                                        body,
+                                                        ir::Ref                                          class_ref,
+                                                        ir::Index                                        session,
+                                                        const std::function<ir::Index(const RandProp&)>& active,
+                                                        hir::Builder&                                    b) {
+    const ir::SourceLoc l    = to_source_loc(clt.location);
+    const ir::Ref       u64  = make_int_type(64, false);
+    const auto          word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    for (const slang::ast::ConstraintBlockSymbol* block : rd.blocks) {
+        if (block->thisVar != nullptr) {
+            fn_ctx_->localmap.emplace(block->thisVar, 0);
+        }
+    }
+    b.rand_ctl(ir::RandOp::CrvBegin, {}, l);
+    ConstraintBuilder model(*this, rd.props, b);
+    {
+        const Restore<ConstraintScope*> scope(constraint_scope_, &model);
+        for (const slang::ast::ConstraintBlockSymbol* block : rd.blocks) {
+            const DeclScope decl(*this, static_cast<const slang::ast::Scope*>(block));
+            model.block(*block);
+        }
+    }
+    ConstraintSolve solve;
+    solve.variables.resize(rd.props.size());
+    for (size_t k = 0; k < rd.props.size(); ++k) {
+        if (!model.vars[k]) {
+            continue;
+        }
+        const RandProp& p      = rd.props[k];
+        const ir::Place value  = rand_places(p, rd, body, class_ref, b, l).value;
+        const ir::Index on     = active(p);
+        const uint32_t  number = model.vars[k]->index;
+        solve.variables[k]     = number;
+        b.open_region();
+        const std::array<ir::Operand, 1> random{ word(number) };
+        b.rand_ctl(ir::RandOp::CrvRandom, random, l);
+        const ir::ExtraSlice chosen = b.close_region();
+        b.open_region();
+        give_value(b, word(number), b.load(value, l), l);
+        const ir::ExtraSlice given = b.close_region();
+        b.cond(b.binary(hir::Inst::Tag::Ne, on, word(0), l), chosen, given, l);
+    }
+    const std::array<ir::Operand, 2> args{ session, b.member_select(body, rd.rng_field, class_ref, l) };
+    solve.ok = b.rand_model(ir::RandOp::CrvSolve, args, model.finish(clt.name), u64, l);
+    return solve;
+}
+
+void Lowerer::give_value(hir::Builder& b, ir::Index variable, ir::Index v, ir::SourceLoc l) {
+    const ir::ValueType t    = b.type_of(v);
+    const auto          give = [&](ir::Index value) {
+        const std::array<ir::Operand, 2> args{ variable, b.convert(value, make_int_type(64, false), false, l) };
+        b.rand_ctl(ir::RandOp::CrvPut, args, l);
+    };
+    if (!t.four_state) {
+        give(v);
+        return;
+    }
+    const ir::Index known = b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::IsUnknown, v, l), l);
+    b.open_region();
+    give(b.to_two(v, make_int_type(t.width, false), l));
+    const ir::ExtraSlice given = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice none = b.close_region();
+    b.cond(known, given, none, l);
+}
+
+} // namespace clotho::lower

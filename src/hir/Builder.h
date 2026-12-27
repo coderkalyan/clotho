@@ -51,6 +51,12 @@ public:
     using BasicBuilder::mark;
     using BasicBuilder::rollback;
 
+    // A run of operands of an instruction already emitted.
+    template<class T>
+    [[nodiscard]] std::span<const T> run(ir::ExtraRun<T> r) const {
+        return ir::decode_run(std::span<const uint32_t>(extra_), r);
+    }
+
     // The instruction at the root of `p`'s select chain (lvalue_root).
     [[nodiscard]] ir::Index root(ir::Place p) const {
         return ir::lvalue_root(*this, ir::place_as_value(p)).root;
