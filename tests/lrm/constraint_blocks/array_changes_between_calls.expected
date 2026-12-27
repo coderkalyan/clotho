@@ -1,0 +1,4 @@
+initial fails=0 seen=11111001
+longer fails=0 seen=11011001
+new value fails=0 seen=01011011
+empty fails=0 seen=11111111

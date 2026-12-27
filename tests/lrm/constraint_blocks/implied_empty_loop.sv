@@ -1,0 +1,22 @@
+// A loop without iterations is satisfied, so it does not restrict m.
+module top;
+  class C;
+    rand bit m;
+    rand bit [1:0] x;
+    int q[$];
+    constraint c { m -> foreach (q[i]) x > 3; }
+  endclass
+
+  C c;
+  bit [7:0] seen;  // indexed by {m, x}
+  int fails;
+
+  initial begin
+    c = new;
+    repeat (400) begin
+      if (c.randomize() != 1) fails++;
+      seen[{c.m, c.x}] = 1;
+    end
+    $display("fails=%0d seen=%b", fails, seen);
+  end
+endmodule
