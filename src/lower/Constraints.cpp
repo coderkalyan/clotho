@@ -88,8 +88,8 @@ public:
         const slang::ast::ForeachConstraint*     node;
         const slang::ast::ConstraintBlockSymbol* block;
         std::vector<Guard>                       guards; // all those around the body
-        // Set where the array can be reached, if reaching it can fail: the loop runs only then.
-        std::optional<Lowerer::TempCell> reached{};
+        // The fault of the attempt that reaches the array: the loop runs only without one.
+        ir::Index fault{};
     };
 
     ConstraintBuilder(Lowerer& lowerer, const std::vector<Lowerer::RandProp>& props, hir::Builder& out)
@@ -262,15 +262,15 @@ private:
     }
 
     // Emits `code` as an attempt, in which reads are tested (see read): a fault in it ends it,
-    // and leaves a variable that it has not yet given a value without one.
+    // and leaves a variable that it has not yet given a value without one. Returns the fault.
     template<typename Code>
-    void attempt(ir::SourceLoc l, Code&& code) {
+    ir::Index attempt(ir::SourceLoc l, Code&& code) {
         out_.open_region();
         {
             const Lowerer::Restore<bool> on(in_input_, true);
             code();
         }
-        out_.attempt(out_.close_region(), l);
+        return out_.attempt(out_.close_region(), l);
     }
 
     Term new_input(const Expression& e, uint32_t width) {
@@ -280,19 +280,6 @@ private:
         const ir::SourceLoc l      = l_.loc(e);
         attempt(l, [&] { l_.give_value(out_, word(number, l), l_.lower_expr(e, out_), l); });
         return t;
-    }
-
-    // Whether reaching `array` can fail: it is behind a handle other than `this`, or a select.
-    bool can_fail(const Expression& array) const {
-        if (array.kind == ExpressionKind::NamedValue || array.kind == ExpressionKind::HierarchicalValue) {
-            return false;
-        }
-        if (const auto* member = array.as_if<slang::ast::MemberAccessExpression>()) {
-            const slang::ast::Type& owner = *member->value().type;
-            return !is_own_object(member->value()) &&
-                   (owner.isClass() || owner.isVirtualInterface() || can_fail(member->value()));
-        }
-        return true;
     }
 
     // Reads as much of `array` as shows that it is there: the size of a container, or else one
@@ -316,25 +303,18 @@ private:
     }
 
     // Whether the array of `loop` is reached: an evaluation error where it is not, as for a null
-    // handle or an invalid index on the way to it (LRM 18.5.12).
+    // handle, a tag that does not select the member or an invalid index on the way to it
+    // (LRM 18.5.12). The backend's checks of the read decide what fails.
     crv::Expr reach(Loop& loop) {
-        const Expression& array = loop.node->arrayRef;
-        if (!can_fail(array)) {
-            return model_.constant(1, 1);
-        }
-        const ir::SourceLoc     l       = l_.loc(array);
-        const ir::Ref           bit     = l_.make_int_type(1, false);
-        const Lowerer::TempCell reached = l_.make_temp_cell(bit, "foreach_reached");
-        const Term              t       = new_variable(1);
-        const uint32_t          number  = variables_ - 1;
-        out_.assign(reached.lv(out_, l), out_.constant(l_.module_.pool.put_int(bit, 0), l), l);
-        attempt(l, [&] {
+        const Expression&   array  = loop.node->arrayRef;
+        const ir::SourceLoc l      = l_.loc(array);
+        const Term          t      = new_variable(1);
+        const uint32_t      number = variables_ - 1;
+        loop.fault                 = attempt(l, [&] {
             read_array(array, l);
-            const ir::Index one = out_.constant(l_.module_.pool.put_int(bit, 1), l);
+            const ir::Index one = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
             l_.give_value(out_, word(number, l), one, l);
-            out_.assign(reached.lv(out_, l), one, l);
         });
-        loop.reached = reached;
         return t.expr;
     }
 
@@ -1632,16 +1612,14 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                                 part(sheet);
                                 std::ranges::for_each(sheet.loops, run);
                             } };
-        if (!loop.reached) {
-            lower_foreach(over, b);
-            return;
-        }
         b.open_region();
         lower_foreach(over, b);
         const ir::ExtraSlice reached = b.close_region();
         b.open_region();
         const ir::ExtraSlice unreached = b.close_region();
-        b.cond(b.load(loop.reached->lv(b, l), l), reached, unreached, l);
+        const ir::Index      none =
+          b.constant(module_.pool.put_int(make_int_type(32, false), static_cast<uint32_t>(ir::FaultKind::None)), l);
+        b.cond(b.binary(hir::Inst::Tag::Eq, loop.fault, none, l), reached, unreached, l);
     };
     // A refused block is one error at its declaration, whichever class inherits the block and
     // whichever top lowers it (recover). The other blocks still lower, so each refusal of the
