@@ -124,6 +124,8 @@ struct Queue {
     changed: Vec<bool>,
     /// The first position that may be changed.
     first_changed: usize,
+    /// The expressions whose domain has come down to one possibility.
+    decided: SmallVec<[usize; 8]>,
 }
 
 impl Queue {
@@ -133,6 +135,7 @@ impl Queue {
             queued: vec![false; length],
             changed: vec![false; length],
             first_changed: length,
+            decided: SmallVec::new(),
         }
     }
 
@@ -288,6 +291,9 @@ impl Narrowed {
     /// [`require`](Self::require) for several expressions, which also applies the
     /// rules at the positions of `further` and stops at `stop` units of `work`. The
     /// rules that the requirements lead to come first: they narrow the most.
+    ///
+    /// `None` also if the comparisons that are then decided contradict each other,
+    /// which the rules alone can take far too long to find.
     fn require_all(
         &mut self,
         model: &Model,
@@ -309,7 +315,20 @@ impl Narrowed {
         self.propagate(model, &mut queue, work, stop)?;
         // [`groups`](Self::groups) relies on this. It holds from the first narrowing on,
         // so that later ones only have to look at what has changed.
-        self.evaluate_decided(model, &mut queue, !further.is_empty())
+        let first = !further.is_empty();
+        self.evaluate_decided(model, &mut queue, first)?;
+        // Each narrowing before this one searched what it had decided, and a decision
+        // stays, so a later one can only find something in what it decides itself.
+        let search = first
+            || queue.decided.iter().any(|&position| {
+                let expr = self.graph.expressions[position];
+                order::relation(model.node(expr)).is_some()
+            });
+        if search && order::contradicts(model, self) {
+            return None;
+        }
+        debug_assert!(search || !order::contradicts(model, self));
+        Some(())
     }
 
     /// The number of expressions.
@@ -355,6 +374,9 @@ impl Narrowed {
         debug_assert!(new.is_subset(old));
         if new.is_empty() {
             return None;
+        }
+        if new.as_only().is_some() {
+            queue.decided.push(position);
         }
         self.domains[position] = new;
         if !sound {
@@ -590,6 +612,8 @@ impl DisjointSets {
         self.0[first] = second;
     }
 }
+
+mod order;
 
 #[cfg(test)]
 mod tests;
