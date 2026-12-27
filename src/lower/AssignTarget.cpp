@@ -195,13 +195,15 @@ void Lowerer::write_target(const AssignTarget& target,
 }
 
 // Assigns the variable `from` of type `type`, as a subroutine's output is (LRM 13.5). A
-// container is assigned at once.
+// container is assigned at once. With `last_use`, `from` is the temporary of an output
+// argument, with no further use, so a container may be moved out of it.
 void Lowerer::write_target_from(const AssignTarget&     target,
                                 ir::Place               from,
                                 const slang::ast::Type& type,
                                 hir::Builder&           b,
                                 ir::SourceLoc           l,
-                                WriteWhen               when) {
+                                WriteWhen               when,
+                                bool                    last_use) {
     const ir::Ref from_ty = lower_type(type);
     const ir::Ref to_ty   = lower_type(*target.expr->type);
     if (is_handle_ref(from_ty)) {
@@ -209,7 +211,12 @@ void Lowerer::write_target_from(const AssignTarget&     target,
             unsupported(E(80), std::string(kMixedArrayArgument));
         }
         assert(when.at == hir::When::Now);
-        b.container_copy(std::get<ir::Place>(target.storage), from, l);
+        const ir::Place to = std::get<ir::Place>(target.storage);
+        if (last_use) {
+            b.container_move(to, from, l);
+        } else {
+            b.container_copy(to, from, l);
+        }
         return;
     }
     if (!is_agg_abi_ref(from_ty)) {

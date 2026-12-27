@@ -1003,10 +1003,8 @@ void Lowerer::emit_handle_literal_init(ir::Place                          lhs,
     ir::Ref    build_ty  = type;
     ir::Place  build     = lhs;
     if (overflows) {
-        ir::Type unbounded = t;
-        unbounded.left     = 0;
-        build_ty           = module_.pool.put(ir::Item{ unbounded });
-        build              = make_arg_temp(build_ty, b, l);
+        build_ty = without_bound(type);
+        build    = make_arg_temp(build_ty, b, l);
     }
     b.container_delete(build, l);
     for (uint32_t k = 0; k < count; ++k) {

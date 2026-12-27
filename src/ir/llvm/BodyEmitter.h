@@ -156,6 +156,10 @@ private:
     // The value at `src` goes to the value at `dst`, both of one type. `src` is left holding a
     // value, empty where it owned memory, so that nothing is allocated or copied.
     void move_value(Ref type, llvm::Value* dst, llvm::Value* src);
+    // Whether assigning a `from` to a `to` leaves all of it, so that one with no further use
+    // can be moved instead: the same type, or queues of one element type where no bound of
+    // `to` can cut off a `from` (LRM 7.10.5). A `ref` destination has a bound of its own.
+    bool assignment_keeps_value(Ref to, Ref from) const;
     // Releases what the value owns.
     void destroy_value(Ref type, llvm::Value* slot);
 
@@ -1142,7 +1146,8 @@ private:
 
     void lower_container_reset(Index i);
 
-    void lower_container_copy(Index i);
+    // `dst = src` of two containers. With `last_use` nothing reads `src` again.
+    void lower_container_copy(Index i, bool last_use = false);
 
     void lower_container_reverse(Index i);
 

@@ -666,18 +666,25 @@ void BodyEmitter::lower_container_delete(Index i) {
     reset_value(box.type, handle);
 }
 
-void BodyEmitter::lower_container_copy(Index i) {
-    const auto&   p   = ir_->payload(i).binary;
-    const Guarded dst = place(p.l, Access::Create);
-    llvm::Value*  to  = lv_handle_ptr(dst, HandleUse::Mutate);
-    const Guarded src = place(p.r, Access::Read);
-    emit_container_assign(to,
-                          container_ptr(src, dst.type, HandleUse::Read),
-                          dst.type,
-                          src.type,
-                          is_queue_type(dst.type) ? queue_bound_of(dst) : nullptr,
-                          loc_text(i),
-                          queue_site_name(dst));
+void BodyEmitter::lower_container_copy(Index i, bool last_use) {
+    const auto&        p    = ir_->payload(i).binary;
+    const Guarded      dst  = place(p.l, Access::Create);
+    llvm::Value*       to   = lv_handle_ptr(dst, HandleUse::Mutate);
+    const Guarded      src  = place(p.r, Access::Read);
+    llvm::Value* const from = container_ptr(src, dst.type, HandleUse::Read);
+    // The bound of a `ref` destination is known only to the run (LRM 7.10.5), so it is applied
+    // by a copy.
+    if (last_use && dst.queue_bound == nullptr && assignment_keeps_value(dst.type, src.type)) {
+        move_value(dst.type, to, from);
+    } else {
+        emit_container_assign(to,
+                              from,
+                              dst.type,
+                              src.type,
+                              is_queue_type(dst.type) ? queue_bound_of(dst) : nullptr,
+                              loc_text(i),
+                              queue_site_name(dst));
+    }
     emit_gc_container_barrier(dst);
 }
 
