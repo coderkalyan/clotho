@@ -148,9 +148,6 @@ void Lowerer::write_target(const AssignTarget& target,
                            ir::SourceLoc       l,
                            WriteWhen           when) {
     if (const auto* place = std::get_if<ir::Place>(&target.storage)) {
-        if (when.timing != nullptr) {
-            reject_timed_force_write(*target.expr);
-        }
         assign_place(*place, value, b, l, when);
         return;
     }
@@ -170,9 +167,6 @@ void Lowerer::write_target(const AssignTarget& target,
             throw LowerError{ ErrorReason::Unsupported,
                               "nonblocking assignment to a string is not supported",
                               to_source_span(target.expr->sourceRange) };
-        }
-        if (when.timing != nullptr) {
-            reject_timed_force_write(*target.expr);
         }
         // Copy the character, set the bits in the copy, and store the copy back (LRM 6.16.2).
         b.assign(sb->chr, b.binary(hir::Inst::Tag::StrGetc, b.load(sb->str, l), sb->index, l), l);

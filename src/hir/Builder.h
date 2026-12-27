@@ -64,13 +64,14 @@ public:
 
     using BasicBuilder::finish; // $finish
     // Convert the body to MIR. The builder is spent afterwards, and the HIR goes with it. The
-    // module's force_states must hold every variable the body assigns that has one.
+    // module's force_states must hold every variable that has one and that the body assigns, at once
+    // or with intra-assignment timing.
     ir::Ir finish();
 
 private:
-    // The force state that gates the `assign` or `assign_nb` at instruction `k`, or null: that of the variable
-    // its place is rooted at, unless mark_override names the write. `handle` gets the virtual
-    // interface handle the place reaches the variable through, or kNoIndex.
+    // The force state that gates instruction `k`, or null: for an assignment, also one with
+    // intra-assignment timing, that of the variable its place is rooted at, unless mark_override names the write.
+    // `handle` gets the virtual interface handle the place reaches the variable through, or kNoIndex.
     [[nodiscard]] const ir::ForceState* gate_of(size_t k, ir::Index& handle) const;
 
     // The signal instruction at the root of the place instruction `k` writes, when
