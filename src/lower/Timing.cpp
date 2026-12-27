@@ -1867,7 +1867,8 @@ Lowerer::ExprWaitDeps Lowerer::expr_wait_deps(const Expression& e) {
             ankerl::unordered_dense::set<const slang::ast::ValueSymbol*> seen;
             std::vector<const Expression*>*                              out;
             void handle(const slang::ast::NamedValueExpression& nv) {
-                if (nv.type->isEvent() && self->is_boxed_symbol(nv.symbol) && seen.insert(&nv.symbol).second) {
+                if (!stands_for_argument(nv) && nv.type->isEvent() && self->is_boxed_symbol(nv.symbol) &&
+                    seen.insert(&nv.symbol).second) {
                     out->push_back(&nv);
                 }
             }

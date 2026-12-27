@@ -202,3 +202,100 @@ TEST_CASE("package initializers with repeated array-method iterator and pattern-
     CHECK(text.find(" t $end") != std::string::npos);
     std::filesystem::remove("pkg_iter.vcd");
 }
+
+// LRM 26.6: export p2::* also exports names that p2 itself imported and exported.
+// Names that p2 imported without exporting stay invisible, and mutual exports terminate.
+TEST_CASE("wildcard re-export follows intermediate package exports without looping") {
+    const LowerResult ok = lower_text(R"(
+        package p1;
+          int x = 1;
+          int y = 2;
+        endpackage
+        package p2;
+          import p1::*;
+          export p1::x;
+          function int use_both();
+            return x + y;
+          endfunction
+        endpackage
+        package p3;
+          import p1::*;
+          import p2::*;
+          export p2::*;
+          function int get();
+            return x;
+          endfunction
+        endpackage
+        package p4;
+          import p1::*;
+          import p3::*;
+          export p3::*;
+          function int get();
+            return x;
+          endfunction
+        endpackage
+        module top;
+          import p4::*;
+          initial $display("%0d", x);
+        endmodule
+    )");
+    REQUIRE_MESSAGE(ok.ok, ok.diagnostic_text());
+
+    // y was wildcard-imported in p2 without being exported, so p3's export p2::* does not expose it.
+    const LowerResult hidden = lower_text(R"(
+        package p1;
+          int x = 1;
+          int y = 2;
+        endpackage
+        package p2;
+          import p1::*;
+          export p1::x;
+          function int use_both();
+            return x + y;
+          endfunction
+        endpackage
+        package p3;
+          import p1::*;
+          import p2::*;
+          export p2::*;
+          function int get();
+            return x + y;
+          endfunction
+        endpackage
+        module top;
+          import p3::*;
+          initial $display("%0d", y);
+        endmodule
+    )");
+    REQUIRE(!hidden.ok);
+    CHECK(hidden.diagnostic_text().find("undeclared identifier 'y'") != std::string::npos);
+
+    // Mutually exporting packages terminate instead of recursing forever.
+    const LowerResult cycle = lower_text(R"(
+        package p1;
+          int z = 1;
+        endpackage
+        package a;
+          import p1::*;
+          import b::*;
+          export b::*;
+          function int fa();
+            return z;
+          endfunction
+        endpackage
+        package b;
+          import p1::*;
+          import a::*;
+          export a::*;
+          function int fb();
+            return z;
+          endfunction
+        endpackage
+        module top;
+          import a::*;
+          initial $display("%0d", z);
+        endmodule
+    )");
+    REQUIRE(!cycle.ok);
+    CHECK(cycle.diagnostic_text().find("undeclared identifier 'z'") != std::string::npos);
+}

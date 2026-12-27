@@ -1022,6 +1022,119 @@ TEST_CASE("interface class: %p of an interface handle prints its declared name")
     CHECK(run_capture(src) == "I null C\n");
 }
 
+// LRM 8.20, 8.26: an interface class override may return a derived class or an
+// extending interface class, not an unrelated class or a class that only implements
+// the interface return type (LRM_NOTES note 158).
+TEST_CASE("interface class: covariant return accepts derived class and extending interface") {
+    CHECK(run_capture(R"(
+        class Base;
+          virtual function string id(); return "Base"; endfunction
+        endclass
+        class Derived extends Base;
+          int extra = 7;
+          virtual function string id(); return "Derived"; endfunction
+        endclass
+        interface class MakeBase; pure virtual function Base make(); endclass
+        interface class MakeDerived; pure virtual function Derived make(); endclass
+        interface class I; pure virtual function I me(); endclass
+        interface class J extends I; pure virtual function string name(); endclass
+        class Maker implements MakeDerived, MakeBase, J;
+          virtual function Derived make(); make = new; endfunction
+          virtual function J me(); return this; endfunction
+          virtual function string name(); return "Maker"; endfunction
+        endclass
+        module m;
+          Maker mk;
+          MakeBase mb;
+          MakeDerived md;
+          I i;
+          J j;
+          initial begin
+            mk = new;
+            mb = mk;
+            md = mk;
+            i = mk;
+            j = mk.me();
+            $display("%s %s %0d %0d %s", mb.make().id(), md.make().id(), md.make().extra,
+                     i.me() == i, j.name());
+          end
+        endmodule
+    )") == "Derived Derived 7 1 Maker\n");
+
+    // Unrelated return type stays illegal.
+    const LowerResult unrelated = lower_text(R"(
+        class Base; endclass
+        class Other; endclass
+        interface class MakeBase; pure virtual function Base make(); endclass
+        class Bad implements MakeBase;
+          virtual function Other make(); return null; endfunction
+        endclass
+        module m; endmodule
+    )");
+    clotho::test::check_error(unrelated, ErrorReason::Illegal, "return type");
+
+    // A class that only implements the interface return type stays illegal (note 158).
+    const LowerResult impl_only = lower_text(R"(
+        interface class I; pure virtual function I me(); endclass
+        class B implements I;
+          virtual function B me(); return this; endfunction
+        endclass
+        module m; endmodule
+    )");
+    clotho::test::check_error(impl_only, ErrorReason::Illegal, "return type");
+
+    // Returning a base class where a derived class is declared stays illegal.
+    const LowerResult wider = lower_text(R"(
+        class Base; endclass
+        class Derived extends Base; endclass
+        interface class MakeDerived; pure virtual function Derived make(); endclass
+        class Bad implements MakeDerived;
+          virtual function Base make(); return null; endfunction
+        endclass
+        module m; endmodule
+    )");
+    clotho::test::check_error(wider, ErrorReason::Illegal, "return type");
+}
+
+// LRM 8.25.1: inside a nested class of a parameterized class C, C::p refers to
+// the enclosing specialization, not the default. Outside C it stays an error, and
+// C#() still denotes the default specialization.
+TEST_CASE("class scope: unadorned C::p in a nested class uses the enclosing specialization") {
+    CHECK(run_capture(R"(
+        class C #(int p = 1);
+          class Mid;
+            class Inner;
+              static function int get();
+                return C::p;
+              endfunction
+              static function int get_default();
+                return C#()::p;
+              endfunction
+            endclass
+          endclass
+          class InnerP #(int q = 2);
+            static function int both();
+              return C::p * 10 + InnerP::q;
+            endfunction
+          endclass
+        endclass
+        module m;
+          initial $display("%0d %0d %0d",
+                           C#(7)::Mid::Inner::get(),
+                           C#(7)::Mid::Inner::get_default(),
+                           C#(7)::InnerP#(5)::both());
+        endmodule
+    )") == "7 1 75\n");
+
+    const LowerResult outside = lower_text(R"(
+        class C #(int p = 1); endclass
+        module m;
+          initial $display("%0d", C::p);
+        endmodule
+    )");
+    clotho::test::check_error(outside, ErrorReason::Illegal, "generic class with '::'");
+}
+
 // -- Change-notifier layout (LRM 9.4.2, docs/design/classes.md) --------------
 //
 // A property some `@` / `wait` in the design waits on carries a hidden
