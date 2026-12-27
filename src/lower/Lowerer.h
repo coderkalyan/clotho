@@ -2317,17 +2317,12 @@ private:
 
     static bool is_whole_array_lvalue(const Expression& e);
 
-    // Storage/copy category of an interned IR type, driving whole-object and
-    // aggregate-leaf dispatch. Exhaustive over every type kind, so a leaf that
-    // needs special copy semantics (a heap-owning handle) can never silently
-    // take the plane-store path.
-    enum class ValueCat {
-        scalar,    // plane / real / class-or-chandle word: copy = plane store
-        string,    // rt_string handle: copy = deep string assign
-        handle,    // dynamic array / queue handle: copy = deep runtime assign
-        aggregate, // unpacked struct / fixed unpacked array: copy = agg_copy
-    };
-    ValueCat value_cat(ir::Ref type) const;
+    using StorageClass = ir::types::StorageClass;
+    // Exhaustive over every type kind, so that a leaf with its own way of being copied
+    // cannot silently take the plane-store path.
+    StorageClass storage_class(ir::Ref type) const {
+        return ir::types::storage_class(module_.pool, type);
+    }
 
     bool is_leaf_ref(ir::Ref type) const;
 

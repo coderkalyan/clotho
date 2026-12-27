@@ -23,11 +23,7 @@ struct FrameSlot {
     // slot_ty is null and width unused for aggregate locals.
     bool        is_agg     = false;
     llvm::Type* storage_ty = nullptr;
-    Ref ir_type = Ref::Invalid;
-    bool is_dynarr = false;
-    bool is_queue  = false;
-    bool is_assoc  = false;
-    Ref  handle_type = Ref::Invalid;
+    Ref         ir_type    = Ref::Invalid;
     // No real frame storage; dead field kept so Local index == field index.
     bool is_ref = false;
 };

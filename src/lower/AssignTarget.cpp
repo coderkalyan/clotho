@@ -49,8 +49,8 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
                         "a real operand of an assignment pattern is not legal as an lvalue: \"each member "
                         "expression shall have a bit-stream data type\" (LRM 10.9)");
             }
-            const ValueCat cat = value_cat(lower_type(*op.type));
-            if (cat == ValueCat::string || cat == ValueCat::handle) {
+            const StorageClass cat = storage_class(lower_type(*op.type));
+            if (cat == StorageClass::String || cat == StorageClass::Container) {
                 // TODO: string / queue / dynamic-array / associative-array element in
                 // an assignment-pattern lvalue.
                 unsupported(E(79),

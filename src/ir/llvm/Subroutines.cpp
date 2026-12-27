@@ -211,7 +211,7 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
             run_member(m, [&] {
                 build_member(m);
                 lower_member_body(m);
-                deinit_body_strings();
+                release_body_values();
             });
         };
         llvm::Function* const f = emit_thunk_group(members, g_, name, begin_activation, emit_member);
@@ -427,7 +427,7 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
 
     b_.CreateBr(coro().final_bb);
     b_.SetInsertPoint(coro().final_bb);
-    deinit_body_strings();
+    release_body_values();
     // Off the thread's activation list: the frame is freed, and the control block outlives it.
     emit_pcb_acts_unlink();
     emit_fork_record_abandon();
@@ -799,19 +799,15 @@ void BodyEmitter::build_frame_layout(const Function& f) {
             frame_slots_[i].storage_ty = storage_ty;
             continue;
         }
-        // init_frame and deinit_body_strings skip is_ref locals.
+        // init_frame and release_body_values skip is_ref locals.
         if (is_string_type(f.local_types[i])) {
             frame_slots_[i].is_string = true;
             frame_slots_[i].slot_ty   = str_slot_ty();
             continue;
         }
-        // init_frame and deinit_body_strings skip is_ref locals.
+        // init_frame and release_body_values skip is_ref locals.
         if (is_handle_type(f.local_types[i])) {
-            frame_slots_[i].is_dynarr   = is_dynarr_type(f.local_types[i]);
-            frame_slots_[i].is_queue    = is_queue_type(f.local_types[i]);
-            frame_slots_[i].is_assoc    = is_assoc_type(f.local_types[i]);
-            frame_slots_[i].handle_type = f.local_types[i];
-            frame_slots_[i].slot_ty     = handle_slot_ty(f.local_types[i]);
+            frame_slots_[i].slot_ty = handle_slot_ty(f.local_types[i]);
             continue;
         }
         frame_slots_[i].slot_ty = llvm::cast<llvm::StructType>(storage_ty);
@@ -828,44 +824,19 @@ void BodyEmitter::init_frame() {
         if (s.is_ref) {
             continue;
         }
-        llvm::Value*     slot = frame_field(i);
-        if (s.is_agg) {
-            // Zero the slot first because frames are allocas, not zeroinitialized globals (LRM 6.21, Table 6-7).
-            const Extent extent = storage_.extent(s.ir_type);
-            b_.CreateMemSet(slot, b_.getInt8(0), extent.bytes, llvm::Align(extent.align));
-            std::vector<llvm::Value*> path;
-            emit_agg_init(s.ir_type, slot, path, s.storage_ty);
-            // Paired with Remove in deinit_body_strings.
-            emit_gc_container_roots(GcRootOp::Add, s.ir_type, slot);
-            continue;
-        }
-        if (s.is_string) {
-            emit_str_init(slot);
-            continue;
-        }
-        if (s.is_dynarr || s.is_queue || s.is_assoc) {
-            // Empty handle ({0}): the frame alloca is not zeroed, so store the
-            // empty handle (null buffer pointer, zero length).
-            b_.CreateStore(llvm::Constant::getNullValue(s.slot_ty), slot);
-            // Paired with Remove in deinit_body_strings.
-            emit_gc_container_roots(GcRootOp::Add, s.ir_type, slot);
-            continue;
-        }
-        if (!s.four_state) {
-            b_.CreateStore(zero(s.width), b_.CreateStructGEP(s.slot_ty, slot, 0));
-            continue;
-        }
-        llvm::Value*     mm   = x_mm(s.width);
-        b_.CreateStore(mm, b_.CreateStructGEP(s.slot_ty, slot, 0));
-        if (s.has_z) {
-            b_.CreateStore(zero(s.width), b_.CreateStructGEP(s.slot_ty, slot, 1));
-        }
+        llvm::Value* slot = frame_field(i);
+        init_value(s.ir_type, slot);
+        // Paired with Remove in release_body_values.
+        emit_gc_container_roots(GcRootOp::Add, s.ir_type, slot);
     }
 }
 
-// Release every string and container local owned by the current body. Strings are
-// tested together: their flag bytes are OR-ed to skip releases when none owns a buffer.
-void BodyEmitter::deinit_body_strings() {
+// Release what the frame and the body's temporaries own. Strings are tested together: their
+// flag bytes are OR-ed to skip releases when none owns a buffer.
+void BodyEmitter::release_body_values() {
+    const auto is_string = [&](Ref type) {
+        return types::storage_class(mod_.pool, type) == types::StorageClass::String;
+    };
     const auto each_string = [&](const auto& visit) {
         for (uint32_t i = 0; i < frame_slots_.size(); ++i) {
             // Ref formals borrow the caller's storage and must not be freed here.
@@ -873,8 +844,10 @@ void BodyEmitter::deinit_body_strings() {
                 visit(frame_field(i));
             }
         }
-        for (llvm::Value* temp : member_.str_temps) {
-            visit(temp);
+        for (const auto& [temp, type] : member_.temps) {
+            if (is_string(type)) {
+                visit(temp);
+            }
         }
     };
     auto* const  i8  = b_.getInt8Ty();
@@ -891,43 +864,25 @@ void BodyEmitter::deinit_body_strings() {
         auto* br      = b_.CreateCondBr(owns, release, done);
         br->setMetadata(llvm::LLVMContext::MD_prof, llvm::MDBuilder(ctx_).createBranchWeights(1, 1u << 20));
         b_.SetInsertPoint(release);
-        each_string([&](llvm::Value* slot) { b_.CreateCall(RUNTIME_FN(rt_string_deinit), { slot }); });
+        each_string([&](llvm::Value* slot) { destroy_value(mod_.pool.string_type, slot); });
         b_.CreateBr(done);
         b_.SetInsertPoint(done);
     }
+    const auto release_rest = [&](Ref type, llvm::Value* slot) {
+        // Unregister every container from the collector before freeing it.
+        emit_gc_container_roots(GcRootOp::Remove, type, slot);
+        destroy_value(type, slot);
+    };
     for (uint32_t i = 0; i < frame_slots_.size(); ++i) {
-        if (frame_slots_[i].is_ref) {
-            continue;
-        }
-        if (frame_slots_[i].is_dynarr || frame_slots_[i].is_queue || frame_slots_[i].is_assoc) {
-            // Unregister from the collector before freeing.
-            llvm::Value* slot = frame_field(i);
-            emit_gc_container_roots(GcRootOp::Remove, frame_slots_[i].ir_type, slot);
-            emit_handle_delete(slot, frame_slots_[i].handle_type);
-        } else if (frame_slots_[i].is_agg && has_heap_leaf(frame_slots_[i].ir_type)) {
-            // Unregister every container leaf before emit_agg_deinit frees it.
-            llvm::Value* slot = frame_field(i);
-            emit_gc_container_roots(GcRootOp::Remove, frame_slots_[i].ir_type, slot);
-            std::vector<llvm::Value*> path;
-            emit_agg_deinit(frame_slots_[i].ir_type, slot, path, frame_slots_[i].storage_ty);
+        const FrameSlot& s = frame_slots_[i];
+        if (!s.is_ref && !s.is_string && has_heap_leaf(s.ir_type)) {
+            release_rest(s.ir_type, frame_field(i));
         }
     }
-    for (const auto& [temp, type] : member_.dynarr_temps) {
-        emit_gc_container_roots(GcRootOp::Remove, type, temp);
-        emit_handle_delete(temp, type);
-    }
-    for (const auto& [temp, type] : member_.agg_elem_temps) {
-        if (is_handle_type(type)) {
-            emit_gc_container_roots(GcRootOp::Remove, type, temp);
-            emit_handle_delete(temp, type);
-            continue;
+    for (const auto& [temp, type] : member_.temps) {
+        if (!is_string(type) && has_heap_leaf(type)) {
+            release_rest(type, temp);
         }
-        if (!has_heap_leaf(type)) {
-            continue;
-        }
-        emit_gc_container_roots(GcRootOp::Remove, type, temp);
-        std::vector<llvm::Value*> path;
-        emit_agg_deinit(type, temp, path, design_.agg_storage_ty(type));
     }
 }
 
@@ -973,7 +928,6 @@ void BodyEmitter::open_frame() {
     // Bind ref formals before build_str_temps so concat forwarding uses the passed pointer.
     bind_ref_formals();
     init_frame();
-    emit_agg_copyin();
     build_str_temps();
     build_dynarr_temps();
     build_agg_elem_temps();
@@ -1015,7 +969,7 @@ void BodyEmitter::lower_function(FunctionId id) {
     b_.CreateBr(fn_exit_->teardown_bb);
     fn_exit_->teardown_bb->insertInto(fn_);
     b_.SetInsertPoint(fn_exit_->teardown_bb);
-    deinit_body_strings();
+    release_body_values();
     if (fn_exit_->result == nullptr) {
         b_.CreateRetVoid();
     } else if (auto* rty = llvm::dyn_cast<llvm::StructType>(fn_->getReturnType())) {
@@ -1028,16 +982,6 @@ void BodyEmitter::lower_function(FunctionId id) {
         b_.CreateRet(agg);
     } else {
         b_.CreateRet(b_.CreateLoad(fn_->getReturnType(), fn_exit_->result));
-    }
-}
-
-// LRM 13.5.
-void BodyEmitter::emit_agg_copyin() {
-    for (uint32_t k = 0; k < sig_->formals.size(); ++k) {
-        const Formal& formal = sig_->formals[k];
-        if (formal.how == Passing::Storage && formal.dir != ArgDir::Out) {
-            emit_agg_storage_copy(frame_field(k), fn_->getArg(formal.first), formal.type);
-        }
     }
 }
 
@@ -1258,7 +1202,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     } else {
         emit_copyout();
     }
-    deinit_body_strings(); // string locals + temps die with the call
+    release_body_values(); // string locals + temps die with the call
     // Off the thread's activation stack before the frame goes away: a `kill`
     // walking it must never reach a dead frame.
     emit_pcb_acts_unlink();
@@ -1368,22 +1312,19 @@ void BodyEmitter::emit_copyin() {
         }
         switch (formal.how) {
             case Passing::Ref:
-            case Passing::Storage: // emit_agg_copyin
                 break;
             case Passing::Container:
                 // A bounded formal truncates what the actual holds. No call site is in
                 // scope in a prologue, so the report points at the subroutine.
-                emit_handle_assign(frame_field(k),
-                                   fn_->getArg(formal.first),
-                                   formal.type,
-                                   resolve_ ? resolve_(cur_fn_->span) : SourceText{ .where = "<unknown>" },
-                                   cur_fn_->name + " argument " + std::to_string(k + 1));
+                assign_value(formal.type,
+                             frame_field(k),
+                             fn_->getArg(formal.first),
+                             { .at   = resolve_ ? resolve_(cur_fn_->span) : SourceText{ .where = "<unknown>" },
+                               .name = cur_fn_->name + " argument " + std::to_string(k + 1) });
                 break;
+            case Passing::Storage:
             case Passing::String:
-                b_.CreateCall(RUNTIME_FN(rt_string_assign),
-                              { frame_field(k),
-                                fn_->getArg(formal.first),
-                                alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
+                assign_value(formal.type, frame_field(k), fn_->getArg(formal.first), {});
                 break;
             case Passing::Value:
                 lower_store(local_lvalue(k), formal_plane(k));
@@ -1423,16 +1364,13 @@ void BodyEmitter::emit_copyout() {
         };
         switch (formal.how) {
             case Passing::Storage:
-                note();
-                emit_agg_storage_copy(out, frame_field(k), formal.type);
-                break;
             case Passing::Container:
                 note();
-                emit_handle_assign(out, frame_field(k), formal.type);
+                assign_value(formal.type, out, frame_field(k), {});
                 break;
             case Passing::String:
-                // Safe to move instead of copy because copy-out immediately precedes deinit_body_strings.
-                b_.CreateCall(RUNTIME_FN(rt_string_move), { out, frame_field(k) });
+                // Safe to move instead of copy because copy-out immediately precedes release_body_values.
+                move_value(formal.type, out, frame_field(k));
                 break;
             case Passing::Planes: {
                 const Plane v = lower_load(local_lvalue(k));
@@ -1461,21 +1399,15 @@ void BodyEmitter::lower_ret_void() {
 // LRM 13.5.1. Deliver the result before copying out output and inout formals.
 void BodyEmitter::lower_ret(Index value) {
     if (sig_->result != Signature::none) {
-        llvm::Value* const out = fn_->getArg(sig_->result);
-        if (sig_->returns == Passing::String) {
-            // The value may be one of the body's strings, which the epilogue releases.
-            b_.CreateCall(RUNTIME_FN(rt_string_assign),
-                          { out, str_of(value), alloc_site_global(loc_text(value), "string") });
-        } else if (sig_->returns == Passing::Storage) {
-            emit_agg_storage_copy(
-              out, agg_read_ptr(place(value, Access::Read), cur_fn_->return_type), cur_fn_->return_type);
+        llvm::Value* const out  = fn_->getArg(sig_->result);
+        const Ref          type = cur_fn_->return_type;
+        // The value may be one the epilogue releases, so it is copied now. A struct or array
+        // result reports a failed allocation without a location.
+        if (sig_->returns == Passing::Storage) {
+            assign_value(type, out, value_ptr(value, type), {});
         } else {
-            // Deep-copy before the epilogue frees body handles.
-            emit_handle_assign(out,
-                               container_ptr(place(value, Access::Read), cur_fn_->return_type, HandleUse::Read),
-                               cur_fn_->return_type,
-                               loc_text(value),
-                               cur_fn_->name + " result");
+            assign_value(
+              type, out, value_ptr(value, type), { .at = loc_text(value), .name = cur_fn_->name + " result" });
         }
         b_.CreateBr(fn_exit_->copyout_bb);
         return;

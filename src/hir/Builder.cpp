@@ -599,13 +599,10 @@ private:
                 }
                 return;
             }
-            case ir::types::StorageClass::Managed:
-                if (ir::types::is_container(hir_.pool_, type)) {
-                    assert(when_ == When::Now && "lowering refuses a nonblocking copy of a container");
-                    mir_.container_copy(dst, src, loc_);
-                    return;
-                }
-                break;
+            case ir::types::StorageClass::Container:
+                assert(when_ == When::Now && "lowering refuses a nonblocking copy of a container");
+                mir_.container_copy(dst, src, loc_);
+                return;
             default:
                 break;
         }

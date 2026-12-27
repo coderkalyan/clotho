@@ -379,13 +379,8 @@ void BodyEmitter::emit_main(const std::vector<llvm::Function*>& procs) {
 
     runs_once_ = true;
     for (const SignalSlot& s : design_.slots_) {
-        if (s.is_string) {
-            emit_string_slot_op(s, RUNTIME_FN(rt_string_deinit));
-        } else if (s.is_dynarr || s.is_queue || s.is_assoc) {
-            emit_handle_delete(storage_ptr(s), s.ir_type);
-        } else if (s.is_agg && has_heap_leaf(s.ir_type)) {
-            std::vector<llvm::Value*> path;
-            emit_agg_deinit(s.ir_type, storage_ptr(s), path, s.storage_ty);
+        if (has_heap_leaf(s.ir_type)) {
+            destroy_value(s.ir_type, storage_ptr(s));
         }
     }
     // Runs after signal teardown so finalizers and signal deinits do not double-free.

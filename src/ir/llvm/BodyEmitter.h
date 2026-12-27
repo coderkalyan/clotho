@@ -114,10 +114,6 @@ private:
 
     llvm::Value* cast(llvm::Value* v, uint32_t to, bool sign);
 
-    // -- State types --
-
-    void emit_str_init(llvm::Value* slot);
-
     // -- Garbage collection --
 
     // The address of member `M` of the coroutine's rt_gc_frame.
@@ -132,16 +128,54 @@ private:
         return gc_mut_ptr_at(gc_mut_off(rt_types::field_index<M>), nm);
     }
     llvm::Value* gc_mut_ptr_at(uint32_t off, const char* nm);
-    void emit_handle_assign(llvm::Value* dst, llvm::Value* src, Ref type,
-                            const SourceText& at = SourceText{ .where = "<unknown>" }, std::string_view name = {});
-    void         emit_container_assign(llvm::Value*      dst,
-                                       llvm::Value*      src,
-                                       Ref               to,
-                                       Ref               from,
-                                       llvm::Value*      bound,
-                                       const SourceText& at,
-                                       std::string_view  name);
-    void emit_handle_delete(llvm::Value* handle, Ref type);
+    // -- Values in memory (Values.cpp) --
+    //
+    // Storage holds a value once init_value, blank_value or copy_value has written it, until
+    // destroy_value. For a type that owns no memory (has_heap_leaf) any bytes are a value.
+    // Waking what waits and the collector's barriers depend on the place written, not on its
+    // address, so they are the caller's.
+
+    // What a copy needs besides the type and the addresses.
+    struct CopySite {
+        SourceText       at{ .where = "<unknown>" }; // names a failed allocation
+        std::string_view name{};                     // of a bounded queue that overflows
+        llvm::Value*     changed = nullptr;          // an i1 slot set to true where the value changes
+    };
+
+    // Raw storage to what a declared variable starts as (LRM Table 6-7). An event that is not
+    // part of an aggregate starts null here: lowering creates its object.
+    void init_value(Ref type, llvm::Value* slot);
+    // Raw storage to what a missing entry reads as, which is empty and allocates nothing
+    // (LRM 7.4.5, Table 7-1).
+    void blank_value(Ref type, llvm::Value* slot);
+    // The same, over a value.
+    void reset_value(Ref type, llvm::Value* slot);
+    // Raw storage to a copy of the value at `src`. A string or container `dst` need not be aligned.
+    void copy_value(Ref type, llvm::Value* dst, llvm::Value* src, const CopySite& site);
+    void assign_value(Ref type, llvm::Value* dst, llvm::Value* src, const CopySite& site);
+    // The value at `src` goes to `dst`, and `src` is left holding an empty one. For a string or
+    // a container, both of one type.
+    void move_value(Ref type, llvm::Value* dst, llvm::Value* src);
+    // Releases what the value owns.
+    void destroy_value(Ref type, llvm::Value* slot);
+
+    // An i1: whether writing the string or container at `src` over that at `dst` changes it
+    // (LRM 9.4.2). Asked before the write.
+    llvm::Value* value_changes(Ref type, llvm::Value* dst, llvm::Value* src);
+
+    // The address of the string, container or aggregate that `value` is.
+    llvm::Value* value_ptr(Index value, Ref type);
+
+    // A blank value that lasts until the body exits, which releases it.
+    llvm::Value* own_temp(Ref type, const char* name);
+
+    void emit_container_assign(llvm::Value*      dst,
+                               llvm::Value*      src,
+                               Ref               to,
+                               Ref               from,
+                               llvm::Value*      bound,
+                               const SourceText& at,
+                               std::string_view  name);
 
     llvm::Value* lv_handle_ptr(const Guarded& lv, HandleUse use);
 
@@ -181,8 +215,6 @@ private:
                       llvm::Value*                                  base,
                       std::vector<llvm::Value*>&                    path,
                       llvm::Type*                                   root_ty);
-
-    void emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type);
 
     Guarded agg_elem(Guarded lv, llvm::Value* pos);
 
@@ -278,9 +310,7 @@ private:
 
     void init_frame();
 
-    void deinit_body_strings();
-
-    void emit_agg_copyin();
+    void release_body_values();
 
     // -- Bodies --
 
@@ -916,23 +946,22 @@ private:
     void emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path,
                          llvm::Type* root_ty);
 
-    // What a copy of an aggregate does at each of its parts.
-    struct DeepCopy {
-        SourceText   at;      // names a failed allocation
-        llvm::Value* changed; // an i1 slot set to true where the copy changes the value, or null
-    };
+    // `part(type)` for each element or member of the aggregate type `type`, with `path`
+    // extended to it; the loop over elements is named `loop`. False for any other type.
+    bool emit_parts(Ref                           type,
+                    std::vector<llvm::Value*>&    path,
+                    llvm::StringRef               loop,
+                    llvm::function_ref<void(Ref)> part);
 
-    // The parts that own memory get their own copy of it.
-    void emit_agg_deep_copy(Ref type, llvm::Value* dst, llvm::Value* src, const DeepCopy& copy);
+    // assign_value of the part at `path` of the aggregates at `dst` and `src`.
+    void emit_agg_assign(Ref                        type,
+                         llvm::Value*               dst,
+                         llvm::Value*               src,
+                         std::vector<llvm::Value*>& path,
+                         llvm::Type*                root_ty,
+                         const CopySite&            site);
 
-    void emit_agg_deep_copy_at(Ref                        type,
-                               llvm::Value*               dst,
-                               llvm::Value*               src,
-                               std::vector<llvm::Value*>& path,
-                               llvm::Type*                root_ty,
-                               const DeepCopy&            copy);
-
-    // `changed` as in DeepCopy.
+    // `changed` as in CopySite.
     void emit_agg_bytes_copy(llvm::Value* dst, llvm::Value* src, Extent extent, llvm::Value* changed);
 
     void note_changed(llvm::Value* changed, llvm::Value* differs);
@@ -940,8 +969,6 @@ private:
     // `body(index)` for each i32 index below `count`, in blocks `name`.head, .body and .done. The
     // body may add blocks. The builder is left after the loop.
     void emit_counted_loop(uint32_t count, llvm::StringRef name, llvm::function_ref<void(llvm::Value* index)> body);
-
-    void emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee callee);
 
     void emit_array_init(const SignalSlot& s);
 
@@ -1001,8 +1028,6 @@ private:
     void build_agg_elem_temps();
 
     Ref call_return_type(Index i) const;
-
-    void emit_agg_proto_fill(llvm::Value* dst, const DynElem& e);
 
     // -- Instruction dispatch --
 
@@ -1153,8 +1178,6 @@ private:
     void lower_store_nb(const LValue& lv, Plane rhs, uint32_t leaf, const NbaHold& hold);
 
     void stage_shadow(const LValue& lv, const SignalSlot& s, const ShadowLeaf& m, Plane rhs);
-
-    void emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type);
 
     static Access arg_access(ArgDir dir) {
         return dir == ArgDir::In ? Access::Read : Access::Create;
