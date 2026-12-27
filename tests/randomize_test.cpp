@@ -562,6 +562,68 @@ TEST_CASE("an unsupported constraint of a base class is refused when only a deri
     CHECK(d.code == "E0405");
 }
 
+// A virtual method that calls randomize() reaches the class's randomization body through the
+// call, so the body is built inside the method's lowering. A refusal in the class's constraint
+// is an error at the constraint: the method does not become a run-time fatal stub, and the
+// body is not left without code.
+TEST_CASE("an unsupported constraint is an error at the constraint when a virtual method calls randomize()") {
+    const LowerResult r = lower_text(R"(module t;
+  class P; rand bit [7:0] s; int q[$]; constraint c { foreach (q[i]) s != q[i]; } endclass
+  class B; virtual function int f(); return 0; endfunction endclass
+  class M extends B; P d; virtual function int f(); return d.randomize(); endfunction endclass
+  M m = new;
+  initial $display("hi");
+endmodule
+)");
+    const Diagnostic& d =
+      clotho::test::check_error(r, ErrorReason::Unsupported, "foreach constraints are not supported");
+    CHECK(d.code == "E0405");
+    CHECK(d.rendered.find(":2:") != std::string::npos);
+    CHECK(r.diagnostic_text().find("fatal stub") == std::string::npos);
+}
+
+// Two virtual methods that call randomize() of one class reach its body once, so the refusal is
+// reported once, at the constraint.
+TEST_CASE("an unsupported constraint is reported once when two virtual methods call randomize()") {
+    const LowerResult r = lower_text(R"(module t;
+  class P; rand bit [7:0] s; int q[$]; constraint c { foreach (q[i]) s != q[i]; } endclass
+  class B;
+    virtual function int f(); return 0; endfunction
+    virtual function int g(); return 0; endfunction
+  endclass
+  class M extends B;
+    P d;
+    virtual function int f(); return d.randomize(); endfunction
+    virtual function int g(); return d.randomize(); endfunction
+  endclass
+  M m = new;
+  initial $display("hi");
+endmodule
+)");
+    clotho::test::check_error(r, ErrorReason::Unsupported, "foreach constraints are not supported");
+    CHECK(std::ranges::count_if(r.diagnostics, [](const Diagnostic& d) {
+              return d.message.find("foreach constraints are not supported") != std::string::npos;
+          }) == 1);
+}
+
+// A constraint the solver supports is unchanged by a virtual method calling randomize() of its class.
+TEST_CASE("a supported constraint is solved for a virtual method that calls randomize()") {
+    CHECK(run_capture(R"(module t;
+  class P; rand bit [7:0] s; constraint c { s < 4; } endclass
+  class B; virtual function int f(); return 0; endfunction endclass
+  class M extends B;
+    P d = new;
+    virtual function int f(); return d.randomize(); endfunction
+  endclass
+  M m = new;
+  initial begin
+    int ok = m.f();
+    $display("%0d %0d", ok, m.d.s < 4);
+  end
+endmodule
+)") == "1 1\n");
+}
+
 // An enum whose named constants all hold x or z has no value to give a random variable (LRM 18.3,
 // 18.4.2): randomize leaves it alone, and a constraint reads it as a state value. The x that
 // `v == A` reads follows from state alone, so only a state term can discard it (LRM 18.5.12).
@@ -996,10 +1058,10 @@ TEST_CASE("rand properties of an undrawable type are refused at the property") {
 }
 
 // A class with an unsupported constraint first reached from a class method built only for
-// the method table (here `A.f`, virtual) is refused by the stub rule, not by an error: the
-// method compiles to a warning and dies at run time if called. Pins today's behaviour until
-// the stub rule is removed (#147).
-TEST_CASE("a refused constraint reached inside a stubbed method is a warning and a run-time fatal") {
+// the method table (here `A.f`, virtual) is an error at the constraint. The method is not a
+// stub: a constraint form that is not supported is refused at its place, whichever body asks
+// for the class's randomization.
+TEST_CASE("a refused constraint reached inside a virtual method is an error at the constraint") {
     const LowerResult r = lower_text(R"(
         module m;
             class C;
@@ -1015,8 +1077,10 @@ TEST_CASE("a refused constraint reached inside a stubbed method is a warning and
             initial begin automatic A a = new(); end
         endmodule
     )");
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    CHECK(r.diagnostic_text().find("soft constraints are not supported") != std::string::npos);
+    const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "soft constraints are not supported");
+    CHECK(d.code == "E0405");
+    CHECK(d.rendered.find(":5:") != std::string::npos);
+    CHECK(r.diagnostic_text().find("fatal stub") == std::string::npos);
 }
 
 // The remaining legal-but-unimplemented rand surface, each loud and each carrying
