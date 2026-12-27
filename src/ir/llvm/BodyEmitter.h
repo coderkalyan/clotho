@@ -877,6 +877,17 @@ private:
 
     llvm::Function* coro_intr(llvm::Intrinsic::ID id, llvm::ArrayRef<llvm::Type*> tys = {});
 
+    // Allocates the coroutine's frame, from the insert point in the entry block, and links it
+    // for the collector if it may hold a class handle. Leaves the insert point in the ramp.
+    void open_coroutine(bool may_hold_gc_ref);
+    // Ends the ramp: makes the cleanup and return blocks and suspends for the first time. Leaves
+    // the insert point where the body starts. What the cleanup releases must exist by now.
+    void suspend_ramp();
+    // Reports the end of the activation and suspends for the last time.
+    void close_coroutine();
+    // Suspends; `resumed` is where a resume goes on.
+    void emit_coro_suspend(llvm::Value* save, bool final, llvm::BasicBlock* resumed);
+
     // -- Runtime ABI --
 
     // Under CLOTHO_EXTRA_ASSERTS, check a 4-state value's invariants where it is
