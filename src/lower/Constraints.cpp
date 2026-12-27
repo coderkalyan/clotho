@@ -775,6 +775,10 @@ private:
               // Each member is compared with the value on its own (memberComparisons). A member with no comparison
               // is an array, a queue, a string or a tolerance range, which a constraint does not support (LRM 11.4.13).
               const auto comparisons = n.memberComparisons();
+              if (comparisons.size() != n.rangeList().size()) {
+                  refuse(E(405), n, "inside without the comparisons of its members is not supported in a constraint");
+                  return;
+              }
               for (size_t k = 0; k < n.rangeList().size(); ++k) {
                   if (!comparisons[k].empty()) {
                       continue;
@@ -1335,9 +1339,10 @@ private:
             const bool negative = ((bits >> (width - 1)) & 1) != 0;
             return static_cast<int64_t>(negative ? bits | ~mask(width) : bits);
         };
-        // Constant bounds out of order in this type hold for no value (LRM 11.4.13), so the member adds nothing.
+        // Constant bounds out of order in this type hold for no value (LRM 11.4.13). The member is left to its
+        // comparisons, which keep an evaluation error in the value (LRM 18.5.12).
         if (low && high && (is_signed ? number(*low) > number(*high) : *low > *high)) {
-            return true;
+            return false;
         }
         const uint64_t top_u = mask(width);
         const int64_t  top_s = width == 64 ? INT64_MAX : (int64_t{ 1 } << (width - 1)) - 1;
@@ -1400,7 +1405,7 @@ private:
     // Whether the constraint `c` holds (LRM 18.5). An implication and an if-else are guards: a false guard
     // leaves its body out, so the body restricts nothing (LRM 18.5.5, 18.5.6). The guard is a node of the
     // model, so an evaluation error in it is an error of the whole constraint (LRM 18.5.12). A guarded body is
-    // one constraint: the solver draws an if/else chain far better from one select than from an implication per item.
+    // one constraint, and an if/else is one select.
     crv::Expr holds(const slang::ast::Constraint& c) {
         using slang::ast::ConstraintKind;
         switch (c.kind) {

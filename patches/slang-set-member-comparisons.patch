@@ -150,3 +150,23 @@
      if (bad)
          return badExpr(compilation, result);
  
+--- a/source/ast/expressions/MiscExpressions.cpp
++++ b/source/ast/expressions/MiscExpressions.cpp
+@@ -954,6 +954,8 @@
+             defValCtx.emplace(*symbolScope, LookupLocation::after(*formal));
+             defValCtx->assertionInstance = &instance;
+             defValCtx->flags |= ASTFlags::AssertionDefaultArg;
++            if (context.flags.has(ASTFlags::InConstraint))
++                defValCtx->flags |= ASTFlags::InConstraint;
+             argCtx = &defValCtx.value();
+         };
+ 
+@@ -1064,6 +1066,8 @@
+         bodyContext.flags |= ASTFlags::PropertyTimeAdvance;
+     if (context.flags.has(ASTFlags::PropertyNegation))
+         bodyContext.flags |= ASTFlags::PropertyNegation;
++    if (context.flags.has(ASTFlags::InConstraint))
++        bodyContext.flags |= ASTFlags::InConstraint;
+ 
+     // Let declarations expand directly to an expression.
+     if (symbol.kind == SymbolKind::LetDecl)
