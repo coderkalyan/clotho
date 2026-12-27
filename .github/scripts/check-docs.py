@@ -18,6 +18,11 @@ SLUG = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 CODE = re.compile(r"[EW][0-9]{4}")
 CODE_USE = re.compile(r"\b([EW])\(([0-9]+)\)")
 COMMENT = re.compile(r"//.*")
+# The places where the source states the reason of a code. A page's `reason` has to match,
+# since tools that classify a log read it there.
+REASON_OF_CALL = re.compile(r"\b(illegal|unsupported|disabled)\(\s*E\(([0-9]+)\)|\bRefusal\{\s*E\(([0-9]+)\)")
+REASON_BEFORE = re.compile(r"ErrorReason::(\w+),\s*(?:\.code\s*=\s*)?E\(([0-9]+)\)")
+REASON_AFTER = re.compile(r"E\(([0-9]+)\),\s*(?:\.reason\s*=\s*)?ErrorReason::(\w+)|E\(([0-9]+)\);\s*out\.reason\s*=\s*ErrorReason::(\w+)")
 CLAUSE = re.compile(r"([1-9][0-9]*|[A-Q])(\.[1-9][0-9]*)*")
 LINK = re.compile(r"\]\(\s*([^)\s]+)")
 CODE_SPAN = re.compile(r"`[^`\n]*`")
@@ -181,6 +186,32 @@ def check_codes(root):
                     yield f"{path.relative_to(root)}:{number}: no docs/errors/{code}.md"
 
 
+def stated_reasons(source):
+    """(number, reason) for each place in `source` that gives a code's reason."""
+    for helper, number, refused in REASON_OF_CALL.findall(source):
+        if refused:
+            yield refused, "unsupported"
+        else:
+            yield number, "disabled-by-default" if helper == "disabled" else helper
+    words = {"DisabledByDefault": "disabled-by-default"}
+    for reason, number in REASON_BEFORE.findall(source):
+        yield number, words.get(reason, reason.lower())
+    for first, a, second, b in REASON_AFTER.findall(source):
+        yield first or second, words.get(a or b, (a or b).lower())
+
+
+def check_reasons(root):
+    for path in sorted((root / "src").rglob("*")):
+        if path.suffix not in (".cpp", ".h"):
+            continue
+        source = COMMENT.sub("", path.read_text(encoding="utf-8"))
+        for number, reason in stated_reasons(source):
+            code = f"E{int(number):04}"
+            page = root / "docs" / "errors" / f"{code}.md"
+            if page.is_file() and f"\nreason: {reason}\n" not in page.read_text(encoding="utf-8"):
+                yield f"{path.relative_to(root)}: {code} is {reason} here, and its page says otherwise"
+
+
 def main():
     root = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parents[2]).resolve()
     failures = 0
@@ -194,7 +225,7 @@ def main():
                 failures += 1
                 print(f"{path.relative_to(root)}: {problem}")
 
-    for problem in check_codes(root):
+    for problem in [*check_codes(root), *check_reasons(root)]:
         failures += 1
         print(problem)
 
