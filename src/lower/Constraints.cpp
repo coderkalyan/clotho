@@ -1605,7 +1605,8 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             const RandProp& p    = rd.props[k];
             const ir::Index held = b.load(rand_places(p, rd, body, class_ref, b, l).value, l);
             const ir::Index on   = active(p);
-            const auto      name = [&](ir::Index value) {
+            // An inactive variable with an x or z bit has no value, so it is not named.
+            if_known(b, held, on, l, [&](ir::Index value) {
                 const std::array<ir::Operand, 6> args{ word(sheet.vars[k]->index),
                                                        self,
                                                        word(rand_key(p.ordinal, !p.fields)),
@@ -1613,22 +1614,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                                                        on,
                                                        b.convert(value, u64, false, l) };
                 b.rand_ctl(ir::RandOp::CrvRef, args, l);
-            };
-            const ir::ValueType t = b.type_of(held);
-            if (!t.four_state) {
-                name(held);
-                continue;
-            }
-            // An inactive variable with an x or z bit has no value, so it is not named
-            // (LRM 18.5.12, 18.3).
-            const ir::Index known = b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::IsUnknown, held, l), l);
-            const ir::Index named = b.binary(hir::Inst::Tag::Bor, on, b.convert(known, u64, false, l), l);
-            b.open_region();
-            name(b.to_two(held, make_int_type(t.width, false), l));
-            const ir::ExtraSlice with = b.close_region();
-            b.open_region();
-            const ir::ExtraSlice without = b.close_region();
-            b.cond(b.binary(hir::Inst::Tag::Ne, named, word(0), l), with, without, l);
+            });
         }
         b.rand_model(ir::RandOp::CrvPart, {}, sheet.finish(clt.name), ir::Ref::Invalid, l);
     };
@@ -1704,23 +1690,34 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     return solve;
 }
 
-void Lowerer::give_value(hir::Builder& b, ir::Index variable, ir::Index v, ir::SourceLoc l) {
-    const ir::ValueType t    = b.type_of(v);
-    const auto          give = [&](ir::Index value) {
-        const std::array<ir::Operand, 2> args{ variable, b.convert(value, make_int_type(64, false), false, l) };
-        b.rand_ctl(ir::RandOp::CrvPut, args, l);
-    };
+void Lowerer::if_known(hir::Builder&                         b,
+                       ir::Index                             v,
+                       std::optional<ir::Index>              also,
+                       ir::SourceLoc                         l,
+                       const std::function<void(ir::Index)>& emit) {
+    const ir::ValueType t = b.type_of(v);
     if (!t.four_state) {
-        give(v);
+        emit(v);
         return;
     }
-    const ir::Index known = b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::IsUnknown, v, l), l);
+    ir::Index known = b.unary(hir::Inst::Tag::Lnot, b.unary(hir::Inst::Tag::IsUnknown, v, l), l);
+    if (also) {
+        const ir::Index zero = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l);
+        known                = b.binary(hir::Inst::Tag::Bor, known, b.binary(hir::Inst::Tag::Ne, *also, zero, l), l);
+    }
     b.open_region();
-    give(b.to_two(v, make_int_type(t.width, false), l));
-    const ir::ExtraSlice given = b.close_region();
+    emit(b.to_two(v, make_int_type(t.width, false), l));
+    const ir::ExtraSlice with = b.close_region();
     b.open_region();
-    const ir::ExtraSlice none = b.close_region();
-    b.cond(known, given, none, l);
+    const ir::ExtraSlice without = b.close_region();
+    b.cond(known, with, without, l);
+}
+
+void Lowerer::give_value(hir::Builder& b, ir::Index variable, ir::Index v, ir::SourceLoc l) {
+    if_known(b, v, std::nullopt, l, [&](ir::Index value) {
+        const std::array<ir::Operand, 2> args{ variable, b.convert(value, make_int_type(64, false), false, l) };
+        b.rand_ctl(ir::RandOp::CrvPut, args, l);
+    });
 }
 
 } // namespace clotho::lower
