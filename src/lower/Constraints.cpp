@@ -649,6 +649,7 @@ private:
           },
           [&](auto& v, const slang::ast::InsideExpression& n) {
               check_inside_types(n);
+              check_inside_elements(n);
               // A random `inside` is translated only over integral values and plain ranges (LRM 11.4.13).
               // An unpacked array, a string or a real set is lowered with control flow, which a constraint
               // does not translate, and a tolerance range is not solved. An `inside` that reads no random
@@ -832,6 +833,16 @@ private:
           });
         e.visit(scan);
         return found;
+    }
+
+    // A member that is an array or a queue with 4-state elements is refused, whether or not the set reads a random
+    // variable: an x element would act as a wildcard, and constraints hold no x or z (LRM 11.4.13, 18.3).
+    void check_inside_elements(const slang::ast::InsideExpression& n) {
+        for (const Expression* m : n.rangeList()) {
+            if (m->kind != ExpressionKind::ValueRange && holds_four_state(*m->type) && !m->type->isIntegral()) {
+                refuse(E(405), n, "inside over an array or queue with 4-state elements is not supported in a constraint");
+            }
+        }
     }
 
     // An `inside` compares each member and bound with the value in the type that slang gives the whole set (LRM

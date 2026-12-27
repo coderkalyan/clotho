@@ -736,7 +736,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
             "  class N; rand int v; endclass\n"
             "  class C;\n"
             "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r;\n"
-            "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str; rand bit signed [3:0] sg; int sv; int unsigned us;\n"
+            "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str; rand bit signed [3:0] sg; int sv; int unsigned us; logic [3:0] la[2]; logic [3:0] lq[$];\n"
             "    constraint k { ") +
           std::string(item) +
           " }\n    function bit f(); return 1; endfunction\n  endclass\n"
@@ -751,6 +751,9 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("solve x before y; x < y;", "solve ... before is not supported", "E0405");
     refused("disable soft x;", "disable soft is not supported", "E0405");
     refused("x inside {st};", "inside over an array, string or real is not supported in a constraint", "E0405");
+    refused("(4'd5 inside {la}) -> x == 3;", "inside over an array or queue with 4-state elements is not supported in a constraint", "E0405");
+    refused("(x inside {la}) -> y == 3;", "inside over an array or queue with 4-state elements is not supported in a constraint", "E0405");
+    refused("y inside {lq};", "inside over an array or queue with 4-state elements is not supported in a constraint", "E0405");
     refused("sg inside {-1, 8'd7};", "inside with a member of another sign or width than the set is not supported in a constraint", "E0405");
     refused("sv inside {-1, us};", "inside with a member of another sign or width than the set is not supported in a constraint", "E0405");
     refused("x inside {~y, 8'd9};", "inside with a member of another sign or width than the set is not supported in a constraint", "E0405");
