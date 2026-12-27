@@ -1635,7 +1635,9 @@ ir::FunctionId Lowerer::rand_body_id(const slang::ast::ClassType& clt,
 // Build the randomization and copy bodies that a call of randomize() may reach, once the
 // code that makes the call is lowered outside class layout (defer_bodies_ is false). An
 // ordinary method body is built when a call reaches it in the same way, so a body that
-// reads a virtual interface finds the design's instances (LRM 25.9).
+// reads a virtual interface finds the design's instances (LRM 25.9). The body is built
+// here, not at the phase boundary, because the statics it reads are declared, with their
+// initializers, when the body is built.
 void Lowerer::ensure_class_bodies() {
     if (!defer_bodies_) {
         drain_class_bodies();
@@ -1645,19 +1647,25 @@ void Lowerer::ensure_class_bodies() {
 // Build the copy thunks and randomization bodies that compute_vtable deferred. Runs from
 // drain_pending_bodies, at the phase boundary, where every class has its fields and vtable
 // numbering and the design's instances are recorded; a body built here can reach a further
-// class, whose own bodies join the lists and are drained by the same loop.
+// class, whose own bodies join the lists and are drained by the same loop. ensure_class_bodies
+// also runs it, from inside another body's lowering. That body's guard (build_function,
+// build_task) would turn a refusal here into a run-time stub of the other body and leave
+// this body without code. So a refusal is recorded at its construct and the design is
+// poisoned, as for a member of the design (recover): the design is not ok, and no backend
+// sees the body. The caller's named blocks are set aside, because recover clears them.
 void Lowerer::drain_class_bodies() {
+    const Restore<std::vector<OpenBlock>> blocks(named_blocks_, {});
     while (!copy_pending_.empty() || !rand_pending_.empty()) {
         if (!copy_pending_.empty()) {
             const auto [clt, class_ref] = copy_pending_.back();
             copy_pending_.pop_back();
-            build_copy_thunk(*clt, class_ref, copy_thunk_.at(clt));
+            recover([&] { build_copy_thunk(*clt, class_ref, copy_thunk_.at(clt)); });
             continue;
         }
         const auto [clt, class_ref] = rand_pending_.back();
         rand_pending_.pop_back();
-        build_randomize_body(*clt, class_ref, randomize_fn_.at(clt));
-        build_randops_body(*clt, class_ref, randops_fn_.at(clt));
+        recover([&] { build_randomize_body(*clt, class_ref, randomize_fn_.at(clt)); });
+        recover([&] { build_randops_body(*clt, class_ref, randops_fn_.at(clt)); });
     }
 }
 

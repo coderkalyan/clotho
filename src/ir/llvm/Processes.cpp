@@ -359,9 +359,6 @@ void BodyEmitter::lower_disable_list(uint32_t target) {
 
 // If a `disable` marked this activation while parked, leave through the epilogue.
 void BodyEmitter::emit_task_abort_poll() {
-    if (coro().disable_node == nullptr && coro().fork_disable_nodes.empty()) {
-        return;
-    }
     auto*      fn   = b_.GetInsertBlock()->getParent();
     const auto poll = [&](llvm::Value* node) {
         llvm::Value* abort = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), node, 5));
@@ -369,10 +366,7 @@ void BodyEmitter::emit_task_abort_poll() {
         b_.CreateCondBr(b_.CreateICmpNE(abort, b_.getInt32(0)), leave_blocks(0, coro().exit_bb), cont);
         b_.SetInsertPoint(cont);
     };
-    if (coro().disable_node != nullptr) {
-        poll(coro().disable_node);
-    }
-    for (const auto& [target, node] : coro().fork_disable_nodes) {
+    for (const auto& [target, node] : coro().disable_nodes) {
         poll(node);
     }
 }
@@ -465,10 +459,7 @@ void BodyEmitter::emit_proc_disable_kill() {
           b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), node, 5)), b_.getInt32(0));
         hit = hit == nullptr ? mark : b_.CreateOr(hit, mark);
     };
-    if (coro().disable_node != nullptr) {
-        fold(coro().disable_node);
-    }
-    for (const auto& [target, node] : coro().fork_disable_nodes) {
+    for (const auto& [target, node] : coro().disable_nodes) {
         fold(node);
     }
     llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
@@ -523,10 +514,7 @@ llvm::Value* BodyEmitter::emit_abort_pending() {
               b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), node, 5));
             fold(b_.CreateICmpNE(mark, b_.getInt32(0)));
         };
-        if (coro().disable_node != nullptr) {
-            node_abort(coro().disable_node);
-        }
-        for (const auto& [target, node] : coro().fork_disable_nodes) {
+        for (const auto& [target, node] : coro().disable_nodes) {
             node_abort(node);
         }
         for (const OpenNamedBlock& blk : block_targets_) {

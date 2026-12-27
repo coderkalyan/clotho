@@ -1441,7 +1441,19 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         const Restore<ConstraintScope*> scope(constraint_scope_, &model);
         for (const slang::ast::ConstraintBlockSymbol* block : rd.blocks) {
             const DeclScope decl(*this, static_cast<const slang::ast::Scope*>(block));
-            model.block(*block);
+            // A refused block is one error at its declaration, whichever class inherits the
+            // block and whichever top lowers it (recover). The other blocks still lower, so
+            // each refusal of the class is reported; the body is poisoned all the same.
+            const hir::Builder::Mark at = b.mark();
+            recover([&] {
+                try {
+                    model.block(*block);
+                } catch (LowerError& e) {
+                    e.decl = block;
+                    b.rollback(at);
+                    throw;
+                }
+            });
         }
     }
     ConstraintSolve solve;

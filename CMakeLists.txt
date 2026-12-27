@@ -890,6 +890,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/Ops.cpp
   src/ir/llvm/Peepholes.cpp
   src/ir/llvm/Places.cpp
+  src/ir/llvm/ProcessBodies.cpp
   src/ir/llvm/Processes.cpp
   src/ir/llvm/RootTables.cpp
   src/ir/llvm/RuntimeAbi.cpp
