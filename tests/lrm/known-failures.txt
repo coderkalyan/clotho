@@ -152,7 +152,6 @@ bug "port_declarations/null_ports" #383 legal code rejected, and #123
 bug "module_instances/bind_implicit_net_dotname" #504 illegal code accepted
 bug "module_instances/bind_implicit_net_none" #504 illegal code accepted
 bug "module_instances/dotname_array_split" #504 illegal code accepted
-bug "module_instances/extern_equivalent" #383 legal code rejected
 bug "module_instances/extern_outermost_mismatch" #504 illegal code accepted
 bug "module_instances/extern_parameter_default" #383 legal code rejected
 bug "port_connections/explicit_ports_same_name" #504 illegal code accepted
@@ -161,7 +160,6 @@ bug "port_connections/interconnect_vector" #383 legal code rejected, and TODO: G
 bug "port_connections/nettype_renamed" #383 legal code rejected, and TODO: User-defined nettypes
 bug "port_connections/port_expression_output" #383 legal code rejected, and TODO: Net merging and aliasing below a whole net
 bug "port_connections/ref_unconnected" #504 illegal code accepted
-bug "parameters/block_params" #383 legal code rejected
 bug "parameters/class_scope_type_param_illegal" #504 illegal code accepted
 bug "parameters/const_from_variable_illegal" #504 illegal code accepted
 bug "parameters/defparam_array_port_width_illegal" #504 illegal code accepted
@@ -172,7 +170,6 @@ bug "parameters/type_param_hierarchical_illegal" #504 illegal code accepted
 bug "hierarchical_names/duplicate_in_unselected_generate" #504 illegal code accepted
 bug "hierarchical_names/empty_loop_in_ancestor" #383 legal code rejected
 bug "hierarchical_names/local_scope_no_fallback" #504 illegal code accepted
-bug "generate_constructs/const_ref_into_block" #383 legal code rejected
 bug "generate_constructs/region_bare_block" #504 illegal code accepted
 bug "net_aliasing/element_member_range" #383 legal code rejected, and #542 and TODO: Net merging and aliasing below a whole net
 bug "net_aliasing/interconnect_alias" #383 legal code rejected, and TODO: Generic interconnect and #542
@@ -189,12 +186,9 @@ bug "modports/export_per_interface_instance" #383 legal code rejected, and #79
 bug "modports/export_task" #383 legal code rejected, and #79
 bug "modports/expression_nested_item" #383 legal code rejected
 bug "modports/expression_package_names" #383 legal code rejected, and TODO: Modport expression over a select or concatenation
-bug "modports/illegal_default_not_in_prototype" #504 illegal code accepted
 bug "modports/illegal_default_without_prototype" #504 illegal code accepted
 bug "modports/illegal_named_without_prototype" #504 illegal code accepted
 bug "modports/illegal_modport_of_array" #504 illegal code accepted
-bug "modports/import_default_scope" #383 legal code rejected
-bug "modports/import_default_from_prototype" #546 the prototype's default argument
 bug "modports/inout_net_resolves" #545 drivers through a modport
 bug "virtual_interfaces/assign_follows_handle" #383 legal code rejected
 bug "virtual_interfaces/force_follows_handle" #383 legal code rejected
@@ -227,7 +221,6 @@ bug "programs/illegal_anonymous_reads_program" #504 illegal code accepted
 bug "programs/port_design_change" #584 a shared net resolves in Reactive
 bug "class_objects/this_in_initializer" #504 illegal code accepted
 bug "class_inheritance/const_instance_twice" #504 illegal code accepted
-bug "class_inheritance/local_name_outer" #383 legal code rejected
 bug "class_inheritance/override_const_ref" #504 illegal code accepted
 bug "class_scope_and_parameters/extern_type_names" #504 illegal code accepted
 bug "class_scope_and_parameters/extern_type_rebinding" #504 illegal code accepted
@@ -447,7 +440,6 @@ bug "strings/hextoa" #741 `hextoa`, `octtoa` and `bintoa` write a sign and magni
 bug "strings/itoa_unknown" #741 `hextoa`, `octtoa` and `bintoa` write a sign and magnitude, not the bits
 bug "strings/repl_zero" #383 legal code rejected
 bug "enumerations/illegal_increment_operator" #504 illegal code accepted
-bug "enumerations/next_named_argument" #383 legal code rejected
 bug "enumerations/scope_struct" #383 legal code rejected
 bug "structures/default_associative_element" #225 member initializers ignored in array elements, and #272 the default value of a type is computed in eight places that disagree
 bug "structures/default_function_result" #272 the default value of a type is computed in eight places that disagree
@@ -495,7 +487,6 @@ bug "type_compatibility_and_casting/match_packed_shape" #759 `type(logic)` and `
 bug "type_compatibility_and_casting/bitstream_wide" #744 a bit-stream cast between two aggregate types is refused or crashes
 bug "type_compatibility_and_casting/type_dynamic_element" #504 illegal code accepted
 bug "tasks_and_arguments/ref_nonexistent_fixed" #225 member initializers ignored in array elements
-bug "dynamic_arrays/new_size_real" #383 legal code rejected
 bug "dynamic_arrays/read_invalid_struct_init" #225 member initializers ignored in array elements
 bug "array_assignment_and_arguments/assign_cast_size" #726 $cast to a fixed-size array reports success and stores wrong values
 bug "array_assignment_and_arguments/assign_overlap_queue" #720 an assignment to a queue slice is silently dropped
@@ -538,7 +529,6 @@ bug "associative_arrays/xz_ref" #730 warnings the LRM requires for invalid conta
 bug "associative_arrays/xz_two_state_index" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "associative_arrays/xz_write" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "associative_arrays/xz_write_forms" #730 warnings the LRM requires for invalid container indices are off or missing
-bug "queues/method_insert_index_real" #383 legal code rejected
 bug "queues/method_on_missing" #730 warnings the LRM requires for invalid container indices are off or missing
 bug "queues/read_invalid_struct" #225 member initializers ignored in array elements
 bug "queues/ref_across_time" #118 a `ref` to a queue or array element stops the run when the container changes
@@ -614,7 +604,6 @@ bug "vcd_files/event_merge" #832 VCD: a dumped event keeps the object it named a
 bug "vcd_files/undone_change" #839 VCD: a variable that changes and returns in a step is not written
 bug "time_and_simulation_control/finish_out_of_range" #826 `$finish(3)` is accepted with a warning, not refused
 bug "time_and_simulation_control/timeformat_out_of_range" #576 `$timeformat` accepts units and precision numbers outside the legal range
-bug "time_and_simulation_control/timeunit_function_constant" #383 legal code rejected
 bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Non-integral leaf or element in a streamed aggregate or container
 bug "query_functions/bits_class_name_illegal" #814 `$bits` of a class name is accepted
 bug "query_functions/bits_constant_string_illegal" #504 illegal code accepted

@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 
+#include "Capture.h"
 #include "Lower.h"
 
 using namespace clotho;
@@ -91,4 +92,47 @@ TEST_CASE("an instance array inside a generate block flattens under both prefixe
         CHECK(names.contains("g.u[" + std::to_string(i) + "].a"));
         CHECK(names.contains("g.u[" + std::to_string(i) + "].y"));
     }
+}
+
+// LRM A.8.4, A.9.3: a constant expression may select a parameter through downward
+// generate blocks, while references through module instances or upward paths stay illegal.
+TEST_CASE("constant expression accepts parameter inside generate block and rejects instance path") {
+    CHECK(test::run_capture(R"(
+        module top;
+            if (1) begin : a
+                localparam W = 5;
+                if (1) begin : b
+                    localparam V = 3;
+                end
+            end
+            for (genvar i = 1; i < 3; i++) begin : g
+                localparam W = i * 4;
+            end
+            logic [a.W-1:0] x;
+            logic [g[2].W-1:0] y;
+            logic [a.b.V-1:0] z;
+            initial $display("%0d %0d %0d", $bits(x), $bits(y), $bits(z));
+        endmodule
+    )") == "5 8 3\n");
+
+    const LowerResult bad_inst = lower_text(R"(
+        module child; localparam W = 4; endmodule
+        module top;
+            child u();
+            logic [u.W-1:0] x;
+        endmodule
+    )");
+    CHECK_FALSE(bad_inst.ok);
+    CHECK(bad_inst.diagnostic_text().find("by hierarchical name is not allowed in a constant expression") !=
+          std::string::npos);
+
+    const LowerResult bad_upward = lower_text(R"(
+        module top;
+            if (1) begin : a localparam W = 4; end
+            logic [top.a.W-1:0] x;
+        endmodule
+    )");
+    CHECK_FALSE(bad_upward.ok);
+    CHECK(bad_upward.diagnostic_text().find("by hierarchical name is not allowed in a constant expression") !=
+          std::string::npos);
 }

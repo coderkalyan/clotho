@@ -478,3 +478,52 @@ TEST_CASE("new[] of an unsigned difference below zero is a negative size (LRM 7.
     CHECK(test::design_exit_code(run) != 0);
     CHECK(run.err.find("invalid negative size for this dynamic array: -1") != std::string::npos);
 }
+
+// LRM 7.5.1, 7.10.2.2, 7.10.2.3, 6.12.1: new[] size is longint and queue insert/delete index is
+// integer, so real operands round half away from zero; string operands are still rejected.
+TEST_CASE("new[] size and queue insert/delete index accept real and reject string") {
+    constexpr std::string_view src = R"(
+        module m;
+            int d[];
+            int q[$] = {10, 20, 30};
+            real r;
+            shortreal sr;
+            initial begin
+                r = 2.5;
+                d = new[r];
+                $display("d1=%0d", d.size());
+                sr = 3.2;
+                d = new[sr];
+                $display("d2=%0d", d.size());
+                q.insert(1.6, 25);
+                $display("q1=%0d: %0d %0d %0d %0d", q.size(), q[0], q[1], q[2], q[3]);
+                q.delete(1.4);
+                $display("q2=%0d: %0d %0d %0d", q.size(), q[0], q[1], q[2]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "d1=3\n"
+                              "d2=3\n"
+                              "q1=4: 10 20 25 30\n"
+                              "q2=3: 10 25 30\n");
+
+    const test::DesignRun bad_new = test::run_design_captured(R"(
+        module m;
+            int d[];
+            string s = "3";
+            initial d = new[s];
+        endmodule
+    )");
+    CHECK(test::design_exit_code(bad_new) != 0);
+    CHECK(bad_new.err.find("is not integral") != std::string::npos);
+
+    const test::DesignRun bad_ins = test::run_design_captured(R"(
+        module m;
+            int q[$] = {10};
+            string s = "0";
+            initial q.insert(s, 5);
+        endmodule
+    )");
+    CHECK(test::design_exit_code(bad_ins) != 0);
+    CHECK(bad_ins.err.find("no implicit conversion") != std::string::npos);
+}

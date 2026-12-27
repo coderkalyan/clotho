@@ -487,3 +487,82 @@ TEST_CASE("defparam: a module may override a program parameter but not reference
     CHECK_FALSE(defparam_var.ok);
     CHECK(defparam_var.diagnostic_text().find("defparam") != std::string::npos);
 }
+
+// LRM 23.5: an extern module declaration matches the module by port name,
+// position, and equivalent types (6.22.2), so packed/unpacked ranges may differ.
+TEST_CASE("extern module accepts equivalent port types and rejects inequivalent ones") {
+    CHECK(run_capture(R"(
+        typedef logic [7:0] byte_l;
+        extern module sub(input logic [7:0] a, input byte_l b, input logic [1:0] c [2:0]);
+        module sub(input logic [0:7] a, input logic [0:7] b, input logic [0:1] c [0:2]);
+          initial #1 $display("a=%h b=%h c=%h", a, b, c[0]);
+        endmodule
+        module top;
+          logic [1:0] arr [2:0] = '{2'b10, 2'b01, 2'b11};
+          sub u(8'hA1, 8'h5C, arr);
+        endmodule
+    )") == "a=a1 b=5c c=2\n");
+
+    const LowerResult bad_width = lower_text(R"(
+        extern module sub(input logic [7:0] a);
+        module sub(input logic [3:0] a); endmodule
+    )");
+    CHECK_FALSE(bad_width.ok);
+    CHECK(bad_width.diagnostic_text().find("does not match implementation") != std::string::npos);
+
+    const LowerResult bad_sign = lower_text(R"(
+        extern module sub(input logic [7:0] a);
+        module sub(input logic signed [0:7] a); endmodule
+    )");
+    CHECK_FALSE(bad_sign.ok);
+    CHECK(bad_sign.diagnostic_text().find("does not match implementation") != std::string::npos);
+
+    const LowerResult bad_order = lower_text(R"(
+        extern module sub(input logic a, input logic b);
+        module sub(input logic b, input logic a); endmodule
+    )");
+    CHECK_FALSE(bad_order.ok);
+    CHECK(bad_order.diagnostic_text().find("does not match implementation") != std::string::npos);
+}
+
+// LRM 23.10.2: a parameter in a named block or task may be redefined with defparam;
+// a localparam in the same scope cannot.
+TEST_CASE("defparam overrides parameter in named block and task but rejects localparam") {
+    CHECK(run_capture(R"(
+        module m;
+          parameter int W = 1;
+          initial begin : blk
+            parameter int Q = W * 2;
+          end
+          task t();
+            parameter int K = W + 10;
+            $display("%0d", K);
+          endtask
+        endmodule
+        module top;
+          m #(5) u1();
+          m u2();
+          defparam u2.blk.Q = 9;
+          defparam u2.t.K = 7;
+          initial begin
+            $display("%0d %0d", u1.blk.Q, u2.blk.Q);
+            u1.t();
+            u2.t();
+          end
+        endmodule
+    )") == "10 9\n15\n7\n");
+
+    const LowerResult bad_local = lower_text(R"(
+        module m;
+          initial begin : blk
+            localparam int L = 1;
+          end
+        endmodule
+        module top;
+          m u();
+          defparam u.blk.L = 9;
+        endmodule
+    )");
+    CHECK_FALSE(bad_local.ok);
+    CHECK(bad_local.diagnostic_text().find("localparam") != std::string::npos);
+}
