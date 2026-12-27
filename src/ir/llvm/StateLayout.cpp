@@ -160,16 +160,6 @@ llvm::Constant* Emitter::str_empty_const() {
     return llvm::ConstantAggregateZero::get(str_slot_ty());
 }
 
-// Zeros `slot` word by word. No alignment is claimed: a staged nonblocking record
-// holds its handle unaligned.
-void BodyEmitter::emit_str_init(llvm::Value* slot) {
-    static_assert(sizeof(rt_string) % sizeof(uint64_t) == 0);
-    auto* const i64 = b_.getInt64Ty();
-    for (uint64_t word = 0; word < sizeof(rt_string) / sizeof(uint64_t); ++word) {
-        b_.CreateAlignedStore(b_.getInt64(0), b_.CreateConstInBoundsGEP1_64(i64, slot, word), llvm::Align(1));
-    }
-}
-
 uint32_t Emitter::handle_epoch_field(Ref type) const {
     if (is_assoc_type(type)) {
         return rt_types::field_index<&rt_assoc::epoch>;
