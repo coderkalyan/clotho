@@ -170,7 +170,6 @@ bug "parameters/type_param_hierarchical_illegal" #504 illegal code accepted
 bug "hierarchical_names/duplicate_in_unselected_generate" #504 illegal code accepted
 bug "hierarchical_names/empty_loop_in_ancestor" #383 legal code rejected
 bug "hierarchical_names/local_scope_no_fallback" #504 illegal code accepted
-bug "generate_constructs/const_ref_into_block" #383 legal code rejected
 bug "generate_constructs/region_bare_block" #504 illegal code accepted
 bug "net_aliasing/element_member_range" #383 legal code rejected, and #542 and TODO: Net merging and aliasing below a whole net
 bug "net_aliasing/interconnect_alias" #383 legal code rejected, and TODO: Generic interconnect and #542

@@ -1,0 +1,27 @@
+diff --git a/source/ast/expressions/MiscExpressions.cpp b/source/ast/expressions/MiscExpressions.cpp
+index 0acbe99..7a0d57d 100644
+--- a/source/ast/expressions/MiscExpressions.cpp
++++ b/source/ast/expressions/MiscExpressions.cpp
+@@ -503,8 +503,21 @@ HierarchicalValueExpression::HierarchicalValueExpression(const Scope& scope,
+         scope.getCompilation().noteUpwardReference(scope, this->ref);
+ }
+ 
++static bool isGenerateBlockParamRef(const HierarchicalReference& ref, const Symbol& symbol) {
++    // LRM A.8.4, A.9.3: ps_parameter_identifier allows selecting a parameter
++    // through enclosing downward generate blocks and constant indices.
++    if (symbol.kind != SymbolKind::Parameter || ref.isUpward() || ref.path.size() < 2)
++        return false;
++    for (size_t i = 0; i + 1 < ref.path.size(); i++) {
++        auto kind = ref.path[i].symbol->kind;
++        if (kind != SymbolKind::GenerateBlock && kind != SymbolKind::GenerateBlockArray)
++            return false;
++    }
++    return true;
++}
++
+ ConstantValue HierarchicalValueExpression::evalImpl(EvalContext& context) const {
+-    if (!ref.isViaIfacePort() &&
++    if (!ref.isViaIfacePort() && !isGenerateBlockParamRef(ref, symbol) &&
+         !context.getCompilation().hasFlag(CompilationFlags::AllowHierarchicalConst) &&
+         !context.astCtx.flags.has(ASTFlags::ConfigParam)) {
+         context.addDiag(diag::ConstEvalHierarchicalName, sourceRange) << symbol.name;
