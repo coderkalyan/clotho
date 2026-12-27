@@ -133,6 +133,31 @@ bool BodyEmitter::is_rewritten(Ref type) const {
       mod_.pool, type, [&](Ref leaf) { return types::leaf_reset(mod_.pool, leaf) != types::LeafReset::Rewrite; });
 }
 
+bool BodyEmitter::emit_parts(Ref                           type,
+                             std::vector<llvm::Value*>&    path,
+                             llvm::StringRef               loop,
+                             llvm::function_ref<void(Ref)> part) {
+    const Type& t = std::get<Type>(mod_.pool.get(type));
+    if (t.kind == Type::Kind::UnpackedArray) {
+        const Ref element = t.element;
+        emit_counted_loop(array_dim(t), loop, [&](llvm::Value* idx) {
+            path.push_back(idx);
+            part(element);
+            path.pop_back();
+        });
+        return true;
+    }
+    if (t.kind == Type::Kind::Struct && !t.is_packed) {
+        design_.for_each_member(type, [&](const Field& member, uint32_t element) {
+            path.push_back(b_.getInt32(element));
+            part(member.type);
+            path.pop_back();
+        });
+        return true;
+    }
+    return false;
+}
+
 void BodyEmitter::emit_value_reset(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path, llvm::Type* root_ty) {
     if (is_rewritten(type)) {
         const std::pair<llvm::Value*, Ref> value{ path.back(), type };
@@ -141,20 +166,8 @@ void BodyEmitter::emit_value_reset(Ref type, llvm::Value* base, std::vector<llvm
         path.push_back(value.first);
         return;
     }
-    const Type& t = std::get<Type>(mod_.pool.get(type));
-    if (t.kind == Type::Kind::UnpackedArray) {
-        emit_counted_loop(array_dim(t), "areset", [&](llvm::Value* idx) {
-            path.push_back(idx);
-            emit_value_reset(t.element, base, path, root_ty);
-            path.pop_back();
-        });
-    } else if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        design_.for_each_member(type, [&](const Field& member, uint32_t element) {
-            path.push_back(b_.getInt32(element));
-            emit_value_reset(member.type, base, path, root_ty);
-            path.pop_back();
-        });
-    } else if (types::leaf_reset(mod_.pool, type) == types::LeafReset::Empty) {
+    const bool parts = emit_parts(type, path, "areset", [&](Ref part) { emit_value_reset(part, base, path, root_ty); });
+    if (!parts && types::leaf_reset(mod_.pool, type) == types::LeafReset::Empty) {
         emit_agg_deinit(type, base, path, root_ty);
     }
 }
@@ -216,16 +229,6 @@ void BodyEmitter::emit_rewrite(std::span<const std::pair<llvm::Value*, Ref>> val
         emit_agg_init(type, base, path, root_ty, /*object_body=*/true);
         path.pop_back();
     }
-}
-
-// One memcpy when no leaf owns heap; otherwise a per-leaf deep copy to avoid
-// duplicating ownership of a string or container leaf's allocation.
-void BodyEmitter::emit_agg_storage_copy(llvm::Value* dst, llvm::Value* src, Ref type) {
-    if (has_heap_leaf(type)) {
-        emit_agg_deep_copy(type, dst, src, { .at = SourceText{ .where = "<unknown>" }, .changed = nullptr });
-        return;
-    }
-    emit_agg_bytes_copy(dst, src, storage_.extent(type), nullptr);
 }
 
 void DesignEmitter::fill_agg_leaf(LValueInfo& lv) {
@@ -365,24 +368,12 @@ void BodyEmitter::emit_agg_init(Ref                        type,
                             llvm::Type*                root_ty,
                             bool                       object_body) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
-    if (t.kind == Type::Kind::UnpackedArray) {
-        // Zero is the power-on value of every other leaf, so there is nothing to write.
-        if (!types::has_four_state_leaf(mod_.pool, t.element) && !types::has_ctor_leaf(mod_.pool, t.element)) {
-            return;
-        }
-        emit_counted_loop(array_dim(t), "ainit", [&](llvm::Value* idx) {
-            path.push_back(idx);
-            emit_agg_init(t.element, base, path, root_ty, object_body);
-            path.pop_back();
-        });
+    // Zero is the power-on value of every other leaf, so there is nothing to write.
+    if (t.kind == Type::Kind::UnpackedArray && !types::has_four_state_leaf(mod_.pool, t.element) &&
+        !types::has_ctor_leaf(mod_.pool, t.element)) {
         return;
     }
-    if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        design_.for_each_member(type, [&](const Field& member, uint32_t element) {
-            path.push_back(b_.getInt32(element));
-            emit_agg_init(member.type, base, path, root_ty, object_body);
-            path.pop_back();
-        });
+    if (emit_parts(type, path, "ainit", [&](Ref part) { emit_agg_init(part, base, path, root_ty, object_body); })) {
         return;
     }
     std::vector<llvm::Value*> idx;
@@ -425,29 +416,11 @@ void BodyEmitter::emit_agg_init(Ref                        type,
 
 void BodyEmitter::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm::Value*>& path, llvm::Type* root_ty) {
     const Type& t = std::get<Type>(mod_.pool.get(type));
-    if (t.kind == Type::Kind::UnpackedArray) {
-        if (!has_heap_leaf(t.element)) {
-            return;
-        }
-        emit_counted_loop(array_dim(t), "adeinit", [&](llvm::Value* idx) {
-            path.push_back(idx);
-            emit_agg_deinit(t.element, base, path, root_ty);
-            path.pop_back();
-        });
+    if (t.kind == Type::Kind::UnpackedArray && !has_heap_leaf(t.element)) {
         return;
     }
-    if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        design_.for_each_member(type, [&](const Field& member, uint32_t element) {
-            path.push_back(b_.getInt32(element));
-            emit_agg_deinit(member.type, base, path, root_ty);
-            path.pop_back();
-        });
-        return;
-    }
-    const bool is_str    = t.kind == Type::Kind::String;
-    const bool is_handle = t.kind == Type::Kind::DynArray || t.kind == Type::Kind::Queue ||
-                           t.kind == Type::Kind::Assoc;
-    if (!is_str && !is_handle) {
+    if (emit_parts(type, path, "adeinit", [&](Ref part) { emit_agg_deinit(part, base, path, root_ty); }) ||
+        !has_heap_leaf(type)) {
         return;
     }
     std::vector<llvm::Value*> idx;
@@ -456,27 +429,15 @@ void BodyEmitter::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm:
     for (llvm::Value* s : path) {
         idx.push_back(s);
     }
-    llvm::Value* slot = b_.CreateInBoundsGEP(root_ty, base, idx);
-    if (is_str) {
-        b_.CreateCall(RUNTIME_FN(rt_string_deinit), { slot });
-    } else {
-        emit_handle_delete(slot, type);
-    }
+    destroy_value(type, b_.CreateInBoundsGEP(root_ty, base, idx));
 }
 
-// Precondition: the destination's managed leaves are already constructed.
-// rt_string_assign and handle assigns release what the destination held.
-void BodyEmitter::emit_agg_deep_copy(Ref type, llvm::Value* dst, llvm::Value* src, const DeepCopy& copy) {
-    std::vector<llvm::Value*> path;
-    emit_agg_deep_copy_at(type, dst, src, path, design_.agg_storage_ty(type), copy);
-}
-
-void BodyEmitter::emit_agg_deep_copy_at(Ref                        type,
-                                        llvm::Value*               dst,
-                                        llvm::Value*               src,
-                                        std::vector<llvm::Value*>& path,
-                                        llvm::Type*                root_ty,
-                                        const DeepCopy&            copy) {
+void BodyEmitter::emit_agg_assign(Ref                        type,
+                                  llvm::Value*               dst,
+                                  llvm::Value*               src,
+                                  std::vector<llvm::Value*>& path,
+                                  llvm::Type*                root_ty,
+                                  const CopySite&            site) {
     const auto sub_ptr = [&](llvm::Value* base) {
         std::vector<llvm::Value*> idx;
         idx.reserve(path.size() + 1);
@@ -486,43 +447,17 @@ void BodyEmitter::emit_agg_deep_copy_at(Ref                        type,
         }
         return b_.CreateInBoundsGEP(root_ty, base, idx);
     };
+    // A part that owns no memory is copied whole.
     if (!has_heap_leaf(type)) {
-        emit_agg_bytes_copy(sub_ptr(dst), sub_ptr(src), storage_.extent(type), copy.changed);
+        emit_agg_bytes_copy(sub_ptr(dst), sub_ptr(src), storage_.extent(type), site.changed);
         return;
     }
-    const Type& t = std::get<Type>(mod_.pool.get(type));
-    if (t.kind == Type::Kind::UnpackedArray) {
-        emit_counted_loop(array_dim(t), "acopy", [&](llvm::Value* idx) {
-            path.push_back(idx);
-            emit_agg_deep_copy_at(t.element, dst, src, path, root_ty, copy);
-            path.pop_back();
-        });
-        return;
-    }
-    if (t.kind == Type::Kind::Struct && !t.is_packed) {
-        design_.for_each_member(type, [&](const Field& member, uint32_t element) {
-            path.push_back(b_.getInt32(element));
-            emit_agg_deep_copy_at(member.type, dst, src, path, root_ty, copy);
-            path.pop_back();
-        });
+    if (emit_parts(type, path, "acopy", [&](Ref part) { emit_agg_assign(part, dst, src, path, root_ty, site); })) {
         return;
     }
     llvm::Value* d = sub_ptr(dst);
     llvm::Value* s = sub_ptr(src);
-    if (t.kind == Type::Kind::String) {
-        if (copy.changed != nullptr) {
-            // LRM 6.16: the value is the characters, not the handle.
-            note_changed(copy.changed,
-                         b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_string_cmp), { d, s }), b_.getInt32(0)));
-        }
-        b_.CreateCall(RUNTIME_FN(rt_string_assign), { d, s, alloc_site_global(copy.at, "string") });
-        return;
-    }
-    if (copy.changed != nullptr) {
-        // A container's contents are not compared, as for any other assignment to one.
-        b_.CreateStore(b_.getTrue(), copy.changed);
-    }
-    emit_handle_assign(d, s, type, copy.at);
+    assign_value(type, d, s, site);
 }
 
 void BodyEmitter::note_changed(llvm::Value* changed, llvm::Value* differs) {
@@ -629,17 +564,6 @@ llvm::Constant* DesignEmitter::slot_const(const SignalSlot& s) {
     return storage_const(s.slot_ty, fields);
 }
 
-void BodyEmitter::emit_string_slot_op(const SignalSlot& s, llvm::FunctionCallee callee) {
-    llvm::Value* base = storage_ptr(s);
-    if (!s.is_array) {
-        b_.CreateCall(callee, { base });
-        return;
-    }
-    emit_counted_loop(s.elem_count, "strop", [&](llvm::Value* idx) {
-        b_.CreateCall(callee, { b_.CreateInBoundsGEP(s.slot_ty, base, idx) });
-    });
-}
-
 void BodyEmitter::emit_array_init(const SignalSlot& s) {
     const uint32_t w = s.width;
     // LRM Table 6-7: each event element binds its own new object.
@@ -739,13 +663,7 @@ llvm::Value* BodyEmitter::agg_place_ptr(const Guarded& g, Ref type) {
     auto* cont  = llvm::BasicBlock::Create(ctx_, "agg.sink.cont", fn);
     b_.CreateCondBr(g.valid(), cont, reset);
     b_.SetInsertPoint(reset);
-    if (has_heap_leaf(type)) {
-        std::vector<llvm::Value*> path;
-        emit_agg_deinit(type, sink, path, design_.agg_storage_ty(type));
-    }
-    const uint64_t size = storage_.extent(type).bytes;
-    b_.CreateMemCpy(sink, llvm::MaybeAlign(), design_.agg_proto_global(type), llvm::MaybeAlign(),
-                    b_.getInt64(size));
+    reset_value(type, sink);
     b_.CreateBr(cont);
     b_.SetInsertPoint(cont);
     return ptr;
@@ -774,11 +692,10 @@ void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, cons
         b_.CreateStore(b_.getFalse(), changed);
     }
     const Ref type = copied_type(info, dlv);
-    if (has_heap_leaf(type)) {
-        emit_agg_deep_copy(type, dst, src, { .at = at, .changed = changed });
-    } else if (needs_agg_storage(type) || !is_agg_abi(type)) {
-        emit_agg_bytes_copy(dst, src, storage_.extent(type), changed);
+    if (has_heap_leaf(type) || needs_agg_storage(type) || !is_agg_abi(type)) {
+        assign_value(type, dst, src, { .at = at, .changed = changed });
     } else {
+        // A slice of a plain array, whose elements have no type of their own to copy as.
         const Extent leaf = storage_.extent(leaf_type(dlv.type));
         emit_agg_bytes_copy(dst, src, { array_leaf_count(info.type) * leaf.bytes, leaf.align }, changed);
     }

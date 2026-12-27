@@ -607,15 +607,6 @@ llvm::APInt Emitter::site_const_mask(const LValueInfo& lv, uint32_t width) const
                    : llvm::APInt(width, 0);
 }
 
-void BodyEmitter::emit_handle_move(llvm::Value* dst, llvm::Value* src, Ref type) {
-    if (is_assoc_type(type)) {
-        engine_call(RUNTIME_FN(rt_assoc_move), { dst, src, design_.elem_ops_global(type) });
-        return;
-    }
-    engine_call(is_queue_type(type) ? RUNTIME_FN(rt_queue_move) : RUNTIME_FN(rt_dynarr_move),
-                { dst, src, design_.elem_ops_global(type) });
-}
-
 // -- The log of nonblocking updates (rt_nba_rec) --
 //
 // A record is { kind, owner, address of the storage written, value[, mask of the bits written] }.
@@ -814,13 +805,11 @@ llvm::Value* BodyEmitter::fill_bits(const LValue&                               
 
 // The record owns the value until its commit moves it (LRM 4.9.4: sampled now, updated later).
 void BodyEmitter::log_string(const LValue& lv, Index rhs) {
-    const LogLeaf leaf   = log_leaf(lv, { .value = LogLeaf::Value::String }, {});
+    const LogLeaf leaf   = log_leaf(lv, { .value = LogLeaf::Value::String, .type = mod_.pool.string_type }, {});
     llvm::Value*  rec    = log_append(leaf);
     log_target(rec, leaf, lv, lv_string_ptr(lv, StringUse::Place));
     llvm::Value*  staged = b_.CreateStructGEP(log_rec_ty(leaf), rec, log_value);
-    emit_str_init(staged);
-    b_.CreateCall(RUNTIME_FN(rt_string_assign),
-                  { staged, str_of(rhs), alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });
+    copy_value(leaf.type, staged, str_of(rhs), {});
 }
 
 void BodyEmitter::log_container(Index i) {
@@ -832,12 +821,7 @@ void BodyEmitter::log_container(Index i) {
     llvm::Value*  rec    = log_append(leaf);
     log_target(rec, leaf, dlv, lv_handle_ptr(dlv, HandleUse::Place));
     llvm::Value*  staged = b_.CreateStructGEP(log_rec_ty(leaf), rec, log_value);
-    b_.CreateMemSet(staged, b_.getInt8(0), b_.getInt64(storage_.extent(dlv.type).bytes), llvm::MaybeAlign{ 1 });
-    emit_handle_assign(staged,
-                       container_ptr(place(p.r, Access::Read), dlv.type, HandleUse::Read),
-                       dlv.type,
-                       loc_text(i),
-                       queue_site_name(dlv));
+    copy_value(dlv.type, staged, value_ptr(p.r, dlv.type), { .at = loc_text(i), .name = queue_site_name(dlv) });
 }
 
 BodyEmitter::LogWake BodyEmitter::log_wake(const LogCommit& log) {
@@ -944,14 +928,11 @@ void BodyEmitter::emit_log_commit_fn(const LogCommit& log) {
                 break;
             }
             case LogLeaf::Value::String:
-                if (wake != LogWake::None) {
-                    changed =
-                      b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_string_cmp), { dest, value }), b_.getInt32(0));
-                }
-                b_.CreateCall(RUNTIME_FN(rt_string_move), { dest, value });
-                break;
             case LogLeaf::Value::Container:
-                emit_handle_move(dest, value, leaf.type);
+                if (wake != LogWake::None) {
+                    changed = value_changes(leaf.type, dest, value);
+                }
+                move_value(leaf.type, dest, value);
                 break;
         }
         if (wake == LogWake::Change) {

@@ -1445,7 +1445,7 @@ void Lowerer::collect_clocking_block(const ClockingBlockSymbol& cb) {
             unsupported(E(356), "a clocking item bound to an expression rather than to a signal is not supported");
         }
         const ir::Ref type = lower_type(cv.getType());
-        if (value_cat(type) != ValueCat::scalar) {
+        if (storage_class(type) != StorageClass::Plane) {
             // TODO: a clockvar of string / unpacked aggregate / container type.
             // The sample is one whole-signal Load feeding one whole-signal Store,
             // so the type must have a flat plane value.

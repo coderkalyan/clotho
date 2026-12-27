@@ -1111,7 +1111,7 @@ void Lowerer::add_bit_count(ir::Place           lv,
                             hir::Builder&       b,
                             const ir::SourceLoc l) {
     using T = hir::Inst::Tag;
-    if (value_cat(ty) == ValueCat::string) {
+    if (storage_class(ty) == StorageClass::String) {
         add_string_bit_count(b.load(lv, l), mask, acc, b, l);
         return;
     }
