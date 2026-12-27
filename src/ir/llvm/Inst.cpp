@@ -1074,7 +1074,7 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         case Inst::Tag::DisableAbort:
             // LRM 9.6.2 example 4. Self-disable exits via the epilogue, skipping copy-out.
-            b_.CreateBr(leave_blocks(0, coro().epilogue_bb));
+            b_.CreateBr(leave_blocks(0, coro().exit_bb));
             return;
 
         case Inst::Tag::Delay:

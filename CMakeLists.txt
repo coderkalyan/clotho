@@ -876,6 +876,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/DesignEmitter.cpp
   src/ir/llvm/CodeText.cpp
   src/ir/llvm/Containers.cpp
+  src/ir/llvm/Coroutine.cpp
   src/ir/llvm/Dedup.cpp
   src/ir/llvm/Dpi.cpp
   src/ir/llvm/Events.cpp

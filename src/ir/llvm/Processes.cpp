@@ -366,7 +366,7 @@ void BodyEmitter::emit_task_abort_poll() {
     const auto poll = [&](llvm::Value* node) {
         llvm::Value* abort = b_.CreateLoad(b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), node, 5));
         auto*        cont  = llvm::BasicBlock::Create(ctx_, "disable.task.resume", fn);
-        b_.CreateCondBr(b_.CreateICmpNE(abort, b_.getInt32(0)), leave_blocks(0, coro().epilogue_bb), cont);
+        b_.CreateCondBr(b_.CreateICmpNE(abort, b_.getInt32(0)), leave_blocks(0, coro().exit_bb), cont);
         b_.SetInsertPoint(cont);
     };
     if (coro().disable_node != nullptr) {
@@ -864,18 +864,15 @@ void BodyEmitter::emit_pcb_acts_unlink() {
     emit_trace_block(coro().handle, pcb_field<&rt_proc::acts>(pcb_), RT_TRACE_BLOCK_EXIT);
 }
 
-// The exit block when this thread is killed. A process body takes the final-suspend path; a
-// task or fork child takes the ordinary epilogue, a function its teardown. Null in a thunk,
+// The exit block when this thread is killed. A coroutine takes its ordinary way out, but for a
+// program `initial`, and a function its teardown. Null in a thunk,
 // which is no thread that can be killed.
 llvm::BasicBlock* BodyEmitter::proc_abort_exit() const {
-    if (kind_ == BodyKind::Task) {
-        return coro().epilogue_bb;
-    }
     if (!coro_.has_value()) {
         return in_subroutine() ? fn_exit_->teardown_bb : nullptr;
     }
     // An aborted program `initial` has reached its end for LRM 24.3 purposes.
-    return coro().program_end_bb != nullptr ? coro().program_end_bb : coro().final_bb;
+    return coro().program_end_bb != nullptr ? coro().program_end_bb : coro().exit_bb;
 }
 
 void BodyEmitter::emit_kill_check() {

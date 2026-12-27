@@ -252,47 +252,11 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
     // An `expect` (LRM 16.17) permanently moves the thread to Reactive, so home_ptr must be read at each park.
     body_home_is_runtime_ = design_.queries_->ir_has_expect_wait(proc.ir);
 
-    auto* none     = llvm::ConstantTokenNone::get(ctx_);
-    auto* null     = llvm::ConstantPointerNull::get(ptr_ty);
-    auto* entry    = llvm::BasicBlock::Create(ctx_, "entry", fn_);
-    auto* alloc_bb = llvm::BasicBlock::Create(ctx_, "coro.alloc", fn_);
-    auto* begin_bb = llvm::BasicBlock::Create(ctx_, "coro.begin", fn_);
-
+    auto* entry = llvm::BasicBlock::Create(ctx_, "entry", fn_);
     b_.SetInsertPoint(entry);
     materialize_group_ctx();
-    auto* id   = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_id), { b_.getInt32(0), null, null, null });
-    auto* need = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_alloc), { id });
-    // Over-allocate by coro.align because CoroSplit lays out fields past coro.size for over-aligned frames.
-    llvm::Value* size  = nullptr;
-    llvm::Value* align = nullptr;
-    const auto   frame_bytes = [&] {
-        size  = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_size, { b_.getInt64Ty() }), {});
-        align = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_align, { b_.getInt64Ty() }), {});
-    };
-    const bool gc_frame =
-      std::ranges::any_of(members, [&](uint32_t m) { return design_.queries_->frame_may_hold_gc_ref(all[m]); });
-    if (gc_frame) {
-        frame_bytes();
-    }
-    b_.CreateCondBr(need, alloc_bb, begin_bb);
-
-    // Dynamic frame: rt_alloc(coro.size). The sim owns frame memory so a frame
-    // outlives the ramp while the process is suspended on the wheel.
-    b_.SetInsertPoint(alloc_bb);
-    if (!gc_frame) {
-        frame_bytes();
-    }
-    auto* mem = b_.CreateCall(RUNTIME_FN(rt_alloc), { b_.CreateAdd(size, align) });
-    b_.CreateBr(begin_bb);
-
-    b_.SetInsertPoint(begin_bb);
-    auto* frame = b_.CreatePHI(ptr_ty, 2);
-    frame->addIncoming(null, entry);
-    frame->addIncoming(mem, alloc_bb);
-    coro().handle = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_begin), { id, frame });
-    if (gc_frame) {
-        emit_gc_frame_link(size);
-    }
+    open_coroutine(
+      std::ranges::any_of(members, [&](uint32_t m) { return design_.queries_->frame_may_hold_gc_ref(all[m]); }));
     // String rvalue temporaries live in the coroutine frame, constructed once in
     // the ramp, one per member.
     std::vector<MemberState> built;
@@ -311,43 +275,14 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
         member_         = std::move(built[i]);
     };
 
-    // ends the coroutine and returns the handle to whoever resumed it.
-    auto* trap_bb     = llvm::BasicBlock::Create(ctx_, "coro.trap", fn_);
-    auto* free_bb     = llvm::BasicBlock::Create(ctx_, "coro.free", fn_);
-    coro().cleanup_bb = llvm::BasicBlock::Create(ctx_, "coro.cleanup", fn_);
-    coro().ret_bb     = llvm::BasicBlock::Create(ctx_, "coro.ret", fn_);
-    // Branch to final suspend, not cleanup, so the drain loop does not use-after-free the frame.
-    coro().final_bb = llvm::BasicBlock::Create(ctx_, "coro.final", fn_);
     // LRM 24.3. Program `initial` aborts count as reaching their end and branch here.
     // $finish branches straight to coro.final and is not counted.
-    coro().program_end_bb = in_program_body_ ? llvm::BasicBlock::Create(ctx_, "program.end", fn_) : nullptr;
     cur_program_inst_ = in_program_body_ ? design_.program_inst_of(proc_index) : kNoProgramInst;
-
-    b_.SetInsertPoint(coro().cleanup_bb);
-    if (gc_frame) {
-        emit_gc_frame_unlink();
-    }
-    auto* freed = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_free), { id, coro().handle });
-    b_.CreateCondBr(b_.CreateICmpNE(freed, null), free_bb, coro().ret_bb);
-
-    b_.SetInsertPoint(free_bb);
-    b_.CreateCall(RUNTIME_FN(rt_free), { freed });
-    b_.CreateBr(coro().ret_bb);
-
-    b_.SetInsertPoint(coro().ret_bb);
-    b_.CreateCall(coro_intr(llvm::Intrinsic::coro_end), { coro().handle, b_.getFalse(), none });
-    b_.CreateRet(coro().handle);
-
-    // Initial suspend: the ramp suspends before running the body, returning the handle.
-    // "Create a process" and "wake a process" are both a coro.resume.
-    b_.SetInsertPoint(begin_bb);
-    auto* start_bb = llvm::BasicBlock::Create(ctx_, "coro.start", fn_);
-    auto* init     = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_suspend), { none, b_.getFalse() });
-    auto* sw_init  = b_.CreateSwitch(init, coro().ret_bb, 2);
-    sw_init->addCase(b_.getInt8(0), start_bb);
-    sw_init->addCase(b_.getInt8(1), coro().cleanup_bb);
-
-    b_.SetInsertPoint(start_bb);
+    suspend_ramp();
+    // Branch to final suspend, not cleanup, so the drain loop does not use-after-free the frame.
+    coro().exit_bb = llvm::BasicBlock::Create(ctx_, "coro.final", fn_, b_.GetInsertBlock());
+    coro().program_end_bb =
+      in_program_body_ ? llvm::BasicBlock::Create(ctx_, "program.end", fn_, b_.GetInsertBlock()) : nullptr;
     // Per-process $urandom state (LRM 18.13): seeded in the ramp, framed by CoroSplit.
     if (design_.queries_->proc_draws_rng(proc_index)) {
         rng_slot_ = entry_alloca(llvm::ArrayType::get(b_.getInt64Ty(), 4), "urng");
@@ -425,22 +360,15 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
         emit_program_end(proc_index);
     }
 
-    b_.CreateBr(coro().final_bb);
-    b_.SetInsertPoint(coro().final_bb);
+    b_.CreateBr(coro().exit_bb);
+    b_.SetInsertPoint(coro().exit_bb);
     deinit_body_strings();
     // Off the thread's activation list: the frame is freed, and the control block outlives it.
     emit_pcb_acts_unlink();
     emit_fork_record_abandon();
     // LRM 9.7.
     emit_proc_complete();
-    emit_trace_end(coro().handle);
-    auto* res = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_suspend), { none, b_.getTrue() });
-    auto* sw  = b_.CreateSwitch(res, coro().ret_bb, 2);
-    sw->addCase(b_.getInt8(0), trap_bb);
-    sw->addCase(b_.getInt8(1), coro().cleanup_bb);
-
-    b_.SetInsertPoint(trap_bb);
-    b_.CreateUnreachable();
+    close_coroutine();
     return fn_;
 }
 
@@ -1049,44 +977,8 @@ void BodyEmitter::lower_task(FunctionId id) {
     wheel_             = fn_->getArg(sig_->wheel);
     wheel_->setName("wheel");
 
-    auto* none     = llvm::ConstantTokenNone::get(ctx_);
-    auto* null     = llvm::ConstantPointerNull::get(ptr_ty);
-    auto* entry    = llvm::BasicBlock::Create(ctx_, "entry", fn_);
-    auto* alloc_bb = llvm::BasicBlock::Create(ctx_, "coro.alloc", fn_);
-    auto* begin_bb = llvm::BasicBlock::Create(ctx_, "coro.begin", fn_);
-
-    b_.SetInsertPoint(entry);
-    auto* cid  = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_id), { b_.getInt32(0), null, null, null });
-    auto* need = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_alloc), { cid });
-    // Over-allocate by coro.align (LLVM coroutine contract). Hoisted to entry
-    // when registered, so the frame registry reads the byte count on the elided path.
-    llvm::Value* size        = nullptr;
-    llvm::Value* align       = nullptr;
-    const auto   frame_bytes = [&] {
-        size  = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_size, { b_.getInt64Ty() }), {});
-        align = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_align, { b_.getInt64Ty() }), {});
-    };
-    const bool gc_frame = design_.queries_->frame_may_hold_gc_ref(f);
-    if (gc_frame) {
-        frame_bytes();
-    }
-    b_.CreateCondBr(need, alloc_bb, begin_bb);
-
-    b_.SetInsertPoint(alloc_bb);
-    if (!gc_frame) {
-        frame_bytes();
-    }
-    auto* mem = b_.CreateCall(RUNTIME_FN(rt_alloc), { b_.CreateAdd(size, align) });
-    b_.CreateBr(begin_bb);
-
-    b_.SetInsertPoint(begin_bb);
-    auto* frame_phi = b_.CreatePHI(ptr_ty, 2);
-    frame_phi->addIncoming(null, entry);
-    frame_phi->addIncoming(mem, alloc_bb);
-    coro().handle = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_begin), { cid, frame_phi });
-    if (gc_frame) {
-        emit_gc_frame_link(size);
-    }
+    b_.SetInsertPoint(llvm::BasicBlock::Create(ctx_, "entry", fn_));
+    open_coroutine(design_.queries_->frame_may_hold_gc_ref(f));
 
     frame_     = entry_alloca(frame_ty_, "frame");
     sched_ptr_ = entry_alloca(sched_word_ty(), "task_sched");
@@ -1145,7 +1037,6 @@ void BodyEmitter::lower_task(FunctionId id) {
     // LRM 9.6.2. Join enclosing block target lists in the ramp so a disable hits queued children.
     // Publish a 1 scheduled flag while queued so force-wake only marks without double-pushing.
     if (f.is_fork_child && design_.design_uses_disable_ && !f.fork_targets.empty()) {
-        LlvmBuilder        ab(coro().handle->getParent(), std::next(coro().handle->getIterator()));
         llvm::Value* const spawn_sched = entry_alloca(sched_word_ty(), "spawn_sched");
         b_.CreateStore(b_.getInt64(1), spawn_sched);
         for (const uint32_t target : f.fork_targets) {
@@ -1153,48 +1044,15 @@ void BodyEmitter::lower_task(FunctionId id) {
             emit_disable_link(target, node, spawn_sched, /*ends_thread=*/true);
             coro().fork_disable_nodes.emplace_back(target, node);
         }
-        begin_bb = b_.GetInsertBlock();
     }
 
-    auto* trap_bb    = llvm::BasicBlock::Create(ctx_, "coro.trap", fn_);
-    auto* free_bb    = llvm::BasicBlock::Create(ctx_, "coro.free", fn_);
-    coro().cleanup_bb = llvm::BasicBlock::Create(ctx_, "coro.cleanup", fn_);
-    coro().ret_bb     = llvm::BasicBlock::Create(ctx_, "coro.ret", fn_);
-
-    b_.SetInsertPoint(coro().cleanup_bb);
-    if (gc_frame) {
-        emit_gc_frame_unlink();
-    }
-    if (owns_gen_cell_) {
-        // The child ends: its pending reports can no longer be flushed and mature. That it ended by
-        // `kill`, `disable fork` or a `disable` around the fork is no flush point (LRM 16.4.2).
-        b_.CreateCall(RUNTIME_FN(rt_gen_cell_free), { b_.CreateLoad(raw_ptr_ty(), gen_slot_) });
-    }
-    auto* freed = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_free), { cid, coro().handle });
-    b_.CreateCondBr(b_.CreateICmpNE(freed, null), free_bb, coro().ret_bb);
-
-    b_.SetInsertPoint(free_bb);
-    b_.CreateCall(RUNTIME_FN(rt_free), { freed });
-    b_.CreateBr(coro().ret_bb);
-
-    b_.SetInsertPoint(coro().ret_bb);
-    b_.CreateCall(coro_intr(llvm::Intrinsic::coro_end), { coro().handle, b_.getFalse(), none });
-    b_.CreateRet(coro().handle);
-
-    b_.SetInsertPoint(begin_bb);
-    auto* start_bb = llvm::BasicBlock::Create(ctx_, "coro.start", fn_);
-    auto* init     = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_suspend), { none, b_.getFalse() });
-    auto* sw_init  = b_.CreateSwitch(init, coro().ret_bb, 2);
-    sw_init->addCase(b_.getInt8(0), start_bb);
-    sw_init->addCase(b_.getInt8(1), coro().cleanup_bb);
-
+    suspend_ramp();
     // The completion epilogue and the final suspend are shared by the
     // fall-through end and every explicit `return` (lower_ret branches here).
     auto* epilogue_bb = llvm::BasicBlock::Create(ctx_, "task.epilogue", fn_);
     auto* final_bb    = llvm::BasicBlock::Create(ctx_, "coro.final", fn_);
-    coro().epilogue_bb = epilogue_bb;
+    coro().exit_bb    = epilogue_bb;
 
-    b_.SetInsertPoint(start_bb);
     open_frame();
     // LRM 9.6.2.
     if (f.disable_target != kNoDisableTarget) {
@@ -1271,6 +1129,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     if (own_process) {
         emit_proc_complete();
     }
+    auto* const  null   = llvm::ConstantPointerNull::get(ptr_ty);
     llvm::Value* rec    = fn_->getArg(sig_->caller);
     auto*        has_bb = llvm::BasicBlock::Create(ctx_, "task.wake", fn_);
     if (f.is_fork_child) {
@@ -1314,14 +1173,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     }
 
     b_.SetInsertPoint(final_bb);
-    emit_trace_end(coro().handle);
-    auto* res = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_suspend), { none, b_.getTrue() });
-    auto* sw  = b_.CreateSwitch(res, coro().ret_bb, 2);
-    sw->addCase(b_.getInt8(0), trap_bb);
-    sw->addCase(b_.getInt8(1), coro().cleanup_bb);
-
-    b_.SetInsertPoint(trap_bb);
-    b_.CreateUnreachable();
+    close_coroutine();
 }
 
 // Record each ref formal's pointer and witness chain into ref_ptr_ so local_lvalue
@@ -1452,7 +1304,7 @@ void BodyEmitter::emit_copyout() {
 
 void BodyEmitter::lower_ret_void() {
     if (kind_ == BodyKind::Task) {
-        b_.CreateBr(leave_blocks(0, coro().epilogue_bb));
+        b_.CreateBr(leave_blocks(0, coro().exit_bb));
         return;
     }
     b_.CreateBr(fn_exit_->copyout_bb);

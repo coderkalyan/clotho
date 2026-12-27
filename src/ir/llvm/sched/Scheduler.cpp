@@ -82,11 +82,8 @@ void BodyEmitter::emit_suspend(const char* label, const TracePark& park) {
     llvm::Constant* control = emit_trace_park(park);
     emit_proc_park_notify();
     auto* save   = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_save), { coro().handle });
-    auto* susp   = b_.CreateCall(coro_intr(llvm::Intrinsic::coro_suspend), { save, b_.getFalse() });
     auto* resume = llvm::BasicBlock::Create(ctx_, label, fn_);
-    auto* sw     = b_.CreateSwitch(susp, coro().ret_bb, 2);
-    sw->addCase(b_.getInt8(0), resume);
-    sw->addCase(b_.getInt8(1), coro().cleanup_bb);
+    emit_coro_suspend(save, /*final=*/false, resume);
     b_.SetInsertPoint(resume);
     emit_proc_state(RT_PROC_WAITING, RT_PROC_RUNNING);
     // Re-link the frame for young collection if a collection retired it while parked.
