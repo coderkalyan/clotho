@@ -650,11 +650,11 @@ private:
           [&](auto& v, const slang::ast::InsideExpression& n) {
               check_inside_types(n);
               check_inside_elements(n);
-              // A random `inside` is translated only over integral values and plain ranges (LRM 11.4.13).
-              // An unpacked array, a string or a real set is lowered with control flow, which a constraint
-              // does not translate, and a tolerance range is not solved. An `inside` that reads no random
-              // variable is an input, computed by ordinary code, so its set is not checked here.
-              if (reads_random(n)) {
+              // An `inside` that is translated, not an input (see term), is only over integral values and plain
+              // ranges (LRM 11.4.13). An unpacked array, a string or a real set is lowered with control flow,
+              // which a constraint does not translate, and a tolerance range is not solved. An input is
+              // computed by ordinary code, so its set is not checked here.
+              if (reads_random(n) || holds_connective(n)) {
                   const auto integral = [](const Expression& x) {
                       return x.kind == ExpressionKind::UnboundedLiteral || x.type->isIntegral();
                   };
