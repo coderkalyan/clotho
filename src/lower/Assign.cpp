@@ -167,7 +167,8 @@ ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b, WriteWhe
     const ir::SourceLoc l      = loc(expr);
     const Expression&   e      = unwrap_conversion(expr);
     const auto          refuse = [&] {
-        unsupported(is_aggregate(*expr.type) ? "unsupported unpacked struct rvalue (only '{...} patterns, struct "
+        unsupported(E(42),
+                    is_aggregate(*expr.type) ? "unsupported unpacked struct rvalue (only '{...} patterns, struct "
                                                "variables, and function results are supported)"
                                              : "whole unpacked array assignment is not supported");
     };
@@ -299,7 +300,7 @@ ir::Index Lowerer::lower_pattern_value(const Expression& expr, hir::Builder& b, 
             }
             if (!is_unpacked_array(*item)) {
                 // TODO: a queue or dynamic array item, whose size is known only at run time.
-                unsupported("whole unpacked array assignment is not supported");
+                unsupported(E(43), "whole unpacked array assignment is not supported");
             }
             const ir::Ref   item_ty = lower_type(*item->type);
             const ir::Type  items   = std::get<ir::Type>(module_.pool.get(item_ty));
@@ -323,7 +324,7 @@ ir::Index Lowerer::lower_pattern_value(const Expression& expr, hir::Builder& b, 
             }
         }
         if (count != n) {
-            unsupported("whole unpacked array assignment is not supported");
+            unsupported(E(43), "whole unpacked array assignment is not supported");
         }
         return b.make(values, type, l);
     }
@@ -353,23 +354,27 @@ ir::Index Lowerer::lower_container_value(const Expression& expr, hir::Builder& b
         // TODO: intra-assignment timing on a container: the deferred record has no owned
         // handle to stage one into.
         if (literal) {
-            unsupported(is_assoc(expr) ? "intra-assignment timing on an associative-array literal target "
+            unsupported(E(44),
+                        is_assoc(expr) ? "intra-assignment timing on an associative-array literal target "
                                          "is not supported"
                                        : "intra-assignment timing on a whole queue or dynamic-array "
                                          "target is not supported");
         }
-        unsupported("intra-assignment timing on an aggregate with a queue or "
+        unsupported(E(45),
+                    "intra-assignment timing on an aggregate with a queue or "
                     "dynamic-array member is not supported");
     }
     if (when.at != hir::When::Now) {
         // TODO: a nonblocking write of a queue / dynamic-array member, which needs the
         // handle-aware NBA staging path that a whole container has.
         if (literal) {
-            unsupported(is_assoc(expr)
+            unsupported(E(46),
+                        is_assoc(expr)
                           ? "nonblocking assignment of a literal into an associative array is not supported"
                           : "nonblocking assignment of a literal into a queue or dynamic array is not supported");
         }
-        unsupported("nonblocking assignment to an aggregate with a queue / "
+        unsupported(E(47),
+                    "nonblocking assignment to an aggregate with a queue / "
                     "dynamic array member is not supported");
     }
     const ir::SourceLoc l   = loc(expr);
@@ -411,7 +416,8 @@ void Lowerer::store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder
         // TODO: nonblocking copy of a queue / dynamic-array member (needs a handle-aware NBA
         // staging path). A pattern's members are refused as they are lowered
         // (lower_container_value).
-        unsupported("nonblocking assignment to an aggregate with a queue / "
+        unsupported(E(47),
+                    "nonblocking assignment to an aggregate with a queue / "
                     "dynamic array member is not supported");
     }
     b.assign(lhs, v, l, when.at);
@@ -445,7 +451,8 @@ void Lowerer::emit_agg_store(ir::Place         lhs,
             // those leaves means threading the timing through
             // emit_agg_cond_ambiguous / _elementwise / emit_table7_1_default
             // too. Every other whole-aggregate RHS shape defers today.
-            unsupported("intra-assignment timing on a whole unpacked aggregate target "
+            unsupported(E(48),
+                        "intra-assignment timing on a whole unpacked aggregate target "
                         "with a conditional right-hand side is not supported");
         }
         emit_agg_conditional(lhs, type, *cond, b, l, when);
@@ -466,7 +473,8 @@ void Lowerer::emit_agg_store(ir::Place         lhs,
         }
         if (t.kind == ir::Type::Kind::Assoc) {
             if (pat == nullptr) {
-                illegal("an unpacked array concatenation cannot target an associative array: \"A target of "
+                illegal(E(49),
+                        "an unpacked array concatenation cannot target an associative array: \"A target of "
                         "any other type (including associative array) shall be illegal\" (LRM 10.10)");
             }
             // An associative-array literal is keyed, never positional, so it has no element
@@ -601,7 +609,8 @@ void Lowerer::emit_agg_conditional(ir::Place                    lhs,
         // can hand over a distinct-but-equivalent type; every member / element
         // walk below addresses `type`, so a merely equivalent layout would need
         // a converting copy instead of this one.
-        unsupported("an aggregate conditional whose result type differs from the "
+        unsupported(E(50),
+                    "an aggregate conditional whose result type differs from the "
                     "assignment target's type is not supported");
     }
     // "If cond_predicate is true" -- evaluated ONCE, before either arm. The
@@ -780,7 +789,8 @@ ir::Index Lowerer::agg_cond_elem_match(ir::Place a, ir::Place other, ir::Ref ety
         // the ordered element walk guard_agg_eq_members refuses for an
         // associative member, and a mismatching element's Table 7-1 fill would
         // have to clear a container per element.
-        unsupported("an ambiguous aggregate conditional over a fixed unpacked array of "
+        unsupported(E(51),
+                    "an ambiguous aggregate conditional over a fixed unpacked array of "
                     "queues, dynamic arrays or associative arrays is not supported "
                     "(LRM 11.4.11)");
     }
@@ -857,7 +867,8 @@ void Lowerer::emit_table7_1_default(ir::Place               lv,
         //
         // TODO: Table 7-1 for an unpacked union. Needs a decision on the high
         // bits above the first member's width, which the LRM does not make.
-        unsupported("a Table 7-1 default for an unpacked union is not supported (LRM "
+        unsupported(E(52),
+                    "a Table 7-1 default for an unpacked union is not supported (LRM "
                     "Table 7-1 returns the value of the union's FIRST member, and "
                     "clotho's flat unpacked-union blob cannot represent that without "
                     "defining the bits above it)");
@@ -872,7 +883,8 @@ void Lowerer::emit_table7_1_default(ir::Place               lv,
                 // TODO: nonblocking ambiguous merge whose Table 7-1 fill has to
                 // empty a container (needs the same handle-aware NBA staging
                 // path the sibling queue / dynamic-array NBA guards want).
-                unsupported("nonblocking assignment of an ambiguous aggregate conditional "
+                unsupported(E(53),
+                            "nonblocking assignment of an ambiguous aggregate conditional "
                             "over a queue, dynamic array or associative array is not "
                             "supported");
             }
@@ -1035,13 +1047,13 @@ void Lowerer::emit_assoc_literal_init(ir::Place         lhs,
         internal_error("internal: an associative array literal holds a member key, which slang rejects");
     }
     if (!sap.typeSetters.empty()) {
-        unsupported("type keys in an associative array literal are not supported");
+        unsupported(E(54), "type keys in an associative array literal are not supported");
     }
     const slang::ast::Type& elem = *rhs.type->getArrayElementType();
     if (!elem.isIntegral() && !elem.isFloating() && !elem.getCanonicalType().isString()) {
         // TODO: an aggregate value element needs the emit_agg_store
         // path for each entry, not one scalar Store.
-        unsupported("associative array literal with an aggregate value element is not supported");
+        unsupported(E(55), "associative array literal with an aggregate value element is not supported");
     }
     b.container_reset(lhs, l);
     if (sap.defaultSetter != nullptr) {
@@ -1072,13 +1084,14 @@ ir::Index Lowerer::lower_assoc_value(const Expression&       e,
             return b.constant(string_value_ref(e.as<StringLiteral>().getValue()), l);
         }
         if (!e.type->isIntegral()) {
-            unsupported("unsupported associative array literal value for a string element");
+            unsupported(E(56), "unsupported associative array literal value for a string element");
         }
         return b.unary(hir::Inst::Tag::StrFromPacked, lower_expr(e, b), l);
     }
     if (is_string_expr(e)) {
         if (!elem.isIntegral()) {
-            illegal("a string value in an associative array literal of real values is illegal: it \"shall be "
+            illegal(E(57),
+                    "a string value in an associative array literal of real values is illegal: it \"shall be "
                     "castable to the type of the element\" (LRM 10.9.1)");
         }
         return b.str_to_packed(lower_expr(e, b), lower_type(elem), l);
@@ -1125,7 +1138,8 @@ void Lowerer::emit_agg_copy(ir::Place     lhs,
         if (when.at != hir::When::Now) {
             // TODO: nonblocking copy of a queue / dynamic-array member
             // (needs a handle-aware NBA staging path).
-            unsupported("nonblocking assignment to an aggregate with a queue / "
+            unsupported(E(47),
+                        "nonblocking assignment to an aggregate with a queue / "
                         "dynamic array member is not supported");
         }
         b.container_copy(lhs, rhs, l);
@@ -1143,7 +1157,7 @@ void Lowerer::emit_agg_copy(ir::Place     lhs,
     if (when.timing != nullptr && storage_class(type) == StorageClass::String) {
         // TODO: a string leaf under intra-assignment timing -- needs the deferred
         // record's owned-handle tail class.
-        unsupported("intra-assignment timing on a string target is not supported");
+        unsupported(E(58), "intra-assignment timing on a string target is not supported");
     }
     assign_place(lhs, b.load(rhs, l), b, l, when);
 }
@@ -1173,7 +1187,8 @@ void Lowerer::emit_handle_member_copy(ir::Place         lhs,
         // mismatch result is the whole-type Table 7-1 default, an empty array.
         // Refused whole rather than only for a 4-state condition, so the
         // supported set does not depend on the condition's domain.
-        unsupported("a conditional operator over a queue, dynamic array or associative "
+        unsupported(E(59),
+                    "a conditional operator over a queue, dynamic array or associative "
                     "array operand is not supported (LRM 11.4.11)");
     }
     if (src.kind == ExpressionKind::NewArray) {
@@ -1194,7 +1209,8 @@ void Lowerer::emit_handle_member_copy(ir::Place         lhs,
         // TODO: queue / dynamic-array member init from a '{...} pattern or
         // concatenation needs an element-wise build (dynamic-arrays doc
         // phase 4), same as the top-level queue assignment.
-        unsupported("queue / dynamic array member assignment from a non-variable "
+        unsupported(E(60),
+                    "queue / dynamic array member assignment from a non-variable "
                     "value is not supported");
     }
     if (!is_unpacked_array(src)) {
@@ -1302,7 +1318,8 @@ void Lowerer::guard_agg_eq_members(ir::Ref type, ir::AggEqMode mode) {
     const ir::Type t = std::get<ir::Type>(module_.pool.get(type));
     if (t.kind == ir::Type::Kind::Assoc && mode == ir::AggEqMode::Logical &&
         ir::types::has_four_state_leaf(module_.pool, t.element)) {
-        unsupported("logical equality of an associative array with a 4-state-capable value element is not "
+        unsupported(E(61),
+                    "logical equality of an associative array with a 4-state-capable value element is not "
                     "supported (LRM 11.4.5); use === instead");
     }
     if (t.kind == ir::Type::Kind::Queue || t.kind == ir::Type::Kind::DynArray ||
@@ -1562,10 +1579,11 @@ std::optional<Lowerer::IntraNbTiming> Lowerer::lower_intra_nb_event(const Assign
     if (collect_wait_events(*evt, events) != nullptr) {
         // TODO: `iff` on a nonblocking intra-assignment event trigger —
         // the deferred-record path (store_nb_event) has no guard hook.
-        unsupported("iff qualifier on a nonblocking intra-assignment event is not supported");
+        unsupported(E(62), "iff qualifier on a nonblocking intra-assignment event is not supported");
     }
     if (events.empty()) {
-        unsupported("nonblocking intra-assignment whose event control names no signal event is not "
+        unsupported(E(63),
+                    "nonblocking intra-assignment whose event control names no signal event is not "
                     "supported");
     }
     // Duplicate (signal, edge) pairs are collapsed. The record is registered
@@ -1630,7 +1648,7 @@ void Lowerer::check_nba_target(const Expression& lhs) {
     const auto check_property = [&](const Symbol& symbol) {
         const auto* property = symbol.as_if<slang::ast::ClassPropertySymbol>();
         if (property != nullptr && property->lifetime != slang::ast::VariableLifetime::Static) {
-            unsupported("nonblocking assignment to a class property is not supported");
+            unsupported(E(64), "nonblocking assignment to a class property is not supported");
         }
     };
     if (const auto* pat = as_assignment_pattern(lhs)) {
@@ -1677,7 +1695,7 @@ void Lowerer::check_nba_target(const Expression& lhs) {
             check_property(symbol);
             if (fn_ctx_ != nullptr && fn_ctx_->localmap.contains(&symbol)) {
                 // TODO: nonblocking assignment to a formal argument of a static subroutine.
-                unsupported("nonblocking assignment to a subroutine formal is not supported");
+                unsupported(E(65), "nonblocking assignment to a subroutine formal is not supported");
             }
             return;
         }
@@ -1692,7 +1710,7 @@ void Lowerer::check_nba_target(const Expression& lhs) {
 // Statement callers discard the return.
 ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b, bool value_used) {
     if (a.isCompound() && a.timingControl != nullptr) {
-        illegal("a delay or event control in an operator assignment is not legal (LRM Syntax 10-2)");
+        illegal(E(66), "a delay or event control in an operator assignment is not legal (LRM Syntax 10-2)");
     }
     // `h.option.f = e` (LRM 19.7): runtime state of a covergroup instance, not a variable.
     if (const auto opt = cover_option_ref(a.left())) {
@@ -1760,11 +1778,12 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             // operator_assignment, so an assignment pattern cannot appear
             // on the left of one.
             if (!a.left().type->isIntegral()) {
-                illegal("compound assignment to an assignment-pattern lvalue of an unpacked type is illegal: "
+                illegal(E(67),
+                        "compound assignment to an assignment-pattern lvalue of an unpacked type is illegal: "
                         "the arithmetic assignment operators take integral, real or shortreal operands "
                         "(LRM Table 11-1)");
             }
-            unsupported("compound assignment to an assignment-pattern lvalue is not supported");
+            unsupported(E(68), "compound assignment to an assignment-pattern lvalue is not supported");
         }
         if (a.timingControl != nullptr && !a.isNonBlocking()) {
             // TODO: intra-assignment timing control on a pattern lvalue, BLOCKING
@@ -1772,7 +1791,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             // sampled RHS across a real suspend, and the pattern walk resolves each
             // member's lvalue as it goes -- so the addresses would have to be
             // spilled across the suspend too (the same obstacle as `s = #5 t`).
-            unsupported("intra-assignment timing control on an assignment-pattern "
+            unsupported(E(69),
+                        "intra-assignment timing control on an assignment-pattern "
                         "lvalue is not supported");
         }
         return lower_pattern_assign(a.left(), a.right(), b, loc(a), when);
@@ -1780,7 +1800,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
     if (is_aggregate(*a.left().type)) {
         // An unpacked struct, or an array of them.
         if (a.isCompound()) {
-            illegal("compound assignment to an unpacked struct or array is illegal: the arithmetic "
+            illegal(E(67),
+                    "compound assignment to an unpacked struct or array is illegal: the arithmetic "
                     "assignment operators take integral, real or shortreal operands (LRM Table 11-1)");
         }
         if (a.timingControl != nullptr && !a.isNonBlocking()) {
@@ -1788,7 +1809,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             // BLOCKING form -- `s = #5 t`. The right side would be held in a temporary
             // across the suspend (hold_value) and the target's indexes evaluated before
             // it, as 9.4.5 orders them. The nonblocking form is below.
-            unsupported("intra-assignment timing on a whole unpacked struct or array target "
+            unsupported(E(70),
+                        "intra-assignment timing on a whole unpacked struct or array target "
                         "is not supported");
         }
         return lower_whole_assign(a, b, when, value_used);
@@ -1823,7 +1845,8 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             // or unpacked struct field. A real is stored as
             // its IEEE pattern.
             if (!intra_nb_target_supported(a.left())) {
-                unsupported("nonblocking intra-assignment timing is only supported for a whole "
+                unsupported(E(71),
+                            "nonblocking intra-assignment timing is only supported for a whole "
                             "integral or real scalar, a bit/part-select of one, an "
                             "unpacked-array element, or a struct field");
             }
@@ -1864,7 +1887,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             // TODO: intra-assignment timing on a string / whole-array target —
             // the string/array store paths evaluate the LHS before the RHS, so
             // reordering them across the suspend needs care.
-            unsupported("intra-assignment timing on a string or array target is not supported");
+            unsupported(E(58), "intra-assignment timing on a string or array target is not supported");
         }
         const ir::Index rhs = lower_expr(a.right(), b);
         lower_intra_timing(*a.timingControl, b, loc(a));
@@ -1906,7 +1929,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         // element of a queue / dynamic / associative array of strings by slang
         // itself (LRM 6.21 forbids a nonblocking assignment to an element of a
         // dynamically sized array variable).
-        unsupported("nonblocking assignment to a string is not supported");
+        unsupported(E(73), "nonblocking assignment to a string is not supported");
     }
     // A nonblocking `assign` gets two-phase NBA semantics: the RHS is
     // sampled here in the active region and committed in the NBA update region.
@@ -1949,7 +1972,8 @@ ir::Index Lowerer::lower_whole_assign(const AssignmentExpression& a, hir::Builde
         // indices resolved inside emit_indexed_slice_copy, with an
         // out-of-range position dropping its own write (LRM 7.4.5); the
         // whole-array and element forms defer today, this shape does not.
-        unsupported("intra-assignment timing on an indexed array-slice target is "
+        unsupported(E(74),
+                    "intra-assignment timing on an indexed array-slice target is "
                     "not supported");
     }
     if (!positional && !value_used && as_agg_conditional(a.right(), type) != nullptr) {
@@ -1995,7 +2019,8 @@ ir::Index Lowerer::lower_compound_assign(const AssignmentExpression& a, hir::Bui
         // The LRM defines the assignment operators over numeric operands (11.4.1,
         // Table 11-1), so `s += x` is not LRM source; slang rejects it as a
         // non-standard string concatenation unless that diagnostic is downgraded.
-        illegal("compound assignment to a string is illegal: the arithmetic assignment operators take "
+        illegal(E(67),
+                "compound assignment to a string is illegal: the arithmetic assignment operators take "
                 "integral, real or shortreal operands (LRM Table 11-1)");
     }
     const ir::Index rhs = lower_compound_rhs(a, target, b);
@@ -2016,7 +2041,8 @@ ir::Index Lowerer::lower_pattern_assign(const Expression& target,
                                         ir::SourceLoc     l,
                                         WriteWhen         when) {
     if (is_queue(rhs_expr) || is_dyn_array(rhs_expr) || is_assoc(rhs_expr)) {
-        unsupported("an assignment-pattern lvalue with a queue, dynamic array or associative "
+        unsupported(E(75),
+                    "an assignment-pattern lvalue with a queue, dynamic array or associative "
                     "array right-hand value is not supported (no statically known element count)");
     }
     const ir::Ref rty = lower_type(*rhs_expr.type);

@@ -135,7 +135,8 @@ ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Bu
             b.handle_copy_nb(dst, tmp, l);
             return dst;
         }
-        unsupported("nonblocking assignment to a dynamic array is only supported from another "
+        unsupported(E(89),
+                    "nonblocking assignment to a dynamic array is only supported from another "
                     "dynamic-array variable, a `'{...}` literal, or `new[n]`");
     }
     emit_dyn_array_store(dst, aty, a.right(), b, l);
@@ -263,7 +264,7 @@ ir::Operand Lowerer::lower_dyn_array_method(std::string_view      name,
         return lower_array_iter_method(name, call, arr, b, l);
     }
     // TODO: `map` (LRM 7.12.5).
-    unsupported("dynamic array method '" + std::string(name) + "' is not supported");
+    unsupported(E(90), "dynamic array method '" + std::string(name) + "' is not supported");
 }
 
 // The LRM 7.12.1 array locator methods. All ten return a queue: of elements,
@@ -469,7 +470,7 @@ std::optional<ir::Index> Lowerer::lower_iterator_index(const CallExpression& cal
         // LRM 7.12.4: an array method iterator visits dimension 1 only, so it
         // has no index for any other dimension.
         cur_range_ = call.sourceRange;
-        illegal("the iterator index method is only valid for dimension 1 (LRM 7.12.4)");
+        illegal(E(91), "the iterator index method is only valid for dimension 1 (LRM 7.12.4)");
     }
     for (size_t k = iter_stack_.size(); k-- > 0;) {
         if (iter_stack_[k].var == &sym) {
@@ -479,7 +480,7 @@ std::optional<ir::Index> Lowerer::lower_iterator_index(const CallExpression& cal
             return b.convert(decl, lower_type(*call.type), call.type->isSigned(), l);
         }
     }
-    unsupported("the iterator index method is only supported inside its own `with` clause");
+    unsupported(E(92), "the iterator index method is only supported inside its own `with` clause");
 }
 
 // The type of a dynamic array of `element`. `elem_signed` is part of it: the runtime sorts and
@@ -612,9 +613,10 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
     if (ir::types::is_by_address(module_.pool, lower_type(kty))) {
         // 7.12.1: "the relational operators shall be defined for the type of the
         // expression"; 7.12.3 reductions apply to "any unpacked array of integral values".
-        illegal("array method '" + std::string(name) +
-                "' needs a `with` clause whose value can be compared: the relational operators are not "
-                "defined for an unpacked struct or array (LRM 7.12.1, 7.12.3)");
+        illegal(E(93),
+                "array method '" + std::string(name) +
+                  "' needs a `with` clause whose value can be compared: the relational operators are not "
+                  "defined for an unpacked struct or array (LRM 7.12.1, 7.12.3)");
     }
     if ((name == "min" || name == "max" || name == "unique" || name == "unique_index") && !kty.isNumeric() &&
         !kty.getCanonicalType().isString()) {
@@ -622,8 +624,9 @@ ir::Operand Lowerer::lower_array_iter_method(std::string_view      name,
         // (<, >, ==), which are not defined for class handles (8.4), chandles, events
         // or virtual interfaces.
         cur_range_ = iter_expr != nullptr ? iter_expr->sourceRange : call.sourceRange;
-        illegal("array method '" + std::string(name) +
-                "' needs a `with` clause whose value has relational operators defined (LRM 7.12.1)");
+        illegal(E(93),
+                "array method '" + std::string(name) +
+                  "' needs a `with` clause whose value has relational operators defined (LRM 7.12.1)");
     }
     const ir::Ref   i32   = make_int_type(32, false);
     const ir::Ref   bit1  = make_int_type(1, false);
@@ -840,6 +843,7 @@ ir::Operand Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, hi
         const uint32_t width = static_cast<uint32_t>(key.type->getBitWidth());
         if (width > 64) {
             throw LowerError{ ErrorReason::Unsupported,
+                              E(94),
                               std::format("a wildcard [*] index of {} bits is not supported: only an index "
                                           "of at most 64 bits keeps distinct values distinct",
                                           width),
@@ -862,7 +866,8 @@ ir::Operand Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, hi
         // materializing temp construction materialize_queue_rvalue gives a
         // queue key, written for a dynamic-array / assoc handle instead of a
         // queue's ring.
-        unsupported("a non-variable dynamic-array / associative-array key expression "
+        unsupported(E(95),
+                    "a non-variable dynamic-array / associative-array key expression "
                     "is not supported");
     }
     if (!is_agg_abi_ref(kr)) {
@@ -1032,7 +1037,7 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
     if (pat == nullptr && e.kind != ExpressionKind::Concatenation) {
         // TODO: other queue rvalue sources (an unpacked-array cast, a
         // replication concat, etc.).
-        unsupported("queue assignment from this expression is not supported");
+        unsupported(E(96), "queue assignment from this expression is not supported");
     }
     const std::span<const Expression* const> pieces =
       pat != nullptr ? pat->elements() : e.as<ConcatenationExpression>().operands();
@@ -1069,7 +1074,8 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
             // (LRM 11.4.12), but rt_queue_append_range only walks an rt_queue
             // source; the frontend would otherwise push the whole aggregate as
             // one (garbage) scalar element.
-            unsupported("concatenation of a dynamic array / unpacked array into a queue "
+            unsupported(E(97),
+                        "concatenation of a dynamic array / unpacked array into a queue "
                         "is not supported");
         }
         // A single element operand.
@@ -1093,17 +1099,17 @@ ir::Place Lowerer::lower_queue_assign(const AssignmentExpression& a, hir::Builde
         // source rather than the region.
         if (is_dyn_array(rhs)) {
             if (!is_plain_handle_place(rhs)) {
-                unsupported("queue assignment from this dynamic-array expression is not supported");
+                unsupported(E(96), "queue assignment from this dynamic-array expression is not supported");
             }
             // TODO: nonblocking q <= d whole copy from a dynamic array (needs
             // a dynarr-source staging path in the NBA region).
-            unsupported("nonblocking queue assignment from a dynamic array is not supported");
+            unsupported(E(98), "nonblocking queue assignment from a dynamic array is not supported");
         }
         if (is_unpacked_array(rhs)) {
             // TODO: nonblocking q <= f whole copy from a fixed array (needs
             // a fixed-array-source staging path in the NBA region, same gap
             // as the dynamic-array source above).
-            unsupported("nonblocking queue assignment from a fixed-size array is not supported");
+            unsupported(E(98), "nonblocking queue assignment from a fixed-size array is not supported");
         }
         // Whole-queue NBA: stage a deep copy now, move it into dst in the NBA
         // region (LRM 10.4.2). The target is a module signal (task/process
@@ -1136,7 +1142,7 @@ void Lowerer::emit_queue_store(ir::Place         dst,
             // TODO: queue = <dynamic-array rvalue> where the source is not a
             // plain variable (a call result, slice, etc.) — needs the source
             // materialized into a temp dynarray handle first.
-            unsupported("queue assignment from this dynamic-array expression is not supported");
+            unsupported(E(96), "queue assignment from this dynamic-array expression is not supported");
         }
         b.container_copy(dst, lower_lvalue(rhs, b, Access::Read), l);
         return;
@@ -1164,11 +1170,12 @@ ir::Place Lowerer::lower_assoc_assign(const AssignmentExpression& a, hir::Builde
             // rather than deep-copying a handle, so staging it needs a temp map
             // first. Must be refused BEFORE the blocking path below, which would
             // otherwise silently apply the literal as a BLOCKING assignment.
-            unsupported("nonblocking assignment of a literal into an associative array is "
+            unsupported(E(46),
+                        "nonblocking assignment of a literal into an associative array is "
                         "not supported");
         }
         if (!is_assoc_source_place(a.right())) {
-            unsupported("associative array assignment from a non-variable value is not supported");
+            unsupported(E(99), "associative array assignment from a non-variable value is not supported");
         }
         // `a <= other` (LRM 7.9, 10.4.2): staged deep copy in the Active region,
         // moved into the live map in the NBA region -- the same HandleCopyNb a
@@ -1202,7 +1209,7 @@ void Lowerer::emit_assoc_store(ir::Place         dst,
         // TODO: an associative-array source that is none of those three shapes.
         // LRM 7.9 defines no other whole-array value, so this is a defensive
         // guard rather than a known gap.
-        unsupported("associative array assignment from a non-variable value is not supported");
+        unsupported(E(99), "associative array assignment from a non-variable value is not supported");
     }
     b.container_copy(dst, lower_lvalue(rhs_expr, b, Access::Read), l);
 }
@@ -1241,7 +1248,7 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
             // TODO: a non-variable dynamic-array element value (`new[n]` / a
             // pattern), which needs the dynamic-array twin of
             // materialize_queue_rvalue.
-            unsupported("this dynamic-array value as a container element is not supported");
+            unsupported(E(100), "this dynamic-array value as a container element is not supported");
         }
         return lower_lvalue(src, b, Access::Read);
     }
@@ -1322,7 +1329,7 @@ ir::Operand Lowerer::lower_queue_method(std::string_view      name,
         return lower_array_iter_method(name, call, q, b, l);
     }
     // TODO: `map` (LRM 7.12.5).
-    unsupported("queue method '" + std::string(name) + "' is not supported");
+    unsupported(E(101), "queue method '" + std::string(name) + "' is not supported");
 }
 
 // An associative-array built-in method used as an rvalue or statement (LRM
@@ -1363,7 +1370,7 @@ ir::Index Lowerer::lower_assoc_method(std::string_view      name,
     // TODO: find/find_index/min/max/unique/sum reduction & locator methods
     // (need iterator-clause lowering, shared with the queue/dynarr gap above),
     // and `map` (LRM 7.12.5).
-    unsupported("associative array method '" + std::string(name) + "' is not supported");
+    unsupported(E(102), "associative array method '" + std::string(name) + "' is not supported");
 }
 
 // One first / last / next / prev call. The key travels in a cell of the index type, and
@@ -1438,7 +1445,7 @@ ir::Index Lowerer::serialize_agg_lvalue(ir::Place lv, ir::Ref ty, hir::Builder& 
         if (storage_class(ty) != StorageClass::Plane || module_.pool.is_float(ty)) {
             // TODO: a string / real / heap-handle leaf in a bitstream (LRM
             // 11.4.14 restricts streams to bit-stream types anyway).
-            unsupported("streaming a non-integral aggregate leaf is not supported");
+            unsupported(E(103), "streaming a non-integral aggregate leaf is not supported");
         }
         return b.load(lv, l);
     }
@@ -1464,7 +1471,7 @@ ir::Index Lowerer::lower_streaming_concat(const StreamingConcatenationExpression
     }
     for (const auto& stream : sc.streams()) {
         if (stream.withExpr) {
-            unsupported("streaming concatenation `with` clause is not supported");
+            unsupported(E(104), "streaming concatenation `with` clause is not supported");
         }
     }
 
@@ -1524,7 +1531,7 @@ uint32_t Lowerer::stream_granule_width(const ir::Type& ct) {
         // allows any bit-stream type). Each needs its own per-element
         // serialization inside the element loop, and a real is not a
         // bit-stream type at all.
-        unsupported("streaming a container whose elements are not integral or string is not supported");
+        unsupported(E(103), "streaming a container whose elements are not integral or string is not supported");
     }
     return module_.pool.layout(ct.element).width;
 }
@@ -1537,7 +1544,7 @@ void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
                                     bool                                    dyn_slice_ok) {
     for (const auto& stream : sc.streams()) {
         if (stream.withExpr) {
-            unsupported("streaming concatenation `with` clause is not supported");
+            unsupported(E(104), "streaming concatenation `with` clause is not supported");
         }
     }
     if (sc.isFixedSize()) {
@@ -1561,7 +1568,7 @@ void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
         // this problem (stream_to_fixed computes each bit's final position
         // directly, with no intermediate buffer) and passes
         // dyn_slice_ok=true, so this guard no longer applies there.
-        unsupported("slice size on a dynamically-sized streaming concatenation is not supported");
+        unsupported(E(105), "slice size on a dynamically-sized streaming concatenation is not supported");
     }
     for (const auto& stream : sc.streams()) {
         const Expression& e = *stream.operand;
@@ -1573,7 +1580,7 @@ void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
         if (is_assoc(u)) {
             // TODO: stream an associative array, a bit-stream type (LRM 6.24.3),
             // element by element in index-sorted order (11.4.14.1).
-            unsupported("streaming an associative-array operand is not supported (LRM 11.4.14.1)");
+            unsupported(E(106), "streaming an associative-array operand is not supported (LRM 11.4.14.1)");
         }
         if (is_string_expr(u)) {
             out.push_back({ .kind = StreamChunk::Kind::Str, .value = lower_expr(u, b) });
@@ -1649,7 +1656,7 @@ void Lowerer::collect_agg_stream_chunks(ir::Place                 lv,
     if (t.kind == ir::Type::Kind::Assoc) {
         // TODO: stream an associative-array member (LRM 6.24.3, 11.4.14.1), as for
         // an associative-array operand (collect_stream_chunks).
-        unsupported("streaming an associative-array aggregate member is not supported (LRM 11.4.14.1)");
+        unsupported(E(106), "streaming an associative-array aggregate member is not supported (LRM 11.4.14.1)");
     }
     if (t.kind == ir::Type::Kind::Queue || t.kind == ir::Type::Kind::DynArray) {
         StreamChunk c{ .kind = StreamChunk::Kind::Elems, .elems = lv, .ty = ty };
@@ -1667,7 +1674,7 @@ void Lowerer::collect_agg_stream_chunks(ir::Place                 lv,
     }
     if (storage_class(ty) != StorageClass::Plane || module_.pool.is_float(ty)) {
         // Mirrors serialize_agg_lvalue's own guard for the fixed-size case.
-        unsupported("streaming a non-integral aggregate leaf is not supported");
+        unsupported(E(103), "streaming a non-integral aggregate leaf is not supported");
     }
     out.push_back({ .kind = StreamChunk::Kind::Fixed, .value = b.load(lv, l), .width = module_.pool.layout(ty).width });
 }
@@ -1679,8 +1686,9 @@ void Lowerer::check_stream_byte_multiple(uint32_t w) {
         // (slang: width = ceil(bits / 8)), so the leftover bits need their pad
         // side pinned down against the LRM text before this can be more than a
         // guess.
-        unsupported("streaming a " + std::to_string(w) +
-                    "-bit operand into a string is not supported (not a whole number of bytes)");
+        unsupported(E(107),
+                    "streaming a " + std::to_string(w) +
+                      "-bit operand into a string is not supported (not a whole number of bytes)");
     }
 }
 
@@ -1994,7 +2002,7 @@ void Lowerer::bind_stream_targets(const StreamingConcatenationExpression& sc,
             if (inner.getSliceSize() > 0) {
                 // TODO: a nested `{<<S{...}}` destination reverses only its own
                 // slice of the stream, which needs a second trim + reversal.
-                unsupported("nested slice size in a streaming assignment target is not supported");
+                unsupported(E(108), "nested slice size in a streaming assignment target is not supported");
             }
             bind_stream_targets(inner, targets, b);
         } else {
@@ -2018,7 +2026,8 @@ void Lowerer::unpack_stream_dest(const AssignTarget& target,
             // it), which is not one deferrable leaf store; a timed update needs the
             // deferred record's owned-handle tail class
             // (docs/design/intra-assignment-timing.md, R3).
-            unsupported("a nonblocking assignment to a streaming target with a string, queue or "
+            unsupported(E(109),
+                        "a nonblocking assignment to a streaming target with a string, queue or "
                         "dynamic-array operand is not supported");
         }
         const uint32_t bits = u.dyn_taken ? 0 : u.dyn_bits;
@@ -2065,7 +2074,7 @@ void Lowerer::unpack_stream_agg(ir::Place     lv,
     if (storage_class(ty) != StorageClass::Plane || module_.pool.is_float(ty)) {
         // TODO: a string / real / handle leaf inside an unpacked destination,
         // the mirror of serialize_agg_lvalue's own guard.
-        unsupported("unpacking a stream into a non-integral aggregate leaf is not supported");
+        unsupported(E(103), "unpacking a stream into a non-integral aggregate leaf is not supported");
     }
     assign_place(lv, take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l), b, l, when);
 }
@@ -2119,7 +2128,7 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
                                   WriteWhen                               when) {
     for (const auto& stream : sc.streams()) {
         if (stream.withExpr) {
-            unsupported("streaming concatenation `with` clause is not supported");
+            unsupported(E(104), "streaming concatenation `with` clause is not supported");
         }
     }
     if (rhs_expr.kind == ExpressionKind::Streaming || !rhs_expr.type->isFixedSize() ||
@@ -2127,7 +2136,7 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
         // TODO: a dynamically sized source (a queue / string / another stream on
         // the right). The bit count is then a runtime value, so the destination
         // widths cannot be resolved at lower time the way they are below.
-        unsupported("streaming assignment from a dynamically-sized source is not supported");
+        unsupported(E(110), "streaming assignment from a dynamically-sized source is not supported");
     }
     const auto src_w = static_cast<uint32_t>(rhs_expr.type->getBitstreamWidth());
     const auto tgt_w = static_cast<uint32_t>(sc.getBitstreamWidth());
@@ -2143,7 +2152,7 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
         // 11.4.14.3: "if more bits are needed than are provided by the source
         // expression, an error shall be generated." slang rejects this when both
         // sides are fixed; a target with a dynamically sized operand reaches here.
-        illegal("streaming assignment source is narrower than its target (LRM 11.4.14.3)");
+        illegal(E(111), "streaming assignment source is narrower than its target (LRM 11.4.14.3)");
     }
     // Take the leftmost `used` bits: the low src_w - used are discarded.
     StreamUnpack u{ .src = rhs, .pos = used, .dyn_bits = dyn };
@@ -2158,7 +2167,7 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
             // unpack reorder puts the partial block FIRST (Bitstream::reOrder
             // with a non-zero unpackWidth), the opposite end from
             // Tag::StreamReverse's pack-direction slicing.
-            unsupported("slice size that does not divide a streaming assignment target is not supported");
+            unsupported(E(112), "slice size that does not divide a streaming assignment target is not supported");
         }
         u.src = b.stream_reverse(u.src, static_cast<uint32_t>(s), l);
     }

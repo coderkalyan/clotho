@@ -1196,7 +1196,7 @@ TEST_CASE("cli: --libmap assigns sources to libraries and -L orders the lookup")
 }
 
 // A legal construct Clotho refuses (a nonblocking assignment to a class property),
-// reported at 5:5 as an `unsupported-construct` error and by nothing else.
+// reported at 5:5 as error E0064 and by nothing else.
 constexpr std::string_view kRefusedDesign = R"(module top;
   class C; int v; endclass
   C c = new;
@@ -1215,7 +1215,7 @@ TEST_CASE("cli: a refusal shows its source line and a caret, like a slang error"
     const Result   r      = s.run(std::format("run \"{}\"", design.string()));
     CHECK(r.code == 1);
     CHECK(contains(r.err, "refused.sv:5:5: error: nonblocking assignment to a class property"));
-    CHECK(contains(r.err, "[unsupported-construct]\n    c.v <= 1;\n    ^"));
+    CHECK(contains(r.err, "[E0064]\n    c.v <= 1;\n    ^"));
 
     SUBCASE("--diag-source=false leaves the headline alone") {
         const Result q = s.run(std::format("run --diag-source=false \"{}\"", design.string()));
@@ -1516,13 +1516,13 @@ TEST_CASE("cli: a missing source file is reported once") {
     const Result  r = s.run("run missing.sv");
     CHECK(r.code == 1);
     CHECK(contains(r.err, "error: 'missing.sv': No such file or directory"));
-    CHECK_FALSE(contains(r.err, "bad-command-line"));
+    CHECK_FALSE(contains(r.err, "E0015"));
     CHECK_FALSE(contains(r.err, "command-line or source-loading error"));
 
     SUBCASE("lint keeps the exit status too") {
         const Result l = s.run("lint missing.sv");
         CHECK(l.code == 1);
-        CHECK_FALSE(contains(l.err, "bad-command-line"));
+        CHECK_FALSE(contains(l.err, "E0015"));
     }
 }
 

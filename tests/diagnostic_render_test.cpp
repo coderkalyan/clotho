@@ -25,7 +25,7 @@ namespace {
 namespace fs = std::filesystem;
 
 // A nonblocking assignment to a class property: legal SystemVerilog Clotho refuses
-// with a located `unsupported-construct` error. Line 5, column 5 is the refusal.
+// with a located error, E0064. Line 5, column 5 is the refusal.
 constexpr std::string_view kRefused = R"(module top;
   class C; int v; endclass
   C c = new;
@@ -82,7 +82,7 @@ TEST_CASE("a Clotho refusal carries its source line and a caret") {
     const Diagnostic& d = r.diagnostics[0];
     CHECK(d.reason == ErrorReason::Unsupported);
     CHECK(contains(d.rendered, ":5:5: error: "));
-    CHECK(contains(d.rendered, "[unsupported-construct]"));
+    CHECK(contains(d.rendered, "[E0064]"));
     CHECK(contains(d.rendered, "\n    c.v <= 1;\n    ^"));
     CHECK(d.rendered == r.diagnostic_text());
 }
@@ -201,8 +201,8 @@ TEST_CASE("--diag-source, --diag-column and --diag-location shape a refusal like
     SUBCASE("--diag-option=false drops the code") {
         const LowerResult r = lower_args({ "--diag-option=false", refused });
         REQUIRE_FALSE(r.ok);
-        CHECK_FALSE(contains(r.diagnostic_text(), "[unsupported-construct]"));
-        CHECK(r.diagnostics[0].code == "unsupported-construct");
+        CHECK_FALSE(contains(r.diagnostic_text(), "[E0064]"));
+        CHECK(r.diagnostics[0].code == "E0064");
     }
 }
 

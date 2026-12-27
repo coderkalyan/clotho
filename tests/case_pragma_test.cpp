@@ -42,8 +42,8 @@ Checked check(std::string_view case_stmt, std::string_view sel = "logic [1:0] s;
     return c;
 }
 
-constexpr std::string_view kFull     = "full-case-not-full";
-constexpr std::string_view kParallel = "parallel-case-overlap";
+constexpr std::string_view kFull     = "W0008";
+constexpr std::string_view kParallel = "W0009";
 
 } // namespace
 

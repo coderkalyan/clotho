@@ -962,7 +962,7 @@ TEST_CASE("class: a stub's run-time report holds the refusal's text whole") {
                                                        "module m; initial $display(p::c::x); endmodule\n");
     CHECK(clotho::test::design_exit_code(run) == 1);
     CHECK_MESSAGE(run.err.find("%t") != std::string::npos, run.err);
-    CHECK_MESSAGE(run.err.find("[unsupported-construct]") != std::string::npos, run.err);
+    CHECK_MESSAGE(run.err.find("[E0293]") != std::string::npos, run.err);
 }
 
 // LRM 6.21: an element of a queue or dynamic array is no target, in an object too.
@@ -994,7 +994,7 @@ TEST_CASE("class: a nonblocking assignment to part of a property is unsupported,
             module m; initial $finish; endmodule
         )");
         CHECK_MESSAGE(r.ok, r.diagnostic_text());
-        CHECK(r.diagnostic_text().find("[unsupported-construct]") != std::string::npos);
+        CHECK(clotho::test::reports_unsupported(r));
     }
 }
 

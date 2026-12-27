@@ -115,7 +115,7 @@ endmodule
     // no business asserting how many OTHER diagnostics the design produces.
     const Diagnostic* found = nullptr;
     for (const Diagnostic& item : r.diagnostics) {
-        if (item.code == "unsupported-construct") {
+        if (item.code == "E0083") {
             found = &item;
         }
     }
@@ -123,7 +123,7 @@ endmodule
     const Diagnostic& d = *found;
     CHECK(d.severity == Severity::Error);
     CHECK(d.reason == ErrorReason::Unsupported);
-    CHECK(d.code == "unsupported-construct");
+    CHECK(d.code == "E0083");
     // The message is the bare complaint: no location baked into the text.
     CHECK(d.message.find("mailbox") != std::string::npos);
     CHECK(d.message.find(".sv") == std::string::npos);
@@ -133,7 +133,7 @@ endmodule
     CHECK(r.sources->resolve(d.span.start).line == 6);
     // Rendering is what re-attaches the location.
     CHECK(r.diagnostic_text().find(":6:") != std::string::npos);
-    CHECK(r.diagnostic_text().find("[unsupported-construct]") != std::string::npos);
+    CHECK(r.diagnostic_text().find("[E0083]") != std::string::npos);
 }
 
 TEST_CASE("slang diagnostics keep their own rendering but gain structure") {

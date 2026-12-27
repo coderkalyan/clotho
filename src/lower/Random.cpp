@@ -21,7 +21,7 @@ Lowerer::RandProp Lowerer::admit_rand_prop(const slang::ast::ClassPropertySymbol
     rand_ordinal_[&prop] = ordinal;
     if (prop.randMode == slang::ast::RandMode::RandC) {
         if (const char* why = randc_unsupported(ty)) {
-            unsupported(why);
+            unsupported(E(220), why);
         }
         const auto* et = ty.as_if<slang::ast::EnumType>();
         p.cyclic       = true;
@@ -568,7 +568,8 @@ void Lowerer::check_rand_join_operand(const RsProd& p) {
     for (const RsProd::Rule& rule : p.getRules()) {
         if (rule.isRandJoin) {
             // TODO: an operand of a `rand join` that is itself a `rand join`.
-            unsupported("a randsequence rand join operand that is itself a rand join is "
+            unsupported(E(221),
+                        "a randsequence rand join operand that is itself a rand join is "
                         "not supported");
         }
     }
@@ -2444,7 +2445,7 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
     if (const auto* rc = std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&sci.extraInfo);
         rc != nullptr && rc->inlineConstraints != nullptr) {
         // TODO: inline constraints (LRM 18.7) — step 2, the solver.
-        unsupported("inline constraints on randomize() are not supported");
+        unsupported(E(222), "inline constraints on randomize() are not supported");
     }
     const auto args = call.arguments();
     if (is_scope_randomize(call)) {
@@ -2479,13 +2480,13 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
                 if (shared && prop->randMode != slang::ast::RandMode::None) {
                     const char* why = static_rand_unsupported(*prop);
                     if (why != nullptr) {
-                        unsupported(why);
+                        unsupported(E(220), why);
                     }
                     internal_error("internal: a static rand property without a rand ordinal");
                 }
                 // TODO: LRM 18.11 lets randomize(x) name a non-rand property,
                 // making it random for that call only; it has no ordinal to name it by.
-                unsupported("randomize() argument naming a non-rand property is not supported");
+                unsupported(E(223), "randomize() argument naming a non-rand property is not supported");
             }
             std::vector<uint64_t>& words = names[shared ? 1 : 0];
             words.resize(std::max<size_t>(words.size(), it->second / 64 + 1));
@@ -2546,7 +2547,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
           arg->kind == ExpressionKind::Assignment ? arg->as<slang::ast::AssignmentExpression>().left() : *arg;
         const slang::ast::Type& ty = target.type->getCanonicalType();
         if (const char* why = rand_type_unsupported(ty); why != nullptr) {
-            unsupported(why);
+            unsupported(E(220), why);
         }
         RandShape shape = rand_shape(ty);
         if (!shape.leaf->isClass()) {
@@ -2638,7 +2639,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
     // LRM 18.8: "This form of rand_mode() only accepts singular variables".
     if (args.size() == 1 && !target.type->isSingular()) {
         cur_range_ = call.sourceRange;
-        illegal("rand_mode() query only accepts singular variables (LRM 18.8)");
+        illegal(E(224), "rand_mode() query only accepts singular variables (LRM 18.8)");
     }
     const slang::ast::Symbol* sym    = target.getSymbolReference();
     const auto*               prop   = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
@@ -2648,7 +2649,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
     // no class layout: a static method may be lowered before its class is.
     if (whole_static_rand(target) != nullptr) {
         if (const char* why = static_rand_unsupported(*prop)) {
-            unsupported(why);
+            unsupported(E(220), why);
         }
         if (target.kind == ExpressionKind::MemberAccess) {
             (void)lower_expr(target.as<slang::ast::MemberAccessExpression>().value(), b);
@@ -2668,7 +2669,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
     if (it == rand_ordinal_.end() || shared) {
         // TODO: rand_mode on a SUBELEMENT of a rand property (LRM 18.8) — it
         // needs a per-element enable, not one bit per property.
-        unsupported("rand_mode is supported on a whole rand property only");
+        unsupported(E(225), "rand_mode is supported on a whole rand property only");
     }
     const uint32_t               ordinal = it->second;
     ir::Index                    self{};
@@ -2708,7 +2709,7 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
 uint32_t Lowerer::rand_slot_of(const slang::ast::ClassType& clt, std::string_view slot) {
     const auto it = class_vslot_.find(&clt);
     if (it == class_vslot_.end()) {
-        unsupported("randomization of a class that is still being laid out is not supported");
+        unsupported(E(226), "randomization of a class that is still being laid out is not supported");
     }
     return it->second.at(slot);
 }
@@ -2718,7 +2719,7 @@ ir::FunctionId Lowerer::rand_slot_sig(
   const ankerl::unordered_dense::map<const slang::ast::ClassType*, ir::FunctionId>& map) {
     const auto it = map.find(&clt);
     if (it == map.end()) {
-        unsupported("randomization of a class that is still being laid out is not supported");
+        unsupported(E(226), "randomization of a class that is still being laid out is not supported");
     }
     return it->second;
 }

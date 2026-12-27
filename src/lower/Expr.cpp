@@ -35,7 +35,7 @@ ir::Index Lowerer::convert_lowered(ir::Index               v,
             return b.constant(string_value_ref(operand.as<StringLiteral>().getValue()), l);
         }
         if (!operand.type->isIntegral()) {
-            unsupported("unsupported conversion to string");
+            unsupported(E(153), "unsupported conversion to string");
         }
         return b.unary(hir::Inst::Tag::StrFromPacked, v, l);
     }
@@ -43,7 +43,7 @@ ir::Index Lowerer::convert_lowered(ir::Index               v,
         // string -> packed integral: characters pack MSB-first,
         // right-justified to the target width (LRM 6.16).
         if (!to.isIntegral()) {
-            unsupported("unsupported conversion from string");
+            unsupported(E(153), "unsupported conversion from string");
         }
         return b.str_to_packed(v, lower_type(to), l);
     }
@@ -54,7 +54,7 @@ ir::Index Lowerer::convert_lowered(ir::Index               v,
         // coerce/resize (which silently produced the wrong value
         // for a variable operand, and crashed for a call operand's
         // temporary return handle).
-        unsupported("bit-stream cast from a dynamic array or queue to a packed type is not supported");
+        unsupported(E(154), "bit-stream cast from a dynamic array or queue to a packed type is not supported");
     }
     return coerce(v, *operand.type, lower_type(to), b, l, sign_extend);
 }
@@ -162,14 +162,14 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             if (is_unpacked_array(expr)) {
                 // TODO: reading a whole unpacked array as a value (array copy,
                 // passing a memory by value). Only element reads are supported.
-                unsupported("whole unpacked array read is not supported");
+                unsupported(E(155), "whole unpacked array read is not supported");
             }
             if (is_aggregate(*expr.type)) {
                 // A whole unpacked struct has no flat value: reads are only
                 // supported where they decompose field-wise (assignment,
                 // equality). A general rvalue context ($display, a by-value
                 // argument, a concat operand) would need a by-value struct ABI.
-                unsupported("unpacked struct as a whole-value rvalue is not supported here");
+                unsupported(E(156), "unpacked struct as a whole-value rvalue is not supported here");
             }
             // `this` in a default argument value is the handle of the object the
             // subroutine is called on (LRM 8.11, 13.5.3), which the caller's frame
@@ -204,7 +204,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // connection assignment (lower_port_output); an empty $display
             // argument is consumed by the format lowering and never reaches here.
             if (!port_value_.has_value()) {
-                unsupported("empty argument outside an output port connection");
+                unsupported(E(157), "empty argument outside an output port connection");
             }
             return *port_value_;
         case ExpressionKind::UnaryOp:
@@ -298,7 +298,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 // slice contexts (copy / equality / lvalue target) intercept
                 // before this Load path; a raw value read needs a by-value
                 // array ABI (same follow-up as a whole-array read).
-                unsupported("whole unpacked array read is not supported");
+                unsupported(E(155), "whole unpacked array read is not supported");
             }
             const ir::Place base = select_base_lvalue(rs.value(), b, l);
             const ir::Index v    = b.load(lower_range_select(rs, base, b, l), l);
@@ -349,7 +349,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             const Symbol& sym = *expr.as<ArbitrarySymbolExpression>().symbol;
             if (!expr.type->getCanonicalType().isVirtualInterface() ||
                 sym.kind != SymbolKind::Instance) {
-                unsupported("unsupported symbol reference in an expression");
+                unsupported(E(158), "unsupported symbol reference in an expression");
             }
             return b.iface_ref(iface_scope_of(sym.as<InstanceSymbol>()), l);
         }
@@ -407,7 +407,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // queue handle the slice reads from, so `$` and the receiver
             // agree on one length.
             if (!queue_dollar_.has_value()) {
-                unsupported("'$' is not supported in this context");
+                unsupported(E(159), "'$' is not supported in this context");
             }
             const ir::Ref   i32  = make_int_type(32, false);
             const ir::Index size = b.container_size(queue_dollar_->src, l);
@@ -418,7 +418,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // default); the others are not evaluated.
             return lower_expr(expr.as<slang::ast::MinTypMaxExpression>().selected(), b);
         default:
-            unsupported("unsupported expression kind=" + std::string(slang::ast::toString(expr.kind)));
+            unsupported(E(160), "unsupported expression kind=" + std::string(slang::ast::toString(expr.kind)));
     }
 }
 
@@ -476,7 +476,7 @@ ir::Index Lowerer::lower_unary(const UnaryExpression& u, hir::Builder& b) {
                 // whitelists StringType, so UnaryLogicalNot binds with no
                 // diagnostic and reaches us.
                 // Table 11-1: "! Unary logical negation operator: Integral, real, shortreal".
-                illegal("logical negation of a string is not legal (LRM Table 11-1)");
+                illegal(E(161), "logical negation of a string is not legal (LRM Table 11-1)");
             }
             return b.unary(T::Lnot, op, l);
         case U::BitwiseAnd:
@@ -717,7 +717,7 @@ ir::Index Lowerer::lower_real_binary(const BinaryExpression& bin, ir::Index lhs,
         case B::CaseInequality:
             // Table 11-1: "=== !== Binary case equality operators: Any except real and
             // shortreal". slang accepts them on reals with a warning.
-            illegal("case equality on a real operand is not legal (LRM Table 11-1)");
+            illegal(E(162), "case equality on a real operand is not legal (LRM Table 11-1)");
         default:
             // %, bitwise, shifts and ==? are illegal on reals (LRM Table 11-1), and slang
             // rejects them upstream, so none arrives.
@@ -917,7 +917,7 @@ ir::Index Lowerer::lower_binary(const BinaryExpression& bin, hir::Builder& b) {
                 // slang accepts `s1 + s2` as a non-standard string concatenation. Table
                 // 11-1: "+ - * / ** Binary arithmetic operators: Integral, real, shortreal";
                 // Table 6-9 lists no arithmetic operator for strings.
-                illegal("the + operator is not legal on string operands (LRM Table 11-1, 6.16)");
+                illegal(E(163), "the + operator is not legal on string operands (LRM Table 11-1, 6.16)");
             default:
                 // Only comparison, concatenation and replication apply to a
                 // string (LRM 6.16); slang rejects the rest upstream.
@@ -1072,7 +1072,8 @@ ir::Index Lowerer::inside_container_pred(const Expression& m,
         // (11.4.13 traverses until it reaches a singular value). The fixed-size
         // member above recurses; doing it here needs the walk nested inside
         // itself, one loop per dimension.
-        unsupported("inside operator with a queue or dynamic-array member whose elements are "
+        unsupported(E(164),
+                    "inside operator with a queue or dynamic-array member whose elements are "
                     "not singular is not supported");
     }
     const ir::Ref   aty      = lower_type(*m.type);
@@ -1145,7 +1146,8 @@ ir::Index Lowerer::inside_assoc_pred(const Expression& m,
     if (et.getCanonicalType().isUnpackedArray() || is_agg_abi_type(et.getCanonicalType())) {
         // TODO: descend into a non-singular element, as for a queue or dynamic
         // array member (inside_container_pred).
-        unsupported("inside operator with an associative-array member whose elements are "
+        unsupported(E(165),
+                    "inside operator with an associative-array member whose elements are "
                     "not singular is not supported");
     }
     const ir::Ref  aty = lower_type(*m.type);
@@ -1473,7 +1475,8 @@ ir::Operand Lowerer::lower_call_result(const CallExpression& call, hir::Builder&
         // LRM 13.4.1: "Function calls may be used as expressions unless of type
         // void, which are statements"; LRM 13.5: "Tasks and void functions are
         // called as statements within procedural blocks".
-        illegal("void function call used as an expression: only a nonvoid function call "
+        illegal(E(166),
+                "void function call used as an expression: only a nonvoid function call "
                 "is an operand (LRM 13.4.1, 13.5)");
     }
     return *v;
@@ -1532,7 +1535,8 @@ ir::Place Lowerer::lower_range_select(const RangeSelectExpression& rs,
             // position-wise instead (materialize_indexed_slice for a read,
             // emit_indexed_slice_copy for a write). Reaching here means some
             // other consumer asked for it as a plain lvalue.
-            unsupported("indexed part-select slice of an unpacked array is only supported as a "
+            unsupported(E(167),
+                        "indexed part-select slice of an unpacked array is only supported as a "
                         "whole-slice copy source or target, an equality operand, a "
                         "subroutine argument, or a %p argument");
         }
@@ -1540,7 +1544,7 @@ ir::Place Lowerer::lower_range_select(const RangeSelectExpression& rs,
             // TODO: slice of an array whose element is an unpacked struct /
             // heap handle: the backend takes no slice inside recursive
             // aggregate storage.
-            unsupported("slice of an unpacked array with aggregate elements is not supported");
+            unsupported(E(168), "slice of an unpacked array with aggregate elements is not supported");
         }
         const std::optional<int32_t> lo = try_const_int(rs.left(), Fold::Required);
         if (!lo) {
@@ -1641,7 +1645,7 @@ void Lowerer::guard_indexed_array_slice(const RangeSelectExpression& rs) {
     if (is_aggregate(*rs.value().type)) {
         // TODO: indexed slice of an array of unpacked structs / handles (the
         // same gap the constant-bounds form has).
-        unsupported("slice of an unpacked array with aggregate elements is not supported");
+        unsupported(E(168), "slice of an unpacked array with aggregate elements is not supported");
     }
 }
 
@@ -2038,7 +2042,7 @@ ir::Index Lowerer::lower_pattern(const slang::ast::Pattern& pat,
             if (sty.isUnpackedStruct()) {
                 // TODO: structure pattern over an unpacked struct (aggregate
                 // subject has no flat value to shift/extract from). Phase 2.1.
-                unsupported("structure pattern over an unpacked struct is not supported");
+                unsupported(E(169), "structure pattern over an unpacked struct is not supported");
             }
             const auto& sp  = pat.as<slang::ast::StructurePattern>();
             ir::Index   acc = true_const(b, l);
@@ -2087,7 +2091,7 @@ void Lowerer::lower_pattern_case(const slang::ast::PatternCaseStatement& c, hir:
     if (is_aggregate(*c.expr.type)) {
         // TODO: pattern case over an unpacked (aggregate) subject — no flat
         // value to extract sub-values from (Phase 2.1).
-        unsupported("pattern case over an unpacked aggregate subject is not supported");
+        unsupported(E(170), "pattern case over an unpacked aggregate subject is not supported");
     }
     const ir::Index subject = lower_expr(c.expr, b);
     if (c.check == Check::None) {
@@ -2255,7 +2259,7 @@ ir::Place Lowerer::lower_member_lvalue(const MemberAccessExpression& ma,
     const auto* field = ma.member.as_if<FieldSymbol>();
     if (field == nullptr) {
         // TODO: non-field member access (interface modports, ...) — not lowered.
-        unsupported("unsupported member access");
+        unsupported(E(171), "unsupported member access");
     }
     // A packed or unpacked union member sits at bit_offset 0 (all members
     // overlay the LSB), so it flows to the flat part-select path below — an
@@ -2307,7 +2311,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
                 // A character has no storage (LRM 6.16.2). A read copies it into a temp, with the
                 // StrGetc an rvalue read uses; a write is bound by bind_target.
                 if (access != Access::Read) {
-                    unsupported("a string character as this kind of assignment target is not supported");
+                    unsupported(E(172), "a string character as this kind of assignment target is not supported");
                 }
                 const ir::Place chr = make_arg_temp(lower_type(*expr.type), b, l);
                 const ir::Index str = b.load(lower_lvalue(es.value(), b, Access::Read), l);
@@ -2357,7 +2361,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
                 cur_range_ = expr.sourceRange;
                 return lower_call_place(expr.as<CallExpression>(), b);
             }
-            unsupported("unsupported assignment target kind=Call");
+            unsupported(E(173), "unsupported assignment target kind=Call");
         case ExpressionKind::ConditionalOp: {
             // An aggregate `?:` in a position that structurally requires an
             // lvalue (LRM 11.4.11), for the same reason the aggregate call above
@@ -2376,7 +2380,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             // anyway, because silently writing a temp is the one failure mode
             // here that would produce no diagnostic at all.
             if (!is_agg_abi_type(*expr.type)) {
-                unsupported("unsupported assignment target kind=ConditionalOp");
+                unsupported(E(173), "unsupported assignment target kind=ConditionalOp");
             }
             if (access == Access::Write) {
                 // slang rejects a conditional operator as a write target ("expression is
@@ -2389,7 +2393,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             return temp;
         }
         default:
-            unsupported("unsupported assignment target kind=" + std::string(slang::ast::toString(expr.kind)));
+            unsupported(E(173), "unsupported assignment target kind=" + std::string(slang::ast::toString(expr.kind)));
     }
 }
 
@@ -2402,7 +2406,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
 uint64_t Lowerer::const_uint(const Expression& e, std::string_view what) {
     const slang::ConstantValue cv = fold_const(e, Fold::Required);
     if (!cv.isInteger()) {
-        unsupported(std::string(what) + " must be a constant integer expression");
+        unsupported(E(174), std::string(what) + " must be a constant integer expression");
     }
     return cv.integer().as<uint64_t>().value_or(0);
 }
@@ -2664,7 +2668,7 @@ ir::Place Lowerer::agg_return_operand(const Expression& src, hir::Builder& b, ir
         // frame-local arrays hits the identical wall, so lowering a slice here
         // would only move the failure later. Refused with its own message so it
         // does not read as a struct diagnostic.
-        unsupported("return of an unpacked-array slice is not supported");
+        unsupported(E(175), "return of an unpacked-array slice is not supported");
     }
     const ir::Place rv = ret_var_ref(*fn_ctx_, l, b);
     emit_agg_store(rv, fn_ctx_->ret_type, src, b, l);

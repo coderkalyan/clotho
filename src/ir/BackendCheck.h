@@ -18,15 +18,23 @@ namespace clotho::ir {
 
 // Why the backend does not run a design.
 struct BackendError {
-    BackendError(ErrorReason reason, std::string message, SourceSpan span = {})
+    BackendError(ErrorReason reason, Code code, std::string message, SourceSpan span = {})
       : reason(reason)
+      , code(code)
       , message(std::move(message))
       , span(span) {}
 
     ErrorReason reason;
+    Code        code;
     std::string message;
     // Invalid for a whole-design refusal, which has no construct to point at.
     SourceSpan span;
+};
+
+// Why one construct is not run, before it has a location.
+struct Refusal {
+    Code        code;
+    std::string message;
 };
 
 // The first construct refused, or nullopt. `vcd` is plan_vcd(m).
@@ -35,16 +43,16 @@ struct BackendError {
 // Why `task` ($readmem, $writemem or $fread) cannot access a memory. `named` is the type of
 // its target and `loaded` that of the array it accesses, which differ for a slice. `in_agg`
 // says that the target lies in aggregate storage.
-[[nodiscard]] std::optional<std::string> mem_target_refusal(const InternPool& pool,
-                                                            const char*       task,
-                                                            Ref               named,
-                                                            Ref               loaded,
-                                                            bool              in_agg);
+[[nodiscard]] std::optional<Refusal> mem_target_refusal(const InternPool& pool,
+                                                        const char*       task,
+                                                        Ref               named,
+                                                        Ref               loaded,
+                                                        bool              in_agg);
 
 // The type a DPI open array sees of the actual `a`, whose place has type `placed`: a slice's own.
 [[nodiscard]] Ref dpi_actual_type(const Ir& ir, Index a, Ref placed);
 
 // Why an actual of type `actual` cannot be passed to a DPI open array of `elem` (LRM 35.5.6.1).
-[[nodiscard]] std::optional<std::string> dpi_open_array_refusal(const InternPool& pool, Ref actual, DpiCType elem);
+[[nodiscard]] std::optional<Refusal> dpi_open_array_refusal(const InternPool& pool, Ref actual, DpiCType elem);
 
 } // namespace clotho::ir

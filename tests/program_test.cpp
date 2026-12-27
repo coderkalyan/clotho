@@ -184,7 +184,7 @@ TEST_CASE("$exit in a subroutine with no single owning program is rejected") {
                            "source:5:34: error: `$exit` in a subroutine reachable from more than one program "
                            "instance's `initial` procedures, or from an `initial` and from code that is not one, is "
                            "not supported: LRM 24.7 answers by where the calling thread originates and this body is "
-                           "lowered once for every caller [unsupported-construct]\n");
+                           "lowered once for every caller [E0007]\n");
 }
 
 // $exit before a sibling `initial` has ever run. Both are seeded onto the reactive

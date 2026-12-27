@@ -26,7 +26,8 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
         for (const Expression* e : ops) {
             const Expression& op = unwrap_lvalue_elem(*e);
             if (is_string_expr(op)) {
-                illegal("a concatenation with a string operand is not legal as an lvalue: \"String "
+                illegal(E(76),
+                        "a concatenation with a string operand is not legal as an lvalue: \"String "
                         "concatenation is not allowed on the left-hand side of an assignment\" (LRM 11.4.12.2)");
             }
             concat.operands.push_back(bind_target(op, b));
@@ -35,7 +36,8 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
     }
     if (const auto* pattern = as_assignment_pattern(target)) {
         if (target.kind != ExpressionKind::SimpleAssignmentPattern) {
-            illegal("a keyed or replicated assignment pattern is not legal as an lvalue: \"the positional "
+            illegal(E(77),
+                    "a keyed or replicated assignment pattern is not legal as an lvalue: \"the positional "
                     "notation shall be required\" (LRM 10.9)");
         }
         AssignTarget::Concat concat;
@@ -43,14 +45,16 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
         for (const Expression* e : pattern->elements()) {
             const Expression& op = unwrap_lvalue_elem(*e);
             if (op.type->isFloating()) {
-                illegal("a real operand of an assignment pattern is not legal as an lvalue: \"each member "
+                illegal(E(78),
+                        "a real operand of an assignment pattern is not legal as an lvalue: \"each member "
                         "expression shall have a bit-stream data type\" (LRM 10.9)");
             }
             const StorageClass cat = storage_class(lower_type(*op.type));
             if (cat == StorageClass::String || cat == StorageClass::Container) {
                 // TODO: string / queue / dynamic-array / associative-array element in
                 // an assignment-pattern lvalue.
-                unsupported("string or queue/dynamic-array/associative-array element in an "
+                unsupported(E(79),
+                            "string or queue/dynamic-array/associative-array element in an "
                             "assignment-pattern lvalue is not supported");
             }
             // bind_place refuses a slice whose indices bind_target would leave to its write.
@@ -155,6 +159,7 @@ void Lowerer::write_target(const AssignTarget& target,
         if (when.at != hir::When::Now) {
             // TODO: nonblocking assignment to strings (needs a string-aware NBA staging path).
             throw LowerError{ ErrorReason::Unsupported,
+                              E(73),
                               "nonblocking assignment to a string is not supported",
                               to_source_span(target.expr->sourceRange) };
         }
@@ -165,6 +170,7 @@ void Lowerer::write_target(const AssignTarget& target,
     if (const auto* sb = std::get_if<AssignTarget::StringBits>(&target.storage)) {
         if (when.at != hir::When::Now) {
             throw LowerError{ ErrorReason::Unsupported,
+                              E(73),
                               "nonblocking assignment to a string is not supported",
                               to_source_span(target.expr->sourceRange) };
         }
@@ -200,7 +206,7 @@ void Lowerer::write_target_from(const AssignTarget&     target,
     const ir::Ref to_ty   = lower_type(*target.expr->type);
     if (is_handle_ref(from_ty)) {
         if (!is_handle_ref(to_ty)) {
-            unsupported(std::string(kMixedArrayArgument));
+            unsupported(E(80), std::string(kMixedArrayArgument));
         }
         assert(when.at == hir::When::Now);
         b.container_copy(std::get<ir::Place>(target.storage), from, l);
@@ -244,7 +250,8 @@ void Lowerer::write_pattern_from(const AssignTarget::Concat& pattern,
     const slang::ast::Type& ct      = type.getCanonicalType();
     if (const auto* st = ct.as_if<slang::ast::UnpackedStructType>()) {
         if (ops.size() != st->fields.size()) {
-            illegal("assignment-pattern lvalue element count does not match the right-hand struct's "
+            illegal(E(81),
+                    "assignment-pattern lvalue element count does not match the right-hand struct's "
                     "member count: \"Every member shall be covered\" (LRM 10.9.2)");
         }
         for (uint32_t i = 0; i < ops.size(); ++i) {
@@ -254,7 +261,8 @@ void Lowerer::write_pattern_from(const AssignTarget::Concat& pattern,
     }
     const auto& array = ct.as<slang::ast::FixedSizeUnpackedArrayType>();
     if (ops.size() != array.range.width()) {
-        illegal("assignment-pattern lvalue element count does not match the right-hand array's size: "
+        illegal(E(82),
+                "assignment-pattern lvalue element count does not match the right-hand array's size: "
                 "\"The expressions shall match element for element\" (LRM 10.9.1)");
     }
     const ir::Type t = std::get<ir::Type>(module_.pool.get(from_ty));

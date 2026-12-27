@@ -63,9 +63,8 @@ TEST_CASE("a uwire on either side of an output or input port warns that the nets
         endmodule
     )");
     REQUIRE_MESSAGE(output_side.ok, output_side.diagnostic_text());
-    const auto it = std::ranges::find_if(output_side.diagnostics, [](const Diagnostic& d) {
-        return d.code == "uwire-port-not-merged";
-    });
+    const auto it =
+      std::ranges::find_if(output_side.diagnostics, [](const Diagnostic& d) { return d.code == "W0005"; });
     REQUIRE(it != output_side.diagnostics.end());
     CHECK(it->severity == Severity::Warning);
     CHECK(it->origin == DiagnosticOrigin::Analysis);
@@ -81,7 +80,7 @@ TEST_CASE("a uwire on either side of an output or input port warns that the nets
         endmodule
     )");
     REQUIRE_MESSAGE(input_side.ok, input_side.diagnostic_text());
-    CHECK(count_code(input_side, "uwire-port-not-merged") == 1);
+    CHECK(count_code(input_side, "W0005") == 1);
 }
 
 // One finding per connection in the source, however many instances elaborate it.
@@ -98,5 +97,5 @@ TEST_CASE("the uwire port warning is reported once per connection, not per insta
         endmodule
     )");
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    CHECK(count_code(r, "uwire-port-not-merged") == 1);
+    CHECK(count_code(r, "W0005") == 1);
 }

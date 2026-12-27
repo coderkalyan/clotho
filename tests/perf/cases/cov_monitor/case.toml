@@ -9,7 +9,7 @@ files = ["cov_monitor.sv"]
 # Clotho refuses at the first cross (`clotho lint` reports this one error; transition bins, which
 # docs/design/functional-coverage.md also lists as refused, are not reached): kept as a refusal.
 expected = "refused"
-note = "cov_monitor.sv:94:16: error: cross coverage (LRM 19.6) is not supported [unsupported-construct]"
+note = "cov_monitor.sv:94:16: error: cross coverage (LRM 19.6) is not supported [E0140]"
 
 [check]
 # Expected lines come from ref.py, a pure-Python model of the stimulus and of the bin definitions

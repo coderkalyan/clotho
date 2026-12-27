@@ -99,14 +99,14 @@ backend consumes (`clotho run --stat=units` reports what is still split).
   net's owner (`finalize_sim_nets`, `collapse_port_net`, outside-in in
   elaboration order); no driver's own net type is consulted. A pair where
   neither type dominates is a `warn` cell, reported by slang
-  (`net-inconsistent`) or by Clotho (`net-type-conflict`); iverilog's
+  (`net-inconsistent`) or by Clotho (`W0004`); iverilog's
   later-port-wins is not required. A uwire never reaches an inout collapse.
 - Input and output ports: merging is only "permissible", so Clotho takes the
   cheaper bound port, only where it cannot be told from the copy (one type;
   nets or variables on both sides; a plain wire or tri without delay or other
   driver). The one leftover difference is that a `force` of a merged net
   reaches the other (LRM 10.6.2: a variable never merges). 23.3.3.6's warning
-  is `uwire-port-not-merged`.
+  is `W0005`.
 
 ## Copy aliasing and unread logic
 
