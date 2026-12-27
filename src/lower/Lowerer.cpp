@@ -253,22 +253,6 @@ bool Lowerer::is_whole_array_lvalue(const Expression& e) {
     }
 }
 
-Lowerer::ValueCat Lowerer::value_cat(ir::Ref type) const {
-    switch (ir::types::storage_class(module_.pool, type)) {
-        case ir::types::StorageClass::Managed:
-            // `string` and the three containers differ only in whose deep-copy
-            // verb applies, which is exactly the split ValueCat draws.
-            return ir::types::is_string(module_.pool, type) ? ValueCat::string
-                                                            : ValueCat::handle;
-        case ir::types::StorageClass::Aggregate:
-            return ValueCat::aggregate;
-        case ir::types::StorageClass::Plane:
-        case ir::types::StorageClass::Void:
-            return ValueCat::scalar;
-    }
-    return ValueCat::scalar;
-}
-
 // Whether an interned IR type is a scalar / string / real / handle leaf.
 bool Lowerer::is_leaf_ref(ir::Ref type) const {
     return !ir::types::is_aggregate(module_.pool, type);

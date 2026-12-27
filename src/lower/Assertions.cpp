@@ -2172,7 +2172,7 @@ ir::Signal Lowerer::sampled_shadow_of(ir::Signal live, std::string_view what) {
     // sampling an element of a dynamic array / queue / associative array, and
     // an unpacked aggregate would need a per-leaf copy.
     // TODO: sample an aggregate / container variable leaf-wise.
-    if (live_info.is_event || value_cat(live_info.type) != ValueCat::scalar) {
+    if (live_info.is_event || storage_class(live_info.type) != StorageClass::Plane) {
         unsupported(std::string(what) + " may only sample a variable with a packed "
                                         "value; a string, an event, an unpacked aggregate, and a dynamic "
                                         "array / queue / associative array are not supported");

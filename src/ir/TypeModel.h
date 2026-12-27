@@ -29,9 +29,11 @@ enum class StorageClass : uint8_t {
     // handle or chandle (a 64-bit word with reference semantics).
     Plane,
     // A fixed-size POD handle embedded in its parent, owning at most one heap
-    // allocation: `rt_string`, `rt_dynarr`, `rt_queue`, `rt_assoc`. Copy is a
-    // deep copy or an ownership transfer; destruction is a deinit.
-    Managed,
+    // allocation. Copy is a deep copy or an ownership transfer; destruction is a
+    // deinit. A string is an `rt_string`; a container an `rt_dynarr`, `rt_queue`
+    // or `rt_assoc`.
+    String,
+    Container,
     // A recursive image with one slot per member / element, addressed by a GEP
     // path: an UNPACKED struct, or a fixed unpacked array.
     Aggregate,
@@ -46,10 +48,11 @@ inline StorageClass storage_class(const InternPool& pool, Ref ref) {
         case Type::Kind::Void:
             return StorageClass::Void;
         case Type::Kind::String:
+            return StorageClass::String;
         case Type::Kind::DynArray:
         case Type::Kind::Queue:
         case Type::Kind::Assoc:
-            return StorageClass::Managed;
+            return StorageClass::Container;
         case Type::Kind::UnpackedArray:
             return StorageClass::Aggregate;
         case Type::Kind::Struct:
@@ -82,7 +85,7 @@ inline bool is_assoc(const InternPool& pool, Ref ref) {
 }
 
 // A heap-backed CONTAINER handle (dynamic array, queue, associative array):
-// the Managed kinds minus `string`. These share the by-pointer deep-copy
+// StorageClass::Container. These share the by-pointer deep-copy
 // subroutine ABI, carry a relocation epoch (docs/design/data-model.md),
 // and hold elements described by an rt_elem_ops descriptor.
 inline bool is_container(const InternPool& pool, Ref ref) {
@@ -377,11 +380,14 @@ bool any_leaf(const InternPool& pool, Ref ref, const Pred& pred) {
     return pred(ref);
 }
 
-// Whether a type owns heap anywhere — a Managed leaf at any struct / array
+// Whether a type owns heap anywhere — a string or container leaf at any struct / array
 // nesting depth — so its storage needs a deinit walk and its copy cannot be a
 // memcpy.
 inline bool has_heap_leaf(const InternPool& pool, Ref ref) {
-    return any_leaf(pool, ref, [&](Ref leaf) { return storage_class(pool, leaf) == StorageClass::Managed; });
+    return any_leaf(pool, ref, [&](Ref leaf) {
+        const StorageClass c = storage_class(pool, leaf);
+        return c == StorageClass::String || c == StorageClass::Container;
+    });
 }
 
 // Whether a leaf under `ref` is 4-state, at any struct / array / container

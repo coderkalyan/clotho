@@ -13,9 +13,9 @@ of them with three pieces of shared machinery, described here:
 Copying and passing values follow from these. How `ref` arguments work on top of
 them is in `refs.md`.
 
-## Four storage classes
+## Five storage classes
 
-Every type maps onto exactly one of four storage classes, and the rest of the
+Every type maps onto exactly one of five storage classes, and the rest of the
 compiler asks only which class a type is in, never which SystemVerilog type it
 is. The mapping is one function, total over the IR's type kinds
 (`src/ir/TypeModel.h`).
@@ -26,16 +26,18 @@ is. The mapping is one function, total over the IR's type kinds
   a field access. A class handle and an event handle are planes too, 64-bit
   words that happen to have reference semantics: copying one copies the
   pointer, and `==` is identity.
-- **Managed**: a value that owns heap memory, which its slot holds through a
-  small handle. Strings, queues, dynamic arrays and associative arrays are
-  managed. Copying one is a deep copy; destroying one frees what it owns.
+- **String**: a `string`, which owns its characters through a small handle.
+  Copying one is a deep copy; destroying one frees what it owns.
+- **Container**: a queue, dynamic array or associative array, which owns its
+  elements through a small handle, and is copied and destroyed in the same way.
+  Strings and containers are together called *managed* values.
 - **Aggregate**: an unpacked struct or unpacked array, laid out as a nested
   record of its members' slots. A class object's body is also an aggregate,
   reached only through a handle.
 - **Void**: no storage.
 
-Nesting composes. A managed value inside an aggregate, or a managed element
-inside a managed container, is handled by the same machinery at any depth.
+Nesting composes. A string or container inside an aggregate, or one that is an
+element of a container, is handled by the same machinery at any depth.
 
 Two properties that are easy to conflate are kept apart. A type is *trivially
 copyable* when a copy can be one `memcpy`: no managed value anywhere inside it.

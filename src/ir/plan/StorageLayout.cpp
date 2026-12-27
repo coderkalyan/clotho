@@ -61,7 +61,8 @@ uint32_t StorageLayout::shape(Ref type) {
     // The kind, and what the parts are.
     std::vector<uint32_t> parts{ static_cast<uint32_t>(t.kind) };
     switch (types::storage_class(pool_, type)) {
-        case types::StorageClass::Managed:
+        case types::StorageClass::String:
+        case types::StorageClass::Container:
             break;
         case types::StorageClass::Aggregate:
             if (t.kind == Type::Kind::UnpackedArray) {

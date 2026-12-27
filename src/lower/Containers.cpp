@@ -1218,7 +1218,7 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
                                                    hir::Builder&     b,
                                                    ir::SourceLoc     l) {
     const ir::Ref er = std::get<ir::Type>(module_.pool.get(container_ty)).element;
-    if (value_cat(er) == ValueCat::handle) {
+    if (storage_class(er) == StorageClass::Container) {
         // A nested container element crosses as a pointer to ITS handle, which the
         // runtime then deep-copies. A queue value that is not already a handle
         // lvalue (a '{...} pattern, a concatenation, a slice) materializes into a
@@ -1435,7 +1435,7 @@ ir::Index Lowerer::serialize_agg_lvalue(ir::Place lv, ir::Ref ty, hir::Builder& 
             parts.push_back(serialize_agg_lvalue(b.member_select(lv, i, ty, l), fields[i].type, b, l));
         }
     } else {
-        if (value_cat(ty) != ValueCat::scalar || module_.pool.is_float(ty)) {
+        if (storage_class(ty) != StorageClass::Plane || module_.pool.is_float(ty)) {
             // TODO: a string / real / heap-handle leaf in a bitstream (LRM
             // 11.4.14 restricts streams to bit-stream types anyway).
             unsupported("streaming a non-integral aggregate leaf is not supported");
@@ -1519,7 +1519,7 @@ ir::Index Lowerer::lower_streaming_concat(const StreamingConcatenationExpression
 // One element's bit width in a container the stream reads or fills, and the
 // guard for an element shape that has no flat width.
 uint32_t Lowerer::stream_granule_width(const ir::Type& ct) {
-    if (value_cat(ct.element) != ValueCat::scalar || module_.pool.is_float(ct.element)) {
+    if (storage_class(ct.element) != StorageClass::Plane || module_.pool.is_float(ct.element)) {
         // TODO: a real / aggregate / nested-container element (LRM 11.4.14
         // allows any bit-stream type). Each needs its own per-element
         // serialization inside the element loop, and a real is not a
@@ -1583,7 +1583,7 @@ void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
             const ir::Ref  cty = lower_type(*u.type);
             const ir::Type ct  = std::get<ir::Type>(module_.pool.get(cty));
             StreamChunk    c{ .kind = StreamChunk::Kind::Elems, .elems = lower_lvalue(u, b, Access::Read), .ty = cty };
-            if (value_cat(ct.element) == ValueCat::string) {
+            if (storage_class(ct.element) == StorageClass::String) {
                 c.elem_is_str = true;
             } else {
                 c.width = stream_granule_width(ct);
@@ -1653,7 +1653,7 @@ void Lowerer::collect_agg_stream_chunks(ir::Place                 lv,
     }
     if (t.kind == ir::Type::Kind::Queue || t.kind == ir::Type::Kind::DynArray) {
         StreamChunk c{ .kind = StreamChunk::Kind::Elems, .elems = lv, .ty = ty };
-        if (value_cat(t.element) == ValueCat::string) {
+        if (storage_class(t.element) == StorageClass::String) {
             c.elem_is_str = true;
         } else {
             c.width = stream_granule_width(t);
@@ -1661,11 +1661,11 @@ void Lowerer::collect_agg_stream_chunks(ir::Place                 lv,
         out.push_back(c);
         return;
     }
-    if (value_cat(ty) == ValueCat::string) {
+    if (storage_class(ty) == StorageClass::String) {
         out.push_back({ .kind = StreamChunk::Kind::Str, .value = b.load(lv, l) });
         return;
     }
-    if (value_cat(ty) != ValueCat::scalar || module_.pool.is_float(ty)) {
+    if (storage_class(ty) != StorageClass::Plane || module_.pool.is_float(ty)) {
         // Mirrors serialize_agg_lvalue's own guard for the fixed-size case.
         unsupported("streaming a non-integral aggregate leaf is not supported");
     }
@@ -2062,7 +2062,7 @@ void Lowerer::unpack_stream_agg(ir::Place     lv,
         }
         return;
     }
-    if (value_cat(ty) != ValueCat::scalar || module_.pool.is_float(ty)) {
+    if (storage_class(ty) != StorageClass::Plane || module_.pool.is_float(ty)) {
         // TODO: a string / real / handle leaf inside an unpacked destination,
         // the mirror of serialize_agg_lvalue's own guard.
         unsupported("unpacking a stream into a non-integral aggregate leaf is not supported");
