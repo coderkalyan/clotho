@@ -9,6 +9,7 @@ use super::*;
 use crate::budget::{SPLIT_LIMIT, with_limits_divided};
 use crate::model::{Expr, Model, ModelBuilder};
 use crate::plan::split::tests::values_below;
+use crate::prepare::GroupPlan;
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
 use crate::request::{Request, Value};
@@ -393,20 +394,37 @@ fn alternatives_of_an_if_else_are_weighted_by_their_values() {
     assert_classes("three kinds", m.finish(), 0, class, &[10, 100, 1]);
 }
 
-/// Thirty powers of two or 0, each a group of its own in one component, as `zero`
-/// connects them: every one is split, though they share the work of splitting.
+/// A product that splitting cannot narrow and whose trial never hits, so that it takes
+/// all the work of splitting that it gets, and then three powers of two or 0, each a
+/// group of its own in the same component, as `zero` connects them. A try of a power
+/// almost never hits: each has to be split too.
 #[test]
 fn every_group_of_a_component_gets_its_share_of_splitting() {
     let mut m = ModelBuilder::new();
-    let zero = m.variable(width(16)).expr();
-    let none = m.constant(width(16), 0);
+    let x = m.variable(width(33)).expr();
+    let zero = m.variable(width(32)).expr();
+    let none = m.constant(width(32), 0);
     let is_zero = m.equal(zero, none);
     require(&mut m, is_zero);
-    for _ in 0..30 {
-        let x = m.variable(width(16)).expr();
-        let one = m.constant(width(16), 1);
-        let below = m.subtract(x, one);
-        let and = m.and(x, below);
+    let low = m.truncate(x, width(12));
+    let low = m.zero_extend(low, width(14));
+    let square = m.multiply(low, low);
+    let wanted = m.constant(width(14), 2820);
+    let offset = m.truncate(zero, width(14));
+    let wanted = m.add(wanted, offset);
+    let equal = m.equal(square, wanted);
+    require(&mut m, equal);
+    let twelve = m.constant(width(32), 12);
+    let high = m.shift_right(x, twelve);
+    let high = m.truncate(high, width(15));
+    let listed: Vec<_> = (0..64).map(|n| 512 * n + 200..=512 * n + 224).collect();
+    let within = m.inside(high, &listed);
+    require(&mut m, within);
+    for _ in 0..3 {
+        let power = m.variable(width(32)).expr();
+        let one = m.constant(width(32), 1);
+        let below = m.subtract(power, one);
+        let and = m.and(power, below);
         let equal = m.equal(and, zero);
         require(&mut m, equal);
     }
@@ -865,7 +883,8 @@ fn what_splitting_takes_is_not_taken_from_the_draws() {
 
 /// `x * x` with given low 14 bits, and the other bits of `x` in one of many ranges:
 /// halving the set of `x` narrows the product no further, so that a split would cost
-/// more for each solution than the plan does. Every call finds one.
+/// more for each solution than the plan does. No try of the trial hits, so that the
+/// split is made with all it may take. Every call finds a solution.
 #[test]
 fn a_split_that_costs_more_than_the_plan_is_not_kept() {
     let mut m = ModelBuilder::new();
@@ -879,7 +898,7 @@ fn a_split_that_costs_more_than_the_plan_is_not_kept() {
     let twelve = m.constant(width(32), 12);
     let high = m.shift_right(x, twelve);
     let high = m.truncate(high, width(15));
-    let listed: Vec<_> = (0..64).map(|n| 512 * n..=512 * n + 24).collect();
+    let listed: Vec<_> = (0..64).map(|n| 512 * n + 200..=512 * n + 224).collect();
     let within = m.inside(high, &listed);
     require(&mut m, within);
     let model = m.finish();
@@ -893,6 +912,7 @@ fn a_split_that_costs_more_than_the_plan_is_not_kept() {
     let Prepared::Ready(ready) = prepared else {
         panic!("there are solutions");
     };
+    assert!(matches!(ready.groups[..], [GroupPlan::Plain(_)]));
     // What narrowing took, far below what splitting takes.
     assert!(ready.work < SPLIT_LIMIT / 10, "{}", ready.work);
     let mut solver = One::new(model.clone());
