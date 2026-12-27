@@ -29,11 +29,7 @@ struct CoverVariableScan : ASTVisitor<CoverVariableScan, VisitFlags::AllGood> {
     void handle(const slang::ast::CallExpression& e) {
         // An array query or $bits does not evaluate its operand, so naming a variable
         // there leaves the call constant (LRM 20.6.2, 20.7).
-        constexpr std::string_view kQueries[] = { "$bits",      "$size",       "$left",
-                                                  "$right",     "$low",        "$high",
-                                                  "$increment", "$dimensions", "$unpacked_dimensions",
-                                                  "$typename" };
-        if (e.isSystemCall() && std::ranges::contains(kQueries, e.getSubroutineName())) {
+        if (e.isSystemCall() && Lowerer::is_query_sysfn(e.getSubroutineName())) {
             return;
         }
         visitDefault(e);

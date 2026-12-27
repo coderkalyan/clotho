@@ -1388,6 +1388,55 @@ TEST_CASE("virtual interface: inline struct, union and enum type parameter defau
     )").find("cannot be assigned") != std::string::npos);
 }
 
+// A class's randomization bodies are built once the module's interface instances are known, as
+// its ordinary methods are: a module-scope handle to the class must not make a read of a virtual
+// interface in a hook or a constraint fail (LRM 18.6.2, 18.5).
+TEST_CASE("virtual interface: a hook without a constraint reads the instance behind the handle") {
+    CHECK(run_capture(R"(
+        interface I;
+          logic [3:0] v = 4'd4;
+        endinterface
+        module t;
+          I i();
+          class C;
+            virtual I vi;
+            rand int y;
+            int z;
+            function void pre_randomize();
+              z = int'(vi.v);
+            endfunction
+          endclass
+          C c;
+          initial begin
+            c = new;
+            c.vi = i;
+            $display("%0d %0d", c.randomize(), c.z);
+          end
+        endmodule
+    )") == "1 4\n");
+}
+
+TEST_CASE("virtual interface: a constraint reads the instance behind a module-scope handle") {
+    CHECK(run_capture(R"(
+        interface I;
+          logic [3:0] v = 4'b0100;
+        endinterface
+        module t;
+          I i();
+          class C;
+            virtual I vi;
+            rand int y;
+            constraint c { y == vi.v; }
+          endclass
+          C c = new;
+          initial begin
+            c.vi = i;
+            $display("%0d %0d", c.randomize(), c.y);
+          end
+        endmodule
+    )") == "1 4\n");
+}
+
 // LRM 25.7, 13.5.3: a call through a modport uses the default argument values
 // from the modport prototype, evaluated in the interface at each call.
 TEST_CASE("modport: imported subroutine uses prototype default argument in interface scope") {
