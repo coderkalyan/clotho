@@ -12,18 +12,18 @@ namespace clotho::lower {
 // re-rank these per consumer, and `DiagnosticOrigin::Analysis` is the field
 // they will key on -- a mismatch risk should be an error in a synthesis run
 // and a warning in a linter, without touching Clotho's own hard limits.
-void Lowerer::report(Severity sev, std::string code, std::string msg, ir::SourceSpan span) {
+void Lowerer::report(Severity sev, Code code, std::string msg, ir::SourceSpan span) {
     diags_.push_back(Diagnostic{ .severity = sev,
                                  .origin   = DiagnosticOrigin::Analysis,
-                                 .code     = std::move(code),
+                                 .code     = code.str(),
                                  .message  = std::move(msg),
                                  .span     = span });
 }
 
-void Lowerer::report_once(Severity sev, std::string code, std::string msg, ir::SourceSpan span) {
-    std::string key = std::to_string(static_cast<uint64_t>(span.start)) + '|' + code + '|' + msg;
+void Lowerer::report_once(Severity sev, Code code, std::string msg, ir::SourceSpan span) {
+    std::string key = std::to_string(static_cast<uint64_t>(span.start)) + '|' + code.str() + '|' + msg;
     if (reported_once_.insert(std::move(key)).second) {
-        report(sev, std::move(code), std::move(msg), span);
+        report(sev, code, std::move(msg), span);
     }
 }
 
@@ -42,7 +42,7 @@ void Lowerer::unresolved_reference() {
 void Lowerer::internal_error(std::string msg) {
     diags_.push_back({ .origin  = DiagnosticOrigin::Lowering,
                        .reason  = ErrorReason::Internal,
-                       .code    = std::string(error_tag(ErrorReason::Internal)),
+                       .code    = internal_error_code.str(),
                        .message = std::move(msg),
                        .span    = to_source_span(cur_range_) });
     // With the errors found so far: the process ends here.

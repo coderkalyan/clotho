@@ -1,9 +1,13 @@
 # Diagnostic reference
 
 One file per diagnostic, published on the website under `/docs/errors/`. The file
-name is the code the compiler prints in brackets:
-`foreach-no-loop-variables.md`. `.github/scripts/check-docs.py` checks the
-format.
+name is the code the compiler prints in brackets: `E0012.md` for an error,
+`W0001.md` for a warning. The source writes the same code as `E(12)` or `W(1)`.
+`.github/scripts/check-docs.py` checks the format, and that every code in `src/`
+has a page. slang's diagnostics have no codes here.
+
+A new diagnostic takes the next free number. Several places that report the same
+rule share one code. A number is never reused: the page of a retired code stays.
 
 ```markdown
 ---

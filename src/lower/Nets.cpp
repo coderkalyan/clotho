@@ -186,7 +186,7 @@ void Lowerer::collapse_port_net(const PortConnection& pc,
     NetType::getSimulatedNetType(internal.netType, external.netType, declared_warns);
     if (pair_warns && !declared_warns) {
         report_once(Severity::Warning,
-                    "net-type-conflict",
+                    W(4),
                     "net type '" + std::string(internal.netType.name) + "' of port '" + std::string(pc.port.name) +
                       "' is inconsistent with net type '" + std::string(sim.type->name) +
                       "', which the net it is connected to has taken on through the ports above it (LRM 23.3.3.7, "
@@ -295,7 +295,7 @@ void Lowerer::check_value_port_nets(const PortSymbol& p, const Expression& expr)
         return;
     }
     report_once(Severity::Warning,
-                "uwire-port-not-merged",
+                W(5),
                 "the nets of port '" + std::string(p.name) +
                   "' are not merged, so the single-driver restriction of the uwire net on this connection (LRM 6.6.2) "
                   "is not enforced across it (LRM 23.3.3.6)",

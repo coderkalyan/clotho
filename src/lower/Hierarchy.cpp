@@ -474,10 +474,10 @@ std::optional<VifClockVar> Lowerer::vif_clockvar(const slang::ast::ClockVarSymbo
                     "' provides no clockvar '" + std::string(cv.name) + "'");
     }
     report(Severity::Warning,
-           "virtual-interface-never-bound",
+           W(6),
            "no instance of interface '" + std::string(placeholder.getDefinition().name) +
-             "' exists in the design, so this virtual interface is null for the whole run and " +
-             std::string(what) + " through it is a run-time fatal",
+             "' exists in the design, so this virtual interface is null for the whole run and " + std::string(what) +
+             " through it is a run-time fatal",
            to_source_span(cur_range_));
     return std::nullopt;
 }
@@ -609,10 +609,10 @@ std::optional<ir::Signal> Lowerer::vif_member_signal(const slang::ast::Symbol&  
         }
     }
     report(Severity::Warning,
-           "virtual-interface-never-bound",
+           W(6),
            "no instance of interface '" + std::string(placeholder.getDefinition().name) +
-             "' exists in the design, so this virtual interface is null for the whole run and " +
-             std::string(what) + " through it is a run-time fatal",
+             "' exists in the design, so this virtual interface is null for the whole run and " + std::string(what) +
+             " through it is a run-time fatal",
            to_source_span(cur_range_));
     return std::nullopt;
 }

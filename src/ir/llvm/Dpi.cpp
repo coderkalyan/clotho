@@ -267,7 +267,7 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                      a
     const LValue lv = place(a, arg_access(dir)).unguarded();
     const Ref    arr_ref = dpi_actual_type(*ir_, a, lv.type);
     if (const auto refusal = dpi_open_array_refusal(mod_.pool, arr_ref, elem_ct)) {
-        internal_error("internal: " + *refusal);
+        internal_error("internal: " + refusal->message);
     }
     const Type& at = std::get<Type>(mod_.pool.get(arr_ref));
     if (at.kind == Type::Kind::DynArray || at.kind == Type::Kind::Queue) {

@@ -18,4 +18,4 @@ body once, even over an empty array. The LRM never states this case.
 ## What Clotho does
 
 The body runs zero times, as in Icarus Verilog and Verilator, with a
-[`foreach-no-loop-variables`](../errors/foreach-no-loop-variables.md) warning.
+[`W0001`](../errors/W0001.md) warning.

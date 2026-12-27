@@ -379,7 +379,7 @@ void warn_package_structs(const ir::Module& m, std::vector<Diagnostic>& out) {
     }
     name += first->name.substr(first->name.rfind('.') + 1);
     out.push_back(Diagnostic{ .severity = Severity::Warning,
-                              .code     = "dump-package-struct",
+                              .code     = W(10).str(),
                               .message  = "$dumpvars leaves out the unpacked structs of packages and $unit, " +
                                           std::to_string(count) + " in all, the first '" + name + "'",
                               .span     = ir::SourceSpan{ first->loc, first->loc } });
@@ -639,7 +639,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             result.diagnostics.push_back(Diagnostic{ .severity = Severity::Error,
                                                      .origin   = DiagnosticOrigin::Driver,
                                                      .reason   = ErrorReason::Invocation,
-                                                     .code     = "bad-param-override",
+                                                     .code     = E(17).str(),
                                                      .message  = std::move(msg) });
         }
     }
@@ -1434,7 +1434,7 @@ LowerResult lower_files(std::span<const std::string_view> paths,
               Diagnostic{ .severity = Severity::Error,
                           .origin   = DiagnosticOrigin::Driver,
                           .reason   = ErrorReason::Invocation,
-                          .code     = "cannot-read-source",
+                          .code     = E(14).str(),
                           .message  = "cannot read '" + std::string(path) + "': " + std::string(tree.error().second) });
             return result;
         }
@@ -1486,7 +1486,7 @@ LowerResult lower_driver(std::unique_ptr<slang::driver::Driver> driver,
         result.diagnostics.push_back(Diagnostic{ .severity = Severity::Error,
                                                  .origin   = DiagnosticOrigin::Driver,
                                                  .reason   = ErrorReason::Invocation,
-                                                 .code     = "bad-command-line",
+                                                 .code     = E(15).str(),
                                                  .message  = "command-line or source-loading error",
                                                  .reported = true });
         return result;
@@ -1503,7 +1503,7 @@ LowerResult lower_driver(std::unique_ptr<slang::driver::Driver> driver,
         result.diagnostics.push_back(Diagnostic{ .severity = Severity::Error,
                                                  .origin   = DiagnosticOrigin::Driver,
                                                  .reason   = ErrorReason::Invocation,
-                                                 .code     = "parse-failed",
+                                                 .code     = E(16).str(),
                                                  .message  = "failed to parse one or more source files",
                                                  .reported = true });
         return result;
@@ -1575,7 +1575,7 @@ LowerResult lower_sources(std::span<const std::string_view> args,
         result.diagnostics.push_back(Diagnostic{ .severity = Severity::Error,
                                                  .origin   = DiagnosticOrigin::Driver,
                                                  .reason   = ErrorReason::Invocation,
-                                                 .code     = "bad-command-line",
+                                                 .code     = E(15).str(),
                                                  .message  = "command-line or source-loading error",
                                                  .reported = true });
         return result;

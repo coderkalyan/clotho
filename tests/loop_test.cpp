@@ -1260,7 +1260,7 @@ TEST_CASE("foreach with no loop variables never runs its body and warns") {
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
     size_t warnings = 0;
     for (const Diagnostic& d : r.diagnostics) {
-        warnings += d.code == "foreach-no-loop-variables" ? 1 : 0;
+        warnings += d.code == "W0001" ? 1 : 0;
     }
     CHECK(warnings == 4);
     CHECK(run_capture(src) == "done\n");

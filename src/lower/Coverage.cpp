@@ -231,8 +231,7 @@ void Lowerer::warn_bin_value(const Expression& e, const CoverBound& b, const Cov
     } else {
         return;
     }
-    report_once(
-      Severity::Warning, "coverage-bin-value", std::string(what) + " (LRM 19.5.7)", to_source_span(e.sourceRange));
+    report_once(Severity::Warning, W(2), std::string(what) + " (LRM 19.5.7)", to_source_span(e.sourceRange));
 }
 
 // The values of the coverpoint's type in the written range [lo, hi], a single value being
@@ -968,7 +967,7 @@ void Lowerer::cover_report_overlaps(const std::vector<const slang::ast::Coverage
                                                   : "values " + cover_val_str(s.lo, space) + ":" + cover_val_str(hi, space);
             if (listed == kMaxListed) {
                 report_once(Severity::Warning,
-                            "coverage-bin-overlap",
+                            W(3),
                             "more bins of coverpoint '" + cp_name + "' overlap; the first " +
                               std::to_string(kMaxListed) + " are listed",
                             span_of(*sources[late]));
@@ -976,7 +975,7 @@ void Lowerer::cover_report_overlaps(const std::vector<const slang::ast::Coverage
             }
             ++listed;
             report_once(Severity::Warning,
-                        "coverage-bin-overlap",
+                        W(3),
                         "bins '" + model.bins[early].name + "' and '" + model.bins[late].name + "' of coverpoint '" +
                           cp_name + "' overlap at " + values + " (option.detect_overlap, LRM 19.7)",
                         span_of(*sources[late]));

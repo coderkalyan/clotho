@@ -98,6 +98,30 @@ enum class ErrorReason : uint8_t {
     return "internal-error";
 }
 
+// The permanent number of one of Clotho's own diagnostics, E for an error and W for a
+// warning, documented in docs/errors/<code>.md. Numbers are handed out in order and are
+// never reused; a retired code keeps its page. Write them as E(12) and W(3):
+// .github/scripts/check-docs.py finds them by that form.
+struct Code {
+    char     series;
+    uint16_t number;
+
+    [[nodiscard]] std::string str() const {
+        std::string digits = std::to_string(number);
+        return series + std::string(digits.size() < 4 ? 4 - digits.size() : 0, '0') + digits;
+    }
+};
+
+[[nodiscard]] consteval Code E(uint16_t number) {
+    return Code{ 'E', number };
+}
+[[nodiscard]] consteval Code W(uint16_t number) {
+    return Code{ 'W', number };
+}
+
+// Every bug in Clotho is reported under one code.
+inline constexpr Code internal_error_code = E(1);
+
 struct Diagnostic {
     Severity         severity = Severity::Error;
     DiagnosticOrigin origin   = DiagnosticOrigin::Frontend;
@@ -105,7 +129,8 @@ struct Diagnostic {
     std::optional<ErrorReason> reason;
     // Stable machine-readable identifier for filtering and suppression.
     // slang diagnostics carry their option name where they have one ("width-trunc");
-    // Clotho's own carry a hand-assigned kebab-case name ("unsupported-construct").
+    // Clotho's own carry their Code ("E0012"), and those lowering has not numbered yet
+    // the tag of their reason ("unsupported-construct").
     // May be empty when the underlying diagnostic has no stable name -- consumers
     // must tolerate that rather than keying on it unconditionally.
     std::string code;

@@ -16,7 +16,8 @@ ExitCode columns (tools/BaseRunner.py in sv-tests) and each test's log:
   ran         clotho exited 0 but the test failed: a wrong result, or an
               invalid design accepted
   unsupported clotho refused a construct it does not implement yet: an error or
-              FATAL line tagged `[unsupported-construct]`, at compile time or once
+              FATAL line tagged with a code whose page in docs/errors/ says
+              `reason: unsupported`, or `[unsupported-construct]`, at compile time or once
               the run reached the construct. Read before pass for a test that
               expects a failure, since a refusal does not show that the design's
               violation was found
@@ -58,6 +59,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 TIMEOUT_EXIT = 71
+ERROR_PAGES = Path(__file__).parents[2] / "docs" / "errors"
 LISTED = 50
 KNOWN_LIST = Path(__file__).with_name("sv-tests-known.txt")
 OUTCOMES = ("pass", "self-check", "crash", "timeout", "ran", "unsupported", "error", "trace", "xz-audit")
@@ -76,10 +78,21 @@ TRACE_VIOLATION = re.compile(r"^clotho: scheduler trace violation:\n(.*)$", re.M
 # What `clotho run` prints, in a build with the x/z audit, when a value breaks a claim of the
 # x/z analysis (docs/design/x-and-z.md); the line after the location names it.
 XZ_AUDIT_VIOLATION = re.compile(r"^internal error: a value the x/z analysis (.*)$", re.M)
+def unsupported_tags():
+    """The tags of a refusal of something not implemented. Clotho's codes take their reason
+    from their pages. slang's errors and the runtime's messages carry the tag."""
+    codes = [
+        page.stem
+        for page in sorted(ERROR_PAGES.glob("E*.md"))
+        if re.search(r"^reason: unsupported$", page.read_text(encoding="utf-8"), re.M)
+    ]
+    return "|".join(["unsupported-construct", *codes])
+
+
 # A construct clotho does not implement yet, refused at compile time or when the run reaches it.
 # A warning carries the tag too (a class method compiled to a fatal stub) and refuses nothing.
 # The run-time format renderer writes `fatal:`, the other run-time reports `FATAL:`.
-UNSUPPORTED = re.compile(r"^(?:.*\b(?:error|note):|(?:FATAL|fatal):).*\[unsupported-construct\]", re.M)
+UNSUPPORTED = re.compile(rf"^(?:.*\b(?:error|note):|(?:FATAL|fatal):).*\[(?:{unsupported_tags()})\]", re.M)
 # The line sv-tests' runner writes at the head of the log of a test that expects a failure.
 SHOULD_FAIL = re.compile(r"^should_fail: 1$", re.M)
 # The first diagnostic of a run that ended in some other error.

@@ -1524,7 +1524,7 @@ void Lowerer::lower_foreach(const ForeachLoopStatement& f, hir::Builder& b) {
     // (docs/LRM_NOTES.md note 47).
     if (std::ranges::none_of(f.loopDims, [](const ForeachLoopStatement::LoopDim& d) { return d.loopVar != nullptr; })) {
         report(Severity::Warning,
-               "foreach-no-loop-variables",
+               W(1),
                "foreach with no loop variables iterates no dimension; the LRM does not define it (12.7.3), "
                "and its body never runs",
                to_source_span(f.sourceRange));
@@ -1985,7 +1985,7 @@ void Lowerer::check_case_pragmas(const CaseStatement& c) {
     // merely redundant there rather than untrue -- nothing to report.
     if (want_full && c.defaultCase == nullptr && uncovered != 0) {
         report(Severity::Warning,
-               "full-case-not-full",
+               W(8),
                "(* full_case *) on a case that is not full: " + std::to_string(uncovered) + " of " +
                  std::to_string(space) +
                  " selector values match no item, so synthesis may implement them as don't-care while "
@@ -1994,7 +1994,7 @@ void Lowerer::check_case_pragmas(const CaseStatement& c) {
     }
     if (want_parallel && overlapped != 0) {
         report(Severity::Warning,
-               "parallel-case-overlap",
+               W(9),
                "(* parallel_case *) on a case with overlapping items: " + std::to_string(overlapped) +
                  " selector values match more than one item, so synthesis may drop the priority "
                  "simulation gives them",

@@ -496,7 +496,7 @@ TEST_CASE("a backend refusal carries a source location and a diagnostic code") {
                                           "    initial f(d);\n"
                                           "endmodule\n");
     CHECK(err == "source:4:13: error: DPI open-array over a dynamic array supports only byte/shortint/int/longint "
-                 "(zero-copy) elements so far [unsupported-construct]\n"
+                 "(zero-copy) elements so far [E0012]\n"
                  "    initial f(d);\n"
                  "            ^\n");
 }
