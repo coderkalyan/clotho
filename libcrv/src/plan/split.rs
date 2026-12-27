@@ -21,12 +21,13 @@
 //! Trying a child again instead would make the solutions of the children that miss
 //! more often more likely.
 //!
-//! `W` does not fit in an integer, so it is a mantissa of 64 bits and an exponent,
-//! rounded *up*, and a try goes on as if the number were exact. Rounding a product
-//! changes what an or node gives its children by a factor of at most `1 + 2^-63`, and
-//! a child far lighter than its sibling may be chosen up to `2^-63` more often than
-//! its share. So no solution's probability is off by more than the number of parts
-//! times `2^-63`, below `2^-40` of all tries.
+//! `W` does not fit in an integer, so it is a mantissa of 64 bits and an exponent, and
+//! a try goes on as if the number were exact. Each rounded factor of a leaf's `U` and
+//! each rounded product or sum above it changes a weight by at most a factor of
+//! `1 + 2^-63`, and a child far lighter than its sibling may be chosen up to `2^-63`
+//! more often than its share. So the error in a solution's probability grows with the
+//! number of rounded factors. Splitting makes far fewer than 2^23 of them, which
+//! keeps it below `2^-40` of all tries.
 //!
 //! Where to split is found by tries with a stream of random numbers of its own. So a
 //! split is a function of the narrowed group, the work it may use and nothing else.
@@ -37,10 +38,10 @@ use std::rc::Rc;
 
 use smallvec::SmallVec;
 
-use super::Plan;
 use super::weight::{Weight, product, round};
+use super::{Plan, number};
 use crate::budget::{Budget, SPLIT_LIMIT};
-use crate::model::{Expr, Model, Node};
+use crate::model::{Expr, Model};
 use crate::narrow::{Group, Narrowed};
 use crate::random::{Choose, SplitMix64, Uniform};
 use crate::rules::Domain;
@@ -54,7 +55,8 @@ const TRIGGER: u64 = SPLIT_LIMIT / 16;
 /// A plan is kept as soon as one of its first [`HITS`] tries hits, so that trying a
 /// plan that hits often takes a try or two. Else it is kept if [`HITS`] tries hit within
 /// the work of the trial, or at least [`HITS`] of [`TRIALS`] of those made. Splitting
-/// stops once that many of at most [`TRIALS`] tries in a row hit.
+/// takes its tries in windows of [`TRIALS`], one after the other, and stops once
+/// [`HITS`] tries of a window have hit.
 const HITS: u32 = 4;
 const TRIALS: u32 = 16;
 
@@ -90,8 +92,7 @@ enum Kind {
         open: Option<Box<(Rc<Narrowed>, Group)>>,
     },
     Or {
-        children: SmallVec<[usize; 2]>,
-        /// Those of `children` with a solution as far as is known.
+        /// The children with a solution as far as is known.
         branches: SmallVec<[Branch; 2]>,
     },
     And {
@@ -110,13 +111,6 @@ struct Part {
 /// every part comes before its children.
 pub(crate) struct Split {
     parts: Vec<Part>,
-}
-
-fn number(model: &Model, variable: Expr) -> usize {
-    let Node::Variable(number) = *model.node(variable) else {
-        unreachable!("a group holds variables");
-    };
-    number
 }
 
 impl Split {
@@ -156,11 +150,19 @@ impl Split {
             return Outcome::Keep;
         }
 
+        // A plan that hit takes about `tries / hits` tries for a solution, so that
+        // splitting it stops once it has taken the work of those: more could not pay
+        // off in this call. A trial without a hit says nothing about that work.
+        let most = match hits {
+            0 => u64::MAX,
+            hits => plan.cost() * tries / u64::from(hits),
+        };
+        let start = work.used();
         let mut splitter = Splitter::new(model, narrowed, group, plan.clone());
         let plain = splitter.split.parts[0].weight;
         // The last tries, and the work that they took.
         let (mut hits, mut trials, mut taken) = (0, 0, 0);
-        while hits < HITS && !work.is_spent() {
+        while hits < HITS && !work.is_spent() && work.used() - start < most {
             if splitter.split.parts[0].weight == Weight::default() {
                 return Outcome::NoSolution;
             }
@@ -216,9 +218,7 @@ impl Split {
                     if !plan.attempt(model, buffer, choose) {
                         return Err(at);
                     }
-                    for (&variable, value) in plan.variables().iter().zip(plan.values(buffer)) {
-                        solution[number(model, variable)] = value;
-                    }
+                    plan.write(model, buffer, solution);
                 }
                 Kind::Or { branches, .. } => {
                     // A child without solutions has no branch, and a root without
@@ -278,13 +278,16 @@ impl<'a> Splitter<'a> {
         let parts = &self.split.parts;
         let mut new_branches = SmallVec::new();
         let weight = match &parts[at].kind {
-            Kind::Leaf { plan, .. } => product(plan.factors().map(|factor| round(factor, 0))),
+            Kind::Leaf { plan, .. } => {
+                let (over, under) = plan.weight();
+                over.divided_by(under)
+            }
             Kind::And { children, .. } => {
                 product(children.iter().map(|&child| parts[child].weight))
             }
-            Kind::Or { children, .. } => {
+            Kind::Or { branches } => {
                 let live = |&child: &usize| parts[child].weight != Weight::default();
-                let live = children.iter().copied().filter(live);
+                let live = branches.iter().map(|branch| branch.node).filter(live);
                 let exponents = live.clone().map(|child| parts[child].weight.exponent);
                 let top = exponents.max().unwrap_or(0);
                 let mut end = 0;
@@ -355,14 +358,13 @@ impl<'a> Splitter<'a> {
             Some(next)
         });
         let variables = group.variables.clone();
-        let mut children = SmallVec::new();
+        let mut branches = SmallVec::new();
         for next in boxes.into_iter().flatten() {
-            children.extend(self.part_of_box(at, next, &variables, work));
+            let child = self.part_of_box(at, next, &variables, work);
+            // Weighing the node gives the branch its units.
+            branches.extend(child.map(|node| Branch { node, end: 0 }));
         }
-        self.split.parts[at].kind = Kind::Or {
-            children,
-            branches: SmallVec::new(),
-        };
+        self.split.parts[at].kind = Kind::Or { branches };
         // Weights change from here up to where one is as before.
         let mut at = at;
         loop {
@@ -435,52 +437,14 @@ impl<'a> Splitter<'a> {
         Some(at)
     }
 
-    /// The split without what only splitting needs and without the parts that no try
-    /// reaches.
-    fn finish(self) -> Split {
-        let mut parts = self.split.parts;
-        let mut reached = vec![false; parts.len()];
-        reached[0] = true;
-        // The place of each part that stays. Parents come before their children.
-        let mut places = vec![0; parts.len()];
-        let mut kept = 0;
-        for (at, part) in parts.iter().enumerate() {
-            if !reached[at] {
-                continue;
-            }
-            places[at] = kept;
-            kept += 1;
-            match &part.kind {
-                Kind::Leaf { .. } => {}
-                Kind::Or { branches, .. } => {
-                    branches.iter().for_each(|b| reached[b.node] = true);
-                }
-                Kind::And { children, .. } => {
-                    children.iter().for_each(|&child| reached[child] = true);
-                }
+    /// The split without what only splitting needs.
+    fn finish(mut self) -> Split {
+        for part in &mut self.split.parts {
+            if let Kind::Leaf { open, .. } = &mut part.kind {
+                *open = None;
             }
         }
-        let mut reached = reached.into_iter();
-        parts.retain_mut(|part| {
-            if !reached.next().expect("one per part") {
-                return false;
-            }
-            match &mut part.kind {
-                Kind::Leaf { open, .. } => *open = None,
-                Kind::Or { children, branches } => {
-                    children.clear();
-                    branches.iter_mut().for_each(|b| b.node = places[b.node]);
-                }
-                Kind::And { children, .. } => {
-                    children
-                        .iter_mut()
-                        .for_each(|child| *child = places[*child]);
-                }
-            }
-            true
-        });
-        parts.shrink_to_fit();
-        Split { parts }
+        self.split
     }
 }
 

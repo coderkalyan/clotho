@@ -38,7 +38,7 @@ use self::computed::Computation;
 use self::direct::{Cuts, Unique};
 use self::weight::Weight;
 use crate::evaluate::evaluate;
-use crate::model::{Expr, Model};
+use crate::model::{Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::random::Choose;
 use crate::rules::{Domain, inverse};
@@ -151,6 +151,7 @@ impl Plan {
     }
 
     /// The variables of the group, in the order of [`values`](Self::values).
+    #[cfg(test)]
     pub(crate) fn variables(&self) -> &[Expr] {
         &self.variables
     }
@@ -224,6 +225,14 @@ impl Plan {
             .map(|variable| buffer[variable.index()].expect("a variable has a value"))
     }
 
+    /// Writes into `solution`, one value per variable of the model, those of a try
+    /// that succeeded. The `model` is the one the plan was made for.
+    pub(crate) fn write(&self, model: &Model, buffer: &[Option<u64>], solution: &mut [u64]) {
+        for (&variable, value) in self.variables.iter().zip(self.values(buffer)) {
+            solution[number(model, variable)] = value;
+        }
+    }
+
     /// What a try counts as work: 1, plus 1 for every 16 steps and values read or
     /// written. It is the same for every try, whatever the outcome.
     pub(crate) fn cost(&self) -> u64 {
@@ -244,21 +253,6 @@ impl Plan {
         self.steps.iter().filter(computes).count()
     }
 
-    /// The numbers whose product is `U`: each solution comes out of a try with
-    /// probability `1 / U`.
-    fn factors(&self) -> impl Iterator<Item = u128> {
-        self.steps.iter().flat_map(|step| {
-            let mut factors = SmallVec::<[u128; 1]>::new();
-            match step {
-                Step::Draw { parts, .. } => factors.push(count_of(parts)),
-                Step::Unique(unique) => factors.extend(unique.bounds()),
-                Step::Cuts(cuts) => factors.extend(cuts.factors()),
-                Step::Compute { .. } | Step::Evaluate { .. } => {}
-            }
-            factors
-        })
-    }
-
     /// The computed variables, whose own set is no factor of `U`, so that halving it
     /// need not lower `U`.
     fn variables_without_factor(&self) -> impl Iterator<Item = Expr> {
@@ -268,26 +262,40 @@ impl Plan {
         })
     }
 
-    /// What making the plan and its [`factors`](Self::factors) takes beyond a pass
-    /// over its group, in units of work: both are quadratic in the number of variables
-    /// of a direct step.
+    /// What making the plan takes beyond a pass over its group, in units of work:
+    /// [`Unique::new`] compares each of its variables with those before it.
     fn building_cost(&self) -> u64 {
-        let direct = self.steps.iter().map(|step| {
+        let unique = self.steps.iter().map(|step| {
             let length = match step {
-                Step::Unique(unique) => unique.bounds().count(),
-                Step::Cuts(cuts) => cuts.variables(),
+                Step::Unique(unique) => unique.bounds().count() as u64,
                 _ => 0,
-            } as u64;
+            };
             length.saturating_mul(length) / 4
         });
-        direct.sum()
+        unique.sum()
     }
 
-    /// The product of [`factors`](Self::factors), or `None` if it does not fit.
+    /// `U`, the product of the numbers of values that the steps choose from, or `None`
+    /// if it does not fit: each solution comes out of a try with probability `1 / U`.
     #[cfg(test)]
     pub(crate) fn bound(&self) -> Option<u128> {
-        self.factors().try_fold(1u128, u128::checked_mul)
+        self.steps
+            .iter()
+            .try_fold(1u128, |product, step| match step {
+                Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
+                Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
+                Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
+                Step::Compute { .. } | Step::Evaluate { .. } => Some(product),
+            })
     }
+}
+
+/// The number of a variable of the model.
+fn number(model: &Model, variable: Expr) -> usize {
+    let Node::Variable(number) = *model.node(variable) else {
+        unreachable!("a group holds variables");
+    };
+    number
 }
 
 /// The number of members of all `parts`, which are not empty.

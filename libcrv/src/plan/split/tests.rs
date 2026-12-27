@@ -459,6 +459,59 @@ fn a_variable_with_few_values_is_split_first() {
     assert!(hits > 100, "{hits}");
 }
 
+/// `count` values from 0 to 99, each below `y` from 0 to 105. A try draws `y` below 100
+/// more often than not, and then almost never has all values below it.
+pub(crate) fn values_below(count: usize) -> Model {
+    let mut m = ModelBuilder::new();
+    let y = m
+        .variable_in(width(8), std::slice::from_ref(&(0..=105)))
+        .expr();
+    for _ in 0..count {
+        let x = m
+            .variable_in(width(8), std::slice::from_ref(&(0..=99)))
+            .expr();
+        let less = m.less(x, y);
+        require(&mut m, less);
+    }
+    m.finish()
+}
+
+/// The trial of 200 values below `y` hits a few times, so that a solution is expected
+/// within about the work of the trial: splitting takes no more than that again.
+#[test]
+fn splitting_a_plan_that_hit_in_the_trial_stops_early() {
+    let model = values_below(200);
+    let narrowed = narrow_random(&model).expect("there are solutions");
+    let group = narrowed.groups(&model).swap_remove(0);
+    let plan = Plan::new(&model, &narrowed, &group).expect("values to draw");
+    let mut buffer = vec![None; model.nodes().len()];
+    let mut solution = vec![0; model.variables().len()];
+    let mut work = Budget::new(SPLIT_LIMIT);
+    Split::of(
+        &model,
+        &narrowed,
+        &group,
+        &plan,
+        &mut work,
+        (&mut buffer, &mut solution),
+    );
+    let used = work.used();
+    assert!(used > TRIGGER / 2 && used < SPLIT_LIMIT / 4, "{used}");
+}
+
+/// The `U` of a cut sum is a quotient of two products, both rounded where they do not
+/// fit. Where the quotient fits, it comes out exact.
+#[test]
+fn a_quotient_of_rounded_products_is_exact_where_it_fits() {
+    for (t, k) in [(5, 59), (1000, 3), (2, 200), (20, 40)] {
+        // `C(t + k, k) = (t + 1) ... (t + k) / k!`
+        let over = (1..=k).fold(Weight::ONE, |w, i| w.times(t + i));
+        let under = (1..=k).fold(Weight::ONE, |w, i| w.times(i));
+        let exact = (1..=t).fold(1, |all, i| all * (k + i) / i);
+        assert_eq!(over.divided_by(under), round(exact, 0), "{t} {k}");
+    }
+}
+
 /// `count` ranges, one somewhere in each of as many equal parts of 32 bits.
 fn scattered(random: &mut SplitMix64, count: u64) -> Vec<RangeInclusive<u64>> {
     let part = (1u64 << 32) / count;

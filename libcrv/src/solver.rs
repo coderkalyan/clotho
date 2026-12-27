@@ -267,9 +267,6 @@ fn draw(
         Value::Random | Value::Error => 0,
     });
     solution.extend(given);
-    if buffer.len() < model.nodes().len() {
-        buffer.resize(model.nodes().len(), None);
-    }
     let mut drawing = Drawing {
         model,
         choose: Uniform::new(random),

@@ -26,6 +26,28 @@ impl Weight {
         let value = u128::from(self.mantissa) * u128::from(other.mantissa);
         round(value, self.exponent + other.exponent)
     }
+
+    /// The quotient by `divisor`, which is above 0 and at most this number. Below
+    /// 2^64 it is the nearest integer, so that a quotient that is a whole number of
+    /// counts comes out exactly, although both of its terms are rounded.
+    pub(super) fn divided_by(self, divisor: Weight) -> Weight {
+        let up = self.mantissa.leading_zeros();
+        let down = divisor.mantissa.leading_zeros();
+        // With the top bits of both mantissas set, the quotient has 64 or 65 bits.
+        let dividend = u128::from(self.mantissa << up) << 64;
+        let quotient = dividend / u128::from(divisor.mantissa << down);
+        // The result is `quotient * 2^exponent`.
+        let exponent = i64::from(self.exponent) - i64::from(divisor.exponent) + i64::from(down)
+            - i64::from(up)
+            - 64;
+        match u32::try_from(exponent) {
+            Ok(exponent) => round(quotient, exponent),
+            Err(_) => {
+                let shift = -exponent;
+                round((quotient + (1 << (shift - 1))) >> shift, 0)
+            }
+        }
+    }
 }
 
 /// `value * 2^exponent` rounded up to a mantissa of 64 bits. 0 is the default.

@@ -164,19 +164,20 @@ pub(crate) struct Narrowed {
     graph: Rc<Graph>,
     /// One per expression of the graph.
     domains: Vec<Domain>,
-    /// Whether each expression is unsettled, where that is known. It is kept so that
-    /// [`groups`](Self::groups) does not apply the rule again, and because settled
-    /// is kept: [`require`](Self::require) first gets an answer for every expression
-    /// with operands.
+    /// Whether each expression is unsettled, where that is known.
     ///
     /// Settled means that whatever possibilities the operands take, the value is a
-    /// possibility of the expression. Narrowing operands keeps it so, as that only
-    /// takes combinations away, and so does restricting the expression to what its
-    /// rule or evaluation gives for the operands, which has every such value. Only a
-    /// restriction from outside or from a user can end it. So where narrowing further
-    /// restricts variables, no expression turns unsettled that would join groups: the
-    /// groups of the result are parts of those before. Asking the rule again would not
-    /// show that, as rules are not monotone once a set has more ranges than it keeps:
+    /// possibility of the expression. An expression found to be so is not asked
+    /// again, so that where narrowing further restricts variables, the groups of the
+    /// result are parts of those before. For that, [`require`](Self::require) first
+    /// gets an answer for every expression with operands. It is kept too so that
+    /// [`groups`](Self::groups) does not apply the rule again.
+    ///
+    /// The kept answer stays right because narrowing operands only takes
+    /// combinations away, and restricting the expression to what its rule or
+    /// evaluation gives for them keeps every value it can take; only a restriction
+    /// from outside or from a user can end it. Asking the rule again could say
+    /// otherwise, as rules are not monotone once a set has more ranges than it keeps:
     /// with narrower operands they can give a set that is not within the narrower
     /// domain.
     unsettled: Vec<Option<bool>>,

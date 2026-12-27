@@ -3,7 +3,7 @@
 //! Drawing the values of the groups of a component (18.5.9).
 
 use crate::budget::Budget;
-use crate::model::{Expr, Model, Node};
+use crate::model::Model;
 use crate::plan::Plan;
 use crate::plan::split::Split;
 use crate::prepare::{GroupPlan, Ready};
@@ -60,7 +60,7 @@ impl<C: Choose> Drawing<'_, C> {
                 return Drawn::OutOfWork;
             }
         }
-        self.take(plan);
+        plan.write(self.model, self.buffer, self.solution);
         Drawn::Done
     }
 
@@ -82,18 +82,4 @@ impl<C: Choose> Drawing<'_, C> {
             }
         }
     }
-
-    /// Writes into the solution the values that a try of `plan` drew.
-    fn take(&mut self, plan: &Plan) {
-        for (&variable, value) in plan.variables().iter().zip(plan.values(self.buffer)) {
-            self.solution[number(self.model, variable)] = value;
-        }
-    }
-}
-
-fn number(model: &Model, variable: Expr) -> usize {
-    let Node::Variable(number) = *model.node(variable) else {
-        unreachable!("a group holds variables");
-    };
-    number
 }

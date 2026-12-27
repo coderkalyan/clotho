@@ -3,10 +3,9 @@
 //! The work a call may do, in units that do not depend on the machine, and the limit
 //! on it.
 
-/// The units that splitting the groups of one component may spend: narrowing,
-/// building plans, tries and the size of what is made. What the split of a group took
-/// counts toward the drawing of every call that draws with it, and nothing does for a
-/// group whose plan is kept.
+/// Splitting the groups of one component stops once it has spent this many units on
+/// narrowing, building plans, tries and the size of what is made; the step that
+/// reaches them runs to its end. They do not count toward [`DRAW_LIMIT`].
 pub(crate) const SPLIT_LIMIT: u64 = 75_000;
 
 /// The units that drawing the values of one component of a call may spend before it

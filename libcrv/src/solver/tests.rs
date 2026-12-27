@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::budget::{SPLIT_LIMIT, with_limits_divided};
 use crate::model::{Expr, Model, ModelBuilder};
+use crate::plan::split::tests::values_below;
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
 use crate::request::{Request, Value};
@@ -841,10 +842,30 @@ fn a_call_does_not_run_out_of_work_for_having_many_groups() {
     });
 }
 
+/// 3000 values below `y`: splitting takes much work, which leaves the draws what
+/// they have without it, so that every call is solved.
+#[test]
+fn what_splitting_takes_is_not_taken_from_the_draws() {
+    let model = values_below(3000);
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model.clone());
+    let mut random = seeded(1);
+    for _ in 0..20 {
+        let drawn = solver
+            .solve(request, &mut random)
+            .expect("within the limit");
+        let drawn = drawn.expect("there are solutions");
+        assert!(model.accepts(drawn), "{drawn:?}");
+    }
+}
+
 /// `x * x` with given low 14 bits, and the other bits of `x` in one of many ranges:
 /// halving the set of `x` narrows the product no further, so that a split would cost
-/// more for each solution than the plan does. Every call finds one, and what trying
-/// to split took is not charged to its draws.
+/// more for each solution than the plan does. Every call finds one.
 #[test]
 fn a_split_that_costs_more_than_the_plan_is_not_kept() {
     let mut m = ModelBuilder::new();
@@ -872,7 +893,7 @@ fn a_split_that_costs_more_than_the_plan_is_not_kept() {
     let Prepared::Ready(ready) = prepared else {
         panic!("there are solutions");
     };
-    // What narrowing took, far below what the tries of splitting take.
+    // What narrowing took, far below what splitting takes.
     assert!(ready.work < SPLIT_LIMIT / 10, "{}", ready.work);
     let mut solver = One::new(model.clone());
     let mut random = seeded(1);
