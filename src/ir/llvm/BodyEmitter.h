@@ -885,6 +885,12 @@ private:
     // Ends the ramp: makes the cleanup and return blocks and suspends for the first time. Leaves
     // the insert point where the body starts. What the cleanup releases must exist by now.
     void suspend_ramp();
+    // Puts the activation on the lists it is on while its body runs: a called task's `disable`
+    // list, and its thread's activation list.
+    void open_activation();
+    // Takes it off every list, runs `copy_out`, releases the body's values and, if the thread
+    // is the body's own, completes it.
+    void close_activation(llvm::function_ref<void()> copy_out = [] {});
     // Reports the end of the activation and suspends for the last time.
     void close_coroutine();
     // Suspends; `resumed` is where a resume goes on.
@@ -2366,6 +2372,8 @@ private:
     llvm::Value* gen_slot_ = nullptr;
     // Whether that counter is this fork child's own (rt_gen_cell_alloc).
     bool owns_gen_cell_ = false;
+    // LRM 9.7. The thread of pcb_ is the body's own, and ends with it.
+    bool completes_pcb_ = false;
     // Of the subroutine, else null.
     const Signature* sig_ = nullptr;
     // The subroutine's locals: one field of frame_ty_ each, in order.

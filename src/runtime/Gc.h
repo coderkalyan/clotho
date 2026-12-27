@@ -242,7 +242,7 @@ typedef struct rt_gc_roots {
 //
 // A suspended SV process has no stack: it is an LLVM switched-resume coroutine
 // whose live handles are in a heap frame with a CoroSplit-chosen layout
-// (ir/llvm/Subroutines.cpp, lower_group). The node is an alloca inside the coroutine, which
+// (ir/llvm/ProcessBodies.cpp, lower_group). The node is an alloca inside the coroutine, which
 // CoroSplit hoists into that frame, so linking it at the ramp makes the frame's
 // base and size reachable while the process is suspended. The frame is then
 // scanned word-wise and every hit validated and pinned.
