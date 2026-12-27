@@ -1344,7 +1344,8 @@ private:
 
     // Whether the constraint `c` holds (LRM 18.5). An implication and an if-else are guards: a false guard
     // leaves its body out, so the body restricts nothing (LRM 18.5.5, 18.5.6). The guard is a node of the
-    // model, so an evaluation error in it is an error of the whole constraint (LRM 18.5.12).
+    // model, so an evaluation error in it is an error of the whole constraint (LRM 18.5.12). A guarded body is
+    // one constraint: the solver draws an if/else chain far better from one select than from an implication per item.
     crv::Expr holds(const slang::ast::Constraint& c) {
         using slang::ast::ConstraintKind;
         switch (c.kind) {
