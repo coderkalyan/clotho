@@ -2100,8 +2100,8 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
             // struct-bearing actual passes its own storage pointer directly; a
             // plain array actual passes a canonical caller temp that
             // build_call_args copies back into the actual after the call. A
-            // managed leaf (string / container) rides the same pointers — the copy
-            // is per-leaf rather than a memcpy (BodyEmitter::assign_value).
+            // managed leaf (string / container) rides the same pointers, and is moved
+            // back leaf by leaf (BodyEmitter::move_value).
         }
         param_types.push_back(lower_type(fa->getType()));
         arg_dirs.push_back(to_arg_dir(fa->direction));

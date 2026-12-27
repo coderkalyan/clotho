@@ -54,7 +54,8 @@ way out of the body releases the last one.
 ## Passing containers to subroutines
 
 A container argument is a deep copy: the callee copies an `input` or `inout`
-actual into its frame and copies an `output` or `inout` back at return. Three
+actual into its frame, and at return moves an `output` or `inout` back, which
+hands over its buffer without copying the elements, spare capacity included. Three
 kinds of actual go through a temporary of the formal's type instead, assigned
 before and after the call:
 

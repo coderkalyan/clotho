@@ -1351,7 +1351,7 @@ void BodyEmitter::emit_copyout() {
     for (uint32_t k = 0; k < sig_->formals.size(); ++k) {
         const Formal& formal = sig_->formals[k];
         // A ref formal is the actual itself.
-        if (formal.dir == ArgDir::In || formal.dir == ArgDir::Ref) {
+        if (!formal.copied_out()) {
             continue;
         }
         llvm::Value* const out = fn_->getArg(formal.first);
@@ -1365,11 +1365,9 @@ void BodyEmitter::emit_copyout() {
         switch (formal.how) {
             case Passing::Storage:
             case Passing::Container:
-                note();
-                assign_value(formal.type, out, frame_field(k), {});
-                break;
             case Passing::String:
-                // Safe to move instead of copy because copy-out immediately precedes release_body_values.
+                note();
+                // Nothing reads the formal after this: the epilogue only releases it.
                 move_value(formal.type, out, frame_field(k));
                 break;
             case Passing::Planes: {
@@ -1396,18 +1394,43 @@ void BodyEmitter::lower_ret_void() {
     b_.CreateBr(fn_exit_->copyout_bb);
 }
 
+// Whether the string, container or aggregate of `value`, at `src`, can be moved into a
+// result of type `type`: nothing reads it once the body has returned, and it is of that
+// type, down to the bounds of its queues, so that the assignment cannot change it.
+bool BodyEmitter::dies_at_return(Index value, const llvm::Value* src, Ref type) const {
+    // What a call, a pop or a string operator produced is in a temporary of the body's.
+    for (const auto& [temp, held] : member_.temps) {
+        if (temp == src) {
+            return held == type;
+        }
+    }
+    // Otherwise only a whole local dies with the body. A string's value is a load of the
+    // variable; anything else is the variable's place.
+    const Index place = ir_->tag(value) == Inst::Tag::Load ? ir_->payload(value).unary : value;
+    if (ir_->tag(place) != Inst::Tag::Local) {
+        return false;
+    }
+    const uint32_t k = ir_->payload(place).local.index;
+    // A ref formal is the caller's variable, and an output or inout formal is still to be
+    // copied out.
+    const bool copied_out = k < sig_->formals.size() && sig_->formals[k].copied_out();
+    return !frame_slots_[k].is_ref && !copied_out && cur_fn_->local_types[k] == type;
+}
+
 // LRM 13.5.1. Deliver the result before copying out output and inout formals.
 void BodyEmitter::lower_ret(Index value) {
     if (sig_->result != Signature::none) {
         llvm::Value* const out  = fn_->getArg(sig_->result);
         const Ref          type = cur_fn_->return_type;
-        // The value may be one the epilogue releases, so it is copied now. A struct or array
-        // result reports a failed allocation without a location.
-        if (sig_->returns == Passing::Storage) {
-            assign_value(type, out, value_ptr(value, type), {});
+        llvm::Value* const src  = value_ptr(value, type);
+        // Otherwise the value may be one the epilogue releases, so it is copied now.
+        if (dies_at_return(value, src, type)) {
+            move_value(type, out, src);
+        } else if (sig_->returns == Passing::Storage) {
+            // A struct or array result reports a failed allocation without a location.
+            assign_value(type, out, src, {});
         } else {
-            assign_value(
-              type, out, value_ptr(value, type), { .at = loc_text(value), .name = cur_fn_->name + " result" });
+            assign_value(type, out, src, { .at = loc_text(value), .name = cur_fn_->name + " result" });
         }
         b_.CreateBr(fn_exit_->copyout_bb);
         return;

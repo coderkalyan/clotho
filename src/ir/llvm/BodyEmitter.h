@@ -153,8 +153,8 @@ private:
     // Raw storage to a copy of the value at `src`. A string or container `dst` need not be aligned.
     void copy_value(Ref type, llvm::Value* dst, llvm::Value* src, const CopySite& site);
     void assign_value(Ref type, llvm::Value* dst, llvm::Value* src, const CopySite& site);
-    // The value at `src` goes to `dst`, and `src` is left holding an empty one. For a string or
-    // a container, both of one type.
+    // The value at `src` goes to the value at `dst`, both of one type. `src` is left holding a
+    // value, empty where it owned memory, so that nothing is allocated or copied.
     void move_value(Ref type, llvm::Value* dst, llvm::Value* src);
     // Releases what the value owns.
     void destroy_value(Ref type, llvm::Value* slot);
@@ -311,6 +311,8 @@ private:
     void init_frame();
 
     void release_body_values();
+
+    bool dies_at_return(Index value, const llvm::Value* src, Ref type) const;
 
     // -- Bodies --
 
@@ -953,13 +955,15 @@ private:
                     llvm::StringRef               loop,
                     llvm::function_ref<void(Ref)> part);
 
-    // assign_value of the part at `path` of the aggregates at `dst` and `src`.
-    void emit_agg_assign(Ref                        type,
-                         llvm::Value*               dst,
-                         llvm::Value*               src,
-                         std::vector<llvm::Value*>& path,
-                         llvm::Type*                root_ty,
-                         const CopySite&            site);
+    // Transfer the part at `path` of the aggregate at `src` to that of the one at `dst`: its
+    // bytes where it owns no memory, else `leaf` for each string and container in it.
+    void emit_agg_transfer(Ref                                                       type,
+                           llvm::Value*                                              dst,
+                           llvm::Value*                                              src,
+                           std::vector<llvm::Value*>&                                path,
+                           llvm::Type*                                               root_ty,
+                           llvm::Value*                                              changed,
+                           llvm::function_ref<void(Ref, llvm::Value*, llvm::Value*)> leaf);
 
     // `changed` as in CopySite.
     void emit_agg_bytes_copy(llvm::Value* dst, llvm::Value* src, Extent extent, llvm::Value* changed);
