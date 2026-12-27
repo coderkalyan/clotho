@@ -1102,6 +1102,7 @@ refused "random_variables_and_randomize/rand_mode_array" TODO: Inline constraint
 refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: rand_mode() on a subelement, and TODO: Inline constraints
 refused "random_variables_and_randomize/rand_mode_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: Constraint solver and the random-variable model
+bug "constraint_blocks/error_in_set_with_loop" a false constraint beside a foreach in a set hides its error
 refused "constraint_blocks/foreach_state_guard" TODO: Random variables in constraints
 refused "constraint_blocks/foreach_state_of_handles" TODO: Random variables in constraints
 refused "constraint_blocks/inside_array" TODO: Constraint blocks
