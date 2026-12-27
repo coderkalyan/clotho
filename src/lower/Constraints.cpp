@@ -383,34 +383,21 @@ private:
           });
         e.visit(scan);
         // Folding an expression with a constant error would hide the error: such an expression is left to
-        // the call, where each node that has the error fails the input. So is one with a member that does
-        // not fold (see holds_open_member).
-        return selects || holds_constant_error(e) || holds_open_member(e) ? slang::ConstantValue() : fold(e);
+        // the call, where each node that has the error fails the input. So is an `inside`, which slang folds
+        // with the type of its whole set (see holds_inside).
+        return selects || holds_constant_error(e) || holds_inside(e) ? slang::ConstantValue() : fold(e);
     }
 
-    // slang folds `inside` to its first match and does not evaluate the members after it, so `1 inside {1, s}`
-    // folds to 1 whatever `s` holds. `inside` does not discard an error (LRM 18.5.12), so an expression with
-    // a member that does not fold is not constant.
-    bool holds_open_member(const Expression& e) {
+    // Whether `e` holds an `inside`. slang gives the set one type for all its operands, so its fold is not the
+    // comparisons of the members (LRM 11.4.13), and an `inside` is translated, never folded or made an input.
+    static bool holds_inside(const Expression& e) {
         bool found = false;
         auto scan  = slang::ast::makeVisitor([&](auto& v, const slang::ast::InsideExpression& n) {
-            for (const Expression* m : n.rangeList()) {
-                if (m->kind == ExpressionKind::ValueRange) {
-                    const auto& vr = m->as<slang::ast::ValueRangeExpression>();
-                    found |= open_bound(vr.left()) || open_bound(vr.right());
-                } else {
-                    found |= !fold(*m);
-                }
-            }
+            found = true;
             v.visitDefault(n);
         });
         e.visit(scan);
         return found;
-    }
-
-    // A bound of a range that does not fold. A `$` bound is no expression to fold.
-    bool open_bound(const Expression& b) {
-        return !Lowerer::is_unbounded_bound(b) && !fold(b);
     }
 
     // Whether `e` holds an evaluation error that is constant (LRM 18.3, 18.5.12): a node that folds to an
@@ -648,33 +635,19 @@ private:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::InsideExpression& n) {
-              check_inside_types(n);
-              check_inside_elements(n);
-              // An `inside` that is translated, not an input (see term), is only over integral values and plain
-              // ranges (LRM 11.4.13). An unpacked array, a string or a real set is lowered with control flow,
-              // which a constraint does not translate, and a tolerance range is not solved. An input is
-              // computed by ordinary code, so its set is not checked here.
-              if (reads_random(n) || holds_connective(n)) {
-                  const auto integral = [](const Expression& x) {
-                      return x.kind == ExpressionKind::UnboundedLiteral || x.type->isIntegral();
-                  };
-                  if (!n.left().type->isIntegral()) {
-                      refuse(E(405), n, "inside over an array, string or real is not supported in a constraint");
+              // Each member is compared with the value on its own (memberComparisons). A member with no comparison
+              // is an array, a queue, a string or a tolerance range, which a constraint does not support (LRM 11.4.13).
+              const auto comparisons = n.memberComparisons();
+              for (size_t k = 0; k < n.rangeList().size(); ++k) {
+                  if (!comparisons[k].empty()) {
+                      continue;
                   }
-                  for (const Expression* m : n.rangeList()) {
-                      if (m->kind == ExpressionKind::ValueRange) {
-                          const auto& vr = m->as<slang::ast::ValueRangeExpression>();
-                          if (vr.rangeKind != slang::ast::ValueRangeKind::Simple) {
-                              refuse(E(405), n, "a tolerance range in a constraint is not supported");
-                          }
-                          if (!integral(vr.left()) || !integral(vr.right())) {
-                              refuse(
-                                E(405), n, "inside over an array, string or real is not supported in a constraint");
-                          }
-                      } else if (!m->type->isIntegral()) {
-                          refuse(E(405), n, "inside over an array, string or real is not supported in a constraint");
-                      }
+                  const Expression* m = n.rangeList()[k];
+                  if (m->kind == ExpressionKind::ValueRange &&
+                      m->as<slang::ast::ValueRangeExpression>().rangeKind != slang::ast::ValueRangeKind::Simple) {
+                      refuse(E(405), n, "a tolerance range in a constraint is not supported");
                   }
+                  refuse(E(405), n, "inside over an array, queue or string is not supported in a constraint");
               }
               v.visitDefault(n);
           },
@@ -726,9 +699,13 @@ private:
         e.visit(scan);
     }
 
-    // Whether `e` is a connective of a constraint, a node of the model (LRM 18.5.12).
+    // Whether `e` is a connective of a constraint, a node of the model (LRM 18.5.12). An `inside` is one: its
+    // members are alternatives, each the comparisons of the value (LRM 11.4.13).
     static bool is_connective(const Expression& e) {
         using slang::ast::BinaryOperator;
+        if (e.kind == ExpressionKind::Inside) {
+            return true;
+        }
         // A `?:` that selects a handle is no predicate and no node.
         if (e.kind == ExpressionKind::ConditionalOp) {
             return e.type->isIntegral();
@@ -740,162 +717,6 @@ private:
         return bin != nullptr &&
                (bin->op == BinaryOperator::LogicalAnd || bin->op == BinaryOperator::LogicalOr ||
                 bin->op == BinaryOperator::LogicalImplication || bin->op == BinaryOperator::LogicalEquivalence);
-    }
-
-    // Whether `e` is a `$` bound, under the conversions that slang puts around it.
-    static bool is_unbounded(const Expression& e) {
-        const Expression* x = &e;
-        while (const auto* c = x->as_if<slang::ast::ConversionExpression>()) {
-            if (!c->isImplicit()) {
-                break;
-            }
-            x = &c->operand();
-        }
-        return x->kind == ExpressionKind::UnboundedLiteral;
-    }
-
-    // The width and sign that the integral `e` has on its own (LRM 11.8.1, 11.8.2). slang propagates the type of a
-    // set into the arithmetic, bitwise and conditional operators of its operands, so their own type is rebuilt from
-    // their operands here.
-    static std::pair<uint32_t, bool> self_type(const Expression& e) {
-        using U = slang::ast::UnaryOperator;
-        using B = slang::ast::BinaryOperator;
-        if (const auto* c = e.as_if<slang::ast::ConversionExpression>(); c != nullptr && c->isImplicit()) {
-            return self_type(c->operand());
-        }
-        if (const auto* u = e.as_if<slang::ast::UnaryExpression>();
-            u != nullptr && (u->op == U::Plus || u->op == U::Minus || u->op == U::BitwiseNot)) {
-            return self_type(u->operand());
-        }
-        if (const auto* b = e.as_if<slang::ast::BinaryExpression>()) {
-            switch (b->op) {
-                case B::Add:
-                case B::Subtract:
-                case B::Multiply:
-                case B::Divide:
-                case B::Mod:
-                case B::BinaryAnd:
-                case B::BinaryOr:
-                case B::BinaryXor:
-                case B::BinaryXnor: {
-                    const auto [lw, ls] = self_type(b->left());
-                    const auto [rw, rs] = self_type(b->right());
-                    return { std::max(lw, rw), ls && rs };
-                }
-                case B::LogicalShiftLeft:
-                case B::LogicalShiftRight:
-                case B::ArithmeticShiftLeft:
-                case B::ArithmeticShiftRight:
-                    return self_type(b->left());
-                default:
-                    break;
-            }
-        }
-        if (const auto* c = e.as_if<slang::ast::ConditionalExpression>()) {
-            const auto [lw, ls] = self_type(c->left());
-            const auto [rw, rs] = self_type(c->right());
-            return { std::max(lw, rw), ls && rs };
-        }
-        return { e.type->getBitWidth(), e.type->isSigned() };
-    }
-
-    // Whether the value of `e` depends on the width it is evaluated at: an operator whose bits depend on the
-    // width of its operands, such as arithmetic, a shift or `~` (LRM 11.8.2).
-    static bool width_dependent(const Expression& e) {
-        using U = slang::ast::UnaryOperator;
-        using B = slang::ast::BinaryOperator;
-        bool found = false;
-        auto scan  = slang::ast::makeVisitor(
-          [&](auto& v, const slang::ast::UnaryExpression& n) {
-              found |= n.op == U::Minus || n.op == U::BitwiseNot || n.op == U::BitwiseNand ||
-                       n.op == U::BitwiseNor || n.op == U::BitwiseXnor;
-              v.visitDefault(n);
-          },
-          [&](auto& v, const slang::ast::BinaryExpression& n) {
-              switch (n.op) {
-                  case B::Add:
-                  case B::Subtract:
-                  case B::Multiply:
-                  case B::Divide:
-                  case B::Mod:
-                  case B::Power:
-                  case B::BinaryXnor:
-                  case B::LogicalShiftLeft:
-                  case B::LogicalShiftRight:
-                  case B::ArithmeticShiftLeft:
-                  case B::ArithmeticShiftRight:
-                      found = true;
-                      break;
-                  default:
-                      break;
-              }
-              v.visitDefault(n);
-          });
-        e.visit(scan);
-        return found;
-    }
-
-    // A member that is an array or a queue with 4-state elements is refused, whether or not the set reads a random
-    // variable: an x element would act as a wildcard, and constraints hold no x or z (LRM 11.4.13, 18.3).
-    void check_inside_elements(const slang::ast::InsideExpression& n) {
-        for (const Expression* m : n.rangeList()) {
-            if (m->kind != ExpressionKind::ValueRange && holds_four_state(*m->type) && !m->type->isIntegral()) {
-                refuse(E(405), n, "inside over an array or queue with 4-state elements is not supported in a constraint");
-            }
-        }
-    }
-
-    // An `inside` compares each member and bound with the value in the type that slang gives the whole set (LRM
-    // 11.4.13, 11.8.1). A member compared with the value alone has another type when the two differ in sign, or
-    // differ in width and an operand's value depends on the width. Then the set would compare the member in the
-    // wrong type, so the set is refused: each comparison is written out instead. A pair of constants is folded
-    // by slang in its own types, so it is not refused.
-    void check_inside_types(const slang::ast::InsideExpression& n) {
-        const Expression& value = n.left();
-        if (!value.type->isIntegral()) {
-            return;
-        }
-        // The operands of the set: the value, and each member and bound that is not `$`.
-        std::vector<const Expression*> members;
-        for (const Expression* m : n.rangeList()) {
-            if (m->kind == ExpressionKind::ValueRange) {
-                const auto& vr = m->as<slang::ast::ValueRangeExpression>();
-                members.push_back(&vr.left());
-                members.push_back(&vr.right());
-            } else {
-                members.push_back(m);
-            }
-        }
-        // slang puts the set in the type of all its operands, which is signed only when all are.
-        const auto [value_width, value_signed] = self_type(value);
-        bool     set_signed = value_signed;
-        uint32_t set_width  = value_width;
-        for (const Expression* operand : members) {
-            if (is_unbounded(*operand)) {
-                continue;
-            }
-            if (!operand->type->isIntegral()) {
-                return;
-            }
-            const auto [width, is_signed] = self_type(*operand);
-            set_signed &= is_signed;
-            set_width = std::max(set_width, width);
-        }
-        for (const Expression* operand : members) {
-            if (is_unbounded(*operand)) {
-                continue;
-            }
-            if (fold(value).isInteger() && fold(*operand).isInteger()) {
-                continue;
-            }
-            const auto [width, is_signed] = self_type(*operand);
-            const bool     alone_signed = value_signed && is_signed;
-            const uint32_t alone_width  = std::max(value_width, width);
-            if (alone_signed != set_signed ||
-                (alone_width != set_width && (width_dependent(value) || width_dependent(*operand)))) {
-                refuse(E(405), n, "inside with a member of another sign or width than the set is not supported in a constraint; write each comparison out");
-            }
-        }
     }
 
     static bool holds_connective(const Expression& e) {
@@ -910,6 +731,10 @@ private:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::UnaryExpression& n) {
+              found |= is_connective(n);
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::InsideExpression& n) {
               found |= is_connective(n);
               v.visitDefault(n);
           });
@@ -929,6 +754,9 @@ private:
     // (LRM 18.5.12).
     Term term(const Expression& e) {
         using slang::ast::BinaryOperator;
+        if (const auto* set = e.as_if<slang::ast::InsideExpression>()) {
+            return inside_set(*set, e);
+        }
         if (const auto* bin = e.as_if<slang::ast::BinaryExpression>(); bin != nullptr && is_connective(e)) {
             const Term x = truth(term(bin->left()));
             const Term y = truth(term(bin->right()));
@@ -1145,10 +973,6 @@ private:
                 }
                 return whole;
             }
-            case T::InsideSet: {
-                const auto info = scratch->extra_data<ir::InsideSetInfo>(payload.op_extra.extra);
-                return node(inside(sub(payload.op_extra.op), info, at));
-            }
             case T::ZExt:
             case T::SExt:
             case T::Trunc:
@@ -1278,58 +1102,128 @@ private:
         return model_.table(model_.logical_not(defined), width, zero);
     }
 
-    // `value inside {...}` (LRM 11.4.13). The constant members and the ranges of constant bounds make one
-    // `inside` of the model, which the solver draws from. Any other member is an equality, and any other
-    // range two comparisons, signed when the operand is (`ranges_signed`). A range whose start is above its
-    // end is empty, and the model's `inside` holds nothing in it. The tests are joined with the bitwise
-    // `or_` and `and_`, which are undefined when any operand is: an evaluation error in any member or bound
-    // is an error of the set, whether or not another member matches (LRM 11.3.5, 18.5.12).
-    crv::Expr inside(const Term& value, const ir::InsideSetInfo& info, const Expression& at) {
-        const bool signed_order = info.ranges_signed != 0;
-        const auto number       = [&](uint64_t bits) {
-            const bool negative = ((bits >> (value.width - 1)) & 1) != 0;
-            return static_cast<int64_t>(negative ? bits | ~mask(value.width) : bits);
-        };
+    // `value inside {...}` (LRM 11.4.13). A member is alternative to the others, and it holds when its comparisons
+    // with the value all hold, so the set is the strict or of the members, each the strict and of its comparisons:
+    // an error in any of them is an error of the set (LRM 11.3.5, 18.5.12). A member whose comparisons are constant
+    // bounds on one value, in one type, is a range of the solver's `inside` instead, which draws from it.
+    Term inside_set(const slang::ast::InsideExpression& n, const Expression& at) {
+        std::vector<Join>        joins;
+        std::optional<crv::Expr> any;
+        for (const auto& group : n.memberComparisons()) {
+            if (!join_member(group, joins)) {
+                std::optional<crv::Expr> all;
+                for (const Expression* c : group) {
+                    const crv::Expr t = truth(term(*c)).expr;
+                    all               = all ? model_.and_(*all, t) : t;
+                }
+                if (!all) {
+                    refuse(E(405), at, "inside over an array, queue or string is not supported in a constraint");
+                }
+                any = any ? model_.or_(*any, *all) : *all;
+            }
+        }
+        for (const Join& j : joins) {
+            const crv::Expr in =
+              j.is_signed ? model_.inside_signed(j.value, j.signed_ranges) : model_.inside(j.value, j.ranges);
+            any = any ? model_.or_(*any, in) : in;
+        }
+        return { any ? *any : model_.constant(1, 0), 1 };
+    }
+
+    // A range of the solver's `inside`: the values of one value expression in one type, given as bounds in that
+    // type's order (unsigned or signed numbers).
+    struct Join {
+        crv::Expr                     value;
+        uint32_t                      width;
+        bool                          is_signed;
         std::vector<crv::Range>       ranges;
         std::vector<crv::SignedRange> signed_ranges;
-        // The tests that are not ranges of constants, or-ed.
-        std::optional<crv::Expr> any;
-        const auto               either     = [&](crv::Expr test) { any = any ? model_.or_(*any, test) : test; };
-        const auto               less_equal = [&](crv::Expr a, crv::Expr b) {
-            return signed_order ? model_.less_equal_signed(a, b) : model_.less_equal(a, b);
+    };
+
+    // Adds the comparisons of one member to `joins` when they are constant bounds on one value in one type: `value
+    // == c`, or `value >= lo` and `value <= hi`, or either alone. A comparison with no value (both sides constant)
+    // is not of that form. Returns false when the member is not of that form, and nothing is added.
+    bool join_member(std::span<const Expression* const> group, std::vector<Join>& joins) {
+        using slang::ast::BinaryOperator;
+        std::optional<crv::Expr> value;
+        uint32_t                 width     = 0;
+        bool                     is_signed = false;
+        std::optional<uint64_t>  low, high, point;
+        for (const Expression* c : group) {
+            const auto* bin = c->as_if<slang::ast::BinaryExpression>();
+            if (bin == nullptr) {
+                return false;
+            }
+            if (bin->op != BinaryOperator::Equality && bin->op != BinaryOperator::GreaterThanEqual &&
+                bin->op != BinaryOperator::LessThanEqual) {
+                return false;
+            }
+            if (!bin->left().type->isIntegral() || !bin->right().type->isIntegral()) {
+                return false;
+            }
+            // A comparison of constants holds or does not; one that holds leaves nothing to draw. One that
+            // does not, or has an unknown bit, is left to the comparisons of the member.
+            if (const slang::ConstantValue folded = constant_of(*c); folded.isInteger()) {
+                if (folded.integer().hasUnknown() || !folded.isTrue()) {
+                    return false;
+                }
+                continue;
+            }
+            const Term bound   = term(bin->right());
+            const Term subject = term(bin->left());
+            if (!bound.known || subject.known) {
+                return false;
+            }
+            if (!value) {
+                value     = subject.expr;
+                width     = subject.width;
+                is_signed = bin->left().type->isSigned();
+            } else if (subject.expr.number != value->number || subject.width != width ||
+                       bin->left().type->isSigned() != is_signed) {
+                return false;
+            }
+            if (bin->op == BinaryOperator::Equality) {
+                point = bound.known;
+            } else if (bin->op == BinaryOperator::GreaterThanEqual) {
+                low = bound.known;
+            } else {
+                high = bound.known;
+            }
+        }
+        if (!value || (point && (low || high))) {
+            return false;
+        }
+        // The solver's range of this member, in the order of the comparisons: unsigned or signed numbers.
+        const auto number = [&](uint64_t bits) {
+            const bool negative = ((bits >> (width - 1)) & 1) != 0;
+            return static_cast<int64_t>(negative ? bits | ~mask(width) : bits);
         };
-        const auto constant_range = [&](uint64_t low, uint64_t high) {
-            if (signed_order) {
-                signed_ranges.push_back({ number(low), number(high) });
-            } else {
-                ranges.push_back({ low, high });
-            }
-        };
-        for (const ir::Index member : scratch->run(info.values)) {
-            const Term x = translate(member, at);
-            if (x.known) {
-                constant_range(*x.known, *x.known);
-            } else {
-                either(model_.equal(value.expr, x.expr));
+        // Constant bounds out of order in this type hold for no value (LRM 11.4.13), so the member adds nothing.
+        if (low && high && (is_signed ? number(*low) > number(*high) : *low > *high)) {
+            return true;
+        }
+        const uint64_t top_u = mask(width);
+        const int64_t  top_s = width == 64 ? INT64_MAX : (int64_t{ 1 } << (width - 1)) - 1;
+        Join*          join  = nullptr;
+        for (Join& j : joins) {
+            if (j.value.number == value->number && j.width == width && j.is_signed == is_signed) {
+                join = &j;
             }
         }
-        const std::span<const ir::Index> bounds = scratch->run(info.ranges);
-        for (size_t k = 0; k + 1 < bounds.size(); k += 2) {
-            const Term low  = translate(bounds[k], at);
-            const Term high = translate(bounds[k + 1], at);
-            if (low.known && high.known) {
-                constant_range(*low.known, *high.known);
-            } else {
-                either(model_.and_(less_equal(low.expr, value.expr), less_equal(value.expr, high.expr)));
-            }
+        if (join == nullptr) {
+            joins.push_back({ *value, width, is_signed, {}, {} });
+            join = &joins.back();
         }
-        if (!ranges.empty()) {
-            either(model_.inside(value.expr, ranges));
+        if (is_signed) {
+            const int64_t lo = point ? number(*point) : low ? number(*low) : -top_s - 1;
+            const int64_t hi = point ? number(*point) : high ? number(*high) : top_s;
+            join->signed_ranges.push_back({ lo, hi });
+        } else {
+            const uint64_t lo = point ? *point : low ? *low : 0;
+            const uint64_t hi = point ? *point : high ? *high : top_u;
+            join->ranges.push_back({ lo, hi });
         }
-        if (!signed_ranges.empty()) {
-            either(model_.inside_signed(value.expr, signed_ranges));
-        }
-        return any ? *any : model_.constant(1, 0);
+        return true;
     }
 
     // The items of a block, each a constraint of the model.

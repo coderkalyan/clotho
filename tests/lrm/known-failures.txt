@@ -1103,10 +1103,10 @@ refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: r
 refused "random_variables_and_randomize/rand_mode_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: Constraint solver and the random-variable model
 refused "constraint_blocks/inside_array" TODO: Constraint blocks
+refused "constraint_blocks/inside_array_two_state" TODO: Constraint blocks
 refused "constraint_blocks/inside_absolute_tolerance" TODO: Constraint blocks
 refused "constraint_blocks/inside_relative_tolerance" TODO: Constraint blocks
 refused "constraint_blocks/inside_random_set" TODO: Random variables in constraints
-refused "constraint_blocks/inside_mixed_sign" #473 one sign and width for the whole set, where a member of another sign is refused in a constraint
 refused "constraint_blocks/inside_array_four_state" TODO: Constraint blocks
 refused "constraint_blocks/real_guard" TODO: Constraint blocks
 refused "random_variables_and_randomize/rand_range" TODO: Inline constraints
