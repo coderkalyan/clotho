@@ -53,10 +53,9 @@ struct Coroutine {
     // This activation's node on its thread's activation stack (LRM 9.7), or null in a
     // body that is not part of a thread.
     llvm::Value* acts_node = nullptr;
-    // This activation's node on its task's `disable` list, or null when the task is not a target.
-    llvm::Value* disable_node = nullptr;
-    // A fork branch's nodes on the lists of the blocks and tasks around its fork, by target.
-    std::vector<std::pair<uint32_t, llvm::Value*>> fork_disable_nodes;
+    // This activation's nodes on `disable` lists (LRM 9.6.2), by target: a called task's own,
+    // or a fork branch's for the blocks and tasks around its fork. No body has both.
+    std::vector<std::pair<uint32_t, llvm::Value*>> disable_nodes;
     // Per targeted named block: its list node.
     ankerl::unordered_dense::map<uint32_t, llvm::Value*> block_nodes;
     // Event waiter nodes, by event index within a wait (event_wait_node).

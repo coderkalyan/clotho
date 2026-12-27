@@ -1,5 +1,6 @@
-// The parts every coroutine has: its frame and the collector's link to it, the cleanup, and
-// the switch at each suspend. A process and a task differ in what they put between these.
+// The parts every coroutine has: its frame and the collector's link to it, the cleanup, the
+// switch at each suspend, and the lists its activation is on while the body runs. A process
+// and a task differ in what they put between these.
 
 #include "ir/llvm/BodyEmitter.h"
 
@@ -84,6 +85,37 @@ void BodyEmitter::suspend_ramp() {
     auto* start_bb = llvm::BasicBlock::Create(ctx_, "coro.start", fn_);
     emit_coro_suspend(none, /*final=*/false, start_bb);
     b_.SetInsertPoint(start_bb);
+}
+
+void BodyEmitter::open_activation() {
+    // LRM 9.6.2. A fork branch joins its lists in the ramp instead, so that a `disable`
+    // reaches it while it is queued.
+    if (in_subroutine() && cur_fn_->disable_target != kNoDisableTarget) {
+        emit_disable_link(
+          cur_fn_->disable_target, coro().disable_nodes.front().second, nullptr, cur_fn_->is_fork_child);
+    }
+    emit_pcb_acts_link();
+}
+
+void BodyEmitter::close_activation(llvm::function_ref<void()> copy_out) {
+    // Off every `disable` list before anything can wake the thread.
+    for (const auto& [target, node] : coro().disable_nodes) {
+        emit_disable_unlink(target, node);
+    }
+    copy_out();
+    release_body_values(); // the copy-out reads them
+    // Off the thread's activation stack before the frame goes away: a `kill` walking it must
+    // never reach a dead frame.
+    emit_pcb_acts_unlink();
+    emit_fork_record_abandon();
+    if (in_subroutine() && cur_fn_->is_fork_child) {
+        // A fork child is a thread (LRM 9.7): publish FINISHED, wake `await`ers and a parent
+        // in `wait fork`. A `disable`-ended one is KILLED.
+        emit_proc_disable_kill();
+    }
+    if (owns_thread_) {
+        emit_proc_complete();
+    }
 }
 
 void BodyEmitter::close_coroutine() {
