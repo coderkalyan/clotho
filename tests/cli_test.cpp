@@ -2117,6 +2117,29 @@ endmodule
     CHECK(free_run.out == "done 1000000\n");
 }
 
+// Function f_i calls the two before it, so about 1.6^i paths lead from it to the functions that
+// write `x`. The work and the memory must follow the functions, not the paths: with 36 functions,
+// a list of writes with one entry per path takes hundreds of megabytes.
+TEST_CASE("cli: compiling takes no more memory for more paths through the same calls") {
+    const Scratch s;
+    const auto    peak_kb = [&](int functions) {
+        std::string src = "module t;\n int x;\n function void f0(); x++; endfunction\n"
+                          " function void f1(); x++; endfunction\n";
+        for (int i = 2; i < functions; ++i) {
+            src +=
+              std::format(" function void f{}(); if (x < 0) f{}(); if (x < 0) f{}(); endfunction\n", i, i - 1, i - 2);
+        }
+        src += std::format(" initial begin f{}(); $finish(2); end\n initial #1 x = 2;\nendmodule\n", functions - 1);
+        const fs::path design = s.write("t.sv", src);
+        const Result   r      = s.run(std::format("run \"{}\"", design.string()));
+        CAPTURE(r.err);
+        const size_t at = r.err.find("Memory: ");
+        REQUIRE(at != std::string::npos);
+        return std::stoull(r.err.substr(at + 8));
+    };
+    CHECK(peak_kb(36) < peak_kb(4) + 100 * 1024);
+}
+
 // uvm_pkg is the design the specialization names came from: a registry class per
 // registered class, each naming the next with the enclosing generic's parameters.
 // The sources are not in this tree; CLOTHO_UVM_SRC names a directory holding

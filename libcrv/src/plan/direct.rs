@@ -25,10 +25,12 @@ use crate::random::Choose;
 /// left. A choice beyond the values that are left misses. So every tuple of distinct
 /// values comes out with probability `1 / (c_1 c_2 ...)`, without any fraction to
 /// compute.
+#[derive(Clone)]
 pub(super) struct Unique {
     members: Vec<Member>,
 }
 
+#[derive(Clone)]
 struct Member {
     variable: Expr,
     parts: Parts,

@@ -120,6 +120,10 @@ impl Graph {
 struct Queue {
     positions: VecDeque<usize>,
     queued: Vec<bool>,
+    /// The expressions whose domain or an operand's domain has changed.
+    changed: Vec<bool>,
+    /// The first position that may be changed.
+    first_changed: usize,
 }
 
 impl Queue {
@@ -127,7 +131,14 @@ impl Queue {
         Queue {
             positions: VecDeque::new(),
             queued: vec![false; length],
+            changed: vec![false; length],
+            first_changed: length,
         }
+    }
+
+    fn mark(&mut self, position: usize) {
+        self.changed[position] = true;
+        self.first_changed = self.first_changed.min(position);
     }
 
     /// Adds `position` unless it is in the queue or has no rule.
@@ -153,9 +164,22 @@ pub(crate) struct Narrowed {
     graph: Rc<Graph>,
     /// One per expression of the graph.
     domains: Vec<Domain>,
-    /// Whether each expression is unsettled, where propagation has applied its rule
-    /// since its domain or an operand's last changed. With this,
+    /// Whether each expression is unsettled, where that is known.
+    ///
+    /// Settled means that whatever possibilities the operands take, the value is a
+    /// possibility of the expression. An expression found to be so is not asked
+    /// again, so that where narrowing further restricts variables, the groups of the
+    /// result are parts of those before. For that, [`require`](Self::require) first
+    /// gets an answer for every expression with operands. It is kept too so that
     /// [`groups`](Self::groups) does not apply the rule again.
+    ///
+    /// The kept answer stays right because narrowing operands only takes
+    /// combinations away, and restricting the expression to what its rule or
+    /// evaluation gives for them keeps every value it can take; only a restriction
+    /// from outside or from a user can end it. Asking the rule again could say
+    /// otherwise, as rules are not monotone once a set has more ranges than it keeps:
+    /// with narrower operands they can give a set that is not within the narrower
+    /// domain.
     unsettled: Vec<Option<bool>>,
     /// What the work of one narrowing is limited in proportion to: the number of
     /// expressions, or what applying every rule once cost if that is more. A rule
@@ -243,7 +267,6 @@ impl Narrowed {
     /// Requires `expr`, one that [`domain`](Self::domain) accepts, to have a
     /// possibility of `allowed`, and narrows again. `None`: there is no solution, and
     /// the domains are then of no further use.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only tests require a value"))]
     pub(crate) fn require(
         &mut self,
         model: &Model,
@@ -251,6 +274,13 @@ impl Narrowed {
         allowed: &Domain,
         work: &mut Budget,
     ) -> Option<()> {
+        // What the narrowing before left without an answer gets one from the domains
+        // as they are, so that it is kept if the answer is that it is settled.
+        for position in 0..self.graph.expressions.len() {
+            if self.unsettled[position].is_none() && !self.graph.operands[position].is_empty() {
+                self.unsettled[position] = Some(self.is_unsettled(model, position));
+            }
+        }
         let stop = work.stop(self.size);
         self.require_all(model, &[expr], allowed, 0..0, work, stop)
     }
@@ -271,14 +301,20 @@ impl Narrowed {
         for &expr in exprs {
             let position = self.graph.position(expr);
             let position = position.expect("an expression that no constraint needs");
-            self.restrict(position, allowed, &mut queue)?;
+            self.restrict(position, allowed, false, &mut queue)?;
         }
-        for position in further {
+        for position in further.clone() {
             queue.push(&self.graph, position);
         }
         self.propagate(model, &mut queue, work, stop)?;
-        // [`groups`](Self::groups) relies on this.
-        self.evaluate_decided(model, &mut queue)
+        // [`groups`](Self::groups) relies on this. It holds from the first narrowing on,
+        // so that later ones only have to look at what has changed.
+        self.evaluate_decided(model, &mut queue, !further.is_empty())
+    }
+
+    /// The number of expressions.
+    pub(crate) fn len(&self) -> usize {
+        self.domains.len()
     }
 
     /// The possible values of an expression that a constraint needs, or of any random
@@ -299,9 +335,18 @@ impl Narrowed {
     /// its users if that changed it. `None` if nothing is left, so that there is no
     /// solution.
     ///
+    /// `sound`: `allowed` has every value that the expression can take for its
+    /// operands' possibilities, so that a settled one stays settled.
+    ///
     /// An expression whose value settling found has one possibility, so this can only
     /// leave it as it is or empty it.
-    fn restrict(&mut self, position: usize, allowed: &Domain, queue: &mut Queue) -> Option<()> {
+    fn restrict(
+        &mut self,
+        position: usize,
+        allowed: &Domain,
+        sound: bool,
+        queue: &mut Queue,
+    ) -> Option<()> {
         let old = &self.domains[position];
         let new = old.intersect(allowed);
         if new == *old {
@@ -312,11 +357,18 @@ impl Narrowed {
             return None;
         }
         self.domains[position] = new;
-        self.unsettled[position] = None;
+        if !sound {
+            self.unsettled[position] = None;
+        }
         queue.push(&self.graph, position);
+        queue.mark(position);
         for &user in &self.graph.users[position] {
-            self.unsettled[user] = None;
+            // A settled user stays so.
+            if self.unsettled[user] == Some(true) {
+                self.unsettled[user] = None;
+            }
             queue.push(&self.graph, user);
+            queue.mark(user);
         }
         Some(())
     }
@@ -339,8 +391,9 @@ impl Narrowed {
             work.spend(cost(node, &operands));
             let outcomes = forward(node, model.width(expr), &operands);
             let domain = &self.domains[position];
-            let operands_allow_more = !outcomes.is_subset(domain);
-            self.restrict(position, &outcomes, queue)?;
+            let operands_allow_more =
+                self.unsettled[position] != Some(false) && !outcomes.is_subset(domain);
+            self.restrict(position, &outcomes, true, queue)?;
             // Whether it is unsettled with these operands.
             self.unsettled[position] = Some(operands_allow_more);
             if operands_allow_more && work.used() < stop {
@@ -350,7 +403,7 @@ impl Narrowed {
                 // each intersects what both allow.
                 let graph = Rc::clone(&self.graph);
                 for (&operand, allowed) in graph.operands[position].iter().zip(&operands) {
-                    self.restrict(operand, allowed, queue)?;
+                    self.restrict(operand, allowed, false, queue)?;
                 }
             }
         }
@@ -378,11 +431,21 @@ impl Narrowed {
     /// with more than one possibility has a relevant operand with more than one, and
     /// leads down to a variable. The pass is one evaluation per expression, outside
     /// the work limit.
-    fn evaluate_decided(&mut self, model: &Model, queue: &mut Queue) -> Option<()> {
+    ///
+    /// With `all`, it looks at every expression. Otherwise at those that the queue has
+    /// as changed, which is enough where the others were so restricted before: nothing
+    /// that their outcome is found from has changed.
+    fn evaluate_decided(&mut self, model: &Model, queue: &mut Queue, all: bool) -> Option<()> {
         let graph = Rc::clone(&self.graph);
-        for (position, operands) in graph.operands.iter().enumerate() {
+        let start = if all { 0 } else { queue.first_changed };
+        // What a restriction marks comes after the expression restricted.
+        for position in start..graph.expressions.len() {
+            let operands = &graph.operands[position];
+            if !(all || queue.changed[position]) || operands.is_empty() {
+                continue;
+            }
             let open = |at: usize| self.domains[at].as_only().is_none();
-            if operands.is_empty() || self.relevant(model, position).any(open) {
+            if self.relevant(model, position).any(open) {
                 continue;
             }
             let expr = graph.expressions[position];
@@ -394,7 +457,7 @@ impl Narrowed {
             let outcome = Domain::only(width, evaluate(model.node(expr), width, &[], operand));
             // `restrict` keeps at most the flag of the old domain, so an undefined
             // outcome that the domain excludes leaves nothing.
-            self.restrict(position, &outcome, queue)?;
+            self.restrict(position, &outcome, true, queue)?;
         }
         Some(())
     }

@@ -267,9 +267,6 @@ fn draw(
         Value::Random | Value::Error => 0,
     });
     solution.extend(given);
-    if buffer.len() < model.nodes().len() {
-        buffer.resize(model.nodes().len(), None);
-    }
     let mut drawing = Drawing {
         model,
         choose: Uniform::new(random),
@@ -283,7 +280,8 @@ fn draw(
             unreachable!("every component has a problem to draw");
         };
         // Each component has the whole limit, so that a call does not run out of work
-        // for having many of them. What preparing it took is part of it.
+        // for having many of them. What narrowing it took is part of it; splitting has
+        // a limit of its own.
         drawing.work = Budget::new(DRAW_LIMIT);
         drawing.work.spend(open.work);
         match drawing.component(open) {
