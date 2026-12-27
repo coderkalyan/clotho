@@ -15,7 +15,7 @@ use crate::reference::{
     Answer, Problem, SplitMix64, answer, combinations, evaluate_all, for_seeds, group_solutions,
     operands, require, variable_number,
 };
-use crate::request::Value;
+use crate::request::{Request, Value};
 use crate::width::Width;
 
 /// The expressions that a kept constraint needs and the random variables, ascending:
@@ -272,6 +272,206 @@ fn width(bits: u32) -> Width {
 fn require_range(m: &mut ModelBuilder, expr: Expr, low: u64, high: u64) {
     let inside = m.inside(expr, std::slice::from_ref(&(low..=high)));
     require(m, inside);
+}
+
+/// An expression has one value in a solution, so comparing it with itself decides the
+/// comparison at any width, without trying values.
+#[test]
+fn an_expression_compared_with_itself_is_decided() {
+    type Constrain = fn(&mut ModelBuilder, Expr, Expr) -> Expr;
+    let never: [Constrain; 6] = [
+        |m, x, _| m.not_equal(x, x),
+        |m, x, _| m.less(x, x),
+        |m, x, _| m.less_signed(x, x),
+        |m, x, y| {
+            let sum = m.add(x, y);
+            m.not_equal(sum, sum)
+        },
+        |m, x, _| m.unique(&[x, x]),
+        |m, x, y| m.unique(&[x, y, x]),
+    ];
+    let always: [Constrain; 3] = [
+        |m, x, _| m.equal(x, x),
+        |m, x, _| m.less_equal(x, x),
+        |m, x, _| m.less_equal_signed(x, x),
+    ];
+    let cases = never.map(|case| (case, false)).into_iter();
+    for (number, (constrain, holds)) in cases.chain(always.map(|case| (case, true))).enumerate() {
+        let mut m = ModelBuilder::new();
+        let [x, y] = [(); 2].map(|()| m.variable(width(64)).expr());
+        let constraint = constrain(&mut m, x, y);
+        require(&mut m, constraint);
+        let model = m.finish();
+        let narrowed = narrow_random(&model);
+        assert_eq!(narrowed.is_some(), holds, "case {number}");
+        if let Some(narrowed) = narrowed {
+            // Nothing is left to check.
+            let groups = narrowed.groups(&model);
+            assert!(
+                groups.iter().all(|group| group.unsettled.is_empty()),
+                "case {number}"
+            );
+        }
+    }
+}
+
+/// Constraints over three variables of 32 bits and a condition, which is the first.
+type OverFour = fn(&mut ModelBuilder, [Expr; 4]) -> Vec<Expr>;
+
+/// Whether narrowing the `constraints` of a call that gives the condition the value
+/// `condition` finds that there is no solution.
+fn refuted(constraints: OverFour, condition: Value) -> bool {
+    let mut m = ModelBuilder::new();
+    let variables = [1, 32, 32, 32].map(|bits| m.variable(width(bits)).expr());
+    let block = m.block();
+    for constraint in constraints(&mut m, variables) {
+        m.constraint(block, constraint);
+    }
+    let model = m.finish();
+    let request = Request {
+        values: &[condition, Value::Random, Value::Random, Value::Random],
+        enabled: &[true],
+    };
+    let Ok(Some((values, Open { constraints, .. }))) = settle(&model, request) else {
+        panic!("open");
+    };
+    Narrowed::new(&model, &values, &constraints, &mut Budget::default()).is_none()
+}
+
+/// A circle of comparisons of one order with a strict one among them has no solution,
+/// which the rules alone would not get to on 32 bits.
+#[test]
+fn a_circle_of_comparisons_has_no_solution() {
+    let circles: [OverFour; 9] = [
+        |m, [_, a, b, _]| vec![m.less(a, b), m.less(b, a)],
+        |m, [_, a, b, c]| vec![m.less(a, b), m.less(b, c), m.less(c, a)],
+        |m, [_, a, b, c]| vec![m.less_equal(a, b), m.less_equal(b, c), m.less(c, a)],
+        |m, [_, a, b, _]| vec![m.equal(a, b), m.less(a, b)],
+        |m, [_, a, b, c]| {
+            vec![
+                m.less_signed(a, b),
+                m.less_equal_signed(b, c),
+                m.equal(c, a),
+            ]
+        },
+        // Between extended operands.
+        |m, [_, a, b, _]| {
+            let [a, b] = [a, b].map(|x| m.zero_extend(x, width(64)));
+            vec![m.less(a, b), m.less(b, a)]
+        },
+        |m, [_, a, b, _]| {
+            let [a, b] = [a, b].map(|x| m.sign_extend(x, width(64)));
+            vec![m.less_signed(a, b), m.less_signed(b, a)]
+        },
+        // In one constraint.
+        |m, [_, a, b, _]| {
+            let (first, second) = (m.less(a, b), m.less(b, a));
+            vec![m.logical_and(first, second)]
+        },
+        // Behind a condition.
+        |m, [condition, a, b, _]| {
+            let (first, second) = (m.less(a, b), m.less(b, a));
+            vec![m.implies(condition, first), m.implies(condition, second)]
+        },
+    ];
+    for (number, circle) in circles.into_iter().enumerate() {
+        assert!(refuted(circle, Value::Known(1)), "case {number}");
+    }
+}
+
+/// These have solutions: a circle through both orders, through no strict comparison,
+/// or through a comparison that need not hold.
+#[test]
+fn comparisons_that_do_not_contradict_are_kept() {
+    let kept: [(OverFour, Value); 9] = [
+        (
+            |m, [_, a, b, _]| vec![m.less(a, b), m.less_signed(b, a)],
+            Value::Random,
+        ),
+        (
+            |m, [_, a, b, c]| vec![m.less_signed(a, b), m.less_signed(b, c), m.less(c, a)],
+            Value::Random,
+        ),
+        (
+            |m, [_, a, b, c]| vec![m.less_equal(a, b), m.less_equal(b, c), m.less_equal(c, a)],
+            Value::Random,
+        ),
+        (
+            |m, [_, a, b, _]| vec![m.less_equal_signed(a, b), m.less_equal_signed(b, a)],
+            Value::Random,
+        ),
+        // `a != b` is an equality that does not hold.
+        (
+            |m, [_, a, b, _]| vec![m.not_equal(a, b), m.less(a, b)],
+            Value::Random,
+        ),
+        (
+            |m, [_, a, b, c]| {
+                let (first, second) = (m.less(a, b), m.less(b, a));
+                let third = m.less(a, c);
+                let either = m.logical_or(second, third);
+                vec![first, either]
+            },
+            Value::Random,
+        ),
+        (
+            |m, [_, a, b, c]| {
+                let (first, second) = (m.less(a, b), m.less(b, a));
+                let both = m.logical_and(first, second);
+                let other = m.equal(a, c);
+                vec![m.logical_or(both, other)]
+            },
+            Value::Random,
+        ),
+        // A condition that is not decided, and one that is false.
+        (
+            |m, [condition, a, b, _]| {
+                let (first, second) = (m.less(a, b), m.less(b, a));
+                vec![m.implies(condition, first), m.implies(condition, second)]
+            },
+            Value::Random,
+        ),
+        (
+            |m, [condition, a, b, _]| {
+                let (first, second) = (m.less(a, b), m.less(b, a));
+                vec![m.implies(condition, first), m.implies(condition, second)]
+            },
+            Value::Known(0),
+        ),
+    ];
+    for (number, (constraints, condition)) in kept.into_iter().enumerate() {
+        assert!(!refuted(constraints, condition), "case {number}");
+    }
+}
+
+/// Comparisons between all pairs of 500 variables, and a circle through 5000: the
+/// search for a circle neither takes long nor runs out of stack.
+#[test]
+fn large_sets_of_comparisons_are_searched_quickly() {
+    let mut m = ModelBuilder::new();
+    let block = m.block();
+    let all: Vec<Expr> = (0..500).map(|_| m.variable(width(32)).expr()).collect();
+    for (at, &low) in all.iter().enumerate() {
+        for &high in &all[at + 1..] {
+            let less = m.less(low, high);
+            m.constraint(block, less);
+        }
+    }
+    let ring: Vec<Expr> = (0..5000).map(|_| m.variable(width(32)).expr()).collect();
+    for (at, &low) in ring.iter().enumerate() {
+        let less = m.less(low, ring[(at + 1) % ring.len()]);
+        m.constraint(block, less);
+    }
+    let model = m.finish();
+    let request = Request {
+        values: &vec![Value::Random; model.variables().len()],
+        enabled: &[true],
+    };
+    let Ok(Some((values, Open { constraints, .. }))) = settle(&model, request) else {
+        panic!("open");
+    };
+    let mut work = Budget::new(1);
+    assert!(Narrowed::new(&model, &values, &constraints, &mut work).is_none());
 }
 
 #[test]

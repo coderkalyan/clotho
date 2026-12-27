@@ -288,6 +288,9 @@ impl Narrowed {
     /// [`require`](Self::require) for several expressions, which also applies the
     /// rules at the positions of `further` and stops at `stop` units of `work`. The
     /// rules that the requirements lead to come first: they narrow the most.
+    ///
+    /// `None` also if the comparisons that are then decided contradict each other,
+    /// which the rules alone can take far too long to find.
     fn require_all(
         &mut self,
         model: &Model,
@@ -309,7 +312,8 @@ impl Narrowed {
         self.propagate(model, &mut queue, work, stop)?;
         // [`groups`](Self::groups) relies on this. It holds from the first narrowing on,
         // so that later ones only have to look at what has changed.
-        self.evaluate_decided(model, &mut queue, !further.is_empty())
+        self.evaluate_decided(model, &mut queue, !further.is_empty())?;
+        (!order::contradicts(model, self)).then_some(())
     }
 
     /// The number of expressions.
@@ -590,6 +594,8 @@ impl DisjointSets {
         self.0[first] = second;
     }
 }
+
+mod order;
 
 #[cfg(test)]
 mod tests;

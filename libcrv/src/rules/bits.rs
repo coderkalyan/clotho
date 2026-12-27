@@ -77,6 +77,8 @@ pub(super) fn binary_forward(
             Some(amounts) => amounts.fold(Set::empty(width), |joined, amount| {
                 joined.union(&shift(operator, left, amount))
             }),
+            // Whatever the amount, 0 shifted is 0.
+            None if left.as_single() == Some(0) => Set::single(width, 0),
             None => Set::full(width),
         },
         _ => unreachable!("not a bit operator"),
