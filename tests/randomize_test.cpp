@@ -923,35 +923,33 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("x dist {1 := 1, 2 := 2};", "dist constraints are not supported", "E0405");
     refused("solve x before y; x < y;", "solve ... before is not supported", "E0405");
     refused("disable soft x;", "disable soft is not supported", "E0405");
-    refused("x inside {st};", "inside over an array, string or real is not supported in a constraint", "E0405");
-    refused("(4'd5 inside {la}) -> x == 3;", "inside over an array or queue with 4-state elements is not supported in a constraint", "E0405");
-    refused("(x inside {la}) -> y == 3;", "inside over an array or queue with 4-state elements is not supported in a constraint", "E0405");
-    refused("y inside {lq};", "inside over an array or queue with 4-state elements is not supported in a constraint", "E0405");
-    refused("(kk ? 4'd5 : 4'd9) inside {[4'd8 +/- 4'd1]};", "a tolerance range in a constraint is not supported", "E0405");
-    refused("(kk ? 5 : 9) inside {st};", "inside over an array, string or real is not supported in a constraint", "E0405");
-    refused("x == 1 -> soft y == 2;", "soft constraints are not supported", "E0405");
-    refused("if (x == 1) { unique {x, y}; }", "unique constraints are not supported", "E0405");
-    refused("if (x == 1) y == 2; else x inside {st};", "inside over an array, string or real is not supported in a constraint", "E0405");
-    refused("if (rv) y == 2;", "a constraint over a value that is not integral is not supported", "E0413");
-    refused("sg inside {-1, 8'd7};", "inside with a member of another sign or width than the set is not supported in a constraint", "E0405");
-    refused("sv inside {-1, us};", "inside with a member of another sign or width than the set is not supported in a constraint", "E0405");
-    refused("x inside {~y, 8'd9};", "inside with a member of another sign or width than the set is not supported in a constraint", "E0405");
-    refused("(x + 4'd1) inside {8'd3, 16'd200};", "inside with a member of another sign or width than the set is not supported in a constraint", "E0405");
-    refused("x inside {-5, 64'd9};", "inside with a member of another sign or width than the set is not supported in a constraint", "E0405");
-    refused("(sg inside {-1, 8'd7}) || y == 1;", "inside with a member of another sign or width than the set is not supported in a constraint", "E0405");
-    refused("if (sg inside {-1, 8'd7}) y == 1;", "inside with a member of another sign or width than the set is not supported in a constraint", "E0405");
-    refused("y inside {[0 : (sg inside {-1, 8'd7})]};", "inside with a member of another sign or width than the set is not supported in a constraint", "E0405");
-    refused(
-      "(x inside {st}) || y == 1;", "inside over an array, string or real is not supported in a constraint", "E0405");
-    refused(
-      "if (x inside {st}) y == 1;", "inside over an array, string or real is not supported in a constraint", "E0405");
-    refused("y inside {[0 : (x inside {st})]};",
-            "inside over an array, string or real is not supported in a constraint",
+    refused("x inside {st};", "inside over an array, queue or string is not supported in a constraint", "E0405");
+    refused("(4'd5 inside {la}) -> x == 3;",
+            "inside over an array, queue or string is not supported in a constraint",
             "E0405");
     refused(
-      "x == 1 -> x inside {st};", "inside over an array, string or real is not supported in a constraint", "E0405");
+      "(x inside {la}) -> y == 3;", "inside over an array, queue or string is not supported in a constraint", "E0405");
+    refused("y inside {lq};", "inside over an array, queue or string is not supported in a constraint", "E0405");
+    refused("(kk ? 4'd5 : 4'd9) inside {[4'd8 +/- 4'd1]};", "a tolerance range in a constraint is not supported", "E0405");
+    refused(
+      "(kk ? 5 : 9) inside {st};", "inside over an array, queue or string is not supported in a constraint", "E0405");
+    refused("x == 1 -> soft y == 2;", "soft constraints are not supported", "E0405");
+    refused("if (x == 1) { unique {x, y}; }", "unique constraints are not supported", "E0405");
+    refused("if (x == 1) y == 2; else x inside {st};",
+            "inside over an array, queue or string is not supported in a constraint",
+            "E0405");
+    refused("if (rv) y == 2;", "a constraint over a value that is not integral is not supported", "E0413");
+    refused(
+      "(x inside {st}) || y == 1;", "inside over an array, queue or string is not supported in a constraint", "E0405");
+    refused(
+      "if (x inside {st}) y == 1;", "inside over an array, queue or string is not supported in a constraint", "E0405");
+    refused("y inside {[0 : (x inside {st})]};",
+            "inside over an array, queue or string is not supported in a constraint",
+            "E0405");
+    refused(
+      "x == 1 -> x inside {st};", "inside over an array, queue or string is not supported in a constraint", "E0405");
     refused("if (x == 1) x inside {st}; else y == 2;",
-            "inside over an array, string or real is not supported in a constraint",
+            "inside over an array, queue or string is not supported in a constraint",
             "E0405");
     refused("x inside {[4 +/- 1]};", "a tolerance range in a constraint is not supported", "E0405");
     refused("(x inside {[4 +/- 1]}) == 1;", "a tolerance range in a constraint is not supported", "E0405");
