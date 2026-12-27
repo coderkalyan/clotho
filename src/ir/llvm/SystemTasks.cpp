@@ -319,24 +319,20 @@ llvm::Value* DesignEmitter::pend_record_slot() {
 
 void BodyEmitter::emit_finish_exit() {
     has_finish_exit_ = true;
-    if (!in_subroutine()) {
-        if (coro_.has_value()) {
-            b_.CreateBr(leave_blocks(0, coro().final_bb));
-        } else {
-            llvm::Function* const fn = b_.GetInsertBlock()->getParent();
-            if (member_.finish_bb == nullptr) {
-                const llvm::IRBuilderBase::InsertPointGuard guard(b_);
-                member_.finish_bb = llvm::BasicBlock::Create(ctx_, "finish.exit", fn);
-                b_.SetInsertPoint(member_.finish_bb);
-                release_body_values();
-                b_.CreateRetVoid();
-            }
-            b_.CreateBr(leave_blocks(0, member_.finish_bb));
-        }
+    if (coro_.has_value()) {
+        b_.CreateBr(leave_blocks(0, coro().exit_bb));
         return;
     }
-    if (kind_ == BodyKind::Task) {
-        b_.CreateBr(leave_blocks(0, coro().epilogue_bb));
+    if (!in_subroutine()) {
+        llvm::Function* const fn = b_.GetInsertBlock()->getParent();
+        if (member_.finish_bb == nullptr) {
+            const llvm::IRBuilderBase::InsertPointGuard guard(b_);
+            member_.finish_bb = llvm::BasicBlock::Create(ctx_, "finish.exit", fn);
+            b_.SetInsertPoint(member_.finish_bb);
+            release_body_values();
+            b_.CreateRetVoid();
+        }
+        b_.CreateBr(leave_blocks(0, member_.finish_bb));
         return;
     }
     b_.CreateBr(leave_blocks(0, fn_exit_->teardown_bb));

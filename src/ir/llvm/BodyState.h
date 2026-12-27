@@ -39,12 +39,13 @@ enum class BodyKind : uint8_t {
 // What only a coroutine has. The nodes and slots live in its frame: they are placed after
 // `handle`, so CoroSplit moves them there. One made on first use is null until then.
 struct Coroutine {
+    llvm::Instruction* id         = nullptr; // the llvm.coro.id
     llvm::Instruction* handle     = nullptr; // the llvm.coro.begin
     llvm::BasicBlock*  cleanup_bb = nullptr;
     llvm::BasicBlock*  ret_bb     = nullptr;
-    // Where a process ends, and a task's copy-out and wake of its caller.
-    llvm::BasicBlock* final_bb    = nullptr;
-    llvm::BasicBlock* epilogue_bb = nullptr;
+    llvm::BasicBlock*  trap_bb    = nullptr; // a resume after the final suspend
+    // Every way out of the body ends here: a process's last steps, or a task's epilogue.
+    llvm::BasicBlock* exit_bb = nullptr;
     // Where a program `initial` runs LRM 24.3's end-of-`initial` rules (emit_program_end).
     llvm::BasicBlock* program_end_bb = nullptr;
     // Null when the frame is not registered with the collector.
