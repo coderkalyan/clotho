@@ -274,6 +274,9 @@ public:
     // type contains itself (a union is a packed value, with no place inside it) and only a
     // slice is part of an array of its own shape. Copying storage onto itself changes nothing,
     // and a nonblocking assignment writes nothing before all of its value is read.
+    //
+    // TODO: #1201. In a subroutine each copy has its own place in the frame, so the copies of large
+    // arrays can overflow the stack.
     void find_copies() {
         // One past the last instruction that may write.
         size_t written = 0;
