@@ -4742,8 +4742,12 @@ Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReade
 - A constraint holds no x or z: `==?`, `!=?`, `===` and `!==` are illegal, and so is an x or z
   literal. The mask form `(x & 4'b1010) == 4'b1000` says the same (18.3, 11.4.13).
 
-- In a constraint, an error in any member, range bound or array element of `inside` is an error of the
-  whole set, even if another member matches and in any order; `inside` never discards one (Inferred,
+- In a constraint, an error in any member or range bound of `inside` is an error of the whole set,
+  even if another member matches and in any order; `inside` never discards one (Inferred,
   the two LRM judges; 11.3.5, 18.5.12). So `x inside {1, s}` with an x in `s` fails the call.
+- The items of a set of constraints, such as `{ f; k.n == x; }`, are constraints each, not a
+  conjunction that a false item can discard: an error in one fails the call even when another item is
+  false (18.5.5, 18.5.12, Inferred). So `r -> { f; k.n == x; }` with a null `k` fails for either value
+  of `r`, as `r -> f; r -> k.n == x;` does. A state guard that is false leaves the body out.
 Ruled by the LRM judges (Inferred). Code: `src/lower/Constraints.cpp`. Tests:
 `tests/lrm/constraint_blocks`, `tests/randomize_test.cpp`.

@@ -137,8 +137,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   nodes of the model wherever they stand, because they decide which errors are
   hidden. A constraint `a -> C` or `if (a) C else D` is the same nodes over the
   bodies: a false guard leaves its body out (LRM 18.5.5, 18.5.6). An `inside` over a
-  random variable is one node: its constant members and ranges make one `inside` of the
-  solver, and its other members are equalities and comparisons (LRM 11.4.13).
+  set is one node whose members are alternatives. Each member holds when its comparisons
+  with the value all hold, each comparison in the types of its own operands (LRM 11.4.13).
+  Members that are constant bounds on one value make one `inside` of the solver.
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
   out) is a state value in the solve (18.8, 18.11).
 - A constraint form that is not supported is a compile error at its construct
@@ -199,8 +200,7 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 
 A constraint form that the solver does not support is refused at its construct by
 `unsupported`: `foreach`, `unique`, `dist`, `soft`, `disable soft`, `solve … before`, `**`,
-tolerance ranges, `inside` over an array, a string or a real, over an array with 4-state
-elements, or with a member of another sign or width, a real value in a constraint such as
+tolerance ranges, `inside` over an array, a queue or a string, a real value in a constraint such as
 `if (r)` with a real `r`, array reductions, random array elements, random indexes, `randc` and
 `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own, and `constraint_mode()` and inline
