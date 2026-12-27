@@ -152,6 +152,31 @@ extern "C" void rt_crv_part(const rt_crv_model* model, uint64_t iteration) {
     g_parts.push_back({ model, id, iteration, g_values.size(), g_links.size() });
 }
 
+extern "C" uint64_t rt_crv_holds(const rt_crv_model* model) {
+    const crv::ModelId id    = model_of(model);
+    const size_t       start = g_parts.empty() ? 0 : g_parts.back().values;
+    g_values.resize(start + model->variable_count, crv::error_value);
+    static constexpr uint8_t enabled[] = { 1 };
+    const crv::Part          part      = crv::part(id, std::span(g_values).subspan(start), enabled);
+    // With no random variable the solver draws nothing.
+    const crv::SolveResult result = g_solver->solve({ &part, 1 }, [] { return uint64_t{ 0 }; });
+    g_values.resize(start);
+    switch (result.status) {
+        case crv::Status::Solved:
+            return 1;
+        case crv::Status::NoSolution:
+        case crv::Status::InvalidConstraint:
+            return 0;
+        case crv::Status::LimitReached:
+        case crv::Status::InternalError:
+            break;
+    }
+    fatal_report({ .kind     = ReportKind::Internal,
+                   .headline = fmt::format("the constraint solver failed on a guard of class {}: {}",
+                                           model->class_name,
+                                           g_solver->error() != nullptr ? g_solver->error() : "") });
+}
+
 extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
     // A model has one block, and all of its constraints are in force.
     static constexpr uint8_t enabled[] = { 1 };

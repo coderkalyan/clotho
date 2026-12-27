@@ -1338,6 +1338,7 @@ enum class RandOp : uint32_t {
     CrvPut,   // (variable, value): it has this value in the call
     CrvPart,  // (iteration): the values since the last part are one of the model at RandInfo::model
     // RandQuery.
+    CrvHolds,  // () -> 1 if the values since the last part solve the model at RandInfo::model
     CrvSolve,  // (session, generator's lvalue) -> 1 if the parts are solved
     CrvResult, // (session, variable) -> its value
 };
@@ -1356,7 +1357,7 @@ struct CrvConstraintInfo {
                   &CrvConstraintInfo::start_high, &CrvConstraintInfo::end_low,    &CrvConstraintInfo::end_high };
 };
 
-// A model of constraints, that a CrvPart gives to the runtime.
+// A model of constraints, that a CrvPart or CrvHolds gives to the runtime.
 struct CrvModelInfo {
     ExtraIndex                  model      = {}; // libcrv's serialized model
     uint32_t                    model_size = 0;
@@ -1384,7 +1385,7 @@ struct RandInfo {
     // Result type, for RandQuery only.
     Ref    type = Ref::Invalid;
     RandOp op   = RandOp::Begin;
-    // CrvPart only: the CrvModelInfo of the model.
+    // CrvPart and CrvHolds only: the CrvModelInfo of the model.
     ExtraIndex model = {};
 
     static constexpr auto fields = std::tuple{ &RandInfo::args, &RandInfo::type, &RandInfo::op, &RandInfo::model };

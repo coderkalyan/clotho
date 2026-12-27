@@ -1298,6 +1298,9 @@ struct rt_crv_model {
 //
 // rt_crv_part: `iteration` counts the parts of the current run of its `foreach`, for reports.
 //
+// rt_crv_holds: whether `model`, one without random variables, is satisfied by the values
+// given since the last part, which it drops. It reports nothing.
+//
 // `session` is that of the randomize() call, or 0; in one, the values are kept for each of
 // its objects. rt_crv_solve returns 1 if solved; 0 leaves no values and reports an invalid
 // constraint. rt_crv_result: the value of a variable of the first part.
@@ -1305,6 +1308,7 @@ void     rt_crv_begin(void);
 void     rt_crv_put(uint32_t variable, uint64_t value);
 void rt_crv_ref(uint32_t variable, uint64_t object, uint32_t key, uint64_t element, uint32_t active, uint64_t value);
 void     rt_crv_part(const struct rt_crv_model* model, uint64_t iteration);
+uint64_t rt_crv_holds(const struct rt_crv_model* model);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
 uint64_t rt_crv_result(uint64_t session, uint32_t variable);
 

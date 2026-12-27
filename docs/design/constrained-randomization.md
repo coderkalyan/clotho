@@ -140,11 +140,14 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   random variable is one node: its constant members and ranges make one `inside` of the
   solver, and its other members are equalities and comparisons (LRM 11.4.13).
 - A `foreach` over an array that is not random (18.5.7.1) has as many constraints as the array
-  has elements in the call, so its body is a model of its own, with the guards around the
-  `foreach` around each constraint. The generated code runs the loop as it runs a `foreach`
-  statement and gives the runtime one *part* of that model per iteration: the values of its
-  inputs, among them the loop variables and the elements. libcrv joins the parts of a call
-  into one model and solves that.
+  has elements in the call, so its body is a model of its own. The generated code runs the
+  loop as it runs a `foreach` statement and gives the runtime one *part* of that model per
+  iteration: the values of its inputs, among them the loop variables and the elements. libcrv
+  joins the parts of a call into one model and solves that.
+- A guard around a `foreach` that reads a random variable is around each constraint of the
+  body's model. One that reads none is a model of its own, which the runtime solves once
+  before the loop, and the loop runs only if it holds. So the guards before it in an `if` /
+  `else if` chain are not evaluated again in the loop.
 - Parts share a random variable by naming it: the object, the variable and the element. The
   class's model is the first part and has a variable for each random variable that any
   `foreach` reads, so results are read from it.
