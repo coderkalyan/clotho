@@ -152,7 +152,6 @@ bug "port_declarations/null_ports" #383 legal code rejected, and #123
 bug "module_instances/bind_implicit_net_dotname" #504 illegal code accepted
 bug "module_instances/bind_implicit_net_none" #504 illegal code accepted
 bug "module_instances/dotname_array_split" #504 illegal code accepted
-bug "module_instances/extern_equivalent" #383 legal code rejected
 bug "module_instances/extern_outermost_mismatch" #504 illegal code accepted
 bug "module_instances/extern_parameter_default" #383 legal code rejected
 bug "port_connections/explicit_ports_same_name" #504 illegal code accepted
