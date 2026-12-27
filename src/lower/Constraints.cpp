@@ -172,21 +172,21 @@ private:
         hir::Inst::Tag tag;
     };
 
-    [[noreturn]] void refuse(const Expression& e, std::string why) {
+    [[noreturn]] void refuse(Code code, const Expression& e, std::string why) {
         l_.cur_range_ = e.sourceRange;
-        l_.unsupported(std::move(why));
+        l_.unsupported(code, std::move(why));
     }
-    [[noreturn]] void refuse_range(slang::SourceRange range, std::string why) {
+    [[noreturn]] void refuse_range(Code code, slang::SourceRange range, std::string why) {
         l_.cur_range_ = range;
-        l_.unsupported(std::move(why));
+        l_.unsupported(code, std::move(why));
     }
-    [[noreturn]] void illegal(const Expression& e, std::string why) {
+    [[noreturn]] void illegal(Code code, const Expression& e, std::string why) {
         l_.cur_range_ = e.sourceRange;
-        l_.illegal(std::move(why));
+        l_.illegal(code, std::move(why));
     }
     void check_width(uint32_t width, const Expression& e) {
         if (width > 64) {
-            refuse(e, "a constraint over a vector wider than 64 bits is not supported");
+            refuse(E(416), e, "a constraint over a vector wider than 64 bits is not supported");
         }
     }
 
@@ -545,17 +545,17 @@ private:
                 l_.rand_domain(prop->getType()).kind == Lowerer::RandDomain::Kind::None) {
                 return;
             }
-            refuse(e, "a rand variable of another object in a constraint is not supported");
+            refuse(E(409), e, "a rand variable of another object in a constraint is not supported");
         }
         const Lowerer::RandProp& p = props_[it->second];
         if (p.cyclic) {
-            refuse(e, "a randc variable in a constraint is not supported");
+            refuse(E(410), e, "a randc variable in a constraint is not supported");
         }
         if (!p.fields) {
-            refuse(e, "a static rand variable in a constraint is not supported");
+            refuse(E(411), e, "a static rand variable in a constraint is not supported");
         }
         if (p.sym->getType().getCanonicalType().isUnpackedArray()) {
-            refuse(e, "a random array in a constraint is not supported");
+            refuse(E(412), e, "a random array in a constraint is not supported");
         }
     }
 
@@ -584,31 +584,34 @@ private:
         auto scan = slang::ast::makeVisitor(
           [&](auto&, const slang::ast::IntegerLiteral& n) {
               if (n.getValue().hasUnknown()) {
-                  illegal(n, "a constraint may not hold x or z values (LRM 18.3)");
+                  illegal(E(418), n, "a constraint may not hold x or z values (LRM 18.3)");
               }
           },
           [&](auto&, const slang::ast::UnbasedUnsizedIntegerLiteral& n) {
               if (n.getValue().hasUnknown()) {
-                  illegal(n, "a constraint may not hold x or z values (LRM 18.3)");
+                  illegal(E(418), n, "a constraint may not hold x or z values (LRM 18.3)");
               }
           },
           [&](auto& v, const slang::ast::BinaryExpression& n) {
               using slang::ast::BinaryOperator;
               if (n.op == BinaryOperator::CaseEquality || n.op == BinaryOperator::CaseInequality ||
                   n.op == BinaryOperator::WildcardEquality || n.op == BinaryOperator::WildcardInequality) {
-                  illegal(n,
+                  illegal(E(418),
+                          n,
                           "4-state operators are illegal in a constraint (LRM 18.3); write the mask form, such "
                           "as (x & 4'b1010) == 4'b1000");
               }
               if (n.op == BinaryOperator::Power) {
-                  refuse(n, "** in a constraint is not supported");
+                  refuse(E(406), n, "** in a constraint is not supported");
               }
               // A compare of whole aggregates reads each element, and only scalar reads are tested for x.
               if ((n.op == BinaryOperator::Equality || n.op == BinaryOperator::Inequality) &&
                   !n.left().type->isIntegral() &&
                   (holds_four_state(*n.left().type) || holds_four_state(*n.right().type))) {
                   refuse(
-                    n, "a comparison of whole arrays or structs with 4-state members is not supported in a constraint");
+                    E(417),
+                    n,
+                    "a comparison of whole arrays or structs with 4-state members is not supported in a constraint");
               }
               v.visitDefault(n);
           },
@@ -616,24 +619,26 @@ private:
               using slang::ast::UnaryOperator;
               if (n.op == UnaryOperator::Preincrement || n.op == UnaryOperator::Postincrement ||
                   n.op == UnaryOperator::Predecrement || n.op == UnaryOperator::Postdecrement) {
-                  illegal(n, "an operator with a side effect is illegal in a constraint (LRM 18.5)");
+                  illegal(E(419), n, "an operator with a side effect is illegal in a constraint (LRM 18.5)");
               }
               v.visitDefault(n);
           },
           [&](auto&, const slang::ast::AssignmentExpression& n) {
-              illegal(n, "an assignment is illegal in a constraint (LRM 18.5)");
+              illegal(E(419), n, "an assignment is illegal in a constraint (LRM 18.5)");
           },
-          [&](auto&, const slang::ast::InsideExpression& n) { refuse(n, "inside in a constraint is not supported"); },
-          [&](auto&, const slang::ast::DistExpression& n) { refuse(n, "dist constraints are not supported"); },
+          [&](auto&, const slang::ast::InsideExpression& n) {
+              refuse(E(405), n, "inside in a constraint is not supported");
+          },
+          [&](auto&, const slang::ast::DistExpression& n) { refuse(E(405), n, "dist constraints are not supported"); },
           [&](auto& v, const slang::ast::ElementSelectExpression& n) {
               if (reads_random(n.selector())) {
-                  refuse(n, "a random index in a constraint is not supported");
+                  refuse(E(412), n, "a random index in a constraint is not supported");
               }
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::RangeSelectExpression& n) {
               if (reads_random(n.left()) || reads_random(n.right())) {
-                  refuse(n, "a random index in a constraint is not supported");
+                  refuse(E(412), n, "a random index in a constraint is not supported");
               }
               v.visitDefault(n);
           },
@@ -647,7 +652,7 @@ private:
               } else if (const auto* prop = n.member.as_if<slang::ast::ClassPropertySymbol>();
                          prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
                          !prop->getType().isClass()) {
-                  refuse(n, "a constraint that reads a rand variable through a handle is not supported");
+                  refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
               }
               v.visitDefault(n);
           },
@@ -665,7 +670,7 @@ private:
               const bool state =
                 n.isSystemCall() && !reads_random(n) && (Lowerer::is_pure_bitvec_sysfn(name) || name == "$clog2");
               if (!cast && !count && !state) {
-                  refuse(n, "a function call in a constraint is not supported");
+                  refuse(E(407), n, "a function call in a constraint is not supported");
               }
               v.visitDefault(n);
           });
@@ -738,7 +743,7 @@ private:
             return { model_.logical_not(truth(term(u->operand())).expr), 1 };
         }
         if (e.type == nullptr || !e.type->isIntegral()) {
-            refuse(e, "a constraint over a value that is not integral is not supported");
+            refuse(E(413), e, "a constraint over a value that is not integral is not supported");
         }
         const uint32_t width = e.type->getBitWidth();
         check_width(width, e);
@@ -747,7 +752,7 @@ private:
         }
         if (const auto* c = e.as_if<slang::ast::ConditionalExpression>()) {
             if (c->conditions.size() != 1 || c->conditions[0].pattern != nullptr) {
-                refuse(e, "a pattern in a constraint is not supported");
+                refuse(E(408), e, "a pattern in a constraint is not supported");
             }
             const Term select = truth(term(*c->conditions[0].expr));
             const Term a      = term(c->left());
@@ -947,7 +952,7 @@ private:
             default:
                 break;
         }
-        refuse(at, "this expression is not supported in a constraint");
+        refuse(E(415), at, "this expression is not supported in a constraint");
     }
 
     // What `place` of the scratch builder holds: the stand-in it starts from and the
@@ -958,7 +963,7 @@ private:
         while (scratch->tag(place) != T::Local) {
             const T tag = scratch->tag(place);
             if (tag != T::PartSelect && tag != T::DynPartSelect && tag != T::BitSelect) {
-                refuse(at, "this expression is not supported in a constraint");
+                refuse(E(415), at, "this expression is not supported in a constraint");
             }
             steps.push_back({ place, tag });
             place = tag == T::BitSelect ? scratch->payload(place).binary.l : scratch->payload(place).op_extra.op;
@@ -966,7 +971,7 @@ private:
         std::ranges::reverse(steps);
         const uint32_t local = scratch->payload(place).local.index;
         if (local < kStandIn) {
-            refuse(at, "this expression is not supported in a constraint");
+            refuse(E(415), at, "this expression is not supported in a constraint");
         }
         // A copy: translating an index makes further stand-ins.
         const StandIn what  = standins_[local - kStandIn];
@@ -982,7 +987,7 @@ private:
         const Lowerer::RandProp& p  = props_[prop];
         const slang::ast::Type&  ty = p.sym->getType().getCanonicalType();
         if (!ty.isIntegral()) {
-            refuse(at, "a constraint on a random variable of this type is not supported");
+            refuse(E(413), at, "a constraint on a random variable of this type is not supported");
         }
         const uint32_t width = ty.getBitWidth();
         check_width(width, at);
@@ -1042,7 +1047,7 @@ private:
             offset = select_index(payload.binary.r, value.width, width, at);
         }
         if (width > value.width) {
-            refuse(at, "a select wider than its value is not supported in a constraint");
+            refuse(E(414), at, "a select wider than its value is not supported in a constraint");
         }
         const uint64_t last = value.width - width;
         if (offset.known && *offset.known > last) {
@@ -1079,7 +1084,7 @@ private:
             case ConstraintKind::Expression: {
                 const auto& item = c.as<slang::ast::ExpressionConstraint>();
                 if (item.isSoft) {
-                    refuse_range(range_of(c), "soft constraints are not supported");
+                    refuse_range(E(405), range_of(c), "soft constraints are not supported");
                 }
                 const crv::Expr condition = predicate(item.expr);
                 (void)model_.constraint(block_, condition);
@@ -1087,21 +1092,21 @@ private:
                 return;
             }
             case ConstraintKind::Implication:
-                refuse_range(range_of(c), "-> constraints are not supported");
+                refuse_range(E(405), range_of(c), "-> constraints are not supported");
             case ConstraintKind::Conditional:
-                refuse_range(range_of(c), "if and else constraints are not supported");
+                refuse_range(E(405), range_of(c), "if and else constraints are not supported");
             case ConstraintKind::Uniqueness:
-                refuse_range(range_of(c), "unique constraints are not supported");
+                refuse_range(E(405), range_of(c), "unique constraints are not supported");
             case ConstraintKind::Foreach:
-                refuse_range(range_of(c), "foreach constraints are not supported");
+                refuse_range(E(405), range_of(c), "foreach constraints are not supported");
             case ConstraintKind::SolveBefore:
-                refuse_range(range_of(c), "solve ... before is not supported");
+                refuse_range(E(405), range_of(c), "solve ... before is not supported");
             case ConstraintKind::DisableSoft:
-                refuse_range(range_of(c), "disable soft is not supported");
+                refuse_range(E(405), range_of(c), "disable soft is not supported");
             case ConstraintKind::Invalid:
                 break;
         }
-        refuse_range(range_of(c), "this form of constraint is not supported");
+        refuse_range(E(405), range_of(c), "this form of constraint is not supported");
     }
 
     static slang::SourceRange range_of(const slang::ast::Constraint& c) {

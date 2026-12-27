@@ -79,7 +79,7 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
     }
     if (name == "$fclose") {
         if (call.arguments().size() != 1) {
-            illegal("$fclose requires a single file-descriptor argument (LRM 21.3.1, Syntax 21-4)");
+            illegal(E(243), "$fclose requires a single file-descriptor argument (LRM 21.3.1, Syntax 21-4)");
         }
         b.fclose(lower_expr(*call.arguments()[0], b), loc(call));
         return;
@@ -183,7 +183,7 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         // path is "dump.vcd", the default the clause gives. Record the call text
         // as written for the $version section (LRM §21.7.2.3).
         if (call.arguments().size() > 1) {
-            illegal("$dumpfile takes at most one filename argument (LRM 21.7.1.1, Syntax 21-14)");
+            illegal(E(244), "$dumpfile takes at most one filename argument (LRM 21.7.1.1, Syntax 21-14)");
         }
         std::string call_text = "$dumpfile";
         if (call.syntax != nullptr) {
@@ -233,7 +233,7 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
     if (name == "$dumplimit") {
         // $dumplimit(n) (LRM §21.7.1.5): cap the dump file at n bytes.
         if (call.arguments().size() != 1) {
-            illegal("$dumplimit requires one byte-count argument (LRM 21.7.1.5, Syntax 21-18)");
+            illegal(E(245), "$dumplimit requires one byte-count argument (LRM 21.7.1.5, Syntax 21-18)");
         }
         b.dump_limit(lower_expr(*call.arguments()[0], b), loc(call));
         return;
@@ -268,7 +268,7 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         // what a fork child of a program `initial`, and a subroutine, need.
         if (!in_program_ && fn_ctx_ == nullptr) {
             report(Severity::Warning,
-                   "program-exit-ignored",
+                   W(7),
                    "$exit outside a program block is ignored (LRM 24.7): it terminates the "
                    "`initial` procedures of the program the calling thread originates in, and "
                    "this thread originates in design code",
@@ -285,7 +285,7 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         (void)lower_sysfunc(call, b);
         return;
     }
-    unsupported("unsupported system task '" + std::string(name) + "'");
+    unsupported(E(246), "unsupported system task '" + std::string(name) + "'");
 }
 
 // The synthetic one-field class a captured automatic of type `inner` lives in
@@ -462,9 +462,10 @@ void Lowerer::install_capture_boxes(const SubroutineSymbol& sub, const Statement
         if (scan.candidates.contains(fa)) {
             if (is_static && fa->direction != slang::ast::ArgumentDirection::In &&
                 fa->direction != slang::ast::ArgumentDirection::Ref) {
-                unsupported("a fork child that uses the output or inout formal '" + std::string(fa->name) +
-                            "' of a static subroutine is not supported: static formals are not yet statically "
-                            "allocated");
+                unsupported(E(247),
+                            "a fork child that uses the output or inout formal '" + std::string(fa->name) +
+                              "' of a static subroutine is not supported: static formals are not yet statically "
+                              "allocated");
             }
             box_formal_capture(*fa, b, l);
         }
@@ -524,8 +525,9 @@ void Lowerer::box_formal_capture(const FormalArgumentSymbol& fa, hir::Builder& b
 // lose the writes; it needs a by-reference capture ABI (issue #141). Raised where the
 // fork's join kind is not in scope, so the wording names the construct, not a kind.
 void Lowerer::refuse_ref_capture(const FormalArgumentSymbol& fa) {
-    unsupported("a fork child that reads the enclosing subroutine's ref argument '" + std::string(fa.name) +
-                "' is not supported");
+    unsupported(E(248),
+                "a fork child that reads the enclosing subroutine's ref argument '" + std::string(fa.name) +
+                  "' is not supported");
 }
 
 // Copy each boxed `output` / `inout` formal back into the frame Local the backend's
@@ -849,10 +851,12 @@ void Lowerer::build_dpi_import(const SubroutineSymbol& sub, ir::FunctionId id) {
         if (!c.has_value() || *c == ir::DpiCType::BitVec || *c == ir::DpiCType::LogicVec) {
             // An enumeration over a small type is legal and not marshalled yet.
             if (is_dpi_result_type(sub.getReturnType())) {
-                unsupported("DPI return type is not a supported scalar type (an enumeration result is not "
+                unsupported(E(249),
+                            "DPI return type is not a supported scalar type (an enumeration result is not "
                             "marshalled)");
             }
-            illegal("DPI return type is not a supported scalar type: an imported function result is restricted to "
+            illegal(E(250),
+                    "DPI return type is not a supported scalar type: an imported function result is restricted to "
                     "small values (LRM 35.5.5)");
         }
         ret_ct = *c;
@@ -866,7 +870,8 @@ void Lowerer::build_dpi_import(const SubroutineSymbol& sub, ir::FunctionId id) {
     for (const FormalArgumentSymbol* fa : sub.getArguments()) {
         if (fa->direction == slang::ast::ArgumentDirection::Ref) {
             // slang rejects this itself (DPIRefArg).
-            illegal("a DPI import argument cannot be `ref` (LRM 35.5.4: \"The qualifier ref cannot be used in "
+            illegal(E(251),
+                    "a DPI import argument cannot be `ref` (LRM 35.5.4: \"The qualifier ref cannot be used in "
                     "import declarations.\")");
         }
         // Open array (LRM 35.5.6.2): an unsized `[]` formal arrives as an
@@ -883,7 +888,8 @@ void Lowerer::build_dpi_import(const SubroutineSymbol& sub, ir::FunctionId id) {
         const auto c = dpi_ctype(fa->getType());
         if (!c.has_value()) {
             // multi-dim open array / unpacked aggregate — deferred.
-            unsupported("DPI argument type is not supported (scalar, packed vector, "
+            unsupported(E(252),
+                        "DPI argument type is not supported (scalar, packed vector, "
                         "chandle, string, 1-D open array only; not "
                         "multi-dim-open-array/unpacked)");
         }
@@ -891,7 +897,7 @@ void Lowerer::build_dpi_import(const SubroutineSymbol& sub, ir::FunctionId id) {
             // TODO: output / inout string. The C writes an unbounded NUL-
             // terminated char* back and DPI gives no size contract, so there is
             // no safe fixed buffer.
-            unsupported("DPI output/inout string arguments are not supported");
+            unsupported(E(253), "DPI output/inout string arguments are not supported");
         }
         // input / output / inout: the direction drives the C ABI (by value vs
         // by pointer) in declare_dpi_import / lower_dpi_call. build_call_args
@@ -963,7 +969,7 @@ void Lowerer::build_dpi_open_array_arg(const slang::ast::DPIOpenArrayType& oa,
     if (elem.isUnpackedArray() || elem.getCanonicalType().as_if<slang::ast::DPIOpenArrayType>()) {
         // TODO: multi-dimensional open array (element itself an array). Deferred —
         // the descriptor + marshal are 1-D only.
-        unsupported("DPI multi-dimensional open-array arguments are not supported");
+        unsupported(E(254), "DPI multi-dimensional open-array arguments are not supported");
     }
     const auto ec = dpi_ctype(elem);
     // V1 elements: the named integers (Byte/Shortint/Int/Longint — zero-copy,
@@ -974,7 +980,8 @@ void Lowerer::build_dpi_open_array_arg(const slang::ast::DPIOpenArrayType& oa,
                     (*ec == ir::DpiCType::Byte || *ec == ir::DpiCType::Shortint || *ec == ir::DpiCType::Int ||
                      *ec == ir::DpiCType::Longint || *ec == ir::DpiCType::BitVec || *ec == ir::DpiCType::LogicVec);
     if (!ok) {
-        unsupported("DPI open-array element type is not supported (byte/shortint/int/"
+        unsupported(E(255),
+                    "DPI open-array element type is not supported (byte/shortint/int/"
                     "longint or packed bit/logic vector only)");
     }
     // Any element width is supported: <= 64 bits marshals through the
@@ -1100,10 +1107,12 @@ void Lowerer::collect_dpi_exports(const slang::ast::Compilation& comp, bool coll
                 // A string return is deferred (the returned char* would dangle past
                 // the thunk).
                 if (is_dpi_result_type(sub.getReturnType())) {
-                    unsupported("DPI export return type is not supported "
+                    unsupported(E(256),
+                                "DPI export return type is not supported "
                                 "(scalar/chandle/real; string return is deferred)");
                 }
-                illegal("DPI export return type is not a small value, to which a function result is restricted "
+                illegal(E(257),
+                        "DPI export return type is not a small value, to which a function result is restricted "
                         "(LRM 35.5.5)");
             }
             ret_ct = *c;
@@ -1114,33 +1123,35 @@ void Lowerer::collect_dpi_exports(const slang::ast::Compilation& comp, bool coll
             if (fa->direction == slang::ast::ArgumentDirection::Ref) {
                 // TODO: LRM 35.5.4 forbids `ref` in import declarations and says
                 // nothing about an exported subroutine's formals.
-                unsupported("a DPI export argument cannot be `ref` (LRM 35.5.6)");
+                unsupported(E(258), "a DPI export argument cannot be `ref` (LRM 35.5.6)");
             }
             const auto c = dpi_ctype(fa->getType());
             if (!c.has_value()) {
                 if (is_dpi_aggregate_type(fa->getType())) {
-                    unsupported("DPI export argument type is not supported (unpacked aggregate)");
+                    unsupported(E(259), "DPI export argument type is not supported (unpacked aggregate)");
                 }
-                illegal("DPI export argument type is not a permitted DPI formal type (LRM 35.5.6; an exported "
+                illegal(E(260),
+                        "DPI export argument type is not a permitted DPI formal type (LRM 35.5.6; an exported "
                         "function cannot have open array or dynamic array formals, LRM 35.5.6.1)");
             }
             if (*c == ir::DpiCType::String && fa->direction != slang::ast::ArgumentDirection::In) {
                 // TODO: output / inout string (unbounded C-written char*).
-                unsupported("DPI export output/inout string arguments are not supported");
+                unsupported(E(253), "DPI export output/inout string arguments are not supported");
             }
             arg_cts.push_back(*c);
             arg_dirs.push_back(to_arg_dir(fa->direction));
         }
         if (!in_scope.emplace(d.cid, sub.getParentScope()).second) {
-            illegal("DPI export c_identifier '" + d.cid + "' is exported twice from one scope (LRM 35.4)");
+            illegal(E(261), "DPI export c_identifier '" + d.cid + "' is exported twice from one scope (LRM 35.4)");
         }
         if (const auto it = first_of.find(d.cid); it != first_of.end()) {
             const ir::DpiExport& first = module_.dpi_exports[it->second];
             if (first.is_task != is_task || first.ret_ctype != ret_ct || first.arg_ctypes != arg_cts ||
                 first.arg_dirs != arg_dirs) {
-                illegal("DPI exports of c_identifier '" + d.cid +
-                        "' differ in C signature (LRM 35.5.4: all declarations of one c_identifier have "
-                        "exactly the same type signature)");
+                illegal(E(262),
+                        "DPI exports of c_identifier '" + d.cid +
+                          "' differ in C signature (LRM 35.5.4: all declarations of one c_identifier have "
+                          "exactly the same type signature)");
             }
         }
         // function_id force-lowers the SV subroutine: a task takes build_task,
@@ -1183,10 +1194,11 @@ uint32_t Lowerer::vif_method(const CallExpression& call, const SubroutineSymbol&
     // would be run on (vif_member_signal refuses a member of one for the same reason).
     if (const slang::ast::InstanceBodySymbol* named = vif_named_body(*call.thisClass());
         named != nullptr && !named->hasSameType(body)) {
-        unsupported("a call of '" + std::string(sub.name) +
-                    "' through a virtual interface is not supported: it is a subroutine of interface '" +
-                    std::string(body.getDefinition().name) + "' instantiated inside '" +
-                    std::string(named->getDefinition().name) + "', a separate instance the handle does not name");
+        unsupported(E(176),
+                    "a call of '" + std::string(sub.name) +
+                      "' through a virtual interface is not supported: it is a subroutine of interface '" +
+                      std::string(body.getDefinition().name) + "' instantiated inside '" +
+                      std::string(named->getDefinition().name) + "', a separate instance the handle does not name");
     }
     std::vector<uint32_t> path = member_ordinal_path(sub, body);
     for (uint32_t m = 0; m < vif_defs_->methods.size(); ++m) {
@@ -1308,8 +1320,9 @@ ir::FunctionId Lowerer::function_id(const SubroutineSymbol& sub) {
     // TODO: share these too (`$unit` code calling `top.f()`, a method of another
     // top's class).
     if (const InstanceSymbol* owner = owning_top(sub); owner != nullptr && owner != top_inst_) {
-        unsupported("a call of '" + std::string(sub.name) + "' in top-level module '" + std::string(owner->name) +
-                    "' from outside that module is not supported here");
+        unsupported(E(263),
+                    "a call of '" + std::string(sub.name) + "' in top-level module '" + std::string(owner->name) +
+                      "' from outside that module is not supported here");
     }
     // No per-formal type guard here: every storage class now passes in every
     // direction. `ref` aliases the actual's live storage through a fat pointer
@@ -1363,8 +1376,9 @@ ir::FunctionId Lowerer::foreign_function_id(const SubroutineSymbol& sub, Foreign
     if (!fn.reserved) {
         if (!owner && sub.getReturnType().getCanonicalType().isClass()) {
             // TODO: the reserved type is this Lowerer's class Ref, the body's is the owner's.
-            unsupported("a call of '" + std::string(sub.name) +
-                        "' in a later top-level module, which returns a class handle, is not supported");
+            unsupported(E(263),
+                        "a call of '" + std::string(sub.name) +
+                          "' in a later top-level module, which returns a class handle, is not supported");
         }
         fn.id       = module_.reserve_function(subroutine_return_type(sub));
         fn.reserved = true;
@@ -1558,7 +1572,7 @@ void Lowerer::emit_unsupported_body_stub(const SubroutineSymbol& sub,
     const ir::SourceLoc el     = to_source_loc(sub.location);
     const std::string   banner = banner_at(sub.location);
     // The report's text is a format string, and a message may name a specifier.
-    std::string text = e.message + " [" + std::string(error_tag(e.reason)) + "]";
+    std::string text = e.message + " [" + e.code.str() + "]";
     for (size_t at = text.find('%'); at != std::string::npos; at = text.find('%', at + 2)) {
         text.insert(at, 1, '%');
     }
@@ -1847,6 +1861,7 @@ ir::FunctionId Lowerer::build_deferred_body(std::span<const Expression* const> a
         if (fd_arg) {
             if (args.empty()) {
                 illegal(
+                  E(264),
                   "$fstrobe / $fmonitor requires a file-descriptor argument (LRM 21.3.2: \"The first argument shall be "
                   "either a multichannel descriptor or a file descriptor\")");
             }
@@ -2166,7 +2181,7 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
 // become a `call`. Returns the result value, or nullopt for a void function.
 std::optional<ir::Operand> Lowerer::lower_user_call(const CallExpression& call, hir::Builder& b) {
     if (call.subroutine.index() != 0) {
-        unsupported("system call used where a user subroutine was expected");
+        unsupported(E(265), "system call used where a user subroutine was expected");
     }
     const SubroutineSymbol& sub = called_subroutine(call);
     if (is_process_method(sub)) {
@@ -2393,7 +2408,7 @@ std::optional<ir::Index> Lowerer::resolve_method_this(const CallExpression&   ca
     }
     const std::optional<ThisObject> object = current_object(b, loc(call));
     if (!object) {
-        unsupported("class method call without an object handle is not supported");
+        unsupported(E(266), "class method call without an object handle is not supported");
     }
     return object->handle;
 }
@@ -2439,7 +2454,7 @@ std::optional<Lowerer::ThisObject> Lowerer::default_arg_recv(const SubroutineSym
 std::pair<ir::Index, const slang::ast::ClassType*> Lowerer::implicit_this(hir::Builder& b, ir::SourceLoc l) {
     const std::optional<ThisObject> object = current_object(b, l);
     if (!object) {
-        unsupported("a randomization method call outside a class method needs an object handle");
+        unsupported(E(267), "a randomization method call outside a class method needs an object handle");
     }
     return { object->handle, class_of_ref(object->cls) };
 }
@@ -2499,13 +2514,14 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 // TODO: #976. The formal takes the type of the cast, whose value no path here
                 // builds for every pair of array types.
                 cur_range_ = src.sourceRange;
-                unsupported("a cast as a DPI open-array actual is not supported (#976)");
+                unsupported(E(268), "a cast as a DPI open-array actual is not supported (#976)");
             }
             // An inout takes its size from the actual on the way in, so only `output`
             // is an output direction mode here.
             if (dir == slang::ast::ArgumentDirection::Out && (is_dyn_array(src) || is_queue(src))) {
                 cur_range_ = src.sourceRange;
-                illegal("a dynamic array or queue cannot be passed to an `output` DPI open-array formal (LRM 7.7: "
+                illegal(E(269),
+                        "a dynamic array or queue cannot be passed to an `output` DPI open-array formal (LRM 7.7: "
                         "\"A dynamic array or queue shall not be passed as an actual argument if the DPI formal "
                         "argument has unsized dimensions and an output direction mode.\")");
             }
@@ -2514,7 +2530,8 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 // TODO: #583. C is given the actual's range (LRM 35.6.1.1). The type of
                 // `a[i +: n]` does not have it where `i` is a variable or `a` is dynamic.
                 cur_range_ = src.sourceRange;
-                unsupported("an indexed slice of a dynamic array, or one with a run-time base, is not "
+                unsupported(E(270),
+                            "an indexed slice of a dynamic array, or one with a run-time base, is not "
                             "supported as a DPI open-array actual (#583)");
             }
             formal_ty = src.type;
@@ -2554,6 +2571,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 // the actual from it after the call.
                 if (dir != slang::ast::ArgumentDirection::Out) {
                     throw LowerError{ ErrorReason::Unsupported,
+                                      E(80),
                                       std::string(kMixedArrayArgument),
                                       to_source_span(src.sourceRange) };
                 }
@@ -2576,7 +2594,8 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                     // cannot decompose into a copy-back home.
                     // TODO: an aggregate-typed streaming lvalue actual
                     // (LRM 11.4.14.3).
-                    unsupported(flat ? "whole-array argument must be a variable or slice"
+                    unsupported(E(271),
+                                flat ? "whole-array argument must be a variable or slice"
                                      : "aggregate argument must be a variable");
                 }
                 args.push_back(agg_input_actual(src, pty, b, l));
@@ -2636,6 +2655,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                 // way round.
                 if (dir != slang::ast::ArgumentDirection::In) {
                     throw LowerError{ ErrorReason::Unsupported,
+                                      E(80),
                                       std::string(kMixedArrayArgument),
                                       to_source_span(src.sourceRange) };
                 }
@@ -2696,7 +2716,7 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             // temp would carry the FORMAL's type and both hops would need a
             // conversion -- StrFromPacked in, StrToPacked back -- which neither
             // `coerce` (a plane resize) nor a plain `assign` performs.
-            illegal("an output/inout string argument requires a string actual (LRM 6.16)");
+            illegal(E(272), "an output/inout string argument requires a string actual (LRM 6.16)");
         }
         const ir::Place temp = make_arg_temp(pty, b, l);
         if (dir == slang::ast::ArgumentDirection::InOut) {
@@ -2789,7 +2809,7 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
         // (agg_return_operand hits the same wall), so staging it here would
         // only move the failure later. A flat array's slice never arrives:
         // it is an lvalue shape at the call site.
-        unsupported("a slice of a struct-bearing array argument is not supported");
+        unsupported(E(273), "a slice of a struct-bearing array argument is not supported");
     }
     const ir::Place temp = make_canonical_agg_temp(pty, b, l);
     emit_agg_store(temp, pty, src, b, l);
@@ -3031,11 +3051,13 @@ ir::Place Lowerer::lower_ref_actual(const Expression& actual, hir::Builder& b) {
                             (a->kind == ExpressionKind::MemberAccess &&
                              a->as<slang::ast::MemberAccessExpression>().value().type->isIntegral());
         if (select) {
-            illegal("ref argument actual must be a whole variable, element, member or "
+            illegal(E(274),
+                    "ref argument actual must be a whole variable, element, member or "
                     "class property, not a bit or part select (LRM 13.5.2: \"Only the following shall be legal "
                     "to pass by reference\")");
         }
-        unsupported("ref argument actual of this form is not supported (only a variable, element, unpacked "
+        unsupported(E(275),
+                    "ref argument actual of this form is not supported (only a variable, element, unpacked "
                     "struct member or class property)");
     }
     return lower_lvalue(*a, b, Access::Write);

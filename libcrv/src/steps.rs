@@ -3,9 +3,10 @@
 //! Drawing the values of the groups of a component (18.5.9).
 
 use crate::budget::Budget;
-use crate::model::{Expr, Model, Node};
+use crate::model::Model;
 use crate::plan::Plan;
-use crate::prepare::Ready;
+use crate::plan::split::Split;
+use crate::prepare::{GroupPlan, Ready};
 use crate::random::Choose;
 
 /// How drawing a group ended.
@@ -35,7 +36,10 @@ impl<C: Choose> Drawing<'_, C> {
         // The solutions are the combinations of one solution of each group, so
         // drawing each group on its own keeps the distribution.
         for plan in &open.groups {
-            let drawn = self.planned(plan);
+            let drawn = match plan {
+                GroupPlan::Plain(plan) => self.planned(plan),
+                GroupPlan::Split(split) => self.split_draw(split),
+            };
             if drawn != Drawn::Done {
                 return drawn;
             }
@@ -56,21 +60,26 @@ impl<C: Choose> Drawing<'_, C> {
                 return Drawn::OutOfWork;
             }
         }
-        self.take(plan);
+        plan.write(self.model, self.buffer, self.solution);
         Drawn::Done
     }
 
-    /// Writes into the solution the values that a try of `plan` drew.
-    fn take(&mut self, plan: &Plan) {
-        for (&variable, value) in plan.variables().iter().zip(plan.values(self.buffer)) {
-            self.solution[number(self.model, variable)] = value;
+    /// The draw of one group with its split.
+    fn split_draw(&mut self, split: &Split) -> Drawn {
+        loop {
+            let found = split.attempt(
+                self.model,
+                self.buffer,
+                &mut self.choose,
+                self.solution,
+                &mut self.work,
+            );
+            if found.is_ok() {
+                return Drawn::Done;
+            }
+            if self.work.is_spent() {
+                return Drawn::OutOfWork;
+            }
         }
     }
-}
-
-fn number(model: &Model, variable: Expr) -> usize {
-    let Node::Variable(number) = *model.node(variable) else {
-        unreachable!("a group holds variables");
-    };
-    number
 }

@@ -6,9 +6,11 @@
 use crate::reference::settle;
 use crate::settle::Open;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use super::*;
 use crate::model::{Expr, Model, ModelBuilder, Node};
+use crate::plan::split::tests::many_ranges;
 use crate::reference::{
     Answer, Problem, SplitMix64, answer, combinations, evaluate_all, for_seeds, group_solutions,
     operands, require, variable_number,
@@ -572,10 +574,11 @@ fn check_groups(model: &Model, narrowed: &Narrowed, description: &str) {
     assert_eq!(narrowed.groups(model), fresh.groups(model), "{description}");
 }
 
-/// The groups after more requirements are those found without what propagation has
-/// recorded.
+/// Narrowing by more requirements looks only at what has changed. That is enough: a
+/// pass over every expression afterwards, which the first narrowing makes, changes
+/// nothing, and the groups are those found without what propagation has recorded.
 #[test]
-fn groups_after_requirements_are_those_of_a_fresh_look() {
+fn a_narrowing_of_what_changed_is_that_of_everything() {
     let mut required = 0;
     for seed in 0..1000 {
         let problem = Problem::generate(seed);
@@ -616,8 +619,74 @@ fn groups_after_requirements_are_those_of_a_fresh_look() {
                 }
                 required += 1;
                 check_groups(model, &narrowed, &problem.description);
+                let mut again = narrowed.clone();
+                let mut queue = Queue::new(again.domains.len());
+                assert!(
+                    again.evaluate_decided(model, &mut queue, true).is_some(),
+                    "{}",
+                    problem.description
+                );
+                assert_eq!(again.domains, narrowed.domains, "{}", problem.description);
             }
         }
     }
     assert!(required > 1000, "{required}");
+}
+
+/// Narrowing a variable's set further, again and again: every domain is within the one
+/// before, and every group within a group of before, with sets of more ranges than a
+/// set keeps, where rules are not monotone.
+#[test]
+fn boxes_of_sets_of_many_ranges_stay_within_their_parents() {
+    let shrunk = AtomicUsize::new(0);
+    for_seeds(0..200, |seed| {
+        let model = many_ranges(seed);
+        let Some(root) = narrow_random(&model) else {
+            return;
+        };
+        let mut random = SplitMix64(seed);
+        let mut state = root.clone();
+        for _ in 0..100 {
+            let groups = state.groups(&model);
+            let variables: Vec<Expr> = groups.iter().flat_map(|g| &g.variables).copied().collect();
+            if variables.is_empty() {
+                state = root.clone();
+                continue;
+            }
+            let variable = variables[(random.next() % variables.len() as u64) as usize];
+            let set = &state.domain(variable).values;
+            let (low, high) = (set.min().expect("a value"), set.max().expect("a value"));
+            let middle = low + (high - low) / 2;
+            let (low, high) = match random.next() % 2 {
+                0 => (low, middle),
+                _ => (middle + 1, high),
+            };
+            let width = model.width(variable);
+            let half = Domain::defined(set.intersect(&Set::range(width, low, high)));
+            let mut next = state.clone();
+            if next
+                .require(&model, variable, &half, &mut Budget::default())
+                .is_none()
+            {
+                state = root.clone();
+                continue;
+            }
+            for (child, parent) in next.domains.iter().zip(&state.domains) {
+                assert!(child.is_subset(parent), "seed {seed}: {child:?} {parent:?}");
+            }
+            for group in next.groups(&model) {
+                let within = |parent: &Group| {
+                    let has = |v: &Expr| parent.variables.contains(v);
+                    group.variables.iter().all(has)
+                };
+                assert!(
+                    groups.iter().any(within),
+                    "seed {seed}: {group:?} of {groups:?}"
+                );
+            }
+            shrunk.fetch_add(1, Relaxed);
+            state = next;
+        }
+    });
+    assert!(shrunk.into_inner() > 1000);
 }

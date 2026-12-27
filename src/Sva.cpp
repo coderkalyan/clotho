@@ -117,10 +117,11 @@ public:
     }
 
     // Record a failure once; the first one wins so the innermost cause survives.
-    std::nullopt_t reject(ErrorReason reason, std::string message, const AssertionExpr* blame) {
+    std::nullopt_t reject(Code code, ErrorReason reason, std::string message, const AssertionExpr* blame) {
         if (out_.error.empty()) {
             out_.error  = std::move(message);
             out_.reason = reason;
+            out_.code   = code;
             out_.blame  = blame;
         }
         return std::nullopt;
@@ -129,7 +130,8 @@ public:
     // libsva's allocator said no. The design is too large for the memory the
     // build had, which is a limit of the tool rather than a fault of the source.
     std::nullopt_t out_of_memory(std::string_view what, const AssertionExpr* blame) {
-        return reject(ErrorReason::Unsupported, "out of memory building an assertion " + std::string(what), blame);
+        return reject(
+          E(383), ErrorReason::Unsupported, "out of memory building an assertion " + std::string(what), blame);
     }
 
     // Whether a sequence has a match of at least one cycle. Shape alone decides (F.5.2), so
@@ -142,7 +144,8 @@ public:
     // LRM 16.12.22: a sequence used as a property, or as an antecedent, has a match. A
     // followed-by's left operand is an antecedent too, since 16.12.9 defines it by `|->`.
     std::nullopt_t reject_degenerate(const AssertionExpr& blame) {
-        return reject(ErrorReason::Illegal,
+        return reject(E(384),
+                      ErrorReason::Illegal,
                       "a sequence that can never match cannot be used as a property or an "
                       "antecedent (LRM 16.12.22)",
                       &blame);
@@ -241,7 +244,8 @@ public:
                     // TODO: local variables and match items (LRM 16.10) -- the
                     // assignments would have to run on a match, and libsva's
                     // automaton carries no per-attempt data.
-                    return reject(ErrorReason::Unsupported, "sequence match items are not supported yet", &expr);
+                    return reject(
+                      E(385), ErrorReason::Unsupported, "sequence match items are not supported yet", &expr);
                 }
                 const auto seq = sequence(with.expr);
                 if (!seq) {
@@ -256,7 +260,8 @@ public:
                 const auto& wrapper = expr.as<slang::ast::ClockingAssertionExpr>();
                 if (!is_assertion_clock(wrapper)) {
                     // TODO: multiclock sequences (LRM 16.13).
-                    return reject(ErrorReason::Unsupported, "multiclock sequences are not supported yet", &expr);
+                    return reject(
+                      E(386), ErrorReason::Unsupported, "multiclock sequences are not supported yet", &expr);
                 }
                 return sequence(wrapper.expr);
             }
@@ -296,7 +301,8 @@ public:
                         // of 16.12 does not admit that, and slang refuses it first
                         // (diag::PropExprInSequence, AssertionExpr::requireSequence),
                         // so this is reached only if that check let one through.
-                        return reject(ErrorReason::Internal,
+                        return reject(internal_error_code,
+                                      ErrorReason::Internal,
                                       "internal: a property operator reached a position that "
                                       "requires a sequence (LRM 16.9 lists the sequence operators)",
                                       &expr);
@@ -326,7 +332,8 @@ public:
                     // TODO: local variables and match items (LRM 16.10) -- the
                     // assignments would have to run on a match, and libsva's
                     // automaton carries no per-attempt data.
-                    return reject(ErrorReason::Unsupported, "sequence match items are not supported yet", &expr);
+                    return reject(
+                      E(385), ErrorReason::Unsupported, "sequence match items are not supported yet", &expr);
                 }
                 const auto seq = sequence(first.seq);
                 if (!seq) {
@@ -344,7 +351,8 @@ public:
                 // it rather than a misleading complaint about memory.
                 const sva_status status = sva_seq_first_match(ir_, *seq, &node);
                 if (status == SVA_ERROR_STATE_LIMIT) {
-                    return reject(ErrorReason::Unsupported,
+                    return reject(E(387),
+                                  ErrorReason::Unsupported,
                                   "`first_match` needs more automaton states than the "
                                   "limit allows, because it determinises its operand",
                                   &expr);
@@ -363,7 +371,8 @@ public:
                 // the Binary arm above, the grammar does not admit one, and slang
                 // refuses it first (diag::PropExprInSequence), so this is reached
                 // only if that check let one through.
-                return reject(ErrorReason::Internal,
+                return reject(internal_error_code,
+                              ErrorReason::Internal,
                               "internal: a property operator reached a position that "
                               "requires a sequence (LRM 16.9 lists the sequence operators)",
                               &expr);
@@ -388,7 +397,8 @@ public:
                                  ? &binary.left.as<slang::ast::SimpleAssertionExpr>()
                                  : nullptr;
         if (simple == nullptr || simple->repetition || as_instance(simple->expr) != nullptr) {
-            return reject(ErrorReason::Internal,
+            return reject(internal_error_code,
+                          ErrorReason::Internal,
                           "internal: the left operand of `throughout` is not a boolean "
                           "expression (LRM 16.9.9 requires one)",
                           &blame);
@@ -422,8 +432,10 @@ public:
             const uint32_t lo = element.delay.min;
             const uint32_t hi = element.delay.max ? *element.delay.max : SVA_UNBOUNDED;
             if (lo > hi) {
-                return reject(
-                  ErrorReason::Internal, "internal: a delay range's lower bound exceeds its upper bound", &blame);
+                return reject(internal_error_code,
+                              ErrorReason::Internal,
+                              "internal: a delay range's lower bound exceeds its upper bound",
+                              &blame);
             }
             if (!acc) {
                 if (lo == 0 && hi == 0) {
@@ -446,7 +458,10 @@ public:
             acc = node;
         }
         if (!acc) {
-            return reject(ErrorReason::Internal, "internal: a sequence concatenation with no elements", &blame);
+            return reject(internal_error_code,
+                          ErrorReason::Internal,
+                          "internal: a sequence concatenation with no elements",
+                          &blame);
         }
         return acc;
     }
@@ -479,14 +494,17 @@ public:
             // not of the repetition. slang agrees -- checkNondegeneracy() reports
             // AdmitsEmpty -- and refuses the shapes the LRM itself bans, so what
             // reaches here is a legal one clotho cannot yet expand.
-            return reject(ErrorReason::Unsupported,
+            return reject(E(388),
+                          ErrorReason::Unsupported,
                           "a repetition with a zero lower bound admits the empty "
                           "sequence, which is not supported yet",
                           &blame);
         }
         if (lo > hi) {
-            return reject(
-              ErrorReason::Internal, "internal: a repetition range's lower bound exceeds its upper bound", &blame);
+            return reject(internal_error_code,
+                          ErrorReason::Internal,
+                          "internal: a repetition range's lower bound exceeds its upper bound",
+                          &blame);
         }
         if (kind != SVA_REPEAT_CONSECUTIVE && !operand_is_boolean) {
             // Goto and non-consecutive repetition are defined by the cycles in
@@ -494,8 +512,10 @@ public:
             // "not necessarily back to back" has no reading for an operand whose
             // own matches can overlap. The grammar of LRM 16.9.2 gives a sequence
             // consecutive repetition alone, and slang refuses the others first.
-            return reject(
-              ErrorReason::Internal, "internal: goto or non-consecutive repetition over a compound sequence", &blame);
+            return reject(internal_error_code,
+                          ErrorReason::Internal,
+                          "internal: goto or non-consecutive repetition over a compound sequence",
+                          &blame);
         }
         sva_node node = 0;
         if (sva_seq_repeat(ir_, kind, operand, lo, hi, &node) != SVA_OK) {
@@ -559,13 +579,16 @@ public:
             // TODO: local variables in a sequence or property (LRM 16.10) --
             // every attempt in flight would carry its own copy, and libsva's
             // automaton is a plain state set with no data to attach one to.
-            reject(ErrorReason::Unsupported, "local variables in a sequence or property are not supported yet", &blame);
+            reject(E(389),
+                   ErrorReason::Unsupported,
+                   "local variables in a sequence or property are not supported yet",
+                   &blame);
             return false;
         }
         if (inst.isRecursiveProperty) {
             // TODO: recursive properties (LRM 16.12.4) -- an unbounded unrolling
             // that no finite automaton represents.
-            reject(ErrorReason::Unsupported, "a recursive property is not supported yet", &blame);
+            reject(E(390), ErrorReason::Unsupported, "a recursive property is not supported yet", &blame);
             return false;
         }
         return true;
@@ -648,7 +671,8 @@ public:
                 const auto& wrapper = expr.as<slang::ast::ClockingAssertionExpr>();
                 if (!is_assertion_clock(wrapper)) {
                     // TODO: multiclock properties (LRM 16.13).
-                    return reject(ErrorReason::Unsupported, "multiclock sequences are not supported yet", &expr);
+                    return reject(
+                      E(386), ErrorReason::Unsupported, "multiclock sequences are not supported yet", &expr);
                 }
                 return property(wrapper.expr, strength);
             }
@@ -666,7 +690,8 @@ public:
                     // property whose own body only instantiates another, so this
                     // is not a mere backstop. Absorbing one would reset an operand
                     // the user scoped it to, or the whole assertion the user did not.
-                    return reject(ErrorReason::Illegal,
+                    return reject(E(37),
+                                  ErrorReason::Illegal,
                                   "only one `disable iff` is allowed, at the top of the assertion or "
                                   "of the named property it instantiates: nesting them is illegal "
                                   "(LRM 16.12), and so is a property with a `disable iff` used as an "
@@ -1053,8 +1078,10 @@ public:
         // reason instead: reject() keeps the first message, and the innermost
         // cause is the useful one.
         if (carries_trigger(binary.right)) {
-            return reject(
-              ErrorReason::Unsupported, "the consequent of an implication is itself an implication", &binary.right);
+            return reject(E(391),
+                          ErrorReason::Unsupported,
+                          "the consequent of an implication is itself an implication",
+                          &binary.right);
         }
         sva_node node = 0;
         const sva_implication kind =
@@ -1089,7 +1116,8 @@ public:
         // (SVA_ERROR_UNSUPPORTED_CONSEQUENT); this is here so the message names
         // `not` rather than something further in.
         if (carries_trigger(unary.expr)) {
-            return reject(ErrorReason::Unsupported,
+            return reject(E(391),
+                          ErrorReason::Unsupported,
                           "the operand of the `not` property operator is an implication, "
                           "which raises an obligation of its own, and a monitor has only "
                           "one trigger",
@@ -1103,7 +1131,8 @@ public:
         // complement: that reading was tried and a differential test disproved it, and
         // it turns every `accept_on` discharge silently into a failure.
         if (carries_abort(unary.expr)) {
-            return reject(ErrorReason::Unsupported,
+            return reject(E(392),
+                          ErrorReason::Unsupported,
                           "an `accept_on` / `reject_on` sits below the `not` property "
                           "operator, whose complement leaves the abort unarmed in the "
                           "very cycle it exists to fire in, so move the abort above the "
@@ -1148,14 +1177,16 @@ public:
             hi = SVA_UNBOUNDED;
         }
         if (hi == SVA_UNBOUNDED && !unbounded_shift_exists(unary.op)) {
-            return reject(ErrorReason::Illegal, unbounded_refusal(conjunctive), &blame);
+            return reject(E(393), ErrorReason::Illegal, unbounded_refusal(conjunctive), &blame);
         }
         if (lo > hi) {
             // slang refuses an inverted range itself (diag::SeqRangeMinMax);
             // sva_prop_shift asserts on one rather than reporting it, so this is
             // the backstop.
-            return reject(
-              ErrorReason::Internal, "internal: a property range's lower bound exceeds its upper bound", &blame);
+            return reject(internal_error_code,
+                          ErrorReason::Internal,
+                          "internal: a property range's lower bound exceeds its upper bound",
+                          &blame);
         }
 
         const auto operand = property(unary.expr, *inner);
@@ -1170,7 +1201,8 @@ public:
         // single trigger says that (Glushkov.zig lowerPropShift). Checked after
         // lowering, so a deeper failure in the operand reports itself first.
         if (lo != hi && !conjunctive && carries_trigger(unary.expr)) {
-            return reject(ErrorReason::Unsupported,
+            return reject(E(391),
+                          ErrorReason::Unsupported,
                           "`eventually [m:n]` over an implication is not supported: it is a "
                           "disjunction of implications, each holding vacuously on its own, "
                           "which one trigger cannot express",
@@ -1229,7 +1261,8 @@ public:
         // block and a trigger of its own has nowhere to go. Checked after lowering,
         // so a deeper failure in the consequent reports itself first.
         if (carries_trigger(binary.right)) {
-            return reject(ErrorReason::Unsupported,
+            return reject(E(391),
+                          ErrorReason::Unsupported,
                           "the consequent of a followed-by is an implication, which raises an "
                           "obligation of its own, and a monitor has only one trigger",
                           &binary.right);
@@ -1314,7 +1347,8 @@ public:
         // operand reports itself first.
         for (const AssertionExpr* side : { &binary.left, &binary.right }) {
             if (carries_trigger(*side)) {
-                return reject(ErrorReason::Unsupported,
+                return reject(E(391),
+                              ErrorReason::Unsupported,
                               "an operand of the property `" + std::string(name) +
                                 "` operator is an implication, which raises an obligation of "
                                 "its own, and a monitor has only one trigger",
@@ -1324,7 +1358,8 @@ public:
         const sva_strength left = strength_of(binary.left, strength);
         const sva_strength right = strength_of(binary.right, strength);
         if (binary.op == BinaryAssertionOperator::Iff) {
-            return reject(ErrorReason::Unsupported,
+            return reject(E(394),
+                          ErrorReason::Unsupported,
                           "the property `iff` operator has no single end-of-trace "
                           "disposition for any pair of operand strengths, because it "
                           "obliges each operand both ways at once, and a monitor carries "
@@ -1333,7 +1368,8 @@ public:
         }
         const bool want_same = binary.op != BinaryAssertionOperator::Implies;
         if ((left == right) != want_same) {
-            return reject(ErrorReason::Unsupported,
+            return reject(E(394),
+                          ErrorReason::Unsupported,
                           "the two operands of the property `" + std::string(name) + "` operator " +
                             (want_same ? "have different strength"
                                        : "have the same strength, and `implies` "
@@ -1390,7 +1426,7 @@ public:
         // reports itself first.
         for (const AssertionExpr* side : { &binary.left, &binary.right }) {
             if (carries_trigger(*side)) {
-                return reject(ErrorReason::Unsupported, mode_mix_message(), side);
+                return reject(E(395), ErrorReason::Unsupported, mode_mix_message(), side);
             }
         }
         sva_node node = 0;
@@ -1495,7 +1531,8 @@ public:
         // a trigger of its own has nowhere to go. After lowering, so a deeper
         // failure in the arm reports itself first.
         if (carries_trigger(arm)) {
-            return reject(ErrorReason::Unsupported,
+            return reject(E(391),
+                          ErrorReason::Unsupported,
                           "a branch of an `if` or `case` property is an implication, which "
                           "raises an obligation of its own, and a monitor has only one trigger",
                           &arm);
@@ -1608,7 +1645,8 @@ public:
             if (!matches) {
                 // A case item with no labels is not legal SystemVerilog and slang
                 // refuses it; nothing to guard on if one ever arrived.
-                return reject(ErrorReason::Internal, "internal: a `case` property item has no labels", &blame);
+                return reject(
+                  internal_error_code, ErrorReason::Internal, "internal: a `case` property item has no labels", &blame);
             }
 
             // The first-match guard: this item's labels, and no earlier item's.
@@ -1647,11 +1685,13 @@ public:
             if (select.defaultCase == nullptr) {
                 // `case (e) endcase` with no items at all: slang refuses it
                 // (diag::CaseStatementEmpty).
-                return reject(ErrorReason::Internal, "internal: a `case` property has no items", &blame);
+                return reject(
+                  internal_error_code, ErrorReason::Internal, "internal: a `case` property has no items", &blame);
             }
             // The grammar of LRM 16.12.16 asks for one item and the `default` is one,
             // so this is legal; there is no labelled item to fold the guards from.
-            return reject(ErrorReason::Unsupported,
+            return reject(E(396),
+                          ErrorReason::Unsupported,
                           "a `case` property with a `default` item and no other item is not supported",
                           &blame);
         }
@@ -1825,13 +1865,14 @@ Result lower(const Request& request) {
     Result out;
     // Every failure below this line is libsva refusing to build or lower, which
     // records its own message and reason.
-    const auto failed = [&out](ErrorReason reason, const char* message) {
+    const auto failed = [&out](Code code, ErrorReason reason, const char* message) {
+        out.code   = code;
         out.reason = reason;
         out.error  = message;
     };
     Lowering lowering(out, request);
     if (lowering.ir() == nullptr) {
-        failed(ErrorReason::Unsupported, "out of memory building an assertion");
+        failed(E(383), ErrorReason::Unsupported, "out of memory building an assertion");
         return out;
     }
 
@@ -1852,7 +1893,7 @@ Result lower(const Request& request) {
         }
         disable = *built;
     } else if (sva_bool_const(lowering.ir(), false, &disable) != SVA_OK) {
-        failed(ErrorReason::Unsupported, "out of memory building an assertion");
+        failed(E(383), ErrorReason::Unsupported, "out of memory building an assertion");
         return out;
     }
 
@@ -1872,7 +1913,7 @@ Result lower(const Request& request) {
 
     uint32_t index = 0;
     if (sva_ir_add(lowering.ir(), &directive, &index) != SVA_OK) {
-        failed(ErrorReason::Unsupported, "out of memory building an assertion");
+        failed(E(383), ErrorReason::Unsupported, "out of memory building an assertion");
         return out;
     }
 
@@ -1895,7 +1936,8 @@ Result lower(const Request& request) {
                 // When p matches in exactly one cycle each sub-attempt resolves
                 // inside its own cycle and the set never grows, which is why the
                 // rule is a single-cycle operand rather than a bounded one.
-                failed(ErrorReason::Unsupported,
+                failed(E(397),
+                       ErrorReason::Unsupported,
                        "the operand of an unbounded `always`, or the left operand of an "
                        "`until`, must match in a single cycle. Both are universal over "
                        "cycles, so a multi-cycle operand is re-attempted every cycle and "
@@ -1906,7 +1948,8 @@ Result lower(const Request& request) {
                 // Reached when a property operator's operand raises an obligation
                 // of its own. property() pre-checks the shapes it can name --
                 // see carries_trigger -- so this is the backstop for the rest.
-                failed(ErrorReason::Unsupported,
+                failed(E(391),
+                       ErrorReason::Unsupported,
                        "an operand of this property operator is an implication, which "
                        "raises an obligation of its own, and a monitor has only one "
                        "trigger");
@@ -1916,7 +1959,8 @@ Result lower(const Request& request) {
                 // so a reachable case names `and`, `or`, `implies` or `iff` as
                 // written; this fires only if clotho's mirror of the rule and
                 // libsva's own drift apart.
-                failed(ErrorReason::Unsupported,
+                failed(E(394),
+                       ErrorReason::Unsupported,
                        "the two operands of this property operator have no single "
                        "end-of-trace disposition between them, and a monitor carries one");
                 break;
@@ -1932,7 +1976,8 @@ Result lower(const Request& request) {
                 // the complemented states tracked as a set through the product, the
                 // same accounting an abort's mask needs and for the same reason
                 // (SVA_ERROR_UNSUPPORTED_ABORT_SCOPE below).
-                failed(ErrorReason::Unsupported,
+                failed(E(398),
+                       ErrorReason::Unsupported,
                        "a `not` sits below a property operator that cannot carry a "
                        "complement -- `and`, a cycle range read conjunctively, an "
                        "`until` or a followed-by. `or` and a disjunctive range can, "
@@ -1956,7 +2001,8 @@ Result lower(const Request& request) {
                 // image would be read off, so the abort reads as unarmed exactly when it
                 // ought to fire. Lowering it would turn every such accept silently into
                 // a failure.
-                failed(ErrorReason::Unsupported,
+                failed(E(392),
+                       ErrorReason::Unsupported,
                        "an `accept_on` / `reject_on` sits below an operator that "
                        "renumbers its operand's states -- a property `and`, an "
                        "`always [m:n]` or a followed-by -- so the states the abort "
@@ -1965,19 +2011,23 @@ Result lower(const Request& request) {
                        "to fire in");
                 break;
             case SVA_ERROR_STATE_LIMIT:
-                failed(ErrorReason::Unsupported, "the assertion needs more automaton states than the limit allows");
+                failed(
+                  E(399), ErrorReason::Unsupported, "the assertion needs more automaton states than the limit allows");
                 break;
             case SVA_ERROR_DEPTH_LIMIT:
-                failed(ErrorReason::Unsupported,
+                failed(E(400),
+                       ErrorReason::Unsupported,
                        "the assertion allows more concurrent obligations than the "
                        "limit allows");
                 break;
             case SVA_ERROR_UNSUPPORTED_REPEAT_OPERAND:
                 // repeat() only hands libsva a compound operand consecutively.
-                failed(ErrorReason::Internal, "internal: goto or non-consecutive repetition over a compound sequence");
+                failed(internal_error_code,
+                       ErrorReason::Internal,
+                       "internal: goto or non-consecutive repetition over a compound sequence");
                 break;
             case SVA_ERROR_OUT_OF_MEMORY:
-                failed(ErrorReason::Unsupported, "out of memory building an assertion");
+                failed(E(383), ErrorReason::Unsupported, "out of memory building an assertion");
                 break;
             case SVA_ERROR_UNBOUNDED_ANTECEDENT:
                 // An implication whose antecedent has no bounded longest match.
@@ -1995,7 +2045,8 @@ Result lower(const Request& request) {
                 // earns the same question every time it fires. Both routes are exact
                 // rather than approximations: a bounded antecedent is countable, and an
                 // unbounded CONSEQUENT is what the counted discipline exists for.
-                failed(ErrorReason::Unsupported,
+                failed(E(348),
+                       ErrorReason::Unsupported,
                        "the antecedent of an implication has no bounded longest match "
                        "-- `a ##[1:$] b`, `b[=2]` or `b[->2]` on the left of `|->` or "
                        "`|=>` -- so the attempts whose matches end in one cycle cannot "
@@ -2022,11 +2073,12 @@ Result lower(const Request& request) {
                 // TODO: per-subtree tracking modes would lower this shape as
                 // written; explicitly out of scope for phase 3 of
                 // docs/design/sva-property-layer.md.
+                out.code   = E(395);
                 out.reason = ErrorReason::Unsupported;
                 out.error  = mode_mix_message();
                 break;
             default:
-                failed(ErrorReason::Internal, "internal: the assertion could not be lowered");
+                failed(internal_error_code, ErrorReason::Internal, "internal: the assertion could not be lowered");
                 break;
         }
         return out;
@@ -2058,7 +2110,9 @@ Result lower(const Request& request) {
                                                                  : ir::AssertionStrength::Weak;
     if (mirrored_verdict(sva_monitor_pending(monitor)) !=
         ir::verdict_at_end_of_trace(built.strength)) {
-        failed(ErrorReason::Internal, "internal: libsva's end-of-trace verdict and its strength disagree");
+        failed(internal_error_code,
+               ErrorReason::Internal,
+               "internal: libsva's end-of-trace verdict and its strength disagree");
         return out;
     }
     built.depth = sva_monitor_depth(monitor);
@@ -2137,6 +2191,7 @@ namespace clotho::sva {
 
 Result lower(const Request&) {
     Result out;
+    out.code   = E(401);
     out.reason = ErrorReason::Unsupported;
     out.error  = "this build was configured without concurrent-assertion support "
                  "(-DCLOTHO_SVA=OFF)";

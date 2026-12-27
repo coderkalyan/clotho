@@ -28,6 +28,7 @@
 mod build;
 mod computed;
 mod direct;
+pub(crate) mod split;
 mod weight;
 
 use smallvec::{SmallVec, smallvec};
@@ -37,7 +38,7 @@ use self::computed::Computation;
 use self::direct::{Cuts, Unique};
 use self::weight::Weight;
 use crate::evaluate::evaluate;
-use crate::model::{Expr, Model};
+use crate::model::{Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::random::Choose;
 use crate::rules::{Domain, inverse};
@@ -57,6 +58,7 @@ fn smaller(a: (Weight, Weight), b: (Weight, Weight)) -> bool {
 type Parts = SmallVec<[(Set, u128); 1]>;
 
 /// One step of a try. It writes the values of expressions into the buffer.
+#[derive(Clone)]
 enum Step {
     /// Writes a variable: one of the members of `parts`, all equally likely.
     Draw { variable: Expr, parts: Parts },
@@ -81,6 +83,7 @@ enum Step {
 /// A try works in a buffer with one value for each expression of the model, at its
 /// [`Expr::index`], `None` if undefined. All plans of a model can share a buffer,
 /// because a try reads only what it has written itself.
+#[derive(Clone)]
 pub(crate) struct Plan {
     variables: Vec<Expr>,
     /// The operands with one possibility, written at the start of every try. A step
@@ -148,6 +151,7 @@ impl Plan {
     }
 
     /// The variables of the group, in the order of [`values`](Self::values).
+    #[cfg(test)]
     pub(crate) fn variables(&self) -> &[Expr] {
         &self.variables
     }
@@ -221,6 +225,14 @@ impl Plan {
             .map(|variable| buffer[variable.index()].expect("a variable has a value"))
     }
 
+    /// Writes into `solution`, one value per variable of the model, those of a try
+    /// that succeeded. The `model` is the one the plan was made for.
+    pub(crate) fn write(&self, model: &Model, buffer: &[Option<u64>], solution: &mut [u64]) {
+        for (&variable, value) in self.variables.iter().zip(self.values(buffer)) {
+            solution[number(model, variable)] = value;
+        }
+    }
+
     /// What a try counts as work: 1, plus 1 for every 16 steps and values read or
     /// written. It is the same for every try, whatever the outcome.
     pub(crate) fn cost(&self) -> u64 {
@@ -241,6 +253,28 @@ impl Plan {
         self.steps.iter().filter(computes).count()
     }
 
+    /// The computed variables, whose own set is no factor of `U`, so that halving it
+    /// need not lower `U`.
+    fn variables_without_factor(&self) -> impl Iterator<Item = Expr> {
+        self.steps.iter().filter_map(|step| match step {
+            Step::Compute { variable, .. } => Some(*variable),
+            _ => None,
+        })
+    }
+
+    /// What making the plan takes beyond a pass over its group, in units of work:
+    /// [`Unique::new`] compares each of its variables with those before it.
+    fn building_cost(&self) -> u64 {
+        let unique = self.steps.iter().map(|step| {
+            let length = match step {
+                Step::Unique(unique) => unique.bounds().count() as u64,
+                _ => 0,
+            };
+            length.saturating_mul(length) / 4
+        });
+        unique.sum()
+    }
+
     /// `U`, the product of the numbers of values that the steps choose from, or `None`
     /// if it does not fit: each solution comes out of a try with probability `1 / U`.
     #[cfg(test)]
@@ -254,6 +288,14 @@ impl Plan {
                 Step::Compute { .. } | Step::Evaluate { .. } => Some(product),
             })
     }
+}
+
+/// The number of a variable of the model.
+fn number(model: &Model, variable: Expr) -> usize {
+    let Node::Variable(number) = *model.node(variable) else {
+        unreachable!("a group holds variables");
+    };
+    number
 }
 
 /// The number of members of all `parts`, which are not empty.

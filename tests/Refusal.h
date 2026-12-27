@@ -13,9 +13,14 @@
 
 namespace clotho::test {
 
-// The first error of `r` whose message holds `needle` stops the design for `reason`,
-// and is reported under that reason's tag. slang's own errors carry a tag of Clotho's
-// only when they report a gap. Returns that error.
+// Whether `r` holds a diagnostic for something Clotho does not support.
+inline bool reports_unsupported(const LowerResult& r) {
+    return std::ranges::any_of(r.diagnostics, [](const Diagnostic& d) { return d.reason == ErrorReason::Unsupported; });
+}
+
+// The first error of `r` whose message holds `needle` stops the design for `reason`.
+// Clotho's own is reported under a code. slang's carries a tag of Clotho's only when it
+// reports something Clotho does not support. Returns that error.
 inline const Diagnostic& check_error(const LowerResult& r, ErrorReason reason, std::string_view needle) {
     CHECK_FALSE(r.ok);
     const auto error = std::ranges::find_if(r.diagnostics, [&](const Diagnostic& d) {
@@ -27,8 +32,11 @@ inline const Diagnostic& check_error(const LowerResult& r, ErrorReason reason, s
     if (reason != ErrorReason::Unsupported) {
         CHECK(error->rendered.find("[unsupported-construct]") == std::string::npos);
     }
-    if (error->origin != DiagnosticOrigin::Frontend || reason == ErrorReason::Unsupported) {
-        CHECK(error->rendered.find("[" + std::string(error_tag(reason)) + "]") != std::string::npos);
+    if (error->origin != DiagnosticOrigin::Frontend) {
+        CHECK(error->code.starts_with("E"));
+        CHECK(error->rendered.find("[" + error->code + "]") != std::string::npos);
+    } else if (reason == ErrorReason::Unsupported) {
+        CHECK(error->rendered.find("[unsupported-construct]") != std::string::npos);
     }
 
     return *error;

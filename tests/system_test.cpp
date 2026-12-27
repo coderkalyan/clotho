@@ -60,7 +60,7 @@ TEST_CASE("$system is refused at compile time without --allow-system") {
     CHECK(diag.find("$system requires --allow-system") != std::string::npos);
 }
 
-// The refusal is an operator opt-in, not a gap: `[unsupported-construct]` would
+// The refusal is an operator opt-in, not a gap: reporting it as unsupported would
 // send the user to the list of unimplemented constructs. Oracle: issue #34.
 TEST_CASE("$system refusal is not tagged as an unsupported construct") {
     const LowerResult r =
@@ -68,8 +68,7 @@ TEST_CASE("$system refusal is not tagged as an unsupported construct") {
     REQUIRE_FALSE(r.ok);
     REQUIRE(r.diagnostics.size() == 1);
     CHECK(r.diagnostics[0].reason == ErrorReason::DisabledByDefault);
-    CHECK(r.diagnostics[0].code == "disabled-by-default");
-    CHECK_FALSE(contains(r.diagnostic_text(), "[unsupported-construct]"));
+    CHECK(r.diagnostics[0].code == "E0285");
     CHECK(contains(r.diagnostic_text(), "--allow-system"));
 }
 
@@ -91,7 +90,7 @@ TEST_CASE("$system in a stubbed class method keeps the refusal's tag") {
     for (const Diagnostic& d : r.diagnostics) {
         if (contains(d.message, "$system requires --allow-system")) {
             seen = true;
-            CHECK(d.code == "disabled-by-default");
+            CHECK(d.code == "E0285");
         }
     }
     CHECK(seen);
@@ -105,7 +104,7 @@ TEST_CASE("$system const-tier refusal of a runtime command is not tagged as an u
     REQUIRE_FALSE(r.ok);
     REQUIRE(r.diagnostics.size() == 1);
     CHECK(r.diagnostics[0].reason == ErrorReason::DisabledByDefault);
-    CHECK(r.diagnostics[0].code == "disabled-by-default");
+    CHECK(r.diagnostics[0].code == "E0286");
     CHECK(contains(r.diagnostic_text(), "--allow-system=full"));
 }
 

@@ -77,7 +77,7 @@ TEST_CASE("every failing behavioural member is reported, not just the first") {
     std::vector<uint32_t> lines;
     for (const Diagnostic& diag : r.diagnostics) {
         if (diag.severity == Severity::Error) {
-            CHECK(diag.code == "unsupported-construct");
+            CHECK(diag.reason == ErrorReason::Unsupported);
             CHECK(diag.span.valid());
             lines.push_back(static_cast<uint32_t>(diag.span.start));
         }

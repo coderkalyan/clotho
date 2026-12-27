@@ -84,7 +84,7 @@ policy.
   the body: a program `initial` owns its instance; a fork child, task or
   function takes `DesignQueries::find_program_exits`' per-`FunctionId` closure; any
   non-`initial` process owns none, and `$exit` there is ignored per 24.7,
-  with a `program-exit-ignored` warning where a design process contains it
+  with a `W0007` warning where a design process contains it
   lexically. It marks every `initial` of the instance (`with_self`) with what
   they forked and aborts the caller; each marked `initial` reaches `program.end`
   through the ordinary abort path, so each procedure is counted once.

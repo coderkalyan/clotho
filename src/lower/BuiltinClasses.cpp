@@ -115,7 +115,7 @@ void Lowerer::push_sync_body(const slang::ast::ClassType& sync, std::vector<ir::
         // type identity for 15.4.5's type check, 15.4.6's negative return and
         // 15.4.8's -- which is a new rt_elem kind and a new notion of type
         // equality.
-        unsupported("the typeless std::mailbox (LRM 15.4.9) is not supported; use mailbox #(T)");
+        unsupported(E(83), "the typeless std::mailbox (LRM 15.4.9) is not supported; use mailbox #(T)");
     }
     const ir::Ref elem = lower_type(mt);
     guard_container_element(mt.getCanonicalType(), elem, "mailbox message");
@@ -830,7 +830,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
             // that interface classes are not permitted to contain data members."
             // slang installs the built-in on every class including an interface
             // one (ClassSymbols.cpp:233-249), so this is clotho's to reject.
-            illegal("rand_mode through an interface class handle is not legal (LRM 8.26.9)");
+            illegal(E(84), "rand_mode through an interface class handle is not legal (LRM 8.26.9)");
         }
         if (args.size() != 1) {
             internal_error("internal: built-in class method '" + std::string(sub.name) +
@@ -847,10 +847,10 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
         if (const Expression* recv = call.thisClass();
             recv != nullptr && recv->type->getCanonicalType().as<slang::ast::ClassType>().isInterface) {
             // LRM 8.26.9, as for rand_mode above.
-            illegal("constraint_mode through an interface class handle is not legal (LRM 8.26.9)");
+            illegal(E(84), "constraint_mode through an interface class handle is not legal (LRM 8.26.9)");
         }
         // TODO: constraint_mode (LRM 18.9).
-        unsupported("constraint_mode is not supported");
+        unsupported(E(85), "constraint_mode is not supported");
     }
     if (sub.name == "get_randstate" || sub.name == "set_randstate") {
         // LRM 18.13.4 / 18.13.5 on an object. Its generator state sits in the rand block,

@@ -6,6 +6,7 @@
 
 #include "Capture.h"
 #include "Lower.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 
 #include <slang/syntax/AllSyntax.h>
@@ -442,9 +443,9 @@ TEST_CASE("a comparison of whole arrays with 4-state elements is refused in a co
           constraint c { !(a == b); } endclass
         module top; C c = new; endmodule
     )");
-    CHECK_FALSE(refused.ok);
-    CHECK_MESSAGE(refused.diagnostic_text().find("whole arrays or structs with 4-state members") != std::string::npos,
-                  refused.diagnostic_text());
+    const Diagnostic& d =
+      clotho::test::check_error(refused, ErrorReason::Unsupported, "whole arrays or structs with 4-state members");
+    CHECK(d.code == "E0417");
     const LowerResult two_state = lower_text(R"(
         class C; rand bit y; bit a[2] = '{1'b1, 1'b1}; bit b[2] = '{1'b1, 1'b0};
           constraint c { !(a == b); } endclass
@@ -460,9 +461,9 @@ TEST_CASE("a constraint over a vector wider than 64 bits is refused") {
         class C; rand bit [63:0] a, b; constraint k { a + b == 65'h1_0000_0000_0000_0000; } endclass
         module top; C c = new; endmodule
     )");
-    CHECK_FALSE(refused.ok);
-    CHECK_MESSAGE(refused.diagnostic_text().find("a constraint over a vector wider than 64 bits") != std::string::npos,
-                  refused.diagnostic_text());
+    const Diagnostic& d =
+      clotho::test::check_error(refused, ErrorReason::Unsupported, "a constraint over a vector wider than 64 bits");
+    CHECK(d.code == "E0416");
 }
 
 // A compare of whole dynamic arrays or queues is refused like one of fixed arrays when an element has a
@@ -473,17 +474,17 @@ TEST_CASE("a comparison of dynamic arrays and queues with 4-state elements is re
           constraint c { a != b; } endclass
         module top; C c = new; endmodule
     )");
-    CHECK_FALSE(dyn.ok);
-    CHECK_MESSAGE(dyn.diagnostic_text().find("whole arrays or structs with 4-state members") != std::string::npos,
-                  dyn.diagnostic_text());
+    const Diagnostic& dyn_error =
+      clotho::test::check_error(dyn, ErrorReason::Unsupported, "whole arrays or structs with 4-state members");
+    CHECK(dyn_error.code == "E0417");
     const LowerResult queue = lower_text(R"(
         class C; rand bit y; logic q1[$] = '{1'bx}; logic q2[$] = '{1'b1};
           constraint c { q1 != q2; } endclass
         module top; C c = new; endmodule
     )");
-    CHECK_FALSE(queue.ok);
-    CHECK_MESSAGE(queue.diagnostic_text().find("whole arrays or structs with 4-state members") != std::string::npos,
-                  queue.diagnostic_text());
+    const Diagnostic& queue_error =
+      clotho::test::check_error(queue, ErrorReason::Unsupported, "whole arrays or structs with 4-state members");
+    CHECK(queue_error.code == "E0417");
     const LowerResult fixed_elements = lower_text(R"(
         class C; rand bit y; logic q1[$][2]; logic q2[$][2];
           constraint c { q1 == q2; } endclass
@@ -545,7 +546,7 @@ TEST_CASE("the solutions of a constraint are chosen uniformly, not variable by v
 // An unsupported constraint of a base class is refused when a derived class is built, although
 // only the derived class is constructed (LRM 18.5.1).
 TEST_CASE("an unsupported constraint of a base class is refused when only a derived class is built") {
-    const std::string err = reject(R"(module m;
+    const LowerResult r = lower_text(R"(module m;
         class B;
           rand bit [3:0] x;
           constraint k { soft x == 1; }
@@ -557,7 +558,8 @@ TEST_CASE("an unsupported constraint of a base class is refused when only a deri
         end
     endmodule
     )");
-    CHECK(err.find("soft constraints are not supported") != std::string::npos);
+    const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "soft constraints are not supported");
+    CHECK(d.code == "E0405");
 }
 
 // An enum whose named constants all hold x or z has no value to give a random variable (LRM 18.3,
@@ -727,44 +729,53 @@ TEST_CASE("a remainder by a random zero is not a solution and does not fail the 
 // whether or not the class is randomized, so that no constraint is dropped silently
 // (PRINCIPLES.md).
 TEST_CASE("unsupported constraint forms are compile errors at their line") {
-    const auto refused = [](std::string_view item, std::string_view message) {
-        const std::string err =
-          reject(std::string("module m;\n"
-                             "  class N; rand int v; endclass\n"
-                             "  class C;\n"
-                             "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r;\n"
-                             "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str;\n"
-                             "    constraint k { ") +
-                 std::string(item) +
-                 " }\n    function bit f(); return 1; endfunction\n  endclass\n"
-                 "  initial begin automatic C c = new(); end\nendmodule\n");
+    const auto refused = [](std::string_view item, std::string_view message, std::string_view code) {
+        const LowerResult r = lower_text(
+          std::string(
+            "module m;\n"
+            "  class N; rand int v; endclass\n"
+            "  class C;\n"
+            "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r;\n"
+            "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str;\n"
+            "    constraint k { ") +
+          std::string(item) +
+          " }\n    function bit f(); return 1; endfunction\n  endclass\n"
+          "  initial begin automatic C c = new(); end\nendmodule\n");
         CAPTURE(item);
-        CHECK(err.find(message) != std::string::npos);
-        CHECK(err.find(":6:") != std::string::npos);
+        const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, message);
+        CHECK(d.code == code);
+        CHECK(d.rendered.find(":6:") != std::string::npos);
     };
-    refused("soft x == 1;", "soft constraints are not supported");
-    refused("x dist {1 := 1, 2 := 2};", "dist constraints are not supported");
-    refused("solve x before y; x < y;", "solve ... before is not supported");
-    refused("disable soft x;", "disable soft is not supported");
-    refused("x inside {1, 2};", "inside in a constraint is not supported");
-    refused("x -> y == 1;", "-> constraints are not supported");
-    refused("if (x == 1) y == 2;", "if and else constraints are not supported");
-    refused("foreach (a[i]) a[i] < 4;", "foreach constraints are not supported");
-    refused("unique { x, y };", "unique constraints are not supported");
-    refused("x == (y ** 2);", "** in a constraint is not supported");
-    refused("x == f();", "a function call in a constraint is not supported");
-    refused("$clog2(x) == 2;", "a function call in a constraint is not supported");
-    refused("$isunknown(x) == 0;", "a function call in a constraint is not supported");
-    refused("$countbits(x, 1'b1) == 2;", "a function call in a constraint is not supported");
-    refused("x == st[kk ? 0 : 1];", "this expression is not supported in a constraint");
-    refused("str == \"ab\";", "'string' type is not valid in a constraint expression");
-    refused("r < 3;", "a randc variable in a constraint is not supported");
-    refused("s < 3;", "a static rand variable in a constraint is not supported");
-    refused("h.v == x;", "a constraint that reads a rand variable through a handle is not supported");
-    refused("a[0] == 1;", "a random array in a constraint is not supported");
-    refused("x == a[y];", "a random index in a constraint is not supported");
-    refused("x[y] == 1;", "a random index in a constraint is not supported");
-    refused("w == 1;", "a constraint over a vector wider than 64 bits is not supported");
+    refused("soft x == 1;", "soft constraints are not supported", "E0405");
+    refused("x dist {1 := 1, 2 := 2};", "dist constraints are not supported", "E0405");
+    refused("solve x before y; x < y;", "solve ... before is not supported", "E0405");
+    refused("disable soft x;", "disable soft is not supported", "E0405");
+    refused("x inside {1, 2};", "inside in a constraint is not supported", "E0405");
+    refused("x -> y == 1;", "-> constraints are not supported", "E0405");
+    refused("if (x == 1) y == 2;", "if and else constraints are not supported", "E0405");
+    refused("foreach (a[i]) a[i] < 4;", "foreach constraints are not supported", "E0405");
+    refused("unique { x, y };", "unique constraints are not supported", "E0405");
+    refused("x == (y ** 2);", "** in a constraint is not supported", "E0406");
+    refused("x == f();", "a function call in a constraint is not supported", "E0407");
+    refused("$clog2(x) == 2;", "a function call in a constraint is not supported", "E0407");
+    refused("$isunknown(x) == 0;", "a function call in a constraint is not supported", "E0407");
+    refused("$countbits(x, 1'b1) == 2;", "a function call in a constraint is not supported", "E0407");
+    refused("x == st[kk ? 0 : 1];", "this expression is not supported in a constraint", "E0415");
+    refused("r < 3;", "a randc variable in a constraint is not supported", "E0410");
+    refused("s < 3;", "a static rand variable in a constraint is not supported", "E0411");
+    refused("h.v == x;", "a constraint that reads a rand variable through a handle is not supported", "E0409");
+    refused("a[0] == 1;", "a random array in a constraint is not supported", "E0412");
+    refused("x == a[y];", "a random index in a constraint is not supported", "E0412");
+    refused("x[y] == 1;", "a random index in a constraint is not supported", "E0412");
+    refused("w == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
+    {
+        const LowerResult r = lower_text(R"(module m;
+  class C; rand bit [3:0] x; string str; constraint k { str == "ab"; } endclass
+  initial begin automatic C c = new(); end
+endmodule
+)");
+        CHECK(r.diagnostic_text().find("'string' type is not valid in a constraint expression") != std::string::npos);
+    }
 
     CHECK(reject(R"(
         module m;
@@ -1114,7 +1125,7 @@ TEST_CASE("rand_mode() query rejects non-singular variables (LRM 18.8)") {
     )");
     CHECK_FALSE(arr.ok);
     CHECK_MESSAGE(arr.diagnostic_text().find("singular") != std::string::npos, arr.diagnostic_text());
-    CHECK_MESSAGE(arr.diagnostic_text().find("unsupported-construct") == std::string::npos, arr.diagnostic_text());
+    CHECK_MESSAGE(!clotho::test::reports_unsupported(arr), arr.diagnostic_text());
 
     const LowerResult sarr = lower_text(R"(
         class C; static rand bit [3:0] a [2]; endclass

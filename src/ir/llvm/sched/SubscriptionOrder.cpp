@@ -17,24 +17,6 @@ void DesignEmitter::compute_subscription_order() {
         return;
     }
 
-    const auto                       nf = static_cast<uint32_t>(mod_.function_count());
-    std::vector<std::vector<Signal>> fn_writes(nf);
-    std::vector<uint8_t>             fn_state(nf, 0); // 0 new, 1 visiting, 2 done
-    const auto close_fn = [&](this const auto& self, uint32_t f) -> void {
-        if (fn_state[f] != 0) {
-            return;
-        }
-        fn_state[f] = 1;
-        const BodyFacts& bf = facts_.functions[f];
-        fn_writes[f].insert(fn_writes[f].end(), bf.writes.begin(), bf.writes.end());
-        for (const FunctionId c : bf.calls) {
-            self(static_cast<uint32_t>(c));
-            const auto& cw = fn_writes[static_cast<uint32_t>(c)];
-            fn_writes[f].insert(fn_writes[f].end(), cw.begin(), cw.end());
-        }
-        fn_state[f] = 2;
-    };
-
     std::vector<std::vector<uint32_t>> readers(nsigs);
     for (uint32_t k = 0; k < nprocs; ++k) {
         if (all[k].activation != Activation::Always) {
@@ -45,23 +27,34 @@ void DesignEmitter::compute_subscription_order() {
         }
     }
 
+    // An edge to each reader of a signal that the process or a function it can reach writes. A
+    // function is visited once per process, however many paths lead to it.
     std::vector<std::vector<uint32_t>>& adj = sched_state_.wake_adj;
-    std::vector<uint32_t>               stamp(nprocs, UINT32_MAX);
+    std::vector<uint32_t>               woken_by(nprocs, UINT32_MAX);
+    std::vector<uint32_t>               visited_by(mod_.function_count(), UINT32_MAX);
+    std::vector<FunctionId>             pending;
     for (uint32_t k = 0; k < nprocs; ++k) {
-        std::vector<Signal> writes = facts_.processes[k].body.writes;
-        for (const FunctionId c : facts_.processes[k].body.calls) {
-            close_fn(static_cast<uint32_t>(c));
-            const auto& cw = fn_writes[static_cast<uint32_t>(c)];
-            writes.insert(writes.end(), cw.begin(), cw.end());
-        }
-        for (const Signal s : writes) {
-            for (const uint32_t q : readers[static_cast<uint32_t>(s)]) {
-                if (q == k || stamp[q] == k) {
-                    continue;
+        const auto visit = [&](const BodyFacts& body) {
+            for (const Signal s : body.writes) {
+                for (const uint32_t q : readers[static_cast<uint32_t>(s)]) {
+                    if (q != k && woken_by[q] != k) {
+                        woken_by[q] = k;
+                        adj[k].push_back(q);
+                    }
                 }
-                stamp[q] = k;
-                adj[k].push_back(q);
             }
+            for (const FunctionId c : body.calls) {
+                if (visited_by[static_cast<uint32_t>(c)] != k) {
+                    visited_by[static_cast<uint32_t>(c)] = k;
+                    pending.push_back(c);
+                }
+            }
+        };
+        visit(facts_.processes[k].body);
+        while (!pending.empty()) {
+            const FunctionId f = pending.back();
+            pending.pop_back();
+            visit(facts_.functions[static_cast<uint32_t>(f)]);
         }
     }
 

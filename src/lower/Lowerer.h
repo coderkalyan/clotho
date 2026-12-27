@@ -100,12 +100,14 @@ using namespace slang::ast;
 // structured consumer needs the range, and a renderer can add the "file:line:col:"
 // prefix itself. `message` is therefore the bare complaint, with no location in it.
 struct LowerError {
-    LowerError(ErrorReason reason, std::string message, ir::SourceSpan span)
+    LowerError(ErrorReason reason, Code code, std::string message, ir::SourceSpan span)
       : reason(reason)
+      , code(code)
       , message(std::move(message))
       , span(span) {}
 
     ErrorReason    reason;
+    Code           code;
     std::string    message;
     ir::SourceSpan span;
     // Declaration whose failure is cached and may be rethrown; recover prints
@@ -116,7 +118,7 @@ struct LowerError {
         return Diagnostic{ .severity = severity,
                            .origin   = DiagnosticOrigin::Lowering,
                            .reason   = reason,
-                           .code     = std::string(error_tag(reason)),
+                           .code     = code.str(),
                            .message  = message,
                            .span     = span };
     }
@@ -1154,6 +1156,7 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
     Copy copy = Copy::Pended;
     // The first offending construct, empty while the walk stays clean.
     std::string reason;
+    Code        code = internal_error_code;
 
     // Why a construct cannot appear in the copy being walked. Every rejection
     // names one, because "not supported" alone does not tell the reader what is
@@ -1168,7 +1171,7 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
       "exactly once and then destroyed -- so everything after the suspension would be dropped "
       "silently. Weaken the property or take the suspension out of the action block";
 
-    void reject(std::string_view what, std::string_view why);
+    void reject(Code rule, std::string_view what, std::string_view why);
 
     void suspends(std::string_view what);
 
@@ -1219,7 +1222,8 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
                 break;
             case StatementKind::ImmediateAssertion:
                 if (s.template as<ImmediateAssertionStatement>().isDeferred) {
-                    reject("a deferred immediate assertion",
+                    reject(E(349),
+                           "a deferred immediate assertion",
                            "it matures in the Observed region, which reactive code is already "
                            "past, so the report would never be flushed");
                 }
@@ -1253,7 +1257,8 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
                 // identity reason `disable fork` is refused below: an action block is
                 // pended as a task body and runs on the MONITOR process's control
                 // block, so the descendants it would wait for are the monitor's.
-                reject("a wait fork",
+                reject(E(403),
+                       "a wait fork",
                        "the descendants it would wait for are the monitor process's, not the "
                        "assertion's: an action block runs on the monitor's thread");
                 break;
@@ -1265,7 +1270,8 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
                 // it never gets control back at all; with one, the activation never
                 // completes, so its coroutine frame is never released -- and there
                 // is one activation per verdict that pends it.
-                reject("a forever loop",
+                reject(E(404),
+                       "a forever loop",
                        "it never returns, so the region drain that resumed it never regains "
                        "control and the body's frame is never released");
                 break;
@@ -1294,7 +1300,8 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
                 // body and runs on the monitor process's control block -- so the
                 // descendants it would end are the monitor's, which is not what the
                 // statement means.
-                reject("a disable fork",
+                reject(E(378),
+                       "a disable fork",
                        "the descendants it would end are the monitor process's, not the "
                        "assertion's: an action block runs on the monitor's thread");
                 break;
@@ -1307,9 +1314,10 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
                 // unrecognized statement kind may fail either, and "the walk did not
                 // recognize it" is no evidence that it does not.
                 if (copy == Copy::Inlined) {
-                    reject("a statement clotho cannot prove suspension-free", kFinalCopy);
+                    reject(E(40), "a statement clotho cannot prove suspension-free", kFinalCopy);
                 } else {
-                    reject("this statement",
+                    reject(E(354),
+                           "this statement",
                            "clotho cannot tell whether it suspends, and a suspension is correct in "
                            "reactive code only where the wake that ends it names the region to come "
                            "back into");
@@ -1869,18 +1877,18 @@ private:
         return cur_range_.start();
     }
 
-    void report(Severity sev, std::string code, std::string msg, ir::SourceSpan span);
+    void report(Severity sev, Code code, std::string msg, ir::SourceSpan span);
 
     // report(), once per source location, code and text: every instance of a
     // specialization lowers the same source once more, and a finding about that
     // source is one finding.
-    void report_once(Severity sev, std::string code, std::string msg, ir::SourceSpan span);
+    void report_once(Severity sev, Code code, std::string msg, ir::SourceSpan span);
 
     // Each raises a LowerError at the current construct, named for its ErrorReason.
-    [[noreturn]] void illegal(std::string msg);
-    [[noreturn]] void unsupported(std::string msg);
+    [[noreturn]] void illegal(Code code, std::string msg);
+    [[noreturn]] void unsupported(Code code, std::string msg);
     // `msg` names the flag that allows the construct.
-    [[noreturn]] void disabled(std::string msg);
+    [[noreturn]] void disabled(Code code, std::string msg);
     // What an expression that names something in a module that was not found lowers to. slang
     // leaves it invalid and reports nothing under IgnoreUnknownModules.
     [[noreturn]] void unresolved_reference();
@@ -5678,8 +5686,9 @@ private:
                 // TODO: a stream whose operand does not divide into whole
                 // destination elements. Realigning across a granule boundary needs
                 // a bit-level buffer, not this shift-and-resize walk.
-                unsupported("streaming a " + std::to_string(w) + "-bit operand into " + std::to_string(g) +
-                            "-bit elements is not supported (not a whole number of elements)");
+                unsupported(E(192),
+                            "streaming a " + std::to_string(w) + "-bit operand into " + std::to_string(g) +
+                              "-bit elements is not supported (not a whole number of elements)");
             }
             for (uint32_t k = 0; k < w / g; ++k) {
                 const uint32_t lsb  = w - (k + 1) * g;

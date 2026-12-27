@@ -492,7 +492,7 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
         // TODO: sampled value functions outside a concurrent assertion, which
         // need a clock from `default clocking` (LRM 14.12) and a sampling
         // process keyed to it.
-        unsupported(std::string(name) + " is only supported inside a concurrent assertion expression");
+        unsupported(E(276), std::string(name) + " is only supported inside a concurrent assertion expression");
     }
 
     const auto args = call.arguments();
@@ -508,7 +508,7 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
         // stream, independent of the assertion's: a second ring shifted by a
         // second edge, in a process that does not exist.
         // TODO: an explicit clocking argument on a sampled value function.
-        unsupported("an explicit clocking argument on " + std::string(name) + " is not supported");
+        unsupported(E(277), "an explicit clocking argument on " + std::string(name) + " is not supported");
     }
     if (!sva_sampled_ && name != "$sampled") {
         // An unsampled root -- the `disable iff` condition (LRM 16.15) or an
@@ -530,7 +530,8 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
         // blessed here: "the use of $sampled in a disable iff clause is
         // meaningful since the disable condition by default is not sampled".
         // It reads the shadow and nothing else, so it falls through unchanged.
-        illegal(std::string(name) + " must be given an explicit clocking argument in a `disable iff` or "
+        illegal(E(278),
+                std::string(name) + " must be given an explicit clocking argument in a `disable iff` or "
                                     "asynchronous `accept_on` / `reject_on` condition (LRM 16.9.3, 16.12.14)");
     }
 
@@ -550,12 +551,13 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
             const std::optional<int32_t> n  = cv.isInteger() ? cv.integer().as<int32_t>() : std::nullopt;
             if (!n.has_value() && cv.isInteger() && !cv.integer().hasUnknown() && !cv.integer().isNegative()) {
                 // Legal, and past what the history ring can be sized to.
-                unsupported("the number of ticks on $past is too large");
+                unsupported(E(279), "the number of ticks on $past is too large");
             }
             if (!n.has_value() || *n < 1) {
                 // slang diagnoses a constant below 1 on its own; the
                 // non-constant case it leaves alone, and this catches both.
-                illegal("the number of ticks on $past must be a positive constant: LRM 16.9.3 requires "
+                illegal(E(280),
+                        "the number of ticks on $past must be a positive constant: LRM 16.9.3 requires "
                         "number_of_ticks to be 1 or greater and an elaboration-time constant expression");
             }
             ticks = static_cast<uint32_t>(*n);
@@ -582,7 +584,7 @@ ir::Index Lowerer::lower_sampled_value(std::string_view      name,
         // TODO: a sampled value function over an expression, which needs a
         // history entry per EXPRESSION, evaluated at the tick it belongs to
         // rather than resolved back to a variable.
-        unsupported(std::string(name) + " is only supported on a plain variable reference");
+        unsupported(E(281), std::string(name) + " is only supported on a plain variable reference");
     }
     const ir::Signal live   = signal_of(operand.as<ValueExpressionBase>().symbol);
     const ir::Signal shadow = sva_shadow_of(live);
@@ -686,10 +688,12 @@ void Lowerer::reject_unsampled_call(const Expression& expr) {
         // TODO: sequence methods (concurrent-assertions.md 9.3). Each needs
         // the named sequence stepped as an automaton of its own, whose match
         // this cycle becomes a root of the property reading it.
-        unsupported("`." + std::string(sequence_method(*finder.method)) + "` on a named sequence is not supported");
+        unsupported(E(282),
+                    "`." + std::string(sequence_method(*finder.method)) + "` on a named sequence is not supported");
     }
     if (finder.found) {
-        unsupported("a function call in a concurrent assertion expression is not "
+        unsupported(E(283),
+                    "a function call in a concurrent assertion expression is not "
                     "supported: what it reads would not be sampled");
     }
 }
@@ -752,7 +756,7 @@ ir::Index Lowerer::eval_case_match(const sva::Atom& atom, hir::Builder& b, ir::S
         return b.binary(hir::Inst::Tag::FEq, lhs, rhs, l);
     }
     if (!sel.isIntegral() || !label.isIntegral()) {
-        unsupported("a case property over a non-integral selector or item label is not supported");
+        unsupported(E(284), "a case property over a non-integral selector or item label is not supported");
     }
     const ir::Ref ty =
       make_int_type(std::max(sel.getBitWidth(), label.getBitWidth()), sel.isFourState() || label.isFourState());

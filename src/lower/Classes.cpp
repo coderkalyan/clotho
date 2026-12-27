@@ -293,6 +293,7 @@ ir::Ref Lowerer::lower_class_type(const slang::ast::ClassType& clt) {
                 // TODO(#182): rand real, dynamic array, queue, associative array, unpacked struct (LRM 18.4).
                 if (rand_type_unsupported(prop.getType()) != nullptr) {
                     throw LowerError{ ErrorReason::Unsupported,
+                                      E(87),
                                       "rand property '" + std::string(prop.name) + "' of type " +
                                         prop.getType().toString() + " is not supported",
                                       to_source_span(
@@ -496,7 +497,8 @@ uint32_t Lowerer::class_type_id(const slang::ast::ClassType& clt) {
         ++depth;
     }
     if (depth >= ir::kMaxClassDepth) {
-        unsupported("class inheritance deeper than " + std::to_string(ir::kMaxClassDepth) + " levels is not supported");
+        unsupported(E(88),
+                    "class inheritance deeper than " + std::to_string(ir::kMaxClassDepth) + " levels is not supported");
     }
     const uint32_t id = class_ids_->next++;
     class_ids_->ids.emplace(&clt, id);

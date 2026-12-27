@@ -79,11 +79,8 @@ struct BodyFacts {
     // actuals (copy-out writes the actual in the caller). Roots that are not
     // signals (frame locals, formals) are skipped.
     //
-    // DIRECT writes only -- not closed over callees. The transitive closure is the
-    // consumer's job because the backend's closure is deliberately imprecise for a
-    // recursive callee (an in-progress function contributes what it has so far,
-    // which only perturbs ordering), and that imprecision must not be silently
-    // "fixed" here. `calls` is the edge set to close over.
+    // DIRECT writes only -- not closed over callees. A consumer that needs those of the callees
+    // follows `calls`.
     //
     // Neither deduplicated nor sorted: consumers squash duplicates with a stamp
     // array, and imposing an order here would change nothing except allocation.

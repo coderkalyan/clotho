@@ -1604,7 +1604,7 @@ int main(int argc, char** argv) {
             for (const clotho::legalize::Omission& o : omissions) {
                 left_out.push_back({ .severity = clotho::Severity::Error,
                                      .reason   = clotho::ErrorReason::Unsupported,
-                                     .code     = "not-synthesizable",
+                                     .code     = clotho::E(18).str(),
                                      .message  = describe(o),
                                      .span     = o.span });
             }

@@ -31,6 +31,7 @@
 #include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Builder.h"
 #include "ir/Codegen.h"
@@ -1581,7 +1582,7 @@ TEST_CASE("$timeformat rejects wrong argument counts (LRM 20.4.3)") {
         CAPTURE(call);
         const LowerResult r = lower_text(std::string("module m; initial ") + call + " endmodule");
         CHECK_FALSE(r.ok);
-        CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+        CHECK_MESSAGE(!clotho::test::reports_unsupported(r), r.diagnostic_text());
         CHECK_MESSAGE(r.diagnostic_text().find("four arguments") != std::string::npos, r.diagnostic_text());
     }
     {
@@ -6041,9 +6042,9 @@ a: 7 1 2
 // refusal is expected where `refused: ` stands in it.
 // TODO: each of these designs is legal. Replace a case when Clotho supports it.
 TEST_CASE("a design the backend refuses is reported where it is refused") {
-    constexpr std::string_view slice = "aggregate-element unpacked-array slice not supported";
+    constexpr std::string_view slice = "aggregate-element unpacked-array slice not supported [E0006]";
     constexpr std::string_view mem   = "$readmem target is an array of dynamic arrays, queues or associative "
-                                       "arrays, which is not supported";
+                                       "arrays, which is not supported [E0010]";
     struct Refused {
         std::string_view body;
         std::string_view message;
@@ -6073,12 +6074,12 @@ TEST_CASE("a design the backend refuses is reported where it is refused") {
         { "struct { int a[4]; } s; int b[2]; initial if (refused: s.a[1:2] == b) $display(1);", slice },
         { "struct { int a[4]; } s; initial $display(\"%p\", refused: s.a[1:2]);", slice },
         { "import \"DPI-C\" function void f(input logic [31:0] y[]); logic [31:0] q[$]; initial refused: f(q);",
-          "DPI open-array over a queue supports only byte/shortint/int/longint elements so far" },
+          "DPI open-array over a queue supports only byte/shortint/int/longint elements so far [E0012]" },
         { "int a[4][]; initial refused: $readmemh(\"n\", a);", mem },
         { "int a[int][]; int n; initial n = refused: $fread(a, 0);",
-          "$fread target is an array of dynamic arrays, queues or associative arrays, which is not supported" },
+          "$fread target is an array of dynamic arrays, queues or associative arrays, which is not supported [E0010]" },
         { "int a[2][2]; initial begin refused: $dumpvars(0, m); end",
-          "VCD dump of multidimensional array 'a' is not supported" },
+          "VCD dump of multidimensional array 'a' is not supported [E0008]" },
     };
     constexpr std::string_view marker = "refused: ";
     for (const Refused& d : designs) {
@@ -6087,8 +6088,7 @@ TEST_CASE("a design the backend refuses is reported where it is refused") {
         const size_t at = body.find(marker);
         body.erase(at, marker.size());
         check_backend_rejected(std::string(d.before) + "module m;\n" + body + "\nendmodule\n",
-                               "source:2:" + std::to_string(at + 1) + ": error: " + std::string(d.message) +
-                                 " [unsupported-construct]\n");
+                               "source:2:" + std::to_string(at + 1) + ": error: " + std::string(d.message) + "\n");
     }
 }
 
