@@ -29,15 +29,17 @@ is. The mapping is one function, total over the IR's type kinds
 - **String**: a `string`, which owns its characters through a small handle.
   Copying one is a deep copy; destroying one frees what it owns.
 - **Container**: a queue, dynamic array or associative array, which owns its
-  elements through a small handle, and is copied and destroyed in the same way.
-  Strings and containers are together called *managed* values.
+  elements through a small handle. It is stored and copied like a string, and is
+  a separate class because an operation on one also needs its element type, and
+  for a queue its bound. Strings and containers are together called *managed*
+  values.
 - **Aggregate**: an unpacked struct or unpacked array, laid out as a nested
   record of its members' slots. A class object's body is also an aggregate,
   reached only through a handle.
 - **Void**: no storage.
 
-Nesting composes. A string or container inside an aggregate, or one that is an
-element of a container, is handled by the same machinery at any depth.
+Nesting composes. A managed value inside an aggregate, or a managed element
+inside a managed container, is handled by the same machinery at any depth.
 
 Two properties that are easy to conflate are kept apart. A type is *trivially
 copyable* when a copy can be one `memcpy`: no managed value anywhere inside it.
