@@ -95,7 +95,13 @@ void BodyEmitter::assign_value(Ref type, llvm::Value* dst, llvm::Value* src, con
                 return;
             }
             std::vector<llvm::Value*> path;
-            emit_agg_assign(type, dst, src, path, design_.agg_storage_ty(type), site);
+            emit_agg_transfer(type,
+                              dst,
+                              src,
+                              path,
+                              design_.agg_storage_ty(type),
+                              site.changed,
+                              [&](Ref part, llvm::Value* d, llvm::Value* s) { assign_value(part, d, s, site); });
             return;
         }
         case StorageClass::Void:
@@ -130,14 +136,37 @@ void BodyEmitter::emit_container_assign(llvm::Value*      dst,
 }
 
 void BodyEmitter::move_value(Ref type, llvm::Value* dst, llvm::Value* src) {
-    if (is_assoc_type(type)) {
-        engine_call(RUNTIME_FN(rt_assoc_move), { dst, src, design_.elem_ops_global(type) });
-    } else if (is_handle_type(type)) {
-        engine_call(is_queue_type(type) ? RUNTIME_FN(rt_queue_move) : RUNTIME_FN(rt_dynarr_move),
-                    { dst, src, design_.elem_ops_global(type) });
-    } else {
-        assert(types::storage_class(mod_.pool, type) == StorageClass::String && "no move of this kind of value");
-        b_.CreateCall(RUNTIME_FN(rt_string_move), { dst, src });
+    switch (types::storage_class(mod_.pool, type)) {
+        case StorageClass::Plane:
+            emit_agg_bytes_copy(dst, src, storage_.extent(type), nullptr);
+            return;
+        case StorageClass::String:
+            b_.CreateCall(RUNTIME_FN(rt_string_move), { dst, src });
+            return;
+        case StorageClass::Container: {
+            llvm::Value* const ops = design_.elem_ops_global(type);
+            if (is_assoc_type(type)) {
+                engine_call(RUNTIME_FN(rt_assoc_move), { dst, src, ops });
+                return;
+            }
+            engine_call(is_queue_type(type) ? RUNTIME_FN(rt_queue_move) : RUNTIME_FN(rt_dynarr_move),
+                        { dst, src, ops });
+            return;
+        }
+        case StorageClass::Aggregate: {
+            // Part by part, since a container keeps its own epoch where it is.
+            std::vector<llvm::Value*> path;
+            emit_agg_transfer(type,
+                              dst,
+                              src,
+                              path,
+                              design_.agg_storage_ty(type),
+                              nullptr,
+                              [&](Ref part, llvm::Value* d, llvm::Value* s) { move_value(part, d, s); });
+            return;
+        }
+        case StorageClass::Void:
+            llvm_unreachable("a void value has no storage");
     }
 }
 

@@ -1,0 +1,12 @@
+out queue '{1, 2, 0} '{1, 2}
+out string a string too long to be stored inside the variable itself / a string too long to be stored inside the variable itself
+inout struct '{q:'{1, 3, 0}, s:"s"} '{q:'{1, 3}, s:"s"}
+ref struct '{q:'{2, 0}, s:"ref"} '{q:'{2}, s:"ref"}
+input string another string too long to be stored inside the variable itself / another string too long to be stored inside the variable itself
+member '{4, 5, 6, 0} '{q:'{4, 5, 6}, s:"kept"}
+element '{7, 0} '{7}
+static '{0, 1, 2}
+module '{1, 2, 3} '{1, 2}
+property '{1, 2, 3} '{1, 2}
+child 2 9
+forked '{8, 9, 0}

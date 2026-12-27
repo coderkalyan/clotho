@@ -2665,10 +2665,10 @@ ir::Place Lowerer::value_lvalue(const ValueSymbol& vs, hir::Builder& b, ir::Sour
 // accepts, no more and no less.
 //
 // An operand that already has anchored storage is returned IN PLACE, so the
-// backend's copy-out through the return out-param is the only copy: a
-// variable or a select (is_struct_lvalue_shape), and a call, whose result the
-// callee already wrote into the caller-side out-param temp that is the call's
-// lvalue. Staging either in the return variable first would copy twice.
+// backend copies it at most once through the return out-param: a variable or a
+// select (is_struct_lvalue_shape), and a call, whose result the callee already
+// wrote into the caller-side out-param temp that is the call's lvalue. Staging
+// either in the return variable first would copy twice.
 //
 // Everything else -- a `'{...}` pattern, a byte-array string literal -- has no
 // storage of its own, so it is built by the ordinary aggregate assignment path

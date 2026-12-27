@@ -176,14 +176,15 @@ implementation.
 
 How a value crosses a subroutine call follows from its storage class, rather
 than from a table of every type. `input` deep-copies into the callee's frame,
-`output` deep-copies back, `inout` does both, and `ref` passes a pointer to the
-actual's storage. An aggregate always travels as a pointer, and the callee makes
-its own copy on entry. A task copies `output` aggregates back when it returns,
-not when it is called (LRM 13.5.1). An aggregate result is returned into a
-temporary in the caller and then copied to the target, so a target that is also
-an argument of the call is not overwritten while the call still reads it. Nets
-are different: a net's value is resolved from all its drivers bit by bit, so a
-net is always a plane.
+`output` moves back out of it, `inout` does both, and `ref` passes a pointer to
+the actual's storage. An aggregate always travels as a pointer, and the callee
+makes its own copy on entry. A task writes `output` aggregates back when it
+returns, not when it is called (LRM 13.5.1). A result is moved too when nothing
+reads the returned value again, and copied otherwise. An aggregate result is
+returned into a temporary in the caller and then copied to the target, so a
+target that is also an argument of the call is not overwritten while the call
+still reads it. Nets are different: a net's value is resolved from all its
+drivers bit by bit, so a net is always a plane.
 
 Every unpacked array is stored nested, but a 4-state element slot or struct member
 comes in two shapes: one that can never be z has no z plane. Each member of each
