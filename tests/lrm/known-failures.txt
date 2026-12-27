@@ -160,7 +160,6 @@ bug "port_connections/interconnect_vector" #383 legal code rejected, and TODO: G
 bug "port_connections/nettype_renamed" #383 legal code rejected, and TODO: User-defined nettypes
 bug "port_connections/port_expression_output" #383 legal code rejected, and TODO: Net merging and aliasing below a whole net
 bug "port_connections/ref_unconnected" #504 illegal code accepted
-bug "parameters/block_params" #383 legal code rejected
 bug "parameters/class_scope_type_param_illegal" #504 illegal code accepted
 bug "parameters/const_from_variable_illegal" #504 illegal code accepted
 bug "parameters/defparam_array_port_width_illegal" #504 illegal code accepted

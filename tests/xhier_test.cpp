@@ -524,3 +524,45 @@ TEST_CASE("extern module accepts equivalent port types and rejects inequivalent 
     CHECK_FALSE(bad_order.ok);
     CHECK(bad_order.diagnostic_text().find("does not match implementation") != std::string::npos);
 }
+
+// LRM 23.10.2: a parameter in a named block or task may be redefined with defparam;
+// a localparam in the same scope cannot.
+TEST_CASE("defparam overrides parameter in named block and task but rejects localparam") {
+    CHECK(run_capture(R"(
+        module m;
+          parameter int W = 1;
+          initial begin : blk
+            parameter int Q = W * 2;
+          end
+          task t();
+            parameter int K = W + 10;
+            $display("%0d", K);
+          endtask
+        endmodule
+        module top;
+          m #(5) u1();
+          m u2();
+          defparam u2.blk.Q = 9;
+          defparam u2.t.K = 7;
+          initial begin
+            $display("%0d %0d", u1.blk.Q, u2.blk.Q);
+            u1.t();
+            u2.t();
+          end
+        endmodule
+    )") == "10 9\n15\n7\n");
+
+    const LowerResult bad_local = lower_text(R"(
+        module m;
+          initial begin : blk
+            localparam int L = 1;
+          end
+        endmodule
+        module top;
+          m u();
+          defparam u.blk.L = 9;
+        endmodule
+    )");
+    CHECK_FALSE(bad_local.ok);
+    CHECK(bad_local.diagnostic_text().find("localparam") != std::string::npos);
+}
