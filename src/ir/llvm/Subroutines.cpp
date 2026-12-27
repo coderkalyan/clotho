@@ -275,12 +275,12 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
         member_         = std::move(built[i]);
     };
 
-    // LRM 24.3. Program `initial` aborts count as reaching their end and branch here.
-    // $finish branches straight to coro.final and is not counted.
     cur_program_inst_ = in_program_body_ ? design_.program_inst_of(proc_index) : kNoProgramInst;
     suspend_ramp();
     // Branch to final suspend, not cleanup, so the drain loop does not use-after-free the frame.
     coro().exit_bb = llvm::BasicBlock::Create(ctx_, "coro.final", fn_, b_.GetInsertBlock());
+    // LRM 24.3. Program `initial` aborts count as reaching their end and branch here.
+    // $finish branches straight to coro.final and is not counted.
     coro().program_end_bb =
       in_program_body_ ? llvm::BasicBlock::Create(ctx_, "program.end", fn_, b_.GetInsertBlock()) : nullptr;
     // Per-process $urandom state (LRM 18.13): seeded in the ramp, framed by CoroSplit.
