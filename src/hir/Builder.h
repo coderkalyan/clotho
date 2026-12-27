@@ -82,18 +82,18 @@ public:
 
     using BasicBuilder::finish; // $finish
     // Convert the body to MIR. The builder is spent afterwards, and the HIR goes with it. The
-    // module's force_states must hold every variable the body assigns that has one, and the
-    // scope and frame of the body must be the ones being lowered, since its temporaries are
-    // made there.
+    // module's force_states must hold every variable that has one and that the body assigns, at once
+    // or with intra-assignment timing, and the scope and frame of the body must be the ones being
+    // lowered, since its temporaries are made there.
     ir::Ir finish();
 
 private:
     // What finish() adds for the values that are not one MIR value.
     class Values;
 
-    // The force state that gates the `assign` or `assign_nb` at instruction `k`, or null: that of the variable
-    // its place is rooted at, unless mark_override names the write. `handle` gets the virtual
-    // interface handle the place reaches the variable through, or kNoIndex.
+    // The force state that gates instruction `k`, or null: for an assignment, also one with
+    // intra-assignment timing, that of the variable its place is rooted at, unless mark_override names the write.
+    // `handle` gets the virtual interface handle the place reaches the variable through, or kNoIndex.
     [[nodiscard]] const ir::ForceState* gate_of(size_t k, ir::Index& handle) const;
     // The type of `place` if it holds a struct, a fixed-size array or a container, else
     // Ref::Invalid.

@@ -16,13 +16,9 @@ Index Builder::store_nb(Place place, Index value, SourceLoc loc) {
     return emit({ Inst::Tag::StoreNb, InstPayload{ .binary = { place_as_value(place), value } } }, loc);
 }
 
-Index Builder::store_nb_gated(Place                lvalue,
-                              Index                value,
-                              Place                force_site,
-                              std::optional<Place> assign_site,
-                              SourceLoc            loc) {
-    const ExtraIndex extra = add_extra(
-      StoreNbGatedInfo{ value, place_as_value(force_site), assign_site ? place_as_value(*assign_site) : kNoIndex });
+Index Builder::store_nb_gated(Place lvalue, Index value, StoreNbHold hold, SourceLoc loc) {
+    assert(hold.force_site != kNoIndex && "a store that nothing can hold is a store_nb");
+    const ExtraIndex extra = add_extra(StoreNbGatedInfo{ hold, value });
 
     return emit({ Inst::Tag::StoreNbGated, InstPayload{ .op_extra = { place_as_value(lvalue), extra } } }, loc);
 }

@@ -359,17 +359,15 @@ llvm::Value* BodyEmitter::nba_hold_active(const NbaHold& hold) {
 }
 
 NbaHold Emitter::nba_hold_of(const Ir& ir, Index store) {
-    const auto info  = ir.extra_data<StoreNbGatedInfo>(ir.payload(store).op_extra.extra);
-    const auto state = [&](Index lv) {
+    const StoreNbHold sites = ir.nb_hold(store);
+    const auto        state = [&](Index lv) {
+        if (lv == kNoIndex) {
+            return NbaHold::no_hold;
+        }
         return ir.tag(lv) == Inst::Tag::IfaceSignal ? ir.extra_data<IfaceMember>(ir.payload(lv).op_extra.extra).signal
                                                     : ir.payload(lv).signal;
     };
-    NbaHold hold;
-    hold.force = state(info.force_site);
-    if (info.assign_site != kNoIndex) {
-        hold.assign = state(info.assign_site);
-    }
-    return hold;
+    return { .force = state(sites.force_site), .assign = state(sites.assign_site) };
 }
 
 void BodyEmitter::finalize_block_nba() {
@@ -764,11 +762,11 @@ void BodyEmitter::log_bits(const LValue& lv, Plane rhs, const NbaHold& hold) {
 }
 
 // A record of the update that waits for up to `events` events (LRM 9.4.5).
-llvm::Value* BodyEmitter::wait_bits(const LValue& lv, Plane rhs, uint32_t events) {
+llvm::Value* BodyEmitter::wait_bits(const LValue& lv, Plane rhs, uint32_t events, const NbaHold& hold) {
     if (rhs.fp != nullptr) {
         rhs = real_to_planes(fp_of(rhs));
     }
-    return fill_bits(lv, rhs, {}, [&](const LogLeaf& leaf) {
+    return fill_bits(lv, rhs, hold, [&](const LogLeaf& leaf) {
         return b_.CreateCall(RUNTIME_FN(rt_nba_wait), { b_.getInt32(log_rec_size(leaf)), b_.getInt32(events) });
     });
 }
@@ -1024,9 +1022,9 @@ llvm::Value* BodyEmitter::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
 }
 
 // `lv <= #ticks rhs` (LRM 9.4.5). The caller opens the guard, as for log_bits.
-void BodyEmitter::store_nb_after(const LValue& lv, Plane rhs, llvm::Value* ticks) {
-    llvm::Value* rec = wait_bits(lv, rhs, 0);
-    emit_trace_nba(rec, trace_nba_of(lv, rhs, false), RT_TRACE_NBA_TIMER, ticks);
+void BodyEmitter::store_nb_after(const LValue& lv, Plane rhs, llvm::Value* ticks, const NbaHold& hold) {
+    llvm::Value* rec = wait_bits(lv, rhs, 0, hold);
+    emit_trace_nba(rec, trace_nba_of(lv, rhs, hold.force != NbaHold::no_hold), RT_TRACE_NBA_TIMER, ticks);
     b_.CreateCall(RUNTIME_FN(rt_nba_after), { wheel_, rec, ticks });
 }
 
@@ -1035,10 +1033,11 @@ void BodyEmitter::store_nb_on(const LValue&                lv,
                               Plane                        rhs,
                               llvm::Value*                 count,
                               llvm::ArrayRef<llvm::Value*> trig_ids,
-                              llvm::ArrayRef<TraceTrigger> traced) {
+                              llvm::ArrayRef<TraceTrigger> traced,
+                              const NbaHold&               hold) {
     const auto   n   = static_cast<uint32_t>(trig_ids.size());
-    llvm::Value* rec = wait_bits(lv, rhs, n);
-    emit_trace_nba(rec, trace_nba_of(lv, rhs, false), RT_TRACE_NBA_EVENT);
+    llvm::Value* rec = wait_bits(lv, rhs, n, hold);
+    emit_trace_nba(rec, trace_nba_of(lv, rhs, hold.force != NbaHold::no_hold), RT_TRACE_NBA_EVENT);
     emit_trace_nba_events(rec, count, traced);
     if (n == 1) {
         b_.CreateCall(RUNTIME_FN(rt_nba_on), { rec, count, trig_ids.front() });
@@ -1107,7 +1106,7 @@ void BodyEmitter::emit_inertial_arm(const LValue& lv, Plane rhs, llvm::Value* ti
         b_.CreateStore(z_val, pend_z_ptr);
     }
     // LRM 28.16: a delayed gate may have a bit-select lvalue, so the record can be of some bits.
-    llvm::Value* rec = wait_bits(lv, rhs, 0);
+    llvm::Value* rec = wait_bits(lv, rhs, 0, {});
     emit_trace_inertial_arm(idxv, rec, ticks, ep);
     b_.CreateCall(RUNTIME_FN(rt_inertial_after), { wheel_, rec, ticks, idxv, ep });
     b_.CreateBr(contb);
