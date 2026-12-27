@@ -246,7 +246,7 @@ void BodyEmitter::leave_attempt(FaultKind kind) {
         emit_event_net_release(NetHold::Change);
     }
     for (llvm::Value* snap : str_chg_open_) {
-        b_.CreateCall(RUNTIME_FN(rt_string_deinit), { snap });
+        destroy_value(mod_.pool.string_type, snap);
     }
     if (caller_outer_) {
         b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, *caller_outer_ });

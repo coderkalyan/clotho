@@ -436,7 +436,7 @@ void Lowerer::emit_agg_store(ir::Place         lhs,
     // interning anything (a constant, a type) can move.
     const ir::Type t = std::get<ir::Type>(module_.pool.get(type));
     // A packed value, a packed struct included, is one plane value.
-    if (value_cat(type) == ValueCat::scalar) {
+    if (storage_class(type) == StorageClass::Plane) {
         assign_place(lhs, lower_expr(rhs, b), b, l, when);
         return;
     }
@@ -458,7 +458,7 @@ void Lowerer::emit_agg_store(ir::Place         lhs,
         emit_agg_conditional(lhs, type, *cond, b, l, when);
         return;
     }
-    if (value_cat(type) == ValueCat::handle) {
+    if (storage_class(type) == StorageClass::Container) {
         // A container target: a variable, a temporary or a dynamic-array element.
         assert(when.at == hir::When::Now && "a member of a deferred write is a value");
         const auto* pat = as_assignment_pattern(rhs);
@@ -521,7 +521,7 @@ void Lowerer::emit_agg_store(ir::Place         lhs,
 // rather than evaluate. Deliberately no wider than that:
 //
 //   * A packed result never arrives; it returned through emit_agg_store's
-//     ValueCat::scalar arm into the integral path, which already implements
+//     StorageClass::Plane arm into the integral path, which already implements
 //     this whole clause for a flat value (lower_lazy_conditional + Table
 //     11-20). That covers a packed struct / union too, which is a flat bit
 //     vector (LRM 7.2.1).
@@ -783,7 +783,7 @@ ir::Index Lowerer::agg_cond_elem_match(ir::Place a, ir::Place other, ir::Ref ety
 
         return b.binary(hir::Inst::Tag::CaseEq, eq, bit_like(eq, 1, b, l), l);
     }
-    if (value_cat(ety) == ValueCat::handle) {
+    if (storage_class(ety) == StorageClass::Container) {
         // TODO: the ambiguous merge over a fixed array whose element is a
         // queue, dynamic array or associative array. The element compare is
         // the ordered element walk guard_agg_eq_members refuses for an
@@ -1105,7 +1105,7 @@ void Lowerer::emit_agg_copy(ir::Place     lhs,
                             hir::Builder& b,
                             ir::SourceLoc l,
                             WriteWhen     when) {
-    if (when.timing == nullptr && value_cat(type) == ValueCat::aggregate) {
+    if (when.timing == nullptr && storage_class(type) == StorageClass::Aggregate) {
         if (when.at == hir::When::Now) {
             b.agg_copy(lhs, rhs, type, l);
         } else {
@@ -1134,7 +1134,7 @@ void Lowerer::emit_agg_copy(ir::Place     lhs,
         }
         return;
     }
-    if (value_cat(type) == ValueCat::handle) {
+    if (storage_class(type) == StorageClass::Container) {
         if (when.at != hir::When::Now) {
             // TODO: nonblocking copy of a queue / dynamic-array member
             // (needs a handle-aware NBA staging path).
@@ -1154,7 +1154,7 @@ void Lowerer::emit_agg_copy(ir::Place     lhs,
     // works: the staged copy is per SIGNAL, sound only because a signal has one
     // pending same-instant value, while an intra site can have N in flight
     // (docs/design/intra-assignment-timing.md, R3).
-    if (when.timing != nullptr && value_cat(type) == ValueCat::string) {
+    if (when.timing != nullptr && storage_class(type) == StorageClass::String) {
         // TODO: a string leaf under intra-assignment timing -- needs the deferred
         // record's owned-handle tail class.
         unsupported(E(58), "intra-assignment timing on a string target is not supported");

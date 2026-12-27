@@ -690,7 +690,7 @@ void BodyEmitter::emit_dpi_export_copyout(const std::vector<ExpOut>& outs, const
         }
     }
     for (llvm::Value* h : str_temps) {
-        b_.CreateCall(RUNTIME_FN(rt_string_deinit), { h });
+        destroy_value(mod_.pool.string_type, h);
     }
 }
 
@@ -769,7 +769,7 @@ void BodyEmitter::emit_dpi_export(const std::vector<const DpiExport*>& targets) 
 
         if (ct == DpiCType::String) { // input only (guarded)
             auto* h = entry_alloca(str_slot_ty(), "dpi.exp.str");
-            emit_str_init(h);
+            blank_value(mod_.pool.string_type, h);
             b_.CreateCall(RUNTIME_FN(rt_dpi_str_out),
                           { h, cparam,
                             alloc_site_global(SourceText{ .where = "<unknown>" }, "string") });

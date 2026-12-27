@@ -1326,9 +1326,8 @@ ir::FunctionId Lowerer::function_id(const SubroutineSymbol& sub) {
     }
     // No per-formal type guard here: every storage class now passes in every
     // direction. `ref` aliases the actual's live storage through a fat pointer
-    // (docs/design/data-model.md); a Managed handle — string, dynamic array,
-    // queue, assoc — passes as one handle pointer with a deep copy in and a
-    // move / deep copy back; an aggregate passes as one storage pointer.
+    // (docs/design/data-model.md); a string or container passes as one handle
+    // pointer with a deep copy in and a move / deep copy back; an aggregate passes as one storage pointer.
     // The residual restrictions are per-ACTUAL and live at the call site
     // (build_call_args) or on the formal's own type in build_function.
 
@@ -2102,7 +2101,7 @@ void Lowerer::build_function(const SubroutineSymbol& sub, ir::FunctionId id) {
             // plain array actual passes a canonical caller temp that
             // build_call_args copies back into the actual after the call. A
             // managed leaf (string / container) rides the same pointers — the copy
-            // is per-leaf rather than a memcpy (emit_agg_deep_copy).
+            // is per-leaf rather than a memcpy (BodyEmitter::assign_value).
         }
         param_types.push_back(lower_type(fa->getType()));
         arg_dirs.push_back(to_arg_dir(fa->direction));

@@ -906,6 +906,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/sched/WaitQueues.cpp
   src/ir/llvm/StateLayout.cpp
   src/ir/llvm/Stores.cpp
+  src/ir/llvm/Values.cpp
   src/ir/llvm/Subroutines.cpp
   src/ir/llvm/Swap.cpp
   src/ir/llvm/SystemTasks.cpp

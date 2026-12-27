@@ -83,8 +83,7 @@ llvm::Value* BodyEmitter::lv_string_ptr(const Guarded& g, StringUse use) {
     // Invalid elements redirect to the sink handle (LRM 7.4.5, 7.5.1, Table 7-1).
     const auto sink = [&]() -> llvm::Value* {
         llvm::Value* s = str_sink_global();
-        b_.CreateCall(RUNTIME_FN(rt_string_deinit), { s });
-        emit_str_init(s);
+        reset_value(mod_.pool.string_type, s);
         return s;
     };
     return g.pointer_or(b_, form, sink);
@@ -168,11 +167,7 @@ void BodyEmitter::build_str_temps() {
             set_str(i, lv_string_ptr(lv, StringUse::Place));
             continue;
         }
-        auto* temp = entry_alloca(str_slot_ty(), "str.tmp");
-        temp->setAlignment(llvm::Align(alignof(rt_string)));
-        emit_str_init(temp);
-        set_str(i, temp);
-        member_.str_temps.push_back(temp);
+        set_str(i, own_temp(mod_.pool.string_type, "str.tmp"));
     }
 }
 
@@ -186,11 +181,6 @@ Ref BodyEmitter::call_return_type(Index i) const {
         return mod_.function(ir_->extra_data<VirtualCallInfo>(ir_->payload(i).extra).func).return_type;
     }
     return Ref::Invalid;
-}
-
-void BodyEmitter::emit_agg_proto_fill(llvm::Value* dst, const DynElem& e) {
-    const uint64_t size = storage_.extent(e.elem_type).bytes;
-    b_.CreateMemCpy(dst, llvm::MaybeAlign(), design_.agg_proto_global(e.elem_type), llvm::MaybeAlign(), b_.getInt64(size));
 }
 
 void BodyEmitter::lower_inst(Index i) {
@@ -361,8 +351,10 @@ void BodyEmitter::lower_inst(Index i) {
                 }
                 // LRM 9.4.2, 6.16. A waited-on string notifies only when characters differ.
                 llvm::Value* snap = str_chg_snapshot(lv);
-                b_.CreateCall(RUNTIME_FN(rt_string_assign), { lv_string_ptr(lv, StringUse::Write), str_of(p.binary.r),
-                                                 alloc_site_global(loc_text(i), "string") });
+                assign_value(mod_.pool.string_type,
+                             lv_string_ptr(lv, StringUse::Write),
+                             str_of(p.binary.r),
+                             { .at = loc_text(i) });
                 str_chg_after(lv, snap);
                 return;
             }

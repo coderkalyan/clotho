@@ -93,9 +93,7 @@ struct MemberState {
     std::vector<llvm::Value*> dynarr_rets;
     std::vector<llvm::Value*> agg_elem_rets;
     // The temporaries, released at the body's exits.
-    std::vector<llvm::Value*>                 str_temps;
-    std::vector<std::pair<llvm::Value*, Ref>> dynarr_temps;
-    std::vector<std::pair<llvm::Value*, Ref>> agg_elem_temps;
+    std::vector<std::pair<llvm::Value*, Ref>> temps;
     // In a thunk, the block its $finish exits share, built by the first of them
     // (emit_finish_exit). It releases this member's temporaries.
     llvm::BasicBlock* finish_bb = nullptr;
