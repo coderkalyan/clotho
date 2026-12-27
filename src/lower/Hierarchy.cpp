@@ -1552,7 +1552,7 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
 
         const ir::Signal           child_sig = signal_of(p.internalSymbol->as<ValueSymbol>());
         const ir::SourceLoc        l         = to_source_loc(p.location);
-        hir::Builder               b(module_);
+        hir::Builder               b(module_, this);
         std::vector<ir::WaitEvent> sens;
         const slang::ast::Type&    ptype = p.getType();
         // The port's own storage: the child net, or the bits of it a select port

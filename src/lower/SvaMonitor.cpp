@@ -866,7 +866,7 @@ Lowerer::ExpectPorts Lowerer::emit_monitor(const sva::Result&          lowered,
         add_cover_report(mon.banner, cover_site_fmt('r', kind, mon.banner, next_temp_id()), tally, mon.span);
     }
     const ir::SourceLoc l  = mon.span.start;
-    hir::Builder        b(module_);
+    hir::Builder        b(module_, this);
 
     // The action blocks, as zero-formal tasks the verdicts below pend into the
     // Reactive region. A cover has only a match action (LRM 16.12.6, and slang
@@ -2336,7 +2336,7 @@ void Lowerer::emit_monitor_finish(const ir::AssertionMonitor& mon,
                                   const MonitorState&         st,
                                   const AssertionActions&     act) {
     const ir::SourceLoc l = mon.span.start;
-    hir::Builder        b(module_);
+    hir::Builder        b(module_, this);
 
     if (act.fail != nullptr) {
         require_finish_inlinable(*act.fail);

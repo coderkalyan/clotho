@@ -105,6 +105,18 @@ public:
         return type_of(p.i_);
     }
 
+    // The tag, the payload and a record of the extra table of what has been emitted.
+    [[nodiscard]] Tag tag(Index i) const {
+        return tags_[static_cast<uint32_t>(i)];
+    }
+    [[nodiscard]] const InstPayload& payload(Index i) const {
+        return payloads_[static_cast<uint32_t>(i)];
+    }
+    template<class T>
+    [[nodiscard]] T extra_data(ExtraIndex at) const {
+        return decode_extra<T>(extra_, at);
+    }
+
     // -- Leaves --
     Index constant(Ref value, SourceLoc loc);
     Place signal(Signal sig, SourceLoc loc);
