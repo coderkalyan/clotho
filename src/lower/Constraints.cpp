@@ -579,7 +579,7 @@ private:
         return false;
     }
 
-    // Refuse what a constraint may not or cannot yet hold.
+    // Refuse what a constraint may not or cannot yet hold. slang rejects assignments and `++`.
     void check(const Expression& e) {
         auto scan = slang::ast::makeVisitor(
           [&](auto&, const slang::ast::IntegerLiteral& n) {
@@ -591,6 +591,12 @@ private:
               if (n.getValue().hasUnknown()) {
                   illegal(E(418), n, "a constraint may not hold x or z values (LRM 18.3)");
               }
+          },
+          [&](auto& v, const slang::ast::ConditionalExpression& n) {
+              if (n.conditions.size() != 1 || n.conditions[0].pattern != nullptr) {
+                  refuse(E(408), n, "a pattern in a constraint is not supported");
+              }
+              v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::BinaryExpression& n) {
               using slang::ast::BinaryOperator;
@@ -614,17 +620,6 @@ private:
                     "a comparison of whole arrays or structs with 4-state members is not supported in a constraint");
               }
               v.visitDefault(n);
-          },
-          [&](auto& v, const slang::ast::UnaryExpression& n) {
-              using slang::ast::UnaryOperator;
-              if (n.op == UnaryOperator::Preincrement || n.op == UnaryOperator::Postincrement ||
-                  n.op == UnaryOperator::Predecrement || n.op == UnaryOperator::Postdecrement) {
-                  illegal(E(419), n, "an operator with a side effect is illegal in a constraint (LRM 18.5)");
-              }
-              v.visitDefault(n);
-          },
-          [&](auto&, const slang::ast::AssignmentExpression& n) {
-              illegal(E(419), n, "an assignment is illegal in a constraint (LRM 18.5)");
           },
           [&](auto&, const slang::ast::InsideExpression& n) {
               refuse(E(405), n, "inside in a constraint is not supported");
@@ -751,9 +746,6 @@ private:
             return value.integer().hasUnknown() ? error(width) : constant(width, *value.integer().getRawPtr());
         }
         if (const auto* c = e.as_if<slang::ast::ConditionalExpression>()) {
-            if (c->conditions.size() != 1 || c->conditions[0].pattern != nullptr) {
-                refuse(E(408), e, "a pattern in a constraint is not supported");
-            }
             const Term select = truth(term(*c->conditions[0].expr));
             const Term a      = term(c->left());
             const Term b      = term(c->right());

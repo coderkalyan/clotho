@@ -761,6 +761,8 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("$isunknown(x) == 0;", "a function call in a constraint is not supported", "E0407");
     refused("$countbits(x, 1'b1) == 2;", "a function call in a constraint is not supported", "E0407");
     refused("x == st[kk ? 0 : 1];", "this expression is not supported in a constraint", "E0415");
+    refused("y == (x matches 1 ? 1 : 2);", "a pattern in a constraint is not supported", "E0408");
+    refused("y == (kk matches 1 ? 1 : 2);", "a pattern in a constraint is not supported", "E0408");
     refused("r < 3;", "a randc variable in a constraint is not supported", "E0410");
     refused("s < 3;", "a static rand variable in a constraint is not supported", "E0411");
     refused("h.v == x;", "a constraint that reads a rand variable through a handle is not supported", "E0409");
