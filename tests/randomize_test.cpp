@@ -698,6 +698,22 @@ endmodule
 )") == "1 1\n");
 }
 
+// A query of a type reads no value (LRM 20.6.2), so `$bits` of a random variable in a foreach
+// body does not make it a variable of the constraint, however wide it is.
+TEST_CASE("a query operand in a foreach body reads no random variable") {
+    CHECK(run_capture(R"(module t;
+  class C; rand bit [99:0] w; rand bit [7:0] x; int q[$] = {1, 2};
+    constraint c { foreach (q[i]) x != $bits(w) + q[i]; x > 100; x < 104; }
+  endclass
+  C c = new;
+  initial begin
+    int ok = c.randomize();
+    $display("%0d %0d", ok, c.x);
+  end
+endmodule
+)") == "1 103\n");
+}
+
 // An enum whose named constants all hold x or z has no value to give a random variable (LRM 18.3,
 // 18.4.2): randomize leaves it alone, and a constraint reads it as a state value. The x that
 // `v == A` reads follows from state alone, so only a state term can discard it (LRM 18.5.12).

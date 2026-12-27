@@ -126,13 +126,8 @@ public:
             top(body);
         }
         // The random variables that only the bodies of the foreaches read.
-        auto scan = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) { declare(n); },
-                                            [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-                                                declare(n);
-                                                v.visitDefault(n);
-                                            });
         for (size_t k = first; k < loops.size(); ++k) {
-            loops[k].node->body.visit(scan);
+            for_each_random_read(loops[k].node->body, [&](const Expression& e, uint32_t prop) { declare(e, prop); });
         }
     }
 
@@ -349,14 +344,12 @@ private:
         guards_.clear();
     }
 
-    // A variable of the model for `e`, if it names a random variable that the model may have.
-    // One that it may not is refused where the body that reads it is translated.
-    void declare(const Expression& e) {
-        if (const std::optional<uint32_t> prop = property_of(e)) {
-            const Lowerer::RandProp& p = props_[*prop];
-            if (p.fields && !p.cyclic && p.sym->getType().isIntegral()) {
-                (void)variable(*prop, e);
-            }
+    // A variable of the model for the random variable `prop`, which `e` reads, if the model may
+    // have one. Where it may not, the body that reads it is refused where it is translated.
+    void declare(const Expression& e, uint32_t prop) {
+        const Lowerer::RandProp& p = props_[prop];
+        if (p.fields && !p.cyclic && p.sym->getType().isIntegral()) {
+            (void)variable(prop, e);
         }
     }
 
@@ -474,13 +467,21 @@ private:
         return n.isSystemCall() && Lowerer::is_query_sysfn(n.getSubroutineName());
     }
 
-    // Whether `e` reads a random variable of the object.
-    bool reads_random(const Expression& e) {
-        bool found = false;
-        auto scan  = slang::ast::makeVisitor(
-          [&](auto&, const slang::ast::NamedValueExpression& n) { found |= prop_index_.contains(&n.symbol); },
+    // Calls `fn` with each expression in `node`, an expression or a constraint, that reads a
+    // random variable of the object, and the property it reads. A query of a type or a
+    // declaration reads no value (LRM 20.6.2, 20.7), so its operand is not one.
+    template<typename Node, typename Fn>
+    void for_each_random_read(const Node& node, Fn&& fn) {
+        auto scan = slang::ast::makeVisitor(
+          [&](auto&, const slang::ast::NamedValueExpression& n) {
+              if (const std::optional<uint32_t> prop = property_of(n)) {
+                  fn(n, *prop);
+              }
+          },
           [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-              found |= property_of(n).has_value();
+              if (const std::optional<uint32_t> prop = property_of(n)) {
+                  fn(n, *prop);
+              }
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::CallExpression& n) {
@@ -488,7 +489,13 @@ private:
                   v.visitDefault(n);
               }
           });
-        e.visit(scan);
+        node.visit(scan);
+    }
+
+    // Whether `e` reads a random variable of the object.
+    bool reads_random(const Expression& e) {
+        bool found = false;
+        for_each_random_read(e, [&](const Expression&, uint32_t) { found = true; });
         return found;
     }
 
