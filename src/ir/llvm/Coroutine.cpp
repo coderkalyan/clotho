@@ -91,8 +91,7 @@ void BodyEmitter::open_activation() {
     // LRM 9.6.2. A fork branch joins its lists in the ramp instead, so that a `disable`
     // reaches it while it is queued.
     if (in_subroutine() && cur_fn_->disable_target != kNoDisableTarget) {
-        emit_disable_link(
-          cur_fn_->disable_target, coro().disable_nodes.front().second, nullptr, cur_fn_->is_fork_child);
+        emit_disable_link(cur_fn_->disable_target, coro().disable_nodes.front().second, nullptr, /*ends_thread=*/false);
     }
     emit_pcb_acts_link();
 }
@@ -113,7 +112,7 @@ void BodyEmitter::close_activation(llvm::function_ref<void()> copy_out) {
         // in `wait fork`. A `disable`-ended one is KILLED.
         emit_proc_disable_kill();
     }
-    if (owns_thread_) {
+    if (completes_pcb_) {
         emit_proc_complete();
     }
 }

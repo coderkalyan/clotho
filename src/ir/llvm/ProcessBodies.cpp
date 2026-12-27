@@ -278,8 +278,8 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
         rng_slot_ = design_.sym(design_.rng_global_);
     }
     // LRM 9.7.
-    pcb_         = design_.design_uses_process_ ? proc_pcb_slot(proc_index) : nullptr;
-    owns_thread_ = true;
+    pcb_           = design_.design_uses_process_ ? proc_pcb_slot(proc_index) : nullptr;
+    completes_pcb_ = true;
     emit_proc_publish_rng();
     open_activation();
     // LRM 24.7. pcb->acts is linked after the initial suspend, so a queued program initial has no activation.

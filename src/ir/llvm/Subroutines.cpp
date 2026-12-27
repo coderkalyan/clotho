@@ -521,8 +521,8 @@ void BodyEmitter::lower_task(FunctionId id) {
         b_.CreateStore(init, gen_slot_);
     }
     // And, for a task some `disable` names, this activation's list node.
-    assert((f.disable_target == kNoDisableTarget || f.fork_targets.empty()) &&
-           "a body is a called task or a fork branch");
+    assert((f.disable_target == kNoDisableTarget || !f.is_fork_child) && (f.fork_targets.empty() || f.is_fork_child) &&
+           "a `disable` target is a called task, and only a fork branch joins the lists around a fork");
     if (f.disable_target != kNoDisableTarget) {
         coro().disable_nodes.emplace_back(f.disable_target, entry_alloca(design_.disable_node_ty(), "disable_node"));
     }
@@ -540,7 +540,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     // does an assertion action block, and the block it gets is that of the property's process,
     // which has finished by the time the action runs (#623).
     const bool postponed   = run == DesignQueries::BodyRun::Postponed;
-    owns_thread_           = f.is_fork_child || postponed;
+    completes_pcb_         = f.is_fork_child || postponed;
     if (design_.design_uses_process_) {
         llvm::Value* caller = fn_->getArg(sig_->process);
         if (postponed) {
@@ -554,8 +554,8 @@ void BodyEmitter::lower_task(FunctionId id) {
                 rng_slot_ = copy;
             }
         }
-        pcb_ = owns_thread_ ? b_.CreateCall(RUNTIME_FN(rt_proc_alloc), { caller }) : caller;
-        if (owns_thread_) {
+        pcb_ = completes_pcb_ ? b_.CreateCall(RUNTIME_FN(rt_proc_alloc), { caller }) : caller;
+        if (completes_pcb_) {
             emit_proc_publish_rng();
         }
     }
@@ -617,7 +617,7 @@ void BodyEmitter::lower_task(FunctionId id) {
         auto* copy = llvm::BasicBlock::Create(ctx_, "task.copyout", fn_);
         llvm::Value* aborted = b_.CreateLoad(
           b_.getInt32Ty(), b_.CreateStructGEP(design_.disable_node_ty(), coro().disable_nodes.front().second, 5));
-        if (design_.design_uses_status_ && pcb_ != nullptr && !f.is_fork_child) {
+        if (design_.design_uses_status_ && pcb_ != nullptr) {
             // Tell a fork branch that is directly this task (emit_proc_disable_kill) whether a
             // `disable` ended the activation: its thread was then terminated, not finished.
             llvm::Value* ctlp = pcb_field<&rt_proc::ctl>(pcb_);
