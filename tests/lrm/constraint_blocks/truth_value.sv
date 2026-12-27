@@ -7,7 +7,9 @@ module t;
 
     function void show(string name);
       bit seen[4][2];
-      repeat (1000) if (this.randomize() == 1) seen[a][b] = 1;
+      int bad = 0;
+      repeat (1000) if (this.randomize() == 1) seen[a][b] = 1; else bad++;
+      $write("%s failed: %0d\n", name, bad);
       $write("%s:", name);
       foreach (seen[i, j]) if (seen[i][j]) $write(" %0d%0d", i, j);
       $write("\n");
