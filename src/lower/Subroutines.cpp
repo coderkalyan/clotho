@@ -268,7 +268,7 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         // what a fork child of a program `initial`, and a subroutine, need.
         if (!in_program_ && fn_ctx_ == nullptr) {
             report(Severity::Warning,
-                   "program-exit-ignored",
+                   W(7),
                    "$exit outside a program block is ignored (LRM 24.7): it terminates the "
                    "`initial` procedures of the program the calling thread originates in, and "
                    "this thread originates in design code",

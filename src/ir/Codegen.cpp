@@ -220,7 +220,7 @@ DesignFacts storage_facts(Module& m, const SimulationConfig& config) {
 // The profile the file at `path` holds (--feedback-use).
 std::expected<feedback::SavedProfile, BackendError> read_saved_profile(const std::string& path) {
     const auto refused = [](std::string why) {
-        return std::unexpected(BackendError{ ErrorReason::Invocation, std::move(why) });
+        return std::unexpected(BackendError{ ErrorReason::Invocation, E(13), std::move(why) });
     };
     std::FILE* const f = std::fopen(path.c_str(), "rb");
     if (f == nullptr) {
@@ -278,7 +278,8 @@ BuiltDesign build_modules_unoptimized(Module&                    m,
         be.run();
         // A build must not go on past a mismatch.
         if (const auto& mismatch = be.mismatch()) {
-            report_backend_error(BackendError{ ErrorReason::Internal, mismatch->message, mismatch->span }, resolve);
+            report_backend_error(
+              BackendError{ ErrorReason::Internal, internal_error_code, mismatch->message, mismatch->span }, resolve);
             std::abort();
         }
         built.modules         = be.take_unit_modules();

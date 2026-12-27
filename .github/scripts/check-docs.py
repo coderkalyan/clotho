@@ -14,6 +14,10 @@ from pathlib import Path
 import yaml
 
 SLUG = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+# Clotho's numbered diagnostics: the page E0012.md documents what the source writes E(12).
+CODE = re.compile(r"[EW][0-9]{4}")
+CODE_USE = re.compile(r"\b([EW])\(([0-9]+)\)")
+COMMENT = re.compile(r"//.*")
 CLAUSE = re.compile(r"([1-9][0-9]*|[A-Q])(\.[1-9][0-9]*)*")
 LINK = re.compile(r"\]\(\s*([^)\s]+)")
 CODE_SPAN = re.compile(r"`[^`\n]*`")
@@ -50,27 +54,29 @@ def check_paths(key, paths, root):
             yield f"{key}: no such file {path!r}"
 
 
-def check_error(slug, meta, root, sources):
+def check_error(slug, meta, root):
+    if not CODE.fullmatch(slug):
+        yield "the file name must be a diagnostic code, E or W and four digits"
     severity = meta.get("severity")
     if severity not in SEVERITIES:
         yield f"severity: expected one of {', '.join(SEVERITIES)}"
+    elif severity != {"E": "error", "W": "warning"}.get(slug[0]):
+        yield "severity: E codes are errors and W codes are warnings"
     if severity == "error" and meta.get("reason") not in REASONS:
         yield f"reason: an error needs one of {', '.join(REASONS)}"
     if severity == "warning" and "reason" in meta:
         yield "reason: only an error has one"
 
-    origin = meta.get("origin")
-    if origin not in ORIGINS:
+    if meta.get("origin") not in ORIGINS:
         yield f"origin: expected one of {', '.join(ORIGINS)}"
-    # slang's names are not in this repository, so only Clotho's can be checked.
-    if origin == "clotho" and f'"{slug}"' not in sources:
-        yield f'the file name is the diagnostic code, and src/ has no "{slug}"'
 
     if "clauses" in meta:
         yield from check_clauses(meta["clauses"])
 
 
-def check_lrm(slug, meta, root, sources):
+def check_lrm(slug, meta, root):
+    if not SLUG.fullmatch(slug):
+        yield "the file name must be lower-case words joined by '-'"
     kind = meta.get("kind")
     if kind not in KINDS:
         yield f"kind: expected one of {', '.join(KINDS)}"
@@ -136,10 +142,7 @@ def check_body(path, body):
                 yield f"link to {target!r}, which is not a reference entry"
 
 
-def check_entry(path, keys, check, root, sources):
-    if not SLUG.fullmatch(path.stem):
-        yield "the file name must be lower-case words joined by '-'"
-
+def check_entry(path, keys, check, root):
     parts = path.read_text(encoding="utf-8").split("---\n", 2)
     if len(parts) != 3 or parts[0]:
         yield "no front matter"
@@ -161,18 +164,25 @@ def check_entry(path, keys, check, root, sources):
     for key in ("code", "tests"):
         if key in meta:
             yield from check_paths(key, meta[key], root)
-    yield from check(path.stem, meta, root, sources)
+    yield from check(path.stem, meta, root)
     yield from check_body(path, parts[2])
+
+
+def check_codes(root):
+    """Every code the source reports has a page. A page may outlive its code, which
+    keeps a retired number from being used again."""
+    for path in sorted((root / "src").rglob("*")):
+        if path.suffix not in (".cpp", ".h"):
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for series, digits in CODE_USE.findall(COMMENT.sub("", line)):
+                code = f"{series}{int(digits):04}"
+                if not (root / "docs" / "errors" / f"{code}.md").is_file():
+                    yield f"{path.relative_to(root)}:{number}: no docs/errors/{code}.md"
 
 
 def main():
     root = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parents[2]).resolve()
-    sources = "".join(
-        p.read_text(encoding="utf-8")
-        for p in sorted((root / "src").rglob("*"))
-        if p.suffix in (".cpp", ".h", ".def")
-    )
-
     failures = 0
     entries = 0
     for name, (keys, check) in COLLECTIONS.items():
@@ -180,9 +190,13 @@ def main():
             if path.name == "README.md":
                 continue
             entries += 1
-            for problem in check_entry(path, keys, check, root, sources):
+            for problem in check_entry(path, keys, check, root):
                 failures += 1
                 print(f"{path.relative_to(root)}: {problem}")
+
+    for problem in check_codes(root):
+        failures += 1
+        print(problem)
 
     print(f"{entries} entries, {failures} problems")
     return 1 if failures else 0

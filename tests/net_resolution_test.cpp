@@ -568,7 +568,7 @@ TEST_CASE("a pair that is a warn cell only for the merged type is reported") {
         endmodule
     )");
     CHECK(find_diag(r, "net-inconsistent") == nullptr);
-    const Diagnostic* d = find_diag(r, "net-type-conflict");
+    const Diagnostic* d = find_diag(r, "W0004");
     REQUIRE(d != nullptr);
     CHECK(d->severity == Severity::Warning);
     CHECK(d->origin == DiagnosticOrigin::Analysis);

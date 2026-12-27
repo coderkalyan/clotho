@@ -552,7 +552,7 @@ void report_backend_error(const BackendError& e, const LocResolver& resolve) {
         at = resolve(e.span);
         llvm::errs() << at.where << ": ";
     }
-    llvm::errs() << "error: " << e.message << " [" << error_tag(e.reason) << "]\n";
+    llvm::errs() << "error: " << e.message << " [" << e.code.str() << "]\n";
     // Preserve leading tabs so the caret aligns regardless of tab width.
     if (!at.line.empty() && at.column >= 1 && at.column <= at.line.size() + 1) {
         std::string pad;
@@ -570,7 +570,7 @@ SourceSpan DesignEmitter::current_span() const {
 
 void Emitter::internal_error(std::string msg, SourceSpan span) const {
     const SourceSpan where = span.valid() ? span : current_span();
-    report_backend_error(BackendError{ ErrorReason::Internal, std::move(msg), where }, resolve_);
+    report_backend_error(BackendError{ ErrorReason::Internal, internal_error_code, std::move(msg), where }, resolve_);
     std::abort();
 }
 

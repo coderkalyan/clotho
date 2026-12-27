@@ -1121,7 +1121,7 @@ BodyEmitter::MemTarget BodyEmitter::resolve_mem_target(Index       target,
         internal_error("internal: a slice of a queue is a queue slice, and no other slice is");
     }
     if (const auto refusal = mem_target_refusal(mod_.pool, task, named, type, g.is_agg)) {
-        internal_error("internal: " + *refusal);
+        internal_error("internal: " + refusal->message);
     }
 
     const bool        flat = !container && !g.is_agg;

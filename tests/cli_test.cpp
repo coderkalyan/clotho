@@ -1516,13 +1516,13 @@ TEST_CASE("cli: a missing source file is reported once") {
     const Result  r = s.run("run missing.sv");
     CHECK(r.code == 1);
     CHECK(contains(r.err, "error: 'missing.sv': No such file or directory"));
-    CHECK_FALSE(contains(r.err, "bad-command-line"));
+    CHECK_FALSE(contains(r.err, "E0015"));
     CHECK_FALSE(contains(r.err, "command-line or source-loading error"));
 
     SUBCASE("lint keeps the exit status too") {
         const Result l = s.run("lint missing.sv");
         CHECK(l.code == 1);
-        CHECK_FALSE(contains(l.err, "bad-command-line"));
+        CHECK_FALSE(contains(l.err, "E0015"));
     }
 }
 

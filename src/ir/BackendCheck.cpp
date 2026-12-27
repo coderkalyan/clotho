@@ -12,23 +12,25 @@ namespace clotho::ir {
 namespace {
 
 // Mirrors ReactiveSafetyChecker (lower/Scans.cpp) on the IR.
-std::optional<std::string> reactive_body_refusal(const std::string& where, const Ir& ir) {
+std::optional<Refusal> reactive_body_refusal(const std::string& where, const Ir& ir) {
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
         switch (ir.tag(static_cast<Index>(k))) {
             case Inst::Tag::StoreNbDelay:
             case Inst::Tag::StoreNbEvent:
             case Inst::Tag::StoreInertialDelay:
                 // TODO: delayed/event NBA in Reactive (LRM 4.4.2.8 does not settle which slot's region commits it).
-                return "a delayed or event-controlled nonblocking assignment in "
-                       "reactive code (the action block of a concurrent assertion, "
-                       "here in '" +
-                       where + "') is not supported";
+                return Refusal{ E(2),
+                                "a delayed or event-controlled nonblocking assignment in "
+                                "reactive code (the action block of a concurrent assertion, "
+                                "here in '" +
+                                  where + "') is not supported" };
             case Inst::Tag::ExpectWait:
-                return "an `expect` inside reactive code (the action block of a "
-                       "concurrent assertion) is not supported: it blocks the "
-                       "executing process until its property completes, and an "
-                       "action block is a zero-time thunk the reactive drain "
-                       "resumes exactly once";
+                return Refusal{ E(3),
+                                "an `expect` inside reactive code (the action block of a "
+                                "concurrent assertion) is not supported: it blocks the "
+                                "executing process until its property completes, and an "
+                                "action block is a zero-time thunk the reactive drain "
+                                "resumes exactly once" };
             default:
                 break;
         }
@@ -37,14 +39,15 @@ std::optional<std::string> reactive_body_refusal(const std::string& where, const
 }
 
 // LRM 4.4.2.8. Resume-once processes may not suspend or stage NBAs.
-std::optional<std::string> resume_once_refusal(const Ir& ir, std::string_view region, std::string_view what) {
+std::optional<Refusal> resume_once_refusal(const Ir& ir, std::string_view region, std::string_view what) {
     for (uint32_t k = 0; k < ir.inst_count(); ++k) {
         switch (ir.tag(static_cast<Index>(k))) {
             case Inst::Tag::Delay:
             case Inst::Tag::Wait:
                 // TODO: suspendable Observed/Re-NBA bodies.
-                return "a timing control in a " + std::string(region) + "-region process (" + std::string(what) +
-                       ") is not supported";
+                return Refusal{ E(4),
+                                "a timing control in a " + std::string(region) + "-region process (" +
+                                  std::string(what) + ") is not supported" };
             case Inst::Tag::StoreNb:
             case Inst::Tag::StoreNbGated:
             case Inst::Tag::StoreNbDelay:
@@ -53,8 +56,9 @@ std::optional<std::string> resume_once_refusal(const Ir& ir, std::string_view re
             case Inst::Tag::EventTriggerNb:
             case Inst::Tag::EventTriggerNbDelayed:
                 // LRM 4.4.2.8, 14.16.
-                return "a nonblocking assignment in a " + std::string(region) + "-region process (" +
-                       std::string(what) + ") is not supported";
+                return Refusal{ E(5),
+                                "a nonblocking assignment in a " + std::string(region) + "-region process (" +
+                                  std::string(what) + ") is not supported" };
             default:
                 break;
         }
@@ -63,7 +67,7 @@ std::optional<std::string> resume_once_refusal(const Ir& ir, std::string_view re
 }
 
 // Why code the reactive regions run cannot be scheduled.
-std::optional<std::string> reactive_refusal(const Module& m, const CallGraph& calls) {
+std::optional<Refusal> reactive_refusal(const Module& m, const CallGraph& calls) {
     const std::vector<bool> reactive = DesignQueries::find_reactive_fns(m, calls);
     for (size_t k = 0; k < m.function_count(); ++k) {
         if (reactive[k]) {
@@ -74,7 +78,7 @@ std::optional<std::string> reactive_refusal(const Module& m, const CallGraph& ca
         }
     }
     for (const Process& p : m.processes()) {
-        std::optional<std::string> refusal;
+        std::optional<Refusal> refusal;
         if (p.activation == Activation::Observed) {
             refusal = resume_once_refusal(p.ir, "Observed", "property evaluation, LRM 4.4.2.5");
         } else if (p.activation == Activation::ReNba) {
@@ -198,16 +202,16 @@ std::optional<DpiCall> dpi_call(const Module& m, const Ir& ir, Index i) {
 
 // Why the instruction `i` cannot be lowered. The dump of the whole design is refused at its
 // first `$dumpvars`, so `vcd` is the answer for it.
-std::optional<std::string> inst_refusal(const Module&                     m,
-                                        Enclosing                         fn,
-                                        const Ir&                         ir,
-                                        Index                             i,
-                                        bool                              ambiguous_exit,
-                                        const std::optional<std::string>& vcd) {
+std::optional<Refusal> inst_refusal(const Module&                     m,
+                                    Enclosing                         fn,
+                                    const Ir&                         ir,
+                                    Index                             i,
+                                    bool                              ambiguous_exit,
+                                    const std::optional<std::string>& vcd) {
     bool slice = false;
     ir.for_each_operand(i, [&](Index o) { slice = slice || walks_agg_slice(m, fn, ir, o); });
     if (slice) {
-        return "aggregate-element unpacked-array slice not supported";
+        return Refusal{ E(6), "aggregate-element unpacked-array slice not supported" };
     }
     if (const std::optional<DpiCall> call = dpi_call(m, ir, i)) {
         const Function&              callee = call->callee;
@@ -245,15 +249,16 @@ std::optional<std::string> inst_refusal(const Module&                     m,
             return mem("$fread", info.target, info.type, info.base_type, info.slice);
         }
         case Inst::Tag::DumpVars:
-            return vcd;
+            return vcd ? std::optional(Refusal{ E(8), *vcd }) : std::nullopt;
         case Inst::Tag::ProgramExit:
             if (ambiguous_exit) {
                 // TODO: `$exit` in a subroutine reached by multiple thread origins (LRM 24.7).
-                return "`$exit` in a subroutine reachable from more than one program "
-                       "instance's `initial` procedures, or from an `initial` and from "
-                       "code that is not one, is not supported: LRM 24.7 answers by "
-                       "where the calling thread originates and this body is lowered "
-                       "once for every caller";
+                return Refusal{ E(7),
+                                "`$exit` in a subroutine reachable from more than one program "
+                                "instance's `initial` procedures, or from an `initial` and from "
+                                "code that is not one, is not supported: LRM 24.7 answers by "
+                                "where the calling thread originates and this body is lowered "
+                                "once for every caller" };
             }
             return std::nullopt;
         default:
@@ -263,32 +268,33 @@ std::optional<std::string> inst_refusal(const Module&                     m,
 
 } // namespace
 
-std::optional<std::string> mem_target_refusal(const InternPool& pool,
-                                              const char*       task,
-                                              Ref               named,
-                                              Ref               loaded,
-                                              bool              in_agg) {
+std::optional<Refusal> mem_target_refusal(const InternPool& pool,
+                                          const char*       task,
+                                          Ref               named,
+                                          Ref               loaded,
+                                          bool              in_agg) {
     const Type& named_ty = types::type_of(pool, named);
     const bool  container =
       named_ty.kind == Type::Kind::Queue || named_ty.kind == Type::Kind::Assoc || named_ty.kind == Type::Kind::DynArray;
     // A memory in a signal's flat storage is one of integral or real values, or of strings.
     if (!container && !in_agg) {
         if (types::is_string_leaf_array(pool, loaded)) {
-            return std::string(task) + " target is an array of strings, which is not supported";
+            return Refusal{ E(9), std::string(task) + " target is an array of strings, which is not supported" };
         }
         return std::nullopt;
     }
     const Type& leaf = types::type_of(pool, types::leaf_type(pool, container ? named_ty.element : loaded));
     if (leaf.kind == Type::Kind::DynArray || leaf.kind == Type::Kind::Queue || leaf.kind == Type::Kind::Assoc) {
-        return std::string(task) + " target is an array of dynamic arrays, queues or associative "
-                                   "arrays, which is not supported";
+        return Refusal{ E(10),
+                        std::string(task) + " target is an array of dynamic arrays, queues or associative "
+                                            "arrays, which is not supported" };
     }
     const bool plain = leaf.kind == Type::Kind::Logic || leaf.kind == Type::Kind::LogicNeverZ ||
                        leaf.kind == Type::Kind::Bit || leaf.kind == Type::Kind::PackedArray ||
                        leaf.kind == Type::Kind::Real || leaf.kind == Type::Kind::ShortReal ||
                        (leaf.kind == Type::Kind::Struct && leaf.is_packed);
     if (!plain) {
-        return std::string(task) + " target's elements are not integral or real values";
+        return Refusal{ E(11), std::string(task) + " target's elements are not integral or real values" };
     }
     return std::nullopt;
 }
@@ -297,7 +303,7 @@ Ref dpi_actual_type(const Ir& ir, Index a, Ref placed) {
     return ir.tag(a) == Inst::Tag::ArrSlice ? ir.extra_data<ArrSlice>(ir.payload(a).op_extra.extra).slice_type : placed;
 }
 
-std::optional<std::string> dpi_open_array_refusal(const InternPool& pool, Ref actual, DpiCType elem) {
+std::optional<Refusal> dpi_open_array_refusal(const InternPool& pool, Ref actual, DpiCType elem) {
     const Type& at = types::type_of(pool, actual);
     if (at.kind != Type::Kind::DynArray && at.kind != Type::Kind::Queue) {
         return std::nullopt;
@@ -312,16 +318,17 @@ std::optional<std::string> dpi_open_array_refusal(const InternPool& pool, Ref ac
     if (named_scalar && !(integral && pool.layout(at.element).domain == Domain::Four)) {
         return std::nullopt;
     }
-    return at.kind == Type::Kind::Queue
-             ? "DPI open-array over a queue supports only byte/shortint/int/longint elements so far"
-             : "DPI open-array over a dynamic array supports only byte/shortint/int/longint (zero-copy) "
-               "elements so far";
+    return Refusal{ E(12),
+                    at.kind == Type::Kind::Queue
+                      ? "DPI open-array over a queue supports only byte/shortint/int/longint elements so far"
+                      : "DPI open-array over a dynamic array supports only byte/shortint/int/longint (zero-copy) "
+                        "elements so far" };
 }
 
 std::optional<BackendError> check_backend(const Module& m, const std::optional<VcdPlan>& vcd) {
     const CallGraph calls{ m };
     if (auto refusal = reactive_refusal(m, calls)) {
-        return BackendError{ ErrorReason::Unsupported, std::move(*refusal) };
+        return BackendError{ ErrorReason::Unsupported, refusal->code, std::move(refusal->message) };
     }
     const DesignQueries::ProgramExits exits = DesignQueries::find_program_exits(m, calls);
     const std::optional<std::string>  dump  = vcd ? vcd->refusal : std::nullopt;
@@ -333,7 +340,8 @@ std::optional<BackendError> check_backend(const Module& m, const std::optional<V
             }
             if (auto refusal = inst_refusal(m, fn, ir, i, ambiguous_exit, dump)) {
                 return BackendError{ ErrorReason::Unsupported,
-                                     std::move(*refusal),
+                                     refusal->code,
+                                     std::move(refusal->message),
                                      SourceSpan{ ir.loc(i), ir.end(i) } };
             }
         }

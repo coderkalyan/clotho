@@ -1838,12 +1838,12 @@ private:
         return cur_range_.start();
     }
 
-    void report(Severity sev, std::string code, std::string msg, ir::SourceSpan span);
+    void report(Severity sev, Code code, std::string msg, ir::SourceSpan span);
 
     // report(), once per source location, code and text: every instance of a
     // specialization lowers the same source once more, and a finding about that
     // source is one finding.
-    void report_once(Severity sev, std::string code, std::string msg, ir::SourceSpan span);
+    void report_once(Severity sev, Code code, std::string msg, ir::SourceSpan span);
 
     // Each raises a LowerError at the current construct, named for its ErrorReason.
     [[noreturn]] void illegal(std::string msg);
