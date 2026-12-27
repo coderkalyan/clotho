@@ -1576,8 +1576,8 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     b.rand_ctl(ir::RandOp::CrvBegin, {}, l);
     const ir::Index self = b.load(b.local(0, class_ref, l), l);
     // Names the random variables of `sheet`, whose inputs have their values, and closes its
-    // part.
-    const auto part = [&](ConstraintBuilder& sheet) {
+    // part, that of iteration `iteration` of its foreach.
+    const auto part = [&](ConstraintBuilder& sheet, ir::Index iteration) {
         for (size_t k = 0; k < rd.props.size(); ++k) {
             if (!sheet.vars[k]) {
                 continue;
@@ -1596,11 +1596,14 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                 b.rand_ctl(ir::RandOp::CrvRef, args, l);
             });
         }
-        b.rand_model(ir::RandOp::CrvPart, {}, sheet.finish(clt.name), ir::Ref::Invalid, l);
+        const std::array<ir::Operand, 1> args{ iteration };
+        b.rand_model(ir::RandOp::CrvPart, args, sheet.finish(clt.name), ir::Ref::Invalid, l);
     };
     // Runs `loop`, with a part of the model of its body in each iteration.
     const std::function<void(const ConstraintBuilder::Loop&)> run = [&](const ConstraintBuilder::Loop& loop) {
         const DeclScope decl(*this, static_cast<const slang::ast::Scope*>(loop.block));
+        // The iterations of this run of the loop.
+        const TempCell  count = make_temp_cell(u64, "foreach_iteration");
         const Foreach   over{ .array = loop.node->arrayRef,
                               .dims  = loop.node->loopDims,
                               .range = loop.node->arrayRef.sourceRange,
@@ -1609,10 +1612,13 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                                 ConstraintBuilder               sheet(*this, rd.props, b);
                                 const Restore<ConstraintScope*> scope(constraint_scope_, &sheet);
                                 sheet.body(loop);
-                                part(sheet);
+                                const ir::Index at = b.load(count.lv(b, l), l);
+                                part(sheet, at);
+                                b.assign(count.lv(b, l), b.binary(hir::Inst::Tag::Add, at, word(1), l), l);
                                 std::ranges::for_each(sheet.loops, run);
                             } };
         b.open_region();
+        b.assign(count.lv(b, l), word(0), l);
         lower_foreach(over, b);
         const ir::ExtraSlice reached = b.close_region();
         b.open_region();
@@ -1653,7 +1659,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             }
         }
     }
-    part(model);
+    part(model, word(0));
     for (const ConstraintBuilder::Loop& loop : model.loops) {
         refusable(loop.block, [&] { run(loop); });
     }

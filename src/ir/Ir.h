@@ -1336,7 +1336,7 @@ enum class RandOp : uint32_t {
     CrvBegin, // ()
     CrvRef,   // (variable, object, key, element, active, value): a random variable
     CrvPut,   // (variable, value): it has this value in the call
-    CrvPart,  // (): the values since the last part are one of the model at RandInfo::model
+    CrvPart,  // (iteration): the values since the last part are one of the model at RandInfo::model
     // RandQuery.
     CrvSolve,  // (session, generator's lvalue) -> 1 if the parts are solved
     CrvResult, // (session, variable) -> its value

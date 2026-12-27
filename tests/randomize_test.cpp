@@ -265,6 +265,27 @@ TEST_CASE("a null handle that a false side of || does not discard is reported wi
 }
 #endif
 
+// The iteration that a report names is counted from the start of the loop's run, so an inner
+// foreach counts from 0 again in each iteration of the outer one.
+TEST_CASE("an evaluation error in a nested foreach reports the iteration of the inner loop") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand int x;
+                int q[$] = '{1, 2};
+                int r[$] = '{1, 0};
+                constraint c { foreach (q[i]) foreach (r[j]) (i == 1) -> x == 5 / r[j]; }
+            endclass
+            initial begin
+                automatic C c = new();
+                $display("%0d", c.randomize());
+            end
+        endmodule
+    )");
+    CHECK(run.out == "0\n");
+    CHECK(run.err.find("block 'c' of class C cannot be evaluated in iteration 1 of its foreach") != std::string::npos);
+}
+
 // An x or z operand that a state expression reads, or a zero divisor in it, is an evaluation error
 // whatever operators or casts lie over it: only `&&`, `||`, `->` and an unselected arm of `?:`
 // discard an error (LRM 18.3, 18.5.12, 11.3.5). Each call below leaves y at 7 unless it is solved.

@@ -27,6 +27,7 @@ namespace {
 struct Part {
     const rt_crv_model* model;
     crv::ModelId        id;
+    uint64_t            iteration; // of the run of its foreach
     size_t              values;
     size_t              links;
 };
@@ -103,13 +104,10 @@ void report_invalid(uint32_t part, size_t constraint) {
     const rt_crv_model* const model = g_parts[part].model;
     assert(constraint < model->constraint_count);
     const rt_crv_constraint& c = model->constraints[constraint];
-    // A part after the first is one iteration of a `foreach`: the parts of its model before
-    // it are the iterations before it.
-    std::string where;
-    if (part != 0) {
-        const auto before = std::ranges::count(g_parts.begin(), g_parts.begin() + part, model, &Part::model);
-        where             = fmt::format(" in iteration {} of its foreach, counting from 0", before);
-    }
+    // A part after the first is one iteration of a `foreach`.
+    const std::string where =
+      part == 0 ? std::string()
+                : fmt::format(" in iteration {} of its foreach, counting from 0", g_parts[part].iteration);
     print_report({ .kind     = ReportKind::Error,
                    .headline = fmt::format(
                      "a constraint of block '{}' of class {} cannot be evaluated{}", c.block, model->class_name, where),
@@ -146,12 +144,12 @@ extern "C" void rt_crv_ref(uint32_t variable,
     }
 }
 
-extern "C" void rt_crv_part(const rt_crv_model* model) {
+extern "C" void rt_crv_part(const rt_crv_model* model, uint64_t iteration) {
     const crv::ModelId id = model_of(model);
     const Part         before = g_parts.empty() ? Part{} : g_parts.back();
     g_values.resize(before.values + model->variable_count, crv::error_value);
     std::ranges::sort(g_links.begin() + before.links, g_links.end(), {}, &crv::Link::variable);
-    g_parts.push_back({ model, id, g_values.size(), g_links.size() });
+    g_parts.push_back({ model, id, iteration, g_values.size(), g_links.size() });
 }
 
 extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
