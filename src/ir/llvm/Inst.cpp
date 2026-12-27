@@ -15,26 +15,15 @@ void BodyEmitter::lower_region(std::span<const Index> region) {
         const uint32_t outer_inst = std::exchange(gen_inst_, static_cast<uint32_t>(i));
         const uint32_t outer_seq  = std::exchange(gen_seq_, 0);
         const BodyEmitter* const outer_body = std::exchange(design_.lowering_body_, this);
-        try {
-            const bool guarded                      = member_.caller != CallerKind::Allowed || member_.checks_schedule;
-            const std::optional<llvm::Value*> outer = guarded ? emit_schedule_guard(i) : std::nullopt;
-            caller_outer_                           = outer;
-            lower_inst(i);
-            caller_outer_.reset();
-            // Every snapshot is released by the instruction that takes it, unless it never ran.
-            str_chg_open_.clear();
-            if (outer) {
-                b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, *outer });
-            }
-        } catch (BackendError& e) {
-            // Only fill an empty span so an inner instruction keeps its location.
-            if (!e.span.valid()) {
-                e.span = SourceSpan{ ir_->loc(i), ir_->end(i) };
-            }
-            gen_inst_ = outer_inst;
-            gen_seq_  = outer_seq;
-            design_.lowering_body_ = outer_body;
-            throw;
+        const bool                        guarded    = member_.caller != CallerKind::Allowed || member_.checks_schedule;
+        const std::optional<llvm::Value*> outer      = guarded ? emit_schedule_guard(i) : std::nullopt;
+        caller_outer_                                = outer;
+        lower_inst(i);
+        caller_outer_.reset();
+        // Every snapshot is released by the instruction that takes it, unless it never ran.
+        str_chg_open_.clear();
+        if (outer) {
+            b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, *outer });
         }
         gen_inst_ = outer_inst;
         gen_seq_  = outer_seq;
@@ -427,7 +416,7 @@ void BodyEmitter::lower_inst(Index i) {
             assert(lv.is_signal && "a nonblocking assignment targets a signal");
             const uint32_t leaf   = design_.nba_.leaf_of(*ir_, lv_i);
             const bool     shadow = design_.nba_.of(lv.sig)[leaf].route == NbaRoute::Shadow;
-            const NbaHold  hold   = gated ? nba_hold_of(*ir_, i) : NbaHold{};
+            const NbaHold  hold   = nba_hold_of(*ir_, i);
             lv.when_valid(b_, [&](const LValue& v) {
                 if (shadow) {
                     // block_register enqueues once per segment at the insert point, so it must dominate the rest of the
@@ -466,7 +455,7 @@ void BodyEmitter::lower_inst(Index i) {
             emit_encoding_check(rhs, type_of(info.value).four_state, i);
             llvm::Value*  ticks = cast(must_of(info.delay), 64, false);
             // LRM 7.4.5, 11.5.1. Do not arm an invalid index.
-            lv.when_valid(b_, [&](const LValue& v) { store_nb_after(v, rhs, ticks); });
+            lv.when_valid(b_, [&](const LValue& v) { store_nb_after(v, rhs, ticks, nba_hold_of(*ir_, i)); });
             return;
         }
 
@@ -505,7 +494,7 @@ void BodyEmitter::lower_inst(Index i) {
                 }
             }
             // Out-of-range variable index: register nothing.
-            lv.when_valid(b_, [&](const LValue& v) { store_nb_on(v, rhs, count, ids, traced); });
+            lv.when_valid(b_, [&](const LValue& v) { store_nb_on(v, rhs, count, ids, traced, nba_hold_of(*ir_, i)); });
             return;
         }
 

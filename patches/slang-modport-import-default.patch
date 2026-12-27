@@ -1,0 +1,132 @@
+diff --git a/include/slang/ast/Lookup.h b/include/slang/ast/Lookup.h
+index b6a0a79..df9b95f 100644
+--- a/include/slang/ast/Lookup.h
++++ b/include/slang/ast/Lookup.h
+@@ -17,6 +17,7 @@ namespace slang::ast {
+ 
+ class ASTContext;
+ class ClassType;
++class MethodPrototypeSymbol;
+ class Scope;
+ class Symbol;
+ class SystemSubroutine;
+@@ -171,6 +172,10 @@ struct SLANG_EXPORT LookupResult {
+     /// and the @a found field will be nullptr.
+     const SystemSubroutine* systemSubroutine = nullptr;
+ 
++    /// If the lookup resolved a subroutine through a modport declaration, this
++    /// holds the modport's prototype so calls bind against its defaults (25.7).
++    const MethodPrototypeSymbol* modportProto = nullptr;
++
+     /// If the lookup was via hierarchical path, this indicates the number of
+     /// steps upward through the hierarchy we had to take before we started
+     /// traversing back down to the found symbol.
+diff --git a/include/slang/ast/expressions/CallExpression.h b/include/slang/ast/expressions/CallExpression.h
+index 643c6a9..59fca36 100644
+--- a/include/slang/ast/expressions/CallExpression.h
++++ b/include/slang/ast/expressions/CallExpression.h
+@@ -108,12 +108,14 @@ public:
+                                   const Expression* thisClass,
+                                   const syntax::InvocationExpressionSyntax* syntax,
+                                   const syntax::ArrayOrRandomizeMethodExpressionSyntax* withClause,
+-                                  SourceRange range, const ASTContext& context);
++                                  SourceRange range, const ASTContext& context,
++                                  const MethodPrototypeSymbol* modportProto = nullptr);
+ 
+     static Expression& fromArgs(Compilation& compilation, const Subroutine& subroutine,
+                                 const Expression* thisClass,
+                                 const syntax::ArgumentListSyntax* argSyntax, SourceRange range,
+-                                const ASTContext& context);
++                                const ASTContext& context,
++                                const MethodPrototypeSymbol* modportProto = nullptr);
+ 
+     static Expression& fromSystemMethod(
+         Compilation& compilation, const Expression& expr,
+diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
+index da41541..90854c7 100644
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -1255,7 +1255,8 @@ Expression& Expression::bindLookupResult(Compilation& comp, LookupResult& result
+             SLANG_ASSERT(result.selectors.empty());
+             SourceRange callRange = invocation ? invocation->sourceRange() : result.nameRange;
+             expr = &CallExpression::fromLookup(comp, &symbol->as<SubroutineSymbol>(), accessViaExpr,
+-                                               invocation, withClause, callRange, context);
++                                               invocation, withClause, callRange, context,
++                                               result.modportProto);
+             invocation = nullptr;
+             withClause = nullptr;
+ 
+diff --git a/source/ast/Lookup.cpp b/source/ast/Lookup.cpp
+index dcdd33e..9b3c360 100644
+--- a/source/ast/Lookup.cpp
++++ b/source/ast/Lookup.cpp
+@@ -71,6 +71,7 @@ bool LookupResult::hasError() const {
+ void LookupResult::clear() {
+     found = nullptr;
+     systemSubroutine = nullptr;
++    modportProto = nullptr;
+     upwardCount = 0;
+     flags = LookupResultFlags::None;
+     nameRange = {};
+@@ -498,6 +499,17 @@ bool lookupDownward(std::span<const NamePlusLoc> nameParts, NameComponents name,
+             return false;
+ 
+         auto& scope = symbol->as<Scope>();
++        result.modportProto = nullptr;
++        if (scope.asSymbol().kind == SymbolKind::Modport) {
++            // IEEE 1800-2023 25.7: calls through a modport use the prototype's
++            // default argument values rather than those on the interface declaration.
++            auto& nameMap = scope.getNameMap();
++            if (auto scopeIt = nameMap.find(name.text);
++                scopeIt != nameMap.end() &&
++                scopeIt->second->kind == SymbolKind::MethodPrototype) {
++                result.modportProto = &scopeIt->second->as<MethodPrototypeSymbol>();
++            }
++        }
+         symbol = scope.find(name.text);
+         if (!symbol) {
+             // If we did the lookup in a modport, check to see if the symbol actually
+diff --git a/source/ast/expressions/CallExpression.cpp b/source/ast/expressions/CallExpression.cpp
+index 1d66b37..acae059 100644
+--- a/source/ast/expressions/CallExpression.cpp
++++ b/source/ast/expressions/CallExpression.cpp
+@@ -71,7 +71,8 @@ Expression& CallExpression::fromLookup(Compilation& compilation, const Subroutin
+                                        const Expression* thisClass,
+                                        const InvocationExpressionSyntax* syntax,
+                                        const ArrayOrRandomizeMethodExpressionSyntax* withClause,
+-                                       SourceRange range, const ASTContext& context) {
++                                       SourceRange range, const ASTContext& context,
++                                       const MethodPrototypeSymbol* modportProto) {
+     if (subroutine.index() == 1) {
+         SLANG_ASSERT(!thisClass);
+         const SystemCallInfo& info = std::get<1>(subroutine);
+@@ -135,7 +136,7 @@ Expression& CallExpression::fromLookup(Compilation& compilation, const Subroutin
+     }
+ 
+     auto& result = fromArgs(compilation, subroutine, thisClass,
+-                            syntax ? syntax->arguments : nullptr, range, context);
++                            syntax ? syntax->arguments : nullptr, range, context, modportProto);
+     if (syntax)
+         context.setAttributes(result, syntax->attributes);
+ 
+@@ -322,12 +323,18 @@ bool CallExpression::bindArgs(const ArgumentListSyntax* argSyntax,
+ Expression& CallExpression::fromArgs(Compilation& comp, const Subroutine& subroutine,
+                                      const Expression* thisClass,
+                                      const ArgumentListSyntax* argSyntax, SourceRange range,
+-                                     const ASTContext& context) {
++                                     const ASTContext& context,
++                                     const MethodPrototypeSymbol* modportProto) {
+     const SubroutineSymbol& symbol = *std::get<0>(subroutine);
+     comp.noteReference(symbol);
+ 
++    auto formals = symbol.getArguments();
++    if (modportProto && modportProto->getSyntax() &&
++        modportProto->getSyntax()->kind == SyntaxKind::ModportSubroutinePort) {
++        formals = modportProto->getArguments();
++    }
+     SmallVector<const Expression*> boundArgs;
+-    bool bad = !bindArgs(argSyntax, symbol.getArguments(), symbol.name, range, context, boundArgs);
++    bool bad = !bindArgs(argSyntax, formals, symbol.name, range, context, boundArgs);
+ 
+     auto result = comp.emplace<CallExpression>(&symbol, symbol.getReturnType(), thisClass,
+                                                boundArgs.copy(comp), context.getLocation(), range);

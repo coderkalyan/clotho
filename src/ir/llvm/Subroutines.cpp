@@ -488,11 +488,10 @@ void BodyEmitter::pass_value(CallArgs& call, const Formal& formal, Plane value) 
 
 void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::span<const Index> actuals) {
     if (actuals.size() != call.sig.formals.size()) {
-        throw BackendError{ ErrorReason::Internal,
-                            std::format("internal: call to '{}' passes {} arguments for {} formals",
-                                        callee,
-                                        actuals.size(),
-                                        call.sig.formals.size()) };
+        internal_error(std::format("internal: call to '{}' passes {} arguments for {} formals",
+                                   callee,
+                                   actuals.size(),
+                                   call.sig.formals.size()));
     }
     // A container is written through its address, so what waits on it is woken at the return
     // (LRM 9.4.3).
@@ -652,9 +651,9 @@ llvm::Function* Emitter::declare_dpi_import(FunctionId id) {
     auto  callee = env_->llmod.getOrInsertFunction(f.extern_name, fnty);
     auto* fn     = llvm::dyn_cast<llvm::Function>(callee.getCallee());
     if (fn == nullptr) {
-        throw BackendError{ ErrorReason::Unsupported,
-                            "DPI import '" + f.extern_name +
-                              "' conflicts with an existing symbol of a different type" };
+        // A C identifier (LRM 35.5.4) has no '.', which every other symbol declared by now has.
+        internal_error("internal: DPI import '" + f.extern_name + "' takes the name of a variable of the design",
+                       f.span);
     }
     if (f.is_pure) {
         fn->setDoesNotAccessMemory();
@@ -795,7 +794,7 @@ void BodyEmitter::build_frame_layout(const Function& f) {
         frame_slots_[i].width      = lay.width == 0 ? 1 : lay.width;
         frame_slots_[i].four_state = lay.domain == Domain::Four;
         frame_slots_[i].is_ref     = i < f.arg_dirs.size() && f.arg_dirs[i] == ArgDir::Ref;
-        if (needs_agg_storage(f.local_types[i]) || is_agg_abi(f.local_types[i])) {
+        if (types::local_in_agg_storage(mod_.pool, f.local_types[i])) {
             frame_slots_[i].is_agg     = true;
             frame_slots_[i].storage_ty = storage_ty;
             continue;

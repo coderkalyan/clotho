@@ -1,0 +1,70 @@
+diff --git a/source/ast/builtins/NonConstFuncs.cpp b/source/ast/builtins/NonConstFuncs.cpp
+index cd418e7..36e804c 100644
+--- a/source/ast/builtins/NonConstFuncs.cpp
++++ b/source/ast/builtins/NonConstFuncs.cpp
+@@ -10,10 +10,13 @@
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/SystemSubroutine.h"
+ #include "slang/ast/expressions/MiscExpressions.h"
++#include "slang/ast/symbols/CompilationUnitSymbols.h"
++#include "slang/ast/symbols/InstanceSymbols.h"
+ #include "slang/ast/symbols/VariableSymbols.h"
+ #include "slang/ast/types/Type.h"
+ #include "slang/diagnostics/ExpressionsDiags.h"
+ #include "slang/diagnostics/SysFuncsDiags.h"
++#include "slang/numeric/Time.h"
+ #include "slang/syntax/AllSyntax.h"
+ 
+ namespace slang::ast::builtins {
+@@ -528,10 +531,47 @@ public:
+         return comp.getIntType();
+     }
+ 
+-    ConstantValue eval(EvalContext& context, const Args&, SourceRange range,
+-                       const CallExpression::SystemCallInfo&) const final {
+-        notConst(context, range);
+-        return nullptr;
++    ConstantValue eval(EvalContext& context, const Args& args, SourceRange range,
++                       const CallExpression::SystemCallInfo& callInfo) const final {
++        // LRM 11.2.1, 20.4.1: $timeunit and $timeprecision are constant system functions
++        // returning the base-10 exponent of the scope's time unit or precision.
++        if (knownNameId != KnownSystemName::TimeUnit &&
++            knownNameId != KnownSystemName::TimePrecision) {
++            notConst(context, range);
++            return nullptr;
++        }
++
++        std::optional<TimeScale> ts;
++        if (args.empty()) {
++            ts = callInfo.scope->getTimeScale();
++        }
++        else {
++            auto& sym = *args[0]->as<ArbitrarySymbolExpression>().symbol;
++            if (sym.kind == SymbolKind::Instance) {
++                ts = sym.as<InstanceSymbol>().body.getTimeScale();
++            }
++            else if (sym.kind == SymbolKind::CompilationUnit) {
++                ts = sym.as<CompilationUnitSymbol>().timeScale;
++            }
++            else {
++                notConst(context, range);
++                return nullptr;
++            }
++        }
++        if (!ts)
++            ts = callInfo.scope->getCompilation().getDefaultTimeScale();
++
++        int32_t exp = 0;
++        if (ts) {
++            const TimeScaleValue& v = knownNameId == KnownSystemName::TimePrecision ? ts->precision
++                                                                                    : ts->base;
++            exp = -3 * int32_t(v.unit);
++            if (v.magnitude == TimeScaleMagnitude::Ten)
++                exp += 1;
++            else if (v.magnitude == TimeScaleMagnitude::Hundred)
++                exp += 2;
++        }
++        return SVInt(32, uint64_t(int64_t(exp)), true);
+     }
+ 
+ private:

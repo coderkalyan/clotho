@@ -1,15 +1,13 @@
 #include <doctest/doctest.h>
 
-#include <cstdio>
 #include <string>
 #include <string_view>
 
 #include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
-#include "ir/Jit.h"
 
 using namespace clotho;
+using test::check_backend_rejected;
 using test::check_rejected;
 using test::run_capture;
 
@@ -26,42 +24,6 @@ using test::run_capture;
 // module, which put its initials in the Active region -- a wrong-scheduling bug
 // that happened to print plausibly. Every shape not verified here is refused
 // loudly rather than given module semantics again.
-
-namespace {
-
-// Assert that `source` lowers but the backend refuses it, with `needle` in the
-// message it writes to stderr. Used for the two rejections that are properties
-// of the emitted schedule rather than of the source.
-void check_backend_rejected(std::string_view source, std::string_view needle) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-
-    std::fflush(stderr);
-    const int saved = dup(fileno(stderr));
-    dup2(fileno(tmp), fileno(stderr));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stderr);
-    dup2(saved, fileno(stderr));
-    close(saved);
-
-    std::rewind(tmp);
-    std::string err;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        err.append(buf, n);
-    }
-    std::fclose(tmp);
-    CHECK_MESSAGE(err.find(needle) != std::string::npos, err);
-}
-
-} // namespace
 
 // -- LRM 24.3: the implicit finish -------------------------------------------
 
@@ -219,7 +181,10 @@ TEST_CASE("$exit in a subroutine with no single owning program is rejected") {
           initial begin @(posedge t.clk); t.bail(); end
         endprogram
     )",
-                           "reachable from more than one program instance");
+                           "source:5:34: error: `$exit` in a subroutine reachable from more than one program "
+                           "instance's `initial` procedures, or from an `initial` and from code that is not one, is "
+                           "not supported: LRM 24.7 answers by where the calling thread originates and this body is "
+                           "lowered once for every caller [unsupported-construct]\n");
 }
 
 // $exit before a sibling `initial` has ever run. Both are seeded onto the reactive

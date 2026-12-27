@@ -224,7 +224,7 @@ enum {
     // A `<= @e` record, created when its event occurs.
     RT_TRACE_NBA_EVENT = 4,
     RT_TRACE_NBA_PATHS = 5,
-    // The target can be forced or procedurally assigned (StoreNbGated): its commit may drop
+    // The target can be forced or procedurally assigned (ir::StoreNbHold): its commit may drop
     // the update, which is R14's to judge, so its bytes are not compared.
     RT_TRACE_NBA_GATED = 0x100,
     // The update's bytes are not known to the trace: a runtime-offset select of a very wide

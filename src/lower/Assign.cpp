@@ -1630,9 +1630,6 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             return ir::Index{};
         }
     }
-    if (a.timingControl != nullptr) {
-        reject_timed_force_write(a.left());
-    }
     if (a.left().kind == ExpressionKind::MemberAccess &&
         a.left().as<MemberAccessExpression>().value().type->getCanonicalType().isVirtualInterface() &&
         a.left().as<MemberAccessExpression>().member.kind == SymbolKind::ClockVar) {

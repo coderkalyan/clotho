@@ -414,6 +414,18 @@ inline bool is_string_leaf_array(const InternPool& pool, Ref ref) {
     return is_string(pool, leaf_type(pool, ref));
 }
 
+// Whether a signal of type `ref` takes aggregate storage. A string array keeps its own.
+// `force_agg` is SignalInfo::force_agg.
+inline bool signal_in_agg_storage(const InternPool& pool, Ref ref, bool force_agg) {
+    return !is_string_leaf_array(pool, ref) && (needs_agg_storage(pool, ref) || (force_agg && is_agg_abi(pool, ref)));
+}
+
+// Whether a subroutine's local of type `ref` takes aggregate storage: every unpacked array and
+// struct in a frame has the layout it is passed with.
+inline bool local_in_agg_storage(const InternPool& pool, Ref ref) {
+    return needs_agg_storage(pool, ref) || is_agg_abi(pool, ref);
+}
+
 // Whether a `string` appears anywhere in the type, through struct members,
 // array dimensions and container elements alike. An associative array's key does
 // not count: the key encoder handles it, not storage.

@@ -263,9 +263,6 @@ milestones its shapes fall in:
   store paths carry its gate.
   - [ ] **`force` of an input or inout port target** (10.6.2) — the port-copy driver does not
     honour the force.
-  - [ ] **Intra-assignment timing on a write to a `force` target** (9.4.5, 10.6.2), also as a
-    concatenation operand — suppression must be decided when the deferred update commits, but
-    the deferred record carries no gate.
   - [ ] **`force` / `release` of a concatenation** (10.6.2) — a concatenation of variables, nets
     or constant net bit/part-selects as the target.
   - [ ] **`force` of a whole unpacked array, struct or union net, or of a member of an unpacked

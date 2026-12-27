@@ -1436,3 +1436,49 @@ TEST_CASE("virtual interface: a constraint reads the instance behind a module-sc
         endmodule
     )") == "1 4\n");
 }
+
+// LRM 25.7, 13.5.3: a call through a modport uses the default argument values
+// from the modport prototype, evaluated in the interface at each call.
+TEST_CASE("modport: imported subroutine uses prototype default argument in interface scope") {
+    CHECK(run_capture(R"(
+        interface bus #(int INIT = 7);
+            int k = INIT;
+            modport mp (import function int echo(int x = k));
+            function int echo(int x = 1);
+                return x;
+            endfunction
+        endinterface
+        module user #(int D = 1) (bus.mp p);
+            int k = 99;
+            initial begin
+                #D $display("%0d %0d", p.echo(), p.echo(5));
+                #3 $display("%0d", p.echo());
+            end
+        endmodule
+        module top;
+            bus #(7) b1();
+            bus #(10) b2();
+            user #(1) u1(.p(b1));
+            user #(2) u2(.p(b2));
+            initial #3 b1.k = 8;
+        endmodule
+    )") == "7 5\n10 5\n8\n10\n");
+
+    // A default on the interface declaration alone does not satisfy a call through a prototype without one.
+    CHECK(reject(R"(
+        interface bus;
+            modport mp (import function int pick(int x));
+            function int pick(int x = 1);
+                return x;
+            endfunction
+        endinterface
+        module user (bus.mp p);
+            initial $display("%0d", p.pick());
+        endmodule
+        module top;
+            bus b();
+            user u(.p(b));
+        endmodule
+    )")
+            .find("too few arguments") != std::string::npos);
+}
