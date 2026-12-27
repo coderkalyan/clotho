@@ -4288,30 +4288,43 @@ private:
 
     void lower_repeat(const RepeatLoopStatement& r, hir::Builder& b);
 
+    // What a `foreach` iterates, of a statement or of a constraint, and what it does in
+    // each iteration.
+    struct Foreach {
+        const Expression&                              array;
+        std::span<const ForeachLoopStatement::LoopDim> dims;
+        slang::SourceRange                             range;
+        ir::SourceLoc                                  loc;
+        bool                                           may_break = false; // the body has a `break`
+        std::function<void(hir::Builder&)>             body;
+    };
+
     void lower_foreach(const ForeachLoopStatement& f, hir::Builder& b);
 
-    ir::Ref foreach_dim_ref(const ForeachLoopStatement& f, size_t dim);
+    void lower_foreach(const Foreach& f, hir::Builder& b);
 
-    ir::Place foreach_base_lv(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l);
+    ir::Ref foreach_dim_ref(const Foreach& f, size_t dim);
 
-    void lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::Builder& b);
+    ir::Place foreach_base_lv(const Foreach& f, size_t dim, hir::Builder& b, ir::SourceLoc l);
 
-    void lower_foreach_body(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l);
+    void lower_foreach_dim(const Foreach& f, size_t dim, hir::Builder& b);
 
-    void lower_foreach_runtime_dim(const ForeachLoopStatement& f,
-                                   size_t                      dim,
-                                   ir::Ref                     ty,
-                                   ir::Place                   iter_lv,
-                                   ir::Index                   len,
-                                   hir::Builder&               b,
-                                   ir::SourceLoc               l);
+    void lower_foreach_body(const Foreach& f, size_t dim, hir::Builder& b, ir::SourceLoc l);
 
-    void lower_foreach_assoc_dim(const ForeachLoopStatement& f,
-                                 size_t                      dim,
-                                 ir::Ref                     ty,
-                                 ir::Place                   iter_lv,
-                                 hir::Builder&               b,
-                                 ir::SourceLoc               l);
+    void lower_foreach_runtime_dim(const Foreach& f,
+                                   size_t         dim,
+                                   ir::Ref        ty,
+                                   ir::Place      iter_lv,
+                                   ir::Index      len,
+                                   hir::Builder&  b,
+                                   ir::SourceLoc  l);
+
+    void lower_foreach_assoc_dim(const Foreach& f,
+                                 size_t         dim,
+                                 ir::Ref        ty,
+                                 ir::Place      iter_lv,
+                                 hir::Builder&  b,
+                                 ir::SourceLoc  l);
 
     // Storage for a hidden compiler temporary: a loop counter, a once-evaluated
     // bound, an iteration flag. Nothing in the source names one and nothing

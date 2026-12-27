@@ -1526,25 +1526,35 @@ bool holds_loop_break(const Statement& body) {
 // whatever indexing the body performs on the result is ordinary,
 // pre-existing ElemSelect/BitSelect lowering, untouched by this loop nest.
 void Lowerer::lower_foreach(const ForeachLoopStatement& f, hir::Builder& b) {
+    lower_foreach({ .array     = f.arrayRef,
+                    .dims      = f.loopDims,
+                    .range     = f.sourceRange,
+                    .loc       = loc(f),
+                    .may_break = holds_loop_break(f.body),
+                    .body      = [&](hir::Builder& out) { lower_stmt(f.body, out); } },
+                  b);
+}
+
+void Lowerer::lower_foreach(const Foreach& f, hir::Builder& b) {
     // NOTE: With every loop variable omitted, 12.7.3's skipped-dimension rule
     // would run the body once, even over an empty array. The LRM never states the
     // case; iverilog and Verilator both run it zero times, and so does Clotho
     // (docs/LRM_NOTES.md note 47).
-    if (std::ranges::none_of(f.loopDims, [](const ForeachLoopStatement::LoopDim& d) { return d.loopVar != nullptr; })) {
+    if (std::ranges::none_of(f.dims, [](const ForeachLoopStatement::LoopDim& d) { return d.loopVar != nullptr; })) {
         report(Severity::Warning,
                W(1),
                "foreach with no loop variables iterates no dimension; the LRM does not define it (12.7.3), "
                "and its body never runs",
-               to_source_span(f.sourceRange));
+               to_source_span(f.range));
         return;
     }
     // A `break` leaves the whole statement, and the loop instructions leave one
     // dimension, so the outer dimensions test a flag the `break` sets (12.8).
     std::optional<TempCell> exit_flag;
     const auto              iterated =
-      std::ranges::count_if(f.loopDims, [](const ForeachLoopStatement::LoopDim& d) { return d.loopVar != nullptr; });
-    if (iterated > 1 && holds_loop_break(f.body)) {
-        const ir::SourceLoc l    = loc(f);
+      std::ranges::count_if(f.dims, [](const ForeachLoopStatement::LoopDim& d) { return d.loopVar != nullptr; });
+    if (iterated > 1 && f.may_break) {
+        const ir::SourceLoc l    = f.loc;
         const ir::Ref       bit1 = make_int_type(1, false);
         exit_flag                = make_temp_cell(bit1, "foreach_break");
         b.assign(exit_flag->lv(b, l), b.constant(module_.pool.put_int(bit1, 0), l), l);
@@ -1552,7 +1562,7 @@ void Lowerer::lower_foreach(const ForeachLoopStatement& f, hir::Builder& b) {
     const Restore<LoopState> loop(loop_, { loop_.depth + 1, exit_flag });
     // The loop variables are one set for this execution of the statement, whichever
     // dimension's loop declares each one's storage.
-    for (const ForeachLoopStatement::LoopDim& d : f.loopDims) {
+    for (const ForeachLoopStatement::LoopDim& d : f.dims) {
         if (d.loopVar != nullptr) {
             box_if_captured(*d.loopVar, /*force_frame=*/true, b);
         }
@@ -1562,10 +1572,10 @@ void Lowerer::lower_foreach(const ForeachLoopStatement& f, hir::Builder& b) {
 
 // The body of dimension `dim`'s loop: the loops of the later dimensions, or the
 // statement. A `break` in the statement left only the innermost of those loops.
-void Lowerer::lower_foreach_body(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l) {
+void Lowerer::lower_foreach_body(const Foreach& f, size_t dim, hir::Builder& b, ir::SourceLoc l) {
     lower_foreach_dim(f, dim + 1, b);
     if (!loop_.exit_flag.has_value() ||
-        std::ranges::none_of(std::span(f.loopDims).subspan(dim + 1),
+        std::ranges::none_of(f.dims.subspan(dim + 1),
                              [](const ForeachLoopStatement::LoopDim& d) { return d.loopVar != nullptr; })) {
         return;
     }
@@ -1583,8 +1593,8 @@ void Lowerer::lower_foreach_body(const ForeachLoopStatement& f, size_t dim, hir:
 // kinds are exact — slang answers isDynamicallySizedArray() for an associative
 // array too, so peeling by slang predicate measured a map as a dynamic array. A
 // skipped slot (`a[,j]`) peels as well: it names a dimension without iterating it.
-ir::Ref Lowerer::foreach_dim_ref(const ForeachLoopStatement& f, size_t dim) {
-    ir::Ref t = lower_type(*f.arrayRef.type);
+ir::Ref Lowerer::foreach_dim_ref(const Foreach& f, size_t dim) {
+    ir::Ref t = lower_type(*f.array.type);
     for (size_t k = 0; k < dim; ++k) {
         const ir::Type& ty = std::get<ir::Type>(module_.pool.get(t));
         if (ty.element == ir::Ref::Invalid) {
@@ -1604,13 +1614,13 @@ ir::Ref Lowerer::foreach_dim_ref(const ForeachLoopStatement& f, size_t dim) {
 // three separate instruction regions and each needs its own leaf — the same reason
 // TempCell::lv re-emits. Read-only: measuring a container never creates an entry
 // (LRM 7.8.6), and the body's own accesses carry their own direction.
-ir::Place Lowerer::foreach_base_lv(const ForeachLoopStatement& f, size_t dim, hir::Builder& b, ir::SourceLoc l) {
-    ir::Place base = lower_lvalue(f.arrayRef, b, Access::Read);
+ir::Place Lowerer::foreach_base_lv(const Foreach& f, size_t dim, hir::Builder& b, ir::SourceLoc l) {
+    ir::Place base = lower_lvalue(f.array, b, Access::Read);
     for (size_t k = 0; k < dim; ++k) {
         const ir::Ref   cref = foreach_dim_ref(f, k);
         // Read now: lowering the loop variable below can grow the pool.
         const bool      is_assoc = std::get<ir::Type>(module_.pool.get(cref)).kind == ir::Type::Kind::Assoc;
-        const ForeachLoopStatement::LoopDim& d = f.loopDims[k];
+        const ForeachLoopStatement::LoopDim& d = f.dims[k];
         if (d.loopVar == nullptr) {
             // `foreach (a[, i])` where dimension k is runtime-sized: there is no
             // loop variable, so no entry to descend into and no per-entry bound to
@@ -1628,18 +1638,18 @@ ir::Place Lowerer::foreach_base_lv(const ForeachLoopStatement& f, size_t dim, hi
     return base;
 }
 
-void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::Builder& b) {
-    if (dim == f.loopDims.size()) {
-        lower_stmt(f.body, b);
+void Lowerer::lower_foreach_dim(const Foreach& f, size_t dim, hir::Builder& b) {
+    if (dim == f.dims.size()) {
+        f.body(b);
         return;
     }
-    const ForeachLoopStatement::LoopDim& d = f.loopDims[dim];
+    const ForeachLoopStatement::LoopDim& d = f.dims[dim];
     if (d.loopVar == nullptr) {
         lower_foreach_dim(f, dim + 1, b);
         return;
     }
 
-    const ir::SourceLoc l = loc(f);
+    const ir::SourceLoc l = f.loc;
     declare_storage(*d.loopVar, /*force_frame*/ true);
     const ir::Ref   ty      = lower_type(d.loopVar->getType());
     const ir::Place iter_lv = value_lvalue(*d.loopVar, b, l);
@@ -1649,10 +1659,10 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::
         // 0..len-1 (0-based, matching StrGetc and element addressing), or walk the
         // keys for an assoc.
         //
-        // The container measured is THIS dimension's, not `f.arrayRef`: for a
+        // The container measured is THIS dimension's, not `f.array`: for a
         // nested runtime dimension (`foreach (a[k, i])` over an assoc of queues)
         // the bound is the length of the entry the outer dimension is currently
-        // sitting on. Measuring `f.arrayRef` for every dimension re-walked the
+        // sitting on. Measuring `f.array` for every dimension re-walked the
         // OUTER container with the inner loop variable, which for an assoc of
         // queues bound the inner index to a key.
         const ir::Ref cref = foreach_dim_ref(f, dim);
@@ -1714,14 +1724,14 @@ void Lowerer::lower_foreach_dim(const ForeachLoopStatement& f, size_t dim, hir::
 // resizing the container mid-loop is undefined behavior per the LRM (same
 // clause), so one read is enough. 0-based, matching StrGetc / element
 // addressing.
-void Lowerer::lower_foreach_runtime_dim(const ForeachLoopStatement& f,
-                                        size_t                      dim,
-                                        ir::Ref                     ty,
-                                        ir::Place                   iter_lv,
-                                        ir::Index                   len,
-                                        hir::Builder&               b,
-                                        ir::SourceLoc               l) {
-    const ForeachLoopStatement::LoopDim& d         = f.loopDims[dim];
+void Lowerer::lower_foreach_runtime_dim(const Foreach& f,
+                                        size_t         dim,
+                                        ir::Ref        ty,
+                                        ir::Place      iter_lv,
+                                        ir::Index      len,
+                                        hir::Builder&  b,
+                                        ir::SourceLoc  l) {
+    const ForeachLoopStatement::LoopDim& d         = f.dims[dim];
     const TempCell  bound     = make_temp_cell(ty, "foreach_bound");
     const ir::Place                      bound_lv  = bound.lv(b, l);
     const ir::Index                      bound_val = b.convert(len, ty, d.loopVar->getType().isSigned(), l);
@@ -1753,12 +1763,12 @@ void Lowerer::lower_foreach_runtime_dim(const ForeachLoopStatement& f,
 // top of the body. A cell of the loop's own walks the array: `first` seeds the
 // min key and `next` advances to the successor. Each returns 1 while a key
 // remains, 0 at the end.
-void Lowerer::lower_foreach_assoc_dim(const ForeachLoopStatement& f,
-                                      size_t                      dim,
-                                      ir::Ref                     ty,
-                                      ir::Place                   iter_lv,
-                                      hir::Builder&               b,
-                                      ir::SourceLoc               l) {
+void Lowerer::lower_foreach_assoc_dim(const Foreach& f,
+                                      size_t         dim,
+                                      ir::Ref        ty,
+                                      ir::Place      iter_lv,
+                                      hir::Builder&  b,
+                                      ir::SourceLoc  l) {
     const ir::Ref  bit1        = make_int_type(1, false);
     const ir::Ref  aty         = foreach_dim_ref(f, dim);
     const TempCell ok          = make_temp_cell(bit1, "foreach_ok");

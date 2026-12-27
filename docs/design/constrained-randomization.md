@@ -128,7 +128,7 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   the blocks of its whole chain; a later declaration of a name replaces an
   earlier one (18.5.2). Expressions are translated from the HIR that ordinary
   lowering gives them, so widths and signs are decided in one place.
-- The model's variables are the scalar `rand` variables that constraints read,
+- A model's variables are the scalar `rand` variables that its constraints read,
   named directly or as `this.x` (the object's own variable). Every largest
   subexpression without a random variable or a connective is an
   input, computed by the generated code of each solve in an `attempt` region: a
@@ -139,12 +139,25 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   bodies: a false guard leaves its body out (LRM 18.5.5, 18.5.6). An `inside` over a
   random variable is one node: its constant members and ranges make one `inside` of the
   solver, and its other members are equalities and comparisons (LRM 11.4.13).
+- A `foreach` over an array that is not random (18.5.7.1) has as many constraints as the array
+  has elements in the call, so its body is a model of its own, with the guards around the
+  `foreach` around each constraint. The generated code runs the loop as it runs a `foreach`
+  statement and gives the runtime one *part* of that model per iteration: the values of its
+  inputs, among them the loop variables and the elements. libcrv joins the parts of a call
+  into one model and solves that.
+- Parts share a random variable by naming it: the object, the variable and the element. The
+  class's model is the first part and has a variable for each random variable that any
+  `foreach` reads, so results are read from it.
+- In the model around a `foreach`, the `foreach` itself holds if its array can be reached,
+  under the same guards. An error in a guard is therefore an error also when the array is
+  empty, and a null handle or invalid index on the way to the array is an error where no
+  guard removes the `foreach`.
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
   out) is a state value in the solve (18.8, 18.11).
 - A constraint form that is not supported is a compile error at its construct
   (see "Refusal surface").
 - The runtime (`runtime/Constraints.cpp`) keeps one solver per run, which holds
-  each class's model from its first solve; a run drops it. Nothing else in the
+  each model from its first solve; a run drops it. Nothing else in the
   runtime refers to it.
 
 ## Random stability (18.14.2)
@@ -180,7 +193,7 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   synthesizable; none embeds a `Signal`/`FunctionId`; none suspends
   (`pre_`/`post_randomize` are functions and lower as atomic calls).
 - `RandQuery` and `RandCtl` are the steps of a session and of a solve
-  (`RandOp`). `CrvSolve` carries a `CrvModelInfo` record: the libcrv bytes of the
+  (`RandOp`). `CrvPart` carries a `CrvModelInfo` record: the libcrv bytes of a
   model, the class name, the number of variables, and the source extent and block
   name of each constraint. The function that begins a session ends it in its
   epilogue, whichever way it is left.
@@ -198,7 +211,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 ## Refusal surface
 
 A constraint form that the solver does not support is refused at its construct by
-`unsupported`: `foreach`, `unique`, `dist`, `soft`, `disable soft`, `solve … before`, `**`,
+`unsupported`: `foreach` over a random array, `unique`, `dist`, `soft`, `disable soft`,
+`solve … before`, `**`,
 tolerance ranges, `inside` over an array, a string or a real, over an array with 4-state
 elements, or with a member of another sign or width, a real value in a constraint such as
 `if (r)` with a real `r`, array reductions, random array elements, random indexes, `randc` and

@@ -568,7 +568,7 @@ TEST_CASE("an unsupported constraint of a base class is refused when only a deri
 // body is not left without code.
 TEST_CASE("an unsupported constraint is an error at the constraint when a virtual method calls randomize()") {
     const LowerResult r = lower_text(R"(module t;
-  class P; rand bit [7:0] s; int q[$]; constraint c { foreach (q[i]) s != q[i]; } endclass
+  class P; rand bit [7:0] s, t; constraint c { unique { s, t }; } endclass
   class B; virtual function int f(); return 0; endfunction endclass
   class M extends B; P d; virtual function int f(); return d.randomize(); endfunction endclass
   M m = new;
@@ -576,7 +576,7 @@ TEST_CASE("an unsupported constraint is an error at the constraint when a virtua
 endmodule
 )");
     const Diagnostic& d =
-      clotho::test::check_error(r, ErrorReason::Unsupported, "foreach constraints are not supported");
+      clotho::test::check_error(r, ErrorReason::Unsupported, "unique constraints are not supported");
     CHECK(d.code == "E0405");
     CHECK(d.rendered.find(":2:") != std::string::npos);
     CHECK(r.diagnostic_text().find("fatal stub") == std::string::npos);
@@ -586,7 +586,7 @@ endmodule
 // reported once, at the constraint.
 TEST_CASE("an unsupported constraint is reported once when two virtual methods call randomize()") {
     const LowerResult r = lower_text(R"(module t;
-  class P; rand bit [7:0] s; int q[$]; constraint c { foreach (q[i]) s != q[i]; } endclass
+  class P; rand bit [7:0] s, t; constraint c { unique { s, t }; } endclass
   class B;
     virtual function int f(); return 0; endfunction
     virtual function int g(); return 0; endfunction
@@ -600,9 +600,9 @@ TEST_CASE("an unsupported constraint is reported once when two virtual methods c
   initial $display("hi");
 endmodule
 )");
-    clotho::test::check_error(r, ErrorReason::Unsupported, "foreach constraints are not supported");
+    clotho::test::check_error(r, ErrorReason::Unsupported, "unique constraints are not supported");
     CHECK(std::ranges::count_if(r.diagnostics, [](const Diagnostic& d) {
-              return d.message.find("foreach constraints are not supported") != std::string::npos;
+              return d.message.find("unique constraints are not supported") != std::string::npos;
           }) == 1);
 }
 
@@ -627,15 +627,15 @@ endmodule
 // The same refused constraint of a package class, reached from two tops, is reported once.
 TEST_CASE("an unsupported constraint of a package class is reported once across two tops") {
     const LowerResult r = lower_text(R"(package k;
-  class P; rand bit [7:0] s; int q[$]; constraint c { foreach (q[i]) s != q[i]; } endclass
+  class P; rand bit [7:0] s, t; constraint c { unique { s, t }; } endclass
   class M; P d; virtual function int f(); return d.randomize(); endfunction endclass
 endpackage
 module t1; k::M m = new; initial $display("a"); endmodule
 module t2; k::M m = new; initial $display("b"); endmodule
 )");
-    clotho::test::check_error(r, ErrorReason::Unsupported, "foreach constraints are not supported");
+    clotho::test::check_error(r, ErrorReason::Unsupported, "unique constraints are not supported");
     CHECK(std::ranges::count_if(r.diagnostics, [](const Diagnostic& d) {
-              return d.message.find("foreach constraints are not supported") != std::string::npos;
+              return d.message.find("unique constraints are not supported") != std::string::npos;
           }) == 1);
 }
 
@@ -643,7 +643,7 @@ module t2; k::M m = new; initial $display("b"); endmodule
 TEST_CASE("refusals of different constraints in different classes are each reported once") {
     const LowerResult r = lower_text(R"(module t;
   class P; rand bit [7:0] s; constraint c { soft s == 1; } endclass
-  class Q; rand bit [7:0] s; int q[$]; constraint c { foreach (q[i]) s != q[i]; } endclass
+  class Q; rand bit [7:0] s, t; constraint c { unique { s, t }; } endclass
   class D extends P; endclass
   class E extends Q; endclass
   D d = new; E e = new;
@@ -651,7 +651,7 @@ TEST_CASE("refusals of different constraints in different classes are each repor
 endmodule
 )");
     for (const std::string_view needle : { std::string_view{ "soft constraints are not supported" },
-                                           std::string_view{ "foreach constraints are not supported" } }) {
+                                           std::string_view{ "unique constraints are not supported" } }) {
         CAPTURE(needle);
         clotho::test::check_error(r, ErrorReason::Unsupported, needle);
         CHECK(std::ranges::count_if(
@@ -662,9 +662,9 @@ endmodule
 // Two refused constraint blocks of one class are each reported at their own block.
 TEST_CASE("refusals of two constraint blocks of one class are each reported once") {
     const LowerResult r = lower_text(R"(module t;
-  class P; rand bit [7:0] s; int q[$];
+  class P; rand bit [7:0] s, t;
     constraint a { soft s == 1; }
-    constraint b { foreach (q[i]) s != q[i]; }
+    constraint b { unique { s, t }; }
   endclass
   class D extends P; endclass
   D d = new;
@@ -672,7 +672,7 @@ TEST_CASE("refusals of two constraint blocks of one class are each reported once
 endmodule
 )");
     for (const std::string_view needle : { std::string_view{ "soft constraints are not supported" },
-                                           std::string_view{ "foreach constraints are not supported" } }) {
+                                           std::string_view{ "unique constraints are not supported" } }) {
         CAPTURE(needle);
         clotho::test::check_error(r, ErrorReason::Unsupported, needle);
         CHECK(std::ranges::count_if(
@@ -921,7 +921,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("y inside {[0 : (x inside {[4 +/- 1]})]};", "a tolerance range in a constraint is not supported", "E0405");
     refused(
       "if (x == 1) x inside {[4 +/- 1]}; else y == 2;", "a tolerance range in a constraint is not supported", "E0405");
-    refused("foreach (a[i]) a[i] < 4;", "foreach constraints are not supported", "E0405");
+    refused("foreach (a[i]) a[i] < 4;", "a random array in a constraint is not supported", "E0412");
     refused("unique { x, y };", "unique constraints are not supported", "E0405");
     refused("x == (y ** 2);", "** in a constraint is not supported", "E0406");
     refused("x == f();", "a function call in a constraint is not supported", "E0407");

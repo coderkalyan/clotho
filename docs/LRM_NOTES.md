@@ -4747,3 +4747,14 @@ Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReade
   the two LRM judges; 11.3.5, 18.5.12). So `x inside {1, s}` with an x in `s` fails the call.
 Ruled by the LRM judges (Inferred). Code: `src/lower/Constraints.cpp`. Tests:
 `tests/lrm/constraint_blocks`, `tests/randomize_test.cpp`.
+
+## 269. `foreach` constraints over arrays that are not random (18.5.7.1, 18.5.12)
+
+- A guard around a `foreach` is evaluated whether or not the loop has elements, so an error in it
+  fails `randomize()` also over an empty array (18.5.12, Inferred).
+- An array that cannot be reached, through a null handle or an invalid index on the way to it, is
+  an evaluation error and not an empty array, whatever its kind and whether or not the body reads
+  it. A state guard that is false removes the `foreach`; a random guard does not (18.5.12,
+  18.5.7.1, 8.4, Inferred).
+
+Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`. Tests: `tests/lrm/constraint_blocks`.

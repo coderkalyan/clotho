@@ -4,12 +4,15 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// The solver of the run (LRM 18), which holds the model of each class that has been
-// solved: a model is given to it on first use and serves all objects of the class. It is
-// dropped when a run starts. Nothing else calls crv::Solver. Each solve allocates inside
-// libcrv, which prepares it afresh; the values of the calls and the results of each object
-// keep their capacity across calls, so the runtime's own vectors grow only to a larger
-// size.
+// The solver of the run (LRM 18), which holds each model that has been solved: a model is
+// given to it on first use and serves all objects of its class. It is dropped when a run
+// starts. Nothing else calls crv::Solver. Each solve allocates inside libcrv, which
+// prepares it afresh; the values of the calls and the results of each object keep their
+// capacity across calls, so the runtime's own vectors grow only to a larger size.
+//
+// A solve takes one or more parts, each one use of a model with its own values: the
+// model of the class first, then one for each iteration of a `foreach`. The parts that
+// name one random variable share it.
 
 #include "RuntimeInternal.h"
 
@@ -20,8 +23,26 @@ using namespace rt_internal;
 
 namespace {
 
-// The values that the calls since rt_crv_begin gave, by variable.
+// A part of the solve that is being described, and where its values and links end.
+struct Part {
+    const rt_crv_model* model;
+    crv::ModelId        id;
+    size_t              values;
+    size_t              links;
+};
+
+// What the calls since rt_crv_begin gave: the parts, their values by variable, one part
+// after another, and their links. The values and links after the last part's are those
+// of the part that is being described.
+std::vector<Part>       g_parts;
 std::vector<crv::Value> g_values;
+std::vector<crv::Link>  g_links;
+std::vector<crv::Part>  g_solved; // the parts as the solver takes them
+
+// The part and variable that first named each random variable: an element of a property
+// of an object.
+using Name = std::pair<uint64_t, std::pair<uint32_t, uint64_t>>;
+ankerl::unordered_dense::map<Name, std::pair<uint32_t, uint32_t>> g_named;
 
 // The values of the last solve of each object of each live randomize() call: [session token]
 // [object of the session]; token 0 is a call without a session.
@@ -48,11 +69,13 @@ void drop_solver() {
     g_models.clear();
 }
 
+// A variable of the part that is being described.
 void set_value(uint32_t variable, crv::Value value) {
-    if (g_values.size() <= variable) {
-        g_values.resize(variable + 1, crv::error_value);
+    const size_t at = (g_parts.empty() ? 0 : g_parts.back().values) + variable;
+    if (g_values.size() <= at) {
+        g_values.resize(at + 1, crv::error_value);
     }
-    g_values[variable] = value;
+    g_values[at] = value;
 }
 
 crv::ModelId model_of(const rt_crv_model* model) {
@@ -75,44 +98,86 @@ crv::ModelId model_of(const rt_crv_model* model) {
     return *id;
 }
 
+// Reports a constraint of part `part` that cannot be evaluated.
+void report_invalid(uint32_t part, size_t constraint) {
+    const rt_crv_model* const model = g_parts[part].model;
+    assert(constraint < model->constraint_count);
+    const rt_crv_constraint& c = model->constraints[constraint];
+    // A part after the first is one iteration of a `foreach`: the parts of its model before
+    // it are the iterations before it.
+    std::string where;
+    if (part != 0) {
+        const auto before = std::ranges::count(g_parts.begin(), g_parts.begin() + part, model, &Part::model);
+        where             = fmt::format(" in iteration {} of its foreach, counting from 0", before);
+    }
+    print_report({ .kind     = ReportKind::Error,
+                   .headline = fmt::format(
+                     "a constraint of block '{}' of class {} cannot be evaluated{}", c.block, model->class_name, where),
+                   .loc   = c.at,
+                   .notes = { "a null handle, an invalid index, a division by zero or an x or z value "
+                              "(LRM 18.5.12, 18.3); randomize() returns 0" } });
+}
+
 } // namespace
 
 extern "C" void rt_crv_begin(void) {
+    g_parts.clear();
     g_values.clear();
-}
-
-extern "C" void rt_crv_random(uint32_t variable) {
-    set_value(variable, crv::random_value);
+    g_links.clear();
+    g_named.clear();
 }
 
 extern "C" void rt_crv_put(uint32_t variable, uint64_t value) {
     set_value(variable, crv::known(value));
 }
 
-extern "C" uint64_t rt_crv_solve(const rt_crv_model* model, uint64_t session, uint64_t* rng) {
+extern "C" void rt_crv_ref(uint32_t variable,
+                           uint64_t object,
+                           uint32_t key,
+                           uint64_t element,
+                           uint32_t active,
+                           uint64_t value) {
+    const auto [it, first] =
+      g_named.try_emplace(Name{ object, { key, element } }, static_cast<uint32_t>(g_parts.size()), variable);
+    if (first) {
+        set_value(variable, active != 0 ? crv::random_value : crv::known(value));
+    } else {
+        g_links.push_back({ .variable = variable, .part = it->second.first, .other = it->second.second });
+    }
+}
+
+extern "C" void rt_crv_part(const rt_crv_model* model) {
     const crv::ModelId id = model_of(model);
-    g_values.resize(model->variable_count, crv::error_value);
+    const Part         before = g_parts.empty() ? Part{} : g_parts.back();
+    g_values.resize(before.values + model->variable_count, crv::error_value);
+    std::ranges::sort(g_links.begin() + before.links, g_links.end(), {}, &crv::Link::variable);
+    g_parts.push_back({ model, id, g_values.size(), g_links.size() });
+}
+
+extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
     // A model has one block, and all of its constraints are in force.
-    const uint8_t          enabled[] = { 1 };
-    const crv::Part        part      = crv::part(id, g_values, enabled);
-    const crv::SolveResult result    = g_solver->solve({ &part, 1 }, [rng] { return xoshiro_next(rng); });
+    static constexpr uint8_t enabled[] = { 1 };
+    g_solved.clear();
+    Part before{};
+    for (const Part& p : g_parts) {
+        g_solved.push_back(crv::part(p.id,
+                                     std::span(g_values).subspan(before.values, p.values - before.values),
+                                     enabled,
+                                     std::span(g_links).subspan(before.links, p.links - before.links)));
+        before = p;
+    }
+    const rt_crv_model* const model  = g_parts.front().model;
+    const crv::SolveResult    result = g_solver->solve(g_solved, [rng] { return xoshiro_next(rng); });
     switch (result.status) {
         case crv::Status::Solved:
-            results_of(session).assign(result.values.begin(), result.values.end());
+            // The first part is the class's, which names every random variable of the call.
+            results_of(session).assign(result.values.begin(), result.values.begin() + model->variable_count);
             return 1;
         case crv::Status::NoSolution:
             return 0;
-        case crv::Status::InvalidConstraint: {
-            assert(result.constraint.index < model->constraint_count);
-            const rt_crv_constraint& c = model->constraints[result.constraint.index];
-            print_report({ .kind     = ReportKind::Error,
-                           .headline = fmt::format(
-                             "a constraint of block '{}' of class {} cannot be evaluated", c.block, model->class_name),
-                           .loc   = c.at,
-                           .notes = { "a null handle, an invalid index, a division by zero or an x or z value "
-                                      "(LRM 18.5.12, 18.3); randomize() returns 0" } });
+        case crv::Status::InvalidConstraint:
+            report_invalid(result.part, result.constraint.index);
             return 0;
-        }
         case crv::Status::LimitReached:
             fatal_report({ .kind     = ReportKind::Fatal,
                            .headline = fmt::format("randomize() of class {}: the solver reached its limit without "
