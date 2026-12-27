@@ -7,7 +7,7 @@
 //! with a strict one among them has no solution, whatever the widths.
 //!
 //! Only comparisons and equalities that hold in every solution count, so one under
-//! `||`, `->` or in a disabled block takes part only if narrowing decides it.
+//! `||` or `->` takes part only if narrowing decides it.
 
 use smallvec::SmallVec;
 
@@ -18,6 +18,20 @@ use crate::model::{BinaryOperator, Expr, Model, Node};
 /// is set.
 type Link = (Expr, Expr, bool);
 
+/// The operator and the operands of `node` if it is a comparison or an equality, the
+/// expressions that [`contradicts`] reads once they are decided.
+pub(super) fn relation(node: &Node) -> Option<(BinaryOperator, Expr, Expr)> {
+    match *node {
+        Node::Binary {
+            operator:
+                operator @ (BinaryOperator::Equal | BinaryOperator::Less | BinaryOperator::LessSigned),
+            left,
+            right,
+        } => Some((operator, left, right)),
+        _ => None,
+    }
+}
+
 /// Whether the decided comparisons and equalities of `narrowed` go in a circle that
 /// has a strict one, unsigned or signed.
 pub(super) fn contradicts(model: &Model, narrowed: &Narrowed) -> bool {
@@ -26,18 +40,8 @@ pub(super) fn contradicts(model: &Model, narrowed: &Narrowed) -> bool {
     let mut orders: [SmallVec<[Link; 4]>; 2] = Default::default();
     let mut equal = SmallVec::<[(Expr, Expr); 4]>::new();
     for (&expr, domain) in narrowed.graph.expressions.iter().zip(&narrowed.domains) {
-        let Node::Binary {
-            operator,
-            left,
-            right,
-        } = *model.node(expr)
-        else {
+        let Some((operator, left, right)) = relation(model.node(expr)) else {
             continue;
-        };
-        let signed = match operator {
-            BinaryOperator::Equal | BinaryOperator::Less => false,
-            BinaryOperator::LessSigned => true,
-            _ => continue,
         };
         let Some(Some(value)) = domain.as_only() else {
             continue;
@@ -53,7 +57,7 @@ pub(super) fn contradicts(model: &Model, narrowed: &Narrowed) -> bool {
             1 => (left, right, true),
             _ => (right, left, false),
         };
-        orders[usize::from(signed)].push(link);
+        orders[usize::from(operator == BinaryOperator::LessSigned)].push(link);
     }
     orders.into_iter().any(|mut links| {
         // Without a strict one there is nothing to look for.
