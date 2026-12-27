@@ -14,8 +14,8 @@ module top;
     c.x = 4;
     ok = c.randomize(null);
     $display("all true: ok=%0d x=%0d", ok, c.x);
-    c.q[2] = 4;
+    c.q[1] = 4;
     ok = c.randomize(null);
-    $display("last false: ok=%0d x=%0d", ok, c.x);
+    $display("middle false: ok=%0d x=%0d", ok, c.x);
   end
 endmodule

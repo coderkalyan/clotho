@@ -1,8 +1,9 @@
-// A body without random variables is still a constraint that must hold.
+// A body without random variables is still a constraint that must hold in every
+// iteration, including one in the middle.
 module top;
   class C;
     rand bit [2:0] x;
-    int q[$] = {1, 4};
+    int q[$] = {1, 2, 4};
     constraint c { foreach (q[i]) q[i] < 5; }
   endclass
 
@@ -13,8 +14,8 @@ module top;
     c = new;
     ok = c.randomize();
     $display("all true: ok=%0d", ok);
-    c.q.push_back(7);
+    c.q[1] = 7;
     ok = c.randomize();
-    $display("last false: ok=%0d", ok);
+    $display("middle false: ok=%0d", ok);
   end
 endmodule

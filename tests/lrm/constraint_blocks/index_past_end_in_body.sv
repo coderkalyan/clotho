@@ -1,11 +1,12 @@
 // An unguarded read past the end is an evaluation error: randomize() fails and
-// x keeps its value. If the read returned 0, or the iteration were dropped,
-// the calls would succeed.
+// x keeps its value. Iteration 0 reads q[2], which does not exist, and
+// iteration 1 reads q[1]. If the bad read returned 0, or its iteration were
+// dropped, the calls would succeed.
 module top;
   class C;
     rand bit [2:0] x;
     bit [2:0] q[$] = {5, 6};
-    constraint c { foreach (q[i]) x != q[i + 1]; }
+    constraint c { foreach (q[i]) x != q[q.size() - i]; }
   endclass
 
   C c;

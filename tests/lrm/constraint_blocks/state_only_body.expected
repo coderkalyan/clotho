@@ -1,2 +1,2 @@
 all true: ok=1
-last false: ok=0
+middle false: ok=0

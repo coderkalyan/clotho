@@ -1,1 +1,2 @@
-fails=0 seen=11111111
+null fails=0 seen=11111111
+object fails=0 seen=11111000

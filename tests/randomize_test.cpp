@@ -959,6 +959,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused(
       "if (x == 1) x inside {[4 +/- 1]}; else y == 2;", "a tolerance range in a constraint is not supported", "E0405");
     refused("foreach (a[i]) a[i] < 4;", "a random array in a constraint is not supported", "E0412");
+    refused("foreach (st[i]) soft x == 1;", "soft constraints are not supported", "E0405");
     refused("unique { x, y };", "unique constraints are not supported", "E0405");
     refused("x == (y ** 2);", "** in a constraint is not supported", "E0406");
     refused("x == f();", "a function call in a constraint is not supported", "E0407");

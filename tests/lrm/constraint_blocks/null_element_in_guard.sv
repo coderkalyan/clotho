@@ -1,4 +1,5 @@
 // A guard that evaluates to ERROR makes randomize() fail; it is not false.
+// The iteration after the null element has no error.
 module top;
   class Item;
     bit en;
@@ -6,7 +7,7 @@ module top;
 
   class C;
     rand bit [2:0] x;
-    Item h[2];
+    Item h[3];
     constraint c { foreach (h[i]) h[i].en -> x != i; }
   endclass
 
@@ -16,6 +17,7 @@ module top;
   initial begin
     c = new;
     c.h[0] = new;
+    c.h[2] = new;
     c.x = 5;
     repeat (20) begin
       if (c.randomize() != 0) successes++;

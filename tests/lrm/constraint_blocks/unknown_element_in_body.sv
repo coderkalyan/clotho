@@ -1,8 +1,9 @@
 // An unguarded x value is an error: randomize() fails and x keeps its value.
+// The iteration after it has no error.
 module top;
   class C;
     rand bit [2:0] x;
-    logic [2:0] q[$] = {3'd3, 3'bxxx};
+    logic [2:0] q[$] = {3'd3, 3'bxxx, 3'd4};
     constraint c { foreach (q[i]) x != q[i]; }
   endclass
 
