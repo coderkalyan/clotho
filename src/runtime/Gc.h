@@ -248,13 +248,10 @@ typedef struct rt_gc_roots {
 // scanned word-wise and every hit validated and pinned.
 //
 // EVERY path that frees a frame must unlink: a node left linked after its frame
-// is freed is a use-after-free inside the collector. There are exactly two such
-// paths, the process ramp's and the task ramp's `coro.free` blocks, and every
-// llvm.coro.destroy routes through the coroutine's destroy clone into the same
-// cleanup, so the unlink is emitted once per ramp in `coro_cleanup_bb_` -- which
-// dominates both. (An earlier draft of docs/design/garbage-collection.md claimed
-// two further raw-destroy paths that skip the epilogue. A census of every
-// free_fn() and coro_destroy call site found they do not exist.)
+// is freed is a use-after-free inside the collector. The only such path is the
+// `coro.free` block of a coroutine's cleanup (ir/llvm/Coroutine.cpp), and every
+// llvm.coro.destroy routes through the coroutine's destroy clone into that same
+// cleanup, so the unlink is emitted there once per coroutine.
 //
 // WHICH FRAMES A YOUNG COLLECTION READS. A frame's words change only while its
 // coroutine runs, or through a pointer into it that the coroutine handed to a task
