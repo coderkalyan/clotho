@@ -432,12 +432,13 @@ void BodyEmitter::emit_agg_deinit(Ref type, llvm::Value* base, std::vector<llvm:
     destroy_value(type, b_.CreateInBoundsGEP(root_ty, base, idx));
 }
 
-void BodyEmitter::emit_agg_assign(Ref                        type,
-                                  llvm::Value*               dst,
-                                  llvm::Value*               src,
-                                  std::vector<llvm::Value*>& path,
-                                  llvm::Type*                root_ty,
-                                  const CopySite&            site) {
+void BodyEmitter::emit_agg_transfer(Ref                                                       type,
+                                    llvm::Value*                                              dst,
+                                    llvm::Value*                                              src,
+                                    std::vector<llvm::Value*>&                                path,
+                                    llvm::Type*                                               root_ty,
+                                    llvm::Value*                                              changed,
+                                    llvm::function_ref<void(Ref, llvm::Value*, llvm::Value*)> leaf) {
     const auto sub_ptr = [&](llvm::Value* base) {
         std::vector<llvm::Value*> idx;
         idx.reserve(path.size() + 1);
@@ -449,15 +450,16 @@ void BodyEmitter::emit_agg_assign(Ref                        type,
     };
     // A part that owns no memory is copied whole.
     if (!has_heap_leaf(type)) {
-        emit_agg_bytes_copy(sub_ptr(dst), sub_ptr(src), storage_.extent(type), site.changed);
+        emit_agg_bytes_copy(sub_ptr(dst), sub_ptr(src), storage_.extent(type), changed);
         return;
     }
-    if (emit_parts(type, path, "acopy", [&](Ref part) { emit_agg_assign(part, dst, src, path, root_ty, site); })) {
+    if (emit_parts(
+          type, path, "acopy", [&](Ref part) { emit_agg_transfer(part, dst, src, path, root_ty, changed, leaf); })) {
         return;
     }
     llvm::Value* d = sub_ptr(dst);
     llvm::Value* s = sub_ptr(src);
-    assign_value(type, d, s, site);
+    leaf(type, d, s);
 }
 
 void BodyEmitter::note_changed(llvm::Value* changed, llvm::Value* differs) {

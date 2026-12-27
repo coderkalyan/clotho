@@ -32,6 +32,11 @@ struct Formal {
     uint32_t chain = none; // Ref: the witness chain (RefBinding)
     uint32_t bound = none; // Ref to a queue: its bound
     uint32_t wake  = none; // Ref: the thunk that wakes the actual's waiters; its context follows
+
+    // LRM 13.5: its value goes back to the actual when the subroutine returns.
+    bool copied_out() const {
+        return dir == ArgDir::Out || dir == ArgDir::Inout;
+    }
 };
 
 struct Signature {

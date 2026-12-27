@@ -3311,7 +3311,8 @@ void Lowerer::lower_return(const ReturnStatement& r, hir::Builder& b) {
             return;
         }
         // A dynamic-array result is returned as its handle lvalue; the backend
-        // deep-copies it into the caller's result handle (LRM 13.4 value return).
+        // copies it, or moves it where nothing reads it again, into the caller's
+        // result handle (LRM 13.4 value return).
         if (is_handle_ref(fn_ctx_->ret_type)) {
             const ir::Place operand = lower_lvalue(*r.expr, b, Access::Read);
             sync_capture_boxes(b, l, false);
