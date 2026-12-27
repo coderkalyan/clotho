@@ -1,4 +1,5 @@
-// Functions and tasks: frames, arguments and calls.
+// Functions and tasks: frames, arguments and calls. Also the parts that process bodies share
+// with them: starting a body and releasing its values.
 
 #include "ir/llvm/BodyEmitter.h"
 
