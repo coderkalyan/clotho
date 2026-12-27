@@ -461,6 +461,10 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     // One id per class for the whole design, shared by every Lowerer below (see
     // ClassIds).
     ClassIds class_ids;
+    // The declarations whose refusal is already recorded, for every Lowerer of the design
+    // (Lowerer::recover). A refusal reached from each class that inherits a constraint, or
+    // from each top that uses a package class, is one error.
+    ankerl::unordered_dense::set<const Symbol*> reported_decls;
     // Design-wide interface-class registry (LRM 8.26), shared for the same reason:
     // one interface must get one bitmap bit and one interface method name one table
     // index across the whole design, whichever top's Lowerer sees it first.
@@ -866,6 +870,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         globals.set_events_merge(events_merge);
         globals.set_design_dumps_vcd(dumpvars_scan.found, dumpvars_scan.packages);
         globals.set_class_ids(&class_ids);
+        globals.set_reported_decls(&reported_decls);
         globals.set_iface_ids(&iface_ids);
         globals.set_vif_defs(&vif_defs);
         globals.set_pca_targets(&pca_targets);
@@ -888,6 +893,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
             lw.seed_signals(globals.sigmap());
             lw.set_globals(&globals);
             lw.set_class_ids(&class_ids);
+            lw.set_reported_decls(&reported_decls);
             lw.set_iface_ids(&iface_ids);
             lw.set_vif_defs(&vif_defs);
             lw.set_pca_targets(&pca_targets);
