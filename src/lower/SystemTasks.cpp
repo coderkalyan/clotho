@@ -1322,7 +1322,7 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, hir::Builder& b, ir::Source
     if (ct.isUnpackedArray() && !ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
         emit_container_store(tmp, ty, e, b, l);
     } else {
-        emit_struct_store(tmp, ty, e, b, l);
+        emit_agg_store(tmp, ty, e, b, l);
     }
 
     return bitstream_width(tmp, t, b, l);

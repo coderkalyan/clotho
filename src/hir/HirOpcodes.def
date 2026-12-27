@@ -7,3 +7,13 @@
 // value (LRM 10.6).
 OPCODE(Assign,                "assign",                   Binary,      fx::hw,      ty::none)
 OPCODE(AssignNb,              "assign_nb",                Binary,      fx::hw,      ty::none)
+// An unpacked struct or fixed-size array is a value in HIR: a `load` of a place of that type (what
+// the place holds there), a `make` or a `fill`. Only `assign`, `assign_nb`, `make` and `fill` take
+// one. A member or element of a container type takes a `load` of a container.
+//
+// The struct or array with these members or elements (LRM 10.9, 10.10); the record has its type.
+// An operand of an array with as many dimensions as the array is a load of an array whose
+// elements join it; every other operand is one member or element.
+OPCODE(Make,                  "make",                     Extra,       fx::synth,   ty::none,      MakeInfo)
+// The array of this type whose elements all have the value of the operand (LRM 10.9.1).
+OPCODE(Fill,                  "fill",                     OpType,      fx::synth,   ty::declared)

@@ -6060,14 +6060,14 @@ TEST_CASE("a design the backend refuses is reported where it is refused") {
           slice },
         // A formal of a subroutine, an element of a container, a property of an object and a
         // member of a virtual interface.
-        { "int a[4], b[2]; function void g(int y[4]); refused: b = y[1:2]; endfunction initial g(a);", slice },
-        { "int d[][4], b[2]; initial begin refused: b = d[0][1:2]; $display(b[0]); end", slice },
-        { "class C; int a[4]; endclass C c = new; int b[2]; initial refused: b = c.a[1:2];", slice },
-        { "I i(); virtual I v = i; int b[2]; initial refused: b = v.s.a[1:2];",
+        { "int a[4], b[2]; function void g(int y[4]); b = refused: y[1:2]; endfunction initial g(a);", slice },
+        { "int d[][4], b[2]; initial begin b = refused: d[0][1:2]; $display(b[0]); end", slice },
+        { "class C; int a[4]; endclass C c = new; int b[2]; initial b = refused: c.a[1:2];", slice },
+        { "I i(); virtual I v = i; int b[2]; initial b = refused: v.s.a[1:2];",
           slice,
           "interface I; struct { int a[4]; } s; endinterface " },
         // A slice as a source after other code, a target, an operand and an argument.
-        { "struct { int a[4]; } s; int b[2]; initial begin $display(\"ran\"); refused: b = s.a[1:2]; end", slice },
+        { "struct { int a[4]; } s; int b[2]; initial begin $display(\"ran\"); b = refused: s.a[1:2]; end", slice },
         { "struct { int a[4]; } s; int b[2]; initial begin refused: s.a[1:2] = b; $display(s.a[1]); end", slice },
         { "struct { int a[4]; } s; int b[2]; initial begin refused: s.a[1:2] <= b; #1 $display(s.a[1]); end", slice },
         { "struct { int a[4]; } s; int b[2]; initial if (refused: s.a[1:2] == b) $display(1);", slice },
