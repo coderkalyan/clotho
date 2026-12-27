@@ -4,7 +4,7 @@ SystemVerilog values nest freely: a queue of structs holding strings, an
 associative array keyed by a struct whose values are queues. Clotho handles all
 of them with three pieces of shared machinery, described here:
 
-- a classification of every type into one of four *storage classes*, which is
+- a classification of every type into one of five *storage classes*, which is
   all the rest of the compiler looks at;
 - *places*, a single way to address any location inside any value;
 - one *element descriptor* that tells containers how to create, destroy, copy

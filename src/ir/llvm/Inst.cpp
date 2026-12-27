@@ -351,8 +351,10 @@ void BodyEmitter::lower_inst(Index i) {
                 }
                 // LRM 9.4.2, 6.16. A waited-on string notifies only when characters differ.
                 llvm::Value* snap = str_chg_snapshot(lv);
-                b_.CreateCall(RUNTIME_FN(rt_string_assign), { lv_string_ptr(lv, StringUse::Write), str_of(p.binary.r),
-                                                 alloc_site_global(loc_text(i), "string") });
+                assign_value(mod_.pool.string_type,
+                             lv_string_ptr(lv, StringUse::Write),
+                             str_of(p.binary.r),
+                             { .at = loc_text(i) });
                 str_chg_after(lv, snap);
                 return;
             }

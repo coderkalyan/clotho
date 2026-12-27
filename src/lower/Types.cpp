@@ -2237,7 +2237,7 @@ void Lowerer::declare_storage(const VariableSymbol& vs, bool force_frame) {
     }
     // A fixed unpacked array frame local is a per-call frame Local with the
     // canonical aggregate storage mirror (build_frame_layout); its managed leaves
-    // are constructed by init_frame and released by deinit_body_strings, so a
+    // are constructed by init_frame and released by release_body_values, so a
     // string / container element needs nothing extra here. A static-lifetime
     // array local keeps persistent module-memory storage below.
     if (fn_ctx_ == nullptr) {

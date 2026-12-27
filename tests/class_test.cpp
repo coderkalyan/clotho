@@ -329,7 +329,7 @@ TEST_CASE("class static property: a class with no initialized statics emits no p
 }
 
 // An aggregate that owns heap (a string member) now returns by value like any
-// other: the return ABI's copy is per-leaf (emit_agg_deep_copy) instead of a
+// other: the return ABI's copy is per-leaf (BodyEmitter::assign_value) instead of a
 // memcpy, so the caller's result temp owns its own strings. Through a virtual
 // dispatch, so the pure stub's signature and the override's agree.
 TEST_CASE("pure virtual: aggregate return with a string member") {
@@ -1506,7 +1506,7 @@ TEST_CASE("comparing 128-bit 2-state properties of two collected objects") {
 
 // The memcpy sibling: assigning an unpacked struct with an i128 leaf between
 // class properties is one memcpy claiming the aggregate's ABI alignment (16) on
-// both ends (emit_agg_storage_copy), which codegen expands inline with the same
+// both ends (BodyEmitter::assign_value), which codegen expands inline with the same
 // aligned vector moves -- so the intrinsic claims are clamped like the direct
 // loads.
 TEST_CASE("copying a wide-leaf struct property between collected objects") {

@@ -692,11 +692,10 @@ void BodyEmitter::emit_agg_copy(const AggCopyInfo& info, const LValue& dlv, cons
         b_.CreateStore(b_.getFalse(), changed);
     }
     const Ref type = copied_type(info, dlv);
-    if (has_heap_leaf(type)) {
+    if (has_heap_leaf(type) || needs_agg_storage(type) || !is_agg_abi(type)) {
         assign_value(type, dst, src, { .at = at, .changed = changed });
-    } else if (needs_agg_storage(type) || !is_agg_abi(type)) {
-        emit_agg_bytes_copy(dst, src, storage_.extent(type), changed);
     } else {
+        // A slice of a plain array, whose elements have no type of their own to copy as.
         const Extent leaf = storage_.extent(leaf_type(dlv.type));
         emit_agg_bytes_copy(dst, src, { array_leaf_count(info.type) * leaf.bytes, leaf.align }, changed);
     }

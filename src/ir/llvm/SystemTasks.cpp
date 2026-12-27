@@ -328,7 +328,7 @@ void BodyEmitter::emit_finish_exit() {
                 const llvm::IRBuilderBase::InsertPointGuard guard(b_);
                 member_.finish_bb = llvm::BasicBlock::Create(ctx_, "finish.exit", fn);
                 b_.SetInsertPoint(member_.finish_bb);
-                deinit_body_strings();
+                release_body_values();
                 b_.CreateRetVoid();
             }
             b_.CreateBr(leave_blocks(0, member_.finish_bb));

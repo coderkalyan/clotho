@@ -379,18 +379,9 @@ void BodyEmitter::emit_main(const std::vector<llvm::Function*>& procs) {
 
     runs_once_ = true;
     for (const SignalSlot& s : design_.slots_) {
-        if (!has_heap_leaf(s.ir_type)) {
-            continue;
-        }
-        if (!s.is_array) {
+        if (has_heap_leaf(s.ir_type)) {
             destroy_value(s.ir_type, storage_ptr(s));
-            continue;
         }
-        // The only array with a slot per element that owns memory is one of strings.
-        llvm::Value* const base = storage_ptr(s);
-        emit_counted_loop(s.elem_count, "strop", [&](llvm::Value* idx) {
-            destroy_value(mod_.pool.string_type, b_.CreateInBoundsGEP(s.slot_ty, base, idx));
-        });
     }
     // Runs after signal teardown so finalizers and signal deinits do not double-free.
     b_.CreateCall(RUNTIME_FN(rt_gc_shutdown), {});

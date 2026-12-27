@@ -240,7 +240,7 @@ These containers are values, so an `input` formal of one of their types gets a
 deep copy at the call, and the callee's writes, resizes and deletes never reach
 the caller's container.
 
-Code: `src/ir/llvm/Subroutines.cpp` (`emit_copyin`), `src/ir/llvm/Containers.cpp` (`emit_handle_assign`). Tests: `tests/lrm/array_assignment_and_arguments/arg_value_callee`, `tests/lrm/array_assignment_and_arguments/arg_value_callee`, `tests/lrm/associative_arrays/arg_by_value`.
+Code: `src/ir/llvm/Subroutines.cpp` (`emit_copyin`), `src/ir/llvm/Values.cpp` (`assign_value`). Tests: `tests/lrm/array_assignment_and_arguments/arg_value_callee`, `tests/lrm/array_assignment_and_arguments/arg_value_callee`, `tests/lrm/associative_arrays/arg_by_value`.
 
 ## 21. Immediate `cover` (16.3)
 

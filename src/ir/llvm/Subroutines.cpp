@@ -211,7 +211,7 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
             run_member(m, [&] {
                 build_member(m);
                 lower_member_body(m);
-                deinit_body_strings();
+                release_body_values();
             });
         };
         llvm::Function* const f = emit_thunk_group(members, g_, name, begin_activation, emit_member);
@@ -427,7 +427,7 @@ llvm::Function* BodyEmitter::lower_group_body(const std::vector<uint32_t>& membe
 
     b_.CreateBr(coro().final_bb);
     b_.SetInsertPoint(coro().final_bb);
-    deinit_body_strings();
+    release_body_values();
     // Off the thread's activation list: the frame is freed, and the control block outlives it.
     emit_pcb_acts_unlink();
     emit_fork_record_abandon();
@@ -799,13 +799,13 @@ void BodyEmitter::build_frame_layout(const Function& f) {
             frame_slots_[i].storage_ty = storage_ty;
             continue;
         }
-        // init_frame and deinit_body_strings skip is_ref locals.
+        // init_frame and release_body_values skip is_ref locals.
         if (is_string_type(f.local_types[i])) {
             frame_slots_[i].is_string = true;
             frame_slots_[i].slot_ty   = str_slot_ty();
             continue;
         }
-        // init_frame and deinit_body_strings skip is_ref locals.
+        // init_frame and release_body_values skip is_ref locals.
         if (is_handle_type(f.local_types[i])) {
             frame_slots_[i].slot_ty = handle_slot_ty(f.local_types[i]);
             continue;
@@ -826,14 +826,14 @@ void BodyEmitter::init_frame() {
         }
         llvm::Value* slot = frame_field(i);
         init_value(s.ir_type, slot);
-        // Paired with Remove in deinit_body_strings.
+        // Paired with Remove in release_body_values.
         emit_gc_container_roots(GcRootOp::Add, s.ir_type, slot);
     }
 }
 
 // Release what the frame and the body's temporaries own. Strings are tested together: their
 // flag bytes are OR-ed to skip releases when none owns a buffer.
-void BodyEmitter::deinit_body_strings() {
+void BodyEmitter::release_body_values() {
     const auto is_string = [&](Ref type) {
         return types::storage_class(mod_.pool, type) == types::StorageClass::String;
     };
@@ -969,7 +969,7 @@ void BodyEmitter::lower_function(FunctionId id) {
     b_.CreateBr(fn_exit_->teardown_bb);
     fn_exit_->teardown_bb->insertInto(fn_);
     b_.SetInsertPoint(fn_exit_->teardown_bb);
-    deinit_body_strings();
+    release_body_values();
     if (fn_exit_->result == nullptr) {
         b_.CreateRetVoid();
     } else if (auto* rty = llvm::dyn_cast<llvm::StructType>(fn_->getReturnType())) {
@@ -1202,7 +1202,7 @@ void BodyEmitter::lower_task(FunctionId id) {
     } else {
         emit_copyout();
     }
-    deinit_body_strings(); // string locals + temps die with the call
+    release_body_values(); // string locals + temps die with the call
     // Off the thread's activation stack before the frame goes away: a `kill`
     // walking it must never reach a dead frame.
     emit_pcb_acts_unlink();
@@ -1369,7 +1369,7 @@ void BodyEmitter::emit_copyout() {
                 assign_value(formal.type, out, frame_field(k), {});
                 break;
             case Passing::String:
-                // Safe to move instead of copy because copy-out immediately precedes deinit_body_strings.
+                // Safe to move instead of copy because copy-out immediately precedes release_body_values.
                 move_value(formal.type, out, frame_field(k));
                 break;
             case Passing::Planes: {

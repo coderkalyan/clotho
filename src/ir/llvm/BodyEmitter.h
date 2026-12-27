@@ -142,19 +142,21 @@ private:
         llvm::Value*     changed = nullptr;          // an i1 slot set to true where the value changes
     };
 
-    // Raw storage to what a declared variable starts as (LRM Table 6-7).
+    // Raw storage to what a declared variable starts as (LRM Table 6-7). An event that is not
+    // part of an aggregate starts null here: lowering creates its object.
     void init_value(Ref type, llvm::Value* slot);
     // Raw storage to what a missing entry reads as, which is empty and allocates nothing
     // (LRM 7.4.5, Table 7-1).
     void blank_value(Ref type, llvm::Value* slot);
     // The same, over a value.
     void reset_value(Ref type, llvm::Value* slot);
-    // Raw storage to a copy of the value at `src`. It claims no alignment of `dst`.
+    // Raw storage to a copy of the value at `src`. A string or container `dst` need not be aligned.
     void copy_value(Ref type, llvm::Value* dst, llvm::Value* src, const CopySite& site);
     void assign_value(Ref type, llvm::Value* dst, llvm::Value* src, const CopySite& site);
     // The value at `src` goes to `dst`, and `src` is left holding an empty one. For a string or
     // a container, both of one type.
     void move_value(Ref type, llvm::Value* dst, llvm::Value* src);
+    // Releases what the value owns.
     void destroy_value(Ref type, llvm::Value* slot);
 
     // An i1: whether writing the string or container at `src` over that at `dst` changes it
@@ -308,7 +310,7 @@ private:
 
     void init_frame();
 
-    void deinit_body_strings();
+    void release_body_values();
 
     // -- Bodies --
 

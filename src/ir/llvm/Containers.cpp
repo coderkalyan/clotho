@@ -235,7 +235,7 @@ llvm::StructType* Emitter::handle_slot_ty(Ref type) {
 
 void BodyEmitter::lower_container_reset(Index i) {
     const Guarded dst = place(ir_->payload(i).unary, Access::Create);
-    destroy_value(dst.type, lv_handle_ptr(dst, HandleUse::Mutate));
+    reset_value(dst.type, lv_handle_ptr(dst, HandleUse::Mutate));
 }
 
 // LRM 7.4.5, Table 7-1. Invalid nested-container accesses redirect to an emptied sink.
@@ -359,8 +359,7 @@ void BodyEmitter::str_chg_after(const Guarded& lv, llvm::Value* snap) {
         return;
     }
     llvm::erase(str_chg_open_, snap);
-    llvm::Value* changed =
-      b_.CreateICmpNE(b_.CreateCall(RUNTIME_FN(rt_string_cmp), { snap, lv_string_ptr(lv, StringUse::Read) }), b_.getInt32(0));
+    llvm::Value* changed = value_changes(mod_.pool.string_type, snap, lv_string_ptr(lv, StringUse::Read));
     auto* fn   = b_.GetInsertBlock()->getParent();
     auto* body = llvm::BasicBlock::Create(ctx_, "chgs.body", fn);
     auto* cont = llvm::BasicBlock::Create(ctx_, "chgs.cont", fn);
@@ -594,21 +593,8 @@ void BodyEmitter::lower_queue_insert(Index i) {
     llvm::Value*  handle = lv_handle_ptr(qlv, HandleUse::Mutate);
     // Inserting at `size` is an append, so `[0, size]` is legal.
     emit_queue_bounds_check(i, handle, qi.idx, qlv, /*allow_append=*/true);
-    if (e.is_string) {
-        when_position_known(qi.idx, [&] {
-            engine_call(RUNTIME_FN(rt_queue_insert),
-                        { handle,
-                          ops,
-                          bound,
-                          idx,
-                          str_of(qi.val),
-                          alloc_site_global(loc_text(i), "queue", queue_site_name(qlv)) });
-        });
-        return;
-    }
-    if (e.is_agg || e.is_handle) {
-        llvm::Value* src = e.is_agg ? agg_read_ptr(place(qi.val, Access::Read), e.elem_type)
-                                    : container_ptr(place(qi.val, Access::Read), e.elem_type, HandleUse::Read);
+    if (e.is_string || e.is_agg || e.is_handle) {
+        llvm::Value* src = value_ptr(qi.val, e.elem_type);
         when_position_known(qi.idx, [&] {
             engine_call(
               RUNTIME_FN(rt_queue_insert),
@@ -673,11 +659,11 @@ void BodyEmitter::lower_container_delete(Index i) {
     const Guarded box    = place(ir_->payload(i).unary, Access::Existing);
     llvm::Value*  handle = lv_handle_ptr(box, HandleUse::Mutate);
     if (is_assoc_type(box.type)) {
-        // Unlike destroy_value, this keeps the pattern default (LRM 7.9.11).
+        // Unlike reset_value, this keeps the pattern default (LRM 7.9.11).
         engine_call(RUNTIME_FN(rt_assoc_delete_all), { handle, design_.elem_ops_global(box.type) });
         return;
     }
-    destroy_value(box.type, handle);
+    reset_value(box.type, handle);
 }
 
 void BodyEmitter::lower_container_copy(Index i) {
