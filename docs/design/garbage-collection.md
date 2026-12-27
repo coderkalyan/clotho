@@ -175,8 +175,8 @@ configuration does not.
 - Live coroutine frames (processes, blocking tasks, fork children):
   conservative, validated, pinning. An intrusive `{prev, next, base, size, ran,
   open}` node is an `alloca` hoisted into the frame by CoroSplit, linked at the
-  ramp and unlinked at `coro_cleanup_bb_` (exactly two frame-free sites; all
-  `llvm.coro.destroy` sites run the same cleanup). Registered length is
+  ramp and unlinked in the coroutine's cleanup block, the one place a frame is
+  freed (`Coroutine.cpp`; all `llvm.coro.destroy` sites run that cleanup). Registered length is
   `coro.size`, not `size + align` (`coro.begin` returns the aligned base).
   Plain functions and comb thunks cannot suspend, need nothing, and no shadow
   stack is pushed: per-call root cost is zero.

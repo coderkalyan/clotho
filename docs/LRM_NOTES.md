@@ -42,7 +42,8 @@ Code: `src/lower/Types.cpp` (`lower_type`), `src/lower/SystemTasks.cpp` (`append
 
 An out-of-range or x/z-indexed array read, and `pop_front` or `pop_back` on an
 empty queue, yield the value Table 7-1 gives the element type: 0 for a 2-state
-element and x for a 4-state one. A 2-state element never reads as x.
+element and x for a 4-state one. A 2-state element never reads as x. In a constraint, an invalid
+index is an evaluation error for every element type (note 268).
 
 Code: `src/ir/llvm/StateLayout.cpp` (`store_slot_default`). Tests: `tests/lrm/packed_and_unpacked_arrays/invalid_constant_index`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_out_of_bounds`, `tests/lrm/packed_and_unpacked_arrays/invalid_write_unknown_index`, `tests/lrm/queues/pop_empty_types`, `tests/lrm/queues/read_invalid_index`.
 
@@ -1596,7 +1597,8 @@ Ruled by the LRM judges (Inferred).
   `1.5 < 4'bxxxx` is x, `1.0 == 4'b000x` is x, `1.5 == 4'b000x` is 0 and `1.5 + 4'bxxxx` is 1.5.
   11.4.4 gives x when "either operand" has an x, and 11.4.5 only when the relation is ambiguous
   "due to unknown or high-impedance bits in the operands". Against it, 11.4.4 also calls this "a
-  comparison between real values", and a real has no x bits.
+  comparison between real values", and a real has no x bits. In a constraint, an x result is an
+  evaluation error, which only `&&`, `||`, `->` and an unselected `?:` arm can discard (note 268).
 
 Ruled by the LRM judges (Inferred).
 
@@ -4716,3 +4718,27 @@ neither a property nor an antecedent").
 Ruled by the LRM judges (Inferred). Code: `src/runtime/NumberText.h` (`RealReader`),
 `src/runtime/Io.cpp` (`read_number`, `store_field`), `src/lower/SystemTasks.cpp`
 (`check_scan_target`). Tests: `tests/lrm/formatted_input`.
+
+## 268. Errors and names in constraint blocks (18.3, 18.5.12, 11.4.7, 11.4.13)
+
+- An operator that gives x, an index or handle that has no element or object, and an x or z
+  value make an evaluation error in a constraint. A constant with x bits or a division by zero
+  is one too. Only `&&`, `||`, a false left side of `->`, and the unselected arm of `?:` discard
+  it. An error that follows from state alone fails `randomize()` with a run-time error; one that
+  depends on random values only excludes those values (18.3, 18.5.12, 11.3.5, 11.4.3, 7.4.5).
+- A read of an element with an invalid index is an error in a constraint, not the Table 7-1
+  value (7.4.5): 18.5.12 names out-of-bounds indices among the errors that guards avoid, and 18.3
+  rules out x. `&&` and `||` discard it in either operand order, as Figure 18-3 gives for an
+  error operand after a deciding one (Inferred).
+- Only `&&`, `||`, `->` and the unselected arm of `?:` discard such an error. A cast, a mask or
+  `$countones` over an x operand does not discard it, and a zero divisor in a state expression is
+  an error too. An input tests each 4-state state operand for x and each divisor for zero (11.3.5,
+  11.4.3, 18.5.5, Inferred).
+- The condition of `->` or `?:` must have a value: an error in it is an error of the whole
+  construct, whatever the body is (18.5.12, 11.4.7). So `a -> b` differs from `!a || b` when `a`
+  is an error.
+- A constraint holds no x or z: `==?`, `!=?`, `===` and `!==` are illegal, and so is an x or z
+  literal. The mask form `(x & 4'b1010) == 4'b1000` says the same (18.3, 11.4.13).
+
+Ruled by the LRM judges (Inferred). Code: `src/lower/Constraints.cpp`. Tests:
+`tests/lrm/constraint_blocks`, `tests/randomize_test.cpp`.

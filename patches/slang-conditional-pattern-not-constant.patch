@@ -1,0 +1,15 @@
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -1747,6 +1747,11 @@ ConstantValue ConditionalExpression::eva
+     ConstantValue cp;
+     for (auto& cond : conditions) {
+         cp = cond.expr->eval(context);
++        // A subject with no constant value matches no constant pattern, which would make the
++        // whole expression the constant of its false arm.
++        if (cp.bad())
++            return nullptr;
++
+         if (cond.pattern)
+             cp = cond.pattern->eval(context, cp, CaseStatementCondition::Normal);
+ 

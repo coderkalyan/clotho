@@ -679,6 +679,8 @@ struct SharedNotifiers {
 // class keeps no generator and draws nothing at `new`. docs/LRM_NOTES.md note 63.
 struct RngClasses {
     ankerl::unordered_dense::set<const ClassType*> marked;
+    // Some class of the design declares a constraint block.
+    bool constraints = false;
 };
 
 struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::AllGood> {
@@ -688,6 +690,8 @@ struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::All
     void handle(const slang::ast::CallExpression& call);
 
     void handle(const ClassType& cls);
+
+    void handle(const slang::ast::ConstraintBlockSymbol& block);
 };
 
 void collect_class_types(const Scope& scope, std::vector<const ClassType*>& out);
@@ -1478,6 +1482,29 @@ struct VifClockVar {
 };
 
 class Lowerer;
+class ConstraintBuilder;
+
+// The constraint expression being lowered into a scratch builder, for translation into a
+// model (Constraints.cpp): what lowering asks before it lowers an expression or a variable.
+struct ConstraintScope {
+    hir::Builder* scratch = nullptr;
+
+    // The value in `scratch` that stands for `e`, whose value the model is given.
+    virtual std::optional<ir::Index> input(const slang::ast::Expression& e, hir::Builder& b) = 0;
+    // The place in `scratch` that stands for `vs`, a variable of the model.
+    virtual std::optional<ir::Place> variable_place(const slang::ast::ValueSymbol& vs, hir::Builder& b) = 0;
+    // The same for a place that `e` names: a random variable or an array.
+    virtual std::optional<ir::Place> lvalue(const slang::ast::Expression& e, hir::Builder& b) = 0;
+    // Called with the value `v` of each rvalue `e` that lowering makes in `b`.
+    virtual void read(const slang::ast::Expression& e, ir::Index v, hir::Builder& b) = 0;
+    // Called with the converted divisor `d` of `right`, the divisor of a `/` or `%` lowered in `b`.
+    virtual void divisor(const slang::ast::Expression& right, ir::Index d, hir::Builder& b) = 0;
+    // Whether an input is being lowered: its arms of `?:` are lowered only where they are chosen.
+    virtual bool in_input() const = 0;
+
+protected:
+    ~ConstraintScope() = default;
+};
 
 struct VifInstance {
     const slang::ast::InstanceBodySymbol* body  = nullptr;
@@ -1565,6 +1592,10 @@ struct PcaTargets {
 // Walks the elaborated AST of one top module into an ir::Module.
 class Lowerer : public hir::Storage {
 public:
+    // Whether the system function `name` gives a property of its operand's type or declaration
+    // and does not read its value (LRM 20.6.2, 20.7).
+    static bool is_query_sysfn(std::string_view name);
+
     // `tick_fs` is the femtoseconds-per-wheel-tick (design-wide smallest time
     // unit), or 0 when no design unit set a timescale (unitless ticks).
     // `sources` shows the file names the simulation's banners print.
@@ -2001,7 +2032,28 @@ private:
         uint32_t              mode_field = 0;
         uint32_t              mode_words = 0;
         std::vector<RandProp> props;
+        // The constraint blocks of the chain (constraint_blocks).
+        std::vector<const slang::ast::ConstraintBlockSymbol*> blocks;
     };
+    // A solve of a class's constraints as emitted: whether it succeeded, and for each of
+    // ClassRand::props, the number of its variable of the model if a constraint reads it.
+    struct ConstraintSolve {
+        ir::Index                            ok{};
+        std::vector<std::optional<uint32_t>> variables;
+    };
+    static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
+    // Gives the model variable `variable` the value `v`. A value with an x or z bit gives the
+    // variable none: an evaluation error, which the solver reads as one (LRM 18.3, 18.5.12).
+    void             give_value(hir::Builder& b, ir::Index variable, ir::Index v, ir::SourceLoc l);
+    ConstraintSolve  emit_constraint_solve(const slang::ast::ClassType&                     clt,
+                                           const ClassRand&                                 rd,
+                                           ir::Place                                        body,
+                                           ir::Ref                                          class_ref,
+                                           ir::Index                                        session,
+                                           const std::function<ir::Index(const RandProp&)>& active,
+                                           hir::Builder&                                    b);
+    ConstraintScope* constraint_scope_ = nullptr;
+    friend class ConstraintBuilder;
     // The bit rand_mode keeps for one variable (get_mode, set_mode).
     struct ModeBit {
         ir::Place word;
@@ -2057,15 +2109,22 @@ private:
                            hir::Builder&    b,
                            ir::SourceLoc    l);
 
-    std::vector<slang::SVInt> rand_enum_values(const slang::ast::EnumType& et);
+    // The values a random variable of a type may take (LRM 18.3, 18.4): every value of an
+    // integral type, the named constants of an enum that hold no x or z, or none, for an enum
+    // with no such constant. A variable with none is not assigned by randomize(), and a
+    // constraint reads it as a state value.
+    struct RandDomain {
+        enum class Kind : uint8_t { Full, List, None };
+        Kind                      kind = Kind::Full;
+        std::vector<slang::SVInt> values; // of List
+    };
+    RandDomain rand_domain(const slang::ast::Type& ty);
 
     ir::Signal static_rand_state(const slang::ast::ClassPropertySymbol& prop, bool history);
 
     ir::Ref word_array_type(uint32_t count);
 
     ir::Ref rng_state_type();
-
-    static const slang::ast::Symbol* first_constraint_block(const slang::ast::ClassType& clt);
 
     ir::Ref lower_process_class(const slang::ast::ClassType& clt);
 
@@ -6607,6 +6666,7 @@ private:
                                 ankerl::unordered_dense::map<const slang::ast::ClassType*, ir::FunctionId>& map);
 
     void drain_class_bodies();
+    void ensure_class_bodies();
 
     void emit_rand_hook(const slang::ast::ClassType& clt,
                         std::string_view             name,
@@ -6618,15 +6678,26 @@ private:
 
     static bool is_rand_handle(const RandProp& p);
 
+    // Whether randomize() of this design has constraints to solve.
+    bool design_solves() const {
+        return rng_classes_ != nullptr && rng_classes_->constraints;
+    }
     ir::FunctionId rand_driver(ir::Ref any_ref);
 
     ir::FunctionId rand_gather(ir::Ref any_ref);
 
     ir::FunctionId rand_finish(ir::Ref any_ref);
+    // `$rand.solve(session) -> int`: between the two, the constraints of the objects
+    // gathered. Only in a design that has constraints.
+    ir::FunctionId rand_solve(ir::Ref any_ref);
 
     ir::FunctionId rand_check(ir::Ref any_ref);
 
-    ir::FunctionId add_rand_glue(std::string name, std::vector<ir::Ref> locals, hir::Builder& b);
+    // A body that returns a value, of type `result`, ends with its own `ret`s.
+    ir::FunctionId add_rand_glue(std::string          name,
+                                 std::vector<ir::Ref> locals,
+                                 hir::Builder&        b,
+                                 ir::Ref              result = ir::Ref::Invalid);
 
     void emit_rand_each(ir::Ref                          any_ref,
                         uint64_t                         step,
@@ -7518,17 +7589,19 @@ private:
     static constexpr uint64_t                                             kRandStepAssign     = 3;
     static constexpr uint64_t                                             kRandStepPost       = 4;
     static constexpr uint64_t                                             kRandStepHolds      = 5;
+    static constexpr uint64_t                                             kRandStepSolve      = 6;
     std::optional<ir::FunctionId>                                         rand_driver_;
     std::optional<ir::FunctionId>                                         rand_gather_;
     std::optional<ir::FunctionId>                                         rand_finish_;
     std::optional<ir::FunctionId>                                         rand_check_;
+    std::optional<ir::FunctionId>                                         rand_solve_;
     ankerl::unordered_dense::map<const slang::ast::ClassType*, ClassRand> class_rand_;
     // A rand property -> its rand ordinal. Design-wide like class_prop_index_ and
     // stable for the same reason: prefix layout gives an inherited property the same
     // ordinal in the base and in every class derived from it.
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> rand_ordinal_;
     // Class -> the FunctionIds of its two synthesized bodies. The ids are reserved by
-    // compute_vtable and the bodies are built later, by drain_class_bodies: a body
+    // compute_vtable and the bodies are built later, by drain_pending_bodies: a body
     // dispatches into the classes its `rand` handles point at, and with a cycle
     // (`rand A next`, or a mutual pair) one of those has no vtable numbering yet at
     // the point its holder is being laid out.
@@ -7539,8 +7612,6 @@ private:
     // copies every field, and a class can be given its vtable while its own fields are still
     // being laid out: a property's type can need a class derived from it.
     std::vector<std::pair<const slang::ast::ClassType*, ir::Ref>> copy_pending_;
-    // Depth of the lower_class_type recursion; the outermost frame drains the list.
-    uint32_t class_depth_ = 0;
     // The built-in `process` class (LRM 9.7): the name of the hidden body field
     // holding the thread control-block pointer. Not a legal SV identifier, so it
     // cannot collide with a property name.

@@ -42,9 +42,6 @@ ir::Ref Lowerer::lower_process_class(const slang::ast::ClassType& clt) {
     register_shared_notifier(clt, ref, 0, /*container=*/false);
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
-    if (class_depth_ == 1) {
-        drain_class_bodies();
-    }
     return ref;
 }
 
@@ -77,9 +74,6 @@ ir::Ref Lowerer::lower_semaphore_class(const slang::ast::ClassType& clt) {
     // outermost frame drains the ids compute_vtable reserved.
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
-    if (class_depth_ == 1) {
-        drain_class_bodies();
-    }
     return ref;
 }
 
@@ -239,9 +233,6 @@ ir::Ref Lowerer::lower_mailbox_class(const slang::ast::ClassType& clt) {
     register_sync_notifier(clt, ref);
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
-    if (class_depth_ == 1) {
-        drain_class_bodies();
-    }
     return ref;
 }
 
@@ -322,9 +313,6 @@ ir::Ref Lowerer::lower_weak_class(const slang::ast::ClassType& clt) {
     // reserved randomization slots, and the outermost frame's drain.
     class_rand_.emplace(&clt, ClassRand{});
     compute_vtable(clt, ref);
-    if (class_depth_ == 1) {
-        drain_class_bodies();
-    }
     abandon.committed = true;
     return ref;
 }
@@ -861,8 +849,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
             // LRM 8.26.9, as for rand_mode above.
             illegal(E(84), "constraint_mode through an interface class handle is not legal (LRM 8.26.9)");
         }
-        // TODO: constraint_mode (LRM 18.9) — nothing to enable until constraints
-        // are solved at all.
+        // TODO: constraint_mode (LRM 18.9).
         unsupported(E(85), "constraint_mode is not supported");
     }
     if (sub.name == "get_randstate" || sub.name == "set_randstate") {

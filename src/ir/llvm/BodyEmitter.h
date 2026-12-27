@@ -879,6 +879,17 @@ private:
 
     llvm::Function* coro_intr(llvm::Intrinsic::ID id, llvm::ArrayRef<llvm::Type*> tys = {});
 
+    // Allocates the coroutine's frame, from the insert point in the entry block, and links it
+    // for the collector if it may hold a class handle. Leaves the insert point in the ramp.
+    void open_coroutine(bool may_hold_gc_ref);
+    // Ends the ramp: makes the cleanup and return blocks and suspends for the first time. Leaves
+    // the insert point where the body starts. What the cleanup releases must exist by now.
+    void suspend_ramp();
+    // Reports the end of the activation and suspends for the last time.
+    void close_coroutine();
+    // Suspends; `resumed` is where a resume goes on.
+    void emit_coro_suspend(llvm::Value* save, bool final, llvm::BasicBlock* resumed);
+
     // -- Runtime ABI --
 
     // Under CLOTHO_EXTRA_ASSERTS, check a 4-state value's invariants where it is
@@ -1394,6 +1405,8 @@ private:
     Guarded container_elem_place(const Guarded& box, Index at, const ElemSelect& es, Access access);
 
     Guarded entry_place(const Guarded& map, std::optional<Index> key, Access access);
+
+    llvm::Constant* crv_model_global(const RandInfo& info);
 
     // A constant `rt_loc` of its own for every call: a report's repeat cap may be
     // keyed by its address.
@@ -2288,7 +2301,7 @@ private:
 
     size_t block_index(uint32_t label) const;
 
-    llvm::BasicBlock* leave_blocks(size_t floor, llvm::BasicBlock* to);
+    llvm::BasicBlock* leave_blocks(size_t floor, llvm::BasicBlock* to, size_t session_floor = 0);
 
     llvm::BasicBlock* leave_from(size_t top, size_t floor, llvm::BasicBlock* to);
 
@@ -2395,6 +2408,7 @@ private:
         llvm::BasicBlock* end;
         llvm::PHINode*    kind;        // the instruction's value, in `end`
         size_t            block_depth; // block_targets_.size() at entry
+        size_t            sessions;    // open_sessions_.size() at entry
     };
     std::optional<AttemptExit> attempt_;
     // The instruction lower_region is lowering and how many GenSites it has added

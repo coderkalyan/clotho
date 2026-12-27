@@ -732,6 +732,7 @@ include(cmake/Libcrv.cmake)
 add_library(clotho_runtime STATIC
   src/runtime/AssocArray.cpp
   src/runtime/AssocKey.cpp
+  src/runtime/Constraints.cpp
   src/runtime/Containers.cpp
   src/runtime/Format.cpp
   src/runtime/Io.cpp
@@ -876,6 +877,7 @@ add_library(clotho_ir STATIC
   src/ir/llvm/DesignEmitter.cpp
   src/ir/llvm/CodeText.cpp
   src/ir/llvm/Containers.cpp
+  src/ir/llvm/Coroutine.cpp
   src/ir/llvm/Dedup.cpp
   src/ir/llvm/Dpi.cpp
   src/ir/llvm/Events.cpp
@@ -954,6 +956,7 @@ add_library(clotho STATIC
   src/lower/AssignTarget.cpp
   src/lower/BuiltinClasses.cpp
   src/lower/Classes.cpp
+  src/lower/Constraints.cpp
   src/lower/Containers.cpp
   src/lower/Coverage.cpp
   src/lower/Expr.cpp
@@ -997,6 +1000,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 target_link_libraries(clotho PUBLIC clotho_hir slang::slang)
 target_link_libraries(clotho PRIVATE clotho_warnings)
+# The model of the constraints of a class is built with libcrv as the class is lowered.
+target_link_libraries(clotho PRIVATE clotho_crv)
 
 # Concurrent assertions: the front-end builds an SVA IR through libsva's C API,
 # lowers it to a monitor, and reads the tables back into ir::AssertionMonitor. The
@@ -1169,6 +1174,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/ExeLicenses.inc"
 add_library(clotho_runtime_exe STATIC
   src/runtime/AssocArray.cpp
   src/runtime/AssocKey.cpp
+  src/runtime/Constraints.cpp
   src/runtime/Containers.cpp
   src/runtime/Format.cpp
   src/runtime/Io.cpp
@@ -1192,7 +1198,8 @@ add_library(clotho_runtime_exe STATIC
 )
 target_include_directories(clotho_runtime_exe SYSTEM PRIVATE
   $<TARGET_PROPERTY:fmt::fmt,INTERFACE_INCLUDE_DIRECTORIES>
-  $<TARGET_PROPERTY:unordered_dense::unordered_dense,INTERFACE_INCLUDE_DIRECTORIES>)
+  $<TARGET_PROPERTY:unordered_dense::unordered_dense,INTERFACE_INCLUDE_DIRECTORIES>
+  $<TARGET_PROPERTY:clotho_crv,INTERFACE_INCLUDE_DIRECTORIES>)
 target_include_directories(clotho_runtime_exe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # libc++'s directories as flags, not include directories: CMake drops an include
 # directory that is one of the compiler's own, which libc++'s is for a clang that
