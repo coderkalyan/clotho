@@ -1,0 +1,80 @@
+diff --git a/include/slang/ast/SystemSubroutine.h b/include/slang/ast/SystemSubroutine.h
+index a3467ea..e914e80 100644
+--- a/include/slang/ast/SystemSubroutine.h
++++ b/include/slang/ast/SystemSubroutine.h
+@@ -76,6 +76,10 @@ public:
+     /// The way in which the subroutine may use a `with` clause.
+     WithClauseMode withClauseMode = WithClauseMode::None;
+ 
++    /// @returns the formal parameter name at the given argument index when the
++    /// subroutine accepts named argument binding, or an empty view otherwise.
++    virtual std::string_view formalArgName(size_t) const { return {}; }
++
+     /// @returns true if the subroutine allows an empty argument to be
+     /// passed for the given argument index.
+     virtual bool allowEmptyArgument(size_t) const { return false; }
+diff --git a/source/ast/builtins/EnumMethods.cpp b/source/ast/builtins/EnumMethods.cpp
+index 2eca160..63944a1 100644
+--- a/source/ast/builtins/EnumMethods.cpp
++++ b/source/ast/builtins/EnumMethods.cpp
+@@ -71,6 +71,11 @@ public:
+     EnumNextPrevMethod(KnownSystemName knownNameId, bool next) :
+         SystemSubroutine(knownNameId, SubroutineKind::Function), next(next) {}
+ 
++    // LRM 6.19.5.3, 6.19.5.4: next/prev declare their formal as `int unsigned N = 1`.
++    std::string_view formalArgName(size_t argIndex) const final {
++        return argIndex == 1 ? "N"sv : std::string_view{};
++    }
++
+     const Expression& bindArgument(size_t argIndex, const ASTContext& context,
+                                    const ExpressionSyntax& syntax, const Args& args) const final {
+         if (argIndex > 1)
+diff --git a/source/ast/expressions/CallExpression.cpp b/source/ast/expressions/CallExpression.cpp
+index acae059..857fc4d 100644
+--- a/source/ast/expressions/CallExpression.cpp
++++ b/source/ast/expressions/CallExpression.cpp
+@@ -630,9 +630,41 @@ Expression& CallExpression::createSystemCall(
+                         }
+                         break;
+                     }
+-                    case SyntaxKind::NamedArgument:
+-                        argContext.addDiag(diag::NamedArgNotAllowed, actualArgs[i]->sourceRange());
+-                        return badExpr(compilation, nullptr);
++                    case SyntaxKind::NamedArgument: {
++                        const auto& arg = actualArgs[i]->as<NamedArgumentSyntax>();
++                        auto argName = arg.name.valueText();
++                        auto expected = subroutine.formalArgName(index);
++                        if (expected.empty()) {
++                            argContext.addDiag(diag::NamedArgNotAllowed,
++                                               actualArgs[i]->sourceRange());
++                            return badExpr(compilation, nullptr);
++                        }
++                        if (argName != expected) {
++                            argContext.addDiag(diag::ArgDoesNotExist, arg.name.location())
++                                << argName << subroutine.name;
++                            return badExpr(compilation, nullptr);
++                        }
++                        if (!arg.expr) {
++                            if (subroutine.allowEmptyArgument(index)) {
++                                buffer.push_back(compilation.emplace<EmptyArgumentExpression>(
++                                    compilation.getVoidType(), actualArgs[i]->sourceRange()));
++                            }
++                            else {
++                                argContext.addDiag(diag::ArgCannotBeEmpty,
++                                                   actualArgs[i]->sourceRange())
++                                    << argName;
++                                return badExpr(compilation, nullptr);
++                            }
++                        }
++                        else if (auto exSyn = context.requireSimpleExpr(*arg.expr)) {
++                            buffer.push_back(
++                                &subroutine.bindArgument(index, argContext, *exSyn, buffer));
++                        }
++                        else {
++                            return badExpr(compilation, nullptr);
++                        }
++                        break;
++                    }
+                     case SyntaxKind::EmptyArgument:
+                         if (subroutine.allowEmptyArgument(index)) {
+                             buffer.push_back(compilation.emplace<EmptyArgumentExpression>(

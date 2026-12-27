@@ -1,0 +1,141 @@
+diff --git a/include/slang/ast/Compilation.h b/include/slang/ast/Compilation.h
+index a378eb1..4fed30f 100644
+--- a/include/slang/ast/Compilation.h
++++ b/include/slang/ast/Compilation.h
+@@ -974,6 +974,8 @@ private:
+     bool finalizing = false; // to prevent reentrant calls to getRoot()
+     bool anyElemsWithTimescales = false;
+     bool diagsDisabled = false;
++    void checkExternModMatch(const Scope& scope, const syntax::ModuleHeaderSyntax& externNode,
++                             const syntax::ModuleHeaderSyntax& prevNode, DiagCode code);
+     bool sawFatalError = false;
+     uint32_t typoCorrections = 0;
+     int nextEnumSystemId = 1;
+diff --git a/source/ast/Compilation.cpp b/source/ast/Compilation.cpp
+index 93f94ed..6db2cbc 100644
+--- a/source/ast/Compilation.cpp
++++ b/source/ast/Compilation.cpp
+@@ -801,8 +801,93 @@ const DefinitionSymbol* Compilation::getDefinition(const ConfigBlockSymbol& conf
+     return nullptr;
+ }
+ 
+-static void checkExternModMatch(const Scope& scope, const ModuleHeaderSyntax& externNode,
+-                                const ModuleHeaderSyntax& prevNode, DiagCode code) {
++static bool extractAnsiPortHeader(const PortHeaderSyntax& hdr, TokenKind& dir,
++                                  const DataTypeSyntax*& dataType, bool& isNet, bool& isInherited) {
++    isInherited = false;
++    if (hdr.kind == SyntaxKind::VariablePortHeader) {
++        auto& vh = hdr.as<VariablePortHeaderSyntax>();
++        dir = vh.direction.kind;
++        dataType = vh.dataType;
++        isNet = false;
++        if (!vh.direction && !vh.varKeyword && dataType->kind == SyntaxKind::ImplicitType) {
++            auto& it = dataType->as<ImplicitTypeSyntax>();
++            isInherited = !it.signing && it.dimensions.empty();
++        }
++        return true;
++    }
++    if (hdr.kind == SyntaxKind::NetPortHeader) {
++        auto& nh = hdr.as<NetPortHeaderSyntax>();
++        dir = nh.direction.kind;
++        dataType = nh.dataType;
++        isNet = true;
++        return true;
++    }
++    return false;
++}
++
++static bool externAnsiPortsEquivalent(Compilation& comp, const Scope& scope,
++                                      const AnsiPortListSyntax& extPorts,
++                                      const AnsiPortListSyntax& prevPorts) {
++    // IEEE 1800-2023 23.5: extern declarations match the module by port name,
++    // position, and equivalent types (6.22.2), so ranges may differ.
++    if (extPorts.ports.size() != prevPorts.ports.size())
++        return false;
++
++    ASTContext ctx(scope, LookupLocation::max);
++    auto resolveType = [&](const DataTypeSyntax& dt, const DeclaratorSyntax& decl) {
++        const Type* t = &comp.getType(dt, ctx, nullptr);
++        if (!t->isError() && !decl.dimensions.empty())
++            t = &comp.getType(*t, decl.dimensions, ctx);
++        return t;
++    };
++
++    struct State {
++        TokenKind dir = TokenKind::Unknown;
++        bool isNet = false;
++        const DataTypeSyntax* data = nullptr;
++    } lastE, lastP;
++
++    auto step = [&](const ImplicitAnsiPortSyntax& p, State& last, State& cur) {
++        bool inh = false;
++        if (!extractAnsiPortHeader(*p.header, cur.dir, cur.data, cur.isNet, inh))
++            return false;
++        if (inh && last.data)
++            cur = last;
++        else
++            last = cur;
++        return true;
++    };
++
++    for (size_t i = 0; i < extPorts.ports.size(); i++) {
++        auto *es = extPorts.ports[i], *ps = prevPorts.ports[i];
++        if (es->kind != SyntaxKind::ImplicitAnsiPort || ps->kind != SyntaxKind::ImplicitAnsiPort) {
++            if (!es->isEquivalentTo(*ps))
++                return false;
++            continue;
++        }
++        auto &ep = es->as<ImplicitAnsiPortSyntax>(), &pp = ps->as<ImplicitAnsiPortSyntax>();
++        State curE, curP;
++        if (ep.declarator->name.valueText() != pp.declarator->name.valueText())
++            return false;
++        if (!step(ep, lastE, curE) || !step(pp, lastP, curP)) {
++            if (!ep.isEquivalentTo(pp))
++                return false;
++        }
++        else if (curE.dir != curP.dir || curE.isNet != curP.isNet) {
++            return false;
++        }
++        else if (!ep.isEquivalentTo(pp)) {
++            const Type* et = resolveType(*curE.data, *ep.declarator);
++            const Type* pt = resolveType(*curP.data, *pp.declarator);
++            if (et->isError() || pt->isError() || !et->isEquivalent(*pt))
++                return false;
++        }
++    }
++    return true;
++}
++
++void Compilation::checkExternModMatch(const Scope& scope, const ModuleHeaderSyntax& externNode,
++                                      const ModuleHeaderSyntax& prevNode, DiagCode code) {
+     auto isEmptyPortList = [](const PortListSyntax* pls) {
+         return !pls || (pls->kind == SyntaxKind::NonAnsiPortList &&
+                         pls->as<NonAnsiPortListSyntax>().ports.empty());
+@@ -812,12 +897,24 @@ static void checkExternModMatch(const Scope& scope, const ModuleHeaderSyntax& ex
+                                 prevNode.ports->kind == SyntaxKind::WildcardPortList;
+ 
+     bool portsMatch;
+-    if (prevIsWildcard)
++    if (prevIsWildcard) {
+         portsMatch = true;
+-    else if (bool(externNode.ports) == bool(prevNode.ports))
++    }
++    else if (bool(externNode.ports) == bool(prevNode.ports)) {
+         portsMatch = !externNode.ports || externNode.ports->isEquivalentTo(*prevNode.ports);
+-    else
++        if (!portsMatch && externNode.ports->kind == SyntaxKind::AnsiPortList &&
++            prevNode.ports->kind == SyntaxKind::AnsiPortList) {
++            const bool saved = diagsDisabled;
++            diagsDisabled = true;
++            portsMatch = externAnsiPortsEquivalent(*this, scope,
++                                                   externNode.ports->as<AnsiPortListSyntax>(),
++                                                   prevNode.ports->as<AnsiPortListSyntax>());
++            diagsDisabled = saved;
++        }
++    }
++    else {
+         portsMatch = isEmptyPortList(externNode.ports) && isEmptyPortList(prevNode.ports);
++    }
+ 
+     bool paramsMatch;
+     if (prevIsWildcard)

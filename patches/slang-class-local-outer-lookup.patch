@@ -1,0 +1,64 @@
+diff --git a/source/ast/Lookup.cpp b/source/ast/Lookup.cpp
+index 9b3c360..cabe5f8 100644
+--- a/source/ast/Lookup.cpp
++++ b/source/ast/Lookup.cpp
+@@ -1851,6 +1851,7 @@ void Lookup::unqualifiedImpl(const Scope& scope, std::string_view name, LookupLo
+     // Try a simple name lookup to see if we find anything.
+     auto& nameMap = scope.getNameMap();
+     const Symbol* symbol = nullptr;
++    const Symbol* hiddenLocal = nullptr;
+     if (auto it = nameMap.find(name); it != nameMap.end()) {
+         // If the lookup is for a local name, check that we can access the symbol (it must be
+         // declared before use). Callables and block names can be referenced anywhere in the
+@@ -2041,6 +2042,20 @@ void Lookup::unqualifiedImpl(const Scope& scope, std::string_view name, LookupLo
+                     break;
+             }
+ 
++            if (result.found && scope.asSymbol().kind == SymbolKind::ClassType &&
++                Lookup::getVisibility(*result.found) == Visibility::Local) {
++                LookupResult ignored;
++                if (!checkVisibility(*result.found, originalScope, std::nullopt, ignored)) {
++                    // IEEE 1800-2023 8.18: local members of a base class are not
++                    // visible in subclasses, so continue searching enclosing scopes.
++                    // Keep the member as a fallback so a missing outer name still
++                    // reports the local-member error.
++                    hiddenLocal = result.found;
++                    result.found = nullptr;
++                    done = false;
++                }
++            }
++
+             // We have a fully resolved and valid symbol. Before we return back to the caller,
+             // make sure that the symbol we're returning isn't in the process of having its type
+             // evaluated. This can only happen with a mutually recursive definition of something
+@@ -2179,8 +2194,11 @@ void Lookup::unqualifiedImpl(const Scope& scope, std::string_view name, LookupLo
+         location = LookupLocation(parentScope, UINT_MAX);
+     else
+         location = LookupLocation::after(enclosingSymbol);
+-    if (!location.getScope())
++    if (!location.getScope()) {
++        if (hiddenLocal)
++            result.found = hiddenLocal;
+         return;
++    }
+ 
+     // If this scope was an out-of-block subroutine, tell the next recursive call about it.
+     // Otherwise, if our previous call was for such a situation and we didn't find the symbol
+@@ -2216,11 +2234,15 @@ void Lookup::unqualifiedImpl(const Scope& scope, std::string_view name, LookupLo
+ 
+     if (flags.has(LookupFlags::DisallowUnitReferences) &&
+         location.getScope()->asSymbol().kind == SymbolKind::CompilationUnit) {
++        if (hiddenLocal)
++            result.found = hiddenLocal;
+         return;
+     }
+ 
+-    return unqualifiedImpl(*location.getScope(), name, location, sourceRange, flags,
+-                           outOfBlockIndex, result, originalScope, originalSyntax);
++    unqualifiedImpl(*location.getScope(), name, location, sourceRange, flags,
++                    outOfBlockIndex, result, originalScope, originalSyntax);
++    if (!result.found && hiddenLocal)
++        result.found = hiddenLocal;
+ }
+ 
+ void Lookup::qualified(const ScopedNameSyntax& syntax, const ASTContext& context,

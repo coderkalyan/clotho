@@ -499,3 +499,41 @@ TEST_CASE("$isunbounded accepts hierarchical parameter references") {
     CHECK(!bad.ok);
     CHECK(bad.diagnostic_text().find("parameter") != std::string::npos);
 }
+
+// LRM 11.2.1, 20.4.1: $timeunit and $timeprecision are constant system functions.
+TEST_CASE("$timeunit and $timeprecision evaluate in constant expressions") {
+    constexpr std::string_view src = R"(
+        `timescale 100us / 10ps
+        module sub;
+            localparam int SU = $timeunit;
+            localparam int SP = $timeprecision;
+        endmodule
+        `timescale 1ns / 1ps
+        module top;
+            sub u();
+            localparam int U = $timeunit;
+            localparam int P = $timeprecision;
+            localparam int UU = $timeunit(u);
+            localparam int UP = $timeprecision(u);
+            initial $display("%0d %0d %0d %0d", U, P, UU, UP);
+        endmodule
+    )";
+    CHECK(run_capture(src) == "-9 -12 -4 -11\n");
+
+    const LowerResult bad_arg = lower_text(R"(
+        module top;
+            int x;
+            localparam int U = $timeunit(x);
+        endmodule
+    )");
+    CHECK(!bad_arg.ok);
+    CHECK(bad_arg.diagnostic_text().find("module") != std::string::npos);
+
+    const LowerResult bad_time = lower_text(R"(
+        module top;
+            localparam int T = $time;
+        endmodule
+    )");
+    CHECK(!bad_time.ok);
+    CHECK(bad_time.diagnostic_text().find("not allowed in a constant context") != std::string::npos);
+}

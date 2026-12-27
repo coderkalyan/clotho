@@ -1,0 +1,67 @@
+diff --git a/source/ast/symbols/ParameterSymbols.cpp b/source/ast/symbols/ParameterSymbols.cpp
+index aa746e1..a84d244 100644
+--- a/source/ast/symbols/ParameterSymbols.cpp
++++ b/source/ast/symbols/ParameterSymbols.cpp
+@@ -26,6 +26,28 @@ namespace slang::ast {
+ 
+ using namespace syntax;
+ 
++static bool isDefparamableBlockParam(const ParameterSymbol& param) {
++    auto syn = param.getSyntax();
++    if (!syn || !syn->parent || syn->parent->kind != SyntaxKind::ParameterDeclaration)
++        return false;
++    if (syn->parent->as<ParameterDeclarationSyntax>().keyword.kind !=
++        parsing::TokenKind::ParameterKeyword) {
++        return false;
++    }
++    auto scope = param.getParentScope();
++    if (!scope || (scope->asSymbol().kind != SymbolKind::StatementBlock &&
++                   scope->asSymbol().kind != SymbolKind::Subroutine)) {
++        return false;
++    }
++    while (scope && (scope->asSymbol().kind == SymbolKind::StatementBlock ||
++                     scope->asSymbol().kind == SymbolKind::ProceduralBlock ||
++                     scope->asSymbol().kind == SymbolKind::Subroutine ||
++                     scope->asSymbol().kind == SymbolKind::GenerateBlock)) {
++        scope = scope->asSymbol().getParentScope();
++    }
++    return scope && scope->asSymbol().kind == SymbolKind::InstanceBody;
++}
++
+ void ParameterSymbolBase::fromLocalSyntax(const Scope& scope,
+                                           const ParameterDeclarationStatementSyntax& syntax,
+                                           SmallVectorBase<Symbol*>& results) {
+@@ -141,6 +163,24 @@ const ConstantValue& ParameterSymbol::getValue(SourceRange referencingRange) con
+         evaluating = true;
+         auto guard = ScopeGuard([this] { evaluating = false; });
+ 
++        // LRM 23.10.2: if a defparam targeted this parameter inside a block or
++        // subroutine, read the resolved override from the enclosing instance body.
++        if (isDefparamableBlockParam(*this)) {
++            const Scope* cur = scope;
++            while (cur && cur->asSymbol().kind != SymbolKind::InstanceBody)
++                cur = cur->asSymbol().getParentScope();
++            if (cur) {
++                auto& body = cur->asSymbol().as<InstanceBodySymbol>();
++                if (body.hierarchyOverrideNode) {
++                    if (auto it = body.hierarchyOverrideNode->paramOverrides.find(getSyntax());
++                        it != body.hierarchyOverrideNode->paramOverrides.end() && !it->second.expr) {
++                        value = scope->getCompilation().allocConstant(ConstantValue(it->second.cv));
++                        return *value;
++                    }
++                }
++            }
++        }
++
+         // If no value has been explicitly set, try to set it
+         // from our initializer.
+         auto init = getInitializer();
+@@ -420,7 +460,7 @@ void DefParamSymbol::resolve() const {
+     }
+ 
+     auto& param = target->as<ParameterSymbol>();
+-    if (param.isLocalParam()) {
++    if (param.isLocalParam() && !isDefparamableBlockParam(param)) {
+         context.addDiag(diag::DefParamLocal, assignment.name->sourceRange()) << param.name;
+         makeInvalid();
+         return;

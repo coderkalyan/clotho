@@ -2948,3 +2948,50 @@ TEST_CASE("uses of an interface with a default anonymous type are one type") {
         endmodule
     )") == "1 1 3\n");
 }
+
+// LRM 8.18, 23.9 (docs/LRM_NOTES.md note 155): a local member of a base class is not
+// visible in a subclass, so unqualified lookup continues in enclosing scopes.
+// Qualified this.x / super.x and a missing outer name still report the local-member error.
+TEST_CASE("subclass unqualified lookup skips base class local member and searches outward") {
+    CHECK(run_capture(R"(
+        module t;
+            int x = 5;
+            function automatic int f(); return 6; endfunction
+            class Base;
+                local int x = 1;
+                local function int f(); return 2; endfunction
+                function int read(); return x; endfunction
+                function int call(); return f(); endfunction
+            endclass
+            class Derived extends Base;
+                function int read_outer(); return x; endfunction
+                function int call_outer(); return f(); endfunction
+            endclass
+            initial begin
+                Derived d = new;
+                $display("%0d %0d %0d %0d", d.read(), d.call(), d.read_outer(), d.call_outer());
+            end
+        endmodule
+    )") == "1 2 5 6\n");
+
+    const LowerResult bad_this = lower_text(R"(
+        module t;
+            int x = 5;
+            class Base; local int x = 1; endclass
+            class Derived extends Base;
+                function int read(); return this.x; endfunction
+            endclass
+        endmodule
+    )");
+    CHECK_FALSE(bad_this.ok);
+
+    const LowerResult bad_missing = lower_text(R"(
+        module t;
+            class Base; local int x = 1; endclass
+            class Derived extends Base;
+                function int read(); return x; endfunction
+            endclass
+        endmodule
+    )");
+    CHECK_FALSE(bad_missing.ok);
+}
