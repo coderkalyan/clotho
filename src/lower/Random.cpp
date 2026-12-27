@@ -1636,10 +1636,8 @@ ir::FunctionId Lowerer::rand_body_id(const slang::ast::ClassType& clt,
 // code that makes the call is lowered outside class layout (defer_bodies_ is false). An
 // ordinary method body is built when a call reaches it in the same way, so a body that
 // reads a virtual interface finds the design's instances (LRM 25.9). The body is built
-// here, not at the phase boundary, because the statics it reads are declared, and their
-// initializers emitted, when it is built: a static that a package initializer's call
-// reaches is initialized ahead of that initializer (LRM 6.21). A refusal in the body is
-// recorded by drain_class_bodies, so it does not reach the caller's guard.
+// here, not at the phase boundary, because the statics it reads are declared, with their
+// initializers, when the body is built.
 void Lowerer::ensure_class_bodies() {
     if (!defer_bodies_) {
         drain_class_bodies();

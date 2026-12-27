@@ -606,6 +606,80 @@ endmodule
           }) == 1);
 }
 
+// A refused constraint that a derived class inherits is reported once, not once per class that
+// inherits it: each class lowers the base's constraint, and each lowering records the refusal.
+TEST_CASE("an unsupported constraint of a base class is reported once across its derived classes") {
+    const LowerResult r = lower_text(R"(module t;
+  class P; rand bit [7:0] s; constraint c { soft s == 1; } endclass
+  class D1 extends P; endclass
+  class D2 extends P; endclass
+  class D3 extends P; endclass
+  D1 d1 = new; D2 d2 = new; D3 d3 = new;
+  initial begin void'(d1.randomize()); void'(d2.randomize()); void'(d3.randomize()); end
+endmodule
+)");
+    clotho::test::check_error(r, ErrorReason::Unsupported, "soft constraints are not supported");
+    CHECK(std::ranges::count_if(r.diagnostics, [](const Diagnostic& d) {
+              return d.message.find("soft constraints are not supported") != std::string::npos;
+          }) == 1);
+}
+
+// The same refused constraint of a package class, reached from two tops, is reported once.
+TEST_CASE("an unsupported constraint of a package class is reported once across two tops") {
+    const LowerResult r = lower_text(R"(package k;
+  class P; rand bit [7:0] s; int q[$]; constraint c { foreach (q[i]) s != q[i]; } endclass
+  class M; P d; virtual function int f(); return d.randomize(); endfunction endclass
+endpackage
+module t1; k::M m = new; initial $display("a"); endmodule
+module t2; k::M m = new; initial $display("b"); endmodule
+)");
+    clotho::test::check_error(r, ErrorReason::Unsupported, "foreach constraints are not supported");
+    CHECK(std::ranges::count_if(r.diagnostics, [](const Diagnostic& d) {
+              return d.message.find("foreach constraints are not supported") != std::string::npos;
+          }) == 1);
+}
+
+// Refusals of different constraints, each in its own class, are all reported: the dedupe is by place.
+TEST_CASE("refusals of different constraints in different classes are each reported once") {
+    const LowerResult r = lower_text(R"(module t;
+  class P; rand bit [7:0] s; constraint c { soft s == 1; } endclass
+  class Q; rand bit [7:0] s; int q[$]; constraint c { foreach (q[i]) s != q[i]; } endclass
+  class D extends P; endclass
+  class E extends Q; endclass
+  D d = new; E e = new;
+  initial begin void'(d.randomize()); void'(e.randomize()); end
+endmodule
+)");
+    for (const std::string_view needle : { std::string_view{ "soft constraints are not supported" },
+                                           std::string_view{ "foreach constraints are not supported" } }) {
+        CAPTURE(needle);
+        clotho::test::check_error(r, ErrorReason::Unsupported, needle);
+        CHECK(std::ranges::count_if(
+                r.diagnostics, [&](const Diagnostic& d) { return d.message.find(needle) != std::string::npos; }) == 1);
+    }
+}
+
+// Two refused constraint blocks of one class are each reported at their own block.
+TEST_CASE("refusals of two constraint blocks of one class are each reported once") {
+    const LowerResult r = lower_text(R"(module t;
+  class P; rand bit [7:0] s; int q[$];
+    constraint a { soft s == 1; }
+    constraint b { foreach (q[i]) s != q[i]; }
+  endclass
+  class D extends P; endclass
+  D d = new;
+  initial void'(d.randomize());
+endmodule
+)");
+    for (const std::string_view needle : { std::string_view{ "soft constraints are not supported" },
+                                           std::string_view{ "foreach constraints are not supported" } }) {
+        CAPTURE(needle);
+        clotho::test::check_error(r, ErrorReason::Unsupported, needle);
+        CHECK(std::ranges::count_if(
+                r.diagnostics, [&](const Diagnostic& d) { return d.message.find(needle) != std::string::npos; }) == 1);
+    }
+}
+
 // A constraint the solver supports is unchanged by a virtual method calling randomize() of its class.
 TEST_CASE("a supported constraint is solved for a virtual method that calls randomize()") {
     CHECK(run_capture(R"(module t;
