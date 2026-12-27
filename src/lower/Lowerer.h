@@ -100,12 +100,14 @@ using namespace slang::ast;
 // structured consumer needs the range, and a renderer can add the "file:line:col:"
 // prefix itself. `message` is therefore the bare complaint, with no location in it.
 struct LowerError {
-    LowerError(ErrorReason reason, std::string message, ir::SourceSpan span)
+    LowerError(ErrorReason reason, Code code, std::string message, ir::SourceSpan span)
       : reason(reason)
+      , code(code)
       , message(std::move(message))
       , span(span) {}
 
     ErrorReason    reason;
+    Code           code;
     std::string    message;
     ir::SourceSpan span;
     // Declaration whose failure is cached and may be rethrown; recover prints
@@ -116,7 +118,7 @@ struct LowerError {
         return Diagnostic{ .severity = severity,
                            .origin   = DiagnosticOrigin::Lowering,
                            .reason   = reason,
-                           .code     = std::string(error_tag(reason)),
+                           .code     = code.str(),
                            .message  = message,
                            .span     = span };
     }
@@ -1846,10 +1848,10 @@ private:
     void report_once(Severity sev, Code code, std::string msg, ir::SourceSpan span);
 
     // Each raises a LowerError at the current construct, named for its ErrorReason.
-    [[noreturn]] void illegal(std::string msg);
-    [[noreturn]] void unsupported(std::string msg);
+    [[noreturn]] void illegal(Code code, std::string msg);
+    [[noreturn]] void unsupported(Code code, std::string msg);
     // `msg` names the flag that allows the construct.
-    [[noreturn]] void disabled(std::string msg);
+    [[noreturn]] void disabled(Code code, std::string msg);
     // What an expression that names something in a module that was not found lowers to. slang
     // leaves it invalid and reports nothing under IgnoreUnknownModules.
     [[noreturn]] void unresolved_reference();
@@ -5619,8 +5621,9 @@ private:
                 // TODO: a stream whose operand does not divide into whole
                 // destination elements. Realigning across a granule boundary needs
                 // a bit-level buffer, not this shift-and-resize walk.
-                unsupported("streaming a " + std::to_string(w) + "-bit operand into " + std::to_string(g) +
-                            "-bit elements is not supported (not a whole number of elements)");
+                unsupported(E(192),
+                            "streaming a " + std::to_string(w) + "-bit operand into " + std::to_string(g) +
+                              "-bit elements is not supported (not a whole number of elements)");
             }
             for (uint32_t k = 0; k < w / g; ++k) {
                 const uint32_t lsb  = w - (k + 1) * g;

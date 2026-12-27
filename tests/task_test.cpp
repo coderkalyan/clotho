@@ -6,6 +6,7 @@
 
 #include "Capture.h"
 #include "Lower.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 
 using namespace clotho;
@@ -499,7 +500,7 @@ TEST_CASE("ref static accepts members of static structs and unions") {
             initial tk(u.b);
         endmodule
     )");
-    CHECK(u_res.diagnostic_text().find("unsupported-construct") != std::string::npos);
+    CHECK(clotho::test::reports_unsupported(u_res));
 
     const auto check_bad = [](std::string_view src) {
         const LowerResult r = lower_text(src);

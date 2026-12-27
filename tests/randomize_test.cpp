@@ -6,6 +6,7 @@
 
 #include "Capture.h"
 #include "Lower.h"
+#include "Refusal.h"
 
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
@@ -535,7 +536,7 @@ TEST_CASE("rand_mode() query rejects non-singular variables (LRM 18.8)") {
     )");
     CHECK_FALSE(arr.ok);
     CHECK_MESSAGE(arr.diagnostic_text().find("singular") != std::string::npos, arr.diagnostic_text());
-    CHECK_MESSAGE(arr.diagnostic_text().find("unsupported-construct") == std::string::npos, arr.diagnostic_text());
+    CHECK_MESSAGE(!clotho::test::reports_unsupported(arr), arr.diagnostic_text());
 
     const LowerResult sarr = lower_text(R"(
         class C; static rand bit [3:0] a [2]; endclass

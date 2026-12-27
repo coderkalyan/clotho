@@ -1716,6 +1716,7 @@ static void refuse_unwatched_default(const CallExpression& call) {
         }
         if (!read.empty() && reads_object_state(arg)) {
             throw LowerError{ ErrorReason::Unsupported,
+                              E(227),
                               "argument '" + std::string(formals[i]->name) +
                                 "' has to be written out in this call: its default value depends on an earlier "
                                 "argument and reads an object, which a wait or sensitivity list cannot follow",

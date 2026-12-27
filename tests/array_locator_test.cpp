@@ -6,6 +6,7 @@
 #include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 
 using namespace clotho;
 using test::run_capture;
@@ -183,14 +184,14 @@ TEST_CASE("array manipulation methods on unsupported receivers fail loudly") {
                                          " initial q = a.find_index with (item.index(2) == 1); endmodule");
         CHECK_FALSE(r.ok);
         CHECK_MESSAGE(r.diagnostic_text().find("only valid for dimension 1") != std::string::npos, r.diagnostic_text());
-        CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+        CHECK_MESSAGE(!clotho::test::reports_unsupported(r), r.diagnostic_text());
     }
     {
         const LowerResult r = lower_text("module m; int m2[2][3];\n"
                                          " initial $display(m2.sum(r) with (r.index(2))); endmodule");
         CHECK_FALSE(r.ok);
         CHECK_MESSAGE(r.diagnostic_text().find("only valid for dimension 1") != std::string::npos, r.diagnostic_text());
-        CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+        CHECK_MESSAGE(!clotho::test::reports_unsupported(r), r.diagnostic_text());
     }
     {
         const LowerResult r = lower_text("module m; int a[5]; int q[$];\n"
@@ -306,7 +307,7 @@ TEST_CASE("unique and unique_index reject types without relational operators (LR
             const LowerResult r =
               lower_text(std::string("module m; ") + decl + " initial void'(" + call + "); endmodule");
             CHECK_FALSE(r.ok);
-            CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+            CHECK_MESSAGE(!clotho::test::reports_unsupported(r), r.diagnostic_text());
         }
     }
     CHECK_FALSE(lower_text("module m; class c; endclass c h[2]; initial void'(h.min()); endmodule").ok);

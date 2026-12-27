@@ -31,7 +31,7 @@ void Lowerer::guard_agg_key_leaves(const slang::ast::Type& kt, ir::Ref kr) {
     if (module_.pool.is_float(kr)) {
         // 7.8.5: "real or shortreal data types, or a type containing a real or
         // shortreal, shall be an illegal index type."
-        illegal("associative array key type containing a real is illegal (LRM 7.8.5)");
+        illegal(E(362), "associative array key type containing a real is illegal (LRM 7.8.5)");
     }
     if (t.kind == ir::Type::Kind::String) {
         return; // P1: length-prefixed leaf, admitted.
@@ -118,7 +118,7 @@ void Lowerer::guard_container_element(const slang::ast::Type& et, ir::Ref er, st
     if (e.kind == ir::Type::Kind::Event) {
         return;
     }
-    unsupported(std::string(what) + " element type is not supported");
+    unsupported(E(363), std::string(what) + " element type is not supported");
 }
 
 ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
@@ -204,7 +204,8 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
                 // count-prefixes its normalized elements the same way a string
                 // length-prefixes its bytes (P1), and an associative array (P3)
                 // count-prefixes its (key, value) pairs in sorted-key order.
-                unsupported("associative array key type is not supported (integral, enum, "
+                unsupported(E(364),
+                            "associative array key type is not supported (integral, enum, "
                             "packed, string, class handle, chandle, event, virtual interface, "
                             "unpacked union, unpacked struct / array, queue, dynamic array, "
                             "associative array, or wildcard [*])");
@@ -361,7 +362,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
                 // TODO: unpacked-union member that is not a flat bit-vector
                 // (real / string / unpacked struct or array / dynamic array /
                 // queue / class) — no defined bit-level overlay (LRM 7.3).
-                unsupported("unpacked union member must be an integral type");
+                unsupported(E(365), "unpacked union member must be an integral type");
             }
             max_width = std::max<uint32_t>(max_width, mt.getBitWidth());
             four |= mt.isFourState();
@@ -444,7 +445,7 @@ ir::Ref Lowerer::lower_type(const slang::ast::Type& type) {
         // TODO: any OTHER type kind reaching here is a genuine gap; every kind
         // slang currently defines is handled by a branch above or by
         // isCovergroup() just above, so this should be unreachable in practice.
-        unsupported("unsupported non-integral type");
+        unsupported(E(366), "unsupported non-integral type");
     }
 
     return make_int_type(ct.getBitWidth(), ct.isFourState());
@@ -482,7 +483,7 @@ ir::Ref Lowerer::svint_to_ref(const slang::SVInt& v, ir::Ref ty) {
 ir::Ref Lowerer::lower_param_constant(const slang::ast::ParameterSymbol& p, const slang::ast::Type& type) {
     if (refused_params_.contains(&p)) {
         // Its value is not of its type; check_defparam_type reported why.
-        unsupported(std::format("parameter '{}' cannot be read: the defparam that sets it is refused", p.name));
+        unsupported(E(367), std::format("parameter '{}' cannot be read: the defparam that sets it is refused", p.name));
     }
     return lower_constant(p.getValue(), type);
 }
@@ -509,7 +510,7 @@ ir::Ref Lowerer::lower_constant(const slang::ConstantValue& cv, const slang::ast
         return module_.pool.put_int(lower_type(type), 0);
     }
     if (!cv.isInteger()) {
-        unsupported("only integral, real, string and null constant parameters are supported");
+        unsupported(E(368), "only integral, real, string and null constant parameters are supported");
     }
     return svint_to_ref(cv.integer(), lower_type(type));
 }
@@ -540,6 +541,7 @@ void Lowerer::check_defparam_type(const slang::ast::DefParamSymbol& d) {
     // (LRM 6.20.2); slang types every reference by the original initializer.
     refused_params_.insert(&p);
     unsupported(
+      E(369),
       std::format("a defparam gives parameter '{}' a value of type '{}', but it keeps type '{}'; an implicitly "
                   "typed parameter taking its final value's type (LRM 6.20.2) is not supported",
                   p.name,
@@ -611,7 +613,7 @@ void Lowerer::append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std
 
     const ir::Layout lay = module_.pool.layout(ty);
     if (lay.byte_count == 0) {
-        unsupported("a constant table of this element type is not supported");
+        unsupported(E(370), "a constant table of this element type is not supported");
     }
     const size_t start = out.size();
     if (cv.isNullHandle()) {
@@ -637,7 +639,7 @@ void Lowerer::append_const_image(const slang::ConstantValue& cv, ir::Ref ty, std
     }
     if (cv.isUnion()) {
         // An unpacked union lowers as a flat vector, but its constant is not an integer.
-        unsupported("a constant table of unpacked union elements is not supported");
+        unsupported(E(370), "a constant table of unpacked union elements is not supported");
     }
     if (!cv.isInteger()) {
         internal_error("internal: constant table value does not match its element type");
@@ -740,7 +742,7 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
         if (!is_scalar_element(t.element)) {
             // A push takes one element VALUE, so an element that is itself a
             // container or an aggregate would need a temp built per entry.
-            unsupported("a constant queue of aggregate or container elements is not supported");
+            unsupported(E(371), "a constant queue of aggregate or container elements is not supported");
         }
         // A literal longer than a bounded queue holds is built whole in an unbounded temp and
         // assigned once, so it reports one overflow with its full count (LRM_NOTES 6) rather
@@ -785,12 +787,12 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
             if (v.getBitWidth() > 64) {
                 // TODO: a wildcard index wider than 64 bits; same limit and
                 // reason as a runtime key (lower_assoc_key).
-                unsupported("a wildcard [*] index of more than 64 bits is not supported");
+                unsupported(E(94), "a wildcard [*] index of more than 64 bits is not supported");
             }
             return svint_to_ref(v, make_int_type(v.getBitWidth(), v.isSigned()));
         };
         if (!is_scalar_element(t.element)) {
-            unsupported("a constant associative array of aggregate or container elements is not supported");
+            unsupported(E(371), "a constant associative array of aggregate or container elements is not supported");
         }
         b.container_reset(lhs, l);
         const slang::ConstantValue& dflt = cv.map()->defaultValue;
@@ -938,16 +940,19 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
             // expression, or of another width than its net (LRM 23.3.3.1): the
             // two nets become one net, which needs sub-signal aliasing.
             if (share != PortShare::Ok || !conn.type->isIntegral()) {
-                unsupported(why + ", so it needs coercion to inout (LRM 23.3.3.1), which is only supported for a port "
+                unsupported(E(372),
+                            why + ", so it needs coercion to inout (LRM 23.3.3.1), which is only supported for a port "
                                   "connected to a whole net of the same width");
             }
             if (canonical_value_symbol(conn.as<ValueExpressionBase>().symbol).kind != SymbolKind::Net) {
-                unsupported(why + ", so it needs coercion to inout (LRM 23.3.3.1), but a variable cannot be connected "
+                unsupported(E(373),
+                            why + ", so it needs coercion to inout (LRM 23.3.3.1), but a variable cannot be connected "
                                   "to an inout port (LRM 23.3.3.2)");
             }
             coerced_ports_.insert(&p);
             if (!allow_port_coercion_ && !port_needs_flag_) {
                 port_needs_flag_.emplace(ErrorReason::DisabledByDefault,
+                                         E(402),
                                          why + "; Clotho does not coerce ports to inout by default (LRM 23.3.3.1); "
                                                "pass --allow-port-coercion to coerce it",
                                          to_source_span(cur_range_));
@@ -957,7 +962,7 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
             // TODO: an inout/ref port that is a select of its net (`module
             // m(io[1:0])`, LRM 23.2.2.1) connects those bits only; aliasing the
             // whole net would put the connection's storage under all of it.
-            unsupported("inout/ref port with a select port expression is not supported");
+            unsupported(E(374), "inout/ref port with a select port expression is not supported");
         }
         // The port and its connection share one storage (below), so they must be
         // as wide as each other. Connected in the bits they share, the rest of
@@ -967,14 +972,15 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         // TODO: an inout/ref port and a net of different widths (LRM 23.3.3);
         // needs sub-signal aliasing.
         if (share == PortShare::OtherWidth) {
-            unsupported("inout/ref port connected to a net of another width (" +
-                        std::to_string(p.getType().getBitWidth()) + " and " + std::to_string(conn.type->getBitWidth()) +
-                        " bits) is not supported");
+            unsupported(E(375),
+                        "inout/ref port connected to a net of another width (" +
+                          std::to_string(p.getType().getBitWidth()) + " and " +
+                          std::to_string(conn.type->getBitWidth()) + " bits) is not supported");
         }
         if (share == PortShare::NotWholeSignal) {
             // TODO: inout/ref port with a bit/part-select or concat connection
             // (per-bit collapse or resolved-net partial-driver slots).
-            unsupported("inout/ref port with a non-whole-signal connection is not supported");
+            unsupported(E(376), "inout/ref port with a non-whole-signal connection is not supported");
         }
         const ValueSymbol& parent = canonical_value_symbol(conn.as<ValueExpressionBase>().symbol);
         const ir::Signal   target = signal_of(parent);
@@ -986,7 +992,8 @@ void Lowerer::build_inout_aliases(const InstanceSymbol& inst) {
         // nets: the nets they connect become one net.
         if (const auto prior = inout_alias_.find(p.internalSymbol); prior != inout_alias_.end()) {
             if (prior->second != target) {
-                unsupported(coerced ? why + " and shares its net with another port that is connected to a different "
+                unsupported(E(377),
+                            coerced ? why + " and shares its net with another port that is connected to a different "
                                             "net, which is not supported"
                                     : "two inout/ref ports bound to one net, connected to different nets, are not "
                                       "supported");
@@ -1479,7 +1486,7 @@ void Lowerer::collect_scope_signals(
                     // which finalize_sim_nets applies once Collect has met every port.
                     // TODO: trireg carries charge semantics clotho does not model.
                     if (!is_modeled_net_kind(net.netType.netKind)) {
-                        unsupported(std::string(kUnmodeledNetType));
+                        unsupported(E(378), std::string(kUnmodeledNetType));
                     }
                     // A delay3 on the net_declaration syntax is either a
                     // true net delay (LRM 28.16, no net_decl_assignment) or,
@@ -1494,7 +1501,7 @@ void Lowerer::collect_scope_signals(
                             // TODO: rise/fall/turn-off net delay
                             // (`wire #(a,b,c) w;`), LRM 28.16 — same gap as
                             // the continuous-assign / gate delay triple.
-                            unsupported(std::string(kNetDelayTriple));
+                            unsupported(E(194), std::string(kNetDelayTriple));
                         }
                         if (is_aggregate(vs.getType()) || vs.getType().getCanonicalType().isUnpackedArray()) {
                             // TODO: net delay on an unpacked array or aggregate
@@ -1502,7 +1509,8 @@ void Lowerer::collect_scope_signals(
                             // intra-assignment aggregate commit), not the
                             // flat packed-plane resolver fold this forces
                             // every other net delay through.
-                            unsupported("net delay on an unpacked-array or unpacked-aggregate net is not supported");
+                            unsupported(E(379),
+                                        "net delay on an unpacked-array or unpacked-aggregate net is not supported");
                         }
                     }
                     info.is_net = true;
@@ -1525,7 +1533,8 @@ void Lowerer::collect_scope_signals(
                     // and container elements as well as array dimensions, so a
                     // struct-with-string port and a queue-of-string port are
                     // caught too -- the old array-only walk let both through.
-                    unsupported("string module ports are not supported, including a string "
+                    unsupported(E(380),
+                                "string module ports are not supported, including a string "
                                 "reached through a struct member or a container element");
                 }
 
@@ -1671,7 +1680,8 @@ ir::Signal Lowerer::signal_of(const ValueSymbol& sym) {
         // (`.name(sig[hi:lo])` or a concat, LRM 25.5.3) — maps to a bit
         // sub-range, not a whole signal, so it must lower as that
         // sub-lvalue. Plain renames resolve above.
-        unsupported("modport expression port with a non-trivial connection "
+        unsupported(E(381),
+                    "modport expression port with a non-trivial connection "
                     "expression is not supported");
     }
     const auto it = sigmap_.find(&csym);
@@ -1694,7 +1704,7 @@ ir::Signal Lowerer::signal_of(const ValueSymbol& sym) {
         // the body declaring the static.
         return declare_method_static(*method, csym.as<VariableSymbol>());
     }
-    unsupported("reference to unknown signal '" + std::string(csym.name) + "'");
+    unsupported(E(382), "reference to unknown signal '" + std::string(csym.name) + "'");
 }
 
 // Register a procedural local variable (a for-loop control variable or a

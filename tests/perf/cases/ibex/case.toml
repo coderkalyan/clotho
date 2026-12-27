@@ -21,10 +21,10 @@ args = ["-DRVFI"]
 # asserts on elements of an unpacked array of a packed struct, pending_dside_accesses_q[...]:
 #   src/ibex_top.sv:1205:13: error: a concurrent assertion may only sample a variable with a packed
 #   value; a string, an event, an unpacked aggregate, and a dynamic array / queue / associative
-#   array are not supported [unsupported-construct]      (same text at 1210:13 and 1220:24, twice)
+#   array are not supported [E0041]      (same text at 1210:13 and 1220:24, twice)
 # The sampled operand is a packed struct element. Kept as a refusal; no source is patched.
 expected = "refused"
-note = "src/ibex_top.sv:1205:13: error: a concurrent assertion may only sample a variable with a packed value; a string, an event, an unpacked aggregate, and a dynamic array / queue / associative array are not supported [unsupported-construct] (also 1210:13 and 1220:24, the latter twice)"
+note = "src/ibex_top.sv:1205:13: error: a concurrent assertion may only sample a variable with a packed value; a string, an event, an unpacked aggregate, and a dynamic array / queue / associative array are not supported [E0041] (also 1210:13 and 1220:24, the latter twice)"
 # What FuseSoC resolves for lowrisc:ibex:ibex_simple_system, minus modules nothing instantiates
 # (see fetch.sh); packages first, the SoC top and the testbench last.
 files = [

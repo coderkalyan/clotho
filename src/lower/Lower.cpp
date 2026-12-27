@@ -142,9 +142,13 @@ bool is_gap(slang::DiagCode code) {
     return std::ranges::contains(kGapWarnings, code) || std::ranges::contains(kGapErrors, code);
 }
 
+// slang has no codes of Clotho's: its diagnostics that report something Clotho does not
+// support are tagged.
+constexpr std::string_view kSlangUnsupportedTag = "unsupported-construct";
+
 // The tag as it ends the message of a slang diagnostic that reports a gap.
 std::string gap_suffix() {
-    return " [" + std::string(error_tag(ErrorReason::Unsupported)) + "]";
+    return " [" + std::string(kSlangUnsupportedTag) + "]";
 }
 
 // Why an error of slang's stops the design. slang's errors are illegal code, but for
@@ -180,7 +184,7 @@ Diagnostic from_slang(const slang::DiagnosticEngine& engine, const slang::Diagno
     if (out.severity == Severity::Error) {
         out.reason = slang_reason(d);
         if (out.reason == ErrorReason::Unsupported) {
-            out.code = std::string(error_tag(ErrorReason::Unsupported));
+            out.code = std::string(kSlangUnsupportedTag);
             if (out.message.ends_with(gap_suffix())) {
                 out.message.resize(out.message.size() - gap_suffix().size());
             }
@@ -342,6 +346,7 @@ void check_vcd_scope(const ir::Module& m, const ir::InstanceScope& sc, std::vect
             continue;
         }
         out.push_back(LowerError{ ErrorReason::Unsupported,
+                                  E(8),
                                   "$dumpvars cannot dump '" + info.name + "': " + what + " has no VCD representation",
                                   ir::SourceSpan{ info.loc, info.loc } }
                         .diagnostic());
@@ -391,6 +396,7 @@ void report_violation(const ir::ScheduleViolation& v, std::vector<Diagnostic>& o
     const auto [reason, kind, at, site] = v;
     if (reason == ir::ScheduleViolation::ForkingExport) {
         out.push_back(LowerError{ ErrorReason::Unsupported,
+                                  E(188),
                                   "exporting through DPI a subroutine that forks a process is not supported: "
                                   "an export runs with no thread the process could belong to",
                                   ir::SourceSpan{ site, site } }
@@ -403,6 +409,7 @@ void report_violation(const ir::ScheduleViolation& v, std::vector<Diagnostic>& o
       std::string(ir::describe(kind).name) + ", which is not a thread of an initial or always procedure";
     Diagnostic d = LowerError{
         ErrorReason::Illegal,
+        E(189),
         site == at ? "a statement that schedules an event (" + what + ") is in " + tail
                    : "a function that schedules an event (" + what + ") is called from " + tail,
         ir::SourceSpan{ at, at }
@@ -410,7 +417,7 @@ void report_violation(const ir::ScheduleViolation& v, std::vector<Diagnostic>& o
     if (site != at) {
         d.notes.push_back(Diagnostic{ .severity = Severity::Note,
                                       .origin   = DiagnosticOrigin::Lowering,
-                                      .code     = std::string(error_tag(ErrorReason::Illegal)),
+                                      .code     = d.code,
                                       .message  = "the event is scheduled here",
                                       .span     = ir::SourceSpan{ site, site } });
     }

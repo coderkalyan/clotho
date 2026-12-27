@@ -75,6 +75,7 @@ struct Result {
     std::string error;
     // Meaningful only when `error` is set; every site that sets one sets both.
     ErrorReason reason = ErrorReason::Internal;
+    Code        code   = internal_error_code;
     // The AssertionExpr (or Expression) that caused the failure, for a source
     // span. Null when the failure is not attributable to one node.
     const slang::ast::AssertionExpr* blame = nullptr;

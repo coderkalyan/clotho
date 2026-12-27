@@ -31,6 +31,7 @@
 #include "Capture.h"
 #include "Lower.h"
 #include "PosixIo.h"
+#include "Refusal.h"
 #include "Subprocess.h"
 #include "ir/Builder.h"
 #include "ir/Codegen.h"
@@ -1581,7 +1582,7 @@ TEST_CASE("$timeformat rejects wrong argument counts (LRM 20.4.3)") {
         CAPTURE(call);
         const LowerResult r = lower_text(std::string("module m; initial ") + call + " endmodule");
         CHECK_FALSE(r.ok);
-        CHECK_MESSAGE(r.diagnostic_text().find("unsupported-construct") == std::string::npos, r.diagnostic_text());
+        CHECK_MESSAGE(!clotho::test::reports_unsupported(r), r.diagnostic_text());
         CHECK_MESSAGE(r.diagnostic_text().find("four arguments") != std::string::npos, r.diagnostic_text());
     }
     {

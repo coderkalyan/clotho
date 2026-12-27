@@ -387,7 +387,7 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
                 lower_cycle_delay(timed.timing.as<CycleDelayControl>(), b, loc(stmt));
             } else {
                 // `#1step`, which the delay grammar derives (A.2.2.3).
-                unsupported("this timing control on a statement is not supported");
+                unsupported(E(228), "this timing control on a statement is not supported");
             }
             lower_stmt(timed.stmt, b);
             break;
@@ -414,11 +414,13 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
                 // A bare `super.new(...)` statement (LRM 8.15). The constructor's
                 // entry has made the call (build_function).
                 if (!e.as<slang::ast::NewClassExpression>().isSuperClass) {
-                    illegal("a constructor call is a statement only as super.new(...); no statement_item derives a "
+                    illegal(E(229),
+                            "a constructor call is a statement only as super.new(...); no statement_item derives a "
                             "bare `new` (LRM 12.3, Syntax 12-1)");
                 }
             } else {
-                illegal("an expression is a statement only as an assignment, an increment or decrement, or a "
+                illegal(E(230),
+                        "an expression is a statement only as an assignment, an increment or decrement, or a "
                         "subroutine call (LRM 12.3, Syntax 12-1: no statement_item derives any other expression)");
             }
             break;
@@ -505,7 +507,8 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
                 // (9.6.1), but the clause does not say whether that is meant. Flushing needs the
                 // resume to be known (a `wait fork` with no live child never suspends), which the
                 // frontend cannot tell.
-                unsupported("wait fork in a process that holds a deferred assertion is not supported yet "
+                unsupported(E(231),
+                            "wait fork in a process that holds a deferred assertion is not supported yet "
                             "(whether resuming from it flushes the process's pending reports is not settled)");
             }
             // LRM 9.6.1: block until every immediate child has completed
@@ -516,9 +519,9 @@ void Lowerer::lower_stmt(const Statement& stmt, hir::Builder& b) {
             lower_wait_order(stmt.as<slang::ast::WaitOrderStatement>(), b);
             break;
         case StatementKind::ProceduralChecker:
-            unsupported("a checker instantiated in procedural code is not supported (LRM 17.3)");
+            unsupported(E(232), "a checker instantiated in procedural code is not supported (LRM 17.3)");
         default:
-            unsupported("unsupported statement");
+            unsupported(E(233), "unsupported statement");
     }
 }
 
@@ -548,7 +551,8 @@ void Lowerer::lower_disable(const slang::ast::DisableStatement& s, hir::Builder&
         // on each report. Until then `disable a1;` would compile, do nothing, and leave the
         // reports to mature, so it is refused. Disabling a block that holds the assertion is not
         // this: that follows the outermost-scope rule further down.
-        unsupported("disable of a deferred assertion is not supported yet (its pending reports cannot "
+        unsupported(E(234),
+                    "disable of a deferred assertion is not supported yet (its pending reports cannot "
                     "be cancelled one assertion at a time)");
     }
 
@@ -564,7 +568,8 @@ void Lowerer::lower_disable(const slang::ast::DisableStatement& s, hir::Builder&
             // nested-call case additionally needs the callee's activation ended too
             // (9.6.2 disables downward along the enable chain), which is a second
             // list walk this does not have.
-            unsupported("disable of a task whose body can park on a time-consuming call (one "
+            unsupported(E(235),
+                        "disable of a task whose body can park on a time-consuming call (one "
                         "that forks included) or an expect is not supported yet (the abort cannot "
                         "claim that park)");
         }
@@ -584,7 +589,8 @@ void Lowerer::lower_disable(const slang::ast::DisableStatement& s, hir::Builder&
         // activities enabled within the named block", those children included
         // (docs/LRM_NOTES.md, note 93), but they are built in the callee, so no
         // activation list names them and the disable would leave them running.
-        unsupported("disable of a block whose body calls a subroutine that forks is not supported "
+        unsupported(E(236),
+                    "disable of a block whose body calls a subroutine that forks is not supported "
                     "yet (the forked processes are not tracked as part of the block)");
     }
     bool     found     = false;
@@ -603,7 +609,8 @@ void Lowerer::lower_disable(const slang::ast::DisableStatement& s, hir::Builder&
         // time-consuming task call or an `expect`. A child is woken by a `disable`
         // exactly as a block occupant is, and the abort cannot claim those parks (the
         // call's completion would resume it a second time).
-        unsupported("disable of a block with forked children whose body can park on a "
+        unsupported(E(237),
+                    "disable of a block with forked children whose body can park on a "
                     "time-consuming task call or an expect is not supported yet (the abort cannot "
                     "claim that park)");
     }
@@ -626,7 +633,8 @@ void Lowerer::lower_disable(const slang::ast::DisableStatement& s, hir::Builder&
             // callee (the process would be resumed a second time by that
             // activation's completion), or an `expect`. A `#delay`, an `@event` wait,
             // a `#0` and a task call that consumes no time are supported.
-            unsupported("disable of a block whose body can park on a time-consuming task call "
+            unsupported(E(238),
+                        "disable of a block whose body can park on a time-consuming task call "
                         "(one that forks included) or an expect is not supported yet from outside "
                         "the block (the abort cannot claim that park)");
         }
@@ -1609,7 +1617,8 @@ ir::Place Lowerer::foreach_base_lv(const ForeachLoopStatement& f, size_t dim, hi
             // read. A fixed dimension needs no descent (its range is declared),
             // which is why only the nested runtime case reaches this.
             // TODO: iterate every entry of a skipped runtime dimension implicitly.
-            unsupported("foreach over a runtime-sized dimension whose outer dimension is "
+            unsupported(E(239),
+                        "foreach over a runtime-sized dimension whose outer dimension is "
                         "skipped is not supported");
         }
         const ir::Place iter = value_lvalue(*d.loopVar, b, l);
@@ -2902,7 +2911,8 @@ void Lowerer::lower_case(const CaseStatement& c, hir::Builder& b) {
             for (const Expression* item : group.expressions) {
                 const Expression& ue = unwrap_conversion(*item);
                 if (ue.kind != ExpressionKind::TypeReference) {
-                    illegal("a case statement over type() has an item that is not a type reference (LRM 6.23: "
+                    illegal(E(240),
+                            "a case statement over type() has an item that is not a type reference (LRM 6.23: "
                             "\"When a type reference is used in an equality/inequality or case equality/inequality "
                             "comparison, it shall only be compared with another type reference.\")");
                 }
@@ -3237,7 +3247,8 @@ void Lowerer::lower_break(const Statement& stmt, hir::Builder& b) {
 
 void Lowerer::lower_return(const ReturnStatement& r, hir::Builder& b) {
     if (fn_ctx_ == nullptr) {
-        illegal("a return statement is used outside a subroutine (LRM 12.8: \"The return statement can only be "
+        illegal(E(241),
+                "a return statement is used outside a subroutine (LRM 12.8: \"The return statement can only be "
                 "used in a subroutine.\")");
     }
     const ir::SourceLoc l = loc(r);
@@ -3252,7 +3263,8 @@ void Lowerer::lower_return(const ReturnStatement& r, hir::Builder& b) {
             if (!fn_ctx_->randseq_has_result) {
                 // slang emits MissingReturnValueProd for the converse; this
                 // direction it leaves to the return type, which is void here.
-                illegal("a return with a value in a void randsequence production (LRM 13.2: \"a task or void "
+                illegal(E(242),
+                        "a return with a value in a void randsequence production (LRM 13.2: \"a task or void "
                         "function shall not return a value\")");
             }
             const ir::Place slot = b.local(fn_ctx_->randseq_result, fn_ctx_->randseq_result_ty, l);
@@ -3284,7 +3296,8 @@ void Lowerer::lower_return(const ReturnStatement& r, hir::Builder& b) {
     }
     if (r.expr != nullptr) {
         if (!fn_ctx_->has_ret_local) {
-            illegal("a return with a value in a void function or a task (LRM 13.2: \"a task or void function "
+            illegal(E(242),
+                    "a return with a value in a void function or a task (LRM 13.2: \"a task or void function "
                     "shall not return a value\")");
         }
         // An aggregate / whole-array result's Ret operand is the returned
