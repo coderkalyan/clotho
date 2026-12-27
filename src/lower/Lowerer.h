@@ -2232,6 +2232,8 @@ private:
 
     ir::Index lower_value(const Expression& expr, hir::Builder& b, WriteWhen when = {});
 
+    ir::Index lower_byte_array(const slang::ast::StringLiteral& literal, ir::Ref type, hir::Builder& b);
+
     ir::Index lower_pattern_value(const Expression& expr, hir::Builder& b, WriteWhen when);
 
     ir::Index lower_container_value(const Expression& expr, hir::Builder& b, WriteWhen when);

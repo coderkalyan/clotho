@@ -424,12 +424,12 @@ private:
     }
 
     // Run `body` on each position of the array `type`: on one after another, or in a loop for
-    // an array of more than kMaxElementStores leaves. The loop counts positions, so it ends
+    // an array of more than kMaxElementStores leaves where the module allows it. The loop counts positions, so it ends
     // where the range ends at a limit of `int`.
     template<class Body>
     void for_each_element(ir::Ref type, const Body& body) {
         const uint32_t n = ir::types::array_dim(ir::types::type_of(hir_.pool_, type));
-        if (ir::types::array_leaf_count(hir_.pool_, type) <= kMaxElementStores) {
+        if (!hir_.mod_.element_loops || ir::types::array_leaf_count(hir_.pool_, type) <= kMaxElementStores) {
             for (uint32_t i = 0; i < n; ++i) {
                 body(Position{ .offset = i });
             }

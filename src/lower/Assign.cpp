@@ -131,6 +131,27 @@ void Lowerer::emit_field_defaults(ir::Place lv, const slang::ast::Type& sv_type,
     }
 }
 
+// Whether two types are made of the same members or elements in the same order, so that a cast
+// from one to the other (LRM 6.24.3) changes no member's value.
+static bool same_members(const slang::ast::Type& a, const slang::ast::Type& b) {
+    if (a.isEquivalent(b)) {
+        return true;
+    }
+    if (a.isUnpackedStruct() && b.isUnpackedStruct()) {
+        const auto& x = a.getCanonicalType().as<slang::ast::UnpackedStructType>().fields;
+        const auto& y = b.getCanonicalType().as<slang::ast::UnpackedStructType>().fields;
+        return std::ranges::equal(x, y, [](const slang::ast::FieldSymbol* f, const slang::ast::FieldSymbol* g) {
+            return same_members(f->getType(), g->getType());
+        });
+    }
+    if (a.getCanonicalType().kind == SymbolKind::FixedSizeUnpackedArrayType &&
+        b.getCanonicalType().kind == SymbolKind::FixedSizeUnpackedArrayType) {
+        return a.getFixedRange().width() == b.getFixedRange().width() &&
+               same_members(*a.getArrayElementType(), *b.getArrayElementType());
+    }
+    return false;
+}
+
 // The value of `expr` as `assign` and `make` take it (hir/HirOpcodes.def): lower_expr's for a
 // scalar, a string or a packed value, and for an unpacked struct, a fixed-size unpacked array
 // or a container a value that only they take. `when` is that of the write the value is part
@@ -150,9 +171,10 @@ ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b, WriteWhe
                                                "variables, and function results are supported)"
                                              : "whole unpacked array assignment is not supported");
     };
-    // A source of another shape: a bit-stream cast (LRM 6.24.3) or a stream. A string
-    // literal is the one that is assigned element by element (LRM 5.9).
-    if (e.kind != ExpressionKind::StringLiteral && !(array ? is_unpacked_array(e) : is_unpacked_struct(*e.type))) {
+    // A source of another shape: a stream, or a bit-stream cast that regroups the bits (LRM
+    // 6.24.3). A string literal is assigned element by element (LRM 5.9).
+    // TODO: #744.
+    if (e.kind != ExpressionKind::StringLiteral && !same_members(*e.type, *expr.type)) {
         refuse();
     }
     switch (e.kind) {
@@ -184,26 +206,7 @@ ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b, WriteWhe
             if (is_aggregate(*expr.type)) {
                 refuse();
             }
-            // LRM 5.9: "A string literal can be assigned to an unpacked array of bytes. If the
-            // size differs, it is left justified." Character 0 lands at the array's left
-            // bound, a shorter string zero-pads the rest and a longer one loses its tail. A
-            // NUL byte is kept: an array element is not string-terminated.
-            const ir::Ref  ty = lower_type(*expr.type);
-            const ir::Type t  = std::get<ir::Type>(module_.pool.get(ty));
-            if (!is_leaf_ref(t.element) || module_.pool.is_float(t.element) ||
-                module_.pool.layout(t.element).width != 8) {
-                // slang converts a string literal to an unpacked array only when
-                // Type::isByteArray() holds.
-                internal_error("internal: a string literal reached an unpacked array whose element is not a "
-                               "byte, which slang rejects");
-            }
-            const std::string_view text = e.as<StringLiteral>().getValue();
-            std::vector<ir::Index> bytes(ir::types::array_dim(t));
-            for (size_t k = 0; k < bytes.size(); ++k) {
-                const uint8_t byte = k < text.size() ? static_cast<uint8_t>(text[k]) : 0;
-                bytes[k]           = b.constant(module_.pool.put_int(t.element, byte), l);
-            }
-            return b.make(bytes, ty, l);
+            return lower_byte_array(e.as<StringLiteral>(), lower_type(*expr.type), b);
         }
         case ExpressionKind::ConditionalOp:
             // Built in a temporary, since its arms are conditional (LRM 11.4.11).
@@ -218,6 +221,27 @@ ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b, WriteWhe
             refuse();
     }
     return {};
+}
+
+// The value of a string literal as the array `type` (LRM 5.9: "A string literal can be assigned
+// to an unpacked array of bytes. If the size differs, it is left justified."). Character 0 lands
+// at the array's left bound, a shorter string zero-pads the rest and a longer one loses its tail.
+// A NUL byte is kept: an array element is not string-terminated.
+ir::Index Lowerer::lower_byte_array(const slang::ast::StringLiteral& literal, ir::Ref type, hir::Builder& b) {
+    const ir::SourceLoc l = loc(literal);
+    const ir::Type      t = std::get<ir::Type>(module_.pool.get(type));
+    if (!is_leaf_ref(t.element) || module_.pool.is_float(t.element) || module_.pool.layout(t.element).width != 8) {
+        // slang converts a string literal to an unpacked array only when Type::isByteArray() holds.
+        internal_error("internal: a string literal reached an unpacked array whose element is not a "
+                       "byte, which slang rejects");
+    }
+    const std::string_view text = literal.getValue();
+    std::vector<ir::Index> bytes(ir::types::array_dim(t));
+    for (size_t k = 0; k < bytes.size(); ++k) {
+        const uint8_t byte = k < text.size() ? static_cast<uint8_t>(text[k]) : 0;
+        bytes[k]           = b.constant(module_.pool.put_int(t.element, byte), l);
+    }
+    return b.make(bytes, type, l);
 }
 
 // The value of `'{...}` or of an unpacked array concatenation (LRM 10.9, 10.10) as the struct
@@ -466,7 +490,10 @@ void Lowerer::emit_agg_store(ir::Place         lhs,
         return;
     }
     ir::Index v;
-    {
+    if (const Expression& source = unwrap_conversion(rhs); source.kind == ExpressionKind::StringLiteral) {
+        // Some callers take the conversion off, and the literal's own type is packed.
+        v = lower_byte_array(source.as<StringLiteral>(), type, b);
+    } else {
         const Restore<slang::SourceRange> statement(cur_range_);
         v = lower_value(rhs, b, when);
     }
@@ -1917,9 +1944,8 @@ ir::Index Lowerer::lower_whole_assign(const AssignmentExpression& a, hir::Builde
     const ir::SourceLoc l    = loc(a);
     const ir::Ref       type = lower_type(*a.left().type);
     // A slice whose positions are run-time indices has no place to write through; it is
-    // written position by position, and one out of range takes no write (LRM 7.4.5). An
-    // array of structs has no such slices (lower_range_select).
-    const bool positional = !is_aggregate(*a.left().type) && is_positional_array_slice(a.left());
+    // written position by position, and one out of range takes no write (LRM 7.4.5).
+    const bool positional = is_positional_array_slice(a.left());
     if (positional && when.timing != nullptr) {
         // TODO: intra-assignment timing on an INDEXED array slice
         // (`a[i +: n] <= #5 rhs`). The target positions are runtime

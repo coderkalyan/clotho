@@ -1689,6 +1689,20 @@ TEST_CASE("a whole-array assignment is written, and completes its signal") {
     CHECK(old.find("// b: unrenderable operand") != std::string::npos);
 }
 
+// The simulation writes a large array in a loop, which has no form here.
+TEST_CASE("an assignment to an array of any size is written element by element") {
+    const Run         t    = run(R"(
+        module m(input logic clk, input logic [7:0] d, input logic [7:0] a[65], output logic [7:0] q[65], r[65]);
+          always_ff @(posedge clk) q <= a;
+          always_comb r = '{default: d};
+        endmodule
+    )");
+    const std::string text = legalize::materialize(t.mod(), &t.result);
+    CAPTURE(text);
+    CHECK(text.find("q[32'h40] <= a[32'h40];") != std::string::npos);
+    CHECK(text.find("r[32'h40] = d;") != std::string::npos);
+}
+
 TEST_CASE("a port with no hardware form is dropped from the header and named") {
     // `real` stands in for the whole unsynthesizable set (Legalize.cpp's
     // unsynthesizable_type: string, queue, dynamic array, associative array, class

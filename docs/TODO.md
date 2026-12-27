@@ -69,8 +69,6 @@ milestones its shapes fall in:
     subroutine actual and as an `input` port connection.
   - [ ] **Slice copy between aggregate frame locals** (7.4.5) — `o = x[0:1];` and
     `return x[0:1];` are refused.
-  - [ ] **Dynamic-array slice with aggregate elements** (7.4.5) — a struct or heap-handle element
-    is refused.
   - [ ] **Array slice as a `ref` actual** (13.5.2) — no slice has an anchored place a pointer can
     name, so it is refused.
   - [ ] **Whole-array or slice assignment from a concatenation or streaming result** (10.10,

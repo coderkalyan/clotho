@@ -1118,6 +1118,9 @@ public:
     std::string top_name;
     // Module name.
     std::string name;
+    // Whether lowering may write a large array in a loop. `synth` prints a write of each element
+    // and has no form for the loop.
+    bool element_loops = true;
     // Femtoseconds per wheel tick (the design's finest time unit). Used by %t to
     // convert a tick-valued time argument to real time. 1 when unitless.
     uint64_t tick_fs = 1;
