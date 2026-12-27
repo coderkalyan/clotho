@@ -1887,7 +1887,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
             // TODO: intra-assignment timing on a string / whole-array target —
             // the string/array store paths evaluate the LHS before the RHS, so
             // reordering them across the suspend needs care.
-            unsupported(E(72), "intra-assignment timing on a string or array target is not supported");
+            unsupported(E(58), "intra-assignment timing on a string or array target is not supported");
         }
         const ir::Index rhs = lower_expr(a.right(), b);
         lower_intra_timing(*a.timingControl, b, loc(a));

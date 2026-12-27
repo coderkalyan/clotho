@@ -21,7 +21,9 @@ COMMENT = re.compile(r"//.*")
 # The places where the source states the reason of a code. A page's `reason` has to match,
 # since tools that classify a log read it there.
 REASON_OF_CALL = re.compile(r"\b(illegal|unsupported|disabled)\(\s*E\(([0-9]+)\)|\bRefusal\{\s*E\(([0-9]+)\)")
-REASON_BEFORE = re.compile(r"ErrorReason::(\w+),\s*(?:\.code\s*=\s*)?E\(([0-9]+)\)")
+# ReactiveSafetyChecker::reject takes no reason: all it refuses is unsupported.
+REASON_OF_CHECKER = re.compile(r"\breject\(\s*E\(([0-9]+)\),(?!\s*ErrorReason)")
+REASON_BEFORE = re.compile(r"ErrorReason::(\w+),\s*(?:\.code\s*=\s*)?(?:clotho::)?E\(([0-9]+)\)")
 REASON_AFTER = re.compile(r"E\(([0-9]+)\),\s*(?:\.reason\s*=\s*)?ErrorReason::(\w+)|E\(([0-9]+)\);\s*out\.reason\s*=\s*ErrorReason::(\w+)")
 CLAUSE = re.compile(r"([1-9][0-9]*|[A-Q])(\.[1-9][0-9]*)*")
 LINK = re.compile(r"\]\(\s*([^)\s]+)")
@@ -193,6 +195,8 @@ def stated_reasons(source):
             yield refused, "unsupported"
         else:
             yield number, "disabled-by-default" if helper == "disabled" else helper
+    for number in REASON_OF_CHECKER.findall(source):
+        yield number, "unsupported"
     words = {"DisabledByDefault": "disabled-by-default"}
     for reason, number in REASON_BEFORE.findall(source):
         yield number, words.get(reason, reason.lower())

@@ -9,6 +9,9 @@ has a page. slang's diagnostics have no codes here.
 A new diagnostic takes the next free number. Several places that report the same
 rule share one code. A number is never reused: the page of a retired code stays.
 
+An error that is reported as a warning, such as one in a method compiled to a
+run-time stub, keeps its `E` code.
+
 ```markdown
 ---
 title: foreach with no loop variables

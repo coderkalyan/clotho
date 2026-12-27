@@ -1397,7 +1397,7 @@ void Lowerer::collect_clocking_block(const ClockingBlockSymbol& cb) {
     // be refused. Full analysis, and the two candidate fixes, on
     // program_clock_signal.
     if (const ValueSymbol* psig = program_clock_signal(cev.expr)) {
-        unsupported(E(354),
+        unsupported(E(36),
                     "a clocking block clocked by the program signal `" + std::string(psig->name) +
                       "` is not supported: the block samples in the Observed region, which Clotho does "
                       "not re-enter after the reactive region set drains (LRM 24.3.1 requires the "

@@ -1486,7 +1486,7 @@ void Lowerer::collect_scope_signals(
                     // which finalize_sim_nets applies once Collect has met every port.
                     // TODO: trireg carries charge semantics clotho does not model.
                     if (!is_modeled_net_kind(net.netType.netKind)) {
-                        unsupported(E(378), std::string(kUnmodeledNetType));
+                        unsupported(E(193), std::string(kUnmodeledNetType));
                     }
                     // A delay3 on the net_declaration syntax is either a
                     // true net delay (LRM 28.16, no net_decl_assignment) or,

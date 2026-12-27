@@ -3124,7 +3124,7 @@ void ReactiveSafetyChecker::handle(const CallExpression& c) {
     // control in one, so calling it cannot suspend, and a function that cannot
     // suspend is safe to share between reactive and ordinary callers.
     if (c.subroutine.index() == 0 && std::get<0>(c.subroutine)->subroutineKind == SubroutineKind::Task) {
-        reject(E(405),
+        reject(E(72),
                "a task call",
                "clotho does not trace the body, so it cannot rule out a construct there that "
                "would be refused if it were written here");

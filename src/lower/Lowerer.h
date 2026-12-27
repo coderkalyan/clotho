@@ -1296,7 +1296,7 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
                 // body and runs on the monitor process's control block -- so the
                 // descendants it would end are the monitor's, which is not what the
                 // statement means.
-                reject(E(406),
+                reject(E(378),
                        "a disable fork",
                        "the descendants it would end are the monitor process's, not the "
                        "assertion's: an action block runs on the monitor's thread");
@@ -1312,7 +1312,7 @@ struct ReactiveSafetyChecker : ASTVisitor<ReactiveSafetyChecker, VisitFlags::All
                 if (copy == Copy::Inlined) {
                     reject(E(40), "a statement clotho cannot prove suspension-free", kFinalCopy);
                 } else {
-                    reject(E(407),
+                    reject(E(354),
                            "this statement",
                            "clotho cannot tell whether it suspends, and a suspension is correct in "
                            "reactive code only where the wake that ends it names the region to come "
