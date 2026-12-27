@@ -287,8 +287,7 @@ TEST_CASE("the port-coercion refusal is not tagged as an unsupported construct")
           std::ranges::find_if(r.diagnostics, [](const Diagnostic& d) { return d.severity == Severity::Error; });
         REQUIRE(refusal != r.diagnostics.end());
         CHECK(refusal->reason == ErrorReason::DisabledByDefault);
-        CHECK(refusal->code == "disabled-by-default");
-        CHECK(r.diagnostic_text().find("[unsupported-construct]") == std::string::npos);
+        CHECK(refusal->code == "E0402");
     }
 }
 

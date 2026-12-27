@@ -27,16 +27,16 @@ void Lowerer::report_once(Severity sev, Code code, std::string msg, ir::SourceSp
     }
 }
 
-void Lowerer::illegal(std::string msg) {
-    throw LowerError{ ErrorReason::Illegal, std::move(msg), to_source_span(cur_range_) };
+void Lowerer::illegal(Code code, std::string msg) {
+    throw LowerError{ ErrorReason::Illegal, code, std::move(msg), to_source_span(cur_range_) };
 }
 
-void Lowerer::unsupported(std::string msg) {
-    throw LowerError{ ErrorReason::Unsupported, std::move(msg), to_source_span(cur_range_) };
+void Lowerer::unsupported(Code code, std::string msg) {
+    throw LowerError{ ErrorReason::Unsupported, code, std::move(msg), to_source_span(cur_range_) };
 }
 
 void Lowerer::unresolved_reference() {
-    unsupported("a reference into a module that was not found is not supported");
+    unsupported(E(190), "a reference into a module that was not found is not supported");
 }
 
 void Lowerer::internal_error(std::string msg) {
@@ -50,8 +50,8 @@ void Lowerer::internal_error(std::string msg) {
     std::abort();
 }
 
-void Lowerer::disabled(std::string msg) {
-    throw LowerError{ ErrorReason::DisabledByDefault, std::move(msg), to_source_span(cur_range_) };
+void Lowerer::disabled(Code code, std::string msg) {
+    throw LowerError{ ErrorReason::DisabledByDefault, code, std::move(msg), to_source_span(cur_range_) };
 }
 
 void Lowerer::check_value_width(uint32_t width, bool four_state, slang::SourceRange where) {
@@ -60,6 +60,7 @@ void Lowerer::check_value_width(uint32_t width, bool four_state, slang::SourceRa
     }
     const uint32_t limit = ir::max_integer_bits / (four_state ? 2 : 1);
     throw LowerError{ ErrorReason::Unsupported,
+                      E(191),
                       std::format("a {}-state value of {} bits is too wide: Clotho holds a value in one LLVM "
                                   "integer of at most {} bits, and a 4-state value takes twice its width, "
                                   "so the limit here is {} bits",

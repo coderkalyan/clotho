@@ -28,8 +28,9 @@ void Lowerer::guard_ordering_sort(std::string_view name, const CallExpression& c
         return;
     }
     // 7.12.2: the clause "shall be" one the relational operators are defined for.
-    illegal("'" + std::string(name) + "' needs an " + what +
-            " with the relational operators (<, >, ==) defined (LRM 7.12.2), not '" + kty.toString() + "'");
+    illegal(E(93),
+            "'" + std::string(name) + "' needs an " + what +
+              " with the relational operators (<, >, ==) defined (LRM 7.12.2), not '" + kty.toString() + "'");
 }
 
 Lowerer::DeclIndexMap Lowerer::decl_index_map(const Expression& recv) {

@@ -81,23 +81,6 @@ enum class ErrorReason : uint8_t {
     Invocation,
 };
 
-// The stable tag an error with this reason is reported under.
-[[nodiscard]] constexpr std::string_view error_tag(ErrorReason reason) {
-    switch (reason) {
-        case ErrorReason::Illegal:
-            return "illegal-construct";
-        case ErrorReason::Unsupported:
-            return "unsupported-construct";
-        case ErrorReason::DisabledByDefault:
-            return "disabled-by-default";
-        case ErrorReason::Internal:
-            return "internal-error";
-        case ErrorReason::Invocation:
-            return "invocation-error";
-    }
-    return "internal-error";
-}
-
 // The permanent number of one of Clotho's own diagnostics, E for an error and W for a
 // warning, documented in docs/errors/<code>.md. Numbers are handed out in order and are
 // never reused; a retired code keeps its page. Write them as E(12) and W(3):
@@ -129,8 +112,8 @@ struct Diagnostic {
     std::optional<ErrorReason> reason;
     // Stable machine-readable identifier for filtering and suppression.
     // slang diagnostics carry their option name where they have one ("width-trunc");
-    // Clotho's own carry their Code ("E0012"), and those lowering has not numbered yet
-    // the tag of their reason ("unsupported-construct").
+    // Clotho's own carry their Code ("E0012"). A slang diagnostic that reports something
+    // Clotho does not support carries "unsupported-construct".
     // May be empty when the underlying diagnostic has no stable name -- consumers
     // must tolerate that rather than keying on it unconditionally.
     std::string code;
