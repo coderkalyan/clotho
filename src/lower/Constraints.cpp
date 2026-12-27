@@ -1246,10 +1246,12 @@ private:
         using slang::ast::ConstraintKind;
         switch (c.kind) {
             case ConstraintKind::List: {
+                // The items of a set are constraints each, not a conjunction: an error in one is an error of the
+                // set even when another item is false (LRM 18.5.5, 18.5.12), so they join with the strict and_.
                 std::optional<crv::Expr> all;
                 for (const slang::ast::Constraint* item : c.as<slang::ast::ConstraintList>().list) {
                     const crv::Expr h = holds(*item);
-                    all               = all ? model_.logical_and(*all, h) : h;
+                    all               = all ? model_.and_(*all, h) : h;
                 }
                 return all ? *all : model_.constant(1, 1);
             }
