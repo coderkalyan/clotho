@@ -7,6 +7,7 @@
 #include "Capture.h"
 #include "Lower.h"
 #include "Refusal.h"
+#include "Subprocess.h"
 
 #include <slang/syntax/AllSyntax.h>
 #include <slang/syntax/SyntaxTree.h>
@@ -49,6 +50,62 @@ TEST_CASE("the per-object stream is reproducible run to run (LRM 18.14.2)") {
     const std::string first = run_capture(src);
     CHECK(first == run_capture(src));
     CHECK(first.find('\n') != std::string::npos);
+}
+
+// Every value of a call comes from the generator of the object it was called on (LRM 18.14.3),
+// the contained objects included. Here the child holding x is a different object in each call, so
+// the values of x agree only if the parent's generator, which both calls seed alike, gives them.
+TEST_CASE("a constrained contained object takes its values from the generator of the called object") {
+    CHECK(run_capture(R"(
+        module t;
+          class C; rand bit [31:0] x; constraint c { x[0] == 0; } endclass
+          class P; rand C c; endclass
+          initial begin
+            P p; C a, b; bit [31:0] v1, v2;
+            p = new; a = new; b = new;
+            a.srandom(1); b.srandom(2);
+            p.srandom(9); p.c = a; void'(p.randomize()); v1 = a.x;
+            p.srandom(9); p.c = b; void'(p.randomize()); v2 = b.x;
+            $display("%0d", v1 == v2);
+          end
+        endmodule
+    )") == "1\n");
+}
+
+// The solve of a constrained contained object leaves that object's generator as it was: its
+// state is the parent's call's to draw from, so a second call seeded alike gives the same values.
+TEST_CASE("a solve leaves the generator of a contained object as it was") {
+    CHECK(run_capture(R"(
+        module t;
+          class C; rand bit [31:0] x; rand bit [31:0] u; constraint c { x < 32'hf0000000; } endclass
+          class P; rand C c; rand bit [7:0] y; function new; c = new; endfunction endclass
+          initial begin
+            P a; string before_s, after_s; bit [31:0] x1, u1;
+            a = new;
+            a.srandom(7); before_s = a.c.get_randstate(); void'(a.randomize()); after_s = a.c.get_randstate();
+            x1 = a.c.x; u1 = a.c.u;
+            $display("child state kept: %0d", before_s == after_s);
+            a.srandom(7); void'(a.randomize());
+            $display("same seed, same values: %0d", a.c.x == x1 && a.c.u == u1);
+          end
+        endmodule
+    )") == "child state kept: 1\nsame seed, same values: 1\n");
+}
+
+// std::randomize uses the generator of the process (LRM 18.12), so the state of the object it
+// names is unchanged by a solve.
+TEST_CASE("std::randomize of a constrained object leaves the object's generator as it was") {
+    CHECK(run_capture(R"(
+        module t;
+          class C; rand bit [31:0] x; constraint c { x < 32'hf0000000; } endclass
+          initial begin
+            C a; string s; int r;
+            a = new; s = a.get_randstate();
+            r = std::randomize(a);
+            $display("%0d %0d", r, s == a.get_randstate());
+          end
+        endmodule
+    )") == "1 1\n");
 }
 
 // -- std::randomize with class handles (LRM 18.12) ----------------------------
@@ -130,31 +187,596 @@ TEST_CASE("std::randomize inside an argument of std::randomize") {
     CHECK(run_capture(src) == "0 1 1 1\n0 1 1 1\n0 1 1 1\n");
 }
 
-// -- 7. The refusal surface --------------------------------------------------
+// -- Constraint blocks: what the solver evaluates --------------------------------
 
-// Every constraint form is refused by its own name (PRINCIPLES.md: never silently
-// accept). A constraint block used to compile silently, which is worse than a
-// crash: the class randomized as if the constraint were not there. A class
-// carrying one, or a rand property of an undrawable type, is refused when the
-// class is lowered, at the block or the property -- whether or not anything
-// randomizes it, and whether the construct is in the class or a base.
-TEST_CASE("constraints are refused, each by its own message") {
-    {
-        // The diagnostic points at the constraint block's name (line 5, column 28).
-        const std::string err = reject(R"(
+// A nonrandom part of a constraint is evaluated as an expression is: an operand or arm that
+// is not selected is not evaluated, so its index out of range is no error.
+TEST_CASE("an unselected operand inside a nonrandom part of a constraint does not fault") {
+    CHECK(run_capture(R"(
         module m;
             class C;
-                rand bit [3:0] x;
-                constraint q { x > 4; }
+                rand bit x, y;
+                bit a[2] = '{1, 1};
+                int k = 5;
+                constraint c { x == (k < 2 && a[k]); y == (k < 2 ? a[k] : 1'b1); }
             endclass
             initial begin
+                automatic C o = new();
+                $display("%0d %0d %0d", o.randomize(), o.x, o.y);
+            end
+        endmodule
+    )") == "1 0 1\n");
+}
+
+#if !defined(_WIN32)
+// What Clotho says when a constraint cannot be evaluated (LRM 18.5.12): the block and the
+// source line of the item. A call without a solution says nothing.
+TEST_CASE("an invalid constraint is reported with its block and item") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class D;
+                rand bit [3:0] x;
+                constraint none { x == 1; x == 2; }
+            endclass
+            class C;
+                rand bit [3:0] x;
+                bit [3:0] n = 0;
+                constraint bad { x != 0;
+                                 x % n == 0; }
+            endclass
+            initial begin
+                automatic D d = new();
                 automatic C c = new();
-                void'(c.randomize());
+                $display("%0d", d.randomize());
+                $display("%0d", c.randomize());
             end
         endmodule
     )");
-        CHECK(err.find("constraint block 'q' is not supported") != std::string::npos);
-        CHECK(err.find(":5:28") != std::string::npos);
+    CHECK(run.out == "0\n0\n");
+    CHECK(run.err.find("block 'bad' of class C cannot be evaluated") != std::string::npos);
+    CHECK(run.err.find("x % n == 0;") != std::string::npos);
+    CHECK(run.err.find("block 'none'") == std::string::npos);
+}
+
+// A null handle that a false side of `||` does not discard is an evaluation error of its block
+// (LRM 18.5.12): the call returns 0, and the report names the block and the item.
+TEST_CASE("a null handle that a false side of || does not discard is reported with its block") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class H;
+                int v = 1;
+            endclass
+            class C;
+                rand bit [3:0] y;
+                H h;
+                bit t = 0;
+                constraint guard { (h.v == 1) || t; }
+            endclass
+            initial begin
+                automatic C c = new();
+                c.y = 7;
+                $display("%0d %0d", c.randomize(), c.y);
+            end
+        endmodule
+    )");
+    CHECK(run.out == "0 7\n");
+    CHECK(run.err.find("block 'guard' of class C cannot be evaluated") != std::string::npos);
+    CHECK(run.err.find("(h.v == 1) || t;") != std::string::npos);
+}
+#endif
+
+// An x or z operand that a state expression reads, or a zero divisor in it, is an evaluation error
+// whatever operators or casts lie over it: only `&&`, `||`, `->` and an unselected arm of `?:`
+// discard an error (LRM 18.3, 18.5.12, 11.3.5). Each call below leaves y at 7 unless it is solved.
+TEST_CASE("an x or a zero divisor inside a state expression is an evaluation error") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class Cast;
+                rand bit [3:0] y;
+                int n = 0;
+                constraint c { y == int'(10 / n); }
+            endclass
+            class Logic;
+                rand bit [3:0] y;
+                logic [3:0] l = 4'bxx01;
+                constraint c { y == int'(l); }
+            endclass
+            class Count;
+                rand bit [3:0] y, z;
+                logic [3:0] l = 4'bxx01;
+                constraint c { y == $countones(l) + z * 0; }
+            endclass
+            class Mask;
+                rand bit [3:0] y;
+                logic [3:0] l = 4'bxx01;
+                constraint c { (l & 4'b0011) == 1; y == 1; }
+            endclass
+            class StateDiv;
+                rand bit [3:0] y;
+                int k = 5, z = 0;
+                constraint c { int'(k / z) == 0; y == 3; }
+            endclass
+            class StateCast;
+                rand bit [3:0] y;
+                logic [3:0] s;
+                constraint c { int'(s) == 0; y == 3; }
+            endclass
+            class StateMask;
+                rand bit [3:0] y;
+                logic [3:0] s;
+                constraint c { (s & 4'h0) == 0; y == 3; }
+            endclass
+            class Wide;
+                rand bit [3:0] y;
+                bit [79:0] w = 0;
+                constraint c { (10 / w) != 2; y == 3; }
+            endclass
+            class Masked;
+                rand bit [3:0] y;
+                int n = 0;
+                constraint c { (n == 0) || (int'(10 / n) == 1); y == 3; }
+            endclass
+            class MaskedOr;
+                rand bit [3:0] y;
+                bit s = 0;
+                logic [3:0] l = 4'bxx01;
+                constraint c { (!s || int'(l) == 1); y == 3; }
+            endclass
+            class MaskedAnd;
+                rand bit [3:0] y;
+                bit s = 0;
+                logic [3:0] l = 4'bxx01;
+                constraint c { (s && int'(l) == 1) == 0; y == 3; }
+            endclass
+            class UnmaskedAnd;
+                rand bit [3:0] y;
+                bit s = 1;
+                logic [3:0] l = 4'bxx01;
+                constraint c { (s && int'(l) == 1) == 0; y == 3; }
+            endclass
+            class WideBits;
+                rand bit [3:0] y;
+                logic [79:0] w = {1'bx, 69'd0, 10'd5};
+                constraint c { y == int'(w[3:0]); }
+            endclass
+            class WideX;
+                rand bit [3:0] y;
+                logic [79:0] w = {1'bx, 69'd0, 10'd5};
+                constraint c { y == int'(w); }
+            endclass
+            class WideDiv;
+                rand bit [3:0] y;
+                bit [79:0] w = 80'd5;
+                constraint c { (10 / w) == 2; y == 3; }
+            endclass
+            initial begin
+                automatic Cast c1 = new; automatic Logic c2 = new; automatic Count c3 = new;
+                automatic Mask c4 = new; automatic StateDiv c5 = new; automatic StateCast c6 = new;
+                automatic StateMask c7 = new; automatic Wide c8 = new; automatic Masked c9 = new;
+                automatic MaskedOr c10 = new; automatic MaskedAnd c11 = new;
+                automatic UnmaskedAnd c12 = new; automatic WideBits c13 = new; automatic WideDiv c14 = new;
+                automatic WideX c15 = new;
+                c1.y = 7; $display("cast %0d %0d", c1.randomize(), c1.y);
+                c2.y = 7; $display("logic %0d %0d", c2.randomize(), c2.y);
+                c3.y = 7; $display("count %0d %0d", c3.randomize(), c3.y);
+                c4.y = 7; $display("mask %0d %0d", c4.randomize(), c4.y);
+                c5.y = 7; $display("state div %0d %0d", c5.randomize(), c5.y);
+                c6.y = 7; $display("state cast %0d %0d", c6.randomize(), c6.y);
+                c7.y = 7; $display("state mask %0d %0d", c7.randomize(), c7.y);
+                c8.w = 0; c8.y = 7; $display("wide div %0d %0d", c8.randomize(), c8.y);
+                c9.y = 7; $display("masked or-left %0d %0d", c9.randomize(), c9.y);
+                c10.y = 7; $display("masked or %0d %0d", c10.randomize(), c10.y);
+                c11.y = 7; $display("masked and %0d %0d", c11.randomize(), c11.y);
+                c12.y = 7; $display("unmasked and %0d %0d", c12.randomize(), c12.y);
+                c13.y = 7; $display("wide bits %0d %0d", c13.randomize(), c13.y);
+                c14.y = 7; $display("wide divisor %0d %0d", c14.randomize(), c14.y);
+                c15.y = 7; $display("wide x %0d %0d", c15.randomize(), c15.y);
+            end
+        endmodule
+    )");
+    CHECK(run.out == "cast 0 7\n"
+                     "logic 0 7\n"
+                     "count 0 7\n"
+                     "mask 0 7\n"
+                     "state div 0 7\n"
+                     "state cast 0 7\n"
+                     "state mask 0 7\n"
+                     "wide div 0 7\n"
+                     "masked or-left 1 3\n"
+                     "masked or 1 3\n"
+                     "masked and 1 3\n"
+                     "unmasked and 0 7\n"
+                     "wide bits 1 5\n"
+                     "wide divisor 1 3\n"
+                     "wide x 0 7\n");
+}
+
+// $bits and the array query functions do not read the value of their operand (LRM 20.6.2, 20.7), so
+// a constraint may name a random variable in one: its width, size or dimensions are constants. A
+// state operand with x bits is not read either, so no x is an error there.
+TEST_CASE("a query of an operand does not read its value in a constraint") {
+    CHECK(run_capture(R"(
+        module m;
+            class Bits;
+                rand bit [7:0] x;
+                constraint c { x < $bits(x); }
+            endclass
+            class Size;
+                rand bit [7:0] x;
+                rand bit [3:0] a[2];
+                constraint c { x < $size(a); }
+            endclass
+            class Dims;
+                rand bit [7:0] x;
+                rand bit [3:0] a[2];
+                constraint c { x == $unpacked_dimensions(a); }
+            endclass
+            class StateBits;
+                rand bit [3:0] y;
+                logic [3:0] w;
+                constraint c { y == $bits(w); }
+            endclass
+            initial begin
+                automatic Bits b = new;
+                automatic Size s = new;
+                automatic Dims d = new;
+                automatic StateBits t = new;
+                automatic int ok;
+                ok = b.randomize();
+                $display("bits %0d %0d", ok, b.x < 8);
+                ok = s.randomize();
+                $display("size %0d %0d", ok, s.x < 2);
+                ok = d.randomize();
+                $display("dims %0d %0d", ok, d.x);
+                ok = t.randomize();
+                $display("state bits %0d %0d", ok, t.y);
+            end
+        endmodule
+    )") == "bits 1 1\nsize 1 1\ndims 1 1\nstate bits 1 4\n");
+}
+
+// A compare of whole aggregates reads each element, and only scalar reads are tested for x, so a
+// compare with a 4-state element is refused. A two-state compare is not.
+TEST_CASE("a comparison of whole arrays with 4-state elements is refused in a constraint") {
+    const LowerResult refused = lower_text(R"(
+        class C; rand bit y; logic a[2] = '{1'bx, 1'b1}; logic b[2] = '{1'b1, 1'b0};
+          constraint c { !(a == b); } endclass
+        module top; C c = new; endmodule
+    )");
+    const Diagnostic& d =
+      clotho::test::check_error(refused, ErrorReason::Unsupported, "whole arrays or structs with 4-state members");
+    CHECK(d.code == "E0417");
+    const LowerResult two_state = lower_text(R"(
+        class C; rand bit y; bit a[2] = '{1'b1, 1'b1}; bit b[2] = '{1'b1, 1'b0};
+          constraint c { !(a == b); } endclass
+        module top; C c = new; endmodule
+    )");
+    CHECK(two_state.ok);
+}
+
+// A constraint over a vector wider than 64 bits is refused. The sum of two 64-bit operands compared
+// with a 65-bit constant is such a constraint, though its solutions exist (2^64).
+TEST_CASE("a constraint over a vector wider than 64 bits is refused") {
+    const LowerResult refused = lower_text(R"(
+        class C; rand bit [63:0] a, b; constraint k { a + b == 65'h1_0000_0000_0000_0000; } endclass
+        module top; C c = new; endmodule
+    )");
+    const Diagnostic& d =
+      clotho::test::check_error(refused, ErrorReason::Unsupported, "a constraint over a vector wider than 64 bits");
+    CHECK(d.code == "E0416");
+}
+
+// A compare of whole dynamic arrays or queues is refused like one of fixed arrays when an element has a
+// 4-state value: each element is read, and a read of x is an evaluation error (LRM 18.3).
+TEST_CASE("a comparison of dynamic arrays and queues with 4-state elements is refused in a constraint") {
+    const LowerResult dyn = lower_text(R"(
+        class C; rand bit y; logic a[] = '{1'bx, 1'b1}; logic b[] = '{1'b1, 1'b0};
+          constraint c { a != b; } endclass
+        module top; C c = new; endmodule
+    )");
+    const Diagnostic& dyn_error =
+      clotho::test::check_error(dyn, ErrorReason::Unsupported, "whole arrays or structs with 4-state members");
+    CHECK(dyn_error.code == "E0417");
+    const LowerResult queue = lower_text(R"(
+        class C; rand bit y; logic q1[$] = '{1'bx}; logic q2[$] = '{1'b1};
+          constraint c { q1 != q2; } endclass
+        module top; C c = new; endmodule
+    )");
+    const Diagnostic& queue_error =
+      clotho::test::check_error(queue, ErrorReason::Unsupported, "whole arrays or structs with 4-state members");
+    CHECK(queue_error.code == "E0417");
+    const LowerResult fixed_elements = lower_text(R"(
+        class C; rand bit y; logic q1[$][2]; logic q2[$][2];
+          constraint c { q1 == q2; } endclass
+        module top; C c = new; endmodule
+    )");
+    CHECK_FALSE(fixed_elements.ok);
+    const LowerResult two_state = lower_text(R"(
+        class C; rand bit y; bit q1[$] = '{1'b1}; bit q2[$] = '{1'b1};
+          constraint c { q1 == q2; } endclass
+        module top; C c = new; endmodule
+    )");
+    CHECK(two_state.ok);
+}
+
+// A chain of additions is one sum for the solver: a budget over eight variables is solved on each
+// call, and never ends the run at the solver's limit (the nested sums of a chain did).
+TEST_CASE("a chain of additions over eight variables is solved on every call") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit [15:0] a, b, c, d, e, f, g, h;
+            constraint k { 32'(a) + b + c + d + e + f + g + h <= 65535; }
+          endclass
+          initial begin
+            automatic C o = new;
+            int ok = 0;
+            repeat (1000) begin
+              if (o.randomize() == 1 && 32'(o.a) + o.b + o.c + o.d + o.e + o.f + o.g + o.h <= 65535) ok++;
+            end
+            $display("%0d", ok);
+          end
+        endmodule
+    )") == "1000\n");
+}
+
+// The solutions of a constraint are chosen uniformly (LRM 18.5.9): with `!s || d == 0` there are 5
+// legal combinations, so s == 1 has probability 1/5. Choosing s first, then d, would give 1/2.
+TEST_CASE("the solutions of a constraint are chosen uniformly, not variable by variable") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit s;
+            rand bit [1:0] d;
+            constraint k { !s || d == 0; }
+          endclass
+          initial begin
+            automatic C c = new;
+            int ones = 0;
+            repeat (5000) begin
+              void'(c.randomize());
+              ones += c.s;
+            end
+            $display("%0d", ones > 800 && ones < 1200);
+          end
+        endmodule
+    )") == "1\n");
+}
+
+// An unsupported constraint of a base class is refused when a derived class is built, although
+// only the derived class is constructed (LRM 18.5.1).
+TEST_CASE("an unsupported constraint of a base class is refused when only a derived class is built") {
+    const LowerResult r = lower_text(R"(module m;
+        class B;
+          rand bit [3:0] x;
+          constraint k { soft x == 1; }
+        endclass
+        class D extends B;
+        endclass
+        initial begin
+          automatic D d = new();
+        end
+    endmodule
+    )");
+    const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "soft constraints are not supported");
+    CHECK(d.code == "E0405");
+}
+
+// An enum whose named constants all hold x or z has no value to give a random variable (LRM 18.3,
+// 18.4.2): randomize leaves it alone, and a constraint reads it as a state value. The x that
+// `v == A` reads follows from state alone, so only a state term can discard it (LRM 18.5.12).
+TEST_CASE("an enum with no 2-state constant is left alone by randomize and read as state") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef enum logic [1:0] {A = 2'bxx} e;
+            class Plain;
+                rand e v;
+                rand bit [1:0] w;
+            endclass
+            class Masked;
+                rand e v;
+                rand bit [1:0] w;
+                bit s = 0;
+                constraint c { w == 3; (!s || v == A); }
+            endclass
+            class Mixed;
+                rand e v;
+                rand bit [1:0] w;
+                constraint c { w == 3 || v == A; }
+            endclass
+            class Unmasked;
+                rand e v;
+                constraint c { v == A; }
+            endclass
+            class Equal;
+                rand e v;
+                rand bit [1:0] w;
+                constraint c { w == v; }
+            endclass
+            class Randc;
+                randc e r;
+            endclass
+            initial begin
+                automatic Plain p = new;
+                automatic Masked r = new;
+                automatic Mixed m = new;
+                automatic Unmasked u = new;
+                automatic Equal q = new;
+                automatic Randc c = new;
+                automatic int ok;
+                ok = p.randomize();
+                $display("plain %0d", ok);
+                ok = r.randomize();
+                $display("masked %0d %0d", ok, r.w);
+                m.w = 0;
+                ok = m.randomize();
+                $display("mixed %0d %0d", ok, m.w);
+                ok = u.randomize();
+                $display("unmasked %0d", ok);
+                ok = q.randomize();
+                $display("equal %0d", ok);
+                ok = c.randomize();
+                $display("randc %0d", ok);
+            end
+        endmodule
+    )") == "plain 1\nmasked 1 3\nmixed 0 0\nunmasked 0\nequal 0\nrandc 1\n");
+}
+
+// Clotho's choice (the LRM does not say): a division by a random zero that a connective
+// masks excludes nothing (LRM 11.4.7, 11.4.11), and other combinations are solutions.
+TEST_CASE("a division by a random zero that a connective masks excludes nothing") {
+    CHECK(run_capture(R"(
+        module t;
+          class P;
+            rand bit [1:0] a, b;
+
+            function void show(string name);
+              bit seen[4][4];
+              repeat (1000) if (this.randomize() == 1) seen[a][b] = 1;
+              $write("%s:", name);
+              foreach (seen[i, j]) if (seen[i][j]) $write(" %0d%0d", i, j);
+              $write("\n");
+            endfunction
+          endclass
+
+          class And extends P;
+            constraint c { !(b != 0 && a / b == 1); }
+          endclass
+
+          class Or extends P;
+            constraint c { b == 0 || a / b == 1; }
+          endclass
+
+          class Conditional extends P;
+            constraint c { b == 0 ? a == 3 : a / b == 1; }
+          endclass
+
+          And n;
+          Or o;
+          Conditional q;
+
+          initial begin
+            n = new;
+            o = new;
+            q = new;
+            n.show("&&");
+            o.show("||");
+            q.show("?:");
+          end
+        endmodule
+    )") == "&&: 00 01 02 03 10 12 13 20 21 23 30 31\n||: 00 10 11 20 22 30 32 33\n?:: 11 22 30 32 33\n");
+}
+
+// The same choice: !E is an error, so b is never 0.
+TEST_CASE("negation does not turn an evaluation error into a solution") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit [1:0] a, b;
+            constraint c { !(a / b == 0); }
+          endclass
+
+          C c;
+          bit seen[4][4];
+          bit failed;
+
+          initial begin
+            c = new;
+            repeat (1000) begin
+              if (c.randomize() != 1) failed = 1;
+              seen[c.a][c.b] = 1;
+            end
+            $display("failed: %0d", failed);
+            $write("ab:");
+            foreach (seen[i, j]) if (seen[i][j]) $write(" %0d%0d", i, j);
+            $write("\n");
+          end
+        endmodule
+    )") == "failed: 0\nab: 11 21 22 31 32 33\n");
+}
+
+// The same choice, of a remainder (LRM 11.4.3).
+TEST_CASE("a remainder by a random zero is not a solution and does not fail the call") {
+    CHECK(run_capture(R"(
+        module t;
+          class C;
+            rand bit [1:0] a, b;
+            constraint c { a % b == a; }
+          endclass
+
+          C c;
+          bit seen[4][4];
+          bit failed;
+
+          initial begin
+            c = new;
+            repeat (1000) begin
+              if (c.randomize() != 1) failed = 1;
+              seen[c.a][c.b] = 1;
+            end
+            $display("failed: %0d", failed);
+            $write("ab:");
+            foreach (seen[i, j]) if (seen[i][j]) $write(" %0d%0d", i, j);
+            $write("\n");
+          end
+        endmodule
+    )") == "failed: 0\nab: 01 02 03 12 13 23\n");
+}
+
+// -- 7. The refusal surface --------------------------------------------------
+
+// Each construct that the solver does not support is a compile error at its own line,
+// whether or not the class is randomized, so that no constraint is dropped silently
+// (PRINCIPLES.md).
+TEST_CASE("unsupported constraint forms are compile errors at their line") {
+    const auto refused = [](std::string_view item, std::string_view message, std::string_view code) {
+        const LowerResult r = lower_text(
+          std::string(
+            "module m;\n"
+            "  class N; rand int v; endclass\n"
+            "  class C;\n"
+            "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r;\n"
+            "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str;\n"
+            "    constraint k { ") +
+          std::string(item) +
+          " }\n    function bit f(); return 1; endfunction\n  endclass\n"
+          "  initial begin automatic C c = new(); end\nendmodule\n");
+        CAPTURE(item);
+        const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, message);
+        CHECK(d.code == code);
+        CHECK(d.rendered.find(":6:") != std::string::npos);
+    };
+    refused("soft x == 1;", "soft constraints are not supported", "E0405");
+    refused("x dist {1 := 1, 2 := 2};", "dist constraints are not supported", "E0405");
+    refused("solve x before y; x < y;", "solve ... before is not supported", "E0405");
+    refused("disable soft x;", "disable soft is not supported", "E0405");
+    refused("x inside {1, 2};", "inside in a constraint is not supported", "E0405");
+    refused("x -> y == 1;", "-> constraints are not supported", "E0405");
+    refused("if (x == 1) y == 2;", "if and else constraints are not supported", "E0405");
+    refused("foreach (a[i]) a[i] < 4;", "foreach constraints are not supported", "E0405");
+    refused("unique { x, y };", "unique constraints are not supported", "E0405");
+    refused("x == (y ** 2);", "** in a constraint is not supported", "E0406");
+    refused("x == f();", "a function call in a constraint is not supported", "E0407");
+    refused("$clog2(x) == 2;", "a function call in a constraint is not supported", "E0407");
+    refused("$isunknown(x) == 0;", "a function call in a constraint is not supported", "E0407");
+    refused("$countbits(x, 1'b1) == 2;", "a function call in a constraint is not supported", "E0407");
+    refused("x == st[kk ? 0 : 1];", "this expression is not supported in a constraint", "E0415");
+    refused("y == (x matches 1 ? 1 : 2);", "a pattern in a constraint is not supported", "E0408");
+    refused("y == (kk matches 1 ? 1 : 2);", "a pattern in a constraint is not supported", "E0408");
+    refused("r < 3;", "a randc variable in a constraint is not supported", "E0410");
+    refused("s < 3;", "a static rand variable in a constraint is not supported", "E0411");
+    refused("h.v == x;", "a constraint that reads a rand variable through a handle is not supported", "E0409");
+    refused("a[0] == 1;", "a random array in a constraint is not supported", "E0412");
+    refused("x == a[y];", "a random index in a constraint is not supported", "E0412");
+    refused("x[y] == 1;", "a random index in a constraint is not supported", "E0412");
+    refused("w == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
+    {
+        const LowerResult r = lower_text(R"(module m;
+  class C; rand bit [3:0] x; string str; constraint k { str == "ab"; } endclass
+  initial begin automatic C c = new(); end
+endmodule
+)");
+        CHECK(r.diagnostic_text().find("'string' type is not valid in a constraint expression") != std::string::npos);
     }
 
     CHECK(reject(R"(
@@ -217,52 +839,21 @@ TEST_CASE("statics that only randomize() reaches are initialized ahead of an ini
     CHECK(run_capture(src) == "10 11 10 3 1\n");
 }
 
-// A constraint block may reference a property declared later in the class (LRM 8.6 /
-// 18.5: a constraint block is bound the way a method body is). The refusal must be
-// the constraint-block one, not a name-resolution error.
+// A constraint block is bound the way a method body is, so it may reference a property
+// declared later in the class (LRM 8.6, 18.5).
 TEST_CASE("a constraint block may reference a property declared later in the class") {
-    const std::string err = reject(R"(
+    CHECK(run_capture(R"(
         module m;
             class C;
-                constraint q { x > 4; }
+                constraint q { x > 14; }
                 rand bit [3:0] x;
             endclass
-            initial begin automatic C c = new(); void'(c.randomize()); end
+            initial begin
+                automatic C c = new();
+                $display("%0d %0d", c.randomize(), c.x);
+            end
         endmodule
-    )");
-    CHECK(err.find("used before its declaration") == std::string::npos);
-    CHECK(err.find("constraint block 'q' is not supported") != std::string::npos);
-}
-
-// The class is refused when it is lowered, not when it is randomized: a design that
-// merely contains a constrained class, or one whose constraint is in a base, does not
-// compile. The exception is a class first reached from inside a class-method body that
-// is built only because the class's method table needs it: the existing stub rule turns
-// that method into a warning plus a run-time fatal (tested below; removal is #147).
-TEST_CASE("a constrained class is refused although nothing randomizes it") {
-    CHECK(reject(R"(
-        module m;
-            class C;
-                rand bit [3:0] x;
-                constraint k { x > 4; }
-            endclass
-            initial begin automatic C c = new(); c.x = 3; end
-        endmodule
-    )")
-            .find("constraint block 'k' is not supported") != std::string::npos);
-
-    CHECK(reject(R"(
-        module m;
-            class B;
-                rand bit [3:0] x;
-                constraint k { x > 4; }
-            endclass
-            class D extends B;
-            endclass
-            initial begin automatic D d = new(); end
-        endmodule
-    )")
-            .find("constraint block 'k' is not supported") != std::string::npos);
+    )") == "1 15\n");
 }
 
 // LRM 11.4.11, Table 11-2, A.8.3, A.1.10: the second operand of `?:` is a full
@@ -404,16 +995,16 @@ TEST_CASE("rand properties of an undrawable type are refused at the property") {
     }
 }
 
-// A constrained class first reached from a class method built only for the method
-// table (here `A.f`, virtual) is refused by the stub rule, not by an error: the method
-// compiles to a warning and dies at run time if called. Pins today's behaviour until
+// A class with an unsupported constraint first reached from a class method built only for
+// the method table (here `A.f`, virtual) is refused by the stub rule, not by an error: the
+// method compiles to a warning and dies at run time if called. Pins today's behaviour until
 // the stub rule is removed (#147).
-TEST_CASE("a constrained class reached inside a stubbed method is a warning and a run-time fatal") {
+TEST_CASE("a refused constraint reached inside a stubbed method is a warning and a run-time fatal") {
     const LowerResult r = lower_text(R"(
         module m;
             class C;
                 rand bit [3:0] x;
-                constraint k { x > 4; }
+                constraint k { soft x > 4; }
             endclass
             class A;
                 virtual function void f();
@@ -425,7 +1016,7 @@ TEST_CASE("a constrained class reached inside a stubbed method is a warning and 
         endmodule
     )");
     REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    CHECK(r.diagnostic_text().find("constraint block 'k' is not supported") != std::string::npos);
+    CHECK(r.diagnostic_text().find("soft constraints are not supported") != std::string::npos);
 }
 
 // The remaining legal-but-unimplemented rand surface, each loud and each carrying

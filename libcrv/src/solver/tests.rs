@@ -958,3 +958,49 @@ fn a_split_that_costs_more_than_the_plan_is_not_kept() {
         assert!(model.accepts(drawn), "{drawn:?}");
     }
 }
+
+/// 0 shifted by anything is 0, which proves `(0 << s) != 0` without trying the values
+/// of `s`.
+#[test]
+fn zero_shifted_is_zero() {
+    let mut m = ModelBuilder::new();
+    let s = m.variable(width(32)).expr();
+    let zero = m.constant(width(32), 0);
+    let shifted = m.shift_left(zero, s);
+    let set = m.not_equal(shifted, zero);
+    require(&mut m, set);
+    let request = Request {
+        values: &[Value::Random],
+        enabled: &[true],
+    };
+    let mut solver = One::new(m.finish());
+    let found = solver.solve(request, &mut seeded(1));
+    assert!(matches!(found, Ok(None)));
+}
+
+/// Each value of `m` leads to a circle of comparisons, which only splitting the values
+/// of `m` can tell, as the rules would not get to the end of a circle.
+#[test]
+fn circles_in_the_parts_of_a_split_leave_no_solution() {
+    let mut m = ModelBuilder::new();
+    let condition = m.variable(width(1)).expr();
+    let [a, b, c, d] = [(); 4].map(|()| m.variable(width(32)).expr());
+    let otherwise = m.logical_not(condition);
+    for (guard, low, high) in [
+        (condition, a, b),
+        (condition, b, a),
+        (otherwise, c, d),
+        (otherwise, d, c),
+    ] {
+        let less = m.less(low, high);
+        let under = m.implies(guard, less);
+        require(&mut m, under);
+    }
+    let request = Request {
+        values: &[Value::Random; 5],
+        enabled: &[true; 4],
+    };
+    let mut solver = One::new(m.finish());
+    let found = solver.solve(request, &mut seeded(1));
+    assert!(matches!(found, Ok(None)), "{found:?}");
+}

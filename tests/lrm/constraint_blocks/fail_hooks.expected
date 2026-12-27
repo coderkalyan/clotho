@@ -1,0 +1,5 @@
+pre
+returned 0
+pre
+post x=200
+returned 1
