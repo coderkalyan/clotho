@@ -281,8 +281,8 @@ impl Ready {
             .collect();
         let groups = narrowed.groups(model);
         // Each group that may be split has an equal share of the work of splitting
-        // that is left when its turn comes, so that the first ones cannot leave the
-        // others none.
+        // that is left when its turn comes. Among many groups, a share can be too
+        // small to split one as far as its draws need.
         let mut waiting = groups.iter().filter(|g| !g.unsettled.is_empty()).count() as u64;
         let mut splitting = Budget::new(SPLIT_LIMIT);
         if scratch.buffer.len() < model.nodes().len() {

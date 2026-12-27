@@ -28,8 +28,8 @@ impl Weight {
     }
 
     /// The quotient by `divisor`, which is above 0 and at most this number. Below
-    /// 2^64 it is the nearest integer, so that a quotient that is a whole number of
-    /// counts comes out exactly, although both of its terms are rounded.
+    /// 2^64 it is the nearest integer: a quotient that is a whole number comes out
+    /// exactly while the errors of rounding add up to less than one half.
     pub(super) fn divided_by(self, divisor: Weight) -> Weight {
         let up = self.mantissa.leading_zeros();
         let down = divisor.mantissa.leading_zeros();

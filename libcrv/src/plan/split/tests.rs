@@ -500,7 +500,7 @@ fn splitting_a_plan_that_hit_in_the_trial_stops_early() {
 }
 
 /// The `U` of a cut sum is a quotient of two products, both rounded where they do not
-/// fit. Where the quotient fits, it comes out exact.
+/// fit. It comes out exact while the errors of rounding add up to less than one half.
 #[test]
 fn a_quotient_of_rounded_products_is_exact_where_it_fits() {
     for (t, k) in [(5, 59), (1000, 3), (2, 200), (20, 40)] {

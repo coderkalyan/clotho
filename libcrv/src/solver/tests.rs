@@ -445,6 +445,39 @@ fn every_group_of_a_component_gets_its_share_of_splitting() {
     }
 }
 
+/// `x` in one of 20 ranges of 10,750 values, written as a choice of comparisons. The
+/// plan almost never hits, but once in its trial, which says far too little about its
+/// hit rate to stop splitting early: every call is solved by the split.
+#[test]
+fn one_hit_in_the_trial_does_not_stop_splitting() {
+    let mut ranges = SplitMix64(19);
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(32)).expr();
+    let mut any = m.constant(width(1), 0);
+    let part = (1 << 32) / 20;
+    for at in 0..20 {
+        let low = at * part + ranges.next() % (part - 10_750);
+        let within = between(&mut m, x, low, low + 10_749);
+        any = m.logical_or(any, within);
+    }
+    require(&mut m, any);
+    let model = m.finish();
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model.clone());
+    let mut random = seeded(1);
+    for _ in 0..50 {
+        let drawn = solver
+            .solve(request, &mut random)
+            .expect("within the limit");
+        let drawn = drawn.expect("there are solutions");
+        assert!(model.accepts(drawn), "{drawn:?}");
+    }
+}
+
 /// `a > b && b > a` and `x * x == 7` on 32 bits have no solution, which neither
 /// narrowing nor splitting proves: the call ends at the limit of work.
 #[test]

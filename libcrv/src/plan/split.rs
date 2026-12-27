@@ -130,8 +130,8 @@ impl Split {
     ) -> Outcome {
         let mut stream = SplitMix64(SEED);
         let mut choose = Uniform::new(&mut stream);
-        // A plan too costly for the trial to tell anything is kept: splitting it
-        // would take from the draws what its own tries need.
+        // A plan so costly that the trial cannot make `HITS` tries of it is kept:
+        // so short a trial cannot tell whether splitting is worth its work.
         let tries = TRIGGER.min(work.left() / 4) / plan.cost().max(1);
         if tries < u64::from(HITS) {
             return Outcome::Keep;
@@ -150,11 +150,12 @@ impl Split {
             return Outcome::Keep;
         }
 
-        // A plan that hit takes about `tries / hits` tries for a solution, so that
-        // splitting it stops once it has taken the work of those: more could not pay
-        // off in this call. A trial without a hit says nothing about that work.
+        // `tries / hits` estimates the tries that the plan takes for a solution, and
+        // splitting stops once it has taken the work of that many: more is not
+        // expected to pay off in this call. One hit gives too poor an estimate to
+        // stop on, as a plan far rarer than it says would be left hardly split.
         let most = match hits {
-            0 => u64::MAX,
+            0 | 1 => u64::MAX,
             hits => plan.cost() * tries / u64::from(hits),
         };
         let start = work.used();
