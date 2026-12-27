@@ -10,9 +10,12 @@
 #include "Subprocess.h"
 
 using namespace clotho;
+using test::Captured;
 using test::check_rejected;
+using test::count_of_text;
 using test::reject;
 using test::run_capture;
+using test::run_capture_both;
 
 // A task blocks on @(posedge): the caller resumes only after the edge fires.
 TEST_CASE("task blocks on an event control") {
@@ -1354,4 +1357,222 @@ TEST_CASE("default argument does not see inline enum labels of its own subroutin
     )");
     CHECK(!bad_cls.ok);
     CHECK(bad_cls.diagnostic_text().find("GREEN") != std::string::npos);
+}
+
+// LRM 13.5, 4.9.7: the copy-out is a blocking assignment, made at the return.
+TEST_CASE("copy-out: an output goes to the object its actual names at the return, whatever its type") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef struct { int a; string s; } s_t;
+            class C;
+                int x; string s;
+                int u[$]; int b[$:7]; int d[]; int k[string]; s_t t; int f[2];
+            endclass
+            C c, p, r;
+            function automatic void fx(output int o);         c = r; o = 7;      endfunction
+            function automatic void fs(output string o);      c = r; o = "t";    endfunction
+            function automatic void fq(output int o[$]);      c = r; o = {1, 2}; endfunction
+            function automatic void fd(output int o[]);       c = r; o = new[3]; endfunction
+            function automatic void fk(output int o[string]); c = r; o["a"] = 4; endfunction
+            function automatic void ft(output s_t o);         c = r; o = '{3, "z"}; endfunction
+            function automatic void ff(output int o[2]);      c = r; o = '{6, 5}; endfunction
+            function automatic void io(inout int o[$]);       c = r; o.push_back(9); endfunction
+            initial begin
+                p = new; r = new;
+                c = p; fx(c.x);  $display("x %0d %0d", p.x, r.x);
+                c = p; fs(c.s);  $display("s '%s' '%s'", p.s, r.s);
+                c = p; fq(c.u);  $display("u %0d %0d", p.u.size(), r.u.size());
+                c = p; fq(c.b);  $display("b %0d %0d", p.b.size(), r.b.size());
+                c = p; fd(c.d);  $display("d %0d %0d", p.d.size(), r.d.size());
+                c = p; fk(c.k);  $display("k %0d %0d", p.k.num(), r.k.num());
+                c = p; ft(c.t);  $display("t %0d %0d", p.t.a, r.t.a);
+                c = p; ff(c.f);  $display("f %0d %0d", p.f[1], r.f[1]);
+                p.u = {5};
+                c = p; io(c.u);  $display("io %p %p", p.u, r.u);
+            end
+        endmodule
+    )") == "x 0 7\n"
+           "s '' 't'\n"
+           "u 0 2\n"
+           "b 0 2\n"
+           "d 0 3\n"
+           "k 0 1\n"
+           "t 0 3\n"
+           "f 0 5\n"
+           "io '{5} '{5, 9}\n");
+}
+
+TEST_CASE("copy-out: the index of an actual is evaluated at the return, and at the call for an inout") {
+    CHECK(run_capture(R"(
+        module m;
+            int i, n, a[4], qq[4][$];
+            function automatic int next(); n++; return n; endfunction
+            function automatic void fi(output int o);     i = 2; o = 7;           endfunction
+            function automatic void fio(inout int o);     i = 2; o = o + 1;       endfunction
+            function automatic void fq(output int o[$]);  i = 2; o = {1};         endfunction
+            function automatic void fqio(inout int o[$]); i = 2; o.push_back(3);  endfunction
+            function automatic void fn(output int o);     n += 2; o = 9;          endfunction
+            task automatic ti(output int o);     #10 o = 7;    endtask
+            task automatic tq(output int o[$]);  #10 o = {8};  endtask
+            initial begin
+                i = 0; fi(a[i]);        $display("%0d %0d", a[0], a[2]);
+                i = 0; a[0] = 10; fio(a[i]); $display("%0d %0d", a[0], a[2]);
+                i = 0; fq(qq[i]);       $display("%p %p", qq[0], qq[2]);
+                i = 0; qq[0] = {4}; fqio(qq[i]); $display("%p %p", qq[0], qq[2]);
+                i = 1; fork ti(a[i]); #5 i = 3; join
+                $display("%0d %0d", a[1], a[3]);
+                i = 1; fork tq(qq[i]); #5 i = 3; join
+                $display("%p %p", qq[1], qq[3]);
+                n = 0; fn(a[next()]);   $display("%0d %0d %0d", n, a[1], a[3]);
+                n = 0; a = '{5, 60, 7, 8}; fio(a[next()]); $display("%0d %p", n, a);
+            end
+        endmodule
+    )") == "0 7\n"
+           "10 11\n"
+           "{} '{1}\n"
+           "'{4} '{4, 3}\n"
+           "0 7\n"
+           "{} '{8}\n"
+           "3 0 9\n"
+           "2 '{5, 60, 61, 8}\n");
+}
+
+// LRM 13.5, 9.6.3, 9.7: a process ended by `disable fork` or `kill` does not reach the return.
+TEST_CASE("copy-out: a task whose process is ended copies nothing out") {
+    CHECK(run_capture(R"(
+        module m;
+            int v = 1, q[$] = {1}, d[] = '{1, 2};
+            task automatic tv(output int o);    o = 7;         #10; endtask
+            task automatic tq(output int o[$]); o = {7, 8, 9}; #10; endtask
+            task automatic td(inout int o[]);   o = new[5];    #10; endtask
+            always @(q.size()) $display("woke %0d", q.size());
+            initial begin
+                process p;
+                fork tv(v); tq(q); td(d); join_none
+                #5 disable fork;
+                #10 $display("%0d %0d %0d", v, q.size(), d.size());
+                fork begin p = process::self(); tq(q); end join_none
+                #5 p.kill();
+                #10 $display("%0d", q.size());
+            end
+        endmodule
+    )") == "1 1 2\n"
+           "1\n");
+}
+
+// The order of the copy-outs of one call is Clotho's choice: that of the formals.
+TEST_CASE("copy-out: actuals inside containers, and formals that start or end as something else") {
+    CHECK(run_capture(R"(
+        module m;
+            typedef int q_t[$];
+            int i, a[4], aa[string][$];
+            q_t qq[$]; int u[$];
+            function automatic void two(output int x, output int y); x = 1; y = 2; endfunction
+            function automatic void grow(output int o[$]);
+                qq.push_front({}); qq.push_front({}); o = {1, 2, 3};
+            endfunction
+            function automatic void gone(output int o[$]);  qq = {}; o = {4}; endfunction
+            function automatic void one(output int o[$]);   o.push_back(1); endfunction
+            function automatic void entry(output int o[$]); $display("%0d", aa.num()); o = {1}; endfunction
+            function automatic void same(inout int x[$], inout int y[$]); x.push_back(1); y.push_back(2); endfunction
+            initial begin
+                i = 3; two(i, a[i]);       $display("%0d %0d %0d", i, a[1], a[3]);
+                u = {9}; qq.push_back(u); u.push_back(9); qq.push_back(u); u = {};
+                grow(qq[1]);               $display("%0d %0d %0d %0d", qq[0].size(), qq[1].size(), qq[2].size(), qq[3].size());
+                gone(qq[1]);               $display("%0d", qq.size());
+                entry(aa["k"]);            $display("%0d %0d", aa.num(), aa["k"].size());
+                u = {8, 9}; one(u); one(u); $display("%p", u);
+                u = {0}; same(u, u);       $display("%p", u);
+            end
+        endmodule
+    )") == "1 2 0\n"
+           "0 3 1 2\n"
+           "0\n"
+           "0\n"
+           "1 1\n"
+           "'{1}\n"
+           "'{0, 2}\n");
+}
+
+// LRM 7.10.5: no element past a bound is kept, at any depth.
+TEST_CASE("copy-out: a bound of the actual or of its elements cuts off what does not fit") {
+    const Captured c = run_capture_both(R"(
+        module m;
+            typedef int two_t[$:1];
+            typedef int any_t[$];
+            two_t a[$], c[$:3], d[], k[string], aa[int][$];
+            int   u[$] = {1, 2, 3, 4, 5}, b[$:2];
+            function automatic void fq(output any_t o[$]);      o.push_back({1, 2, 3, 4}); endfunction
+            function automatic void fb(output any_t o[$:3]);    o.push_back({1, 2, 3, 4}); endfunction
+            function automatic void fd(output any_t o[]);       o = new[1]; o[0] = {1, 2, 3, 4}; endfunction
+            function automatic void fk(output any_t o[string]); o["x"] = {1, 2, 3, 4}; endfunction
+            function automatic void io(inout any_t o[$]);       o[0] = {1, 2, 3, 4}; endfunction
+            function automatic void in3(inout int o[$:2]);      $display("%p", o); o[0] = 9; endfunction
+            function automatic void in5(inout int o[$:4]);      o = {1, 2, 3, 4, 5}; endfunction
+            initial begin
+                fq(a);     $display("%p", a);
+                fb(c);     $display("%p", c);
+                fd(d);     $display("%p", d);
+                fk(k);     $display("%p", k["x"]);
+                fq(aa[1]); $display("%p", aa[1]);
+                a = {};    a.push_back({7}); io(a); $display("%p", a);
+                in3(u);    $display("%p", u);
+                in5(b);    $display("%p", b);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "'{'{1, 2}}\n"
+                   "'{'{1, 2}}\n"
+                   "'{'{1, 2}}\n"
+                   "'{1, 2}\n"
+                   "'{'{1, 2}}\n"
+                   "'{'{1, 2}}\n"
+                   "'{1, 2, 3}\n"
+                   "'{9, 2, 3}\n"
+                   "'{1, 2, 3}\n");
+    // Each of the eight assignments that cut something off warns.
+    CHECK(count_of_text(c.err, "overflows") == 8);
+}
+
+// LRM 9.6.2 leaves the results of a disabled task open. Clotho gives an inout the value it had
+// at the call, as for a scalar or a string; what an output gets is not checked.
+TEST_CASE("disable of a task: a container inout keeps the value it had at the call") {
+    CHECK(run_capture(R"(
+        module m;
+            int d[] = '{2, 3}, k[int] = '{4: 5};
+            task automatic t(inout int i[], inout int a[int]);
+                i = new[9]; a[6] = 6;
+                #20;
+            endtask
+            initial begin
+                t(d, k);
+                $display("%0t %p %p", $time, d, k);
+            end
+            initial #2 disable t;
+        endmodule
+    )") == "2 '{2, 3} '{4:5}\n");
+}
+
+// LRM 7.10.5: the bound of a variable holds for what is written to it through a ref argument.
+TEST_CASE("copy-out: an output through a ref argument is cut off at the bound of the variable") {
+    CHECK(run_capture_both(R"(
+        module m;
+            int b[$:2], c[$:2], n;
+            function automatic void f(output int o[$]);     o = {1, 2, 3, 4, 5}; endfunction
+            function automatic void via(ref int r[$]);      f(r);                endfunction
+            task automatic joined(ref int r[$]);
+                randsequence(main)
+                    main : rand join A(r) Z;
+                    A(output int o[$]) : { o = {1, 2, 3, 4, 5}; };
+                    Z : { n++; };
+                endsequence
+            endtask
+            initial begin
+                via(b);
+                joined(c);
+                $display("%p %p", b, c);
+            end
+        endmodule
+    )")
+            .out == "'{1, 2, 3} '{1, 2, 3}\n");
 }

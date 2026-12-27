@@ -751,10 +751,8 @@ void Lowerer::emit_const_seed(ir::Place                   lhs,
         ir::Ref    build_ty  = ty;
         ir::Place  build     = lhs;
         if (overflows) {
-            ir::Type unbounded = t;
-            unbounded.left     = 0;
-            build_ty           = module_.pool.put(ir::Item{ unbounded });
-            build              = make_arg_temp(build_ty, b, l);
+            build_ty = without_bound(ty);
+            build    = make_arg_temp(build_ty, b, l);
         }
         b.container_delete(build, l);
         for (const slang::ConstantValue& e : *cv.queue()) {

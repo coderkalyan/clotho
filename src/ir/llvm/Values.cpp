@@ -170,6 +170,18 @@ void BodyEmitter::move_value(Ref type, llvm::Value* dst, llvm::Value* src) {
     }
 }
 
+bool BodyEmitter::assignment_keeps_value(Ref to, Ref from) const {
+    if (to == from) {
+        return true;
+    }
+    if (!is_queue_type(to) || !is_queue_type(from) ||
+        std::get<Type>(mod_.pool.get(to)).element != std::get<Type>(mod_.pool.get(from)).element) {
+        return false;
+    }
+    const uint64_t bound = queue_type_bound(to);
+    return bound == 0 || (queue_type_bound(from) != 0 && queue_type_bound(from) <= bound);
+}
+
 void BodyEmitter::destroy_value(Ref type, llvm::Value* slot) {
     switch (types::storage_class(mod_.pool, type)) {
         case StorageClass::Plane:

@@ -274,3 +274,41 @@ TEST_CASE("a production uses its own ref formal inside a fork around the randseq
     )";
     CHECK(run_capture(src) == "7\n");
 }
+
+// LRM 18.17.7: arguments are passed as those of a task call.
+TEST_CASE("rand join copies container outputs of its productions to their actuals") {
+    CHECK(run_capture(R"(
+        module m;
+            int q[$], d[] = '{5}, n;
+            always @(q.size()) $display("woke %0d", q.size());
+            initial begin
+                #1 randsequence(main)
+                    main : rand join A(q) B(d);
+                    A(output int o[$]) : { o = {1, 2, 3}; } A2;
+                    A2 : { n++; };
+                    B(inout int o[]) : { o = new[o.size() + 1](o); } B2;
+                    B2 : { n++; };
+                endsequence
+                #1 $display("%p %p %0d", q, d, n);
+            end
+        endmodule
+    )") == "woke 3\n'{1, 2, 3} '{5, 0} 2\n");
+}
+
+// LRM 18.17.7, 4.9.7: the actual of a production's output is the one named when it returns.
+TEST_CASE("rand join assigns an output of a production to the actual named at its end") {
+    CHECK(run_capture(R"(
+        module m;
+            int i, qq[4][$], early, n;
+            initial begin
+                randsequence(main)
+                    main : rand join A(qq[i]) B;
+                    A(output int o[$]) : { i = 2; o = {1}; } A2;
+                    A2 : { early += qq[2].size(); };
+                    B : { n++; };
+                endsequence
+                $display("%p %p %0d %0d", qq[0], qq[2], early, n);
+            end
+        endmodule
+    )") == "{} '{1} 0 1\n");
+}
