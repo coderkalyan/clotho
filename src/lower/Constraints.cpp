@@ -1281,7 +1281,9 @@ private:
     // `value inside {...}` (LRM 11.4.13). The constant members and the ranges of constant bounds make one
     // `inside` of the model, which the solver draws from. Any other member is an equality, and any other
     // range two comparisons, signed when the operand is (`ranges_signed`). A range whose start is above its
-    // end is empty, and the model's `inside` holds nothing in it.
+    // end is empty, and the model's `inside` holds nothing in it. The tests are joined with the bitwise
+    // `or_` and `and_`, which are undefined when any operand is: an evaluation error in any member or bound
+    // is an error of the set, whether or not another member matches (LRM 11.3.5, 18.5.12).
     crv::Expr inside(const Term& value, const ir::InsideSetInfo& info, const Expression& at) {
         const bool signed_order = info.ranges_signed != 0;
         const auto number       = [&](uint64_t bits) {
@@ -1292,7 +1294,7 @@ private:
         std::vector<crv::SignedRange> signed_ranges;
         // The tests that are not ranges of constants, or-ed.
         std::optional<crv::Expr> any;
-        const auto               either     = [&](crv::Expr test) { any = any ? model_.logical_or(*any, test) : test; };
+        const auto               either     = [&](crv::Expr test) { any = any ? model_.or_(*any, test) : test; };
         const auto               less_equal = [&](crv::Expr a, crv::Expr b) {
             return signed_order ? model_.less_equal_signed(a, b) : model_.less_equal(a, b);
         };
@@ -1318,7 +1320,7 @@ private:
             if (low.known && high.known) {
                 constant_range(*low.known, *high.known);
             } else {
-                either(model_.logical_and(less_equal(low.expr, value.expr), less_equal(value.expr, high.expr)));
+                either(model_.and_(less_equal(low.expr, value.expr), less_equal(value.expr, high.expr)));
             }
         }
         if (!ranges.empty()) {
