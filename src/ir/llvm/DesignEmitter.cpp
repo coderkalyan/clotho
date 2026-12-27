@@ -71,8 +71,10 @@ void DesignEmitter::run() {
     // LRM 24.3.1.
     design_uses_reactive_cont_ = queries_->has_reactive_continuous();
     if (design_uses_reactive_) {
-        build_program_instances();
-        build_program_exit_owners(); // after build_program_instances: seeds from its partition
+        DesignQueries::ProgramExits programs = DesignQueries::find_program_exits(mod_, queries_->call_graph());
+        sched_state_.program_inst_procs      = std::move(programs.inst_procs);
+        sched_state_.program_inst_of_proc    = std::move(programs.inst_of_proc);
+        sched_state_.program_exit_owner      = std::move(programs.fn_owner);
         ensure_reactive_queue();
         if (design_uses_reactive_cont_) {
             ensure_reactive_cont_queue();

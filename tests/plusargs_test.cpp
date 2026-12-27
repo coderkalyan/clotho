@@ -6,12 +6,10 @@
 
 #include "Capture.h"
 #include "Lower.h"
-#include "PosixIo.h"
 #include "ir/Jit.h"
 
-#include <cstdio>
-
 using namespace clotho;
+using test::backend_error;
 using test::reject;
 
 namespace {
@@ -25,39 +23,6 @@ std::string run_capture(std::string_view source, std::vector<std::string_view> p
     REQUIRE(r.module != nullptr);
 
     return test::capture_stdout([&] { ir::run_jit(*r.module, nullptr, {}, plusargs); });
-}
-
-// JIT the design and return everything the BACKEND wrote to stderr, resolved
-// against the real source so a location can be asserted. The frontend must
-// accept the design: this exercises the refusals that only the backend can
-// make, because only it knows what storage a destination actually has.
-std::string backend_error(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* tmp = std::tmpfile();
-    REQUIRE(tmp != nullptr);
-    std::fflush(stderr);
-    const int saved = dup(fileno(stderr));
-    dup2(fileno(tmp), fileno(stderr));
-
-    const int rc = ir::run_jit(*r.module, nullptr, {}, {}, loc_resolver(r));
-
-    std::fflush(stderr);
-    dup2(saved, fileno(stderr));
-    close(saved);
-    CHECK(rc < 0); // the design must not have run
-
-    std::rewind(tmp);
-    std::string out;
-    char        buf[256];
-    size_t      n;
-    while ((n = std::fread(buf, 1, sizeof(buf), tmp)) > 0) {
-        out.append(buf, n);
-    }
-    std::fclose(tmp);
-    return out;
 }
 
 } // namespace

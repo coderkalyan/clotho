@@ -218,8 +218,7 @@ void DesignEmitter::build_slots() {
         // A `ref` actual of plain array type does NOT switch to aggregate storage: it
         // keeps its own storage because over canonical element slots that is the
         // canonical mirror, so both sides compute the same address.
-        if (needs_agg_storage(sigs[i].type) ||
-            (sigs[i].force_agg && is_agg_abi(sigs[i].type))) {
+        if (types::signal_in_agg_storage(mod_.pool, sigs[i].type, sigs[i].force_agg)) {
             slot.is_agg = true;
             slot.has_z  = false;
             continue;
@@ -814,7 +813,7 @@ llvm::Value* BodyEmitter::ref_actual_ptr(const Guarded& g, Ref type) {
     if (!g.is_agg) {
         const bool whole = !g.masked() && is_zero_const(g.bit_off) && g.width == g.store_width;
         if (!whole) {
-            throw BackendError{ ErrorReason::Unsupported, "ref actual must be a whole variable, element or member" };
+            internal_error("internal: a ref actual is not a whole variable, element or member");
         }
     }
     // A plane slot: the whole variable, `&array[idx]`, or a leaf of an aggregate.

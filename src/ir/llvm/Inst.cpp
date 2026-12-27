@@ -15,26 +15,15 @@ void BodyEmitter::lower_region(std::span<const Index> region) {
         const uint32_t outer_inst = std::exchange(gen_inst_, static_cast<uint32_t>(i));
         const uint32_t outer_seq  = std::exchange(gen_seq_, 0);
         const BodyEmitter* const outer_body = std::exchange(design_.lowering_body_, this);
-        try {
-            const bool guarded                      = member_.caller != CallerKind::Allowed || member_.checks_schedule;
-            const std::optional<llvm::Value*> outer = guarded ? emit_schedule_guard(i) : std::nullopt;
-            caller_outer_                           = outer;
-            lower_inst(i);
-            caller_outer_.reset();
-            // Every snapshot is released by the instruction that takes it, unless it never ran.
-            str_chg_open_.clear();
-            if (outer) {
-                b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, *outer });
-            }
-        } catch (BackendError& e) {
-            // Only fill an empty span so an inner instruction keeps its location.
-            if (!e.span.valid()) {
-                e.span = SourceSpan{ ir_->loc(i), ir_->end(i) };
-            }
-            gen_inst_ = outer_inst;
-            gen_seq_  = outer_seq;
-            design_.lowering_body_ = outer_body;
-            throw;
+        const bool                        guarded    = member_.caller != CallerKind::Allowed || member_.checks_schedule;
+        const std::optional<llvm::Value*> outer      = guarded ? emit_schedule_guard(i) : std::nullopt;
+        caller_outer_                                = outer;
+        lower_inst(i);
+        caller_outer_.reset();
+        // Every snapshot is released by the instruction that takes it, unless it never ran.
+        str_chg_open_.clear();
+        if (outer) {
+            b_.CreateCall(RUNTIME_FN(rt_caller_swap), { wheel_, *outer });
         }
         gen_inst_ = outer_inst;
         gen_seq_  = outer_seq;
