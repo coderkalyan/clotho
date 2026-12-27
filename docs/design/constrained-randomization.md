@@ -155,6 +155,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   under the same guards. An error in a guard is therefore an error also when the array is
   empty, and a null handle or invalid index on the way to the array is an error where no
   guard removes the `foreach`.
+- A `foreach` makes the size of a solve depend on the data: a few hundred to a few thousand
+  elements can reach the solver's work limit, which stops the run with an error (#1190).
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
   out) is a state value in the solve (18.8, 18.11).
 - A constraint form that is not supported is a compile error at its construct
