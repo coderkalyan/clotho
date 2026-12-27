@@ -1777,6 +1777,11 @@ public:
         class_ids_ = ids;
     }
 
+    // Point this Lowerer at the design-wide record of refused declarations (recover).
+    void set_reported_decls(ankerl::unordered_dense::set<const Symbol*>* decls) {
+        reported_decls_ = decls;
+    }
+
     // Point this Lowerer at the design-wide interface-class registry (LRM 8.26).
     // Shared for the same reason ClassIds is: one interface must get one bit and
     // one interface method name one index, whichever Lowerer sees it first.
@@ -1952,7 +1957,7 @@ private:
             // %m and, worse, make a later `disable` believe it is inside a block
             // it is not (lower_disable searches this stack).
             named_blocks_.clear();
-            if (e.decl == nullptr || reported_decls_.insert(e.decl).second) {
+            if (e.decl == nullptr || reported_decls_->insert(e.decl).second) {
                 diags_.push_back(e.diagnostic());
             }
             poisoned_ = true;
@@ -7232,7 +7237,8 @@ private:
     std::vector<size_t> interconnect_ports_;
     // report_once's keys.
     ankerl::unordered_dense::set<std::string>   reported_once_;
-    ankerl::unordered_dense::set<const Symbol*> reported_decls_;
+    ankerl::unordered_dense::set<const Symbol*>  own_reported_decls_;
+    ankerl::unordered_dense::set<const Symbol*>* reported_decls_ = &own_reported_decls_;
     // "<InstanceScope::id>|<port>" -> contributions that instance has made
     // through the port (contribute).
     ankerl::unordered_dense::map<std::string, uint32_t> contribution_ordinals_;
