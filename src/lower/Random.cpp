@@ -2565,34 +2565,27 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
                     }
                 }
             };
-            // Emits `at` with the mode of the block at `position`: a static block's mode is its
-            // signal, and every other block's is a bit of the object.
+            // Emits `at` with the mode of the block at chain position `position`: a static block's mode
+            // is its signal, and every other block's is its bit in the object's words.
             const auto at_position = [&](ir::Index position, auto&& at) {
-                std::vector<const slang::ast::ConstraintBlockSymbol*> statics;
-                for (const RandBlock& rb : rd.blocks) {
-                    if (!rb.ordinal) {
-                        statics.push_back(rb.symbol);
+                std::vector<uint64_t> keys;
+                for (size_t k = 0; k < rd.blocks.size(); ++k) {
+                    if (!rd.blocks[k].ordinal) {
+                        keys.push_back(k);
                     }
                 }
-                const std::function<void(size_t)> chain = [&](size_t i) {
-                    if (i == statics.size()) {
-                        at(constraint_mode_at(rd, body, class_ref, position, b, l));
-                        return;
-                    }
-                    const size_t k = static_cast<size_t>(std::ranges::find(rd.blocks, statics[i], &RandBlock::symbol) -
-                                                         rd.blocks.begin());
+                std::vector<hir::Builder::SwitchArmBuild> arms;
+                arms.reserve(keys.size());
+                for (size_t i = 0; i < keys.size(); ++i) {
                     b.open_region();
-                    at(constraint_mode_bit(rd, k, body, class_ref, b, l));
-                    const ir::ExtraSlice then_region = b.close_region();
-                    b.open_region();
-                    chain(i + 1);
-                    const ir::ExtraSlice else_region = b.close_region();
-                    b.cond(b.binary(hir::Inst::Tag::Eq, position, b.constant(module_.pool.put_int(u64, k), l), l),
-                           then_region,
-                           else_region,
-                           l);
-                };
-                chain(0);
+                    at(constraint_mode_bit(rd, keys[i], body, class_ref, b, l));
+                    const ir::ExtraSlice body_region = b.close_region();
+                    arms.push_back({ std::span<const uint64_t>(&keys[i], 1), body_region });
+                }
+                b.open_region();
+                at(constraint_mode_at(rd, body, class_ref, position, b, l));
+                const ir::ExtraSlice default_region = b.close_region();
+                b.switch_(position, arms, default_region, /*sel_width=*/0, /*sel_four=*/0, /*pragmas=*/0, l);
             };
             arm(kRandOpConAll, con_all);
             arm(kRandOpConOne, [&] {
@@ -2917,7 +2910,15 @@ ir::Signal Lowerer::static_constraint_state(const slang::ast::ConstraintBlockSym
     if (const auto it = constraint_off_.find(&block); it != constraint_off_.end()) {
         return it->second;
     }
-    const ir::Signal sig = register_static_member(block.getParentScope(),
+    const slang::ast::Scope* scope = block.getParentScope();
+    if (globals_ != nullptr && this != globals_ && is_global_scope(scope)) {
+        // A block of a package or `$unit` class is one for the design (see declare_static_prop).
+        const Restore<const slang::ast::Scope*> restore(globals_->scope_, scope);
+        const ir::Signal                        sig = globals_->static_constraint_state(block);
+        constraint_off_.emplace(&block, sig);
+        return sig;
+    }
+    const ir::Signal sig = register_static_member(scope,
                                                   std::string(block.name) + "$off",
                                                   make_int_type(1, false),
                                                   to_source_loc(block.location),
@@ -2959,10 +2960,22 @@ Lowerer::ModeBit Lowerer::constraint_mode_at(const ClassRand& rd,
     return object_mode(rd.block_modes, body, class_ref, position, b, l);
 }
 
+// Whether the receiver of a call is written through `super` or a class scope (`super.s.f()`, `A::s.f()`),
+// which names the declaration of the class (LRM 8.15, 8.23). slang does not keep the syntax of a bare
+// symbol that a class scope names, so it is read from the call's own syntax.
+bool receiver_by_declaration(const CallExpression& call) {
+    const auto* invocation = call.syntax != nullptr ? call.syntax->as_if<slang::syntax::InvocationExpressionSyntax>() : nullptr;
+    const auto* member     = invocation != nullptr ? invocation->left->as_if<slang::syntax::ScopedNameSyntax>() : nullptr;
+    const auto* receiver   = member != nullptr ? member->left->as_if<slang::syntax::NameSyntax>() : nullptr;
+    return receiver != nullptr && slang::ast::namesClassVersion(*receiver);
+}
+
 // `obj.c.constraint_mode(on)` and `obj.c.constraint_mode()` (LRM 18.9), with `c` as arguments()[0].
-// The object's class says which declaration has the name, so its `$randops` does the work, by the
-// position of the name in the chain of the class of the handle: that position is the same in every
-// class derived from it (constraint_blocks). Without an object, only a static block can be named.
+// A name written through `super` or a class scope (`super.s`, `A::s`) is the declaration of its class
+// (LRM 8.15, 8.23): a static block is then its one signal, read or written where it lives. Any other
+// name is the block the object has under it (LRM 18.5.2, as for a virtual method), so the object's
+// `$randops` acts on it by its position in the class's chain. A static block has no object only where
+// it is named without one, in a static context.
 ir::Index Lowerer::lower_constraint_mode_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
     const auto args = call.arguments();
     if (args.empty()) {
@@ -2980,20 +2993,10 @@ ir::Index Lowerer::lower_constraint_mode_call(const CallExpression& call, hir::B
     const ir::Ref u64    = make_int_type(64, false);
     const auto    number = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
     const auto    result = [&](ir::Index v) { return b.convert(v, lower_type(*call.type), call.type->isSigned(), l); };
-    ir::Index     self{};
-    const slang::ast::ClassType* clt = nullptr;
-    if (target.kind == ExpressionKind::MemberAccess) {
-        const Expression& recv = target.as<slang::ast::MemberAccessExpression>().value();
-        self                   = lower_expr(recv, b);
-        clt                    = &recv.type->getCanonicalType().as<slang::ast::ClassType>();
-    } else if (current_object(b, l)) {
-        std::tie(self, clt) = implicit_this(b, l);
-    } else {
-        // No object: a static block's one mode is all there is (LRM 18.5.10). slang refuses a
-        // non-static constraint named without an object.
-        if (!block->flags.has(slang::ast::ConstraintBlockFlags::Static)) {
-            internal_error("internal: a constraint_mode call on a non-static constraint without an object");
-        }
+    const bool    is_static         = block->flags.has(slang::ast::ConstraintBlockFlags::Static);
+    const bool    explicit_receiver = target.kind == ExpressionKind::MemberAccess;
+    // The one mode of a static block, read or written where it lives.
+    const auto shared = [&]() -> ir::Index {
         const ModeBit mode{ .word = b.signal(static_constraint_state(*block), l),
                             .type = make_int_type(1, false),
                             .bit  = number(0) };
@@ -3002,13 +3005,38 @@ ir::Index Lowerer::lower_constraint_mode_call(const CallExpression& call, hir::B
             return result(number(0));
         }
         return result(get_mode(mode, b, l));
+    };
+    if (is_static && receiver_by_declaration(call)) {
+        return shared();
     }
-    const auto blocks = constraint_blocks(*clt);
-    const auto at     = std::ranges::find(blocks, block->name, &slang::ast::ConstraintBlockSymbol::name);
-    if (at == blocks.end()) {
+    ir::Index                    self{};
+    const slang::ast::ClassType* clt = nullptr;
+    if (explicit_receiver) {
+        const Expression& recv = target.as<slang::ast::MemberAccessExpression>().value();
+        self                   = lower_expr(recv, b);
+        clt                    = &recv.type->getCanonicalType().as<slang::ast::ClassType>();
+    } else {
+        if (!current_object(b, l)) {
+            if (!is_static) {
+                internal_error("internal: a constraint_mode call on a non-static constraint without an object");
+            }
+            return shared();
+        }
+        std::tie(self, clt) = implicit_this(b, l);
+    }
+    // The object's class has the name in its chain (constraint_blocks); its position is the same in
+    // every class derived from it (LRM 18.5.2). A static block of an enclosing class, named bare, is not
+    // in the chain of the object's class: it is that declaration.
+    lower_class_type(*clt);
+    const std::vector<RandBlock>& chain = class_rand_.at(clt).blocks;
+    const auto at = std::ranges::find(chain, block->name, [](const RandBlock& rb) { return rb.symbol->name; });
+    if (at == chain.end()) {
+        if (is_static) {
+            return shared();
+        }
         internal_error("internal: a constraint block missing from its class's chain");
     }
-    const auto position = static_cast<uint64_t>(at - blocks.begin());
+    const auto position = static_cast<uint64_t>(at - chain.begin());
     if (args.size() > 1) {
         const ir::Index on  = rand_mode_on(*args[1], b, l);
         const ir::Index arg = b.binary(hir::Inst::Tag::Bor, number(position << 1), on, l);

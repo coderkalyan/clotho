@@ -2107,17 +2107,13 @@ ir::Signal Lowerer::declare_static_local(const ValueSymbol& vs) {
 // The signal of the `static` member `leaf` declared in `scope` (LRM 8.9, 18.5.10): one for all its
 // instances. Its name is the path of the class (unit_path, which carries a specialization's arguments
 // and the classes it is nested in: each specialization has its own statics, LRM 8.25), and a name is
-// all another unit imports one by. A class a module declares keeps its statics in that instance. A
-// member of a package or `$unit` class is the design's, declared by the globals Lowerer.
+// all another unit imports one by. A class a module declares keeps its statics in that instance. The
+// caller declares a member of a package or `$unit` class once, through the globals Lowerer.
 ir::Signal Lowerer::register_static_member(const slang::ast::Scope*       scope,
                                            std::string_view               leaf,
                                            ir::Ref                        type,
                                            ir::SourceLoc                  loc,
                                            const slang::ast::ValueSymbol* described) {
-    if (globals_ != nullptr && this != globals_ && is_global_scope(scope)) {
-        const Restore<const slang::ast::Scope*> restore(globals_->scope_, scope);
-        return globals_->register_static_member(scope, leaf, type, loc, described);
-    }
     const slang::ast::Symbol& owner = scope->asSymbol();
     const std::string         cls =
       (owner.kind == SymbolKind::ClassType ? unit_path(owner, unit_frame(scope)) : std::string(owner.name)) + "::";
