@@ -1222,23 +1222,26 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
     const ir::Ref er = std::get<ir::Type>(module_.pool.get(container_ty)).element;
     if (storage_class(er) == StorageClass::Container) {
         // A nested container element crosses as a pointer to ITS handle, which the
-        // runtime then deep-copies. A queue value that is not already a handle
-        // lvalue (a '{...} pattern, a concatenation, a slice) materializes into a
-        // temp handle first, exactly as a whole-queue assignment source does.
-        if (std::get<ir::Type>(module_.pool.get(er)).kind == ir::Type::Kind::Queue) {
-            // A dynamic / fixed array converting to the inner queue type is a
-            // different handle (or no handle) at run time: it needs the
-            // array-into-queue copy, not a read of its storage as an rt_queue.
-            const Expression& arr = unwrap_conversion(val);
-            if (is_dyn_array(arr) || is_unpacked_array(arr)) {
-                const ir::Place tmp = make_arg_temp(er, b, l);
-                b.container_delete(tmp, l);
-                emit_queue_store(tmp, er, val, b, l);
-                return tmp;
-            }
+        // runtime then deep-copies.
+        const ir::Type::Kind kind = std::get<ir::Type>(module_.pool.get(er)).kind;
+        const Expression&    src  = unwrap_conversion(val);
+        // An array of another kind converting to the element's type is another handle (or
+        // no handle) at run time: it is assigned to a temporary of the element's kind, not
+        // read as one.
+        const bool other = kind == ir::Type::Kind::Queue      ? is_dyn_array(src) || is_unpacked_array(src)
+                           : kind == ir::Type::Kind::DynArray ? is_queue(src) || is_unpacked_array(src)
+                                                              : false;
+        if (other) {
+            const ir::Place tmp = make_arg_temp(er, b, l);
+            emit_container_store(tmp, er, val, b, l);
+            return tmp;
+        }
+        // A queue value that is not already a handle lvalue (a '{...} pattern, a
+        // concatenation, a slice) materializes into a temp handle first, exactly as a
+        // whole-queue assignment source does.
+        if (kind == ir::Type::Kind::Queue) {
             return materialize_queue_rvalue(val, b);
         }
-        const Expression& src = unwrap_conversion(val);
         if (!is_struct_lvalue_shape(src) && src.kind != ExpressionKind::Call) {
             // TODO: a non-variable dynamic-array element value (`new[n]` / a
             // pattern), which needs the dynamic-array twin of
