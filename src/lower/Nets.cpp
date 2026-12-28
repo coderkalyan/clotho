@@ -2842,20 +2842,28 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         return;
     }
     const bool resolved = resolved_nets_.contains(static_cast<uint32_t>(signal_of(ns)));
-    if (is_aggregate(ns.getType())) {
+    std::optional<std::reference_wrapper<const Expression>> delay;
+    if (const TimingControl* control = ns.getDelay()) {
+        const Expression* single = single_delay_expr(*control);
+        if (single == nullptr) {
+            // TODO: net declaration assignment rise/fall/turn-off delays
+            // (`wire #(a,b,c) w = ...;`) — same gap as `assign #(a,b,c)`.
+            unsupported(E(194),
+                        "net declaration assignment rise/fall/turn-off delays (wire #(a,b,c) w = ...) "
+                        "are not supported");
+        }
+        delay = *single;
+    }
+    // The delayed store writes packed bits, so a delayed unpacked array takes the path of
+    // the other unpacked values.
+    if (is_aggregate(ns.getType()) || (delay && is_unpacked_array_type(ns.getType()))) {
         if (resolved) {
             // TODO: multi-driver resolution of an unpacked-aggregate net —
             // WireRes folds packed planes only.
             unsupported(E(186), "multiple drivers on an aggregate net are not supported");
         }
-        const Expression* delay = ns.getDelay() != nullptr ? single_delay_expr(*ns.getDelay()) : nullptr;
-        if (ns.getDelay() != nullptr && delay == nullptr) {
-            unsupported(E(194),
-                        "net declaration assignment rise/fall/turn-off delays (wire #(a,b,c) w = ...) "
-                        "are not supported");
-        }
-        if (delay != nullptr) {
-            add_delayed_assign(*init, ns.getType(), *delay, to_source_loc(ns.location), [&](hir::Builder& tb) {
+        if (delay) {
+            add_delayed_assign(*init, ns.getType(), delay->get(), to_source_loc(ns.location), [&](hir::Builder& tb) {
                 return AssignTarget{ init, value_lvalue(ns, tb, loc(*init)) };
             });
             return;
@@ -2875,15 +2883,6 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
     // exactly like a bare `assign #d`. The LHS is always the whole net here —
     // a net_decl_assignment forbids any indexing (LRM 10.3.1) — so unlike
     // lower_continuous_assign there is no "whole scalar" shape to check.
-    const TimingControl* delay_tc = ns.getDelay();
-    const Expression*    delay    = delay_tc != nullptr ? single_delay_expr(*delay_tc) : nullptr;
-    if (delay_tc != nullptr && delay == nullptr) {
-        // TODO: net declaration assignment rise/fall/turn-off delays
-        // (`wire #(a,b,c) w = ...;`) — same gap as `assign #(a,b,c)`.
-        unsupported(E(194),
-                    "net declaration assignment rise/fall/turn-off delays (wire #(a,b,c) w = ...) "
-                    "are not supported");
-    }
     hir::Builder        b(module_, this);
     const ir::SourceLoc l = loc(*init);
     if (resolved) {
@@ -2891,9 +2890,9 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         // initializer into this driver's slot (emit_wire_resolvers folds it).
         const ir::Signal slot = alloc_driver_slot(signal_of(ns), l, pack_strength(ns.getDriveStrength()));
         const ir::Index  val  = b.convert(lower_expr(*init, b), lower_type(ns.getType()), ns.getType().isSigned(), l);
-        if (delay != nullptr) {
+        if (delay) {
             const ir::Place dst   = b.signal(slot, l);
-            const ir::Index ticks = scaled_delay(*delay, b);
+            const ir::Index ticks = scaled_delay(delay->get(), b);
             b.store_inertial_delay(dst, val, ticks, l);
         } else {
             b.assign(b.signal(slot, l), val, l);
@@ -2901,10 +2900,10 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), b);
         return;
     }
-    if (delay != nullptr) {
+    if (delay) {
         const ir::Place dst   = value_lvalue(ns, b, l);
         const ir::Index rhs   = lower_expr(*init, b);
-        const ir::Index ticks = scaled_delay(*delay, b);
+        const ir::Index ticks = scaled_delay(delay->get(), b);
         b.store_inertial_delay(dst, rhs, ticks, l);
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), b);
         return;
