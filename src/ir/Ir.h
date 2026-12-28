@@ -558,6 +558,18 @@ struct DynArrayNewInitInfo {
       std::tuple{ &DynArrayNewInitInfo::size, &DynArrayNewInitInfo::src, &DynArrayNewInitInfo::array_type };
 };
 
+// Extra payload for `stream_put` and `stream_fill`. The value or array is the instruction's op.
+struct StreamInfo {
+    // Where in the stream a fill reads from; kNoIndex for a put.
+    Index pos;
+    // The index of the first element of a run of an array's and their number, a 64-bit value;
+    // kNoIndex both for a value and for a whole array.
+    Index first;
+    Index count;
+
+    static constexpr auto fields = std::tuple{ &StreamInfo::pos, &StreamInfo::first, &StreamInfo::count };
+};
+
 // Extra payload for the one-operand queue tags (QueuePushBack / QueuePushFront
 // / QueueDeleteIdx): the tag's single non-handle operand plus the
 // interned Queue type of the target (element stride / slot / bound),

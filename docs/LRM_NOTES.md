@@ -4786,11 +4786,14 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
 {>>{h, p}} = 32'h01020304;                        // byte h, shortint p[$]: an error
 ```
 
-- **`<<` with a count from the stream itself.** The stream is the longest prefix of the source that
-  the operands, unpacked from it, fill exactly. `EE` above is not used. 11.4.14.3 takes the bits
-  "from its left (most significant) end", and the longest prefix is what recovers a packed value.
-  With an operand that grows, the whole source is the stream. Against it, the LRM describes no
-  search. A source with no such prefix is a run-time error.
+- **`<<` with a count from the stream itself.** The stream is the whole source if the operands,
+  unpacked from it, fill it exactly, and otherwise the shortest prefix that they fill. `EE` above is
+  not used. 11.4.14.3 takes the bits "from its left (most significant) end". The first rule
+  recovers a packed value, and the second the first of several packets in a queue, as in the
+  example of 11.4.14.4. A prefix inside the first packet can fit by chance. Against it, the LRM
+  describes no search. A source with no such prefix is a run-time error. The range is evaluated for
+  each length tried, although 11.4.14.4 speaks of one evaluation "immediately before" the array is
+  unpacked. With an operand that grows, the whole source is the stream.
 - **An operand with a range is not greedy**, before or after one without a range, since 11.4.14.4
   has the range "explicitly specify the extent". Where a range after the greedy operand depends on
   its size, the largest size that fits is taken. Against it, the array is still the first
@@ -4817,7 +4820,7 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
   adds zeros at the right end, even if they land in a later member. Against it, 11.4.14 speaks of a
   variable with a "number of elements".
 - **An associative array as an operand** has its present entries written in index order, is never
-  greedy, and gets no new entry. `aa = {>>{v}}` is an error. Against it, 6.24.3 lists it among the
+  greedy, and gets no new entry. A string or queue in an entry can be the greedy item. `aa = {>>{v}}` is an error. Against it, 6.24.3 lists it among the
   dynamically sized arrays, but its keys cannot come from the bits.
 - **A bounded queue** is filled as if it had no bound and then cut, with a warning. The dropped
   elements do not move to later operands (7.10.5).

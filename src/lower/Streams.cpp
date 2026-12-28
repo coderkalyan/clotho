@@ -26,17 +26,20 @@ ir::Place Lowerer::union_stream_bits(ir::Place lv, const slang::ast::Type& ct, h
 Lowerer::StreamShape Lowerer::stream_shape(const slang::ast::Type& t) {
     const slang::ast::Type& ct = t.getCanonicalType();
     if (ct.isIntegral()) {
-        return { .bits = ct.getBitWidth() };
+        return { .bits = ct.getBitWidth(), .terms = 1 };
     }
     if (ct.isString() || ct.isQueue() || ct.kind == SymbolKind::DynamicArrayType) {
         return { .grows = true };
     }
     if (ct.isAssociativeArray()) {
-        return { .grows = stream_shape(*ct.getArrayElementType()).grows, .entries = true };
+        // Never resized (docs/LRM_NOTES.md). A string in an entry can still take what is left.
+        const StreamShape elem = stream_shape(*ct.getArrayElementType());
+        return { .may_grow = elem.grows || elem.may_grow, .entries = true };
     }
     if (ct.isUnpackedArray()) {
         StreamShape shape = stream_shape(*ct.getArrayElementType());
         shape.bits *= ct.getFixedRange().width();
+        shape.terms *= ct.getFixedRange().width();
         return shape;
     }
     if (ct.isUnpackedUnion()) {
@@ -47,7 +50,9 @@ Lowerer::StreamShape Lowerer::stream_shape(const slang::ast::Type& t) {
         for (const FieldSymbol* f : ct.as<slang::ast::UnpackedStructType>().fields) {
             const StreamShape member = stream_shape(f->getType());
             shape.bits += member.bits;
+            shape.terms += member.terms;
             shape.grows |= member.grows;
+            shape.may_grow |= member.may_grow;
             shape.entries |= member.entries;
         }
         return shape;
@@ -68,15 +73,22 @@ Lowerer::StreamShape Lowerer::stream_shape(const StreamingConcatenationExpressio
             part                                = stream_shape(*e.type->getCanonicalType().getArrayElementType());
             const std::optional<uint64_t> count = const_stream_range(*stream.withExpr);
             part.bits *= count.value_or(0);
+            part.terms *= count.value_or(0);
             part.counted = !count;
+            part.may_grow |= part.grows;
+            part.grows = false; // where the range is empty
+            part.entries &= count != 0;
         } else {
             part = stream_shape(*e.type);
         }
         shape.bits += part.bits;
+        shape.terms += part.terms;
         shape.grows |= part.grows;
+        shape.may_grow |= part.may_grow;
         shape.entries |= part.entries;
         shape.counted |= part.counted;
     }
+    shape.terms += stream_reversal_terms(shape.bits, sc.getSliceSize());
     return shape;
 }
 
@@ -154,6 +166,24 @@ Lowerer::StreamRange Lowerer::lower_stream_range(const Expression& range, ir::Pl
     return { .first = b.convert(down && !simple ? high : low, two, true, l), .count = count, .bad = bad, .down = down };
 }
 
+// The range of a source operand. One that is not legal ends the simulation.
+Lowerer::StreamRange Lowerer::lower_legal_range(const Expression& range, ir::Place array, hir::Builder& b) {
+    const StreamRange r = lower_stream_range(range, array, b);
+    if (!is_const_stream_range(range)) {
+        fail_stream_if(r.bad, kBadStreamRange, range.sourceRange, b, loc(range));
+    }
+    return r;
+}
+
+// Whether every bound of `range` is a constant. slang rejects one that is not legal.
+bool Lowerer::is_const_stream_range(const Expression& range) {
+    if (range.kind == ExpressionKind::ElementSelect) {
+        return try_const_int(range.as<ElementSelectExpression>().selector()).has_value();
+    }
+    const auto& rs = range.as<RangeSelectExpression>();
+    return try_const_int(rs.left()) && try_const_int(rs.right());
+}
+
 // The element `offset`, a 64-bit value, after the one at index `first` in stream order.
 ir::Place Lowerer::stream_range_elem(ir::Place     array,
                                      ir::Ref       array_ty,
@@ -204,7 +234,7 @@ ir::Index Lowerer::lower_streaming_concat(const StreamingConcatenationExpression
                                           hir::Builder&                           b,
                                           ir::SourceLoc                           l) {
     const StreamShape shape = stream_shape(sc);
-    if (!shape.fixed() || shape.bits == 0 || shape.bits > kMaxInlineStreamBits) {
+    if (!shape.fixed() || !inline_stream(shape.bits, shape.terms)) {
         return stream_to_fixed(sc, target_ty, b, l);
     }
     check_stream_width(sc, module_.pool.layout(target_ty).width, b, l);
@@ -214,39 +244,25 @@ ir::Index Lowerer::lower_streaming_concat(const StreamingConcatenationExpression
     // so detect it and supply the concrete target type derived from bitstream width.
     const bool             is_four_outer = module_.pool.layout(target_ty).domain == ir::Domain::Four;
     std::vector<ir::Index> parts;
-    for (const auto& stream : sc.streams()) {
-        const Expression& operand = *stream.operand;
-        if (operand.kind == ExpressionKind::Streaming) {
-            const auto&    inner = operand.as<StreamingConcatenationExpression>();
-            const uint64_t bits  = stream_shape(inner).bits;
-            if (bits != 0) {
-                parts.push_back(
-                  lower_streaming_concat(inner, make_int_type(static_cast<uint32_t>(bits), is_four_outer), b, l));
-            }
-            continue;
-        }
-        if (stream.withExpr == nullptr && stream_shape(*operand.type).bits == 0) {
-            continue;
-        }
-        const StreamPart part = stream_source_part(operand, b);
-        if (stream.withExpr != nullptr) {
-            const slang::ast::Type& elem  = *part.type->getCanonicalType().getArrayElementType();
-            const StreamRange       range = lower_stream_range(*stream.withExpr, *part.place, b);
-            for (uint64_t k = 0; k < *const_stream_range(*stream.withExpr) && stream_shape(elem).bits != 0; ++k) {
-                const ir::Index at = int_const(k, 64, b, l);
-                parts.push_back(serialize_place(
-                  stream_range_elem(*part.place, lower_type(*part.type), range.first, at, range.down, b, l),
-                  elem,
-                  b,
-                  l));
-            }
-        } else if (part.place) {
-            // A whole unpacked array / struct has no flat load.
-            parts.push_back(serialize_place(*part.place, *part.type, b, l));
-        } else {
-            parts.push_back(part.value);
-        }
-    }
+    each_stream_operand(
+      sc,
+      b,
+      [&](const StreamingConcatenationExpression& inner) {
+          const auto bits = static_cast<uint32_t>(stream_shape(inner).bits);
+          if (bits != 0) {
+              parts.push_back(lower_streaming_concat(inner, make_int_type(bits, is_four_outer), b, l));
+          }
+      },
+      [&](const StreamOperand& operand) { parts.push_back(stream_operand_bits(operand, b, l)); },
+      [&](const StreamOperand& array, const StreamRange& range, const Expression& bounds) {
+          const slang::ast::Type& elem = *array.type->getCanonicalType().getArrayElementType();
+          for (uint64_t k = 0; k < *const_stream_range(bounds) && stream_shape(elem).bits != 0; ++k) {
+              const ir::Index at = int_const(k, 64, b, l);
+              const ir::Place place =
+                stream_range_elem(array.place(), lower_type(*array.type), range.first, at, range.down, b, l);
+              parts.push_back(serialize_place(place, elem, b, l));
+          }
+      });
     ir::Index raw = parts.size() == 1 ? parts[0] : b.concat(parts, l);
 
     const uint64_t W = shape.bits;
@@ -286,60 +302,35 @@ bool Lowerer::is_four_state_stream(const StreamingConcatenationExpression& sc) {
     });
 }
 
-// The operands of `sc`, evaluated, in stream order. A nested stream that is re-ordered
-// on its own and has no width to build a value at keeps its operands.
-std::vector<Lowerer::StreamPart> Lowerer::stream_parts(const StreamingConcatenationExpression& sc,
-                                                       hir::Builder&                           b,
-                                                       ir::SourceLoc                           l) {
-    std::vector<StreamPart> parts;
-    for (const auto& stream : sc.streams()) {
-        const Expression& e = *stream.operand;
-        if (e.kind == ExpressionKind::Streaming) {
-            const auto&       inner = e.as<StreamingConcatenationExpression>();
-            const StreamShape shape = stream_shape(inner);
-            if (shape.fixed() && shape.bits != 0 && shape.bits <= kMaxInlineStreamBits) {
-                const ir::Ref ty = make_int_type(static_cast<uint32_t>(shape.bits), is_four_state_stream(inner));
-                parts.push_back({ .value = lower_streaming_concat(inner, ty, b, l) });
-            } else {
-                parts.push_back(
-                  { .nested = stream_parts(inner, b, l), .slice = static_cast<uint32_t>(inner.getSliceSize()) });
-            }
-            continue;
-        }
-        StreamPart part = stream_source_part(e, b);
-        if (stream.withExpr != nullptr) {
-            // The range is evaluated just before its array (LRM 11.4.14.4).
-            part.range = lower_stream_range(*stream.withExpr, *part.place, b);
-            fail_stream_if(part.range->bad,
-                           "the range of a streaming `with` is negative or unknown (LRM 11.4.14.4)",
-                           stream.withExpr->sourceRange,
-                           b,
-                           l);
-        }
-        parts.push_back(std::move(part));
-    }
-    return parts;
-}
-
 // One operand that is no stream itself, evaluated.
-Lowerer::StreamPart Lowerer::stream_source_part(const Expression& e, hir::Builder& b) {
+Lowerer::StreamOperand Lowerer::stream_operand(const Expression& e, hir::Builder& b) {
     const StreamShape shape = stream_shape(*e.type); // refuses a type that is not streamed yet
     if (e.type->isIntegral() || is_string_expr(e)) {
-        return { .value = lower_expr(e, b) };
+        return { .bits = lower_expr(e, b), .type = e.type };
     }
     const Expression& u = unwrap_conversion(e);
     if (const auto* cast = u.as_if<ConversionExpression>()) {
         const Expression& from = cast->operand();
-        // Between types of fixed size, a cast keeps the bits as they are.
-        if (from.kind != ExpressionKind::Streaming && shape.fixed() && stream_shape(*from.type).fixed()) {
-            return stream_source_part(from, b);
+        // Between types of fixed size, a cast keeps the bits as they are unless it drops x and z.
+        if (from.kind != ExpressionKind::Streaming && shape.fixed() && stream_shape(*from.type).fixed() &&
+            (u.type->isFourState() || !from.type->isFourState())) {
+            return stream_operand(from, b);
         }
-        return { .place = regrouped_place(*cast, b), .type = u.type };
+        return { .bits = regrouped_place(*cast, b), .type = u.type };
     }
     if (const slang::ast::Type& ct = u.type->getCanonicalType(); ct.isUnpackedUnion()) {
-        return { .value = b.convert(lower_expr(u, b), lower_type(first_union_member(ct)), false, loc(u)) };
+        const slang::ast::Type& member = first_union_member(ct);
+        return { .bits = b.convert(lower_expr(u, b), lower_type(member), false, loc(u)), .type = &member };
     }
-    return { .place = lower_agg_eq_operand(u, b), .type = u.type };
+    return { .bits = lower_agg_eq_operand(u, b), .type = u.type };
+}
+
+// The bits of an operand whose type has a fixed size.
+ir::Index Lowerer::stream_operand_bits(const StreamOperand& operand, hir::Builder& b, ir::SourceLoc l) {
+    if (const auto* value = std::get_if<ir::Index>(&operand.bits)) {
+        return *value;
+    }
+    return serialize_place(operand.place(), *operand.type, b, l);
 }
 
 // Puts what the place, of IR type `ty`, holds into the stream (LRM 11.4.14.1): the elements of an
@@ -369,38 +360,52 @@ void Lowerer::put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type&
     }
 }
 
-void Lowerer::put_stream_parts(std::span<const StreamPart> parts, uint32_t slice, hir::Builder& b, ir::SourceLoc l) {
-    for (const StreamPart& part : parts) {
-        if (part.range) {
-            // An element that is not there has the value of a read outside the array (Table 7-1).
-            const ir::Ref           ty   = lower_type(*part.type);
-            const slang::ast::Type& elem = *part.type->getCanonicalType().getArrayElementType();
-            emit_count_loop(part.range->count, b, l, [&](ir::Index k) {
-                put_stream_place(stream_range_elem(*part.place, ty, part.range->first, k, part.range->down, b, l),
-                                 std::get<ir::Type>(module_.pool.get(ty)).element,
-                                 elem,
-                                 b,
-                                 l);
-            });
-        } else if (part.place) {
-            put_stream_place(*part.place, lower_type(*part.type), *part.type, b, l);
-        } else if (part.value != ir::kNoIndex) {
-            b.stream_put(part.value, l);
-        } else {
-            b.stream_begin(l);
-            put_stream_parts(part.nested, part.slice, b, l);
-            b.stream_join(l);
-        }
-    }
-    if (slice > 0) {
-        b.stream_reorder(slice, l);
+void Lowerer::put_stream_operand(const StreamOperand& operand, hir::Builder& b, ir::SourceLoc l) {
+    if (const auto* value = std::get_if<ir::Index>(&operand.bits)) {
+        b.stream_put(*value, l);
+    } else {
+        put_stream_place(operand.place(), lower_type(*operand.type), *operand.type, b, l);
     }
 }
 
+// Leaves the stream of `sc` on top of the buffers. Each operand is evaluated and appended before
+// the next one is evaluated (LRM 11.4.14.1). A function called there can use a stream of its own,
+// which it takes off the buffers again.
 void Lowerer::build_stream(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l) {
-    const std::vector<StreamPart> parts = stream_parts(sc, b, l);
     b.stream_begin(l);
-    put_stream_parts(parts, static_cast<uint32_t>(sc.getSliceSize()), b, l);
+    each_stream_operand(
+      sc,
+      b,
+      [&](const StreamingConcatenationExpression& inner) {
+          const StreamShape shape = stream_shape(inner);
+          if (shape.fixed() && inline_stream(shape.bits, shape.terms)) {
+              const ir::Ref ty = make_int_type(static_cast<uint32_t>(shape.bits), is_four_state_stream(inner));
+              b.stream_put(lower_streaming_concat(inner, ty, b, l), l);
+          } else {
+              build_stream(inner, b, l);
+              b.stream_join(l);
+          }
+      },
+      [&](const StreamOperand& operand) { put_stream_operand(operand, b, l); },
+      [&](const StreamOperand& array, const StreamRange& range, const Expression&) {
+          const slang::ast::Type& elem = *array.type->getCanonicalType().getArrayElementType();
+          if (elem.isIntegral()) {
+              b.stream_put_run(array.place(), range.first, range.count, l);
+              return;
+          }
+          // An element that is not there has the value of a read outside the array (Table 7-1).
+          const ir::Ref ty = lower_type(*array.type);
+          emit_count_loop(range.count, b, l, [&](ir::Index k) {
+              put_stream_place(stream_range_elem(array.place(), ty, range.first, k, range.down, b, l),
+                               std::get<ir::Type>(module_.pool.get(ty)).element,
+                               elem,
+                               b,
+                               l);
+          });
+      });
+    if (sc.getSliceSize() > 0) {
+        b.stream_reorder(static_cast<uint32_t>(sc.getSliceSize()), l);
+    }
 }
 
 // Ends the simulation where `bad` holds: an error in the sizes of a stream that only the run

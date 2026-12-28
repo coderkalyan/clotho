@@ -2033,7 +2033,10 @@ private:
     // `array` is the type of the storage, so the layout is that of the place read or written,
     // with or without a z word.
     StreamElements stream_elements(Ref array);
-    void           put_stream_array(Index place, Ref type, llvm::Value* site);
+    // The run `info` names of an array of type `array`, as positions in its storage: the first as
+    // a signed i64, saturated, and their number.
+    std::pair<llvm::Value*, llvm::Value*> stream_run(const StreamInfo& info, Ref array);
+    void put_stream_array(Index place, Ref type, const StreamInfo& info, llvm::Value* site);
 
     // `count` copies of the `part_width`-bit value `v`, side by side, as one iW value.
     llvm::Value* replicate(llvm::Value* v, uint32_t part_width, uint32_t count);

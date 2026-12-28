@@ -1708,8 +1708,23 @@ BodyEmitter::StreamElements BodyEmitter::stream_elements(Ref array) {
              b_.getInt32(lay.domain == Domain::Four ? 1 : 0) };
 }
 
-// One call appends every element of the array at `place_of`, of type `type`, read where it lies.
-void BodyEmitter::put_stream_array(Index place_of, Ref type, llvm::Value* site) {
+std::pair<llvm::Value*, llvm::Value*> BodyEmitter::stream_run(const StreamInfo& info, Ref array) {
+    const Type&     t      = std::get<Type>(mod_.pool.get(array));
+    const ValueType first  = type_of(info.first);
+    const uint32_t  width  = std::max(first.width, 64u) + 2;
+    llvm::Value*    at     = cast(must_of(info.first), width, true);
+    const auto      number = [&](int64_t v) { return llvm::ConstantInt::getSigned(int_ty(width), v); };
+    if (t.kind == Type::Kind::UnpackedArray) {
+        at = t.left <= t.right ? b_.CreateSub(at, number(t.left)) : b_.CreateSub(number(t.left), at);
+    }
+    // Further out than any array reaches, and no sum with a count overflows.
+    constexpr int64_t far = int64_t{ 1 } << 62;
+    at                    = smin(smax(at, number(-far)), number(far));
+    return { b_.CreateTrunc(at, b_.getInt64Ty()), must_of(info.count) };
+}
+
+// One call appends the elements of the array at `place_of`, of type `type`, read where they lie.
+void BodyEmitter::put_stream_array(Index place_of, Ref type, const StreamInfo& info, llvm::Value* site) {
     const Guarded g = place(place_of, Access::Read);
     emit_bounds_reports(g, /*writes=*/false);
     const Type&          t = std::get<Type>(mod_.pool.get(g.type));
@@ -1717,63 +1732,82 @@ void BodyEmitter::put_stream_array(Index place_of, Ref type, llvm::Value* site) 
     llvm::Value*         data;
     llvm::Value*         head = b_.getInt64(0);
     llvm::Value*         cap;
-    llvm::Value*         count;
+    llvm::Value*         size;
     if (t.kind == Type::Kind::UnpackedArray) {
-        // Storage runs from the left bound, whichever way the range counts.
-        // A slice's storage is that of the array it is cut from, from its own first element;
-        // only `type` has its length.
-        data  = agg_read_ptr(g, g.type);
-        count = cap = b_.getInt64(array_dim(std::get<Type>(mod_.pool.get(type))));
+        // Storage runs from the left bound, whichever way the range counts. A slice's storage is
+        // that of the array it is cut from, from its own first element; only `type` has its length.
+        data = agg_read_ptr(g, g.type);
+        size = cap = b_.getInt64(array_dim(std::get<Type>(mod_.pool.get(type))));
     } else {
         const SequenceFields s = load_sequence(lv_handle_ptr(g, HandleUse::Read), g.type);
         data                   = s.data;
-        count                  = s.len;
+        size                   = s.len;
         head                   = s.ring ? s.ring->head : head;
         cap                    = s.ring ? s.ring->cap : s.len;
     }
+    llvm::Value* first = b_.getInt64(0);
+    llvm::Value* count = size;
+    if (info.first != kNoIndex) {
+        std::tie(first, count) = stream_run(info, type);
+    }
     b_.CreateCall(RUNTIME_FN(rt_stream_put_array),
-                  { data, head, cap, count, e.stride, e.width, e.z_off, e.four_state, site });
+                  { data, head, cap, size, first, count, e.stride, e.width, e.z_off, e.four_state, site });
 }
 
 void BodyEmitter::lower_stream_fill(Index i) {
-    const auto&   p = ir_->payload(i).binary;
-    const Guarded g = place(p.l, Access::Create);
-    // Nothing is woken or marked changed, which is right only for a temporary.
-    if (g.valid() != nullptr || g.ref_wake_fn != nullptr || g.chg != nullptr ||
-        (g.is_signal && design_.signal_has_waiters(g.sig))) {
+    const auto&      p    = ir_->payload(i).op_extra;
+    const StreamInfo info = ir_->extra_data<StreamInfo>(p.extra);
+    const bool       run  = info.first != kNoIndex;
+    const Guarded    g    = place(p.op, Access::Create);
+    // A whole array is filled only in a temporary, where nothing is woken or marked changed.
+    if (!run && (g.valid() != nullptr || g.ref_wake_fn != nullptr || g.chg != nullptr ||
+                 (g.is_signal && design_.signal_has_waiters(g.sig)))) {
         internal_error("internal: stream_fill into storage that is not a temporary");
     }
     const Type&          t = std::get<Type>(mod_.pool.get(g.type));
     const StreamElements e = stream_elements(g.type);
     llvm::Value*         data;
-    llvm::Value*         count;
-    if (t.kind == Type::Kind::UnpackedArray) {
-        data  = agg_read_ptr(g, g.type);
-        count = b_.getInt64(array_dim(t));
-    } else if (t.kind == Type::Kind::DynArray) {
-        const SequenceFields s = load_sequence(lv_handle_ptr(g, HandleUse::Read), g.type);
-        data                   = s.data;
-        count                  = s.len;
+    llvm::Value*         head = b_.getInt64(0);
+    llvm::Value*         cap;
+    llvm::Value*         size;
+    if (t.kind == Type::Kind::UnpackedArray && !run) {
+        data = agg_read_ptr(g, g.type);
+        size = cap = b_.getInt64(array_dim(t));
+    } else if (t.kind == Type::Kind::DynArray || (t.kind == Type::Kind::Queue && run)) {
+        // A write to elements is a change of the container (LRM 9.4.3).
+        llvm::Value* const   handle = lv_handle_ptr(g, run ? HandleUse::Mutate : HandleUse::Read);
+        const SequenceFields s      = load_sequence(handle, g.type);
+        data                        = s.data;
+        size                        = s.len;
+        head                        = s.ring ? s.ring->head : head;
+        cap                         = s.ring ? s.ring->cap : s.len;
     } else {
-        internal_error("internal: stream_fill into an array that is neither fixed-size nor dynamic");
+        internal_error("internal: stream_fill into an array it has no form for");
     }
     // The value sweep keeps the z word of what a stream fills (mark_never_z).
     const Layout element = mod_.pool.layout(t.element);
     if (element.domain == Domain::Four && !element.may_z) {
         internal_error("internal: stream_fill into 4-state elements without a z word");
     }
-    b_.CreateCall(RUNTIME_FN(rt_stream_fill), { must_of(p.r), data, count, e.stride, e.width, e.z_off, e.four_state });
+    llvm::Value* first = b_.getInt64(0);
+    llvm::Value* count = size;
+    if (run) {
+        std::tie(first, count) = stream_run(info, g.type);
+    }
+    b_.CreateCall(RUNTIME_FN(rt_stream_fill),
+                  { must_of(info.pos), data, head, cap, size, first, count, e.stride, e.width, e.z_off, e.four_state });
 }
 
 // A packed value reaches a stream buffer as its planes in memory, one after another.
 void BodyEmitter::lower_stream_put(Index i) {
-    const Index  op     = ir_->payload(i).unary;
-    const Ref    placed = place_type(mod_, cur_fn_, *ir_, op);
-    llvm::Value* site   = alloc_site_global(loc_text(i), "stream");
+    const Index      op     = ir_->payload(i).op_extra.op;
+    const StreamInfo info   = ir_->extra_data<StreamInfo>(ir_->payload(i).op_extra.extra);
+    const Ref        placed = place_type(mod_, cur_fn_, *ir_, op);
+    llvm::Value*     site   = alloc_site_global(loc_text(i), "stream");
     if (placed != Ref::Invalid) {
         const Type::Kind kind = std::get<Type>(mod_.pool.get(placed)).kind;
         if (kind == Type::Kind::UnpackedArray || kind == Type::Kind::Queue || kind == Type::Kind::DynArray) {
-            put_stream_array(op, placed, site);
+            put_stream_array(op, placed, info, site);
             return;
         }
     }
@@ -1800,9 +1834,10 @@ void BodyEmitter::lower_stream_get(Index i) {
     const ValueType      to   = value_type_of(mod_.pool, p.op_type.type);
     const uint32_t       pb   = plane_bytes(to.width);
     const auto           buf  = [&] { return entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "stream.get"); };
+    llvm::Value*         null = llvm::ConstantPointerNull::get(b_.getPtrTy());
     llvm::Value*         must = buf();
-    llvm::Value*         may  = buf();
-    llvm::Value*         z    = buf();
+    llvm::Value*         may  = to.four_state ? buf() : null;
+    llvm::Value*         z    = to.four_state ? buf() : null;
     b_.CreateCall(RUNTIME_FN(rt_stream_get),
                   { must_of(p.op_type.op), b_.getInt32(to.width), b_.getInt32(pb), must, may, z });
     const auto load = [&](llvm::Value* at) { return b_.CreateAlignedLoad(int_ty(to.width), at, llvm::Align(1)); };

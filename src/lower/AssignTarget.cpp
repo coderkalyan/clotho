@@ -20,7 +20,9 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
         return { &target, AssignTarget::Slice{ &target.as<RangeSelectExpression>() } };
     }
     if (const auto* sc = target.as_if<StreamingConcatenationExpression>()) {
-        return { &target, AssignTarget::Stream{ sc, bind_stream_items(*sc, b) } };
+        AssignTarget::Stream stream{ sc, stream_items(*sc) };
+        bind_stream_items(stream.items, b);
+        return { &target, std::move(stream) };
     }
     if (target.kind == ExpressionKind::Concatenation) {
         const auto&          ops = target.as<ConcatenationExpression>().operands();
@@ -184,8 +186,8 @@ void Lowerer::write_target(const AssignTarget& target,
         return;
     }
     if (const auto* stream = std::get_if<AssignTarget::Stream>(&target.storage)) {
-        std::vector<StreamItem> items = stream->items;
-        unpack_stream(*stream->stream, items, { .value = value }, { .bits = b.type_of(value).width }, b, l, when);
+        const StreamShape given{ .bits = b.type_of(value).width, .terms = 1 };
+        unpack_stream(*stream, { .bits = value, .type = nullptr }, given, b, l, when);
         return;
     }
     // The last operand takes the least significant bits (LRM 11.4.12).
@@ -213,7 +215,12 @@ void Lowerer::write_target_from(const AssignTarget&     target,
                                 WriteWhen               when,
                                 bool                    last_use) {
     if (const auto* stream = std::get_if<AssignTarget::Stream>(&target.storage)) {
-        unpack_stream_from(*stream, from, type, b, l, when);
+        const bool    value = type.isIntegral() || type.isString();
+        StreamOperand source{ .bits = from, .type = &type };
+        if (value) {
+            source.bits = b.load(from, l);
+        }
+        unpack_stream(*stream, source, stream_shape(type), b, l, when);
         return;
     }
     const ir::Ref from_ty = lower_type(type);

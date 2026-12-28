@@ -295,17 +295,30 @@ Index BasicBuilder<I>::stream_join(SourceLoc loc) {
 
 template<class I>
 Index BasicBuilder<I>::stream_put(Index value, SourceLoc loc) {
-    return emit({ Tag::StreamPut, builder_detail::pay(&InstPayload::unary, value) }, loc);
+    const ExtraIndex extra = add_extra(StreamInfo{ kNoIndex, kNoIndex, kNoIndex });
+    return emit({ Tag::StreamPut, InstPayload{ .op_extra = { value, extra } } }, loc);
 }
 
 template<class I>
 Index BasicBuilder<I>::stream_put_place(Place array, SourceLoc loc) {
-    return emit({ Tag::StreamPut, builder_detail::pay(&InstPayload::unary, array.i_) }, loc);
+    return stream_put(array.i_, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_put_run(Place array, Index first, Index count, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(StreamInfo{ kNoIndex, first, count });
+    return emit({ Tag::StreamPut, InstPayload{ .op_extra = { array.i_, extra } } }, loc);
 }
 
 template<class I>
 Index BasicBuilder<I>::stream_fill(Place array, Index pos, SourceLoc loc) {
-    return emit({ Tag::StreamFill, InstPayload{ .binary = { array.i_, pos } } }, loc);
+    return stream_fill_run(array, pos, kNoIndex, kNoIndex, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_fill_run(Place array, Index pos, Index first, Index count, SourceLoc loc) {
+    const ExtraIndex extra = add_extra(StreamInfo{ pos, first, count });
+    return emit({ Tag::StreamFill, InstPayload{ .op_extra = { array.i_, extra } } }, loc);
 }
 
 template<class I>

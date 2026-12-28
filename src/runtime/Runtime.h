@@ -2197,7 +2197,7 @@ void rt_string_from_packed(rt_string* dst, const uint8_t* val, uint32_t width_bi
 //
 // A stack of bit buffers. rt_stream_begin pushes an empty one, rt_stream_end pops it, and the
 // others work on the top one. A value is its little-endian planes of plane_bytes(width); a
-// 2-state one passes null for `may` and `z`.
+// 2-state one passes null for `may` and `z`, to put it and to read it.
 void     rt_stream_begin(const rt_alloc_site* site);
 void     rt_stream_end(void);
 uint64_t rt_stream_length(void);
@@ -2211,21 +2211,33 @@ void     rt_stream_put_string(const rt_string* str, const rt_alloc_site* site);
 // starts with a little-endian integer of `width` bits, or for a 4-state element one of 2 * width
 // bits with `must` below `may`, and has a z word `z_off` bytes in, or none if `z_off` is 0.
 //
-// Appends `count` elements of a ring of `cap` elements at `data`, from element `head` on. A
-// contiguous array has head 0 and cap `count`.
+// An array is `size` elements of a ring of `cap` elements at `data`, from slot `head` on. A
+// contiguous one has head 0 and cap `size`. `first` and `count` name a run of its positions, which
+// may reach past either end of it.
+//
+// Appends the elements of the run, those outside the array with the value of a read outside it
+// (LRM 7.4.5).
 void rt_stream_put_array(const uint8_t*       data,
                          uint64_t             head,
                          uint64_t             cap,
+                         uint64_t             size,
+                         int64_t              first,
                          uint64_t             count,
                          uint64_t             stride,
                          uint32_t             width,
                          uint32_t             z_off,
                          uint32_t             four_state,
                          const rt_alloc_site* site);
-// Overwrites `count` contiguous elements with consecutive bits of the stream from bit `pos`, zero
-// past the end. A 2-state element takes `must`, so an x or z bit of the stream reads as 0.
+// Overwrites the elements of the run that the array has with consecutive bits of the stream, each
+// element of the run having `width` of them from bit `pos` on, whether it is there or not. Bits
+// past the end of the stream are zero. A 2-state element takes `must`, so an x or z bit of the
+// stream reads as 0.
 void     rt_stream_fill(uint64_t pos,
                         uint8_t* data,
+                        uint64_t head,
+                        uint64_t cap,
+                        uint64_t size,
+                        int64_t  first,
                         uint64_t count,
                         uint64_t stride,
                         uint32_t width,
