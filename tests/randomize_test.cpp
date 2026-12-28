@@ -2018,19 +2018,21 @@ TEST_CASE("a call without a block draws its variables after one with a block") {
             initial begin
                 automatic Plain p = new;
                 automatic Holder h = new;
-                automatic bit same_p = 1, same_h = 1;
+                automatic bit same_p = 1, same_h = 1, same_n = 1;
                 void'(p.randomize() with { x == 5; });
                 void'(h.randomize() with { x == 5; });
                 repeat (3) begin
+                    void'(p.randomize(x));
+                    same_n &= p.x == 5;
                     void'(p.randomize());
                     void'(h.randomize());
                     same_p &= p.x == 5;
                     same_h &= h.x == 5;
                 end
-                $display("%0d %0d", same_p, same_h);
+                $display("%0d %0d %0d", same_p, same_h, same_n);
             end
         endmodule
-    )") == "0 0\n");
+    )") == "0 0 0\n");
 }
 
 // The values of a call without a block do not depend on the blocks of other calls in the

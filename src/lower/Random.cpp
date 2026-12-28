@@ -2335,6 +2335,10 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     std::vector<bool> named(rd.props.size());
     std::vector<bool> sized(rd.props.size()); // whether a solve may choose the size of each
     std::vector<bool> certain(rd.props.size()); // and those the solve always gives a value
+    // Of those, the ones that only an inline block names or sizes: a call without a session has
+    // no block, so it has no value of theirs to ask for.
+    std::vector<bool> block_named(rd.props.size());
+    std::vector<bool> block_sized(rd.props.size());
     if (design_solves()) {
         const ir::Index describing = inlines ? step_is(hir::Inst::Tag::Eq, kRandStepDescribe) : ir::Index{};
         // Inline constraints can name a variable that the class's do not, or size one.
@@ -2369,15 +2373,20 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         } else if (std::ranges::any_of(rd.props, inline_named)) {
             // No solve of this object's runs, so the results an earlier one left are dropped.
             when(here, [&] {
-                const std::array<ir::Operand, 1> args{ session() };
-                b.rand_ctl(ir::RandOp::CrvForget, args, l);
+                when(is_nonzero(session()), [&] {
+                    const std::array<ir::Operand, 1> args{ session() };
+                    b.rand_ctl(ir::RandOp::CrvForget, args, l);
+                });
             });
         }
         for (size_t k = 0; k < rd.props.size(); ++k) {
             const RandProp& p = rd.props[k];
             if (inline_named(p)) {
+                block_named[k] = !named[k];
+                block_sized[k] =
+                  !sized[k] && rng_classes_->sized.contains(p.sym) && rand_shape(p.sym->getType()).dynamic();
                 named[k] = true;
-                sized[k] = sized[k] || (rng_classes_->sized.contains(p.sym) && rand_shape(p.sym->getType()).dynamic());
+                sized[k] = sized[k] || block_sized[k];
             }
         }
         when(step_is(hir::Inst::Tag::Eq, kRandStepSolve), one_result);
@@ -2386,6 +2395,13 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         }
     }
 
+    // What the solve of this object's turn had of a random variable, 0 if nothing. With
+    // `only_blocks` no call without a session has it.
+    const auto solved = [&](const std::array<ir::Operand, 5>& args, bool only_blocks) {
+        const auto ask = [&] { return b.rand_query(ir::RandOp::CrvResult, args, u64, l); };
+        return only_blocks ? in_session(ask, word(0)) : ask();
+    };
+
     // A variable that a constraint names takes, element by element, the value of the solve
     // where that had the element, and else is drawn like any other (LRM 18.4). A scalar that
     // is certain to have one has no draw.
@@ -2393,8 +2409,8 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         const RandDraw draw = [&] { return b.obj_random(rng(), l); };
         const auto     one  = [&](ir::Place element, ir::Index number, const slang::ast::Type& type) {
             const std::array<ir::Operand, 5> args{ session(), self, key(p), number, word(0) };
-            const ir::Index                  found = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
-            const auto                       take  = [&] {
+            const ir::Index found = solved(args, block_named[static_cast<size_t>(&p - rd.props.data())]);
+            const auto      take  = [&] {
                 const std::array<ir::Operand, 1> had{ found };
                 const ir::Index                  value = b.rand_query(ir::RandOp::CrvValue, had, u64, l);
                 b.assign(element, b.convert(value, lower_type(type), false, l), l);
@@ -2418,7 +2434,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // their values (LRM 18.4).
     const auto resize_to_solved = [&](const RandProp& p) {
         const std::array<ir::Operand, 5> args{ session(), self, key(p), word(0), word(1) };
-        const ir::Index                  found = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
+        const ir::Index                  found = solved(args, block_sized[static_cast<size_t>(&p - rd.props.data())]);
         when(is_nonzero(found), [&] {
             const std::array<ir::Operand, 1> had{ found };
             const ir::Index                  size = b.rand_query(ir::RandOp::CrvValue, had, u64, l);
