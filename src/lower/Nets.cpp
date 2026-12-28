@@ -2317,7 +2317,7 @@ ir::Index Lowerer::override_value(const AssignmentExpression&     a,
         unpacked.push_back(temp);
         items.push_back({ .operand = t.expr,
                           .range   = nullptr,
-                          .checked = true,
+                          .checked = false,
                           .shape   = stream_shape(type),
                           .target  = AssignTarget{ .expr = t.expr, .storage = temp } });
     }
