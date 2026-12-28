@@ -214,6 +214,75 @@ pub unsafe extern "C" fn crv_solver_error(solver: *const CrvSolver) -> *const c_
     }
 }
 
+/// Writes into `results` the value of each of the `expression_count` expressions of a
+/// model, in a call that gives its variables `values`: what these determine without
+/// solving. An expression that depends on a random variable can have a random value.
+/// Returns false, and writes nothing, if the solver cannot be used.
+///
+/// # Safety
+///
+/// `solver` is null or from crv_solver_new, not yet freed and not in use. `values`
+/// points to `value_count` values, `expressions` to `expression_count` numbers and
+/// `results` to memory for as many values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_solver_evaluate(
+    solver: *mut CrvSolver,
+    model: u32,
+    values: *const CrvValue,
+    value_count: usize,
+    expressions: *const u32,
+    expression_count: usize,
+    results: *mut CrvValue,
+) -> bool {
+    // SAFETY: the caller's guarantee about the solver and the arrays.
+    let evaluated = unsafe {
+        enter(solver, |handle| {
+            let id = handle
+                .solver
+                .model_id(model)
+                .expect("no model has this number");
+            handle.values.clear();
+            handle
+                .values
+                .extend(array(values, value_count).iter().map(value_of));
+            let found = handle.solver.evaluate(id, &handle.values);
+            for (k, &number) in array(expressions, expression_count).iter().enumerate() {
+                let value = *found
+                    .get(number as usize)
+                    .expect("no expression of the model has this number");
+                results.add(k).write(match value {
+                    Value::Random => CrvValue {
+                        kind: CrvValueKind::Random as u32,
+                        value: 0,
+                    },
+                    Value::Known(value) => CrvValue {
+                        kind: CrvValueKind::Known as u32,
+                        value,
+                    },
+                    Value::Error => CrvValue {
+                        kind: CrvValueKind::Error as u32,
+                        value: 0,
+                    },
+                });
+            }
+        })
+    };
+    evaluated.is_some()
+}
+
+/// The value that `value` says. Panics for a kind that is none.
+fn value_of(value: &CrvValue) -> Value {
+    const RANDOM: u32 = CrvValueKind::Random as u32;
+    const KNOWN: u32 = CrvValueKind::Known as u32;
+    const ERROR: u32 = CrvValueKind::Error as u32;
+    match value.kind {
+        RANDOM => Value::Random,
+        KNOWN => Value::Known(value.value),
+        ERROR => Value::Error,
+        kind => panic!("{kind} is not a kind of value"),
+    }
+}
+
 /// Draws values that satisfy the enabled constraints of all parts together, all
 /// solutions equally likely. The parts and their arrays are read before the first call
 /// of `next_random`, which returns 64 uniform random bits. It must not unwind or use
@@ -254,9 +323,6 @@ impl CrvSolver {
     ///
     /// The arrays of the parts have as many elements as their counts say.
     unsafe fn load(&mut self, parts: &[CrvPart]) {
-        const RANDOM: u32 = CrvValueKind::Random as u32;
-        const KNOWN: u32 = CrvValueKind::Known as u32;
-        const ERROR: u32 = CrvValueKind::Error as u32;
         self.values.clear();
         self.enabled.clear();
         self.links.clear();
@@ -270,13 +336,7 @@ impl CrvSolver {
                     array(part.links, part.link_count),
                 )
             };
-            self.values
-                .extend(values.iter().map(|value| match value.kind {
-                    RANDOM => Value::Random,
-                    KNOWN => Value::Known(value.value),
-                    ERROR => Value::Error,
-                    kind => panic!("{kind} is not a kind of value"),
-                }));
+            self.values.extend(values.iter().map(value_of));
             self.enabled.extend(enabled.iter().map(|&flag| flag != 0));
             self.links.extend(links.iter().map(|link| Link {
                 variable: link.variable as usize,

@@ -700,6 +700,26 @@ void crv_solver_free(struct crv_solver *solver);
 const char *crv_solver_error(const struct crv_solver *solver);
 
 /**
+ * Writes into `results` the value of each of the `expression_count` expressions of a
+ * model, in a call that gives its variables `values`: what these determine without
+ * solving. An expression that depends on a random variable can have a random value.
+ * Returns false, and writes nothing, if the solver cannot be used.
+ *
+ * # Safety
+ *
+ * `solver` is null or from crv_solver_new, not yet freed and not in use. `values`
+ * points to `value_count` values, `expressions` to `expression_count` numbers and
+ * `results` to memory for as many values.
+ */
+bool crv_solver_evaluate(struct crv_solver *solver,
+                         uint32_t model,
+                         const struct crv_value *values,
+                         size_t value_count,
+                         const uint32_t *expressions,
+                         size_t expression_count,
+                         struct crv_value *results);
+
+/**
  * Draws values that satisfy the enabled constraints of all parts together, all
  * solutions equally likely. The parts and their arrays are read before the first call
  * of `next_random`, which returns 64 uniform random bits. It must not unwind or use

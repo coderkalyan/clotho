@@ -7,11 +7,11 @@ use std::fmt;
 
 use crate::budget::{Budget, DRAW_LIMIT};
 use crate::join::{Joined, join};
-use crate::model::{ConstraintId, Model};
+use crate::model::{BinaryOperator, ConstraintId, Expr, Model, Node};
 use crate::prepare::{Layout, Prepared, Scratch, prepare};
 use crate::random::{RandomSource, Uniform};
 use crate::request::{ModelId, Part, Request, Value};
-use crate::settle::Unsettled;
+use crate::settle::{Unsettled, evaluate_states};
 use crate::steps::{Drawing, Drawn};
 
 /// Why [`Solver::solve`] has no answer.
@@ -46,6 +46,27 @@ impl fmt::Display for SolveError {
 }
 
 impl Error for SolveError {}
+
+/// The value of a bit-wise and or or that one operand decides while the other is random.
+fn absorbed(model: &Model, expr: Expr, values: &[Value]) -> Option<Value> {
+    let Node::Binary {
+        operator,
+        left,
+        right,
+    } = &model.nodes()[expr.index()].0
+    else {
+        return None;
+    };
+    let decides = match operator {
+        BinaryOperator::And => Value::Known(0),
+        BinaryOperator::Or => Value::Known(model.width(expr).max_value()),
+        _ => return None,
+    };
+    [(left, right), (right, left)]
+        .iter()
+        .any(|(one, other)| values[one.index()] == decides && values[other.index()] != Value::Error)
+        .then_some(decides)
+}
 
 /// Draws values that satisfy the constraints of models.
 #[derive(Clone, Debug, Default)]
@@ -83,6 +104,38 @@ impl Solver {
     pub fn model_id(&self, number: u32) -> Option<ModelId> {
         let number = number as usize;
         (number < self.models.len()).then_some(ModelId(number))
+    }
+
+    /// The value of every expression of a model, at its [`Expr::number`], in a call
+    /// that gives its variables `values`: what these determine without solving. An
+    /// expression that depends on a variable whose value is [`Value::Random`] can be
+    /// [`Value::Random`]; the errors are those of 18.5.12.
+    ///
+    /// This asks whether an expression has one value whatever the random variables are,
+    /// so a known 0 also decides a bit-wise and, and a known value of all ones a
+    /// bit-wise or (Table 11-11), which [`solve`](Self::solve) does not do.
+    ///
+    /// Panics unless there is one value per variable.
+    pub fn evaluate(&mut self, model: ModelId, values: &[Value]) -> &[Value] {
+        let model = &self.models[model.0];
+        assert_eq!(
+            values.len(),
+            model.variables().len(),
+            "one value per variable"
+        );
+        let count = model.nodes().len();
+        self.values.clear();
+        self.values.resize(count, Value::Random);
+        for index in 0..count {
+            let expr = model.expression(index);
+            evaluate_states(model, values, std::iter::once(expr), &mut self.values);
+            if self.values[index] == Value::Random
+                && let Some(decided) = absorbed(model, expr, &self.values)
+            {
+                self.values[index] = decided;
+            }
+        }
+        &self.values
     }
 
     /// Values for every variable of the parts that satisfy the enabled constraints of

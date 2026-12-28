@@ -87,7 +87,7 @@ pub(crate) fn settle_within(
 
 /// Writes into `values` the value of each of `expressions`, which are ascending with
 /// every operand of one among them.
-fn evaluate_states(
+pub(crate) fn evaluate_states(
     model: &Model,
     variables: &[Value],
     expressions: impl Iterator<Item = Expr>,

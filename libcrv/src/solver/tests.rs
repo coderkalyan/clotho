@@ -1004,3 +1004,40 @@ fn circles_in_the_parts_of_a_split_leave_no_solution() {
     let found = solver.solve(request, &mut seeded(1));
     assert!(matches!(found, Ok(None)), "{found:?}");
 }
+
+#[test]
+fn evaluate_settles_what_known_values_decide() {
+    let bit = Width::BOOLEAN;
+    let four = Width::new(4).unwrap();
+    let mut m = ModelBuilder::new();
+    let x = m.variable(four).expr();
+    let en = m.variable(bit).expr();
+    let zero = m.constant(bit, 0);
+    let three = m.constant(four, 3);
+    let less = m.less(x, three);
+    let conjunction = m.logical_and(en, less);
+    let chosen = m.select(en, less, zero);
+    let negated = m.logical_not(en);
+    let implied = m.implies(en, less);
+    let bitwise = m.and(en, less);
+    let block = m.block();
+    m.constraint(block, less);
+    let exprs = [less, conjunction, chosen, negated, implied, bitwise];
+    let mut solver = Solver::new();
+    let id = solver.add(m.finish());
+    let values = solver.evaluate(id, &[Value::Random, Value::Known(0)]);
+    let found: Vec<Value> = exprs.iter().map(|e| values[e.index()]).collect();
+    let (f, t, r) = (Value::Known(0), Value::Known(1), Value::Random);
+    assert_eq!(found, [r, f, f, t, t, f]);
+    // The solve still draws the other operand of `en & (x < 3)`.
+    let part = Part {
+        model: id,
+        values: &[Value::Random, Value::Known(0)],
+        enabled: &[true],
+        links: &[],
+    };
+    assert!(solver.solve(&[part], &mut seeded(1)).unwrap().is_some());
+    let values = solver.evaluate(id, &[Value::Error, Value::Known(1)]);
+    assert_eq!(values[conjunction.index()], Value::Error);
+    assert_eq!(values[negated.index()], f);
+}

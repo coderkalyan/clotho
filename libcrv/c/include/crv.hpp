@@ -271,6 +271,15 @@ public:
     return {detail::status(result.status), result.part, {result.constraint}, solution};
   }
 
+  // Writes into `results`, one for each, the values of the expressions of `model` numbered
+  // by `expressions`, in a call that gives its variables `values`: what these determine
+  // without solving, random_value where they do not. False if the solver cannot be used.
+  bool evaluate(ModelId model, std::span<const Value> values,
+                std::span<const std::uint32_t> expressions, Value *results) {
+    return crv_solver_evaluate(handle_.get(), model.index, values.data(), values.size(),
+                               expressions.data(), expressions.size(), results);
+  }
+
   // Why the solver cannot be used, or null if it can.
   const char *error() const { return crv_solver_error(handle_.get()); }
 
