@@ -65,7 +65,7 @@ enum Step {
     /// Writes distinct values for several variables.
     Unique(Unique),
     /// Writes values in order for the variables of a chain of comparisons.
-    Chain(Chain),
+    Chain(Box<Chain>),
     /// Values for the variables of a sum.
     Cuts(Cuts),
     /// Writes a variable: the one value with which the computation's path gives its

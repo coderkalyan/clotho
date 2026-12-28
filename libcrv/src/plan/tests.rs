@@ -1293,13 +1293,14 @@ fn chains_of_comparisons_are_equally_likely() {
         ),
         // Links of both orders: a path keeps to one.
         (
-            4,
+            5,
             None,
             |m, x| {
                 vec![
                     m.less(x[0], x[1]),
-                    m.less_signed(x[1], x[2]),
-                    m.less(x[2], x[3]),
+                    m.less(x[1], x[2]),
+                    m.less_signed(x[2], x[3]),
+                    m.less_signed(x[3], x[4]),
                 ]
             },
             1,

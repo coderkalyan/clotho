@@ -463,7 +463,10 @@ impl Chain {
             // At most the number of the last set's greatest member, as `at - number`
             // is at most `M - 1`.
             let ranked = u128::from(self.least) + (at - number as u128);
-            let index = (ranked + u128::from(*strict_before) + self.wrap) % self.count;
+            let mut index = ranked + u128::from(*strict_before) + self.wrap;
+            if index >= self.count {
+                index -= self.count;
+            }
             let value = self.union.nth(index as u64);
             if !holds(parts, value) {
                 return false;

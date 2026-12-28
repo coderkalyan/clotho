@@ -174,7 +174,9 @@ impl<'a> Builder<'a> {
 
     /// The chains among the variables that no step has claimed: disjoint paths of
     /// links, of one order each. A link is a comparison of two of the variables that
-    /// every solution of the group has to satisfy, one way or the other.
+    /// every solution of the group has to satisfy, one way or the other. A path of two
+    /// variables is left out: within their narrowed bounds, drawing them in order
+    /// cannot halve `U`.
     pub(super) fn paths(&self) -> Vec<Path> {
         let item = |expr: Expr| {
             self.item(expr)
@@ -200,7 +202,7 @@ impl<'a> Builder<'a> {
             };
             links.push((from, to, strict, operator == BinaryOperator::LessSigned));
         }
-        if links.is_empty() {
+        if links.len() < 2 {
             return Vec::new();
         }
         // Of two links between the same variables, the strict one says more.
@@ -236,7 +238,7 @@ impl<'a> Builder<'a> {
                     at = to;
                 }
                 items.push((at, false));
-                Some(Path { items, signed })
+                (items.len() > 2).then_some(Path { items, signed })
             })
             .collect()
     }
@@ -269,7 +271,7 @@ impl<'a> Builder<'a> {
                     let at = piece[start..start + chain.len()].iter();
                     let at: Vec<usize> = at.map(|&(at, _)| at).collect();
                     at.iter().for_each(|&at| self.claimed[at] = true);
-                    self.direct.push((at, Step::Chain(chain)));
+                    self.direct.push((at, Step::Chain(Box::new(chain))));
                 }
             }
         }
@@ -282,13 +284,12 @@ impl<'a> Builder<'a> {
         uniques: &[Vec<usize>],
         paths: &[Path],
     ) -> Vec<Option<Computation>> {
-        let mut distinct = vec![false; self.items.len()];
-        uniques.iter().flatten().for_each(|&at| distinct[at] = true);
-        // A variable of a path is in a chain if it is not computed, so that others
-        // are computed first.
-        let mut ordered = vec![false; self.items.len()];
+        // Whether each item is in a `unique`, and whether it is in a path: it is then
+        // in a chain unless it is computed, so that others are computed first.
+        let mut marks = vec![(false, false); self.items.len()];
+        uniques.iter().flatten().for_each(|&at| marks[at].0 = true);
         let members = paths.iter().flat_map(|path| &path.items);
-        members.for_each(|&(at, _)| ordered[at] = true);
+        members.for_each(|&(at, _)| marks[at].1 = true);
 
         let starts: Vec<Expr> = self
             .group
@@ -302,7 +303,8 @@ impl<'a> Builder<'a> {
             .collect();
         let rank = |at: usize| {
             let count = self.choices[at].as_ref().map_or(0, count_of);
-            (!self.claimed[at]).then_some((ordered[at], Reverse(count), distinct[at]))
+            let (distinct, ordered) = marks[at];
+            (!self.claimed[at]).then_some((ordered, Reverse(count), distinct))
         };
         computed::choose(
             self.model,
