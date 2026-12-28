@@ -581,8 +581,6 @@ TEST_CASE("constraint_mode read by a process sensitive to it is refused (E0085)"
            "initial wait (on2() == 0) y = 1;",
            "initial @(o.c.constraint_mode()) y = 1;",
            "initial @(on2()) y = 1;",
-           "always_comb y = o.c.constraint_mode();",
-           "always_comb y = on2();",
            "always @* y = o.c.constraint_mode();",
          }) {
         INFO(body);
@@ -592,10 +590,14 @@ TEST_CASE("constraint_mode read by a process sensitive to it is refused (E0085)"
     }
 }
 
-// The continuous and port forms, with a static block: its mode is named through the class, so
-// slang accepts it in those places.
-TEST_CASE("constraint_mode of a static block read by a continuous assignment or port is refused (E0085)") {
+// A static block's mode is a signal that the walk does not list, so every sensitivity refuses it. A
+// class member read through a handle is no operand of a continuous assignment or a port connection
+// (slang refuses it), so those forms name the block through the class.
+TEST_CASE("constraint_mode of a static block read in a sensitivity is refused (E0085)") {
     for (const std::string_view body : {
+           "always_comb y = A::s.constraint_mode();",
+           "always @* y = A::s.constraint_mode();",
+           "initial wait (A::s.constraint_mode() == 0) y = 1;",
            "wire w = A::s.constraint_mode();",
            "assign y = A::s.constraint_mode();",
            "sub u(.p(A::s.constraint_mode()));",
@@ -630,10 +632,14 @@ TEST_CASE("constraint_mode set in a sensitivity is not refused: a set reads no m
 
 // A read that no process is made sensitive to is not refused: a query in an initial block, in $strobe
 // and in $monitor (which prints on a change of its argument), and a function's reads for always @*
-// (LRM 9.4.2.2) and a continuous assignment (LRM 10.3.2).
+// (LRM 9.4.2.2) and a continuous assignment (LRM 10.3.2). always_comb is not sensitive to an object's
+// members, so an object's mode there is not refused either (LRM 9.2.2.2.1, note 57).
 TEST_CASE("constraint_mode read where no process waits on it is not refused") {
     for (const std::string_view body : {
            "initial y = o.c.constraint_mode();",
+           "always_comb y = o.c.constraint_mode();",
+           "always_comb y = on2();",
+           "always_comb y = o.c.constraint_mode() != 0;",
            "initial $strobe(\"%0d\", o.c.constraint_mode());",
            "initial $monitor(\"%0d\", o.c.constraint_mode());",
            "always @* y = on();",
@@ -643,4 +649,21 @@ TEST_CASE("constraint_mode read where no process waits on it is not refused") {
         const LowerResult r = lower_text(with_mode_read(body));
         CHECK(r.ok);
     }
+}
+
+// A static block queried in a method that always_comb calls: always_comb is not sensitive to an
+// object's members, so the walk does not enter the method and the query is not refused (LRM 9.2.2.2.1).
+// An ordinary static property read in such a method does not wake the process either.
+TEST_CASE("constraint_mode of a static block in an object method called from always_comb is not refused") {
+    const LowerResult r = lower_text(std::string(R"(
+        class C; rand bit [7:0] x; static constraint s { x == 1; }
+          function automatic bit get(); return C::s.constraint_mode(); endfunction
+        endclass
+        module top;
+          C o = new;
+          bit y;
+          always_comb y = o.get();
+        endmodule
+    )"));
+    CHECK(r.ok);
 }

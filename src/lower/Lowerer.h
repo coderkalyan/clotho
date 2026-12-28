@@ -597,17 +597,10 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
 
 CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides);
 
-// Whether `call` reads a constraint block's mode (LRM 18.9): a query of a named block. slang binds
-// constraint_mode as a built-in method or as a system call. The set form reads no mode, and rand_mode
-// is not included (see refuse_mode_read).
-bool reads_constraint_mode(const CallExpression& call);
-
-// The first constraint_mode() call that a process sensitive to `e` (or to `s`) reads: the calls
-// `e` makes, and with `callees` set, the calls in the bodies of the functions they reach
-// (always_comb, 9.2.2.2.1). An `always @*` is sensitive to a function's arguments only (9.4.2.2),
-// so it is walked without `callees`. Null when there is none.
-const CallExpression* first_mode_read(const Expression& e);
-const CallExpression* first_mode_read(const Statement& s, const MethodOverrides* callees);
+// The block a call queries the mode of (LRM 18.9): a query of a named block, which slang binds as a
+// built-in method or as a system call. The set form reads no mode, and rand_mode is not a block's
+// (see refuse_mode_read). Null for any other call.
+const ConstraintBlockSymbol* queried_block(const CallExpression& call);
 
 // Whether an event expression reads state that no wait source of its own covers, so that a
 // process has to wait on it by sampling it (Lowerer::lower_sampled_event_wait): a class
@@ -823,6 +816,9 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
 
     const SigMap&                          sigmap;
     SensitivityMode                        mode;
+    // The first query of a constraint block's mode that a process sensitive to this walk cannot
+    // wake on (see handle(CallExpression)); null when there is none. The caller refuses it.
+    const CallExpression*                  mode_read = nullptr;
     std::vector<ir::Signal>                reads;   // in first-seen order
     ankerl::unordered_dense::set<uint32_t> seen;    // dedup for `reads`
     ankerl::unordered_dense::set<uint32_t> written; // assignment targets / locals
@@ -3305,7 +3301,8 @@ private:
 
     void check_value_port_nets(const PortSymbol& p, const Expression& expr);
 
-    void collect_expr_reads(const Expression& expr, std::vector<ir::WaitEvent>& out);
+    // Returns the first constraint_mode query in `expr` that a process sensitive to it cannot wake on.
+    const CallExpression* collect_expr_reads(const Expression& expr, std::vector<ir::WaitEvent>& out);
 
     ir::Index lower_port_output(const AssignmentExpression& a, ir::Index port_value, hir::Builder& b);
 

@@ -775,7 +775,7 @@ void CalleeReadScan::enter(const SubroutineSymbol& sub, const CalleeScope& calle
 void CalleeReadScan::handle(const CallExpression& call) {
     // The receiver and the arguments belong to the expression the call sits in.
     visitDefault(call);
-    if (reads_constraint_mode(call)) {
+    if (queried_block(call) != nullptr) {
         out->mode_calls.push_back(&call);
     }
     if (call.isSystemCall() || call.subroutine.index() != 0) {
@@ -842,63 +842,26 @@ CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides) 
     return reads;
 }
 
-bool reads_constraint_mode(const CallExpression& call) {
+const ConstraintBlockSymbol* queried_block(const CallExpression& call) {
     if (call.getSubroutineName() != "constraint_mode") {
-        return false;
+        return nullptr;
     }
     if (!call.isSystemCall() && !called_subroutine(call).flags.has(slang::ast::MethodFlags::BuiltIn)) {
-        return false;
+        return nullptr;
     }
     // The block is arguments()[0] of a named call, and a named query has no further argument. The
     // set form, `obj.c.constraint_mode(on)`, reads no mode: its argument is the value written. The
     // unnamed form is only a set, since an unnamed query is illegal (LRM 18.9).
     const auto args = call.arguments();
     if (args.size() != 1) {
-        return false;
+        return nullptr;
     }
-    const Expression& target = *args[0];
+    const Expression&         target = *args[0];
     const slang::ast::Symbol* symbol = target.getSymbolReference();
     if (const auto* any = target.as_if<slang::ast::ArbitrarySymbolExpression>()) {
         symbol = any->symbol;
     }
-    return symbol != nullptr && symbol->as_if<slang::ast::ConstraintBlockSymbol>() != nullptr;
-}
-
-// Finds the first constraint_mode() call of a sensitivity walk (first_mode_read).
-struct ModeReadScan : slang::ast::ASTVisitor<ModeReadScan, VisitFlags::AllGood> {
-    const CallExpression* found = nullptr;
-
-    void handle(const CallExpression& call) {
-        if (found != nullptr) {
-            return;
-        }
-        if (reads_constraint_mode(call)) {
-            found = &call;
-            return;
-        }
-        visitDefault(call);
-    }
-};
-
-const CallExpression* first_mode_read(const Expression& e) {
-    ModeReadScan scan;
-    e.visit(scan);
-    return scan.found;
-}
-
-const CallExpression* first_mode_read(const Statement& s, const MethodOverrides* callees) {
-    if (callees == nullptr) {
-        ModeReadScan scan;
-        s.visit(scan);
-        return scan.found;
-    }
-    // One walk over the statement and each function it reaches: a body is entered once, not once per call.
-    CalleeReads    reads;
-    CalleeReadScan scan;
-    scan.out       = &reads;
-    scan.overrides = callees;
-    s.visit(scan);
-    return reads.mode_calls.empty() ? nullptr : reads.mode_calls.front();
+    return symbol != nullptr ? symbol->as_if<ConstraintBlockSymbol>() : nullptr;
 }
 
 // The design-wide notifiers `e` needs: one per instance property and per built-in
