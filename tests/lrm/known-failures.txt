@@ -58,7 +58,6 @@ refused "set_membership_and_streaming/stream_class_operand" #475 a class object 
 refused "set_membership_and_streaming/stream_local_members_inside" #475 a class object in a stream
 bug "set_membership_and_streaming/stream_net_target" #504 illegal code accepted
 bug "set_membership_and_streaming/stream_unpack_class" #383 legal code rejected
-bug "set_membership_and_streaming/stream_unpack_excess" #383 legal code rejected
 bug "assignment_operators/illegal_enum_increment" #504 illegal code accepted
 bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
 bug "assignment_operators/target_assoc" #225 member initializers ignored in array elements
@@ -678,10 +677,8 @@ refused "selects_and_concatenation/function_select" #424 select of a call
 refused "selects_and_concatenation/legal_concat_inout_port" TODO: Net merging and aliasing below a whole net: `inout` / `ref` port that is a select, or connection that is a select or concatenation
 refused "set_membership_and_streaming/inside_dollar_parameter" #474 a `$` parameter as a bound
 refused "set_membership_and_streaming/stream_assignment_contexts" #503 stream in a legal position
-refused "set_membership_and_streaming/stream_packet_little_endian" TODO: Bit-level stream buffer: `with` clause on a stream operand
-refused "set_membership_and_streaming/stream_target_in_stream" TODO: Bit-level stream buffer: Unpack into a nested `{<<S{...}}`
+refused "set_membership_and_streaming/stream_packet_little_endian" #475 a class object in a stream
 refused "set_membership_and_streaming/stream_unpack_array_source" TODO: By-value aggregate and container values: By-value read of a whole unpacked struct or array
-refused "set_membership_and_streaming/stream_with_multidimensional" TODO: Bit-level stream buffer: `with` clause on a stream operand
 refused "assignment_operators/target_dynamic_elements" #164 `$+1` as an index
 refused "assignment_operators/value_queue" #343 the inner assignment is dropped
 refused "set_membership_and_streaming/inside_queue_of_arrays" TODO: By-value aggregate and container values: `inside` set member that is a container with non-singular elements
