@@ -2045,6 +2045,9 @@ private:
     struct ConstraintSolve {
         ir::Index         ok{};
         std::vector<bool> named;
+        // Scalars that the model of the class names, outside every foreach: each solve that
+        // succeeds has their values.
+        std::vector<bool> certain;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
     // Calls `emit` with the 2-state value of `v` in a region that runs where `v` has no x or z

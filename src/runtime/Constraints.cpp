@@ -106,6 +106,9 @@ private:
 };
 Names g_names;
 
+// The value of the last rt_crv_result that had its random variable.
+uint64_t g_result_value = 0;
+
 // What the last solve of each object of each live randomize() call gave: [session token]
 // [object of the session]; token 0 is a call without a session.
 std::vector<std::vector<Names>> g_results;
@@ -276,11 +279,16 @@ extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
                                            g_solver->error() != nullptr ? g_solver->error() : "") });
 }
 
-extern "C" uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint64_t* value) {
+extern "C" uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element) {
     const Home* const home = results_of(session).find(object, key, element);
     if (home == nullptr) {
         return 0;
     }
-    *value = home->word;
+    g_result_value = home->word;
     return 1;
+}
+
+extern "C" uint64_t rt_crv_value([[maybe_unused]] uint64_t found) {
+    assert(found == 1 && "a value the solve had");
+    return g_result_value;
 }

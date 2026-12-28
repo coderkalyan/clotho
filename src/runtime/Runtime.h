@@ -1304,15 +1304,17 @@ struct rt_crv_model {
 //
 // `session` is that of the randomize() call, or 0; in one, the values are kept for each of
 // its objects. rt_crv_solve returns 1 if solved; 0 leaves no values and reports an invalid
-// constraint. rt_crv_result: 1 and the value in `value` if the solve had the random
-// variable, else 0.
+// constraint. rt_crv_result: 1 if the solve had the random variable, whose value rt_crv_value
+// then returns, else 0. The value is returned and not stored through a pointer: an address of
+// a frame variable that is given to a call keeps LLVM from splitting up the whole frame.
 void     rt_crv_begin(void);
 void     rt_crv_put(uint32_t variable, uint64_t value);
 void rt_crv_ref(uint32_t variable, uint64_t object, uint32_t key, uint64_t element, uint32_t active, uint64_t value);
 void     rt_crv_part(const struct rt_crv_model* model, uint64_t iteration);
 uint64_t rt_crv_holds(const struct rt_crv_model* model);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
-uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint64_t* value);
+uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element);
+uint64_t rt_crv_value(uint64_t found);
 
 // -- randomize() sessions (LRM 18.5.8, Randomize.cpp) --
 //

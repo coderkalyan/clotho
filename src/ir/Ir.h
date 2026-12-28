@@ -1340,7 +1340,8 @@ enum class RandOp : uint32_t {
     // RandQuery.
     CrvHolds,  // () -> 1 if the values since the last part solve the model at RandInfo::model
     CrvSolve,  // (session, generator's lvalue) -> 1 if the parts are solved
-    CrvResult, // (session, object, key, element, lvalue) -> 1, with the value in the lvalue, if solved
+    CrvResult, // (session, object, key, element) -> 1 if the solve had the random variable
+    CrvValue,  // (found) -> the value of the CrvResult that returned found, which is 1
 };
 
 // Where a constraint of a model is: the words of its SourceSpan, and its block's name.

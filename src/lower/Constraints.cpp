@@ -1777,6 +1777,13 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             }
         }
     }
+    // Snapshot before the loops, whose bodies may not run.
+    solve.certain = solve.named;
+    for (size_t k = 0; k < rd.props.size(); ++k) {
+        if (!Lowerer::rand_shape(rd.props[k].sym->getType()).dims.empty()) {
+            solve.certain[k] = false;
+        }
+    }
     part(model, word(0));
     const Cells cells = evaluate(model);
     for (const ConstraintBuilder::Loop& loop : model.loops) {
