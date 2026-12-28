@@ -81,18 +81,6 @@ TEST_CASE("nonblocking intra-delay to a real target") {
     CHECK(run_capture_finish(src) == "r=1.5 q=3.25\n");
 }
 
-// A string / whole-array target with intra-assignment timing is not yet lowered
-// (the string/array store paths need reordering across the suspend) and must
-// fail loudly.
-TEST_CASE("intra-assignment timing on a string target is rejected") {
-    constexpr std::string_view src = R"(
-        module m;
-            string s, t;
-            initial s = #5 t;
-        endmodule)";
-    CHECK(lower_error(src).find("string or array target") != std::string::npos);
-}
-
 // LRM 7.4.5: a write through an out-of-range index performs no operation. The arm
 // must stage nothing at all -- a record would otherwise carry a destination
 // pointer past the end of the array that the NBA region dereferences

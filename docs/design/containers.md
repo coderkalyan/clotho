@@ -134,7 +134,10 @@ one time step keeps the last write and frees the superseded buffer exactly once,
 and no buffer ever has two owners. A container change wakes processes waiting on
 it, and a string's does if its value changed. A nonblocking
 write to a single container *element* is illegal (LRM 6.21), which avoids the
-buffer moving between the write and its commit.
+buffer moving between the write and its commit. A source that is not a variable of
+the target's type (a literal, another kind of container, a stream) is first
+assigned to a temporary. The record of a timed update is the same record, waiting
+for its delay or event (`intra-assignment-timing.md`, "Records that own memory").
 
 ## Array methods
 

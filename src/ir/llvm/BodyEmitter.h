@@ -46,8 +46,10 @@ public:
                            Plane                                            rhs,
                            const NbaHold&                                   hold,
                            llvm::function_ref<llvm::Value*(const LogLeaf&)> make);
-    void         log_string(const LValue& lv, Index rhs);
-    void         log_container(Index i);
+    llvm::Value* fill_owned(const LValue&                                    lv,
+                            Index                                            value,
+                            Index                                            at,
+                            llvm::function_ref<llvm::Value*(const LogLeaf&)> make);
     // How the readers of the signal a record writes learn of its update.
     enum class LogWake : uint8_t {
         Edges,  // now, by the edges of its one packed value
@@ -1211,10 +1213,22 @@ private:
 
     llvm::Value* agg_arg_ptr(const Guarded& lv, Ref type, ArgDir dir);
 
-    void store_nb_after(const LValue& lv, Plane rhs, llvm::Value* ticks, const NbaHold& hold);
+    // What a deferred write samples (LRM 9.4.5): the planes of a scalar, or else the string or
+    // container it copies.
+    struct DeferredValue {
+        Plane planes{};
+        Index owned = kNoIndex;
+        Index at    = kNoIndex; // the store
+    };
+
+    // The target of the deferred store `i`, and the value it samples.
+    std::pair<Guarded, DeferredValue> deferred_store(Index i, Index target, Index value);
+    llvm::Value* wait_record(const LValue& lv, const DeferredValue& value, uint32_t events, const NbaHold& hold);
+
+    void store_nb_after(const LValue& lv, const DeferredValue& value, llvm::Value* ticks, const NbaHold& hold);
 
     void store_nb_on(const LValue&                lv,
-                     Plane                        rhs,
+                     const DeferredValue&         value,
                      llvm::Value*                 count,
                      llvm::ArrayRef<llvm::Value*> trig_ids,
                      llvm::ArrayRef<TraceTrigger> traced,

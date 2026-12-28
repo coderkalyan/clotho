@@ -85,8 +85,24 @@ void Lowerer::fill_from_stream(ir::Place               lv,
                                hir::Builder&           b,
                                ir::SourceLoc           l,
                                WriteWhen               when) {
-    const slang::ast::Type& ct = t.getCanonicalType();
-    const ir::Type          it = std::get<ir::Type>(module_.pool.get(ty));
+    const slang::ast::Type& ct  = t.getCanonicalType();
+    const ir::Type          it  = std::get<ir::Type>(module_.pool.get(ty));
+    const StorageClass      cls = storage_class(ty);
+    if (when.at != hir::When::Now && (cls == StorageClass::String || cls == StorageClass::Container)) {
+        // A string or a container is one update (LRM 10.4.2): the stream fills a temporary now,
+        // and the copy of that is what is deferred.
+        // slang rejects an associative array here: its entries are elements of a dynamically
+        // sized array (LRM 6.21), and a stream fills only those there are.
+        assert(it.kind != ir::Type::Kind::Assoc);
+        const ir::Place temp = make_arg_temp(ty, b, l);
+        fill_from_stream(temp, ty, t, src, b, l);
+        if (cls == StorageClass::String) {
+            assign_place(lv, b.load(temp, l), b, l, when);
+        } else {
+            copy_container(lv, temp, b, l, when);
+        }
+        return;
+    }
     if (ct.isUnpackedUnion()) {
         const ir::Ref member = lower_type(first_union_member(ct));
         assign_place(union_stream_bits(lv, ct, b, l),
@@ -95,15 +111,6 @@ void Lowerer::fill_from_stream(ir::Place               lv,
                      l,
                      when);
     } else if (ct.isString() || it.kind == ir::Type::Kind::Queue || it.kind == ir::Type::Kind::DynArray) {
-        if (when.at == hir::When::Nonblocking) {
-            // TODO: a string / queue / dynamic-array operand of a nonblocking streaming
-            // target. The destination is resized and then filled, which is not one
-            // deferrable leaf store; a timed update needs the deferred record's
-            // owned-handle tail class (docs/design/intra-assignment-timing.md, R3).
-            unsupported(E(109),
-                        "a nonblocking assignment to a streaming target with a string, queue or "
-                        "dynamic-array operand is not supported");
-        }
         fill_growing(lv, ty, t, src, b, l);
     } else if (ct.isUnpackedArray()) {
         const slang::ast::Type& et   = *ct.getArrayElementType();
@@ -781,24 +788,39 @@ void Lowerer::store_stream_range(StreamItem&   item,
     }
 }
 
+// Takes the stream on top off the buffers, which it cannot stay on while other processes run, and
+// returns its bits in an array of bits.
+ir::Place Lowerer::hold_stream(bool four_state, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Ref   bit   = make_int_type(1, four_state);
+    const ir::Ref   ty    = dyn_array_type(bit, false);
+    const ir::Place held  = make_arg_temp(ty, b, l);
+    const ir::Index count = b.convert(b.stream_length(l), make_int_type(32, false), false, l);
+    b.dyn_array_new(held, count, std::nullopt, ty, l);
+    b.stream_fill(held, int_const(0, 64, b, l), l);
+    b.stream_end(l);
+    return held;
+}
+
 // `{>>{...}} = rhs` / `{<<S{...}} = rhs`.
 void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
                                   const Expression&                       rhs_expr,
                                   hir::Builder&                           b,
                                   ir::SourceLoc                           l,
-                                  WriteWhen                               when) {
+                                  WriteWhen                               when,
+                                  const TimingControl*                    wait) {
     std::vector<StreamItem> items = stream_items(sc);
-    unpack_expression(rhs_expr, items, sc, b, l, when);
+    unpack_expression(rhs_expr, items, sc, b, l, when, wait);
 }
 
 // The source is evaluated, then the operands that are not bound yet are bound, all before any is
-// written.
+// written. `wait` comes between the first two (LRM 9.4.5).
 void Lowerer::unpack_expression(const Expression&                       rhs_expr,
                                 std::span<StreamItem>                   items,
                                 const StreamingConcatenationExpression& sc,
                                 hir::Builder&                           b,
                                 ir::SourceLoc                           l,
-                                WriteWhen                               when) {
+                                WriteWhen                               when,
+                                const TimingControl*                    wait) {
     const auto*       nested = rhs_expr.as_if<StreamingConcatenationExpression>();
     const StreamShape given  = nested != nullptr ? stream_shape(*nested) : stream_shape(*rhs_expr.type);
     if (check_stream_target(sc, items, given)) {
@@ -808,6 +830,9 @@ void Lowerer::unpack_expression(const Expression&                       rhs_expr
               *nested, make_int_type(static_cast<uint32_t>(given.bits), is_four_state_stream(*nested)), b, l);
         } else {
             bits = stream_operand_bits(stream_operand(rhs_expr, b), b, l);
+        }
+        if (wait != nullptr) {
+            lower_intra_timing(*wait, b, l);
         }
         bind_stream_items(items, b);
         unpack_value(bits, items, sc, b, l, when);
@@ -819,6 +844,13 @@ void Lowerer::unpack_expression(const Expression&                       rhs_expr
         const StreamOperand source = stream_operand(rhs_expr, b);
         b.stream_begin(l);
         put_stream_operand(source, b, l);
+    }
+    if (wait != nullptr) {
+        const ir::Place held =
+          hold_stream(nested != nullptr ? is_four_state_stream(*nested) : rhs_expr.type->isFourState(), b, l);
+        lower_intra_timing(*wait, b, l);
+        b.stream_begin(l);
+        b.stream_put_place(held, l);
     }
     bind_stream_items(items, b);
     unpack_buffer(items, sc, given, b, l, when);

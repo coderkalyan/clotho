@@ -6,9 +6,10 @@
 
 // Simulation kernel: time wheel, run loop, processes, nonblocking updates, finish.
 
+#include "Element.h"
 #include "Gc.h"
-#include "Trace.h"
 #include "RuntimeInternal.h"
+#include "Trace.h"
 
 using namespace rt_internal;
 
@@ -267,6 +268,27 @@ void nba_unroot(NbaWaiting* w) {
     w->rooted = 0;
 }
 
+// Calls `visit` on every record of the log that is not performed yet, oldest first, but not on
+// the members of a batch.
+void nba_visit_log(void (*visit)(rt_nba_rec* rec)) {
+    for (size_t c = 0; c < nba_chunks.size(); ++c) {
+        uint8_t* const end = c + 1 == nba_chunks.size() ? rt_nba_log.at : nba_chunks[c].used;
+        for (uint8_t* rec = c == 0 ? rt_nba_log.start : nba_chunks[c].bytes.get(); rec != end;) {
+            auto* const header = reinterpret_cast<rt_nba_rec*>(rec);
+            visit(header);
+            rec += header->kind->size;
+        }
+    }
+}
+
+// Releases the memory of an update that is never performed.
+void nba_discard(rt_nba_rec* rec) {
+    const rt_nba_kind& kind = *rec->kind;
+    if (kind.ops != nullptr) {
+        destroy_element(kind.ops, reinterpret_cast<uint8_t*>(rec) + kind.offset);
+    }
+}
+
 void nba_free(NbaWaiting* w) {
     nba_unroot(w);
     nba_blocks_free[w->bytes / nba_block_step].push_back(w);
@@ -277,7 +299,7 @@ void trace_release(NbaWaiting* w, uint32_t path, uint32_t moment) {
     rt_nba_rec* const rec = w->update();
     if (rec->kind == &nba_event_kind) {
         rt_trace_pend(rec->owner, w->seq, moment);
-    } else {
+    } else if (rec->kind->ops == nullptr) { // the trace follows no string or container
         rt_trace_nba_release(rec, path, moment);
     }
 }
@@ -646,6 +668,26 @@ extern "C" void rt_inertial_commit(void) {
     run_nba_wakes();
 }
 
+namespace {
+
+// Discards every update that is not performed, those in the log and those that wait. Only for the
+// end of a run, while the design's element descriptors still exist; rt_nba_reset forgets them.
+void nba_discard_pending() {
+    nba_visit_log(nba_discard);
+    ankerl::unordered_dense::set<const void*> free;
+    for (const std::vector<NbaWaiting*>& blocks : nba_blocks_free) {
+        free.insert(blocks.begin(), blocks.end());
+    }
+    // Every other block holds an update: waiting, or released and not yet performed.
+    for (const std::unique_ptr<uint8_t[]>& block : nba_blocks) {
+        if (!free.contains(block.get())) {
+            nba_discard(reinterpret_cast<NbaWaiting*>(block.get())->update());
+        }
+    }
+}
+
+} // namespace
+
 extern "C" void rt_nba_reset(void) {
     nba_chunks.clear();
     nba_spare.clear();
@@ -670,14 +712,7 @@ extern "C" void rt_nba_reset(void) {
 }
 
 void rt_internal::nba_visit(void (*visit)(rt_nba_rec* rec)) {
-    for (size_t c = 0; c < nba_chunks.size(); ++c) {
-        uint8_t* const end = c + 1 == nba_chunks.size() ? rt_nba_log.at : nba_chunks[c].used;
-        for (uint8_t* rec = c == 0 ? rt_nba_log.start : nba_chunks[c].bytes.get(); rec != end;) {
-            auto* const header = reinterpret_cast<rt_nba_rec*>(rec);
-            visit(header);
-            rec += header->kind->size;
-        }
-    }
+    nba_visit_log(visit);
     for (size_t k = static_cast<size_t>(nba_performed - nba_released_base); k < nba_released.size(); ++k) {
         visit(nba_released[k]->update());
     }
@@ -1021,6 +1056,7 @@ void sim_teardown() {
     g_strobe_queue.clear();
     g_strobe_read = 0;
     deferred_reset();
+    nba_discard_pending();
     rt_nba_reset();
     // A stop time belongs to the run it was armed for.
     g_stop_tick = kNoStopTick;
@@ -1394,6 +1430,7 @@ void event_gc_release_dead(bool (*reached)(void* handle)) {
         for (const NbaWait& wait : waits) {
             if (!nba_waits_elsewhere(wait.waiting, RT_TRIG_EVENT | trig)) {
                 assert(wait.waiting->rooted == 0 && "a record that is still a root waits for a signal too");
+                nba_discard(wait.waiting->update());
                 nba_free(wait.waiting);
             }
         }

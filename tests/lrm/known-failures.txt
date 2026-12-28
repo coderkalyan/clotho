@@ -479,7 +479,6 @@ bug "tasks_and_arguments/ref_nonexistent_fixed" #225 member initializers ignored
 bug "dynamic_arrays/read_invalid_struct_init" #225 member initializers ignored in array elements
 bug "array_assignment_and_arguments/assign_cast_size" #726 $cast to a fixed-size array reports success and stores wrong values
 bug "array_assignment_and_arguments/assign_overlap_queue" #720 an assignment to a queue slice is silently dropped
-bug "array_assignment_and_arguments/assign_nonblocking_converts" #733 `d <= f` from a fixed array crashes, and from a queue empties `d`, and TODO: Whole queue or dynamic array from a literal, a fixed array or another container kind
 bug "array_assignment_and_arguments/return_to_fixed" #725 a return between a fixed-size array and a queue or dynamic array fails
 bug "associative_arrays/alloc_inout_missing" #841 a missing associative element passed as `inout` is created only at the return
 bug "associative_arrays/alloc_ref" #225 member initializers ignored in array elements
@@ -691,23 +690,13 @@ refused "semaphores_and_mailboxes/typeless_mixed_types" #81 typeless mailbox
 refused "semaphores_and_mailboxes/typeless_try_get_mismatch" #81 typeless mailbox
 refused "named_events/nb_trigger_list" TODO: Event control that knows which term woke it and waits on storage that is not a static signal
 refused "named_events/nb_trigger_repeat_none" TODO: Event control that knows which term woke it and waits on storage that is not a static signal
-refused "intra_assignment_timing/block_aggregates" #483 the target is emptied, and TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
 refused "intra_assignment_timing/block_automatic_event" TODO: Event expression reading a subroutine's local or formal
-refused "intra_assignment_timing/block_nonintegral" TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
-refused "intra_assignment_timing/block_pattern_late" TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
-refused "intra_assignment_timing/block_slice_late" TODO: Blocking intra-assignment onto a string, a whole unpacked array or an assignment-pattern lvalue
-refused "intra_assignment_timing/block_stream_late" #503 stream in a legal position
 refused "intra_assignment_timing/legal_with_clocking" TODO: Cycle-delayed drive `cb.sig <= ##n expr`
-refused "intra_assignment_timing/nba_dynamic_aggregates" TODO: String or whole-container target of a timed form
 refused "intra_assignment_timing/nba_handle_early" TODO: Class property target
 refused "intra_assignment_timing/nba_keeps_object" TODO: Class property target
-refused "intra_assignment_timing/nba_nonintegral" TODO: String or whole-container target of a timed form, and TODO: Deferred record with an owned payload or a target that is not a signal
-refused "intra_assignment_timing/nba_repeat_string" TODO: String or whole-container target of a timed form
 refused "intra_assignment_timing/nba_slice_early" TODO: Indexed array-slice target in a timed form
 refused "intra_assignment_timing/repeat_iff" TODO: `iff` on a nonblocking intra-assignment event
 refused "semaphores_and_mailboxes/typeless_event" #81 typeless mailbox
-refused "intra_assignment_timing/nba_string" TODO: String or whole-container target of a timed form
-refused "intra_assignment_timing/nba_struct_string" TODO: String or whole-container target of a timed form
 refused "continuous_assignments/delay_scalar_three" TODO: Rise, fall and turn-off delays
 refused "continuous_assignments/delay_scalar_two" TODO: Rise, fall and turn-off delays
 refused "continuous_assignments/delay_select_concat" TODO: Rise, fall and turn-off delays
@@ -1001,7 +990,6 @@ refused "programs/legal_udp_instance" TODO: User-defined primitives
 refused "programs/port_string_in_reactive" TODO: Port copies of strings, containers and aggregates
 refused "programs/top_level_references" TODO: One signal map across top-level modules
 refused "class_objects/object_kept_by_nonblocking" TODO: Deferred record with an owned payload or a target that is not a signal
-refused "class_objects/object_kept_pending_value" #557 a timed nonblocking assignment to a class handle
 refused "class_inheritance/super_new_initialized_local" #668 a local before `super.new` is refused
 refused "interface_classes/randomize_inline_scope" TODO: Constraint blocks, and TODO: Inline constraints
 refused "interface_classes/randomize_inline_state" TODO: Constraint blocks, and TODO: Inline constraints
