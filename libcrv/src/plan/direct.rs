@@ -10,6 +10,8 @@
 //! gives one that fails a later check. A step takes the place of the draws of its
 //! variables, so the `U` of a plan stays the product over its steps.
 
+use std::collections::BTreeSet;
+
 use smallvec::SmallVec;
 
 use super::{Parts, count_of, holds, index_of, member};
@@ -189,14 +191,9 @@ impl Cuts {
         })
     }
 
-    /// `U`, the number of ways to cut, as a numerator and a denominator:
-    /// `(t + 1) ... (t + n - 1) / (n - 1)!`, which needs no division.
+    /// `U`, the number of ways to cut, as a numerator and a denominator.
     pub(super) fn ways(&self) -> (Weight, Weight) {
-        let cuts = self.parts() as u64 - 1;
-        let total = u128::from(self.total);
-        let times =
-            |first: u128| (1..=cuts).fold(Weight::ONE, |w, i| w.times(first + u128::from(i)));
-        (times(total), times(0))
+        binomial(self.points(), self.parts() as u128 - 1)
     }
 
     /// The number of parts.
@@ -412,9 +409,7 @@ impl Chain {
                 let n = (to - from) as u128;
                 // `M + n - 1`, where `M` is at least 1.
                 let points = (highs[to - 1] - lows[from]) as u128 + n;
-                // `C(M + n - 1, n)` is `M (M + 1) ... (M + n - 1) / n!`.
-                let above = (1..=n).map(|factor| points - n + factor);
-                let above = above.fold(Weight::ONE, Weight::times);
+                let (over, under) = binomial(points, n);
                 let chain = Chain {
                     terms: terms[from..to].to_vec(),
                     union: union.clone(),
@@ -422,7 +417,7 @@ impl Chain {
                     wrap,
                     least: lows[from] as u64,
                     points,
-                    weight: above.divided_by(factorials[to - from]),
+                    weight: over.divided_by(under),
                 };
                 (from, chain)
             });
@@ -477,6 +472,14 @@ impl Chain {
     }
 }
 
+/// `C(points, count)`, the number of ways to choose `count` of the numbers below
+/// `points`, as a numerator and a denominator, which needs no division:
+/// `(points - count + 1) ... points / count!`.
+fn binomial(points: u128, count: u128) -> (Weight, Weight) {
+    let times = |first: u128| (1..=count).fold(Weight::ONE, |w, i| w.times(first + i));
+    (times(points - count), times(0))
+}
+
 /// `base` to the power of `exponent`, or a little more.
 fn power(base: u128, exponent: usize) -> Weight {
     let mut result = Weight::ONE;
@@ -493,6 +496,18 @@ fn power(base: u128, exponent: usize) -> Weight {
 /// (R. Floyd, in J. Bentley, "A sample of brilliance", 1987). `points` is at least
 /// `count`.
 fn choose_sorted(points: u128, count: usize, choose: &mut impl Choose) -> SmallVec<[u128; 32]> {
+    // Inserting into a sorted list moves half of it, which for many numbers costs
+    // far more than a tree does. Both make the same decisions and give the same.
+    if count > 64 {
+        let mut chosen = BTreeSet::new();
+        for next in points - count as u128..points {
+            let drawn = choose.below_wide(next + 1);
+            if !chosen.insert(drawn) {
+                chosen.insert(next);
+            }
+        }
+        return chosen.into_iter().collect();
+    }
     let mut chosen: SmallVec<[u128; 32]> = SmallVec::new();
     for next in points - count as u128..points {
         let drawn = choose.below_wide(next + 1);
