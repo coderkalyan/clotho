@@ -1800,9 +1800,10 @@ void BodyEmitter::lower_stream_get(Index i) {
     const ValueType      to   = value_type_of(mod_.pool, p.op_type.type);
     const uint32_t       pb   = plane_bytes(to.width);
     const auto           buf  = [&] { return entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "stream.get"); };
+    llvm::Value*         null = llvm::ConstantPointerNull::get(b_.getPtrTy());
     llvm::Value*         must = buf();
-    llvm::Value*         may  = buf();
-    llvm::Value*         z    = buf();
+    llvm::Value*         may  = to.four_state ? buf() : null;
+    llvm::Value*         z    = to.four_state ? buf() : null;
     b_.CreateCall(RUNTIME_FN(rt_stream_get),
                   { must_of(p.op_type.op), b_.getInt32(to.width), b_.getInt32(pb), must, may, z });
     const auto load = [&](llvm::Value* at) { return b_.CreateAlignedLoad(int_ty(to.width), at, llvm::Align(1)); };

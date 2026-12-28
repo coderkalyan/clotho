@@ -2197,7 +2197,7 @@ void rt_string_from_packed(rt_string* dst, const uint8_t* val, uint32_t width_bi
 //
 // A stack of bit buffers. rt_stream_begin pushes an empty one, rt_stream_end pops it, and the
 // others work on the top one. A value is its little-endian planes of plane_bytes(width); a
-// 2-state one passes null for `may` and `z`.
+// 2-state one passes null for `may` and `z`, to put it and to read it.
 void     rt_stream_begin(const rt_alloc_site* site);
 void     rt_stream_end(void);
 uint64_t rt_stream_length(void);
