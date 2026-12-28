@@ -1683,10 +1683,9 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 const ir::Index  val = sel != nullptr ? build_driver_slot_value(child_sig, *sel, driven, b, l) : driven;
                 const ir::Signal slot = alloc_driver_slot(child_sig, l, /*strength=*/0x0303, child_is_program);
                 b.assign(b.signal(slot, l), val, l);
-                if (const CallExpression* call = first_mode_read(*expr, nullptr)) {
+                if (const CallExpression* call = collect_expr_reads(*expr, sens)) {
                     refuse_mode_read(*call);
                 }
-                collect_expr_reads(*expr, sens);
                 add_continuous_process(std::move(sens), l, b, child_is_program);
                 continue;
             }
@@ -1713,10 +1712,9 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 const ir::Index val = coerce(lower_expr(*expr, b), *expr->type, ty, b, l);
                 b.assign(dst, val, l);
             }
-            if (const CallExpression* call = first_mode_read(*expr, nullptr)) {
+            if (const CallExpression* call = collect_expr_reads(*expr, sens)) {
                 refuse_mode_read(*call);
             }
-            collect_expr_reads(*expr, sens);
         }
         // A port connection is a continuous copy: evaluate at time zero so the
         // child sees the parent's declaration-initialized value even when the
@@ -1749,8 +1747,8 @@ ir::Index Lowerer::lower_port_output(const AssignmentExpression& a, ir::Index po
 
 // Append the sensitivity of an rvalue expression (each signal it reads, as an
 // any-change wait) to `out`. Mirrors collect_inferred_sensitivity for an
-// expression with no writes.
-void Lowerer::collect_expr_reads(const Expression& expr, std::vector<ir::WaitEvent>& out) {
+// expression with no writes. Returns the first constraint_mode query the walk cannot wake on.
+const CallExpression* Lowerer::collect_expr_reads(const Expression& expr, std::vector<ir::WaitEvent>& out) {
     // A port connection is a continuous copy (LRM 23.3.3), so it follows the
     // continuous-assign sensitivity rule: function-internal reads do not
     // contribute (ImplicitEvent), only the expression's own operands and any
@@ -1764,6 +1762,7 @@ void Lowerer::collect_expr_reads(const Expression& expr, std::vector<ir::WaitEve
         }
         out.push_back(ir::WaitEvent{ .signal = s, .edge = ir::Edge::Any });
     }
+    return c.mode_read;
 }
 
 } // namespace clotho::lower

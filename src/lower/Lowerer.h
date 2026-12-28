@@ -597,17 +597,10 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
 
 CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides);
 
-// Whether `call` reads a constraint block's mode (LRM 18.9): a query of a named block. slang binds
-// constraint_mode as a built-in method or as a system call. The set form reads no mode, and rand_mode
-// is not included (see refuse_mode_read).
-bool reads_constraint_mode(const CallExpression& call);
-
-// The first constraint_mode() call that a process sensitive to `e` (or to `s`) reads: the calls
-// `e` makes, and with `callees` set, the calls in the bodies of the functions they reach
-// (always_comb, 9.2.2.2.1; wait and @, 9.4.2). An `always @*` is sensitive to a function's
-// arguments only (9.4.2.2), so it is walked without `callees`. Null when there is none.
-const CallExpression* first_mode_read(const Expression& e, const MethodOverrides* callees);
-const CallExpression* first_mode_read(const Statement& s, const MethodOverrides* callees);
+// The block a call queries the mode of (LRM 18.9): a query of a named block, which slang binds as a
+// built-in method or as a system call. The set form reads no mode, and rand_mode is not a block's
+// (see refuse_mode_read). Null for any other call.
+const ConstraintBlockSymbol* queried_block(const CallExpression& call);
 
 // Whether an event expression reads state that no wait source of its own covers, so that a
 // process has to wait on it by sampling it (Lowerer::lower_sampled_event_wait): a class
@@ -823,6 +816,9 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
 
     const SigMap&                          sigmap;
     SensitivityMode                        mode;
+    // The first query of a constraint block's mode that a process sensitive to this walk cannot
+    // wake on (see handle(CallExpression)); null when there is none. The caller refuses it.
+    const CallExpression*                  mode_read = nullptr;
     std::vector<ir::Signal>                reads;   // in first-seen order
     ankerl::unordered_dense::set<uint32_t> seen;    // dedup for `reads`
     ankerl::unordered_dense::set<uint32_t> written; // assignment targets / locals
@@ -2063,7 +2059,7 @@ private:
     // block at all and its synthesized bodies are the trivial ones.
     // The bits of one object's body words that hold a mode: one per ordinal, set for an ordinal that is
     // off, so that zeroed storage starts on (rand_mode, LRM 18.8; constraint_mode, LRM 18.9). Only
-    // object_mode and clear_mode_words know the layout.
+    // object_mode and fill_mode_words know the layout.
     struct ModeWords {
         uint32_t field = 0; // the body field of the words
         uint32_t count = 0; // how many words; 0 when the class keeps none
@@ -2161,9 +2157,16 @@ private:
                         ir::Index        ordinal,
                         hir::Builder&    b,
                         ir::SourceLoc    l);
-    // Sets every bit of the object's words to on, which is how a new object starts (LRM 18.8, 18.9).
-    void clear_mode_words(const ModeWords& words, ir::Place body, ir::Ref class_ref, hir::Builder& b, ir::SourceLoc l);
-    ModeBit    static_mode(const slang::ast::ClassPropertySymbol& prop, hir::Builder& b, ir::SourceLoc l);
+    // Sets every mode of the object's words on (`on` is 1) or off (`on` is 0): a new object starts on
+    // (LRM 18.8, 18.9), and a constraint_mode call with no block sets them all (LRM 18.9).
+    void    fill_mode_words(const ModeWords& words,
+                            ir::Place        body,
+                            ir::Ref          class_ref,
+                            ir::Index        on,
+                            hir::Builder&    b,
+                            ir::SourceLoc    l);
+    ModeBit static_mode(const slang::ast::ClassPropertySymbol& prop, hir::Builder& b, ir::SourceLoc l);
+    ModeBit static_mode(const slang::ast::ConstraintBlockSymbol& block, hir::Builder& b, ir::SourceLoc l);
     // The mode of block `block` of the class's chain (LRM 18.9), a static block's in its signal.
     ModeBit constraint_mode_bit(const ClassRand& rd,
                                 size_t           block,
@@ -3305,7 +3308,8 @@ private:
 
     void check_value_port_nets(const PortSymbol& p, const Expression& expr);
 
-    void collect_expr_reads(const Expression& expr, std::vector<ir::WaitEvent>& out);
+    // Returns the first constraint_mode query in `expr` that a process sensitive to it cannot wake on.
+    const CallExpression* collect_expr_reads(const Expression& expr, std::vector<ir::WaitEvent>& out);
 
     ir::Index lower_port_output(const AssignmentExpression& a, ir::Index port_value, hir::Builder& b);
 

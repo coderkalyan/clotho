@@ -120,20 +120,25 @@ Lowerer::ModeBit Lowerer::object_mode(const ModeWords& words,
                     .bit  = b.binary(hir::Inst::Tag::Band, ordinal, b.constant(module_.pool.put_int(u64, 63), l), l) };
 }
 
-// Every bit of the mode words is set for on: a clear bit is an ordinal that is on, so zeroed storage
-// is the state a new object starts in.
-void Lowerer::clear_mode_words(const ModeWords& words,
-                               ir::Place        body,
-                               ir::Ref          class_ref,
-                               hir::Builder&    b,
-                               ir::SourceLoc    l) {
-    const ir::Index none = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l);
+// Sets every mode of `words` on (`on` is 1) or off (`on` is 0), a whole word at a time. A clear bit is
+// on, so an on word is zero, which is the state a new object starts in.
+void Lowerer::fill_mode_words(const ModeWords& words,
+                              ir::Place        body,
+                              ir::Ref          class_ref,
+                              ir::Index        on,
+                              hir::Builder&    b,
+                              ir::SourceLoc    l) {
+    const ir::Ref   u64  = make_int_type(64, false);
+    const ir::Index fill = b.binary(hir::Inst::Tag::Sub,
+                                    b.constant(module_.pool.put_int(u64, 0), l),
+                                    b.binary(hir::Inst::Tag::Bxor, on, b.constant(module_.pool.put_int(u64, 1), l), l),
+                                    l);
     for (uint32_t k = 0; k < words.count; ++k) {
         b.assign(b.elem_select(b.member_select(body, words.field, class_ref, l),
                                b.constant(module_.pool.put_int(make_int_type(32, false), k), l),
                                word_array_type(words.count),
                                l),
-                 none,
+                 fill,
                  l);
     }
 }
@@ -143,6 +148,15 @@ Lowerer::ModeBit Lowerer::static_mode(const slang::ast::ClassPropertySymbol& pro
     const ir::Ref u1 = make_int_type(1, false);
     return ModeBit{ .word = b.signal(static_rand_state(prop, false), l),
                     .type = u1,
+                    .bit  = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l) };
+}
+
+// Where a static constraint block keeps its mode (LRM 18.5.10): its one signal, for every object.
+Lowerer::ModeBit Lowerer::static_mode(const slang::ast::ConstraintBlockSymbol& block,
+                                      hir::Builder&                            b,
+                                      ir::SourceLoc                            l) {
+    return ModeBit{ .word = b.signal(static_constraint_state(block), l),
+                    .type = make_int_type(1, false),
                     .bit  = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l) };
 }
 
@@ -2722,24 +2736,10 @@ void Lowerer::build_randops_body(const slang::ast::ClassType& clt, ir::Ref class
             // position of the block times 2, plus its on bit; ConQuery's is the position.
             const auto con_all = [&] {
                 // A clear bit is on, so an off object word is all ones and an on one is 0.
-                const ir::Index fill =
-                  b.binary(hir::Inst::Tag::Sub, zero, b.binary(hir::Inst::Tag::Bxor, arg, one, l), l);
-                for (uint32_t k = 0; k < rd.block_modes.count; ++k) {
-                    b.assign(b.elem_select(b.member_select(body, rd.block_modes.field, class_ref, l),
-                                           b.constant(module_.pool.put_int(make_int_type(32, false), k), l),
-                                           word_array_type(rd.block_modes.count),
-                                           l),
-                             fill,
-                             l);
-                }
+                fill_mode_words(rd.block_modes, body, class_ref, arg, b, l);
                 for (const RandBlock& rb : rd.blocks) {
                     if (!rb.ordinal) {
-                        set_mode(ModeBit{ .word = b.signal(static_constraint_state(*rb.symbol), l),
-                                          .type = make_int_type(1, false),
-                                          .bit  = zero },
-                                 arg,
-                                 b,
-                                 l);
+                        set_mode(static_mode(*rb.symbol, b, l), arg, b, l);
                     }
                 }
             };
@@ -3141,9 +3141,7 @@ Lowerer::ModeBit Lowerer::constraint_mode_bit(const ClassRand& rd,
                                               ir::SourceLoc    l) {
     const RandBlock& rb = rd.blocks[block];
     if (!rb.ordinal) {
-        return ModeBit{ .word = b.signal(static_constraint_state(*rb.symbol), l),
-                        .type = make_int_type(1, false),
-                        .bit  = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l) };
+        return static_mode(*rb.symbol, b, l);
     }
     return object_mode(rd.block_modes,
                        body,
@@ -3200,9 +3198,7 @@ ir::Index Lowerer::lower_constraint_mode_call(const CallExpression& call, hir::B
     const bool    explicit_receiver = target.kind == ExpressionKind::MemberAccess;
     // The one mode of a static block, read or written where it lives.
     const auto shared = [&]() -> ir::Index {
-        const ModeBit mode{ .word = b.signal(static_constraint_state(*block), l),
-                            .type = make_int_type(1, false),
-                            .bit  = number(0) };
+        const ModeBit mode = static_mode(*block, b, l);
         if (args.size() > 1) {
             set_mode(mode, rand_mode_on(*args[1], b, l), b, l);
             return result(number(0));
