@@ -93,38 +93,11 @@ TEST_CASE("stream a dynamically-sized bit array wider than its fixed target fata
     CHECK(c.out.find("unreachable") == std::string::npos);
 }
 
-// An associative array is no destination of a bit-stream cast (LRM 6.24.3), so none
-// of a stream assignment (11.4.14).
+// An associative array is no destination of a bit-stream cast (LRM 6.24.3), so none of a stream
+// assigned to it (11.4.14). As an operand of a target it has its entries written.
 TEST_CASE("an associative-array stream target is illegal (LRM 11.4.14)") {
-    for (const std::string_view assign : { "a = {>>{32'h1}};", "{>>{a}} = 32'h1;" }) {
-        const LowerResult r = lower_text("module t; int a[int]; initial " + std::string(assign) + " endmodule");
-        clotho::test::check_error(r, ErrorReason::Illegal, "is not a bit-stream type");
-    }
-}
-
-// An associative array is a bit-stream type (LRM 6.24.3), streamed in index order
-// (11.4.14.1), so refusing one is a gap, at the top level or inside an aggregate.
-TEST_CASE("associative-array stream operand is unsupported (LRM 11.4.14.1)") {
-    const auto unsupported = [](std::string_view source) {
-        clotho::test::check_error(lower_text(source), ErrorReason::Unsupported, "associative-array");
-    };
-    SUBCASE("top-level operand") {
-        unsupported(R"(
-            module t;
-                int a[string]; longint v;
-                initial v = { >> { a }};
-            endmodule
-        )");
-    }
-    SUBCASE("aggregate member") {
-        unsupported(R"(
-            typedef struct { int a[string]; byte b; } bad_t;
-            module t;
-                bad_t x; longint v;
-                initial v = { >> { x }};
-            endmodule
-        )");
-    }
+    const LowerResult r = lower_text("module t; int a[int]; initial a = {>>{32'h1}}; endmodule");
+    clotho::test::check_error(r, ErrorReason::Illegal, "is not a bit-stream type");
 }
 
 namespace {
@@ -210,6 +183,107 @@ TEST_CASE("bits left over that do not fill an element are a fatal error at run t
     )");
     CHECK(c.err.find("do not fill whole elements (LRM 11.4.14.4)") != std::string::npos);
     CHECK(c.out.find("unreachable") == std::string::npos);
+}
+
+TEST_CASE("a `with` range that is negative or unknown is a fatal error (LRM 11.4.14.4)") {
+    for (const std::string_view statement : {
+           "{>>{a with [0 +: n]}} = 16'h1234;",
+           "x = {>>{a with [0 +: n]}};",
+           "{>>{a with [n : 1]}} = 16'h1234;",
+         }) {
+        for (const std::string_view n : { "-1", "'x" }) {
+            if (n == "-1" && statement.starts_with("{>>{a with [n")) {
+                continue; // an element before the first, and a legal range
+            }
+            CAPTURE(statement);
+            CAPTURE(n);
+            const Captured c = run_capture_err("module t; byte a[]; logic [15:0] x; integer n = " + std::string(n) +
+                                               "; initial begin " + std::string(statement) +
+                                               " $display(\"unreachable\"); end endmodule");
+            CHECK(c.err.find("range of a streaming `with` is negative or unknown (LRM 11.4.14.4)") !=
+                  std::string::npos);
+            CHECK(c.out.find("unreachable") == std::string::npos);
+        }
+    }
+}
+
+// The elements inside the array are written, the bits of the others are used up, and the run
+// goes on.
+TEST_CASE("a `with` range partly outside a fixed-size array is an error (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte a [0:1], z;
+            int i = 1;
+            initial begin
+                {>>{a with [i +: 2], z}} = 24'h112233;
+                $display("%h %h %h", a[0], a[1], z);
+            end
+        endmodule
+    )");
+    CHECK(c.err.find("partly outside the array") != std::string::npos);
+    CHECK(c.out.find("00 11 33") != std::string::npos);
+}
+
+TEST_CASE("a source with no length its `with` range asks for is a fatal error (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte q [$] = '{8'h01, 8'h05};
+            byte len = 9, data [$];
+            initial begin
+                {<<byte{len, data with [0 +: len]}} = q;
+                $display("unreachable");
+            end
+            final $display("len %0d, %0d bytes", len, data.size());
+        endmodule
+    )");
+    CHECK(c.err.find("no number of bits of the streaming assignment source") != std::string::npos);
+    CHECK(c.out.find("unreachable") == std::string::npos);
+    CHECK(c.out.find("len 9, 0 bytes") != std::string::npos);
+}
+
+// The range is evaluated on trial values of the operands before it, which wake nothing and are
+// gone when the statement ends: the variable changes once, when the update is due.
+TEST_CASE("the values a `with` range reads early do not show (LRM 11.4.14.4, 10.4.2)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte n = 1, a [0:3];
+            int  wakes = 0;
+            function automatic int count(); return n; endfunction
+            always @(n) wakes++;
+            initial begin
+                #1 {>>{n, a with [0 +: count()]}} <= 24'h021122;
+                $display("before %0d", n);
+                #0 $display("still %0d, %0d wakes", n, wakes);
+                #1 $display("after %0d %h %h, %0d wakes", n, a[0], a[1], wakes);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "before 1\nstill 1, 0 wakes\nafter 2 11 22, 1 wakes\n");
+}
+
+// The same through another handle to the object, whose member is not named in the range.
+TEST_CASE("a `with` range reads a member that the statement writes through another handle (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            class P;
+                byte len, data [];
+                function void unpack(P header, byte src []);
+                    {>>{header.len, data with [0 +: len]}} = src;
+                endfunction
+            endclass
+            P    p = new, other = new;
+            byte src [];
+            initial begin
+                src = '{8'h02, 8'h11, 8'h22};
+                p.unpack(p, src);
+                $display("same %0d: %0d", p.len, p.data.size());
+                p.len = 1;
+                p.unpack(other, src);
+                $display("other %0d %0d: %h", other.len, p.len, p.data[0]);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "same 2: 2\nother 2 1: 11\n");
 }
 
 TEST_CASE("stream reversal code shapes: bitreverse, bswap, and terms for other slice sizes") {

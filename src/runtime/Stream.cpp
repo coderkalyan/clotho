@@ -33,6 +33,10 @@ struct BitStream {
     uint64_t* words[planes];
     uint64_t  capacity; // words per plane
     uint64_t  bits;
+    // With a `slice`, what is read is the first `shown` bits with the reversal of `slice`-bit
+    // blocks undone; without one it is the contents (rt_stream_view).
+    uint64_t  shown;
+    uint32_t  slice;
 };
 
 struct Stack {
@@ -99,6 +103,34 @@ uint64_t read_word(const BitStream& s, uint32_t p, uint64_t pos, uint32_t n) {
     return v >> (64 - n);
 }
 
+// read_word through the view: with a slice, the blocks are cut from the first bit, so that a
+// short one is the last, and their order is reversed (LRM 11.4.14.3).
+uint64_t view_word(const BitStream& s, uint32_t p, uint64_t pos, uint32_t n) {
+    if (s.slice == 0) {
+        return read_word(s, p, pos, n);
+    }
+    uint64_t v = 0;
+    while (n != 0) {
+        uint32_t take  = n;
+        uint64_t chunk = 0;
+        if (pos < s.shown) {
+            // Only the first block of the view can be short, so the number of bits left tells the
+            // block, and how far into it `pos` is.
+            const uint64_t left  = s.shown - pos;
+            const uint64_t block = (left - 1) / s.slice;
+            const uint64_t end   = (block + 1) * s.slice < s.shown ? (block + 1) * s.slice : s.shown;
+            const uint64_t size  = end - block * s.slice;
+            const uint64_t rest  = left - block * s.slice;
+            take                 = rest < n ? static_cast<uint32_t>(rest) : n;
+            chunk                = read_word(s, p, block * s.slice + (size - rest), take);
+        }
+        v = take == 64 ? chunk : v << take | chunk;
+        pos += take;
+        n -= take;
+    }
+    return v;
+}
+
 // Appends bits [from, to) of `src` to `dst`, which has room for them.
 void append_range(BitStream& dst, const BitStream& src, uint64_t from, uint64_t to) {
     for (uint64_t pos = from; pos < to;) {
@@ -132,7 +164,10 @@ extern "C" void rt_stream_begin(const rt_alloc_site* site) {
         stack.streams  = grown;
         stack.capacity = capacity;
     }
-    stack.streams[stack.depth++].bits = 0;
+    BitStream& pushed = stack.streams[stack.depth++];
+    pushed.bits       = 0;
+    pushed.shown      = 0;
+    pushed.slice      = 0;
 }
 
 extern "C" void rt_stream_end(void) {
@@ -179,6 +214,7 @@ void take_spare() {
     const BitStream unordered = s;
     s                         = spare;
     spare                     = unordered;
+    s.slice                   = 0;
 }
 
 } // namespace
@@ -197,32 +233,33 @@ extern "C" void rt_stream_reorder(uint32_t slice, const rt_alloc_site* site) {
     take_spare();
 }
 
-// Undoes rt_stream_reorder: the blocks are cut from the first bit, so that a short one is
-// the last, and their order is reversed (LRM 11.4.14.3).
-extern "C" void rt_stream_unreorder(uint32_t slice, const rt_alloc_site* site) {
-    const BitStream& s = top();
-    spare.bits         = 0;
-    reserve(spare, s.bits, site);
-    for (uint64_t block = (s.bits + slice - 1) / slice; block-- != 0;) {
-        const uint64_t start = block * slice;
-        append_range(spare, s, start, start + slice < s.bits ? start + slice : s.bits);
-    }
-    take_spare();
+extern "C" void rt_stream_view(uint64_t bits, uint32_t slice) {
+    top().shown = bits;
+    top().slice = slice;
 }
 
-// Keeps the first `bits` bits of the stream.
-extern "C" void rt_stream_trim(uint32_t bits) {
+extern "C" void rt_stream_settle(const rt_alloc_site* site) {
     BitStream& s = top();
-    if (bits >= s.bits) {
-        return;
-    }
-    s.bits = bits;
-    // read_word takes the bits of the last word past the end to be zero.
-    if (bits % 64 != 0) {
-        for (uint32_t p = 0; p < planes; ++p) {
-            s.words[p][bits / 64] &= ~uint64_t{ 0 } << (64 - bits % 64);
+    if (s.shown < s.bits) {
+        s.bits = s.shown;
+        // read_word takes the bits of the last word past the end to be zero.
+        if (s.bits % 64 != 0) {
+            for (uint32_t p = 0; p < planes; ++p) {
+                s.words[p][s.bits / 64] &= ~uint64_t{ 0 } << (64 - s.bits % 64);
+            }
         }
     }
+    if (s.slice != 0) {
+        spare.bits = 0;
+        reserve(spare, s.bits, site);
+        for (uint64_t block = (s.bits + s.slice - 1) / s.slice; block-- != 0;) {
+            const uint64_t start = block * s.slice;
+            append_range(spare, s, start, start + s.slice < s.bits ? start + s.slice : s.bits);
+        }
+        take_spare();
+    }
+    top().slice = 0;
+    top().shown = top().bits;
 }
 
 extern "C" void rt_stream_join(const rt_alloc_site* site) {
@@ -245,7 +282,7 @@ extern "C" void rt_stream_get(uint64_t pos, uint32_t width, uint32_t bytes, uint
         const uint32_t n  = rest % 64 != 0 ? rest % 64 : 64;
         const uint32_t lo = rest - n;
         for (uint32_t p = 0; p < planes; ++p) {
-            const uint64_t word = read_word(s, p, pos + (width - rest), n);
+            const uint64_t word = view_word(s, p, pos + (width - rest), n);
             std::memcpy(out[p] + lo / 8, &word, (n + 7) / 8);
         }
         rest = lo;

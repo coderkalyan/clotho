@@ -5539,7 +5539,7 @@ private:
 
     bool is_agg_bitstream_operand(const Expression& e) const;
 
-    ir::Index serialize_agg_lvalue(ir::Place lv, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
+    ir::Index serialize_place(ir::Place lv, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_streaming_concat(const StreamingConcatenationExpression& sc,
                                      ir::Ref                                 target_ty,
@@ -5555,30 +5555,72 @@ private:
     // A stream up to this wide is built with integer operations instead.
     static constexpr uint64_t kMaxInlineStreamBits = 1024;
 
-    // One operand, evaluated: a packed or string value, the place of an unpacked
-    // aggregate or container, or the parts of a nested stream with its slice size.
-    struct StreamPart {
-        ir::Index                value = ir::kNoIndex;
-        std::optional<ir::Place> place{};
-        ir::Ref                  ty = ir::Ref::Invalid;
-        std::vector<StreamPart>  nested{};
-        uint32_t                 slice = 0;
+    // The bits a type or a stream takes in a stream that do not depend on the run (LRM
+    // 11.4.14.1), and what adds to them when it runs.
+    struct StreamShape {
+        uint64_t bits    = 0;
+        bool     grows   = false; // holds a string, queue or dynamic array
+        bool     entries = false; // holds an associative array
+        bool     counted = false; // has a `with` range whose size is computed
+
+        bool fixed() const { return !grows && !entries && !counted; }
     };
 
-    uint32_t stream_granule_width(const ir::Type& ct);
+    StreamShape stream_shape(const slang::ast::Type& t);
+    StreamShape stream_shape(const StreamingConcatenationExpression& sc);
+
+    static bool is_four_state_stream(const StreamingConcatenationExpression& sc);
+
+    // The first member of an unpacked union, the one a stream takes (LRM 11.4.14.1).
+    static const slang::ast::Type& first_union_member(const slang::ast::Type& ct);
+
+    ir::Place union_stream_bits(ir::Place lv, const slang::ast::Type& ct, hir::Builder& b, ir::SourceLoc l);
+
+    // The elements a `with` range names (LRM 11.4.14.4), evaluated. `first` is the index of the
+    // first in stream order, a signed number that may lie outside the array, and `count` their
+    // number, a 64-bit value. `bad` holds where that is negative or unknown, and `count` is 0.
+    struct StreamRange {
+        ir::Index first;
+        ir::Index count;
+        ir::Index bad;
+        bool      down;
+    };
+
+    StreamRange lower_stream_range(const Expression& range, ir::Place array, hir::Builder& b);
+
+    // The size of a `with` range that is known without running it.
+    std::optional<uint64_t> const_stream_range(const Expression& range);
+
+    ir::Place stream_range_elem(ir::Place     array,
+                                ir::Ref       array_ty,
+                                ir::Index     first,
+                                ir::Index     offset,
+                                bool          down,
+                                hir::Builder& b,
+                                ir::SourceLoc l);
+
+    // One operand, evaluated: a packed or string value, the place of an unpacked aggregate or
+    // container or of an array and the range of it, or the parts of a nested stream with its
+    // slice size.
+    struct StreamPart {
+        ir::Index                  value = ir::kNoIndex;
+        std::optional<ir::Place>   place{};
+        const slang::ast::Type*    type = nullptr;
+        std::optional<StreamRange> range{};
+        std::vector<StreamPart>    nested{};
+        uint32_t                   slice = 0;
+    };
 
     std::vector<StreamPart> stream_parts(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l);
 
+    StreamPart stream_source_part(const Expression& e, hir::Builder& b);
+
     void put_stream_parts(std::span<const StreamPart> parts, uint32_t slice, hir::Builder& b, ir::SourceLoc l);
 
-    void put_stream_place(ir::Place lv, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
+    void put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
 
     // Leaves the stream of `sc` on top of the buffers; the caller ends it.
     void build_stream(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l);
-
-    ir::Index stream_count(uint32_t g, hir::Builder& b, ir::SourceLoc l);
-
-    ir::Index stream_piece(ir::Index index, uint32_t g, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
 
     // Loop over 0 to `count` - 1, a 64-bit value, calling `body(index)` in the body region.
     template<typename Body>
@@ -5657,6 +5699,38 @@ private:
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
     }
 
+    // Loop over the entries of the associative array `arr` of type `ty` in index order, calling
+    // `body(elem_lvalue)` in the body region, which keeps the entries there are.
+    template<typename Body>
+    void emit_entry_loop(ir::Place arr, ir::Ref ty, hir::Builder& b, ir::SourceLoc l, Body body) {
+        using Step             = hir::Builder::AssocStep;
+        const ir::Type  t      = std::get<ir::Type>(module_.pool.get(ty));
+        const ir::Ref   bit1   = make_int_type(1, false);
+        const ir::Ref   key_ty = t.right != 0 ? make_int_type(64, false) : static_cast<ir::Ref>(t.fields_id);
+        const TempCell  key    = make_temp_cell(key_ty, "entry_key");
+        const TempCell  more   = make_temp_cell(bit1, "entry_more");
+        const auto      step   = [&](Step which) {
+            const ir::Place slot = more.lv(b, l);
+            b.assign(slot, b.convert(b.assoc_traverse(arr, key.lv(b, l), which, ty, l), bit1, false, l), l);
+        };
+        step(Step::First);
+
+        b.open_region();
+        const ir::Index      pred = b.load(more.lv(b, l), l);
+        const ir::ExtraSlice cond = b.close_region();
+
+        b.open_region();
+        body(b.assoc_select(arr, read(key.lv(b, l), key_ty, b, l), ty, l));
+        const ir::ExtraSlice body_r = b.close_region();
+
+        b.open_region();
+        step(Step::Next);
+        const ir::ExtraSlice step_r = b.close_region();
+
+        b.loop(cond, pred, body_r, step_r, /*bottom_test=*/false, l);
+    }
+
+
     // Loop over the bytes of a string value, calling `body(byte)` with an 8-bit
     // value inside the body region (LRM 11.4.14: a string contributes 8*len bits,
     // byte 0 first).
@@ -5697,28 +5771,84 @@ private:
 
     ir::Index stream_to_string(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l);
 
-    void stream_fill_queue(ir::Place                               dst,
-                           const StreamingConcatenationExpression& sc,
-                           ir::Ref                                 qty,
-                           hir::Builder&                           b,
-                           ir::SourceLoc                           l);
+    // Runs `then` where `cond` holds.
+    template<typename Then>
+    void emit_when(ir::Index cond, hir::Builder& b, ir::SourceLoc l, Then then, bool unlikely = false) {
+        b.open_region();
+        then();
+        const ir::ExtraSlice then_r = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice else_r = b.close_region();
+        b.cond(cond, then_r, else_r, l, unlikely);
+    }
 
-    void stream_fill_dynarr(ir::Place                               dst,
-                            const StreamingConcatenationExpression& sc,
-                            ir::Ref                                 aty,
-                            hir::Builder&                           b,
-                            ir::SourceLoc                           l);
-
-    void fail_stream_if(ir::Index                               bad,
-                        std::string_view                        message,
-                        const StreamingConcatenationExpression& sc,
-                        hir::Builder&                           b,
-                        ir::SourceLoc                           l);
+    void fail_stream_if(ir::Index          bad,
+                        std::string_view   message,
+                        slang::SourceRange at,
+                        hir::Builder&      b,
+                        ir::SourceLoc      l);
 
     ir::Index stream_to_fixed(const StreamingConcatenationExpression& sc,
                               ir::Ref                                 target_ty,
                               hir::Builder&                           b,
                               ir::SourceLoc                           l);
+
+    void check_stream_width(const StreamingConcatenationExpression& sc,
+                            uint64_t                                target_bits,
+                            hir::Builder&                           b,
+                            ir::SourceLoc                           l);
+
+    // -- Taking the bits of a stream (StreamUnpack.cpp) --
+
+    // Where the bits of a stream are taken from, first to last. A stream of fixed width into
+    // targets of fixed size can be one value, `value`, with the bits below `pos` left. Any other
+    // is on top of the buffers: `cursor` holds the position of the next bit, and `rest` how many
+    // bits the next string, queue or dynamic array takes, which are all that nothing else takes
+    // (LRM 11.4.14.4).
+    struct StreamSource {
+        ir::Index value = ir::kNoIndex;
+        uint64_t  pos   = 0;
+        TempCell  cursor{};
+        TempCell  rest{};
+        // The bits are written to be read back, and taken away again (try_stream_items).
+        bool trial = false;
+
+        bool in_buffer() const { return value == ir::kNoIndex; }
+    };
+
+    // The numbers of bits a type that grows can take beyond the fixed ones: none, or `extra` and
+    // any number of whole units.
+    struct StreamGrowth {
+        uint64_t extra = 0;
+        uint64_t unit  = 0;
+    };
+
+    StreamGrowth stream_growth(const slang::ast::Type& t);
+
+    ir::Index next_stream_bits(StreamSource& src, uint32_t width, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
+
+    void fill_from_stream(ir::Place               lv,
+                          ir::Ref                 ty,
+                          const slang::ast::Type& t,
+                          StreamSource&           src,
+                          hir::Builder&           b,
+                          ir::SourceLoc           l,
+                          WriteWhen               when = {});
+
+    void fill_growing(ir::Place               lv,
+                      ir::Ref                 ty,
+                      const slang::ast::Type& t,
+                      StreamSource&           src,
+                      hir::Builder&           b,
+                      ir::SourceLoc           l);
+
+    void store_stream(ir::Place                               lv,
+                      ir::Ref                                 ty,
+                      const slang::ast::Type&                 t,
+                      const StreamingConcatenationExpression& sc,
+                      hir::Builder&                           b,
+                      ir::SourceLoc                           l,
+                      WriteWhen                               when = {});
 
     // -- Streaming concatenation as an assignment target: unpack (LRM 11.4.14.3) --
     //
@@ -5726,52 +5856,79 @@ private:
     // returns before convertAssignment for a streaming target), so the source keeps
     // its own width: bits are consumed from its LEFT and any low bits the
     // destinations do not cover are discarded.
-    //
-    // A source of fixed width into fixed-size targets is one value, shifted apart.
-    // StreamUnpack is what is unconsumed of it: `pos` is one past the highest bit not
-    // yet taken, counting from the trimmed source's LSB, so a destination of width w
-    // takes [pos-1 : pos-w]. Anything else is read from a stream buffer, `cursor`
-    // holding the position of the next bit.
-    struct StreamUnpack {
-        ir::Index src{};
-        uint32_t  pos = 0;
+
+    // One operand of the target, bound. `range` names the elements it takes of the array
+    // `target` is, by a `with` or as a slice with a computed position.
+    struct StreamItem {
+        AssignTarget            target;
+        const slang::ast::Type* type  = nullptr;
+        const Expression*       range = nullptr;
+        // An element outside the array is an error (LRM 11.4.14.4), as it is not for a slice.
+        bool        checked = false;
+        StreamShape shape{}; // of one element of a range
+        // The range of a later operand may read it (LRM 11.4.14.4).
+        bool read_early = false;
+        // What the statement computes: the bits of associative arrays, and the range.
+        std::optional<ir::Index> entry_bits{};
+        TempCell                 first{};
+        TempCell                 count{};
+        std::optional<uint64_t>  const_count{};
+        bool                     down = false;
     };
 
-    ir::Index take_stream_bits(StreamUnpack& u, uint32_t w, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
+    // The result of placing the operands of a target one after another: how many bits they take
+    // without `share`, those of the first that grows, and whether every range is a legal one.
+    struct StreamLayout {
+        TempCell need;
+        TempCell share;
+        TempCell legal;
+        size_t   grower; // the first operand that grows, or how many operands there are
+    };
 
-    std::optional<uint32_t> first_dynamic_dest_granule(const StreamingConcatenationExpression& sc);
+    std::vector<StreamItem> bind_stream_items(const StreamingConcatenationExpression& sc, hir::Builder& b);
 
-    void bind_stream_targets(const StreamingConcatenationExpression& sc,
-                             std::vector<AssignTarget>&              targets,
-                             hir::Builder&                           b);
+    bool range_may_read(const Expression& range, const Expression& operand);
 
-    void unpack_stream_dest(const AssignTarget& target,
-                            StreamUnpack&       u,
-                            hir::Builder&       b,
-                            ir::SourceLoc       l,
-                            WriteWhen           when = {});
+    void add_entry_bits(ir::Place               lv,
+                        ir::Ref                 ty,
+                        const slang::ast::Type& t,
+                        const TempCell&         sum,
+                        hir::Builder&           b,
+                        ir::SourceLoc           l);
 
-    void unpack_stream_agg(ir::Place     lv,
-                           ir::Ref       ty,
-                           StreamUnpack& u,
+    void lower_item_range(StreamItem& item, hir::Builder& b, ir::SourceLoc l, ir::Index* bad);
+
+    void place_stream_items(std::span<StreamItem> items,
+                            size_t                from,
+                            const StreamLayout&   layout,
+                            StreamSource&         src,
+                            hir::Builder&         b,
+                            ir::SourceLoc         l);
+
+    void try_stream_items(std::span<StreamItem> items,
+                          const StreamLayout&   layout,
+                          hir::Builder&         b,
+                          ir::SourceLoc         l);
+
+    void store_stream_item(StreamItem&   item,
+                           StreamSource& src,
                            hir::Builder& b,
                            ir::SourceLoc l,
-                           WriteWhen     when = {});
+                           WriteWhen     when);
 
-    ir::Index read_stream(const TempCell& cursor, uint32_t width, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
+    void store_stream_range(StreamItem&   item,
+                            StreamSource& src,
+                            hir::Builder& b,
+                            ir::SourceLoc l,
+                            WriteWhen     when);
 
-    void read_stream_place(ir::Place       lv,
-                           ir::Ref         ty,
-                           const TempCell& cursor,
-                           hir::Builder&   b,
-                           ir::SourceLoc   l,
-                           WriteWhen       when);
-
-    void read_stream_dynamic(const AssignTarget& target,
-                             ir::Index           count,
-                             const TempCell&     cursor,
-                             hir::Builder&       b,
-                             ir::SourceLoc       l);
+    void store_stream_items(std::vector<StreamItem>&                items,
+                            const StreamingConcatenationExpression& sc,
+                            const StreamShape&                      given,
+                            const std::optional<StreamGrowth>&      growth,
+                            hir::Builder&                           b,
+                            ir::SourceLoc                           l,
+                            WriteWhen                               when);
 
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,

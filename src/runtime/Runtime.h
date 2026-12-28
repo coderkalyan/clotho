@@ -2208,8 +2208,10 @@ void     rt_stream_put(const uint8_t*       must,
                        const rt_alloc_site* site);
 void     rt_stream_put_string(const rt_string* str, const rt_alloc_site* site);
 void     rt_stream_reorder(uint32_t slice, const rt_alloc_site* site);
-void     rt_stream_unreorder(uint32_t slice, const rt_alloc_site* site);
-void     rt_stream_trim(uint32_t bits);
+// What rt_stream_get reads from then on: the first `bits` bits, with the reversal of `slice`-bit
+// blocks undone unless it is 0. rt_stream_settle makes that the contents.
+void rt_stream_view(uint64_t bits, uint32_t slice);
+void rt_stream_settle(const rt_alloc_site* site);
 // Appends the top buffer to the one below it, and pops it.
 void rt_stream_join(const rt_alloc_site* site);
 void rt_stream_get(uint64_t pos, uint32_t width, uint32_t bytes, uint8_t* must, uint8_t* may, uint8_t* z);

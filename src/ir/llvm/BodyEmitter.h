@@ -2333,9 +2333,14 @@ private:
     // The function or task (in_subroutine).
     const Function* cur_fn_         = nullptr;
     uint32_t        cur_proc_scope_ = Process::no_scope;
-    // Set while lowering a PreInit process: its stores apply variable declaration
-    // initializers and must generate no events, so wait-queue servicing is skipped.
+    // Set while lowering a PreInit process, whose stores apply variable declaration
+    // initializers, and between the markers of a trial: they must generate no events, so
+    // wait-queue servicing is skipped.
     bool silent_stores_ = false;
+    // Between the two markers of a trial (stream_step), whose stores are silent too, and what
+    // silent_stores_ is outside it.
+    bool in_trial_      = false;
+    bool silent_before_ = false;
     bool runs_once_     = false;
     // LRM 24.3.
     bool in_program_body_ = false;

@@ -308,18 +308,23 @@ Index BasicBuilder<I>::stream_reorder(uint32_t slice, SourceLoc loc) {
 }
 
 template<class I>
-Index BasicBuilder<I>::stream_unreorder(uint32_t slice, SourceLoc loc) {
-    assert(slice > 0);
-    return emit({ Tag::StreamOp,
-                  InstPayload{ .imm = stream_step::unreorder |
-                                      (std::min(slice, stream_step::max_value) << stream_step::kind_bits) } },
-                loc);
+Index BasicBuilder<I>::stream_view(Index length, uint32_t slice, SourceLoc loc) {
+    return emit({ Tag::StreamView, InstPayload{ .op_imm = { length, slice } } }, loc);
 }
 
 template<class I>
-Index BasicBuilder<I>::stream_trim(uint32_t bits, SourceLoc loc) {
-    assert(bits <= stream_step::max_value);
-    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::trim | (bits << stream_step::kind_bits) } }, loc);
+Index BasicBuilder<I>::stream_settle(SourceLoc loc) {
+    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::settle } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_trial_begin(SourceLoc loc) {
+    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::trial_begin } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_trial_end(SourceLoc loc) {
+    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::trial_end } }, loc);
 }
 
 template<class I>

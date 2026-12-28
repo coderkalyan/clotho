@@ -971,6 +971,7 @@ add_library(clotho STATIC
   src/lower/Sort.cpp
   src/lower/Statements.cpp
   src/lower/Streams.cpp
+  src/lower/StreamUnpack.cpp
   src/lower/Subroutines.cpp
   src/lower/SvaMonitor.cpp
   src/lower/SystemTasks.cpp

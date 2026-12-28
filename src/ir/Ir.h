@@ -2093,8 +2093,9 @@ inline constexpr uint32_t begin     = 0;
 inline constexpr uint32_t end       = 1;
 inline constexpr uint32_t join      = 2;
 inline constexpr uint32_t reorder   = 3; // reverse blocks cut from the last bit (LRM 11.4.14.2)
-inline constexpr uint32_t unreorder = 4; // the same from the first bit, which undoes it (11.4.14.3)
-inline constexpr uint32_t trim      = 5; // keep the first bits
+inline constexpr uint32_t settle      = 4; // make what a stream_view shows the contents
+inline constexpr uint32_t trial_begin = 5; // stores until trial_end tell no waiter
+inline constexpr uint32_t trial_end   = 6;
 inline constexpr uint32_t kind_bits = 3;
 inline constexpr uint32_t max_value = (1u << (32 - kind_bits)) - 1;
 } // namespace stream_step

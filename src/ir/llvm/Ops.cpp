@@ -1665,26 +1665,36 @@ llvm::Value* BodyEmitter::reverse_blocks(llvm::Value* v, uint32_t w, uint32_t sl
 }
 
 void BodyEmitter::lower_stream_op(Index i) {
-    const uint32_t imm   = ir_->payload(i).imm;
-    const uint32_t kind  = imm & ((1u << stream_step::kind_bits) - 1);
-    llvm::Value*   value = b_.getInt32(imm >> stream_step::kind_bits);
-    if (kind == stream_step::end) {
-        b_.CreateCall(RUNTIME_FN(rt_stream_end), {});
-        return;
-    }
-    if (kind == stream_step::trim) {
-        b_.CreateCall(RUNTIME_FN(rt_stream_trim), { value });
-        return;
-    }
-    llvm::Value* site = alloc_site_global(loc_text(i), "stream");
-    if (kind == stream_step::begin) {
-        b_.CreateCall(RUNTIME_FN(rt_stream_begin), { site });
-    } else if (kind == stream_step::join) {
-        b_.CreateCall(RUNTIME_FN(rt_stream_join), { site });
-    } else if (kind == stream_step::reorder) {
-        b_.CreateCall(RUNTIME_FN(rt_stream_reorder), { value, site });
-    } else {
-        b_.CreateCall(RUNTIME_FN(rt_stream_unreorder), { value, site });
+    const uint32_t imm  = ir_->payload(i).imm;
+    const auto     site = [&] { return alloc_site_global(loc_text(i), "stream"); };
+    switch (imm & ((1u << stream_step::kind_bits) - 1)) {
+        case stream_step::begin:
+            b_.CreateCall(RUNTIME_FN(rt_stream_begin), { site() });
+            return;
+        case stream_step::end:
+            b_.CreateCall(RUNTIME_FN(rt_stream_end), {});
+            return;
+        case stream_step::join:
+            b_.CreateCall(RUNTIME_FN(rt_stream_join), { site() });
+            return;
+        case stream_step::reorder:
+            b_.CreateCall(RUNTIME_FN(rt_stream_reorder), { b_.getInt32(imm >> stream_step::kind_bits), site() });
+            return;
+        case stream_step::settle:
+            b_.CreateCall(RUNTIME_FN(rt_stream_settle), { site() });
+            return;
+        case stream_step::trial_begin:
+            assert(!in_trial_ && "a trial holds no other");
+            in_trial_      = true;
+            silent_before_ = std::exchange(silent_stores_, true);
+            return;
+        case stream_step::trial_end:
+            assert(in_trial_);
+            in_trial_      = false;
+            silent_stores_ = silent_before_;
+            return;
+        default:
+            internal_error("internal: unknown stream step");
     }
 }
 

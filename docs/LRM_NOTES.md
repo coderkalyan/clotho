@@ -1667,7 +1667,8 @@ Ruled by the LRM judges (Inferred).
   011101.
 - A stream may be used wherever a value is assigned to an object of known type: ports, by-value
   arguments, `return`, assignment-pattern members and typed parameters. It is an error as an arm of
-  `?:`, as a `ref` or `inout` connection and where no type is stated, as in `$display`. 11.4.14
+  `?:`, as a `ref` argument, as the connection of a `ref` or `inout` port and where no type is
+  stated, as in `$display`. 11.4.14
   makes it "an error to use a streaming_concatenation as an operand in an expression without first
   casting it". Against it, 11.4.14 speaks of an "assignment", not of the wider assignment-like
   context.
@@ -4775,3 +4776,59 @@ output arguments at the call.
 Ruled by the LRM judges (Inferred).
 
 Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tests: `tests/task_test.cpp` ("copy-out: ...").
+
+## 270. How unpack sizes its operands (11.4.14, 11.4.14.3, 11.4.14.4, 6.24.3)
+
+```
+{<<byte{len, payload with [0 +: len], crc}} = q;  // C1 22 11 02 EE: len 2, payload 11 22, crc C1
+{>>{b, n, a with [0 +: n]}} = 32'h05060107;       // b 05 06, n 1, a 07
+{>>{n, a with [0 +: n]}} <= 24'h021122;           // the new n, 2
+{>>{h, p}} = 32'h01020304;                        // byte h, shortint p[$]: an error
+```
+
+- **`<<` with a count from the stream itself.** The stream is the longest prefix of the source that
+  the operands, unpacked from it, fill exactly. `EE` above is not used. 11.4.14.3 takes the bits
+  "from its left (most significant) end", and the longest prefix is what recovers a packed value.
+  With an operand that grows, the whole source is the stream. Against it, the LRM describes no
+  search. A source with no such prefix is a run-time error.
+- **An operand with a range is not greedy**, before or after one without a range, since 11.4.14.4
+  has the range "explicitly specify the extent". Where a range after the greedy operand depends on
+  its size, the largest size that fits is taken. Against it, the array is still the first
+  dynamically sized item.
+- **A range sees what the statement has unpacked before it**, also under `<=`, where the variable
+  still has its old value. 11.4.14.4 makes no exception. Against it, 4.9.4 uses "the values in
+  effect" when the update is scheduled.
+- **An empty range is legal** and changes nothing: `[0 +: n]` and `[0 : n-1]` with `n` 0. A
+  negative or unknown one is a run-time error. Against it, zero is not one of the "positive values"
+  11.4.14.4 asks for, but its own ranges start at 0.
+- **A range partly outside a fixed-size array takes all its bits.** Those of the elements that are
+  not there are dropped, the others are written, and it is a run-time error. Against it, "only the
+  range that lies within the array is unpacked" can mean that the range is cut first.
+- **Bits left over that do not fill an element of the greedy operand are an error**, at compile time
+  where the types give the sizes, and nothing is assigned. The operand is to "accept all the
+  available data", and 6.24.3 has the same case as an error for a cast. Against it, the example
+  `100'b11111` drops surplus bits, but all its targets have a fixed size. An assignment to one
+  variable, `p = {>>{24'h010203}}`, is widened with zeros instead (11.4.14).
+- **A dynamic array of elements that grow gets one element**, or none for an empty stream, and that
+  element takes everything: `byte q[$][$]` gets one queue. Its size is "the smallest number of
+  elements" that can hold the data. Against it, "any remaining dynamically sized items are left
+  empty" can include the inner queue.
+- **A stream assigned to a struct with a dynamic member** sizes the first one to hold the stream and
+  adds zeros at the right end, even if they land in a later member. Against it, 11.4.14 speaks of a
+  variable with a "number of elements".
+- **An associative array as an operand** has its present entries written in index order, is never
+  greedy, and gets no new entry. `aa = {>>{v}}` is an error. Against it, 6.24.3 lists it among the
+  dynamically sized arrays, but its keys cannot come from the bits.
+- **A bounded queue** is filled as if it had no bound and then cut, with a warning. The dropped
+  elements do not move to later operands (7.10.5).
+- **The target does not widen the source**: `{>>{c, s}} = a + b` with 8-bit `a` and `b` is one bit
+  short. 11.4.14.3 calls `23'b1` too few bits for 96. Against it, 10.7 sizes a right-hand side by
+  its target.
+- **A concatenation as an operand** is the same as its parts, each an integral variable or a select
+  of one. Against it, 11.4.12 treats a concatenation as a value.
+- **`@*` leaves out a variable that is only unpacked into**, and includes the names in a range or an
+  index. Against it, the operands of a stream are expressions in the grammar, not lvalues.
+
+Ruled by the LRM judges (Inferred), except the bounded queue as the only target (Text). Code:
+`src/lower/StreamUnpack.cpp`. Tests: `tests/lrm/set_membership_and_streaming`,
+`tests/streaming_test.cpp`.

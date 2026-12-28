@@ -75,7 +75,8 @@ void BodyEmitter::set_str(Index i, llvm::Value* handle) {
 
 // A waited-on string write must sit inside a str_chg_snapshot/str_chg_after bracket to avoid a missed notify.
 llvm::Value* BodyEmitter::lv_string_ptr(const Guarded& g, StringUse use) {
-    if (use == StringUse::Write && !g.in_entry && (g.chg != nullptr || str_signal_waited(g)) && str_chg_open_.empty()) {
+    if (use == StringUse::Write && !silent_stores_ && !g.in_entry && (g.chg != nullptr || str_signal_waited(g)) &&
+        str_chg_open_.empty()) {
         internal_error("internal: write to a waited-on string outside a change-notify "
                        "bracket (LRM 9.4.2)");
     }
@@ -995,6 +996,9 @@ void BodyEmitter::lower_inst(Index i) {
             return;
         case Inst::Tag::StreamGet:
             lower_stream_get(i);
+            return;
+        case Inst::Tag::StreamView:
+            b_.CreateCall(RUNTIME_FN(rt_stream_view), { must_of(p.op_imm.op), b_.getInt32(p.op_imm.imm) });
             return;
         case Inst::Tag::StrAppendPacked: {
             // The runtime keeps 0x00 bytes because a stream has a known bit count.

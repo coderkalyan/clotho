@@ -277,27 +277,24 @@ llvm::Value* BodyEmitter::lv_handle_ptr(const Guarded& g, HandleUse use) {
 // LRM 9.4.3, 9.4.2. Unconditional because container value is its contents, not a word.
 // Emitted before the mutation (no suspend between notify and mutate).
 void BodyEmitter::notify_container_mutation(const LValueInfo& lv) {
-    if (!silent_stores_) {
-        emit_event_net_hold(NetHold::Change);
-        holds_event_nets_ = true;
+    if (silent_stores_) {
+        return;
     }
+    emit_event_net_hold(NetHold::Change);
+    holds_event_nets_ = true;
     if (lv.ref_wake_fn != nullptr) {
         // Ref-bound containers wake via the call's thunk on each mutation.
-        if (!silent_stores_) {
-            emit_ref_wake_call(lv.ref_wake_fn, lv.ref_wake_ctx, b_.getTrue(), b_.getFalse(), b_.getFalse());
-        }
+        emit_ref_wake_call(lv.ref_wake_fn, lv.ref_wake_ctx, b_.getTrue(), b_.getFalse(), b_.getFalse());
         return;
     }
     if (lv.chg == nullptr) {
-        // LRM 9.4.3. PreInit stores generate no events.
-        if (!silent_stores_) {
-            if (lv.is_signal) {
-                CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
-                service_level_change(lv.sig, b_.getTrue());
-            } else if (lv.mut_sig_valid) {
-                CtxOverride ov(*this, lv.vif_ctx, design_.slot_of(lv.mut_sig).anchor);
-                service_level_change(lv.mut_sig, b_.getTrue());
-            }
+        // LRM 9.4.3.
+        if (lv.is_signal) {
+            CtxOverride ov(*this, lv.vif_ctx, design_.lvalue_ctx_anchor(lv));
+            service_level_change(lv.sig, b_.getTrue());
+        } else if (lv.mut_sig_valid) {
+            CtxOverride ov(*this, lv.vif_ctx, design_.slot_of(lv.mut_sig).anchor);
+            service_level_change(lv.mut_sig, b_.getTrue());
         }
         return;
     }
@@ -337,7 +334,8 @@ bool BodyEmitter::str_signal_waited(const LValueInfo& lv) const {
 // LRM 9.4.2, 6.16. Copy content before the write so rt_string_cmp compares characters,
 // not handles. Entry-block alloca so loops reuse one slot.
 llvm::Value* BodyEmitter::str_chg_snapshot(const Guarded& lv) {
-    if (lv.in_entry || (lv.chg == nullptr && lv.ref_wake_fn == nullptr && !str_signal_waited(lv))) {
+    if (silent_stores_ || lv.in_entry ||
+        (lv.chg == nullptr && lv.ref_wake_fn == nullptr && !str_signal_waited(lv))) {
         return nullptr;
     }
     if (lv.chg != nullptr && !lv.chg->wants(Edge::Any)) {
