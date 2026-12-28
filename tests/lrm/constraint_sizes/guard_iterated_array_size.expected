@@ -1,0 +1,4 @@
+bounded, a.size()=2 fails=0 wrong_size=0 a resized=0
+bounded, a.size()=4 fails=0 wrong_size=0 a resized=0
+unbounded, a.size()=2 fails=0 wrong_size=0 a resized=0
+unbounded, a.size()=4 fails=0 wrong_size=0 a resized=0

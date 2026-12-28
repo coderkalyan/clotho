@@ -1,5 +1,6 @@
 // One expression with && checks the size but does not set it, because the
-// expression refers to an element. Two constraints set the size and then a[0].
+// expression refers to an element (LRM_NOTES 272). Two constraints set the size and
+// then a[0].
 module top;
   class One;
     rand int a[];

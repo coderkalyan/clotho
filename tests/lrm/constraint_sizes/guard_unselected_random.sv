@@ -1,0 +1,27 @@
+// With en = 0 the conditional operator returns the constant 0 and does not evaluate
+// the operand with x. The guard is false for every x, so the size is not
+// constrained and the queue keeps its two elements.
+module top;
+  class C;
+    bit en;
+    rand bit [4:0] x;
+    rand bit [7:0] q[$:7];
+    constraint c { if (en ? x < 16 : 1'b0) q.size() == 4; }
+  endclass
+
+  C c;
+  bit low, high;
+  int fails, resized;
+
+  initial begin
+    c = new;
+    c.q = {1, 2};
+    repeat (100) begin
+      if (c.randomize() != 1) fails++;
+      if (c.q.size() != 2) resized++;
+      if (c.x < 16) low = 1;
+      else high = 1;
+    end
+    $display("fails=%0d resized=%0d low=%0d high=%0d", fails, resized, low, high);
+  end
+endmodule
