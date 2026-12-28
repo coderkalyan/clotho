@@ -486,7 +486,11 @@ fn a_sum_of_listed_values_keeps_to_the_lists() {
 
 /// Checks every try of the one group of a model whose variables are all random, and
 /// returns the numbers of direct steps and of computed variables, and `U`.
-fn check_small(width: u32, variables: usize, constrain: Constrain) -> (usize, usize, u128) {
+fn check_small(
+    width: u32,
+    variables: usize,
+    constrain: impl FnOnce(&mut ModelBuilder, &[Expr]) -> Vec<Expr>,
+) -> (usize, usize, u128) {
     let mut m = ModelBuilder::new();
     let width = Width::new(width).unwrap();
     let x: Vec<Expr> = (0..variables).map(|_| m.variable(width).expr()).collect();
@@ -720,8 +724,10 @@ fn unique_beside_other_constraints() {
         vec![m.unique(x), m.equal(x[0], next)]
     });
     assert_eq!(equality, (1, 1, 4 * 3 * 2));
+    // One step draws both, and `U` is the number of solutions: the shared variable
+    // and three others, then two that differ from it and from each other.
     let overlapping = check_small(2, 6, |m, x| vec![m.unique(&x[..3]), m.unique(&x[2..])]);
-    assert_eq!(overlapping, (2, 0, 4 * 3 * 2 * 4 * 3 * 2));
+    assert_eq!(overlapping, (1, 0, 4 * 3 * 2 * 3 * 2));
     // An operand that is not a variable stays a check.
     let expression = check_small(2, 4, |m, x| {
         let one = number(m, x[1], 1);
@@ -733,6 +739,248 @@ fn unique_beside_other_constraints() {
     let seldom = check_small(3, 3, |m, x| {
         let low = number(m, x[0], 6);
         vec![m.unique(x), m.less(x[0], low)]
+    });
+    assert_eq!(seldom.0, 0);
+}
+
+/// `x[first] != x[next]` for each of `pairs`.
+fn unequal(m: &mut ModelBuilder, x: &[Expr], pairs: &[(usize, usize)]) -> Vec<Expr> {
+    let pair = |&(first, next): &(usize, usize)| m.not_equal(x[first], x[next]);
+    pairs.iter().map(pair).collect()
+}
+
+/// Each two of the variables `of` differ.
+fn each_two(of: &[usize]) -> Vec<(usize, usize)> {
+    let after = |(at, &first): (usize, &usize)| of[at + 1..].iter().map(move |&next| (first, next));
+    of.iter().enumerate().flat_map(after).collect()
+}
+
+/// `x[i] < bound` for each.
+fn below(m: &mut ModelBuilder, x: &[Expr], bound: u64) -> Vec<Expr> {
+    let bound = number(m, x[0], bound);
+    x.iter().map(|&each| m.less(each, bound)).collect()
+}
+
+const PATH: [(usize, usize); 3] = [(0, 1), (1, 2), (2, 3)];
+
+/// Every try of a plan that draws along `!=` gives each solution with the
+/// probability `1 / U`; `check_small` walks them all. `U` is the number of
+/// solutions, so no try misses, where the circles of the graph all have shortcuts.
+#[test]
+fn values_that_differ_are_drawn_along_the_graph() {
+    let apart = |variables, bound, pairs: &[(usize, usize)]| {
+        check_small(3, variables, |m, x| {
+            let mut all = below(m, x, bound);
+            all.extend(unequal(m, x, pairs));
+            all
+        })
+    };
+    assert_eq!(apart(4, 3, &PATH), (1, 0, 3 * 2 * 2 * 2));
+    // A star and a tree.
+    assert_eq!(
+        apart(4, 3, &[(0, 1), (0, 2), (0, 3)]),
+        (1, 0, 3 * 2 * 2 * 2)
+    );
+    // A circle of four has 18 solutions: the last variable has one or two values
+    // left, as its two neighbors may be alike.
+    let circle = apart(4, 3, &[(0, 1), (1, 2), (2, 3), (3, 0)]);
+    assert_eq!(circle, (1, 0, 3 * 2 * 2 * 2));
+    // Every two differ, which is what `unique` says.
+    assert_eq!(apart(3, 4, &each_two(&[0, 1, 2])), (1, 0, 4 * 3 * 2));
+    // The rows and columns of a 3 x 3 square, which has 12 solutions.
+    let lines = [
+        [0, 1, 2],
+        [3, 4, 5],
+        [6, 7, 8],
+        [0, 3, 6],
+        [1, 4, 7],
+        [2, 5, 8],
+    ];
+    let square: Vec<_> = lines.iter().flat_map(|line| each_two(line)).collect();
+    let (direct, _, bound) = apart(9, 3, &square);
+    assert!(
+        direct == 1 && (12..=24).contains(&bound),
+        "{direct} {bound}"
+    );
+    // Two `unique`s with a variable in common, and the same with one as pairs.
+    let written = check_small(2, 5, |m, x| vec![m.unique(&x[..3]), m.unique(&x[2..])]);
+    assert_eq!(written, (1, 0, 4 * 3 * 2 * 3 * 2));
+    let mixed = check_small(2, 5, |m, x| {
+        let mut all = vec![m.unique(&x[..3])];
+        all.extend(unequal(m, x, &each_two(&[2, 3, 4])));
+        all
+    });
+    assert_eq!(mixed, written);
+}
+
+#[test]
+fn values_that_differ_keep_to_their_sets() {
+    // Sets with holes, none like another.
+    let holes = check_small(3, 4, |m, x| {
+        let lists = [
+            vec![2..=2, 6..=6],
+            vec![0..=0, 2..=2, 6..=6],
+            vec![0..=0, 2..=3, 6..=7],
+            vec![1..=1, 7..=7],
+        ];
+        let mut all: Vec<Expr> = x.iter().zip(lists).map(|(&x, l)| m.inside(x, &l)).collect();
+        all.extend(unequal(m, x, &[(0, 1), (1, 2), (2, 0), (2, 3)]));
+        all
+    });
+    assert_eq!(holes.0, 1);
+    // Numbers of an enumeration.
+    let mut m = ModelBuilder::new();
+    let width = Width::new(8).unwrap();
+    let labels = singles(&[3, 40, 41, 200]);
+    let x: Vec<Expr> = (0..3)
+        .map(|_| m.variable_in(width, &labels).expr())
+        .collect();
+    for constraint in unequal(&mut m, &x, &each_two(&[0, 1, 2])) {
+        require(&mut m, constraint);
+    }
+    let model = m.finish();
+    let request = Request {
+        values: &[Value::Random; 3],
+        enabled: &[true; 3],
+    };
+    let narrowed = narrow(&model, request).expect("there are solutions");
+    let [group] = &narrowed.groups(&model)[..] else {
+        panic!("one group");
+    };
+    assert!(check_group(&model, &narrowed, group, "labels").is_some());
+    let plan = Plan::new(&model, &narrowed, group).expect("values to draw");
+    assert_eq!((plan.direct(), plan.bound()), (1, Some(4 * 3 * 2)));
+    // The step gives values that differ, so no try checks that.
+    assert_eq!(plan.checks(), 0);
+    // Each variable within one of its place, with `unique`: 8 solutions. The end of
+    // the last window has room for one value once the four before it have theirs.
+    let windows = check_small(3, 5, |m, x| {
+        let window = |(at, &x): (usize, &Expr)| {
+            let at = at as u64;
+            let around = at.saturating_sub(1)..=(at + 1).min(4);
+            m.inside(x, std::slice::from_ref(&around))
+        };
+        let mut all: Vec<Expr> = x.iter().enumerate().map(window).collect();
+        all.push(m.unique(x));
+        all
+    });
+    assert_eq!(windows, (1, 0, 16));
+    // A variable that the call gives, between two that differ from it.
+    let given = check_ordered(4, Some(1), |m, x| {
+        let mut all = below(m, x, 4);
+        all.extend(unequal(m, x, &each_two(&[0, 1, 2, 3])));
+        all
+    });
+    assert_eq!(given, 1);
+}
+
+#[test]
+fn a_pair_counts_wherever_it_comes_from() {
+    // The guard is decided by narrowing.
+    let guarded = check_small(2, 4, |m, x| {
+        let mut all = below(m, &x[..3], 3);
+        let one = number(m, x[3], 1);
+        let on = m.equal(x[3], one);
+        all.push(on);
+        for pair in unequal(m, x, &each_two(&[0, 1, 2])) {
+            all.push(m.implies(on, pair));
+        }
+        all
+    });
+    assert_eq!(guarded, (1, 0, 3 * 2));
+    // With a guard that stays open, the pair under it is no edge: along the two
+    // others, 3, 2 and 2 choices, and 4 for the guard.
+    let open = check_small(2, 4, |m, x| {
+        let mut all = below(m, &x[..3], 3);
+        let one = number(m, x[3], 1);
+        let on = m.equal(x[3], one);
+        all.extend(unequal(m, x, &[(0, 1), (1, 2)]));
+        for pair in unequal(m, x, &[(0, 2)]) {
+            all.push(m.implies(on, pair));
+        }
+        all
+    });
+    assert_eq!(open, (1, 0, 3 * 2 * 2 * 4));
+    // `!=` of expressions is left to its check, beside a pair of variables.
+    let expression = check_small(2, 3, |m, x| {
+        let one = number(m, x[0], 1);
+        let next = m.add(x[1], one);
+        let mut all = below(m, &x[1..], 2);
+        all.push(m.not_equal(x[0], next));
+        all.extend(unequal(m, x, &[(1, 2)]));
+        all
+    });
+    assert_eq!(expression, (1, 0, 4 * 2));
+}
+
+/// The `unique` of three is drawn on its own, smallest set first: 3 choices, then 4
+/// of the 5 members, then 5 of the 7. Along the graph, where the pair joins the
+/// fourth variable, `U` would be larger.
+#[test]
+fn the_step_along_the_graph_is_taken_only_if_it_lowers_u() {
+    let (direct, _, bound) = check_small(3, 4, |m, x| {
+        let lists = [
+            vec![1..=1, 4..=4, 7..=7],
+            vec![3..=3, 4..=4, 6..=6],
+            vec![1..=1, 2..=7],
+            vec![1..=1, 3..=5, 7..=7],
+        ];
+        let mut all: Vec<Expr> = x.iter().zip(lists).map(|(&x, l)| m.inside(x, &l)).collect();
+        all.push(m.not_equal(x[1], x[2]));
+        all.push(m.unique(&[x[0], x[3]]));
+        all.push(m.unique(&[x[0], x[2], x[3]]));
+        all
+    });
+    assert_eq!((direct, bound), (1, 3 * 4 * 5 * 3));
+}
+
+#[test]
+fn values_that_differ_beside_other_constraints() {
+    let sum = check_small(2, 4, |m, x| {
+        let six = number(m, x[0], 1);
+        let added = total(m, &x[..3], 2);
+        let mut all = vec![m.equal(added, six)];
+        all.extend(below(m, x, 3));
+        all.extend(unequal(m, x, &[(0, 1), (1, 3), (3, 2)]));
+        all
+    });
+    assert!(sum.0 >= 1, "{sum:?}");
+    let computed = check_small(2, 4, |m, x| {
+        let one = number(m, x[1], 1);
+        let next = m.add(x[1], one);
+        let mut all = vec![m.equal(x[0], next)];
+        all.extend(below(m, &x[1..], 3));
+        all.extend(unequal(m, x, &[(0, 2), (2, 3), (3, 1)]));
+        all
+    });
+    assert_eq!((computed.0, computed.1), (1, 1), "{computed:?}");
+    // A chain says that its neighbors differ, and draws them: nothing counts them
+    // again.
+    let chain = check_small(3, 3, |m, x| {
+        let mut all = links(m, x, ModelBuilder::less);
+        all.extend(unequal(m, x, &each_two(&[0, 1, 2])));
+        all
+    });
+    assert_eq!(chain, (1, 0, 56));
+    // With the chain, the two others would be drawn without regard to it, and `U`
+    // would be above that of drawing all five apart: 3 for each of the chain's
+    // variables within their narrowed bounds, then what is left.
+    let both = check_small(3, 5, |m, x| {
+        let mut all = below(m, x, 5);
+        all.extend(links(m, &x[..3], ModelBuilder::less));
+        all.extend(unequal(m, x, &each_two(&[0, 1, 2, 3, 4])));
+        all
+    });
+    assert_eq!(both, (1, 0, 3 * 3 * 3 * 2));
+    // Pairs of many values collide seldom enough to be left to their checks, and a
+    // value that is ruled out is no pair.
+    let seldom = check_small(3, 4, |m, x| {
+        let five = number(m, x[0], 5);
+        let mut all = vec![m.not_equal(x[0], five)];
+        let sum = m.add(x[1], x[2]);
+        all.push(m.less(x[0], sum));
+        all.extend(unequal(m, x, &[(0, 1), (2, 3)]));
+        all
     });
     assert_eq!(seldom.0, 0);
 }
