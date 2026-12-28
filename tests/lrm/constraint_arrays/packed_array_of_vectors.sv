@@ -1,8 +1,9 @@
 // With one loop variable, the loop over a packed array of two 3-bit vectors has
-// two iterations, and p[i] is a whole vector.
+// two iterations, and p[i] is a whole vector. p[0] = 5 is the more significant
+// one because the range is [0:1].
 module top;
   class C;
-    rand bit [1:0][2:0] p;
+    rand bit [0:1][4:2] p;
     constraint c { foreach (p[i]) p[i] == i + 5; }
   endclass
 

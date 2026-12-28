@@ -911,7 +911,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
             "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r;\n"
             "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str; rand "
             "bit signed [3:0] sg; int sv; int unsigned us; logic [3:0] la[2]; logic [3:0] lq[$]; real rv;\n"
-            "    static rand bit [3:0] sa[2]; rand N hs[2];\n"
+            "    static rand bit [3:0] sa[2]; rand N hs[2]; rand bit [64:0] wa[2]; rand bit [3:0] m[2][2];\n"
             "    constraint k { ") +
           std::string(item) +
           " }\n    function bit f(); return 1; endfunction\n  endclass\n"
@@ -976,6 +976,10 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("a[y] == 1;", "a random index in a constraint is not supported", "E0412");
     refused("foreach (st[i]) a[y] > i;", "a random index in a constraint is not supported", "E0412");
     refused("x[y] == 1;", "a random index in a constraint is not supported", "E0412");
+    refused("x == a[a[0]];", "a random index in a constraint is not supported", "E0412");
+    refused("foreach (a[i]) a[a[i]] == i;", "a random index in a constraint is not supported", "E0412");
+    refused("m[0] == m[1];", "a whole random array in a constraint is not supported", "E0412");
+    refused("wa[0] == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
     refused("x inside {a};", "inside over an array, queue or string is not supported in a constraint", "E0405");
     refused("a.sum() == 4'd1;", "a function call in a constraint is not supported", "E0407");
     refused("unique {a};", "unique constraints are not supported", "E0405");

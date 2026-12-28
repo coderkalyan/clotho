@@ -1,1 +1,4 @@
-fails=0 wrong=0
+fails=0
+a[0] seen=00001000
+a[1] seen=00000100
+a[2] seen=00000011
