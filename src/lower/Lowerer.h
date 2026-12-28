@@ -5586,12 +5586,22 @@ private:
                                    hir::Builder&             b,
                                    ir::SourceLoc             l);
 
-    // Loop over the elements of a fixed array, queue or dynamic array from the left,
-    // calling `body(elem_lvalue)` inside the loop's body region. The bound is
-    // snapshotted once, like every other runtime-length walk here (LRM 12.7.3 leaves a mid-loop resize
-    // undefined), and each region re-emits its own leaves (see TempCell).
+    // The order of a fixed array's elements in emit_elem_loop: from its left bound (the order of a
+    // foreach or a stream), or from its lowest index (the draw order of a random array, LRM 18.4).
+    enum class ElemWalk : uint8_t { Left, Lowest };
+
+    // Loop over the elements of a fixed array, queue or dynamic array, one dimension of it, calling
+    // `body(elem_lvalue, pos)` inside the loop's body region, where `pos` is the element's position in
+    // the walk, counted from 0. The bound is snapshotted once, like every other runtime-length walk
+    // here (LRM 12.7.3 leaves a mid-loop resize undefined), and each region re-emits its own leaves
+    // (see TempCell).
     template<typename Body>
-    void emit_elem_loop(ir::Place elems, ir::Ref ty, hir::Builder& b, ir::SourceLoc l, Body body) {
+    void emit_elem_loop(ir::Place     elems,
+                        ir::Ref       ty,
+                        hir::Builder& b,
+                        ir::SourceLoc l,
+                        Body          body,
+                        ElemWalk      walk = ElemWalk::Left) {
         using T                   = hir::Inst::Tag;
         const ir::Type  t         = std::get<ir::Type>(module_.pool.get(ty));
         const bool      fixed     = t.kind == ir::Type::Kind::UnpackedArray;
@@ -5613,9 +5623,14 @@ private:
         const ir::ExtraSlice cond = b.close_region();
 
         b.open_region();
-        const DeclIndexMap map =
-          fixed ? DeclIndexMap{ .first = t.left, .step = t.left <= t.right ? 1 : -1 } : DeclIndexMap{};
-        body(b.elem_select(elems, decl_index_at(map, b.load(idx.lv(b, l), l), i32, b, l), ty, l));
+        DeclIndexMap map{};
+        if (fixed && walk == ElemWalk::Left) {
+            map = DeclIndexMap{ .first = t.left, .step = t.left <= t.right ? 1 : -1 };
+        } else if (fixed) {
+            map = DeclIndexMap{ .first = std::min(t.left, t.right), .step = 1 };
+        }
+        const ir::Index pos = b.load(idx.lv(b, l), l);
+        body(b.elem_select(elems, decl_index_at(map, pos, i32, b, l), ty, l), pos);
         const ir::ExtraSlice body_r = b.close_region();
 
         b.open_region();
@@ -5717,11 +5732,12 @@ private:
                     break;
                 case StreamChunk::Kind::Elems:
                     if (c.elem_is_str) {
-                        emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
+                        emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem, ir::Index) {
                             emit_stream_byte_loop(b.load(elem, l), b, l, [&](ir::Index byte) { split(byte, 8); });
                         });
                     } else {
-                        emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) { split(b.load(elem, l), c.width); });
+                        emit_elem_loop(
+                          *c.elems, c.ty, b, l, [&](ir::Place elem, ir::Index) { split(b.load(elem, l), c.width); });
                     }
                     break;
             }
@@ -6749,6 +6765,11 @@ private:
                           ir::SourceLoc    l);
 
     using RandElementAction = slang::function_ref<void(ir::Place, ir::Index, const slang::ast::Type&)>;
+
+    // Called with each element of a random array that is not an array itself.
+    using RandLeafAction = slang::function_ref<void(ir::Place)>;
+
+    void emit_rand_walk(ir::Place at, ir::Ref ty, RandLeafAction leaf, hir::Builder& b, ir::SourceLoc l);
 
     void for_each_rand_element(ir::Place               lv,
                                const slang::ast::Type& ty,

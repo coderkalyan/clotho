@@ -1118,7 +1118,8 @@ void Lowerer::add_bit_count(ir::Place           lv,
     const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
     if (t.kind == ir::Type::Kind::UnpackedArray || t.kind == ir::Type::Kind::Queue ||
         t.kind == ir::Type::Kind::DynArray) {
-        emit_elem_loop(lv, ty, b, l, [&](ir::Place elem) { add_bit_count(elem, t.element, mask, acc, b, l); });
+        emit_elem_loop(
+          lv, ty, b, l, [&](ir::Place elem, ir::Index) { add_bit_count(elem, t.element, mask, acc, b, l); });
         return;
     }
     if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
@@ -3406,7 +3407,7 @@ ir::Index Lowerer::byte_array_string(const Expression& e, hir::Builder& b) {
     const TempCell      out  = make_temp_cell(module_.pool.string_type, "byte_text");
     const ir::Place     text = out.lv(b, l);
     b.assign(text, b.constant(string_value_ref(""), l), l);
-    emit_elem_loop(from, ty, b, l, [&](ir::Place elem) {
+    emit_elem_loop(from, ty, b, l, [&](ir::Place elem, ir::Index) {
         b.str_write(hir::Inst::Tag::StrAppendByte, out.lv(b, l), b.load(elem, l), l);
     });
     return b.load(out.lv(b, l), l);

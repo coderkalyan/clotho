@@ -2397,12 +2397,26 @@ ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, ir::Index 
     return lv;
 }
 
-// Call `act` with the place of each element of `lv`, of type `ty`, its index and its
-// type, in the order rand_element counts them: of an array, its elements, the last
-// dimension fastest; of any other type, `lv` itself at index 0. The order is the draw
-// order, which is reproducible (LRM 18.14). The elements are counted by one loop, so
-// a large array costs the same code as a small one. A dynamic array or queue has the
-// elements it holds when the loop begins, and `act` runs on each one in turn.
+// Each leaf of the array `at` of type `ty`, in the order of the draw: every dimension from its
+// lowest index, the last dimension fastest (LRM 18.4), by emit_elem_loop, one level per dimension.
+// `leaf` runs on each element that is not an array, in its own loop body. A dynamic array or queue
+// has the elements it holds when its loop begins.
+void Lowerer::emit_rand_walk(ir::Place at, ir::Ref ty, RandLeafAction leaf, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
+    if (t.kind != ir::Type::Kind::UnpackedArray && t.kind != ir::Type::Kind::Queue &&
+        t.kind != ir::Type::Kind::DynArray) {
+        leaf(at);
+        return;
+    }
+    emit_elem_loop(
+      at, ty, b, l, [&](ir::Place elem, ir::Index) { emit_rand_walk(elem, t.element, leaf, b, l); }, ElemWalk::Lowest);
+}
+
+// Call `act` with the place of each element of `lv`, of type `ty`, its number and its type, in the
+// order of the draw (emit_rand_walk): the elements of an array, the last dimension fastest, and `lv`
+// itself, number 0, when `ty` is no array. The number counts the elements in that order and is what
+// a handle is linked by, so a walk and a lookup of an element agree on it (rand_element). The order
+// is reproducible (LRM 18.14).
 void Lowerer::for_each_rand_element(ir::Place               lv,
                                     const slang::ast::Type& ty,
                                     RandElementAction       act,
@@ -2414,26 +2428,18 @@ void Lowerer::for_each_rand_element(ir::Place               lv,
         act(lv, b.constant(module_.pool.put_int(u64, 0), l), *shape.leaf);
         return;
     }
-    const TempCell at = make_temp_cell(u64, "rand_element");
-    b.assign(at.lv(b, l), iconst(u64, 0, b, l), l);
-    // A dynamic array's size is read once, before the loop: nothing in it changes size.
-    const std::optional<TempCell> size =
-      shape.dynamic() ? std::optional(make_temp_cell(u64, "rand_size")) : std::nullopt;
-    if (size) {
-        b.assign(size->lv(b, l), b.convert(b.container_size(lv, l), u64, false, l), l);
-    }
-    b.open_region();
-    const ir::Index      bound = size ? b.load(size->lv(b, l), l) : iconst(u64, shape.count, b, l);
-    const ir::Index      more  = b.binary(hir::Inst::Tag::ULt, b.load(at.lv(b, l), l), bound, l);
-    const ir::ExtraSlice cond  = b.close_region();
-    b.open_region();
-    const ir::Index k = b.load(at.lv(b, l), l);
-    act(rand_element(lv, shape, k, b, l), k, *shape.leaf);
-    const ir::ExtraSlice body = b.close_region();
-    b.open_region();
-    b.assign(at.lv(b, l), b.binary(hir::Inst::Tag::Add, b.load(at.lv(b, l), l), iconst(u64, 1, b, l), l), l);
-    const ir::ExtraSlice step = b.close_region();
-    b.loop(cond, more, body, step, /*bottom_test=*/false, l);
+    const TempCell number = make_temp_cell(u64, "rand_element");
+    b.assign(number.lv(b, l), iconst(u64, 0, b, l), l);
+    emit_rand_walk(
+      lv,
+      lower_type(ty),
+      [&](ir::Place elem) {
+          act(elem, b.load(number.lv(b, l), l), *shape.leaf);
+          b.assign(
+            number.lv(b, l), b.binary(hir::Inst::Tag::Add, b.load(number.lv(b, l), l), iconst(u64, 1, b, l), l), l);
+      },
+      b,
+      l);
 }
 
 // Draw into the lvalue `lv` of type `ty`, element by element. `ty` holds no class
