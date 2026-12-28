@@ -1,3 +1,4 @@
 mode=0 calls=1
 mode=0 calls=2
 mode=1 calls=3
+mode=1 calls=4 argcalls=1

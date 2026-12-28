@@ -1,13 +1,10 @@
-// A prototype completed by an external block has a mode of its own (LRM 18.5.1), and the
-// external block of `e` is in force until it is turned off. The external block gives e the
-// constraint x < 2, which is not considered once e is off.
+// A prototype with no external block is an empty constraint (LRM 18.5.1). It has a mode of its
+// own, and turning it off leaves the other blocks as they are (LRM 18.9).
 class A;
   rand int x;
-  extern constraint e;
+  constraint e;
   constraint c { x == 3; }
 endclass
-
-constraint A::e { x < 2; }
 
 module top;
   A a;

@@ -1062,10 +1062,10 @@ refused "random_variables_and_randomize/array_resize_rand_mode" #182 `rand` prop
 refused "random_variables_and_randomize/array_size_inactive" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/array_size_discarded_soft" #182 `rand` property of an unsupported type, and TODO: Constraint blocks, and TODO: Inline constraints
 refused "random_variables_and_randomize/checker_null_inline" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/constraint_mode_object" TODO: Constraint blocks, and TODO: Inline constraints, and TODO: constraint_mode()
-refused "random_variables_and_randomize/constraint_mode_replaced" TODO: Constraint blocks, and TODO: Inline constraints, and TODO: constraint_mode()
+refused "random_variables_and_randomize/constraint_mode_object" TODO: Constraint blocks, and TODO: Inline constraints
+refused "random_variables_and_randomize/constraint_mode_replaced" TODO: Constraint blocks, and TODO: Inline constraints
 refused "random_variables_and_randomize/constraint_mode_per_object" TODO: Constraint solver and the random-variable model
-refused "random_variables_and_randomize/constraint_mode_state" TODO: Constraint blocks, and TODO: Inline constraints, and TODO: constraint_mode()
+refused "random_variables_and_randomize/constraint_mode_state" TODO: Constraint blocks, and TODO: Inline constraints
 refused "random_variables_and_randomize/dynamic_constraints" TODO: Constraint blocks
 refused "random_variables_and_randomize/enum_domain_nested_constrained" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/enum_domain_constrained" TODO: Constraint solver and the random-variable model
@@ -1924,9 +1924,9 @@ refused "constraint_mode/member_object" TODO: Random variables in constraints
 refused "constraint_mode/off_array_size" TODO: rand dynamic arrays, queues, associative arrays and unpacked structs
 refused "constraint_mode/off_disable_soft" TODO: Constraint blocks
 refused "constraint_mode/off_dist" TODO: Constraint blocks
-refused "constraint_mode/off_foreach" TODO: constraint_mode()
-refused "constraint_mode/off_foreach_index" TODO: constraint_mode()
+refused "constraint_mode/off_foreach" TODO: Random variables in constraints
+refused "constraint_mode/off_foreach_index" TODO: Random variables in constraints
 refused "constraint_mode/off_function_order" TODO: Constraint blocks
 refused "constraint_mode/off_randc" TODO: Random variables in constraints
 refused "constraint_mode/off_soft" TODO: Constraint blocks
-refused "constraint_mode/unnamed_member_object" TODO: constraint_mode()
+refused "constraint_mode/unnamed_member_object" TODO: Random variables in constraints
