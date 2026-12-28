@@ -1775,6 +1775,17 @@ static void refuse_unwatched_default(const CallExpression& call) {
 // add anything"), and under ImplicitEvent (@*) rules no callee body does (9.2.2.2.2).
 void SensitivityCollector::handle(const CallExpression& c) {
     note_call_writes(c);
+    // A query of a block's mode is not a read this walk lists, so a process that waits on the mode would
+    // not wake when it changes (E0085). A static block's mode is a signal, but this walk lists no signal
+    // for it. An object's mode is a sensitivity only where this walk lists an object's property, which is
+    // ImplicitEvent (@*, see handle(MemberAccessExpression)); always_comb does not (LRM 9.2.2.2.1, note 57).
+    if (mode_read == nullptr) {
+        const ConstraintBlockSymbol* block = queried_block(c);
+        if (block != nullptr &&
+            (block->flags.has(slang::ast::ConstraintBlockFlags::Static) || mode != SensitivityMode::Comb)) {
+            mode_read = &c;
+        }
+    }
     const Expression* receiver = c.thisClass();
     // A virtual interface is no class object: a method called through one is a
     // hierarchical call, analyzed as a normal function (9.2.2.2.1).
