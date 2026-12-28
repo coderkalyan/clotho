@@ -2237,22 +2237,6 @@ std::vector<Lowerer::OverrideTarget> Lowerer::override_targets(const Expression&
     return targets;
 }
 
-// LRM A.8.5: a net_lvalue concatenation holds nets, and a variable_lvalue one variables.
-void Lowerer::check_override_kinds(std::span<const OverrideTarget> targets) {
-    bool nets      = false;
-    bool variables = false;
-    for (const OverrideTarget& t : targets) {
-        if (const ValueSymbol* root = lvalue_root(*t.expr); root != nullptr) {
-            (canonical_value_symbol(*root).kind == SymbolKind::Net ? nets : variables) = true;
-        }
-    }
-    if (nets && variables) {
-        illegal(E(419),
-                "a concatenation of both nets and variables is not a legal target: a net concatenation holds "
-                "nets and a variable concatenation holds variables (LRM A.8.5, 10.6.2)");
-    }
-}
-
 // One target of a `force`, or nothing for a select that has no bit of its net (LRM 11.5.1).
 std::optional<Lowerer::Override> Lowerer::bind_force(const OverrideTarget& target) {
     const Expression&  lhs    = *target.expr;
@@ -2598,7 +2582,6 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
     const ir::SourceLoc         l = loc(s);
 
     const std::vector<OverrideTarget> targets = override_targets(a.left());
-    check_override_kinds(targets);
     std::vector<Override> overrides;
     for (const OverrideTarget& t : targets) {
         if (!s.isForce) {
@@ -2694,7 +2677,6 @@ void Lowerer::lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Bui
     const ir::SourceLoc l = loc(s);
 
     const std::vector<OverrideTarget> targets = override_targets(s.lvalue);
-    check_override_kinds(targets);
     std::vector<uint32_t> released; // nets to resolve again, each once
     for (const OverrideTarget& t : targets) {
         const Expression&  lv   = *t.expr;

@@ -3098,8 +3098,6 @@ private:
 
     static std::vector<OverrideTarget> override_targets(const Expression& lhs);
 
-    void check_override_kinds(std::span<const OverrideTarget> targets);
-
     std::optional<Override> bind_force(const OverrideTarget& target);
 
     Override bind_procedural_assign(const OverrideTarget& target);
