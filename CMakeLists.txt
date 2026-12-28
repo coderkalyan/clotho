@@ -333,7 +333,9 @@ FetchContent_Declare(
   # nonblocking; a source stream may be wider than an unpack takes; and a target holds
   # no nested stream (A.10 item 52).
   # Constant evaluation follows the same rules, or reports that the expression is not
-  # constant. Not upstream.
+  # constant. A target's `with` operand is one write, of the selected elements if they are
+  # constant, for which a slice of an unpacked array covers all of its elements; its range
+  # is read before the writes. Not upstream.
   #
   # slang-const-eval-static-init: LRM 13.4.3 says a constant function call's
   # variables "are initialized as they would be for normal simulation". slang
