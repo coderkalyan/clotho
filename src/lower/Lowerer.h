@@ -5058,21 +5058,6 @@ private:
                               hir::Builder&         b,
                               const ir::SourceLoc   l);
 
-    // Adds to `acc` the bits of `lv`, of type `ty`, that `mask` counts (LRM 20.9, 6.24.3): a
-    // container is walked element by element, a string byte by byte, and a struct field by field, so
-    // the operand is never packed into one value. `ty` must pass counts_by_leaves.
-    void add_bit_count(ir::Place           lv,
-                       ir::Ref             ty,
-                       uint32_t            mask,
-                       const TempCell&     acc,
-                       hir::Builder&       b,
-                       const ir::SourceLoc l);
-    void add_string_bit_count(ir::Index           str,
-                              uint32_t            mask,
-                              const TempCell&     acc,
-                              hir::Builder&       b,
-                              const ir::SourceLoc l);
-
     ir::Index bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_array_query(const CallExpression& call,
@@ -5652,7 +5637,30 @@ private:
 
     void put_stream_parts(std::span<const StreamPart> parts, uint32_t slice, hir::Builder& b, ir::SourceLoc l);
 
+    template<typename Leaf, typename Array>
+    void walk_stream_place(ir::Place               lv,
+                           ir::Ref                 ty,
+                           const slang::ast::Type& t,
+                           hir::Builder&           b,
+                           ir::SourceLoc           l,
+                           const Leaf&             leaf,
+                           const Array&            array);
+
     void put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
+
+    void add_value_bit_count(ir::Index       value,
+                             bool            string,
+                             uint32_t        mask,
+                             const TempCell& acc,
+                             hir::Builder&   b,
+                             ir::SourceLoc   l);
+
+    void add_bit_count(const StreamPart& part,
+                       bool              string,
+                       uint32_t          mask,
+                       const TempCell&   acc,
+                       hir::Builder&     b,
+                       ir::SourceLoc     l);
 
     // Leaves the stream of `sc` on top of the buffers; the caller ends it.
     void build_stream(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l);
