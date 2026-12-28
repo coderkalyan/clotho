@@ -1179,14 +1179,18 @@ TEST_CASE("queries of a random array in a constraint read no value (LRM 20.7)") 
             end
         endmodule
     )") == "x=34\n");
-    // Another object's array is refused as any other variable of another object (E0409).
-    const LowerResult other = lower_text(R"(
+    // Nor of an array of another object.
+    CHECK(run_capture(R"(
         class D; rand int d[]; endclass
-        class C; D h; rand int x; constraint k { x == $size(h.d); } endclass
-        module top; C p = new; endmodule
-    )");
-    const Diagnostic& d = clotho::test::check_error(other, ErrorReason::Unsupported, "through a handle");
-    CHECK(d.code == "E0409");
+        class C; D h = new; rand int x; constraint k { x == $size(h.d); } endclass
+        module top;
+            C p = new;
+            initial begin
+                p.h.d = new[3];
+                if (p.randomize()) $display("x=%0d", p.x);
+            end
+        endmodule
+    )") == "x=3\n");
 }
 
 // A rand property of a type step 1 cannot draw (LRM 18.3 / 18.4), one case per kind,
