@@ -866,19 +866,10 @@ bool reads_constraint_mode(const CallExpression& call) {
 
 // Finds the first constraint_mode() call of a sensitivity walk (first_mode_read).
 struct ModeReadScan : slang::ast::ASTVisitor<ModeReadScan, VisitFlags::AllGood> {
-    const MethodOverrides* callees = nullptr;
-    const CallExpression*  found   = nullptr;
+    const CallExpression* found = nullptr;
 
     void handle(const CallExpression& call) {
         if (found != nullptr) {
-            return;
-        }
-        if (callees != nullptr) {
-            // callee_reads covers the call, its receiver and arguments, and every body it reaches.
-            const CalleeReads reads = callee_reads(call, *callees);
-            if (!reads.mode_calls.empty()) {
-                found = reads.mode_calls.front();
-            }
             return;
         }
         if (reads_constraint_mode(call)) {
@@ -889,18 +880,25 @@ struct ModeReadScan : slang::ast::ASTVisitor<ModeReadScan, VisitFlags::AllGood> 
     }
 };
 
-const CallExpression* first_mode_read(const Expression& e, const MethodOverrides* callees) {
+const CallExpression* first_mode_read(const Expression& e) {
     ModeReadScan scan;
-    scan.callees = callees;
     e.visit(scan);
     return scan.found;
 }
 
 const CallExpression* first_mode_read(const Statement& s, const MethodOverrides* callees) {
-    ModeReadScan scan;
-    scan.callees = callees;
+    if (callees == nullptr) {
+        ModeReadScan scan;
+        s.visit(scan);
+        return scan.found;
+    }
+    // One walk over the statement and each function it reaches: a body is entered once, not once per call.
+    CalleeReads    reads;
+    CalleeReadScan scan;
+    scan.out       = &reads;
+    scan.overrides = callees;
     s.visit(scan);
-    return scan.found;
+    return reads.mode_calls.empty() ? nullptr : reads.mode_calls.front();
 }
 
 // The design-wide notifiers `e` needs: one per instance property and per built-in

@@ -604,9 +604,9 @@ bool reads_constraint_mode(const CallExpression& call);
 
 // The first constraint_mode() call that a process sensitive to `e` (or to `s`) reads: the calls
 // `e` makes, and with `callees` set, the calls in the bodies of the functions they reach
-// (always_comb, 9.2.2.2.1; wait and @, 9.4.2). An `always @*` is sensitive to a function's
-// arguments only (9.4.2.2), so it is walked without `callees`. Null when there is none.
-const CallExpression* first_mode_read(const Expression& e, const MethodOverrides* callees);
+// (always_comb, 9.2.2.2.1). An `always @*` is sensitive to a function's arguments only (9.4.2.2),
+// so it is walked without `callees`. Null when there is none.
+const CallExpression* first_mode_read(const Expression& e);
 const CallExpression* first_mode_read(const Statement& s, const MethodOverrides* callees);
 
 // Whether an event expression reads state that no wait source of its own covers, so that a

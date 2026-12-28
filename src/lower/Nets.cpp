@@ -1532,8 +1532,10 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
 // `assign y = f(x)` where f reads module signal g, changing g alone does
 // not re-evaluate y.
 std::vector<ir::WaitEvent> Lowerer::continuous_events(const Expression& e) {
-    if (const CallExpression* call = first_mode_read(e, nullptr)) {
-        refuse_mode_read(*call);
+    if (design_modes()) {
+        if (const CallExpression* call = first_mode_read(e)) {
+            refuse_mode_read(*call);
+        }
     }
     std::vector<ir::WaitEvent> events;
     const auto                 declare_static = [this](const ValueSymbol& v) { return signal_of(v); };
@@ -2843,8 +2845,10 @@ Lowerer::GateInput Lowerer::lower_gate_input(const Expression& e, std::string_vi
     // Implicit continuous assign to an implicit net: temp = expr, sensitive
     // to the expression's reads, evaluated at time zero like any continuous
     // assign (mirrors lower_continuous_assign).
-    if (const CallExpression* call = first_mode_read(e, nullptr)) {
-        refuse_mode_read(*call);
+    if (design_modes()) {
+        if (const CallExpression* call = first_mode_read(e)) {
+            refuse_mode_read(*call);
+        }
     }
     ir::SignalInfo info;
     info.name            = prefix_ + "$gate" + std::to_string(next_temp_id()) + "." + std::string(inst_name) + ".in" +
