@@ -534,6 +534,9 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::ContainerCopy:
             lower_container_copy(i);
             return;
+        case Inst::Tag::ContainerMove:
+            lower_container_copy(i, /*last_use=*/true);
+            return;
         case Inst::Tag::ContainerReverse:
             lower_container_reverse(i);
             return;

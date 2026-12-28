@@ -486,6 +486,11 @@ Index BasicBuilder<I>::container_copy(Place dst, Place src, SourceLoc loc) {
 }
 
 template<class I>
+Index BasicBuilder<I>::container_move(Place dst, Place src, SourceLoc loc) {
+    return emit({ Tag::ContainerMove, InstPayload{ .binary = { dst.i_, src.i_ } } }, loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::container_reverse(Place box, SourceLoc loc) {
     return emit({ Tag::ContainerReverse, builder_detail::pay(&InstPayload::unary, box.i_) }, loc);
 }

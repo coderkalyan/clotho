@@ -20,7 +20,10 @@
 #include "ir/llvm/RuntimeBitcode.h"
 
 using namespace clotho;
+using test::Captured;
+using test::count_of_text;
 using test::run_capture;
+using test::run_capture_both;
 
 namespace {
 
@@ -1700,64 +1703,6 @@ TEST_CASE("the runtime bitcode calls nothing but runtime functions left out of i
     // No data of its own, so there is nothing for two copies of the engine to disagree about.
     CHECK(module.global_empty());
 }
-
-namespace {
-
-struct Captured {
-    std::string out;
-    std::string err;
-};
-
-// JIT-run a module and capture stdout and stderr, the second being where a bounded
-// queue's overflow warning goes.
-Captured run_capture_both(std::string_view source) {
-    const LowerResult r = lower_text(source);
-    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
-    REQUIRE(r.module != nullptr);
-
-    std::FILE* out_tmp = std::tmpfile();
-    std::FILE* err_tmp = std::tmpfile();
-    REQUIRE(out_tmp != nullptr);
-    REQUIRE(err_tmp != nullptr);
-    std::fflush(stdout);
-    std::fflush(stderr);
-    const int saved_out = dup(fileno(stdout));
-    const int saved_err = dup(fileno(stderr));
-    dup2(fileno(out_tmp), fileno(stdout));
-    dup2(fileno(err_tmp), fileno(stderr));
-
-    ir::run_jit(*r.module);
-
-    std::fflush(stdout);
-    std::fflush(stderr);
-    dup2(saved_out, fileno(stdout));
-    dup2(saved_err, fileno(stderr));
-    close(saved_out);
-    close(saved_err);
-
-    const auto slurp = [](std::FILE* f) {
-        std::rewind(f);
-        std::string s;
-        char        buf[256];
-        size_t      n;
-        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
-            s.append(buf, n);
-        }
-        std::fclose(f);
-        return s;
-    };
-    return { slurp(out_tmp), slurp(err_tmp) };
-}
-
-size_t count_of_text(std::string_view hay, std::string_view needle) {
-    size_t n = 0;
-    for (size_t p = hay.find(needle); p != std::string_view::npos; p = hay.find(needle, p + needle.size())) {
-        ++n;
-    }
-    return n;
-}
-
-} // namespace
 
 // A write that leaves a bounded queue `q[$:N]` with more than N+1 elements keeps the
 // first N+1, on every path (docs/LRM_NOTES.md, note 6), and says so on stderr once per

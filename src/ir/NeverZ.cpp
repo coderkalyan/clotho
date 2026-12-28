@@ -153,6 +153,7 @@ private:
                 storage_.join(of(p.op_extra.op), of(body_.extra_data<DynArrayNewInitInfo>(p.op_extra.extra).src));
                 break;
             case Inst::Tag::ContainerCopy:
+            case Inst::Tag::ContainerMove:
                 storage_.join(of(p.binary.l), of(p.binary.r));
                 break;
             case Inst::Tag::HandleCopyNb: {
