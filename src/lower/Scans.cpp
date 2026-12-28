@@ -1562,9 +1562,11 @@ void SensitivityCollector::record_write(const Expression& lhs) {
                 read_object(ma.value());
                 break;
             }
-            // A member of a class property (`obj.s.f = ...`) is a write of that property,
-            // which the statement does not read; the handle it goes through is.
-            if (ma.member.kind == SymbolKind::Field && roots_at_class_prop(ma.value())) {
+            // A member of a variable or class property (`s.f = ...`, `obj.s.f = ...`) is a write
+            // of it, which the statement does not read (LRM 9.4.2.2); the handle it goes through
+            // is. An `always_comb` that reads another member of the variable waits for it.
+            if (ma.member.kind == SymbolKind::Field &&
+                (mode == SensitivityMode::ImplicitEvent || roots_at_class_prop(ma.value()))) {
                 record_write(ma.value());
                 break;
             }
