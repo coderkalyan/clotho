@@ -1473,18 +1473,23 @@ TEST_CASE("$ in an index of a random queue is of the queue it is written in") {
             end
         endmodule
     )") == "1 '{5, 9, 7}\n");
-    // An element select of an ordinary queue takes no `$` with operators, wherever it is.
-    const LowerResult r = lower_text(R"(
-        module m;
-            class C;
-                int s[$];
-                rand int q[$];
-                constraint k { q[s[$ - 1]] == 9; }
-            endclass
-            initial begin automatic C p = new; void'(p.randomize()); end
+    // In the index of another queue, `$` is of the inner one (LRM 6.20.7).
+    CHECK(run_capture(R"(
+        class C;
+            int s[$] = '{0, 2, 0, 1, 0};
+            rand int q[$];
+            constraint k { q.size() == 3; q[s[$ - 1]] == 9; }
+        endclass
+        module top;
+            C p = new;
+            int a[$] = '{10, 11, 12};
+            initial begin
+                $write("%0d", p.randomize());
+                $display(" %0d", p.q[1]);
+                $display("%p %p", a[p.s[$-1]:$], a[a[$]-11:$]);
+            end
         endmodule
-    )");
-    CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "'$' is not supported").code == "E0159");
+    )") == "1 9\n'{11, 12} '{11, 12}\n");
 }
 
 // A query of a rand dynamic array or queue reads the size it has in the call, that which the

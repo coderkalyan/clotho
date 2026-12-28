@@ -810,11 +810,11 @@ ir::Place Lowerer::var_elem_select(const ElementSelectExpression& es,
         const ir::Index idx  = b.binary(hir::Inst::Tag::Sub, size, b.constant(module_.pool.put_int(i32, 1), l), l);
         return b.elem_select(base, idx, arr_ty, l);
     }
-    // Only the innermost queue being selected owns `$` (LRM 6.20.7): an index of this one is not
-    // the last element of a queue selected around it. `$` with operators stays unsupported here.
-    std::optional<Restore<std::optional<QueueDollarCtx>>> own;
-    if (is_queue(es.value())) {
-        own.emplace(queue_dollar_, std::nullopt);
+    // Inside the index or slice bound of another queue, `$` is the last index of this one (LRM 6.20.7).
+    // Elsewhere `$` with operators is refused, since a write to `$+1` has to append (#164).
+    std::optional<Restore<std::optional<QueueDollarCtx>>> dollar;
+    if (is_queue(es.value()) && queue_dollar_) {
+        dollar.emplace(queue_dollar_, QueueDollarCtx{ base, arr_ty });
     }
     const ir::Place sel = b.elem_select(base, lower_index(es.selector(), b), arr_ty, l);
     // The select carries the extent of what was indexed, so a bounds report
