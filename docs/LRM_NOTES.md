@@ -4895,6 +4895,10 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constra
 
 ## 273. Name lookup and hooks in calls with inline constraints (8.11, 8.18, 18.5.7.1, 18.6, 18.7, 18.11)
 
+- A plain name that is a member of the object's class is that member, whatever its kind: a
+  constraint block or a type makes `n == lim` illegal, and a method is called. The caller's
+  variable is `local::lim`, or listed out by an identifier list (18.7, 18.7.1, 23.9). Against it,
+  18.7 speaks of the "scope for resolution of variable names".
 - A loop variable of a `foreach` in the block hides a property of the object of the same name
   (18.5.7.1 gives it the whole construct). Against it, 18.7 says the lookup "begins with" the
   object's class.

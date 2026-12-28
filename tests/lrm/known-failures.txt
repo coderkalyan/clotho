@@ -1912,3 +1912,4 @@ refused "inline_constraints/caller_array" TODO: Constraint blocks: inside over a
 refused "inline_constraints/caller_string" TODO: Constraint blocks: a string operand
 bug "inline_constraints/caller_inside_object" TODO: Random variables in constraints: a rand variable of another object of the call, read through a name of the caller's, stops the run
 bug "inline_constraints/unique_caller_variable" TODO: Constraint blocks: unique with a member that is not rand is rejected as illegal
+refused "inline_constraints/method_name_of_object" TODO: Constraint blocks
