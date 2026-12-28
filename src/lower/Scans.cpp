@@ -842,18 +842,17 @@ CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides) 
     return reads;
 }
 
-const ConstraintBlockSymbol* queried_block(const CallExpression& call) {
+const ConstraintBlockSymbol* named_block(const CallExpression& call) {
     if (call.getSubroutineName() != "constraint_mode") {
         return nullptr;
     }
     if (!call.isSystemCall() && !called_subroutine(call).flags.has(slang::ast::MethodFlags::BuiltIn)) {
         return nullptr;
     }
-    // The block is arguments()[0] of a named call, and a named query has no further argument. The
-    // set form, `obj.c.constraint_mode(on)`, reads no mode: its argument is the value written. The
-    // unnamed form is only a set, since an unnamed query is illegal (LRM 18.9).
+    // The block is arguments()[0] of a named call. The unnamed form names no block: it is only a set,
+    // since an unnamed query is illegal (LRM 18.9).
     const auto args = call.arguments();
-    if (args.size() != 1) {
+    if (args.empty()) {
         return nullptr;
     }
     const Expression&         target = *args[0];
@@ -862,6 +861,12 @@ const ConstraintBlockSymbol* queried_block(const CallExpression& call) {
         symbol = any->symbol;
     }
     return symbol != nullptr ? symbol->as_if<ConstraintBlockSymbol>() : nullptr;
+}
+
+// The block a query reads (LRM 18.9). The set form, `obj.c.constraint_mode(on)`, reads no mode: its
+// argument is the value written.
+const ConstraintBlockSymbol* queried_block(const CallExpression& call) {
+    return call.arguments().size() == 1 ? named_block(call) : nullptr;
 }
 
 // The design-wide notifiers `e` needs: one per instance property and per built-in

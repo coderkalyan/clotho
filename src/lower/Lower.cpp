@@ -807,6 +807,14 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     RngReceiverScan rng_scan;
     rng_scan.out = &rng_classes;
     root.visit(rng_scan);
+    // A super.c call that a replacing class makes is illegal (LRM 8.15, 18.5.2), so the design is refused
+    // before anything lowers. Only a design that calls constraint_mode can make one.
+    if (rng_classes.constraint_modes) {
+        if (std::optional<LowerError> bad = first_replaced_base_block(root)) {
+            result.diagnostics.push_back(bad->diagnostic());
+            return result;
+        }
+    }
     // Whether the design calls $dumpvars anywhere (instance, package or class), and
     // whether some call lists no scope, known before anything lowers
     // (Lowerer::set_design_dumps_vcd).

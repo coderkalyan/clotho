@@ -3008,12 +3008,8 @@ ir::Index Lowerer::lower_constraint_mode_call(const CallExpression& call, hir::B
     if (args.empty()) {
         internal_error("internal: a constraint_mode call without its constraint block");
     }
-    const Expression&         target = *args[0];
-    const slang::ast::Symbol* symbol = target.getSymbolReference();
-    if (const auto* any = target.as_if<slang::ast::ArbitrarySymbolExpression>()) {
-        symbol = any->symbol;
-    }
-    const auto* block = symbol != nullptr ? symbol->as_if<slang::ast::ConstraintBlockSymbol>() : nullptr;
+    const Expression& target = *args[0];
+    const auto*       block  = named_block(call);
     if (block == nullptr) {
         internal_error("internal: a constraint_mode call that does not name a constraint block");
     }

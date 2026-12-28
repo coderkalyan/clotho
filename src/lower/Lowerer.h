@@ -257,6 +257,10 @@ const slang::ast::SubroutineSymbol& called_subroutine(const slang::ast::CallExpr
 // invocation of it, and may be wrapped in parentheses. Null when the call is not made through one.
 const slang::syntax::ScopedNameSyntax* callee_scoped_name(const slang::ast::CallExpression& call);
 
+// The first `super.c.constraint_mode()` in the design that a method of a class replacing `c` makes (LRM
+// 8.15, 18.5.2), in any method used or not, or nothing. Illegal wherever it stands (E0419).
+std::optional<LowerError> first_replaced_base_block(const slang::ast::RootSymbol& root);
+
 // Whether a call uses the object of the enclosing method (`this`, LRM 8.8): the one test every scan
 // that decides whether a body needs `this` goes through. Also true for a bare built-in randomization
 // method (`randomize()`, `rand_mode(0)`, `constraint_mode(0)`), and for `constraint_mode` naming a
@@ -601,6 +605,9 @@ CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides);
 // built-in method or as a system call. The set form reads no mode, and rand_mode is not a block's
 // (see refuse_mode_read). Null for any other call.
 const ConstraintBlockSymbol* queried_block(const CallExpression& call);
+// The block a constraint_mode call names (LRM 18.9) as arguments()[0], for a query and a set alike; null
+// for any other call.
+const ConstraintBlockSymbol* named_block(const CallExpression& call);
 
 // Whether an event expression reads state that no wait source of its own covers, so that a
 // process has to wait on it by sampling it (Lowerer::lower_sampled_event_wait): a class
