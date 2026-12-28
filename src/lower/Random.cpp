@@ -2052,9 +2052,10 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     };
     const bool pre_hook  = find_rand_hook(clt, "pre_randomize") != nullptr;
     const bool post_hook = find_rand_hook(clt, "post_randomize") != nullptr;
-    const bool inlines   = design_inlines();
+    const bool inlines   = receives_inline(clt);
     // Nothing for any step to do.
-    if (rd.props.empty() && rd.blocks.empty() && !pre_hook && !post_hook && !inlines) {
+    const bool nothing = rd.props.empty() && rd.blocks.empty() && !pre_hook && !post_hook;
+    if (nothing && !inlines) {
         finish();
         return;
     }
@@ -2287,7 +2288,23 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
 
     // The steps of a call with inline constraints (LRM 18.7) that are not those of any call.
     // Each is asked of the object called alone.
+    const auto solve_described = [&] {
+        when(step_is(hir::Inst::Tag::Eq, kRandStepSolveDescribed), [&] {
+            // The session draws from this object's generator, so nothing is swapped. A class
+            // without a rand block has no random variable, and nothing is drawn for it.
+            const ir::Place generator = rd.present ? rng() : make_temp_cell(rng_state_type(), "rand_no_rng").lv(b, l);
+            const std::array<ir::Operand, 2> args{ session(), generator };
+            b.ret(b.convert(b.rand_query(ir::RandOp::CrvSolve, args, u64, l), i32, false, l), l);
+        });
+    };
+    if (inlines && nothing) {
+        // Such an object has no variable: the other steps have nothing to do.
+        solve_described();
+        finish();
+        return;
+    }
     if (inlines) {
+        solve_described();
         when(step_is(hir::Inst::Tag::Eq, kRandStepBind), [&] {
             if (rd.present) {
                 const std::array<ir::Operand, 2> args{ session(), rng() };
@@ -2309,13 +2326,6 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         // that the object's is not, so no value of the object's depends on the answer.
         when(step_is(hir::Inst::Tag::UGe, kRandStepActive),
              [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
-        when(step_is(hir::Inst::Tag::Eq, kRandStepSolveDescribed), [&] {
-            // The session draws from this object's generator, so nothing is swapped. A class
-            // without a rand block has no random variable, and nothing is drawn for it.
-            const ir::Place generator = rd.present ? rng() : make_temp_cell(rng_state_type(), "rand_no_rng").lv(b, l);
-            const std::array<ir::Operand, 2> args{ session(), generator };
-            b.ret(b.convert(b.rand_query(ir::RandOp::CrvSolve, args, u64, l), i32, false, l), l);
-        });
     }
 
     // Solve, in a design with constraints: in this object's turn of a session, or here if
@@ -3037,7 +3047,7 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
         collect_constraint_props(*info.inlineConstraints, block_named, block_sized);
     }
     // The bodies of $randomize were compiled against what the scan of the design found.
-    if (!design_inlines()) {
+    if (!receives_inline(clt)) {
         internal_error("internal: an inline constraint block that the scan of the design did not find");
     }
     for (const auto& [mine, scanned] :

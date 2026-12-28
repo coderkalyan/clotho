@@ -702,8 +702,8 @@ struct RngClasses {
     bool constraints = false;
     // Some call of the design is constraint_mode (LRM 18.9).
     bool constraint_modes = false;
-    // Some call of the design has inline constraints on an object (LRM 18.7).
-    bool inline_constraints = false;
+    // The classes that calls with inline constraints are made on (LRM 18.7).
+    ankerl::unordered_dense::set<const ClassType*> inline_receivers;
     // The rand properties that some inline constraint block names, and those whose size() some
     // constraint uses, inline or of a class. The bodies of randomize() are compiled against
     // them, so they are complete before anything lowers; a call that finds one missing stops
@@ -6870,10 +6870,12 @@ private:
     bool design_modes() const {
         return rng_classes_ != nullptr && rng_classes_->constraint_modes;
     }
-    // Whether some call of randomize() on an object has inline constraints, so that every
-    // class takes the steps of one.
-    bool design_inlines() const {
-        return rng_classes_ != nullptr && rng_classes_->inline_constraints;
+    // Whether an object of `clt` can be the one a call with inline constraints is made on, so
+    // that the class takes the steps of such a call.
+    bool receives_inline(const slang::ast::ClassType& clt) const {
+        return rng_classes_ != nullptr && std::ranges::any_of(rng_classes_->inline_receivers, [&](const auto* cls) {
+                   return &clt == cls || clt.isDerivedFrom(*cls) || clt.implements(*cls);
+               });
     }
     ir::FunctionId rand_driver(ir::Ref any_ref);
 

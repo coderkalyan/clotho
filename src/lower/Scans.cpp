@@ -1106,6 +1106,7 @@ void collect_constraint_props(const slang::ast::Constraint&                     
 
 void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
     bool scope_randomize = false;
+    bool inlined         = false;
     if (call.getSubroutineName() == "constraint_mode") {
         out->constraint_modes = true;
         visitDefault(call);
@@ -1128,8 +1129,8 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         const auto* info =
           std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&std::get<1>(call.subroutine).extraInfo);
         if (!scope_randomize && info != nullptr && info->inlineConstraints != nullptr) {
-            out->constraints        = true;
-            out->inline_constraints = true;
+            inlined          = true;
+            out->constraints = true;
             if (!info->inlineConstraints->bad()) {
                 collect_constraint_props(*info->inlineConstraints, out->inline_named, out->sized);
             }
@@ -1147,6 +1148,9 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         }
         if (cls != nullptr) {
             out->marked.insert(cls);
+            if (inlined) {
+                out->inline_receivers.insert(cls);
+            }
         }
     }
     visitDefault(call);

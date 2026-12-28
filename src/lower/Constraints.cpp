@@ -2721,7 +2721,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         }
         // A call with inline constraints solves them with those of the class of the object,
         // which either side's size() can make choose a size.
-        if (design_inlines()) {
+        if (receives_inline(clt)) {
             for (size_t k = 0; k < rd.props.size(); ++k) {
                 const bool some = rng_classes_->sized.contains(rd.props[k].sym);
                 if (sizes->set[k] && !some) {
