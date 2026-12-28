@@ -1073,20 +1073,12 @@ void Lowerer::append_array_elements(ir::Place               dst,
                                     hir::Builder&           b) {
     const ir::SourceLoc l  = loc(item);
     const ir::Ref       er = std::get<ir::Type>(module_.pool.get(qty)).element;
-    // A cast to an array type keeps the elements, which are converted below, but the operand
-    // of a cast of a stream has no type of its own (LRM 11.4.14).
-    const Expression& bare  = unwrap_conversion(item);
-    const Expression& array = bare.kind == ExpressionKind::Streaming ? item : bare;
-    // A cast that regroups the bits (LRM 6.24.3): its operand is not its value. TODO: #744.
-    if (!array.type->isUnpackedArray() || !same_members(*array.type->getCanonicalType().getArrayElementType(),
-                                                        *item.type->getCanonicalType().getArrayElementType())) {
-        cur_range_ = item.sourceRange;
-        unsupported(E(42), "whole unpacked array assignment is not supported");
-    }
-    const ir::Ref   sty = lower_type(*array.type);
-    const ir::Type  st  = std::get<ir::Type>(module_.pool.get(sty));
-    const ir::Place src = lower_agg_eq_operand(array, b);
-    if (st.kind == ir::Type::Kind::Queue && st.element == er) {
+    // What is left of a cast is one that regroups the bits, which is a value of its own.
+    const Expression& array = unwrap_conversion(item);
+    const ir::Ref     sty   = lower_type(*array.type);
+    const ir::Type    st    = std::get<ir::Type>(module_.pool.get(sty));
+    const ir::Place   src   = lower_agg_eq_operand(array, b);
+    if ((st.kind == ir::Type::Kind::Queue || st.kind == ir::Type::Kind::DynArray) && st.element == er) {
         // Every element: the upper bound is clamped to the last one.
         const ir::Ref   i64  = make_int_type(64, false);
         const ir::Index from = b.constant(module_.pool.put_int(i64, 0), l);
