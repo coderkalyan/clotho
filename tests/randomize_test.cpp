@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <fmt/format.h>
+
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -1019,13 +1021,10 @@ endmodule
 
     CHECK(reject(R"(
         module m;
-            class C;
-                rand bit [3:0] x;
-            endclass
-            initial begin automatic C c = new(); void'(c.randomize() with { x > 4; }); end
+            initial begin automatic int x; void'(std::randomize(x) with { x > 4; }); end
         endmodule
     )")
-            .find("inline constraints on randomize() are not supported") != std::string::npos);
+            .find("inline constraints on std::randomize() are not supported") != std::string::npos);
 }
 
 // LRM 18.6.1 and 18.6.3: a randomize() call assigns the variables, also when a
@@ -1922,4 +1921,170 @@ TEST_CASE("rand_mode() query rejects non-singular variables (LRM 18.8)") {
             end
         endmodule
     )") == "0\n");
+}
+
+// -- Inline constraints (LRM 18.7) -------------------------------------------
+
+// A name of the caller's that reaches a rand variable of the call is linked to it or, where
+// it cannot be, stops the run: it is never read as a value the call is changing.
+TEST_CASE("a name of the caller's that reaches a variable of the call stops the run where it cannot be linked") {
+    const auto stops = [](std::string_view members, std::string_view call, std::string_view message) {
+        const test::DesignRun run = test::run_design_captured(fmt::format(R"(
+            module m;
+                class Inner; rand int v; endclass
+                class C;
+                    {}
+                    function int go(C c);
+                        return {};
+                    endfunction
+                endclass
+                initial begin
+                    automatic C c = new;
+                    $display("returned %0d", c.go(c));
+                end
+            endmodule
+        )", members, call));
+        CHECK_MESSAGE(run.out.empty(), run.out);
+        CHECK_MESSAGE(run.err.find(message) != std::string::npos, run.err);
+        CHECK(test::design_exit_code(run) == 1);
+    };
+    // A contained object takes part in the call.
+    stops("rand int x; rand Inner e = new;",
+          "c.randomize() with { x == c.e.v; }",
+          "'v' is a rand variable of another object that this call randomizes");
+    // The size and the elements of a dynamic array of the object, by a name of the caller's.
+    stops("rand int q[$]; rand int x;",
+          "randomize() with (x) { x == q.size(); }",
+          "'q' is a rand variable of the object randomized");
+    stops("rand int q[$]; rand int x; function new; q = '{1, 2}; endfunction",
+          "randomize() with (x) { foreach (q[i]) x != q[i]; }",
+          "'q' is a rand variable of the object randomized");
+    stops("rand int q[$]; rand int x; function new; q = '{1, 2}; endfunction",
+          "randomize() with (x) { x == q[0]; }",
+          "'q' is a rand array of the object randomized");
+    stops("randc bit [1:0] n; rand bit [1:0] x;",
+          "randomize() with (x) { x == n; }",
+          "'n' is a randc variable of the object randomized");
+    // In an index only a state value can stand.
+    stops("rand int i; rand int x; int a[2];",
+          "randomize() with (x) { x == a[i]; }",
+          "'i' is a rand variable of the object randomized");
+}
+
+// The same names are the object's random variables where the object is the one randomized
+// (LRM 18.7.1), and state where the call does not randomize it.
+TEST_CASE("a name of the caller's that reaches a random variable of the object randomized is that variable") {
+    CHECK(run_capture(R"(
+        module m;
+            class Inner; rand int v; endclass
+            class C;
+                rand int x, y, a[3];
+                rand Inner e = new;
+                function int linked();
+                    return randomize() with (x) { x == y; y == 7; x == 7; };
+                endfunction
+                function int element(int k);
+                    return randomize() with (x) { x == a[k]; a[k] == 9; };
+                endfunction
+            endclass
+            initial begin
+                automatic C c = new;
+                automatic int ok = c.linked();
+                $display("%0d %0d %0d", ok, c.x, c.y);
+                ok = c.element(1);
+                $display("%0d %0d %0d", ok, c.x, c.a[1]);
+                // A variable that is not random in the call keeps its value, and so does a
+                // contained object that the call leaves out.
+                c.x.rand_mode(0);
+                c.x = 3;
+                ok = c.randomize() with { y == local::c.x + 1; };
+                $display("%0d %0d %0d", ok, c.x, c.y);
+                c.e.v = 5;
+                c.x.rand_mode(1);
+                ok = c.randomize(x) with { x == local::c.e.v; };
+                $display("%0d %0d %0d", ok, c.x, c.e.v);
+            end
+        endmodule
+    )") == "1 7 7\n1 9 9\n1 3 4\n1 5 5\n");
+}
+
+// A call on an object whose class has no constraint block has no solve of its own: what an
+// earlier call with inline constraints chose is not stored again.
+TEST_CASE("a call without a block draws its variables after one with a block") {
+    CHECK(run_capture(R"(
+        module m;
+            class Plain; rand int x; endclass
+            class Holder; rand Plain p = new; rand int x; endclass
+            initial begin
+                automatic Plain p = new;
+                automatic Holder h = new;
+                automatic bit same_p = 1, same_h = 1;
+                void'(p.randomize() with { x == 5; });
+                void'(h.randomize() with { x == 5; });
+                repeat (3) begin
+                    void'(p.randomize());
+                    void'(h.randomize());
+                    same_p &= p.x == 5;
+                    same_h &= h.x == 5;
+                end
+                $display("%0d %0d", same_p, same_h);
+            end
+        endmodule
+    )") == "0 0\n");
+}
+
+// The values of a call without a block do not depend on the blocks of other calls in the
+// design, and a randc variable that some block names keeps its cycle (LRM 18.4.2, 18.14.2).
+TEST_CASE("a block elsewhere in the design leaves the values of other calls as they were") {
+    const auto design = [](std::string_view elsewhere) {
+        return run_capture(fmt::format(R"(
+            module m;
+                class C;
+                    rand bit [15:0] x, a[3];
+                    rand bit [15:0] d[];
+                    rand C next;
+                    function new(bit link = 1); d = new[2]; if (link) next = new(0); endfunction
+                endclass
+                class Cyclic; randc bit [1:0] n; bit [1:0] seen; endclass
+                class Other; rand bit [15:0] y; endclass
+                initial begin
+                    automatic C c = new;
+                    automatic Other o = new;
+                    automatic Cyclic k = new;
+                    automatic bit [3:0] seen = 0;
+                    c.srandom(7);
+                    repeat (3) begin
+                        void'(c.randomize());
+                        $display("%0d %p %p %0d", c.x, c.a, c.d, c.next.x);
+                    end
+                    repeat (4) begin
+                        void'(k.randomize());
+                        seen[k.n] = 1;
+                    end
+                    $display("%b", seen);
+                    {}
+                end
+            endmodule
+        )", elsewhere));
+    };
+    const std::string without = design("");
+    CHECK(without == design("if (0) void'(o.randomize() with { y == local::c.x + local::c.a[0] + local::k.n; });"));
+    CHECK(without == design("if (0) void'(c.randomize() with { d.size() == 2; x == 1; });"));
+}
+
+// Dispatch on a null receiver fails as it does without a block, before the block is read.
+TEST_CASE("randomize() with on a null handle is the error of a null handle") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C; rand int x; int lim; endclass
+            initial begin
+                automatic C c = null, d = null;
+                $display("returned %0d", c.randomize() with { x == local::d.lim; });
+            end
+        endmodule
+    )");
+    CHECK_MESSAGE(run.out.empty(), run.out);
+    CHECK_MESSAGE(run.err.find("null") != std::string::npos, run.err);
+    CHECK_MESSAGE(run.err.find("cannot be evaluated") == std::string::npos, run.err);
+    CHECK(test::design_exit_code(run) != 0);
 }

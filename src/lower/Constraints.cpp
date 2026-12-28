@@ -1165,6 +1165,7 @@ private:
                     ref,
                     "is a rand array of the object randomized, whose elements a name of the caller's cannot reach; "
                     "name it as a member of the object");
+            return;
         }
         ir::Index element = word(0, l);
         if (!ref.selects.empty()) {
