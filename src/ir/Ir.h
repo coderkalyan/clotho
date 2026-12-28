@@ -1341,6 +1341,7 @@ enum class RandOp : uint32_t {
     CrvHolds,  // () -> 1 if the values since the last part solve the model at RandInfo::model
     CrvSolve,  // (session, generator's lvalue) -> 1 if the parts are solved
     CrvResult, // (session, variable) -> its value
+    CrvBlock,  // (word, bits): the enable flags of 64 blocks of the part being described
 };
 
 // Where a constraint of a model is: the words of its SourceSpan, and its block's name.
@@ -1364,11 +1365,13 @@ struct CrvModelInfo {
     ExtraIndex                  class_name = {};
     uint32_t                    class_size = 0;
     uint32_t                    variables  = 0;
+    uint32_t                    blocks     = 1;
     ExtraRun<CrvConstraintInfo> constraints;
 
     static constexpr auto fields =
       std::tuple{ &CrvModelInfo::model,      &CrvModelInfo::model_size, &CrvModelInfo::class_name,
-                  &CrvModelInfo::class_size, &CrvModelInfo::variables,  &CrvModelInfo::constraints };
+                  &CrvModelInfo::class_size, &CrvModelInfo::variables,  &CrvModelInfo::blocks,
+                  &CrvModelInfo::constraints };
 };
 
 // What lowering gives Builder::rand_model to make a CrvModelInfo of.
@@ -1376,6 +1379,8 @@ struct CrvModel {
     std::string                                          model;
     std::string                                          class_name;
     uint32_t                                             variables = 0;
+    // Each constraint is in one of these blocks; a part enables them with RandOp::CrvBlock.
+    uint32_t                                             blocks = 1;
     std::vector<std::pair<SourceSpan, std::string_view>> constraints;
 };
 
