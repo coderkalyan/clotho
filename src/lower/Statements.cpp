@@ -1676,7 +1676,7 @@ void Lowerer::lower_foreach_dim(const Foreach& f, size_t dim, hir::Builder& b) {
             return;
         }
         if (ir::types::is_queue(module_.pool, cref) || ir::types::is_dynarr(module_.pool, cref)) {
-            const ir::Index len = b.container_size(foreach_base_lv(f, dim, b, l), l);
+            const ir::Index len = dim == 0 && f.length ? *f.length : b.container_size(foreach_base_lv(f, dim, b, l), l);
             lower_foreach_runtime_dim(f, dim, ty, iter_lv, len, b, l);
             return;
         }

@@ -1304,7 +1304,7 @@ Index BasicBuilder<I>::rand_model(RandOp                   op,
     // The constraints are one run of records. Each block name is added to the buffer first.
     constexpr size_t      kWords = sizeof(CrvConstraintInfo) / sizeof(uint32_t);
     std::vector<uint32_t> words;
-    for (const auto& [span, block] : model.constraints) {
+    for (const auto& [span, block, arrays] : model.constraints) {
         const auto              start = static_cast<uint64_t>(span.start);
         const auto              end   = static_cast<uint64_t>(span.end);
         const CrvConstraintInfo c{ add_bytes(block),
@@ -1312,7 +1312,9 @@ Index BasicBuilder<I>::rand_model(RandOp                   op,
                                    static_cast<uint32_t>(start),
                                    static_cast<uint32_t>(start >> 32),
                                    static_cast<uint32_t>(end),
-                                   static_cast<uint32_t>(end >> 32) };
+                                   static_cast<uint32_t>(end >> 32),
+                                   add_bytes(arrays),
+                                   static_cast<uint32_t>(arrays.size()) };
         const auto              w = std::bit_cast<std::array<uint32_t, kWords>>(c);
         words.insert(words.end(), w.begin(), w.end());
     }

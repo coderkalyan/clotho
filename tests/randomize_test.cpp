@@ -1229,15 +1229,10 @@ TEST_CASE("the size method of a rand array reached through a handle is refused i
     CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "through a handle").code == "E0409");
 }
 
-// The dynamic arrays and queues of a base class, those that rand_mode turns off and those of another
-// object are refused like the object's own: a constraint reads neither their size nor their elements.
-TEST_CASE("a rand dynamic array or queue of a base class or another object is refused in a constraint") {
+// What a constraint may not do with a rand dynamic array or queue: reduce it, take it as a set, read
+// one of another object, or use the size of one of class handles.
+TEST_CASE("a use of a rand dynamic array or queue that nothing solves is refused in a constraint") {
     const std::pair<std::string_view, std::string_view> cases[] = {
-        { "d.size() == 3;", "E0412" },
-        { "d[0] == 3;", "E0412" },
-        { "y == q[0];", "E0412" },
-        { "foreach (d[i]) d[i] < 3;", "E0412" },
-        { "foreach (d[i]) y != i;", "E0412" },
         { "d.sum() == 3;", "E0407" },
         { "y inside {d};", "E0405" },
         { "h.d.size() == 3;", "E0409" },
@@ -1245,8 +1240,6 @@ TEST_CASE("a rand dynamic array or queue of a base class or another object is re
         { "foreach (h.d[i]) y != i;", "E0409" },
         // The size of an array of handles is random too.
         { "hd.size() == 1;", "E0412" },
-        { "hd[0] == null;", "E0412" },
-        { "foreach (hd[i]) y != i;", "E0412" },
     };
     for (const auto& [item, code] : cases) {
         const LowerResult r = lower_text(std::string(R"(
@@ -1262,6 +1255,85 @@ TEST_CASE("a rand dynamic array or queue of a base class or another object is re
         CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "not supported").code == code);
     }
 }
+
+// The arrays of a base class take their sizes and elements from the constraints of a derived one, and
+// the handles of an array are state.
+TEST_CASE("a derived class constrains the rand arrays of its base") {
+    CHECK(run_capture(R"(
+        module m;
+            class D; int v = 7; endclass
+            class B; rand int d[]; rand int q[$]; rand D hd[]; function new(); hd = '{ D::new }; endfunction endclass
+            class C extends B;
+                rand int y;
+                constraint k { d.size() == 3; q.size() == 2; foreach (d[i]) d[i] == i + 2; q[0] == hd[0].v;
+                               q[1] == q[0] + d.size(); hd[0] != null; y == q[1]; }
+            endclass
+            initial begin
+                automatic C p = new;
+                $write("%0d", p.randomize());
+                $display(" %p %p %0d", p.d, p.q, p.y);
+            end
+        endmodule
+    )") == "1 '{2, 3, 4} '{7, 10} 10\n");
+}
+
+// A size cannot be chosen after the elements of an array whose own size waits for it (LRM 18.5.11).
+TEST_CASE("array sizes that depend on each other are an error") {
+    const char* const cases[] = {
+        "a.size() == b[0]; b.size() == a[0];",
+        "a.size() == 2; b.size() == 2; foreach (a[i]) a[i] < b.size(); foreach (b[i]) b[i] < a.size();",
+        "foreach (a[i]) b.size() == 2; foreach (b[i]) c.size() == 2; foreach (c[i]) a.size() == 2;",
+    };
+    for (const char* const items : cases) {
+        const LowerResult r = lower_text(std::string(R"(
+            module m;
+                class C; rand int a[], b[], c[]; constraint k { )") +
+                                         items + R"( } endclass
+                initial begin automatic C p = new; void'(p.randomize()); end
+            endmodule
+        )");
+        CAPTURE(items);
+        CHECK(clotho::test::check_error(r, ErrorReason::Illegal, "circular dependency").code == "E0419");
+    }
+}
+
+#if !defined(_WIN32)
+// The solver chooses among all the sizes the constraints allow, and stops the run on one above the limit.
+TEST_CASE("a size above the limit stops the run with the array and the constraint") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class Packet; rand int data[]; constraint c { data.size() > 20000000; data.size() < 20000010; } endclass
+            initial begin
+                automatic Packet p = new;
+                void'(p.randomize());
+                $display("not reached");
+            end
+        endmodule
+    )");
+    CHECK(run.out.empty());
+    CHECK(run.err.find("chosen for the rand array 'data' is above the limit of 16777216 elements") !=
+          std::string::npos);
+    CHECK(run.err.find("data.size() > 20000000;") != std::string::npos);
+}
+
+// A call that fails after sizes were chosen says which (LRM 18.5.7.1).
+TEST_CASE("a failure after the sizes are chosen names them") {
+    const test::DesignRun run = test::run_design_captured(R"(
+        module m;
+            class C;
+                rand int a[], q[$];
+                constraint c { a.size() == 2; q.size() == 1; foreach (a[i]) a[i] == q[0] && a[i] != q[0]; }
+            endclass
+            initial begin
+                automatic C p = new;
+                $display("%0d %0d", p.randomize(), p.a.size());
+            end
+        endmodule
+    )");
+    CHECK(run.out == "0 0\n");
+    CHECK(run.err.find("with the sizes chosen first: a = 2 q = 1") != std::string::npos);
+}
+#endif
 
 // An array of rand handles is state, as a single handle is: randomize() assigns it no value (LRM 18.4),
 // and a constraint reads what its elements refer to.

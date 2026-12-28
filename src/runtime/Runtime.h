@@ -1275,6 +1275,15 @@ uint32_t rt_randc_next(uint64_t* seen, uint32_t nvals, uint64_t* rng);
 struct rt_crv_constraint {
     const char*   block;
     const rt_loc* at;
+    const char*   arrays; // whose sizes it sets, comma separated in the order of its RT_CRV_SETS
+};
+
+// What rt_crv_use says about sizes, as ir::CrvUseKind.
+enum rt_crv_use_kind {
+    RT_CRV_NEEDS,   // (block, key): the block reads elements of the array of `key`
+    RT_CRV_SETS,    // (block, key): it uses that size as a random variable
+    RT_CRV_PENDING, // (key, key): a foreach over the first array uses the size of the second
+    RT_CRV_DROP,    // (block, 0): a state guard eliminates the block
 };
 
 // A model, emitted by the backend as a constant global whose address identifies it: that
@@ -1307,11 +1316,19 @@ struct rt_crv_model {
 // rt_crv_holds: whether `model`, one without random variables, is satisfied by the values
 // given since the last part, which it drops. It reports nothing.
 //
+// In a class whose constraints use the size of a rand dynamic array or queue, rt_crv_size_ref
+// names such a size as rt_crv_ref names a variable, `current` being the elements the array
+// holds; rt_crv_use, after the rt_crv_part of a part, says what its blocks do with sizes; and
+// rt_crv_size gives the number of elements the array has in this solve. rt_crv_begin's
+// `first` is 1 in the first solve of an object in a call.
+//
 // `session` is that of the randomize() call, or 0; in one, the values are kept for each of
-// its objects. rt_crv_solve returns 1 if solved; 0 leaves no values and reports an invalid
-// constraint. rt_crv_result: 1 and the value in `value` if the solve had the random
-// variable, else 0.
-void     rt_crv_begin(void);
+// its objects. rt_crv_solve returns 1 if solved; 2 if it has only chosen sizes, and the
+// parts are to be described again; 0 leaves no values and reports an invalid constraint.
+// rt_crv_result: 1 and the value in `value` if the solve had the random variable, else 0;
+// the element RT_CRV_SIZE asks for the size chosen for the array.
+#define RT_CRV_SIZE (~(uint64_t)0)
+void     rt_crv_begin(uint32_t first);
 void     rt_crv_put(uint32_t variable, uint64_t value);
 void     rt_crv_block(uint32_t word, uint64_t bits);
 void rt_crv_ref(uint32_t variable, uint64_t object, uint32_t key, uint64_t element, uint32_t active, uint64_t value);
@@ -1319,6 +1336,9 @@ void     rt_crv_part(const struct rt_crv_model* model, uint64_t iteration);
 uint64_t rt_crv_holds(const struct rt_crv_model* model);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
 uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint64_t* value);
+void     rt_crv_size_ref(uint32_t variable, uint64_t object, uint32_t key, uint32_t active, uint64_t current);
+void     rt_crv_use(uint32_t kind, uint32_t a, uint32_t b);
+uint64_t rt_crv_size(uint32_t key, uint64_t current);
 
 // -- randomize() sessions (LRM 18.5.8, Randomize.cpp) --
 //

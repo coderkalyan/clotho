@@ -2264,6 +2264,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // constraints ends, with nothing stored and no post_randomize (LRM 18.6.3).
     // Whether a constraint names each variable, so that its value may come from a solve.
     std::vector<bool> named(rd.props.size());
+    std::vector<bool> sized(rd.props.size()); // whether a solve may choose the size of each
     if (design_solves()) {
         if (!rd.blocks.empty()) {
             const ir::Index in_turn = step_is(hir::Inst::Tag::Eq, kRandStepSolve);
@@ -2278,6 +2279,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                   clt, rd, *block, class_ref, session(), [&](const RandProp& p) { return active(p, random); }, b);
                 swap_call_rng();
                 named = std::move(solve.named);
+                sized = std::move(solve.sized);
                 when(b.binary(hir::Inst::Tag::Eq, solve.ok, word(0), l),
                      [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
             });
@@ -2304,6 +2306,18 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         for_each_rand_element(rand_places(p, rd, *block, class_ref, b, l).value, p.sym->getType(), one, b, l);
     };
 
+    // A dynamic array or queue whose size the solve chose takes it before its elements take
+    // their values (LRM 18.4).
+    const auto resize_to_solved = [&](const RandProp& p) {
+        const TempCell                   cell = make_temp_cell(u64, "crv_size");
+        const std::array<ir::Operand, 5> args{ session(), self, key(p), word(~uint64_t{ 0 }), cell.lv(b, l) };
+        const ir::Index                  found = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
+        when(is_nonzero(found), [&] {
+            emit_rand_resize(
+              rand_places(p, rd, *block, class_ref, b, l).value, p.sym->getType(), b.load(cell.lv(b, l), l), b, l);
+        });
+    };
+
     // Assign: the values of the active variables, from the solve or drawn.
     const auto assign_step = [&] {
         const Random                                       random = random_variables(is_value);
@@ -2318,6 +2332,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         for (const auto& [p, on] : chosen) {
             const bool solvable = named[static_cast<size_t>(p - rd.props.data())];
             when(is_nonzero(on), [&, p = p] {
+                if (sized[static_cast<size_t>(p - rd.props.data())]) {
+                    resize_to_solved(*p);
+                }
                 if (solvable) {
                     assign_named(*p);
                     return;
@@ -2381,6 +2398,43 @@ void Lowerer::emit_rand_assign(const RandProp&  p,
     }
     const RandDraw draw = [&] { return b.obj_random(b.member_select(body, rd.rng_field, class_ref, l), l); };
     emit_rand_value(lv, ty, draw, b, l);
+}
+
+// Makes the dynamic array or queue `lv`, of type `ty`, hold `size` elements. Those in front are
+// kept, and a new one has a value of its type that the call then overwrites (LRM 18.4, 7.5.1).
+void Lowerer::emit_rand_resize(ir::Place               lv,
+                               const slang::ast::Type& ty,
+                               ir::Index               size,
+                               hir::Builder&           b,
+                               ir::SourceLoc           l) {
+    const ir::Ref type = lower_type(ty);
+    const ir::Ref u64  = make_int_type(64, false);
+    const auto    held = [&] { return b.convert(b.container_size(lv, l), u64, false, l); };
+    if (ty.getCanonicalType().kind != slang::ast::SymbolKind::QueueType) {
+        b.open_region();
+        b.dyn_array_new(lv, b.convert(size, make_int_type(32, true), false, l), lv, type, l);
+        const ir::ExtraSlice other = b.close_region();
+        const ir::Index      same  = b.binary(hir::Inst::Tag::Eq, held(), size, l);
+        b.open_region();
+        const ir::ExtraSlice none = b.close_region();
+        b.cond(same, none, other, l);
+        return;
+    }
+    const auto each = [&](hir::Inst::Tag more, auto&& step) {
+        b.open_region();
+        const ir::Index      pred = b.binary(more, held(), size, l);
+        const ir::ExtraSlice cond = b.close_region();
+        b.open_region();
+        step();
+        const ir::ExtraSlice body = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice after = b.close_region();
+        b.loop(cond, pred, body, after, /*bottom_test*/ false, l);
+    };
+    each(hir::Inst::Tag::UGt, [&] { (void)b.queue_pop(lv, /*front=*/false, type, l); });
+    const ir::Ref element = std::get<ir::Type>(module_.pool.get(type)).element;
+    each(hir::Inst::Tag::ULt,
+         [&] { (void)b.queue_push(lv, b.constant(module_.pool.put_int(element, 0), l), /*front=*/false, type, l); });
 }
 
 // The shape of a random variable of type `ty`: its dimensions, outermost first, and

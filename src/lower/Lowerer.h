@@ -2086,6 +2086,8 @@ private:
     struct ConstraintSolve {
         ir::Index         ok{};
         std::vector<bool> named;
+        // Whether a constraint uses the size of the property, which the solve may then choose.
+        std::vector<bool> sized;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
     // The signal of each static constraint block's mode (static_constraint_state).
@@ -4384,6 +4386,8 @@ private:
         ir::SourceLoc                                  loc;
         bool                                           may_break = false; // the body has a `break`
         std::function<void(hir::Builder&)>             body;
+        // The number of elements of a runtime-sized first dimension, if not the container's size.
+        std::optional<ir::Index> length{};
     };
 
     void lower_foreach(const ForeachLoopStatement& f, hir::Builder& b);
@@ -6916,6 +6920,8 @@ private:
                                RandElementAction       act,
                                hir::Builder&           b,
                                ir::SourceLoc           l);
+
+    void emit_rand_resize(ir::Place lv, const slang::ast::Type& ty, ir::Index size, hir::Builder& b, ir::SourceLoc l);
 
     void emit_rand_value(ir::Place               lv,
                          const slang::ast::Type& ty,

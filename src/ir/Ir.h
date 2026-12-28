@@ -1333,18 +1333,30 @@ enum class RandOp : uint32_t {
     // The constraint solve of one object (runtime/Constraints.cpp). The calls from
     // CrvBegin to CrvSolve describe it, one part after another; a variable that none
     // of those of its part names has no value (LRM 18.5.12). RandCtl.
-    CrvBegin, // ()
+    CrvBegin, // (first): a solve; the first of a call forgets the sizes chosen before
     CrvRef,   // (variable, object, key, element, active, value): a random variable
     CrvPut,   // (variable, value): it has this value in the call
     CrvPart,  // (iteration): the values since the last part are one of the model at RandInfo::model
     // RandQuery.
-    CrvHolds,  // () -> 1 if the values since the last part solve the model at RandInfo::model
-    CrvSolve,  // (session, generator's lvalue) -> 1 if the parts are solved
-    CrvResult, // (session, object, key, element, lvalue) -> 1, with the value in the lvalue, if solved
-    CrvBlock,  // (word, bits): the enable flags of 64 blocks of the part being described
+    CrvHolds,   // () -> 1 if the values since the last part solve the model at RandInfo::model
+    CrvSolve,   // (session, generator's lvalue) -> 1 if the parts are solved
+    CrvResult,  // (session, object, key, element, lvalue) -> 1, with the value in the lvalue, if solved
+    CrvBlock,   // (word, bits): the enable flags of 64 blocks of the part being described
+    CrvSizeRef, // (variable, object, key, active, current): the size of a random dynamic array
+    CrvUse,     // (CrvUseKind, a, b): what a constraint of the part has to do with sizes
+    CrvSize,    // (key, current) -> the size the array has in this solve
 };
 
-// Where a constraint of a model is: the words of its SourceSpan, and its block's name.
+// What a RandOp::CrvUse says (runtime/Constraints.cpp).
+enum class CrvUseKind : uint32_t {
+    Needs,   // (block, key): block `block` reads the elements of the array of `key`
+    Sets,    // (block, key): block `block` reads its size as a random variable
+    Pending, // (key, key): a loop over the first array's elements sets the second's size
+    Drop,    // (block, 0): block `block` of the last part is eliminated by a state guard
+};
+
+// Where a constraint of a model is: the words of its SourceSpan, its block's name, and the
+// arrays whose sizes it sets, comma separated in the order of its CrvUseKind::Sets.
 struct CrvConstraintInfo {
     ExtraIndex block      = {};
     uint32_t   block_size = 0;
@@ -1352,10 +1364,13 @@ struct CrvConstraintInfo {
     uint32_t   start_high = 0;
     uint32_t   end_low    = 0;
     uint32_t   end_high   = 0;
+    ExtraIndex arrays      = {};
+    uint32_t   arrays_size = 0;
 
     static constexpr auto fields =
       std::tuple{ &CrvConstraintInfo::block,      &CrvConstraintInfo::block_size, &CrvConstraintInfo::start_low,
-                  &CrvConstraintInfo::start_high, &CrvConstraintInfo::end_low,    &CrvConstraintInfo::end_high };
+                  &CrvConstraintInfo::start_high, &CrvConstraintInfo::end_low,    &CrvConstraintInfo::end_high,
+                  &CrvConstraintInfo::arrays,     &CrvConstraintInfo::arrays_size };
 };
 
 // A model of constraints, that a CrvPart or CrvHolds gives to the runtime.
@@ -1374,6 +1389,13 @@ struct CrvModelInfo {
                   &CrvModelInfo::constraints };
 };
 
+// A constraint of a CrvModel.
+struct CrvConstraint {
+    SourceSpan       span;
+    std::string_view block;
+    std::string      arrays{};
+};
+
 // What lowering gives Builder::rand_model to make a CrvModelInfo of.
 struct CrvModel {
     std::string                                          model;
@@ -1381,7 +1403,7 @@ struct CrvModel {
     uint32_t                                             variables = 0;
     // Each constraint is in one of these blocks; a part enables them with RandOp::CrvBlock.
     uint32_t                                             blocks = 1;
-    std::vector<std::pair<SourceSpan, std::string_view>> constraints;
+    std::vector<CrvConstraint>                           constraints;
 };
 
 // Extra payload for the two randomization session tags.

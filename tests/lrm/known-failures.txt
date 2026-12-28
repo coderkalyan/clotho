@@ -1046,6 +1046,8 @@ refused "programs/top_level_references" TODO: One signal map across top-level mo
 refused "class_objects/object_kept_by_nonblocking" TODO: Deferred record with an owned payload or a target that is not a signal
 refused "class_objects/object_kept_pending_value" #557 a timed nonblocking assignment to a class handle
 refused "class_inheritance/super_new_initialized_local" #668 a local before `super.new` is refused
+refused "constraint_sizes/randomize_nonrand_array" TODO: randomize(x) naming a non-rand property
+refused "constraint_sizes/resized_struct_elements" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
 refused "interface_classes/randomize_inline_scope" TODO: Constraint blocks, and TODO: Inline constraints
 refused "interface_classes/randomize_inline_state" TODO: Constraint blocks, and TODO: Inline constraints
 refused "random_variables_and_randomize/args_array" TODO: Inline constraints
@@ -1056,7 +1058,6 @@ refused "random_variables_and_randomize/args_set" TODO: randomize(x) naming a no
 refused "random_variables_and_randomize/args_scope" TODO: Inline constraints
 refused "random_variables_and_randomize/array_associative" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
 refused "random_variables_and_randomize/array_resize" TODO: Inline constraints
-refused "random_variables_and_randomize/array_elements" TODO: Constraint blocks
 refused "random_variables_and_randomize/array_resize_handles" TODO: Random variables in constraints, a size constraint on a rand dynamic array
 refused "random_variables_and_randomize/array_resize_rand_mode" TODO: `rand_mode()` on a subelement
 refused "random_variables_and_randomize/array_size_inactive" TODO: Inline constraints
@@ -1074,7 +1075,6 @@ refused "random_variables_and_randomize/enum_domain_struct" TODO: `rand` associa
 refused "random_variables_and_randomize/enum_state_outside" TODO: Inline constraints
 refused "random_variables_and_randomize/failure_retains" TODO: Inline constraints
 refused "random_variables_and_randomize/hooks_around_solve" TODO: Random variables in constraints, through a handle
-refused "random_variables_and_randomize/hooks_build_members" TODO: Constraint blocks
 refused "random_variables_and_randomize/hooks_nested_call" TODO: Inline constraints
 refused "random_variables_and_randomize/hooks_resized_array" TODO: Random variables in constraints, a size constraint on a rand dynamic array
 refused "random_variables_and_randomize/illegal_rand_mode_query_struct" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
@@ -1928,7 +1928,6 @@ refused "random_variables_and_randomize/rda_fail_keeps" TODO: Inline constraints
 refused "random_variables_and_randomize/rda_args_plain" TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/rda_one_constrained" TODO: Inline constraints
 refused "constraint_mode/member_object" TODO: Random variables in constraints
-refused "constraint_mode/off_array_size" TODO: Random variables in constraints
 refused "constraint_mode/off_disable_soft" TODO: Constraint blocks
 refused "constraint_mode/off_dist" TODO: Constraint blocks
 refused "constraint_mode/off_function_order" TODO: Constraint blocks
