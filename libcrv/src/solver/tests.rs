@@ -1020,15 +1020,28 @@ fn evaluate_settles_what_known_values_decide() {
     let negated = m.logical_not(en);
     let implied = m.implies(en, less);
     let bitwise = m.and(en, less);
+    // Arms that agree decide a select whose condition is random, as `less -> 1`.
+    let one = m.constant(bit, 1);
+    let consequent = m.implies(less, one);
+    let agreeing = m.select(less, en, zero);
     let block = m.block();
     m.constraint(block, less);
-    let exprs = [less, conjunction, chosen, negated, implied, bitwise];
+    let exprs = [
+        less,
+        conjunction,
+        chosen,
+        negated,
+        implied,
+        bitwise,
+        consequent,
+        agreeing,
+    ];
     let mut solver = Solver::new();
     let id = solver.add(m.finish());
     let values = solver.evaluate(id, &[Value::Random, Value::Known(0)]);
     let found: Vec<Value> = exprs.iter().map(|e| values[e.index()]).collect();
     let (f, t, r) = (Value::Known(0), Value::Known(1), Value::Random);
-    assert_eq!(found, [r, f, f, t, t, f]);
+    assert_eq!(found, [r, f, f, t, t, f, t, f]);
     // The solve still draws the other operand of `en & (x < 3)`.
     let part = Part {
         model: id,

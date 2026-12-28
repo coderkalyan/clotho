@@ -101,11 +101,14 @@ public:
     // What the constraints of a class do with its rand dynamic arrays and queues (LRM 18.4,
     // 18.5.7.1), found before any is translated (analyze).
     struct Sizes {
-        // A guard around a constraint: the one around it, or -1.
+        // Where `expression` is known to have one of the values `drop` (ir::kCrvDrop*),
+        // whatever the random variables are, what is under it uses no size; nor under the
+        // node around it, `parent`, or -1 (LRM 18.5.12).
         struct Node {
-            const Expression* predicate;
-            bool              negated;
-            int               parent;
+            const Expression*     expression;
+            uint32_t              drop;
+            int                   parent;
+            std::vector<uint32_t> counts; // the arrays whose number of elements it reads
         };
         // A use of a size as a random variable, under the guards of `guard` (-1: none).
         struct Set {
@@ -119,6 +122,9 @@ public:
         struct Kind {
             std::vector<uint32_t>                      needs; // sorted
             std::vector<Set>                           sets;
+            // The sizes chosen after those of `needs`: those of `sets`, and for a `foreach`
+            // those its body uses.
+            std::vector<Set>                           waits;
             std::vector<const slang::ast::Constraint*> parts;
         };
         // A constraint reads elements of `needs` and uses the size of `sets`, so that `sets`
@@ -156,9 +162,12 @@ public:
                     std::vector<uint32_t> needs;
                     std::ranges::set_union(at->needs, kind.needs, std::back_inserter(needs));
                     at->needs = std::move(needs);
-                    for (const Set& use : kind.sets) {
-                        if (std::ranges::find(at->sets, use) == at->sets.end()) {
-                            at->sets.push_back(use);
+                    for (const auto& [to, from] :
+                         { std::pair(&at->sets, &kind.sets), std::pair(&at->waits, &kind.waits) }) {
+                        for (const Set& use : *from) {
+                            if (std::ranges::find(*to, use) == to->end()) {
+                                to->push_back(use);
+                            }
                         }
                     }
                     at->parts.insert(at->parts.end(), kind.parts.begin(), kind.parts.end());
@@ -267,7 +276,7 @@ public:
     void only(const Condition& condition) {
         enter(*condition.block);
         kind_         = condition.kind;
-        table_.guards = { node(condition.guard).number, 0, ir::kCrvNoGuard };
+        table_.guards = { node(condition.guard).number, ir::kCrvDropZero, ir::kCrvNoGuard };
     }
 
     // The constraints translated next are those of source block `k`. `on` is its flag when the
@@ -334,11 +343,6 @@ public:
             const uint32_t at = Lowerer::rand_key(p.ordinal, !p.fields);
             table_.names.resize(std::max<size_t>(table_.names.size(), at + 1));
             table_.names[at] = p.sym->name;
-        }
-        for (const Sizes::Edge& e : sizes_->edges) {
-            if (sizes_->set[e.needs]) {
-                table_.waits.insert(table_.waits.end(), { key(e.needs), key(e.sets) });
-            }
         }
         table_.chooses_sizes = true;
     }
@@ -604,20 +608,10 @@ private:
         return static_cast<uint32_t>(units.size() - 1);
     }
 
-    // The number in the table of the model of the guard `node` of the analysis, or of the
-    // nearest one around it that this model translated: one it did not is a condition that
-    // holds wherever the model is used.
-    uint32_t guard_of(int node) {
-        if (node < 0) {
-            return ir::kCrvNoGuard;
-        }
-        const Sizes::Node& g      = sizes_->guards[node];
-        const uint32_t     parent = guard_of(g.parent);
-        const auto         expr   = guard_exprs_.find(g.predicate);
-        if (expr == guard_exprs_.end()) {
-            return parent;
-        }
-        const std::array<uint32_t, 3> entry{ expr->second, g.negated ? 1u : 0u, parent };
+    // The entry of the table of the model that says where the expression numbered `expression`
+    // eliminates what is under it.
+    uint32_t guard_entry(uint32_t expression, uint32_t drop, uint32_t parent) {
+        const std::array<uint32_t, 3> entry{ expression, drop, parent };
         const auto [at, fresh] = guard_at_.try_emplace(entry, static_cast<uint32_t>(guard_at_.size()));
         if (fresh) {
             table_.guards.insert(table_.guards.end(), entry.begin(), entry.end());
@@ -625,13 +619,47 @@ private:
         return at->second;
     }
 
-    // Records in the table what the constraint of block `unit`, of `kind`, does with sizes.
-    void record(uint32_t unit, const Sizes::Kind& kind) {
+    // The entry for `node` of the analysis and those around it, the last of which is under
+    // `base`. A node this model did not translate is a condition that holds wherever the model
+    // is used. One that reads the number of elements of an array of `stale` is passed over:
+    // it would read the size the array had.
+    uint32_t guard_of(int node, uint32_t base, std::span<const uint32_t> stale) {
+        if (node < 0) {
+            return base;
+        }
+        const Sizes::Node& n      = sizes_->guards[node];
+        const uint32_t     parent = guard_of(n.parent, base, stale);
+        const auto         expr   = guard_exprs_.find(n.expression);
+        if (expr == guard_exprs_.end() || std::ranges::find_first_of(n.counts, stale) != n.counts.end()) {
+            return parent;
+        }
+        return guard_entry(expr->second, n.drop, parent);
+    }
+
+    // Records in the table what the constraint `whole` of block `unit`, of `kind`, does with
+    // sizes. Where state makes it true as a whole it uses none.
+    void record(uint32_t unit, const Sizes::Kind& kind, crv::Expr whole) {
+        std::vector<uint32_t> waited; // those of `needs` whose size a solve chooses
         for (const uint32_t prop : kind.needs) {
             use(ir::CrvUseKind::Needs, unit, key(prop), ir::kCrvNoGuard);
+            if (sizes_->set[prop]) {
+                waited.push_back(prop);
+            }
         }
+        if (kind.sets.empty() && kind.waits.empty()) {
+            return;
+        }
+        const uint32_t root = guard_entry(whole.number, ir::kCrvDropNonzero, ir::kCrvNoGuard);
         for (const Sizes::Set& set : kind.sets) {
-            use(ir::CrvUseKind::Sets, unit, key(set.prop), guard_of(set.guard));
+            use(ir::CrvUseKind::Sets, unit, key(set.prop), guard_of(set.guard, root, {}));
+        }
+        // What waits for an array does so while its size is not chosen, so a guard that reads
+        // that size cannot say that it does not.
+        for (const Sizes::Set& wait : kind.waits) {
+            const uint32_t guard = guard_of(wait.guard, waited.empty() ? root : ir::kCrvNoGuard, waited);
+            for (const uint32_t need : waited) {
+                table_.waits.insert(table_.waits.end(), { key(need), key(wait.prop), unit, guard });
+            }
         }
     }
 
@@ -642,29 +670,42 @@ private:
         int                     guard = -1;
     };
 
-    // Adds the arrays whose elements or number of elements `e` reads to `needs`, and the sizes
-    // it uses as random variables, under `guard`, to `sets`.
-    void reads_of(const Expression& e, int guard, std::vector<uint32_t>& needs, std::vector<Sizes::Set>& sets) {
-        auto scan = slang::ast::makeVisitor(
+    // Adds what `e` reads to `around`: the arrays whose elements or number of elements it
+    // reads to `needs`, and the sizes it uses as random variables to `sets`, under a node
+    // that says they are not used where `e` is known to have a value of `drop`. Returns the
+    // arrays whose number of elements it reads.
+    std::vector<uint32_t> read(const Expression& e, uint32_t drop, Around& around, Sizes& found) {
+        std::vector<uint32_t> used;
+        std::vector<uint32_t> counts;
+        auto                  scan = slang::ast::makeVisitor(
           [&](auto& v, const slang::ast::ElementSelectExpression& n) {
               Selects selects;
               if (const std::optional<uint32_t> prop = element_of(n, selects); prop && resizable(*prop)) {
-                  needs.push_back(*prop);
+                  around.needs.push_back(*prop);
               }
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::CallExpression& n) {
               if (const std::optional<uint32_t> prop = counted_array(n)) {
+                  counts.push_back(*prop);
                   if (n.getSubroutineName() == "size") {
-                      sets.push_back({ *prop, guard });
+                      used.push_back(*prop);
                   } else if (props_[*prop].fields) {
-                      needs.push_back(*prop);
+                      around.needs.push_back(*prop);
                   }
               } else if (!is_query_call(n)) {
                   v.visitDefault(n);
               }
           });
         e.visit(scan);
+        if (!used.empty()) {
+            const int node = static_cast<int>(found.guards.size());
+            found.guards.push_back({ &e, drop, around.guard, counts });
+            for (const uint32_t prop : used) {
+                around.sets.push_back({ prop, node });
+            }
+        }
+        return counts;
     }
 
     void analyze_items(const slang::ast::Constraint& c, const Around& around, Sizes& found) {
@@ -679,7 +720,7 @@ private:
         if (kinds.empty()) {
             std::vector<uint32_t> needs = around.needs;
             std::ranges::sort(needs);
-            kinds.push_back({ std::move(needs), {}, {} }); // as an empty set under a guard
+            kinds.push_back({ std::move(needs), {}, {}, {} }); // as an empty set under a guard
         }
         found.items.emplace(&c, std::move(kinds));
     }
@@ -692,17 +733,21 @@ private:
         using slang::ast::ConstraintKind;
         const auto guarded = [&](const Expression& predicate, bool negated, const slang::ast::Constraint& body) {
             Around inner = around;
-            reads_of(predicate, around.guard, inner.needs, inner.sets);
+            // A predicate that is known either way does not use the sizes in it: the body is
+            // then eliminated, or unconditional.
+            std::vector<uint32_t> counts = read(predicate, ir::kCrvDropZero | ir::kCrvDropNonzero, inner, found);
             inner.guard = static_cast<int>(found.guards.size());
-            found.guards.push_back({ &predicate, negated, around.guard });
+            found.guards.push_back(
+              { &predicate, negated ? ir::kCrvDropNonzero : ir::kCrvDropZero, around.guard, std::move(counts) });
             analyze_parts(body, inner, kinds, found);
         };
+        // Returns the index of the kind of `c`.
         const auto part = [&](std::vector<uint32_t> needs, const std::vector<Sizes::Set>& sets) {
             std::ranges::sort(needs);
             needs.erase(std::ranges::unique(needs).begin(), needs.end());
             auto kind = std::ranges::find(kinds, needs, &Sizes::Kind::needs);
             if (kind == kinds.end()) {
-                kind = kinds.insert(kinds.end(), { needs, {}, {} });
+                kind = kinds.insert(kinds.end(), { needs, {}, {}, {} });
             }
             kind->parts.push_back(&c);
             for (const Sizes::Set& set : sets) {
@@ -713,11 +758,13 @@ private:
                     continue;
                 }
                 kind->sets.push_back(set);
+                kind->waits.push_back(set);
                 found.set[set.prop] = true;
                 for (const uint32_t need : needs) {
                     found.edges.push_back({ need, set.prop, symbol_, range_of(c) });
                 }
             }
+            return static_cast<size_t>(kind - kinds.begin());
         };
         switch (c.kind) {
             case ConstraintKind::List:
@@ -739,8 +786,9 @@ private:
                 return;
             }
             case ConstraintKind::Expression: {
+                // One that is known to hold uses no size.
                 Around inner = around;
-                reads_of(c.as<slang::ast::ExpressionConstraint>().expr, around.guard, inner.needs, inner.sets);
+                (void)read(c.as<slang::ast::ExpressionConstraint>().expr, ir::kCrvDropNonzero, inner, found);
                 part(std::move(inner.needs), inner.sets);
                 return;
             }
@@ -750,8 +798,18 @@ private:
                 if (const std::optional<uint32_t> prop = property_of(item.arrayRef); prop && resizable(*prop)) {
                     inner.needs.push_back(*prop);
                 }
-                part(inner.needs, inner.sets);
+                const size_t at    = part(inner.needs, inner.sets);
+                const size_t first = found.edges.size();
                 analyze_items(item.body, inner, found);
+                // What the body uses waits for the array, under the guards around the loop:
+                // those in the body are not known before its iterations are.
+                std::vector<Sizes::Set>& waits = kinds[at].waits;
+                for (size_t k = first; k < found.edges.size(); ++k) {
+                    const Sizes::Set wait{ found.edges[k].sets, around.guard };
+                    if (std::ranges::find(waits, wait) == waits.end()) {
+                        waits.push_back(wait);
+                    }
+                }
                 return;
             }
             default:
@@ -827,8 +885,8 @@ private:
         return guard.negated ? model_.logical_not(when) : when;
     }
 
-    // The node of the predicate of a guard, which the runtime evaluates to say whether a use
-    // of a size under it counts (LRM 18.5.12).
+    // The node of the predicate of a guard or of a constraint, which the runtime evaluates to
+    // say whether the uses of sizes under it count (LRM 18.5.12).
     crv::Expr guard_predicate(const Expression& e) {
         const crv::Expr when = predicate(e);
         guard_exprs_[&e]     = when.number;
@@ -2059,7 +2117,7 @@ private:
         (void)model_.constraint(blocks_[block], whole);
         constraints_.push_back({ to_source_span(range_of(c)), symbol_->name });
         if (kind_ != nullptr) {
-            record(block, *kind_);
+            record(block, *kind_, whole);
         }
     }
 
@@ -2116,7 +2174,7 @@ private:
                 if (item.isSoft) {
                     refuse_range(E(405), range_of(c), "soft constraints are not supported");
                 }
-                return predicate(item.expr);
+                return guard_predicate(item.expr);
             }
             case ConstraintKind::Implication: {
                 const auto&     item = c.as<slang::ast::ImplicationConstraint>();

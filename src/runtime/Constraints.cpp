@@ -154,8 +154,10 @@ std::vector<std::pair<uint32_t, uint32_t>> g_chosen;
 // which elements they read, and which sizes those in force use as random variables.
 std::vector<Use> g_needs;
 std::vector<Use> g_sets;
+// And the keys of the sizes that wait for others, as {that of the array waited for, its own}.
+std::vector<std::pair<uint32_t, uint32_t>> g_waits;
 
-// Storage of false_guards, kept from one part to the next.
+// Storage of eliminating_guards, kept from one part to the next.
 struct GuardScratch {
     std::vector<crv::Value> values;
     std::vector<uint32_t>   expressions;
@@ -350,9 +352,9 @@ void resolve(size_t part, std::vector<crv::Value>& values) {
     }
 }
 
-// Says in g_guards.no which guards of part `part` are false whatever the random variables are:
-// what is under one uses no size (LRM 18.5.12).
-void false_guards(size_t part) {
+// Says in g_guards.no which guards of part `part` eliminate what is under them, whatever the
+// random variables are (LRM 18.5.12).
+void eliminating_guards(size_t part) {
     auto& [values, expressions, results, no] = g_guards;
     const rt_crv_model* const model          = g_parts[part].model;
     no.clear();
@@ -368,26 +370,34 @@ void false_guards(size_t part) {
     evaluate(g_parts[part].id, model, values, expressions, results.data());
     for (uint32_t k = 0; k < model->guard_count; ++k) {
         const rt_crv_guard& guard = model->guards[k];
-        const bool decided = results[k].kind == CRV_VALUE_KIND_KNOWN && (results[k].value != 0) == (guard.negated != 0);
+        const bool decided = results[k].kind == CRV_VALUE_KIND_KNOWN &&
+                             (guard.drop & (results[k].value == 0 ? RT_CRV_DROP_ZERO : RT_CRV_DROP_NONZERO)) != 0;
         // A guard comes after the one around it.
         assert(guard.parent == RT_CRV_NO_GUARD || guard.parent < k);
         no.push_back(decided || (guard.parent != RT_CRV_NO_GUARD && no[guard.parent] != 0) ? 1 : 0);
     }
 }
 
-// Adds to g_needs and g_sets what the blocks of part `part` do with sizes. A block that is off,
-// or whose guard is false, uses none (LRM 18.5.12, 18.9).
+// Adds to g_needs, g_sets and g_waits what the blocks of part `part` do with sizes. A block
+// that is off, or under a guard that eliminates it, uses none (LRM 18.5.12, 18.9).
 void collect_uses(size_t part) {
     const Part&  p     = g_parts[part];
     const size_t first = part == 0 ? 0 : g_parts[part - 1].enabled;
-    false_guards(part);
+    eliminating_guards(part);
+    const auto in_force = [&](uint32_t block, uint32_t guard) {
+        return (!p.flagged || g_enabled[first + block] != 0) && (guard == RT_CRV_NO_GUARD || g_guards.no[guard] == 0);
+    };
     for (const rt_crv_use& use : std::span(p.model->uses, p.model->use_count)) {
         const Use at{ static_cast<uint32_t>(part), use.block, use.key };
         if (use.kind == RT_CRV_NEEDS) {
             g_needs.push_back(at);
-        } else if ((!p.flagged || g_enabled[first + use.block] != 0) &&
-                   (use.guard == RT_CRV_NO_GUARD || g_guards.no[use.guard] == 0)) {
+        } else if (in_force(use.block, use.guard)) {
             g_sets.push_back(at);
+        }
+    }
+    for (const rt_crv_wait& wait : std::span(p.model->waits, p.model->wait_count)) {
+        if (in_force(wait.block, wait.guard)) {
+            g_waits.emplace_back(wait.key, wait.then);
         }
     }
 }
@@ -447,11 +457,36 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
     std::vector<uint32_t>     blocked = unfixed;
     std::vector<uint32_t>     waiting;
     for (size_t k = 0; k < blocked.size(); ++k) {
-        for (const rt_crv_wait& wait : std::span(model->waits, model->wait_count)) {
-            if (wait.key == blocked[k] && chosen(wait.then) == nullptr) {
-                waiting.push_back(wait.then);
-                if (!has(blocked, wait.then)) {
-                    blocked.push_back(wait.then);
+        for (const auto& [key, then] : g_waits) {
+            if (key == blocked[k] && chosen(then) == nullptr) {
+                waiting.push_back(then);
+                if (!has(blocked, then)) {
+                    blocked.push_back(then);
+                }
+            }
+        }
+    }
+    // A size that shares a constraint with one that waits is chosen with it: chosen now, the
+    // value of the other, which is discarded, would take part in deciding it. One that another
+    // size waits for is chosen first all the same, so that some size always is.
+    const auto waited_for = [&](uint32_t key) {
+        return std::ranges::any_of(g_waits,
+                                   [&](const auto& w) { return w.first == key && chosen(w.second) == nullptr; });
+    };
+    for (bool grew = true; grew;) {
+        grew = false;
+        // The uses of one constraint of one part follow each other.
+        for (size_t from = 0, to = 0; from < g_sets.size(); from = to) {
+            bool shares = false;
+            for (; to < g_sets.size() && g_sets[to].part == g_sets[from].part && g_sets[to].block == g_sets[from].block;
+                 ++to) {
+                shares = shares || has(waiting, g_sets[to].key);
+            }
+            for (size_t k = from; shares && k < to; ++k) {
+                const uint32_t key = g_sets[k].key;
+                if (chosen(key) == nullptr && !has(waiting, key) && !waited_for(key)) {
+                    waiting.push_back(key);
+                    grew = true;
                 }
             }
         }
@@ -511,6 +546,7 @@ extern "C" void rt_crv_begin(uint32_t first) {
     g_parts.clear();
     g_needs.clear();
     g_sets.clear();
+    g_waits.clear();
     g_values.clear();
     g_links.clear();
     g_names.clear();

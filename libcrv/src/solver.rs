@@ -47,13 +47,25 @@ impl fmt::Display for SolveError {
 
 impl Error for SolveError {}
 
-/// The value of a bit-wise and or or that one operand decides while the other is random.
+/// The value of an expression that known operands decide while another is random: a bit-wise
+/// and or or, and a select, as an implication is, whose arms agree.
 fn absorbed(model: &Model, expr: Expr, values: &[Value]) -> Option<Value> {
+    let node = &model.nodes()[expr.index()].0;
+    if let Node::Select {
+        condition,
+        then,
+        otherwise,
+    } = node
+    {
+        let value = values[then.index()];
+        let agree = matches!(value, Value::Known(_)) && value == values[otherwise.index()];
+        return (agree && values[condition.index()] != Value::Error).then_some(value);
+    }
     let Node::Binary {
         operator,
         left,
         right,
-    } = &model.nodes()[expr.index()].0
+    } = node
     else {
         return None;
     };

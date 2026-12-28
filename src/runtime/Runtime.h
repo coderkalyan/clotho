@@ -1292,18 +1292,24 @@ struct rt_crv_use {
     uint32_t guard;
 };
 
-// Constraints read the array of `key` and set the size of that of `then`, which waits while the
-// size of the first is not chosen.
+// The values of a guard's expression that eliminate what is under it, as ir::kCrvDrop*.
+#define RT_CRV_DROP_ZERO    1u
+#define RT_CRV_DROP_NONZERO 2u
+
+// Block `block` reads the array of `key` and uses the size of that of `then`, which waits while
+// the size of the first is not chosen, where the block is on and guard `guard` is not eliminated.
 struct rt_crv_wait {
     uint32_t key;
     uint32_t then;
+    uint32_t block;
+    uint32_t guard;
 };
 
-// A guard of constraints: an expression of the model, or its negation, and the guard around it,
-// which comes before it.
+// A guard of constraints: an expression of the model, the values of it that eliminate what is
+// under it, and the guard around it, which comes before it.
 struct rt_crv_guard {
     uint32_t expression;
-    uint32_t negated;
+    uint32_t drop;
     uint32_t parent;
 };
 

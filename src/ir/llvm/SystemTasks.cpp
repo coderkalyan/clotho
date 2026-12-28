@@ -560,7 +560,7 @@ llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
     };
     const auto [uses, use_count]     = records(model.uses, 4, "crv.uses");
     const auto [guards, guard_count] = records(model.guards, 3, "crv.guards");
-    const auto [waits, wait_count]   = records(model.waits, 2, "crv.waits");
+    const auto [waits, wait_count]   = records(model.waits, 4, "crv.waits");
     const std::string            all = ir_->extra_bytes(model.names, model.names_size);
     std::vector<llvm::Constant*> names;
     for (size_t at = 0; at < all.size(); at = all.find('\0', at) + 1) {

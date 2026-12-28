@@ -1353,6 +1353,9 @@ enum class CrvUseKind : uint32_t {
     Sets,  // the block reads its size as a random variable
 };
 inline constexpr uint32_t kCrvNoGuard = UINT32_MAX;
+// The values of a guard's expression that eliminate what is under it (rt_crv_guard).
+inline constexpr uint32_t kCrvDropZero    = 1;
+inline constexpr uint32_t kCrvDropNonzero = 2;
 
 // Where a constraint of a model is: the words of its SourceSpan and its block's name.
 struct CrvConstraintInfo {
@@ -1378,10 +1381,10 @@ struct CrvModelInfo {
     uint32_t                    blocks     = 1;
     ExtraRun<CrvConstraintInfo> constraints;
     ExtraRun<uint32_t>          uses;            // four words each (CrvUseKind)
-    ExtraRun<uint32_t>          guards;          // three words each: expression, negated, the guard around
+    ExtraRun<uint32_t>          guards;          // three words each: expression, drop, the guard around
     ExtraIndex                  names      = {}; // by key, each ended by a NUL
     uint32_t                    names_size = 0;
-    ExtraRun<uint32_t>          waits; // two words each: the keys of rt_crv_wait
+    ExtraRun<uint32_t>          waits; // four words each (rt_crv_wait)
     uint32_t                    chooses_sizes = 0;
 
     static constexpr auto fields =
