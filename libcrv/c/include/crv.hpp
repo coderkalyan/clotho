@@ -271,13 +271,20 @@ public:
     return {detail::status(result.status), result.part, {result.constraint}, solution};
   }
 
-  // Writes into `results`, one for each, the values of the expressions of `model` numbered
-  // by `expressions`, in a call that gives its variables `values`: what these determine
-  // without solving, random_value where they do not. False if the solver cannot be used.
-  bool evaluate(ModelId model, std::span<const Value> values,
-                std::span<const std::uint32_t> expressions, Value *results) {
-    return crv_solver_evaluate(handle_.get(), model.index, values.data(), values.size(),
-                               expressions.data(), expressions.size(), results);
+  // Calls `visit(block, variable)` for each variable that a constraint of an enabled block of
+  // `model` can depend on in a call that gives its variables `values` (crv_solver_reach).
+  // `enabled` has a flag for each block. `visit` must not throw. False if the solver cannot be
+  // used.
+  template <class Visit>
+  bool reach(ModelId model, std::span<const Value> values, std::span<const std::uint8_t> enabled,
+             bool absorb, Visit visit) {
+    return crv_solver_reach(
+        handle_.get(), model.index, values.data(), values.size(), enabled.data(), enabled.size(),
+        absorb,
+        [](void *context, std::uint32_t block, std::uint32_t variable) noexcept {
+          (*static_cast<Visit *>(context))(block, variable);
+        },
+        &visit);
   }
 
   // Why the solver cannot be used, or null if it can.

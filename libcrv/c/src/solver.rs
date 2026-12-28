@@ -214,29 +214,33 @@ pub unsafe extern "C" fn crv_solver_error(solver: *const CrvSolver) -> *const c_
     }
 }
 
-/// Writes into `results` the value of each of the `expression_count` expressions of a
-/// model, in a call that gives its variables `values`: what these determine without
-/// solving. An expression that depends on a random variable can have a random value.
-/// Returns false, and writes nothing, if the solver cannot be used.
+/// Calls `visit` with `context`, a block of a model and a variable, for each variable that
+/// a constraint of an enabled block can depend on in a call that gives the model's
+/// variables `values`, as `crv::Solver::reach` says, which also says what `absorb` does.
+/// `enabled` has a flag, 0 or 1, for each block. Returns false, and calls nothing, if the
+/// solver cannot be used.
 ///
 /// # Safety
 ///
 /// `solver` is null or from crv_solver_new, not yet freed and not in use. `values`
-/// points to `value_count` values, `expressions` to `expression_count` numbers and
-/// `results` to memory for as many values.
+/// points to `value_count` values and `enabled` to `block_count` flags. `visit` may be
+/// called with `context`. It must not unwind or use the solver.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crv_solver_evaluate(
+pub unsafe extern "C" fn crv_solver_reach(
     solver: *mut CrvSolver,
     model: u32,
     values: *const CrvValue,
     value_count: usize,
-    expressions: *const u32,
-    expression_count: usize,
-    results: *mut CrvValue,
+    enabled: *const u8,
+    block_count: usize,
+    absorb: bool,
+    visit: Option<unsafe extern "C" fn(*mut c_void, u32, u32)>,
+    context: *mut c_void,
 ) -> bool {
-    // SAFETY: the caller's guarantee about the solver and the arrays.
-    let evaluated = unsafe {
+    // SAFETY: the caller's guarantee about the solver, the arrays and `visit`.
+    let reached = unsafe {
         enter(solver, |handle| {
+            let visit = visit.expect("there is nothing to call");
             let id = handle
                 .solver
                 .model_id(model)
@@ -245,29 +249,20 @@ pub unsafe extern "C" fn crv_solver_evaluate(
             handle
                 .values
                 .extend(array(values, value_count).iter().map(value_of));
-            let found = handle.solver.evaluate(id, &handle.values);
-            for (k, &number) in array(expressions, expression_count).iter().enumerate() {
-                let value = *found
-                    .get(number as usize)
-                    .expect("no expression of the model has this number");
-                results.add(k).write(match value {
-                    Value::Random => CrvValue {
-                        kind: CrvValueKind::Random as u32,
-                        value: 0,
-                    },
-                    Value::Known(value) => CrvValue {
-                        kind: CrvValueKind::Known as u32,
-                        value,
-                    },
-                    Value::Error => CrvValue {
-                        kind: CrvValueKind::Error as u32,
-                        value: 0,
-                    },
-                });
-            }
+            handle.enabled.clear();
+            handle
+                .enabled
+                .extend(array(enabled, block_count).iter().map(|&flag| flag != 0));
+            handle.solver.reach(
+                id,
+                &handle.values,
+                &handle.enabled,
+                absorb,
+                |block, variable| visit(context, block as u32, variable as u32),
+            );
         })
     };
-    evaluated.is_some()
+    reached.is_some()
 }
 
 /// The value that `value` says. Panics for a kind that is none.

@@ -1277,41 +1277,16 @@ struct rt_crv_constraint {
     const rt_loc* at;
 };
 
-// What the blocks of a model do with the sizes of arrays, as ir::CrvUseKind.
-enum rt_crv_use_kind {
-    RT_CRV_NEEDS, // block `block` reads elements of the array of `key`
-    RT_CRV_SETS,  // it uses that size as a random variable, under guard `guard`
+// What a variable has to do with the array of a key, as ir::CrvDepKind.
+enum rt_crv_dep_kind {
+    RT_CRV_READ, // it is an element of the array, or its value or identity reads the number of them
+    RT_CRV_USE,  // it is the size of the array, as size() reads it
+    RT_CRV_MAY,  // it is a foreach whose body uses that size
+    RT_CRV_LOOP, // it is the marker of a foreach: undecided to the walk, with no key
 };
 
-#define RT_CRV_NO_GUARD (~(uint32_t)0)
-
-struct rt_crv_use {
-    uint32_t kind;
-    uint32_t block;
-    uint32_t key;
-    uint32_t guard;
-};
-
-// The values of a guard's expression that eliminate what is under it, as ir::kCrvDrop*.
-#define RT_CRV_DROP_ZERO    1u
-#define RT_CRV_DROP_NONZERO 2u
-
-// Block `block` reads the array of `key` and uses the size of that of `then`, which waits while
-// the size of the first is not chosen, where the block is on and guard `guard` is not eliminated.
-struct rt_crv_wait {
-    uint32_t key;
-    uint32_t then;
-    uint32_t block;
-    uint32_t guard;
-};
-
-// A guard of constraints: an expression of the model, the values of it that eliminate what is
-// under it, and the guard around it, which comes before it.
-struct rt_crv_guard {
-    uint32_t expression;
-    uint32_t drop;
-    uint32_t parent;
-};
+// rt_crv_dep's `variable` for what every block of a part depends on.
+#define RT_CRV_PART (~(uint32_t)0)
 
 // A model, emitted by the backend as a constant global whose address identifies it: that
 // of the constraints of one class, or of the body of one `foreach` of them.
@@ -1323,14 +1298,8 @@ struct rt_crv_model {
     uint32_t                         constraint_count;
     uint32_t                         variable_count;
     uint32_t                         block_count; // constraint blocks: one enable flag each
-    const struct rt_crv_use*         uses;
-    uint32_t                         use_count;
-    const struct rt_crv_guard*       guards;
-    uint32_t                         guard_count;
     const char* const*               names; // by key, in the model of a class whose solves choose sizes
     uint32_t                         name_count;
-    const struct rt_crv_wait*        waits;
-    uint32_t                         wait_count;
     uint32_t                         chooses_sizes;
 };
 
@@ -1349,16 +1318,17 @@ struct rt_crv_model {
 //
 // rt_crv_part: `iteration` counts the parts of the current run of its `foreach`, for reports.
 //
-// rt_crv_holds: whether the guard of `model`, one without random variables, holds for the values
-// given since the last part, which it drops. It reports nothing.
+// rt_crv_holds: whether `model`, one without random variables, is satisfied by the values given
+// since the last part, which it drops. It reports nothing.
 //
 // rt_crv_size: with `loop`, the length of a foreach over the array, which is 0 where the solve
 // has yet to choose the size: what the loop reads waits for it.
 //
 // In a class whose constraints use the size of a rand dynamic array or queue, rt_crv_ref also
-// names such a size, `size` being 1 and `value` the elements the array holds, the model's tables
-// say what its blocks do with sizes, and rt_crv_size gives the number of elements the array has
-// in this solve. rt_crv_begin's `first` is 1 in the first solve of an object in a call.
+// names such a size, `size` being 1 and `value` the elements the array holds, rt_crv_dep says
+// which arrays a variable of the part being described depends on, and rt_crv_size gives the
+// number of elements the array has in this solve. rt_crv_begin's `first` is 1 in the first solve
+// of an object in a call.
 //
 // `session` is that of the randomize() call, or 0; in one, the values are kept for each of
 // its objects. rt_crv_solve returns 1 if solved; 2 if it has only chosen sizes, and the
@@ -1378,6 +1348,7 @@ void     rt_crv_ref(uint32_t variable,
                     uint32_t active,
                     uint64_t value);
 void     rt_crv_part(const struct rt_crv_model* model, uint64_t iteration);
+void     rt_crv_dep(uint32_t variable, uint32_t key, uint32_t kind);
 uint64_t rt_crv_holds(const struct rt_crv_model* model);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
 uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint32_t size);

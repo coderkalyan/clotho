@@ -1006,51 +1006,48 @@ fn circles_in_the_parts_of_a_split_leave_no_solution() {
 }
 
 #[test]
-fn evaluate_settles_what_known_values_decide() {
+fn reach_stops_at_what_known_values_decide() {
     let bit = Width::BOOLEAN;
-    let four = Width::new(4).unwrap();
     let mut m = ModelBuilder::new();
-    let x = m.variable(four).expr();
-    let en = m.variable(bit).expr();
-    let zero = m.constant(bit, 0);
-    let three = m.constant(four, 3);
-    let less = m.less(x, three);
-    let conjunction = m.logical_and(en, less);
-    let chosen = m.select(en, less, zero);
-    let negated = m.logical_not(en);
-    let implied = m.implies(en, less);
-    let bitwise = m.and(en, less);
-    // Arms that agree decide a select whose condition is random, as `less -> 1`.
+    let g = m.variable(bit).expr();
+    let x = m.variable(bit).expr();
+    let y = m.variable(bit).expr();
+    let z = m.variable(bit).expr();
     let one = m.constant(bit, 1);
-    let consequent = m.implies(less, one);
-    let agreeing = m.select(less, en, zero);
-    let block = m.block();
-    m.constraint(block, less);
-    let exprs = [
-        less,
-        conjunction,
-        chosen,
-        negated,
-        implied,
-        bitwise,
-        consequent,
-        agreeing,
+    // One constraint to a block, with `g` known to be 0: what each reaches.
+    let guarded = m.logical_and(g, y);
+    let cases = [
+        m.implies(g, x),
+        m.logical_or(guarded, z),
+        m.select(g, x, y),
+        m.and(x, g),
+        // Arms that agree decide, as `x -> 1`.
+        m.implies(x, one),
+        m.implies(x, y),
+        // In a block that is off.
+        x,
     ];
+    let blocks: Vec<_> = cases.iter().map(|_| m.block()).collect();
+    for (block, case) in blocks.iter().zip(cases) {
+        m.constraint(*block, case);
+    }
     let mut solver = Solver::new();
     let id = solver.add(m.finish());
-    let values = solver.evaluate(id, &[Value::Random, Value::Known(0)]);
-    let found: Vec<Value> = exprs.iter().map(|e| values[e.index()]).collect();
-    let (f, t, r) = (Value::Known(0), Value::Known(1), Value::Random);
-    assert_eq!(found, [r, f, f, t, t, f, t, f]);
-    // The solve still draws the other operand of `en & (x < 3)`.
-    let part = Part {
-        model: id,
-        values: &[Value::Random, Value::Known(0)],
-        enabled: &[true],
-        links: &[],
-    };
-    assert!(solver.solve(&[part], &mut seeded(1)).unwrap().is_some());
-    let values = solver.evaluate(id, &[Value::Error, Value::Known(1)]);
-    assert_eq!(values[conjunction.index()], Value::Error);
-    assert_eq!(values[negated.index()], f);
+    let values = [Value::Known(0), Value::Random, Value::Random, Value::Random];
+    let mut enabled = vec![true; cases.len()];
+    enabled[cases.len() - 1] = false;
+    let mut found = Vec::new();
+    solver.reach(id, &values, &enabled, true, |block, variable| {
+        found.push((block, variable))
+    });
+    found.sort_unstable();
+    assert_eq!(found, [(1, 3), (2, 2), (5, 1), (5, 2)]);
+    // As a solve takes them, a logical and with a known 0 is still decided, while a bit-wise
+    // one and arms that agree are not.
+    found.clear();
+    solver.reach(id, &values, &enabled, false, |block, variable| {
+        found.push((block, variable))
+    });
+    found.sort_unstable();
+    assert_eq!(found, [(1, 3), (2, 2), (3, 1), (4, 1), (5, 1), (5, 2)]);
 }

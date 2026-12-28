@@ -1328,11 +1328,8 @@ Index BasicBuilder<I>::rand_model(RandOp                   op,
                              .variables     = model.variables,
                              .blocks        = model.blocks,
                              .constraints   = ExtraRun<CrvConstraintInfo>{ constraints },
-                             .uses          = add_u32_slice(model.uses),
-                             .guards        = add_u32_slice(model.guards),
                              .names         = add_bytes(names),
                              .names_size    = static_cast<uint32_t>(names.size()),
-                             .waits         = add_u32_slice(model.waits),
                              .chooses_sizes = model.chooses_sizes ? 1u : 0u };
     const ExtraIndex   extra = add_extra(RandInfo{ run, type, op, add_extra(info) });
     const Tag          tag   = type == Ref::Invalid ? Tag::RandCtl : Tag::RandQuery;

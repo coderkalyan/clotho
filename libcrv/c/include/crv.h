@@ -700,24 +700,27 @@ void crv_solver_free(struct crv_solver *solver);
 const char *crv_solver_error(const struct crv_solver *solver);
 
 /**
- * Writes into `results` the value of each of the `expression_count` expressions of a
- * model, in a call that gives its variables `values`: what these determine without
- * solving. An expression that depends on a random variable can have a random value.
- * Returns false, and writes nothing, if the solver cannot be used.
+ * Calls `visit` with `context`, a block of a model and a variable, for each variable that
+ * a constraint of an enabled block can depend on in a call that gives the model's
+ * variables `values`, as `crv::Solver::reach` says, which also says what `absorb` does.
+ * `enabled` has a flag, 0 or 1, for each block. Returns false, and calls nothing, if the
+ * solver cannot be used.
  *
  * # Safety
  *
  * `solver` is null or from crv_solver_new, not yet freed and not in use. `values`
- * points to `value_count` values, `expressions` to `expression_count` numbers and
- * `results` to memory for as many values.
+ * points to `value_count` values and `enabled` to `block_count` flags. `visit` may be
+ * called with `context`. It must not unwind or use the solver.
  */
-bool crv_solver_evaluate(struct crv_solver *solver,
-                         uint32_t model,
-                         const struct crv_value *values,
-                         size_t value_count,
-                         const uint32_t *expressions,
-                         size_t expression_count,
-                         struct crv_value *results);
+bool crv_solver_reach(struct crv_solver*      solver,
+                      uint32_t                model,
+                      const struct crv_value* values,
+                      size_t                  value_count,
+                      const uint8_t*          enabled,
+                      size_t                  block_count,
+                      bool                    absorb,
+                      void (*visit)(void*, uint32_t, uint32_t),
+                      void* context);
 
 /**
  * Draws values that satisfy the enabled constraints of all parts together, all

@@ -93,6 +93,9 @@ pub struct Solver {
     values: Vec<Value>,
     enabled: Vec<bool>,
     joint: Vec<u64>,
+    /// What [`reach`](Self::reach) has to visit, and has visited.
+    stack: Vec<Expr>,
+    seen: Vec<usize>,
 }
 
 impl Solver {
@@ -118,20 +121,64 @@ impl Solver {
         (number < self.models.len()).then_some(ModelId(number))
     }
 
-    /// The value of every expression of a model, at its [`Expr::number`], in a call
-    /// that gives its variables `values`: what these determine without solving. An
-    /// expression that depends on a variable whose value is [`Value::Random`] can be
-    /// [`Value::Random`]; the errors are those of 18.5.12.
+    /// Calls `visit` with each variable that a constraint of an enabled block can depend
+    /// on, after that block, in a call that gives the model's variables `values`: one that
+    /// a walk from the constraint reaches through expressions that these values leave
+    /// random. A variable can come more than once.
     ///
-    /// This asks whether an expression has one value whatever the random variables are,
-    /// so a known 0 also decides a bit-wise and, and a known value of all ones a
-    /// bit-wise or (Table 11-11), which [`solve`](Self::solve) does not do.
+    /// An expression is random as [`solve`](Self::solve) takes it (18.5.12), so that the
+    /// variables are those whose errors it can see. With `absorb`, the walk asks instead
+    /// whether an expression has one value whatever the random variables are: a known 0 then
+    /// also decides a bit-wise and, a known value of all ones a bit-wise or (Table 11-11),
+    /// and two arms that agree a `?:`. Of a `?:` with a known condition it takes the selected
+    /// operand.
     ///
-    /// Panics unless there is one value per variable.
-    pub fn evaluate(&mut self, model: ModelId, values: &[Value]) -> &[Value] {
+    /// Panics unless there is one value per variable and one flag per block.
+    pub fn reach(
+        &mut self,
+        model: ModelId,
+        values: &[Value],
+        enabled: &[bool],
+        absorb: bool,
+        mut visit: impl FnMut(usize, usize),
+    ) {
+        self.evaluate(model, values, absorb);
+        let model = &self.models[model.0];
+        assert_eq!(enabled.len(), model.blocks(), "one flag per block");
+        let values = &self.values;
+        let known = |expr: Expr| match values[expr.index()] {
+            Value::Known(value) => Some(value),
+            _ => None,
+        };
+        // The constraint that last reached each expression, counted from 1.
+        self.seen.clear();
+        self.seen.resize(values.len(), 0);
+        for (constraint, root) in model.constraints() {
+            let block = model.block(constraint).0;
+            if !enabled[block] {
+                continue;
+            }
+            self.stack.push(root);
+            while let Some(expr) = self.stack.pop() {
+                let at = expr.index();
+                if self.seen[at] == constraint.0 + 1 || values[at] != Value::Random {
+                    continue;
+                }
+                self.seen[at] = constraint.0 + 1;
+                match &model.nodes()[at].0 {
+                    Node::Variable(number) => visit(block, *number),
+                    node => self.stack.extend(node.relevant_operands(known)),
+                }
+            }
+        }
+    }
+
+    /// Fills `values` with the value of every expression of the model, as
+    /// [`reach`](Self::reach) takes it.
+    fn evaluate(&mut self, model: ModelId, variables: &[Value], absorb: bool) {
         let model = &self.models[model.0];
         assert_eq!(
-            values.len(),
+            variables.len(),
             model.variables().len(),
             "one value per variable"
         );
@@ -140,14 +187,14 @@ impl Solver {
         self.values.resize(count, Value::Random);
         for index in 0..count {
             let expr = model.expression(index);
-            evaluate_states(model, values, std::iter::once(expr), &mut self.values);
-            if self.values[index] == Value::Random
+            evaluate_states(model, variables, std::iter::once(expr), &mut self.values);
+            if absorb
+                && self.values[index] == Value::Random
                 && let Some(decided) = absorbed(model, expr, &self.values)
             {
                 self.values[index] = decided;
             }
         }
-        &self.values
     }
 
     /// Values for every variable of the parts that satisfy the enabled constraints of
