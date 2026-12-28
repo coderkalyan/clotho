@@ -408,6 +408,37 @@ TEST_CASE("the values a `with` range reads early do not show (LRM 11.4.14.4, 10.
     CHECK(c.out == "before 1\nstill 1, 0 wakes\nafter 2 11 22, 1 wakes\n");
 }
 
+// Without an operand that takes what is left, `>>` needs no trial, and what the range itself writes
+// stays.
+TEST_CASE("a function in a `with` range can write to an operand (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte hdr [4], a [2], q [$];
+            int  calls = 0;
+            function automatic int count(); hdr[3]++; calls++; return hdr[0]; endfunction
+            function automatic int push(); q.push_back(7); return 1; endfunction
+            initial begin
+                {>>{hdr with [0:1], a with [0 +: count()]}} = 32'h02_05_0a_0b;
+                $display("%0d: %p %p", calls, hdr, a);
+                {>>{q with [0:0], a with [0 +: push()]}} = 16'h05_0c;
+                $display("%p %p", q, a);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "1: '{2, 5, 0, 1} '{10, 11}\n'{5, 7} '{12, 11}\n");
+}
+
+TEST_CASE("a constant range that is negative is an error (LRM 11.4.14.4)") {
+    for (const std::string_view range : { "[M +: 2]", "[M : 0]", "[M]" }) {
+        CAPTURE(range);
+        const Captured c =
+          run_capture_err("module t; localparam int M = -1; byte d [] = '{1, 2, 3}; initial begin {>>{d with " +
+                          std::string(range) + "}} = 16'h1122; $display(\"%p\", d); end endmodule");
+        CHECK(c.out.empty());
+        CHECK(c.err.find("(LRM 11.4.14.4)") != std::string::npos);
+    }
+}
+
 // A cast in a stream or as its source gives the bits of the type it names, and a cast of a stream
 // is sized like the variable it would be assigned to.
 TEST_CASE("casts in a stream and as the source of one (LRM 11.4.14, 6.24.3)") {

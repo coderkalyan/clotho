@@ -295,14 +295,14 @@ std::vector<Lowerer::StreamItem> Lowerer::stream_items(const StreamingConcatenat
         const bool        slice = is_positional_array_slice(e);
         const Expression* range = slice ? &e : stream.withExpr;
         const Expression& whole = slice ? e.as<RangeSelectExpression>().value() : e;
-        StreamItem        item{ .operand = &whole, .range = range, .checked = !slice };
+        StreamItem        item{ .operand = &whole, .range = range, .checked = stream.withExpr != nullptr };
         if (range != nullptr) {
             const slang::ast::Type& ct = whole.type->getCanonicalType();
             item.shape                 = stream_shape(*ct.getArrayElementType());
             item.const_count           = const_stream_range(*range);
             item.down                  = ct.hasFixedRange() && ct.getFixedRange().left > ct.getFixedRange().right;
             for (StreamItem& before : items) {
-                before.read_early |= range_may_read(*range, *before.operand);
+                before.read_early |= !slice && range_may_read(*range, *before.operand);
             }
         } else {
             item.shape = stream_shape(*whole.type);
@@ -312,11 +312,15 @@ std::vector<Lowerer::StreamItem> Lowerer::stream_items(const StreamingConcatenat
     return items;
 }
 
-// Binds the operands, all before any is written (bind_target).
+// Binds the operands, all before any is written (bind_target). The position of a slice is an index
+// like any other; only a `with` range is evaluated later (LRM 11.4.14.4).
 void Lowerer::bind_stream_items(std::span<StreamItem> items, hir::Builder& b) {
     for (StreamItem& item : items) {
         const bool place = item.range != nullptr || is_unpacked_array(*item.operand);
         item.target      = place ? bind_place(*item.operand, b) : bind_target(*item.operand, b);
+        if (item.range != nullptr && !item.checked) {
+            lower_item_range(item, b, loc(*item.range));
+        }
     }
 }
 
@@ -431,10 +435,12 @@ void Lowerer::place_stream_items(std::span<StreamItem> items,
                 : start;
         const ir::Index rest = after ? b.select(layout.grown.get(b, l), int_const(0, 64, b, l), share, l) : share;
 
-        ir::Index bad;
+        ir::Index bad  = int_const(0, 1, b, l);
         ir::Index bits = int_const(item.shape.bits, 64, b, l);
         if (item.range != nullptr) {
-            bad  = lower_item_range(item, b, l);
+            if (item.checked) {
+                bad = lower_item_range(item, b, l);
+            }
             bits = b.binary(T::Mul, item.count.get(b, l), bits, l);
         }
         layout.need.set(b.binary(T::Add, start, bits, l), b, l);
@@ -753,11 +759,8 @@ void Lowerer::unpack_value(ir::Index                               all,
         bits = b.stream_reverse(bits, static_cast<uint32_t>(sc.getSliceSize()), l);
     }
     for (StreamItem& item : items) {
-        if (item.range != nullptr) {
-            const ir::Index bad = lower_item_range(item, b, l);
-            if (item.checked && !is_const_stream_range(*item.range)) {
-                fail_stream_if(bad, kBadStreamRange, item.range->sourceRange, b, l);
-            }
+        if (item.checked) {
+            fail_stream_if(lower_item_range(item, b, l), kBadStreamRange, item.range->sourceRange, b, l);
         }
     }
     StreamSource src{ .from = StreamValue{ .value = bits, .pos = taken } };
@@ -793,6 +796,10 @@ void Lowerer::unpack_buffer(std::span<StreamItem>                   items,
     const bool may_grow = growing != items.end();
     const bool computed = taken.entries || taken.counted || taken.may_grow || early;
     const bool searched = (slice > 0 && early && !taken.grows) || late;
+    if (early && slice == 0 && !may_grow && when.at == hir::When::Now && when.timing == nullptr) {
+        unpack_in_order(items, sc, four, b, l);
+        return;
+    }
     // The slices of an array at an unknown position have no elements, and still their size.
     const bool ranges = std::ranges::any_of(items, [](const StreamItem& i) { return i.range != nullptr; });
 
@@ -851,6 +858,48 @@ void Lowerer::unpack_buffer(std::span<StreamItem>                   items,
     src.cursor().rest.set(layout.share.get(b, l), b, l);
     for (StreamItem& item : items) {
         store_stream_item(item, src, b, l, when);
+    }
+    b.stream_end(l);
+}
+
+// Assigns the operands one after another, and evaluates each range when those before it have their
+// new values (LRM 11.4.14.4). No operand takes what the others leave, so no size has to be known
+// before its turn. An error in a range leaves the operands before it assigned.
+void Lowerer::unpack_in_order(std::span<StreamItem>                   items,
+                              const StreamingConcatenationExpression& sc,
+                              bool                                    four,
+                              hir::Builder&                           b,
+                              ir::SourceLoc                           l) {
+    using T                = hir::Inst::Tag;
+    const ir::Ref   u64    = make_int_type(64, false);
+    const ir::Index len    = b.stream_length(l);
+    const ir::Index least  = int_const(stream_shape(sc).bits, 64, b, l);
+    const auto      expect = [&](ir::Index bits) {
+        fail_stream_if(b.binary(T::ULt, len, bits, l), kStreamTooShort, sc.sourceRange, b, l);
+    };
+    expect(least);
+    const StreamLayout layout{ .need          = make_temp_cell(u64, "stream_need"),
+                               .share         = {},
+                               .legal         = {},
+                               .four          = four,
+                               .first_growing = items.size() };
+    StreamSource       src{ .from = make_stream_cursor(), .four = four };
+    src.cursor().at.set(int_const(0, 64, b, l), b, l);
+    src.cursor().rest.set(int_const(0, 64, b, l), b, l);
+    for (StreamItem& item : items) {
+        if (item.checked) {
+            fail_stream_if(lower_item_range(item, b, l), kBadStreamRange, item.range->sourceRange, b, l);
+        }
+        if (item.range != nullptr || item.shape.entries) {
+            const ir::Index one  = int_const(item.shape.bits, 64, b, l);
+            const ir::Index bits = item.range != nullptr ? b.binary(T::Mul, item.count.get(b, l), one, l) : one;
+            layout.need.set(b.binary(T::Add, src.cursor().at.get(b, l), bits, l), b, l);
+            if (item.shape.entries) {
+                measure_stream_item(item, layout, b, l);
+            }
+            expect(layout.need.get(b, l));
+        }
+        store_stream_item(item, src, b, l, {});
     }
     b.stream_end(l);
 }

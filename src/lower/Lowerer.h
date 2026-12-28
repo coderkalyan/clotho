@@ -5997,6 +5997,12 @@ private:
 
     void try_stream_items(std::span<StreamItem> items, const StreamLayout& layout, hir::Builder& b, ir::SourceLoc l);
 
+    void unpack_in_order(std::span<StreamItem>                   items,
+                         const StreamingConcatenationExpression& sc,
+                         bool                                    four,
+                         hir::Builder&                           b,
+                         ir::SourceLoc                           l);
+
     void find_stream_layout(std::span<StreamItem>                   items,
                             const StreamLayout&                     layout,
                             const StreamingConcatenationExpression& sc,
