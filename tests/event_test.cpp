@@ -598,6 +598,7 @@ TEST_CASE("constraint_mode of a static block read by a continuous assignment or 
            "wire w = A::s.constraint_mode();",
            "assign y = A::s.constraint_mode();",
            "sub u(.p(A::s.constraint_mode()));",
+           "and g(y, A::s.constraint_mode(), 1'b1);",
          }) {
         INFO(body);
         const LowerResult r = lower_text(std::string(R"(
