@@ -1112,6 +1112,12 @@ private:
                   if (reads_random(select->selector(), chosen)) {
                       refuse(E(412), *select, "a random index in a constraint is not supported");
                   }
+                  // The index of a random element is lowered as that of a statement (see name), where
+                  // an `inside` has one type for its whole set (holds_inside): it would name another
+                  // element than the constraint does.
+                  if (prop && holds_inside(select->selector())) {
+                      refuse(E(415), select->selector(), "this expression is not supported in a constraint");
+                  }
               }
               if (!prop) {
                   v.visitDefault(n);
@@ -2315,6 +2321,13 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                 if (!translated) {
                     model.loops.erase(model.loops.begin() + static_cast<ptrdiff_t>(loops), model.loops.end());
                 }
+            }
+        }
+        // Snapshot before the loops, whose bodies may not run.
+        solve.certain = solve.named;
+        for (size_t k = 0; k < rd.props.size(); ++k) {
+            if (!Lowerer::rand_shape(rd.props[k].sym->getType()).dims.empty()) {
+                solve.certain[k] = false;
             }
         }
         part(model, word(0), flag_of);

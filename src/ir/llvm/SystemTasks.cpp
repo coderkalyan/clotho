@@ -694,7 +694,10 @@ void BodyEmitter::lower_rand(Index i) {
             call(RUNTIME_FN(rt_crv_solve), { word(0), addr(1) });
             return;
         case RandOp::CrvResult:
-            call(RUNTIME_FN(rt_crv_result), { word(0), word(1), u32(2), word(3), addr(4) });
+            call(RUNTIME_FN(rt_crv_result), { word(0), word(1), u32(2), word(3) });
+            return;
+        case RandOp::CrvValue:
+            call(RUNTIME_FN(rt_crv_value), { word(0) });
             return;
     }
 }

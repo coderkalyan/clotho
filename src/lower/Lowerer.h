@@ -2088,6 +2088,9 @@ private:
         std::vector<bool> named;
         // Whether a constraint uses the size of the property, which the solve may then choose.
         std::vector<bool> sized;
+        // Scalars that the model of the class names, outside every foreach: each solve that
+        // succeeds has their values.
+        std::vector<bool> certain;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
     // The signal of each static constraint block's mode (static_constraint_state).

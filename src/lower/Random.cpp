@@ -2265,6 +2265,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // Whether a constraint names each variable, so that its value may come from a solve.
     std::vector<bool> named(rd.props.size());
     std::vector<bool> sized(rd.props.size()); // whether a solve may choose the size of each
+    std::vector<bool> certain(rd.props.size()); // and those the solve always gives a value
     if (design_solves()) {
         if (!rd.blocks.empty()) {
             const ir::Index in_turn = step_is(hir::Inst::Tag::Eq, kRandStepSolve);
@@ -2278,8 +2279,9 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 ConstraintSolve solve = emit_constraint_solve(
                   clt, rd, *block, class_ref, session(), [&](const RandProp& p) { return active(p, random); }, b);
                 swap_call_rng();
-                named = std::move(solve.named);
-                sized = std::move(solve.sized);
+                named   = std::move(solve.named);
+                sized   = std::move(solve.sized);
+                certain = std::move(solve.certain);
                 when(b.binary(hir::Inst::Tag::Eq, solve.ok, word(0), l),
                      [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
             });
@@ -2288,15 +2290,24 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     }
 
     // A variable that a constraint names takes, element by element, the value of the solve
-    // where that had the element, and else is drawn like any other (LRM 18.4).
+    // where that had the element, and else is drawn like any other (LRM 18.4). A scalar that
+    // is certain to have one has no draw.
     const auto assign_named = [&](const RandProp& p) {
         const RandDraw draw = [&] { return b.obj_random(rng(), l); };
         const auto     one  = [&](ir::Place element, ir::Index number, const slang::ast::Type& type) {
-            const TempCell                   cell = make_temp_cell(u64, "crv_value");
-            const std::array<ir::Operand, 5> args{ session(), self, key(p), number, cell.lv(b, l) };
+            const std::array<ir::Operand, 4> args{ session(), self, key(p), number };
             const ir::Index                  found = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
+            const auto                       take  = [&] {
+                const std::array<ir::Operand, 1> had{ found };
+                const ir::Index                  value = b.rand_query(ir::RandOp::CrvValue, had, u64, l);
+                b.assign(element, b.convert(value, lower_type(type), false, l), l);
+            };
+            if (certain[static_cast<size_t>(&p - rd.props.data())]) {
+                take();
+                return;
+            }
             b.open_region();
-            b.assign(element, b.convert(b.load(cell.lv(b, l), l), lower_type(type), false, l), l);
+            take();
             const ir::ExtraSlice solved = b.close_region();
             b.open_region();
             emit_rand_value(element, type, draw, b, l);
@@ -2309,12 +2320,13 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // A dynamic array or queue whose size the solve chose takes it before its elements take
     // their values (LRM 18.4).
     const auto resize_to_solved = [&](const RandProp& p) {
-        const TempCell                   cell = make_temp_cell(u64, "crv_size");
-        const std::array<ir::Operand, 5> args{ session(), self, key(p), word(~uint64_t{ 0 }), cell.lv(b, l) };
+        const std::array<ir::Operand, 4> args{ session(), self, key(p), word(~uint64_t{ 0 }) };
         const ir::Index                  found = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
         when(is_nonzero(found), [&] {
+            const std::array<ir::Operand, 1> had{ found };
+            const ir::Index                  size = b.rand_query(ir::RandOp::CrvValue, had, u64, l);
             emit_rand_resize(
-              rand_places(p, rd, *block, class_ref, b, l).value, p.sym->getType(), b.load(cell.lv(b, l), l), b, l);
+              rand_places(p, rd, *block, class_ref, b, l).value, p.sym->getType(), size, b, l);
         });
     };
 

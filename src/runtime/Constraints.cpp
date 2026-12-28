@@ -147,6 +147,9 @@ std::vector<std::pair<uint32_t, uint32_t>> g_dropped; // part and block
 Sizes                g_chosen;
 std::vector<uint8_t> g_block_flags; // of all parts, in a solve with sizes
 
+// The value of the last rt_crv_result that had its random variable.
+uint64_t g_result_value = 0;
+
 // What the last solve of each object of each live randomize() call gave: [session token]
 // [object of the session]; token 0 is a call without a session.
 struct Results {
@@ -582,12 +585,12 @@ extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
     return 1;
 }
 
-extern "C" uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint64_t* value) {
+extern "C" uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element) {
     const Results& results = results_of(session);
     if (element == RT_CRV_SIZE) {
         for (const auto& [other, size] : results.sizes) {
             if (other == key) {
-                *value = size;
+                g_result_value = size;
                 return 1;
             }
         }
@@ -597,6 +600,11 @@ extern "C" uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t ke
     if (home == nullptr) {
         return 0;
     }
-    *value = home->word;
+    g_result_value = home->word;
     return 1;
+}
+
+extern "C" uint64_t rt_crv_value([[maybe_unused]] uint64_t found) {
+    assert(found == 1 && "a value the solve had");
+    return g_result_value;
 }

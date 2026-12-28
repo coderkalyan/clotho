@@ -1340,7 +1340,8 @@ enum class RandOp : uint32_t {
     // RandQuery.
     CrvHolds,   // () -> 1 if the values since the last part solve the model at RandInfo::model
     CrvSolve,   // (session, generator's lvalue) -> 1 if the parts are solved
-    CrvResult,  // (session, object, key, element, lvalue) -> 1, with the value in the lvalue, if solved
+    CrvResult,  // (session, object, key, element) -> 1 if the solve had the random variable
+    CrvValue,   // (found) -> the value of the CrvResult that returned found, which is 1
     CrvBlock,   // (word, bits): the enable flags of 64 blocks of the part being described
     CrvSizeRef, // (variable, object, key, active, current): the size of a random dynamic array
     CrvUse,     // (CrvUseKind, a, b): what a constraint of the part has to do with sizes

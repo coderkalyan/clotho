@@ -1325,8 +1325,10 @@ struct rt_crv_model {
 // `session` is that of the randomize() call, or 0; in one, the values are kept for each of
 // its objects. rt_crv_solve returns 1 if solved; 2 if it has only chosen sizes, and the
 // parts are to be described again; 0 leaves no values and reports an invalid constraint.
-// rt_crv_result: 1 and the value in `value` if the solve had the random variable, else 0;
-// the element RT_CRV_SIZE asks for the size chosen for the array.
+// rt_crv_result: 1 if the solve had the random variable, whose value rt_crv_value then
+// returns, else 0; the element RT_CRV_SIZE asks for the size chosen for the array. The value
+// is returned and not stored through a pointer: an address of a frame variable that is given
+// to a call keeps LLVM from splitting up the whole frame.
 #define RT_CRV_SIZE (~(uint64_t)0)
 void     rt_crv_begin(uint32_t first);
 void     rt_crv_put(uint32_t variable, uint64_t value);
@@ -1335,7 +1337,8 @@ void rt_crv_ref(uint32_t variable, uint64_t object, uint32_t key, uint64_t eleme
 void     rt_crv_part(const struct rt_crv_model* model, uint64_t iteration);
 uint64_t rt_crv_holds(const struct rt_crv_model* model);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
-uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint64_t* value);
+uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element);
+uint64_t rt_crv_value(uint64_t found);
 void     rt_crv_size_ref(uint32_t variable, uint64_t object, uint32_t key, uint32_t active, uint64_t current);
 void     rt_crv_use(uint32_t kind, uint32_t a, uint32_t b);
 uint64_t rt_crv_size(uint32_t key, uint64_t current);
