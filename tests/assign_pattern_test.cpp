@@ -7,8 +7,11 @@
 #include "Lower.h"
 
 using namespace clotho;
+using test::Captured;
+using test::count_of_text;
 using test::reject;
 using test::run_capture;
+using test::run_capture_both;
 
 // Assignment patterns `'{...}` (LRM 10.9): positional (Simple), keyed
 // (Structured: member / index / default), and replicated. Packed operands
@@ -529,4 +532,104 @@ TEST_CASE("a cast between structures with the same members is their value") {
             end
         endmodule
     )") == "'{a:5, b:'{6, 7}} '{s:'{a:5, b:'{6, 7}}, k:8}\n'{a:5, b:'{6, 7}}\n");
+}
+
+// LRM 10.10, 10.8: an array item's elements join the result, each converted to the target's
+// element type, a container element included.
+TEST_CASE("the items of an unpacked array concatenation become elements of the target's type") {
+    CHECK(run_capture(R"(
+        module t;
+            typedef int D [];
+            typedef int Q [$];
+            byte bq [$] = '{-1, 2};
+            real rq [$] = '{2.5, -2.5};
+            int g [2][2] = '{'{5, 6}, '{7, 8}};
+            int q [$] = '{3};
+            D dd [];
+            Q qq [$];
+            D one = '{9};
+            int w [4];
+            initial begin
+                w = {bq, rq};
+                $display("%p", w);
+                dd = {g, q};
+                dd = {dd, q};
+                $display("%p", dd);
+                qq = {g, q};
+                $display("%p", qq);
+                dd[0] = {dd[0], 1};
+                dd = new[1](dd);
+                qq.push_back(one);
+                $display("%p %p", dd, qq[$]);
+            end
+        endmodule
+    )") == "'{-1, 2, 3, -3}\n"
+           "'{'{5, 6}, '{7, 8}, '{3}, '{3}}\n"
+           "'{'{5, 6}, '{7, 8}, '{3}}\n"
+           "'{'{5, 6, 1}} '{9}\n");
+}
+
+// LRM 10.10, 7.6: a concatenation with an item whose size only the run finds, and another
+// number of elements than its fixed-size target has, is a run-time error that writes nothing.
+TEST_CASE("an unpacked array concatenation of the wrong size leaves its fixed-size target alone") {
+    const Captured r = run_capture_both(R"(
+        module t;
+            typedef int A [3];
+            typedef struct { int f [2]; int k; } S;
+            int d [] = '{1, 2};
+            A a = '{7, 8, 9};
+            A n = '{7, 8, 9};
+            S s;
+            int sl [4] = '{4, 4, 4, 4};
+            int i = 1;
+            function automatic void take(ref int r [3]); r = {d}; endfunction
+            function automatic A make(); return {d}; endfunction
+            function automatic A fit(); return {d, 3}; endfunction
+            initial begin
+                a = {d};
+                n <= {d};
+                s = '{f: {d, d}, k: 1};
+                sl[1:2] = {d, 0};
+                sl[i +: 3] = {d};
+                take(a);
+                #1 $display("%p %p %p %p", a, n, s, sl);
+                $display("%p", make());
+                a = fit();
+                n <= {d, 3};
+                sl[i +: 3] = {d, 5};
+                #1 $display("%p %p %p", a, n, sl);
+            end
+        endmodule
+    )");
+    CHECK(r.out == "'{7, 8, 9} '{7, 8, 9} '{f:'{0, 0}, k:0} '{4, 4, 4, 4}\n"
+                   "'{0, 0, 0}\n"
+                   "'{1, 2, 3} '{1, 2, 3} '{4, 1, 2, 5}\n");
+    CHECK(count_of_text(r.err, "as many elements") == 7);
+}
+
+// LRM 10.10: an array concatenation is a value in every assignment-like context.
+TEST_CASE("an unpacked array concatenation is an actual, a port connection and a member") {
+    CHECK(run_capture(R"(
+        module s(input int f [3]);
+            initial #1 $display("port %p", f);
+        endmodule
+        module t;
+            typedef int Q [$];
+            int d [] = '{1, 2};
+            int f [3];
+            s u({d, 3});
+            class C;
+                int q [$];
+                int g [3] = {d, 9};
+            endclass
+            function automatic void out(output int o [3], inout Q q); o = {q, 6}; q = {q, q}; endfunction
+            initial begin
+                C c = new;
+                Q q = '{4, 5};
+                c.q = {c.g, c.q, d};
+                out(f, q);
+                $display("%p %p %p %p", c.q, c.g, f, q);
+            end
+        endmodule
+    )") == "'{1, 2, 9, 1, 2} '{1, 2, 9} '{4, 5, 6} '{4, 5, 4, 5}\nport '{1, 2, 3}\n");
 }

@@ -2312,6 +2312,21 @@ private:
 
     ir::Index lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when, bool value_used);
 
+    // Where lower_value records, for the write it is lowering a value for, whether every
+    // concatenation in the value has as many elements as its fixed-size array
+    // (fill_from_concat). Empty where no concatenation can have another number.
+    std::optional<ir::Index>* sizes_fit_ = nullptr;
+
+    // Runs `write` where `fits` holds, or always if it is empty.
+    template<typename Write>
+    void emit_where_sizes_fit(std::optional<ir::Index> fits, hir::Builder& b, ir::SourceLoc l, Write write) {
+        if (fits) {
+            emit_when(*fits, b, l, write);
+        } else {
+            write();
+        }
+    }
+
     void emit_agg_store(ir::Place         lhs,
                         ir::Ref           type,
                         const Expression& rhs,
@@ -5404,6 +5419,24 @@ private:
     ir::Place var_assoc_select(const ElementSelectExpression& es, ir::Place base, hir::Builder& b, ir::SourceLoc l);
 
     ir::Place materialize_queue_rvalue(const Expression& expr, hir::Builder& b);
+
+    static bool same_members(const slang::ast::Type& a, const slang::ast::Type& b);
+
+    static bool is_array_concat(const Expression& expr);
+
+    static bool splices_elements(const Expression& item, const slang::ast::Type& element);
+
+    void append_array_elements(ir::Place               dst,
+                               ir::Ref                 qty,
+                               const Expression&       item,
+                               const slang::ast::Type& element,
+                               hir::Builder&           b);
+
+    ir::Ref element_queue_type(const slang::ast::Type& array);
+
+    bool is_looped_concat(const Expression& expr);
+
+    ir::Index fill_from_concat(ir::Place dst, ir::Ref type, const Expression& expr, hir::Builder& b);
 
     void append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qty, hir::Builder& b, ir::SourceLoc l);
 
