@@ -93,6 +93,7 @@ public:
     struct Guard {
         const Expression* predicate;
         bool              negated;
+        bool              operator==(const Guard&) const = default;
     };
 
     // A guard of this model, around a foreach of it, that reads no random variable.
@@ -539,13 +540,14 @@ private:
     }
 
     // Records what the constraint of the block being translated does with sizes.
-    void add_item(const slang::SourceRange& range) {
+    void add_item(const slang::SourceRange& range, std::span<const Guard> unless) {
         const auto unique = [](std::vector<uint32_t> v) {
             std::ranges::sort(v);
             v.erase(std::ranges::unique(v).begin(), v.end());
             return v;
         };
         Item item{ .source = source_, .needs = unique(needs_), .sets = unique(sets_), .guards = path_ };
+        item.guards.insert(item.guards.end(), unless.begin(), unless.end());
         // A constraint that reads elements of an array waits for its size, which is state in it
         // (LRM 18.5.7.1).
         std::erase_if(item.sets, [&](uint32_t prop) { return std::ranges::binary_search(item.needs, prop); });
@@ -1802,35 +1804,137 @@ private:
         return true;
     }
 
-    // The items of a block or of a foreach body, each a constraint of the model.
+    // What can make a constraint under an `->` or `if` wait for another size than the rest, or use
+    // none where the rest does (LRM 18.5.6, 18.5.12).
+    struct Kind {
+        std::vector<uint32_t> needs;  // the arrays whose elements it, or a guard of it, reads
+        std::vector<Guard>    unless; // if it uses a size, its guards that state may make false
+        bool                  operator==(const Kind&) const = default;
+    };
+
+    // Adds the arrays whose elements `e` reads to `needs`, and says whether it uses a size.
+    bool reads_of(const Expression& e, std::vector<uint32_t>& needs) {
+        bool uses = false;
+        auto scan = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              Selects selects;
+              if (const std::optional<uint32_t> prop = element_of(n, selects);
+                  prop && Lowerer::rand_shape(props_[*prop].sym->getType()).dynamic()) {
+                  needs.push_back(*prop);
+              }
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              if (size_use(n)) {
+                  uses = true;
+              } else if (!is_query_call(n)) {
+                  v.visitDefault(n);
+              }
+          });
+        e.visit(scan);
+        return uses;
+    }
+
+    // Whether state alone can make the guard predicate `e` false.
+    bool may_be_false(const Expression& e) {
+        using slang::ast::BinaryOperator;
+        if (const auto* u = e.as_if<slang::ast::UnaryExpression>();
+            u != nullptr && u->op == slang::ast::UnaryOperator::LogicalNot) {
+            return may_be_false(u->operand());
+        }
+        if (const auto* bin = e.as_if<slang::ast::BinaryExpression>();
+            bin != nullptr && (bin->op == BinaryOperator::LogicalAnd || bin->op == BinaryOperator::LogicalOr)) {
+            return may_be_false(bin->left()) || may_be_false(bin->right());
+        }
+        return !reads_random(e);
+    }
+
+    // Records in kind_of_ the kind of each constraint under `c`, as an index into `kinds`.
+    void classify_parts(const slang::ast::Constraint& c, Kind around, bool uses, std::vector<Kind>& kinds) {
+        using slang::ast::ConstraintKind;
+        const auto guarded = [&](const Expression& predicate, bool negated, const slang::ast::Constraint& body) {
+            Kind       inner = around;
+            const bool used  = reads_of(predicate, inner.needs) || uses;
+            if (may_be_false(predicate)) {
+                inner.unless.push_back({ &predicate, negated });
+            }
+            classify_parts(body, std::move(inner), used, kinds);
+        };
+        switch (c.kind) {
+            case ConstraintKind::List:
+                for (const slang::ast::Constraint* item : c.as<slang::ast::ConstraintList>().list) {
+                    classify_parts(*item, around, uses, kinds);
+                }
+                return;
+            case ConstraintKind::Implication: {
+                const auto& item = c.as<slang::ast::ImplicationConstraint>();
+                guarded(item.predicate, false, item.body);
+                return;
+            }
+            case ConstraintKind::Conditional: {
+                const auto& item = c.as<slang::ast::ConditionalConstraint>();
+                guarded(item.predicate, false, item.ifBody);
+                if (item.elseBody != nullptr) {
+                    guarded(item.predicate, true, *item.elseBody);
+                }
+                return;
+            }
+            case ConstraintKind::Expression:
+                uses |= reads_of(c.as<slang::ast::ExpressionConstraint>().expr, around.needs);
+                break;
+            case ConstraintKind::Foreach: {
+                const auto& item = c.as<slang::ast::ForeachConstraint>();
+                if (const std::optional<uint32_t> prop = property_of(item.arrayRef);
+                    prop && Lowerer::rand_shape(props_[*prop].sym->getType()).dynamic()) {
+                    around.needs.push_back(*prop);
+                }
+                break;
+            }
+            default:
+                break;
+        }
+        std::ranges::sort(around.needs);
+        around.needs.erase(std::ranges::unique(around.needs).begin(), around.needs.end());
+        if (!uses) {
+            around.unless.clear();
+        }
+        const auto at = std::ranges::find(kinds, around);
+        kind_of_[&c]  = static_cast<size_t>(at - kinds.begin());
+        if (at == kinds.end()) {
+            kinds.push_back(std::move(around));
+        }
+    }
+
+    // The items of a block or of a foreach body, each a constraint of the model. Where a
+    // constraint uses a size, an `->` or `if` whose parts differ in kind is one constraint for
+    // each kind, with the parts of the others left true: each can then wait for its sizes. One
+    // whose parts are alike stays whole, which the solver handles far better than a constraint
+    // for each arm of a long `if`-`else` chain.
     void top(const slang::ast::Constraint& c) {
-        if (c.kind == slang::ast::ConstraintKind::List) {
+        using slang::ast::ConstraintKind;
+        if (c.kind == ConstraintKind::List) {
             for (const slang::ast::Constraint* item : c.as<slang::ast::ConstraintList>().list) {
                 top(*item);
             }
             return;
         }
-        // Where a constraint uses a size, each constraint that an `->` or `if` guards is one of
-        // its own, as a set of them is (LRM 18.5.6): they can wait for different sizes.
-        if (sizes_ != nullptr) {
-            if (const auto* item = c.as_if<slang::ast::ImplicationConstraint>()) {
-                const Mark      at   = mark();
-                const crv::Expr when = predicate(item->predicate);
-                guarded({ &item->predicate, false }, when, item->body);
-                drop(at);
-                return;
-            }
-            if (const auto* item = c.as_if<slang::ast::ConditionalConstraint>()) {
-                const Mark      at   = mark();
-                const crv::Expr when = predicate(item->predicate);
-                guarded({ &item->predicate, false }, when, item->ifBody);
-                if (item->elseBody != nullptr) {
-                    guarded({ &item->predicate, true }, model_.logical_not(when), *item->elseBody);
-                }
-                drop(at);
-                return;
-            }
+        if (sizes_ == nullptr || (c.kind != ConstraintKind::Implication && c.kind != ConstraintKind::Conditional)) {
+            constrain(c, {});
+            return;
         }
+        std::vector<Kind> kinds;
+        kind_of_.clear();
+        classify_parts(c, {}, false, kinds);
+        for (size_t k = 0; k < kinds.size(); ++k) {
+            filter_ = k;
+            constrain(c, kinds[k].unless);
+        }
+        filter_.reset();
+    }
+
+    // `c`, or the parts of it that filter_ selects, as a constraint of the model. `unless` are
+    // its guards that can leave it without a use of its sizes.
+    void constrain(const slang::ast::Constraint& c, std::span<const Guard> unless) {
         const Mark at    = mark();
         crv::Expr  whole = holds(c);
         for (const crv::Expr when : std::views::reverse(outer_)) {
@@ -1842,7 +1946,7 @@ private:
         (void)model_.constraint(block_, whole);
         constraints_.push_back({ to_source_span(range_of(c)), symbol_->name });
         if (sizes_ != nullptr) {
-            add_item(range_of(c));
+            add_item(range_of(c), unless);
         }
         drop(at);
     }
@@ -1858,16 +1962,6 @@ private:
     void drop(const Mark& at) {
         sets_.resize(at.sets);
         needs_.resize(at.needs);
-    }
-
-    // The constraints of `body` under `guard`, which holds where `when` does.
-    void guarded(const Guard& guard, crv::Expr when, const slang::ast::Constraint& body) {
-        const std::optional<size_t> around = condition_;
-        const bool                  random = enter_guard(guard);
-        outer_.push_back(when);
-        top(body);
-        outer_.pop_back();
-        leave_guard(random, around);
     }
 
     // Enters `guard`: it reads a random variable (returned) or is a condition.
@@ -1906,6 +2000,11 @@ private:
     // one constraint, and an if/else is one select.
     crv::Expr holds(const slang::ast::Constraint& c) {
         using slang::ast::ConstraintKind;
+        const bool part = c.kind != ConstraintKind::List && c.kind != ConstraintKind::Implication &&
+                          c.kind != ConstraintKind::Conditional;
+        if (part && filter_ && kind_of_.at(&c) != *filter_) {
+            return model_.constant(1, 1);
+        }
         switch (c.kind) {
             case ConstraintKind::List: {
                 // The items of a set are constraints each, not a conjunction: an error in one is an error of the

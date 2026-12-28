@@ -1286,6 +1286,50 @@ TEST_CASE("a derived class constrains the rand arrays of its base") {
     )") == "1 '{2, 3, 4} '{7, 10} 10\n");
 }
 
+// The arms of a long if-else chain that uses sizes are alike: none reads an element, and no state
+// makes a guard of them false. The chain stays one constraint, which the solver can choose an arm of.
+TEST_CASE("a long if-else chain over sizes solves") {
+    CHECK(run_capture(R"(
+        module m;
+            class C;
+                rand bit [6:0] op;
+                rand bit [15:0] a, b;
+                rand bit [7:0] d[];
+                constraint ops { op <= 16; }
+                constraint arms {
+                    if (op == 0) { d.size() == 1; a + b == 5; } else
+                    if (op == 1) { d.size() == 2; a + b == 8; } else
+                    if (op == 2) { d.size() == 3; a + b == 11; } else
+                    if (op == 3) { d.size() == 4; a + b == 14; } else
+                    if (op == 4) { d.size() == 5; a + b == 17; } else
+                    if (op == 5) { d.size() == 6; a + b == 20; } else
+                    if (op == 6) { d.size() == 7; a + b == 23; } else
+                    if (op == 7) { d.size() == 1; a + b == 26; } else
+                    if (op == 8) { d.size() == 2; a + b == 29; } else
+                    if (op == 9) { d.size() == 3; a + b == 32; } else
+                    if (op == 10) { d.size() == 4; a + b == 35; } else
+                    if (op == 11) { d.size() == 5; a + b == 38; } else
+                    if (op == 12) { d.size() == 6; a + b == 41; } else
+                    if (op == 13) { d.size() == 7; a + b == 44; } else
+                    if (op == 14) { d.size() == 1; a + b == 47; } else
+                    if (op == 15) { d.size() == 2; a + b == 50; } else
+                    { d.size() == 3; a + b == 53; }
+                }
+                constraint sizes { d.size() <= 8; foreach (d[i]) d[i] < a + 1; }
+            endclass
+            initial begin
+                automatic C c = new;
+                int bad;
+                repeat (50)
+                    if (!c.randomize() || c.a + c.b != 16'(c.op * 3 + 5) ||
+                        c.d.size() != (c.op == 16 ? 3 : c.op % 7 + 1))
+                        bad++;
+                $display("%0d", bad);
+            end
+        endmodule
+    )") == "0\n");
+}
+
 // A size cannot be chosen after the elements of an array whose own size waits for it (LRM 18.5.11).
 TEST_CASE("array sizes that depend on each other are an error") {
     const char* const cases[] = {
