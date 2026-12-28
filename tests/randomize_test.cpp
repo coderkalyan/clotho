@@ -1350,6 +1350,8 @@ TEST_CASE("rand_mode on an element of an array is refused at the call (LRM 18.8)
         "class C; rand int a[2]; function void f(); a[0].rand_mode(0); endfunction endclass",
         "class C; rand int d[]; function int f(); return d[0].rand_mode(); endfunction endclass",
         "class C; rand int a[2][3]; function void f(); a[1][2].rand_mode(0); endfunction endclass",
+        "class L; endclass class C; rand L h[]; function void f(); h[0].rand_mode(0); endfunction endclass",
+        "class L; endclass class C; rand L h[2]; function void f(); this.h[1].rand_mode(0); endfunction endclass",
     };
     for (const char* call : calls) {
         CAPTURE(call);
@@ -1381,6 +1383,22 @@ TEST_CASE("rand_mode on an element of an array is refused at the call (LRM 18.8)
     )");
     const Diagnostic& d = clotho::test::check_error(m, ErrorReason::Unsupported, "rand_mode is supported on a whole");
     CHECK(d.code == "E0225");
+}
+
+// An element of an array of handles that is not `rand` has no mode: the call is for its object (LRM 18.8).
+TEST_CASE("rand_mode on an element of a non-rand array of handles switches the object") {
+    CHECK(run_capture(R"(
+        class L; rand int v; endclass
+        class C; L h[]; endclass
+        module top;
+            C c = new;
+            initial begin
+                c.h = new[2]; foreach (c.h[i]) c.h[i] = new;
+                c.h[0].rand_mode(0);
+                $display("%0d %0d", c.h[0].v.rand_mode(), c.h[1].v.rand_mode());
+            end
+        endmodule
+    )") == "0 1\n");
 }
 
 // LRM 18.8: the nonvoid query form of rand_mode() only accepts singular variables.

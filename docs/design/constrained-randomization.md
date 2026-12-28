@@ -199,8 +199,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 A constraint form that the solver does not support is refused at its construct by
 `unsupported`: `inside`, `->` and `if`/`else` constraints, `foreach`, `unique`,
 `dist`, `soft`, `disable soft`, `solve … before`, `**`, tolerance ranges, array
-reductions, random array elements, random indexes, a dynamic array or queue
-named anywhere in a constraint (its size or elements, E0412), `randc` and `static rand`
+reductions, random array elements, random indexes, the size of a random
+dynamic array or queue, `randc` and `static rand`
 variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own, and `constraint_mode()` and inline
 `with` constraints. A function call is refused too, except a cast (LRM 6.24.1)
