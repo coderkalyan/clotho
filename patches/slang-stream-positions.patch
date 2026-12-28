@@ -42,7 +42,7 @@ index 13fd4149b..d3e5f7d14 100644
  error TimingInFuncNotAllowed "statements that pass time are not allowed in this context"
  error AssertionExprType "expression of type {} is not valid in concurrent assertions; type must be cast compatible with an integral type"
 diff --git a/source/ast/Bitstream.cpp b/source/ast/Bitstream.cpp
-index 669982a1a..f18a25370 100644
+index d6417ff77..dee5ed2fe 100644
 --- a/source/ast/Bitstream.cpp
 +++ b/source/ast/Bitstream.cpp
 @@ -908,13 +908,10 @@ bool Bitstream::canBeSource(const Type& target, const StreamingConcatenationExpr
@@ -250,7 +250,7 @@ index 77218ada3..ec153d5dd 100644
  }
  
 diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
-index 77df66ab9..473f5d136 100644
+index 7c0f364ba..62c2ea6a3 100644
 --- a/source/ast/expressions/OperatorExpressions.cpp
 +++ b/source/ast/expressions/OperatorExpressions.cpp
 @@ -1459,12 +1459,6 @@ Expression& ConditionalExpression::fromSyntax(Compilation& comp,
