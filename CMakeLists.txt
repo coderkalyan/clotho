@@ -593,6 +593,10 @@ FetchContent_Declare(
   # split only a packed array, so an `int` or a packed struct was truncated in each
   # instance (28.3.6 goes by bit length). Not upstream.
   #
+  # slang-default-pattern-last-index: filling an array whose highest index is the largest
+  # `int` from the type or `default` keys of an assignment pattern overflowed slang's
+  # 32-bit loop variable, in the array itself and in one nested in it. Not upstream.
+  #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplySlangPatch.cmake"
@@ -1684,14 +1688,14 @@ foreach(source IN LISTS CLOTHO_TEST_SOURCES)
   endif()
   set(file_filter "-sf=*/${stem}.cpp,*\\${stem}.cpp")
   if(stem STREQUAL "lrm_test")
-    # Its designs are registered one by one below.
+    # Its suites are registered one by one below.
     add_test(NAME ${stem} COMMAND clotho_test --duration=true ${file_filter} "-tce=lrm: *")
   elseif(stem STREQUAL "data_model_test")
     add_test(NAME ${stem} COMMAND clotho_test --duration=true ${file_filter}
                                   "-tce=data model matrix*")
   elseif(stem STREQUAL "gc_test")
     # The first case of each part, counted from 1 in file order.
-    set(part_starts 1 46 71 105)
+    set(part_starts 1 51 90 115)
     foreach(part RANGE 1 4)
       math(EXPR at "${part} - 1")
       list(GET part_starts ${at} first)
@@ -1736,14 +1740,18 @@ foreach(root IN LISTS clotho_corpus_roots)
   endforeach()
 endforeach()
 
-# One entry per design of an LRM suite, lrm/<feature>/<name> (tests/lrm/README.md). The
-# time limit leaves room for the config matrix, which runs a design about ten times.
-file(GLOB clotho_lrm_designs CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/lrm/*/*.sv")
-foreach(design IN LISTS clotho_lrm_designs)
-  file(RELATIVE_PATH name "${CMAKE_CURRENT_SOURCE_DIR}/tests/lrm" "${design}")
-  string(REGEX REPLACE "\\.sv$" "" name "${name}")
-  add_test(NAME lrm/${name} COMMAND clotho_test --duration=true "-tc=lrm: *")
-  set_tests_properties(lrm/${name} PROPERTIES ENVIRONMENT "CLOTHO_LRM_DESIGN=${design}" TIMEOUT 300)
+# One entry per LRM suite, lrm/<feature> (tests/lrm/README.md), which reports every design
+# that fails by its path. An entry per design would start the test binary once more for
+# each of thousands of designs. The time limit leaves room for the config matrix, which
+# runs a design about ten times, and for a design that never ends: its process stops after
+# 600 s of CPU time (limit_child in tests/test_main.cpp) and the rest of the suite runs.
+file(GLOB clotho_lrm_suites CONFIGURE_DEPENDS LIST_DIRECTORIES true "${CMAKE_CURRENT_SOURCE_DIR}/tests/lrm/*")
+foreach(dir IN LISTS clotho_lrm_suites)
+  if(IS_DIRECTORY "${dir}")
+    get_filename_component(suite "${dir}" NAME)
+    add_test(NAME lrm/${suite} COMMAND clotho_test --duration=true "-tc=lrm: *")
+    set_tests_properties(lrm/${suite} PROPERTIES ENVIRONMENT "CLOTHO_LRM_DESIGN=${dir}" TIMEOUT 1800)
+  endif()
 endforeach()
 
 # Executables written by `clotho build`, linked by its in-process lld, and run:

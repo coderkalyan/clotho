@@ -85,13 +85,37 @@ ir::SimulationConfig gc_cfg(bool stress, uint64_t nursery_bytes = nursery_bytes_
 // sees the pattern rather than stale-but-intact bytes, and the `string` property
 // on the object under test turns the same mistake into an AddressSanitizer
 // heap-use-after-free under -DCLOTHO_SANITIZE=ON.
-void check_cadences(std::string_view source, const std::string& expected) {
+//
+// A design that needs thousands of allocations for the ordinary cadence to collect
+// passes a second source for the stress run, the same design with a smaller count:
+// stress collects at every allocation whatever the count, and in an extra-asserts build
+// each of its collections checks every object, so its cost grows with the square.
+void check_cadences(std::string_view   source,
+                    const std::string& expected,
+                    std::string_view   stress_source,
+                    const std::string& stress_expected) {
     CHECK(run_capture(source, gc_cfg(cadence_ordinary, nursery_bytes_never)) == expected);
     rt_gc_stats never = {};
     rt_gc_get_stats(&never);
     CHECK(never.collections == 0u);
     CHECK(run_capture(source, gc_cfg(cadence_ordinary)) == expected);
-    CHECK(run_capture(source, gc_cfg(cadence_stress)) == expected);
+    CHECK(run_capture(stress_source, gc_cfg(cadence_stress)) == stress_expected);
+}
+
+void check_cadences(std::string_view source, const std::string& expected) {
+    check_cadences(source, expected, source, expected);
+}
+
+// `text` with every `token` replaced by `with`.
+std::string with_token(std::string text, std::string_view token, std::string_view with) {
+    for (size_t at = text.find(token); at != std::string::npos; at = text.find(token, at + with.size())) {
+        text.replace(at, token.size(), with);
+    }
+    return text;
+}
+
+std::string with_count(std::string text, std::string_view token, int count) {
+    return with_token(std::move(text), token, std::to_string(count));
 }
 
 // Run one cadence and read the collector's counters back. rt_gc_init zeroes
@@ -4160,7 +4184,7 @@ TEST_CASE("gc: a delay-free allocation loop is collected from inside the loop") 
 // poisoned filler objects recycle every line the collector frees. A root the stack scan
 // missed reads back as 0x5A5A5A5A or faults.
 TEST_CASE("gc: a list held only by a function's locals survives collection inside the loop") {
-    constexpr std::string_view src = R"(
+    const std::string design = R"(
         module m;
             class Node; int v; string tag; Node next; endclass
             class Junk; int v; string tag; endclass
@@ -4181,13 +4205,12 @@ TEST_CASE("gc: a list held only by a function's locals survives collection insid
                 for (Node p = head; p != null; p = p.next) sum += p.v;
                 return sum;
             endfunction
-            initial $display("%0d", build_and_sum(20000));
+            initial $display("%0d", build_and_sum(@N@));
         endmodule
     )";
-    const std::string expected = "199990000\n";
-    const rt_gc_stats st       = run_stats(src, expected, cadence_ordinary);
+    const rt_gc_stats st     = run_stats(with_count(design, "@N@", 20000), "199990000\n", cadence_ordinary);
     CHECK(st.emergency_collections > 0u);
-    const rt_gc_stats ss = run_stats(src, expected, cadence_stress);
+    const rt_gc_stats ss = run_stats(with_count(design, "@N@", 1000), "499500\n", cadence_stress);
     CHECK(ss.emergency_collections > 0u);
     CHECK(ss.owned_bytes == 0u);
 }
@@ -4763,9 +4786,7 @@ static std::string event_design(EventStore store, std::string_view body) {
             endfunction
     )";
     const std::string_view head = store == EventStore::Unlink ? "64'h5A5A5A5A5A5A5A5A" : "64'h0";
-    for (size_t at = src.find("@B@"); at != std::string::npos; at = src.find("@B@")) {
-        src.replace(at, 3, head);
-    }
+    src                         = with_token(std::move(src), "@B@", head);
     src += body;
     src += "\n        endmodule\n";
     return src;
@@ -5082,15 +5103,16 @@ TEST_CASE("gc: events held only as container elements and as an associative key 
 // a collection to run partway (four budgets with no safepoint). Those made before it are
 // held only by the buffer being filled, and those made after it are young objects in an
 // old container, so the store has to be recorded after the last of them.
+// `@N@` in an argument stands for the number of events.
 // `find` runs after the array has been through more collections, before its elements are read.
 static void check_events_built(std::string_view decls,
                                std::string_view build,
                                std::string_view element,
                                std::string_view find = "") {
-    std::string src = event_design(EventStore::Trigger, R"(
+    std::string src  = event_design(EventStore::Trigger, R"(
             @DECLS@
             function automatic void age();
-                fill(600);
+                fill(@FILL@);
             endfunction
             initial begin
                 int n;
@@ -5105,7 +5127,7 @@ static void check_events_built(std::string_view decls,
                     age();
                 end
                 @FIND@
-                for (int i = 0; i < 4000; i++) begin
+                for (int i = 0; i < @N@; i++) begin
                     -> @ELEMENT@;
                     n += @ELEMENT@.triggered;
                 end
@@ -5113,41 +5135,40 @@ static void check_events_built(std::string_view decls,
                 $display("bad=%0d n=%0d", bad, n);
             end
     )");
-    const auto  put = [&](std::string_view token, std::string_view text) {
-        for (size_t at = src.find(token); at != std::string::npos; at = src.find(token)) {
-            src.replace(at, token.size(), text);
-        }
+    src              = with_token(std::move(src), "@DECLS@", decls);
+    src              = with_token(std::move(src), "@BUILD@", build);
+    src              = with_token(std::move(src), "@FIND@", find);
+    src              = with_token(std::move(src), "@ELEMENT@", element);
+    const auto sized = [&](int events, int filler) {
+        return with_count(with_count(src, "@N@", events), "@FILL@", filler);
     };
-    put("@DECLS@", decls);
-    put("@BUILD@", build);
-    put("@FIND@", find);
-    put("@ELEMENT@", element);
+    const std::string full     = sized(4000, 600);
     const std::string expected = "bad=0 n=4000\n";
-    check_cadences(src, expected);
-    const rt_gc_stats yg = run_stats(src, expected, cadence_ordinary, nursery_bytes_small, full_every_never);
+    check_cadences(full, expected, sized(200, 50), "bad=0 n=200\n");
+    const rt_gc_stats yg = run_stats(full, expected, cadence_ordinary, nursery_bytes_small, full_every_never);
     CHECK(yg.emergency_collections > 0u);
     CHECK(yg.full_collections <= 1u);
 }
 
 TEST_CASE("gc: events survive a collection in the middle of the operation that makes them") {
     SUBCASE("new[n] of a state array") {
-        check_events_built("event d[];", "d = new[4000];", "d[i]");
+        check_events_built("event d[];", "d = new[@N@];", "d[i]");
     }
     SUBCASE("new[n] of a property of an old object") {
-        check_events_built("class Holder; event d[]; endclass Holder h = new;", "h.d = new[4000];", "h.d[i]");
+        check_events_built("class Holder; event d[]; endclass Holder h = new;", "h.d = new[@N@];", "h.d[i]");
     }
     SUBCASE("the elements new[n](src) adds to a copy") {
-        check_events_built("event d[];", "d = new[2]; d = new[4000](d);", "d[i]");
+        check_events_built("event d[];", "d = new[2]; d = new[@N@](d);", "d[i]");
     }
     SUBCASE("a new associative array entry") {
         // The member written is no event, so only making the entry records the array.
         check_events_built(
-          "typedef struct { int x; event e[4000]; } batch_t; batch_t m[int];", "m[5].x = 1;", "m[5].e[i]");
+          "typedef struct { int x; event e[@N@]; } batch_t; batch_t m[int];", "m[5].x = 1;", "m[5].e[i]");
     }
     // The entry's key names an object that nothing else does while the element is built.
     SUBCASE("a new entry under a class handle only its key names") {
         check_events_built(R"(
-            typedef event batch_t[4000];
+            typedef event batch_t[@N@];
             class Key; int v; endclass
             batch_t m[Key];
             event   one;
@@ -5164,11 +5185,11 @@ TEST_CASE("gc: events survive a collection in the middle of the operation that m
     }
     SUBCASE("a new entry under a variable-length key that holds an event") {
         check_events_built(R"(
-            typedef event batch_t[4000];
+            typedef event batch_t[@N@];
             typedef struct { event e; string s; } key_t;
             batch_t m[key_t];
             event   one;
-            event   found[4000];
+            event   found[@N@];
             key_t   k;
             function automatic event fresh();
                 event e;
@@ -5312,15 +5333,9 @@ static std::string key_design(std::string_view types, std::string_view build, st
             end
         endmodule
     )";
-    const auto put = [&](std::string_view token, std::string_view text) {
-        for (size_t at = src.find(token); at != std::string::npos; at = src.find(token)) {
-            src.replace(at, token.size(), text);
-        }
-    };
-    put("@TYPES@", types);
-    put("@BUILD@", build);
-    put("@READ@", read);
-    return src;
+    src             = with_token(std::move(src), "@TYPES@", types);
+    src             = with_token(std::move(src), "@BUILD@", build);
+    return with_token(std::move(src), "@READ@", read);
 }
 
 // One case in design state: both cadences print the same thing, and the stress
@@ -5498,8 +5513,8 @@ TEST_CASE("gc: a key created in an old object's array survives young collections
             end
         endmodule
     )";
-    const auto put = [&](std::string_view token, std::string_view text) {
-        src.replace(src.find(token), token.size(), text);
+    const auto  put = [&](std::string_view token, std::string_view text) {
+        src = with_token(std::move(src), token, text);
     };
     SUBCASE("the key is a handle") {
         put("@TYPES@", "typedef Cell k_t;");
@@ -6585,7 +6600,7 @@ TEST_CASE("gc frames: a fresh object stored through a ref into a parked caller's
 // object out and queues the caller behind that process. So the collection that must find the object
 // is one that runs after the copy-out and before the caller can run its resume hook.
 TEST_CASE("gc frames: a fresh object copied out into a parked caller's variable survives") {
-    const std::string src      = frames_design(R"(
+    const std::string design   = frames_design(R"(
             event go;
             task automatic get(output Cell c);
                 Cell f;
@@ -6606,19 +6621,21 @@ TEST_CASE("gc frames: a fresh object copied out into a parked caller's variable 
             initial churn(40);
             initial begin
                 @(go);
-                for (int k = 0; k < 20000; k++) begin
+                for (int k = 0; k < @N@; k++) begin
                     sink     = new;
                     sink.v   = 32'h5A5A5A5A;
                     sink.tag = "junk";
                 end
             end
     )");
+    const std::string src      = with_count(design, "@N@", 20000);
+    const std::string stressed = with_count(design, "@N@", 1000);
     const std::string expected = "777 copied-out\n";
-    check_cadences(src, expected);
+    check_cadences(src, expected, stressed, expected);
     const rt_gc_stats yg = run_stats(src, expected, cadence_ordinary, nursery_bytes_small, full_every_never);
     CHECK(yg.full_collections == 1u);
     CHECK(yg.emergency_collections > 0u);
-    const rt_gc_stats ys = run_stats(src, expected, cadence_stress, nursery_bytes_small, full_every_never);
+    const rt_gc_stats ys = run_stats(stressed, expected, cadence_stress, nursery_bytes_small, full_every_never);
     CHECK(ys.emergency_collections > 0u);
 }
 

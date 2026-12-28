@@ -8,6 +8,7 @@ before: 3
 after: 4 4
 top of int: 1 1
 bottom of int: 2 2
+top of int, nested: 4 4
 copied: 1 1
 index key: 2 1 2 2
 replication: 7 8 7 8
