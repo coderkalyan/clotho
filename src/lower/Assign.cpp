@@ -1,5 +1,6 @@
 // Assignments: blocking, intra-assignment timing, aggregates, patterns and compound forms.
 
+#include "lower/ForEachTarget.h"
 #include "lower/Lowerer.h"
 
 namespace clotho::lower {
@@ -1591,57 +1592,48 @@ void Lowerer::check_nba_target(const Expression& lhs) {
             unsupported(E(64), "nonblocking assignment to a class property is not supported");
         }
     };
-    if (const auto* pat = as_assignment_pattern(lhs)) {
-        for (const Expression* e : pat->elements()) {
-            check_nba_target(unwrap_lvalue_elem(*e));
+    const auto check = [&](const Expression& place) {
+        for (const Expression* next = &place; next != nullptr;) {
+            const Expression& at = *std::exchange(next, nullptr);
+            switch (at.kind) {
+                case ExpressionKind::Conversion:
+                    next = &at.as<ConversionExpression>().operand();
+                    break;
+                case ExpressionKind::ElementSelect:
+                    next = &at.as<ElementSelectExpression>().value();
+                    break;
+                case ExpressionKind::RangeSelect:
+                    next = &at.as<RangeSelectExpression>().value();
+                    break;
+                case ExpressionKind::MemberAccess: {
+                    const MemberAccessExpression& ma   = at.as<MemberAccessExpression>();
+                    const slang::ast::Type&       base = ma.value().type->getCanonicalType();
+                    // Behind a handle the property or interface signal is written; the handle
+                    // is only read.
+                    if (base.isClass() || base.isVirtualInterface()) {
+                        check_property(ma.member);
+                    } else {
+                        next = &ma.value();
+                    }
+                    break;
+                }
+                case ExpressionKind::NamedValue:
+                case ExpressionKind::HierarchicalValue: {
+                    const ValueSymbol& symbol = at.as<ValueExpressionBase>().symbol;
+                    check_property(symbol);
+                    if (fn_ctx_ != nullptr && fn_ctx_->localmap.contains(&symbol)) {
+                        // TODO: nonblocking assignment to a formal argument of a static
+                        // subroutine.
+                        unsupported(E(65), "nonblocking assignment to a subroutine formal is not supported");
+                    }
+                    break;
+                }
+                default:
+                    internal_error("internal: a nonblocking assignment target of an unknown shape");
+            }
         }
-        return;
-    }
-    switch (lhs.kind) {
-        case ExpressionKind::Concatenation:
-            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                check_nba_target(unwrap_lvalue_elem(*op));
-            }
-            return;
-        case ExpressionKind::Streaming:
-            for (const auto& stream : lhs.as<StreamingConcatenationExpression>().streams()) {
-                check_nba_target(*stream.operand);
-            }
-            return;
-        case ExpressionKind::Conversion:
-            check_nba_target(lhs.as<ConversionExpression>().operand());
-            return;
-        case ExpressionKind::ElementSelect:
-            check_nba_target(lhs.as<ElementSelectExpression>().value());
-            return;
-        case ExpressionKind::RangeSelect:
-            check_nba_target(lhs.as<RangeSelectExpression>().value());
-            return;
-        case ExpressionKind::MemberAccess: {
-            const MemberAccessExpression& ma   = lhs.as<MemberAccessExpression>();
-            const slang::ast::Type&       base = ma.value().type->getCanonicalType();
-            // Behind a handle the property or interface signal is written; the handle is
-            // only read.
-            if (base.isClass() || base.isVirtualInterface()) {
-                check_property(ma.member);
-            } else {
-                check_nba_target(ma.value());
-            }
-            return;
-        }
-        case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue: {
-            const ValueSymbol& symbol = lhs.as<ValueExpressionBase>().symbol;
-            check_property(symbol);
-            if (fn_ctx_ != nullptr && fn_ctx_->localmap.contains(&symbol)) {
-                // TODO: nonblocking assignment to a formal argument of a static subroutine.
-                unsupported(E(65), "nonblocking assignment to a subroutine formal is not supported");
-            }
-            return;
-        }
-        default:
-            internal_error("internal: a nonblocking assignment target of an unknown shape");
-    }
+    };
+    for_each_target(lhs, check, [](const Expression&) {});
 }
 
 // Lower an assignment. Returns the raw stored value (the RHS as written,

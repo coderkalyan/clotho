@@ -1596,6 +1596,10 @@ public:
     // and does not read its value (LRM 20.6.2, 20.7).
     static bool is_query_sysfn(std::string_view name);
 
+    // The variable or net at the root of a chain of selects and members, or null when `e`
+    // has no single named root.
+    static const ValueSymbol* lvalue_root(const Expression& e);
+
     // `tick_fs` is the femtoseconds-per-wheel-tick (design-wide smallest time
     // unit), or 0 when no design unit set a timescale (unitless ticks).
     // `sources` shows the file names the simulation's banners print.
@@ -2683,7 +2687,6 @@ private:
 
     void force_net_resolved(ir::Signal net);
 
-    static const ValueSymbol* lvalue_root(const Expression& e);
 
     static bool is_elaboration_constant(const ValueSymbol& s);
 
@@ -5536,8 +5539,8 @@ private:
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
 
-    // Whether a `force` statement names a variable that `target` writes.
-    bool writes_force_target(const AssignTarget& target);
+    // Whether a `force` statement names a variable that the target `lhs` writes.
+    bool writes_force_target(const Expression& lhs);
 
     // The bits of `value` from `at` that an operand of type `type` of a concatenation takes.
     ir::Index operand_bits(ir::Index               value,
