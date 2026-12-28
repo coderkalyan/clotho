@@ -378,7 +378,9 @@ void Lowerer::put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type&
 
 void Lowerer::put_stream_parts(std::span<const StreamPart> parts, uint32_t slice, hir::Builder& b, ir::SourceLoc l) {
     for (const StreamPart& part : parts) {
-        if (part.range) {
+        if (part.range && part.type->getCanonicalType().getArrayElementType()->isIntegral()) {
+            b.stream_put_run(*part.place, part.range->first, part.range->count, l);
+        } else if (part.range) {
             // An element that is not there has the value of a read outside the array (Table 7-1).
             const ir::Ref           ty   = lower_type(*part.type);
             const slang::ast::Type& elem = *part.type->getCanonicalType().getArrayElementType();

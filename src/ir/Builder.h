@@ -239,7 +239,10 @@ public:
     Index stream_join(SourceLoc loc);
     Index stream_put(Index value, SourceLoc loc);
     Index stream_put_place(Place array, SourceLoc loc);
+    // The run of `count` elements from index `first`; see Opcodes.def.
+    Index stream_put_run(Place array, Index first, Index count, SourceLoc loc);
     Index stream_fill(Place array, Index pos, SourceLoc loc);
+    Index stream_fill_run(Place array, Index pos, Index first, Index count, SourceLoc loc);
     Index stream_reorder(uint32_t slice, SourceLoc loc);
     Index stream_view(Index length, uint32_t slice, SourceLoc loc);
     Index stream_settle(SourceLoc loc);

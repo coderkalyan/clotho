@@ -368,23 +368,27 @@ OPCODE(StrToPacked,           "str_to_packed",            OpType,      fx::none,
 // packed or string value, or the elements of an array, and get reads the bits from a position, zero
 // past the end.
 //
-// stream_put's operand is a value, or a place whose type is an unpacked array, queue or dynamic
+// stream_put's op is a value, or a place whose type is an unpacked array, queue or dynamic
 // array of non-real packed elements. A place appends every element in stream order: a fixed-size
-// array from its left bound, a queue or dynamic array from index 0.
+// array from its left bound, a queue or dynamic array from index 0. With a run (StreamInfo), a
+// place appends `count` elements from index `first` in that order instead, an element the array
+// does not have being what a read outside it gives.
 //
 // A view is of the first `op` bits with the reversal of `imm`-bit blocks undone (0 is no reversal,
 // LRM 11.4.14.3): get reads it, and stream_op's settle makes it the contents. stream_op also
 // brackets the stores of a trial, which the same process takes back before it can suspend, so they
 // wake nothing.
 OPCODE(StreamOp,              "stream_op",                Imm,         fx::none,    ty::none)
-OPCODE(StreamPut,             "stream_put",               Unary,       fx::none,    ty::none)
+OPCODE(StreamPut,             "stream_put",               OpExtra,     fx::none,    ty::none,      StreamInfo)
 OPCODE(StreamLength,          "stream_length",            None,        fx::none,    ty::word)
 OPCODE(StreamGet,             "stream_get",               OpType,      fx::none,    ty::declared)
 OPCODE(StreamView,            "stream_view",              OpImm,       fx::none,    ty::none)
-// l is the place of a fixed-size or dynamic array of packed elements, r a position in the stream.
-// Overwrites every element the array has with consecutive bits from that position, zero past the
-// end. The array is a temporary that nothing waits on: no change is detected and nothing is woken.
-OPCODE(StreamFill,            "stream_fill",              Binary,      fx::none,    ty::none)
+// op is the place of an array of packed elements, the record (StreamInfo) a position in the stream
+// and perhaps a run. Without a run it overwrites every element of a fixed-size or dynamic array
+// with consecutive bits from the position, zero past the end; the array is a temporary that nothing
+// waits on. With one, the array is a queue or dynamic array, which keeps its size: the run's
+// elements take the bits in turn, and those the array does not have drop theirs.
+OPCODE(StreamFill,            "stream_fill",              OpExtra,     fx::none,    ty::none,      StreamInfo)
 // l is the string lvalue, r the packed value. A string streaming-concatenation target (LRM
 // 11.4.14), by the same byte rule as StrFromPacked (LRM 6.16), so it agrees with a constant-folded
 // stream.

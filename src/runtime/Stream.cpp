@@ -328,6 +328,16 @@ void append_elements(BitStream& s, const uint8_t* at, uint64_t count, const Elem
     }
 }
 
+// Appends `count` elements that an array does not have, each the value of a read outside it
+// (LRM 7.4.5, Table 7-1): x if 4-state, else 0.
+void append_missing(BitStream& s, uint64_t count, const Elements& e) {
+    for (uint64_t bits = count * e.width; bits != 0;) {
+        const auto n = static_cast<uint32_t>(bits < 64 ? bits : 64);
+        append_word(s, 0, e.four_state ? ~uint64_t{ 0 } : 0, 0, n);
+        bits -= n;
+    }
+}
+
 // Writes `count` elements of 8 bits from bit `pos` of the stream, eight to a word of each plane.
 void fill_bytes(const BitStream& s, uint64_t pos, uint8_t* at, uint64_t count, const Elements& e) {
     if (!e.four_state && e.stride == 1) {
@@ -354,6 +364,52 @@ void fill_bytes(const BitStream& s, uint64_t pos, uint8_t* at, uint64_t count, c
         pos += n * 8;
         count -= n;
     }
+}
+
+// Writes `count` contiguous elements from bit `pos` of the stream on.
+void fill_span(const BitStream& s, uint64_t pos, uint8_t* data, uint64_t count, const Elements& e) {
+    if (e.width == 8) {
+        fill_bytes(s, pos, data, count, e);
+        return;
+    }
+    for (; count != 0; --count, data += e.stride) {
+        // The padding bits of an element are zero.
+        std::memset(data, 0, e.stride);
+        for (uint32_t rest = e.width; rest != 0;) {
+            const uint32_t n  = rest % 64 != 0 ? rest % 64 : 64;
+            const uint32_t lo = rest - n;
+            or_value_bits(data, lo, n, read_word(s, 0, pos, n));
+            if (e.four_state) {
+                or_value_bits(data, uint64_t{ e.width } + lo, n, read_word(s, 1, pos, n));
+            }
+            if (e.z_off != 0) {
+                or_value_bits(data + e.z_off, lo, n, read_word(s, 2, pos, n));
+            }
+            pos += n;
+            rest = lo;
+        }
+    }
+}
+
+// The positions of an array of `size` elements that a run of `count` from `first` names: those
+// before the array, those in it from `from` on, and the rest.
+struct Run {
+    uint64_t before;
+    uint64_t from;
+    uint64_t inside;
+};
+
+Run run_in(uint64_t size, int64_t first, uint64_t count) {
+    Run r{ 0, 0, 0 };
+    if (first < 0) {
+        r.before = -static_cast<uint64_t>(first) < count ? -static_cast<uint64_t>(first) : count;
+    } else {
+        r.from = static_cast<uint64_t>(first);
+    }
+    if (r.from < size) {
+        r.inside = count - r.before < size - r.from ? count - r.before : size - r.from;
+    }
+    return r;
 }
 
 // `v` with the order of its `slice`-bit units reversed, `slice` a power of two of at most 64.
@@ -451,6 +507,8 @@ extern "C" void rt_stream_put(
 extern "C" void rt_stream_put_array(const uint8_t*       data,
                                     uint64_t             head,
                                     uint64_t             cap,
+                                    uint64_t             size,
+                                    int64_t              first,
                                     uint64_t             count,
                                     uint64_t             stride,
                                     uint32_t             width,
@@ -460,14 +518,18 @@ extern "C" void rt_stream_put_array(const uint8_t*       data,
     BitStream& s = top();
     reserve(s, s.bits + count * width, site);
     const Elements e{ stride, width, z_off, four_state != 0 };
-    // A ring's elements run from `head` to the end of its buffer, then from the buffer's start.
-    const uint64_t first = count < cap - head ? count : cap - head;
-    if (first != 0) {
-        append_elements(s, data + head * stride, first, e);
+    const Run      run = run_in(size, first, count);
+    append_missing(s, run.before, e);
+    if (run.inside != 0) {
+        // A ring's elements run from `head` to the end of its buffer, then from the buffer's start.
+        const uint64_t at    = head + run.from < cap ? head + run.from : head + run.from - cap;
+        const uint64_t front = run.inside < cap - at ? run.inside : cap - at;
+        append_elements(s, data + at * stride, front, e);
+        if (front != run.inside) {
+            append_elements(s, data, run.inside - front, e);
+        }
     }
-    if (count != first) {
-        append_elements(s, data, count - first, e);
-    }
+    append_missing(s, count - run.before - run.inside, e);
 }
 
 extern "C" void rt_stream_put_string(const rt_string* str, const rt_alloc_site* site) {
@@ -567,6 +629,10 @@ extern "C" void rt_stream_join(const rt_alloc_site* site) {
 
 extern "C" void rt_stream_fill(uint64_t pos,
                                uint8_t* data,
+                               uint64_t head,
+                               uint64_t cap,
+                               uint64_t size,
+                               int64_t  first,
                                uint64_t count,
                                uint64_t stride,
                                uint32_t width,
@@ -574,26 +640,17 @@ extern "C" void rt_stream_fill(uint64_t pos,
                                uint32_t four_state) {
     const BitStream& s = top();
     const Elements   e{ stride, width, z_off, four_state != 0 };
-    if (width == 8) {
-        fill_bytes(s, pos, data, count, e);
+    const Run        run = run_in(size, first, count);
+    if (run.inside == 0) {
         return;
     }
-    for (; count != 0; --count, data += stride) {
-        // The padding bits of an element are zero.
-        std::memset(data, 0, stride);
-        for (uint32_t rest = width; rest != 0;) {
-            const uint32_t n  = rest % 64 != 0 ? rest % 64 : 64;
-            const uint32_t lo = rest - n;
-            or_value_bits(data, lo, n, read_word(s, 0, pos, n));
-            if (e.four_state) {
-                or_value_bits(data, uint64_t{ width } + lo, n, read_word(s, 1, pos, n));
-            }
-            if (z_off != 0) {
-                or_value_bits(data + z_off, lo, n, read_word(s, 2, pos, n));
-            }
-            pos += n;
-            rest = lo;
-        }
+    // The elements before the array take their bits too.
+    pos += run.before * width;
+    const uint64_t at    = head + run.from < cap ? head + run.from : head + run.from - cap;
+    const uint64_t front = run.inside < cap - at ? run.inside : cap - at;
+    fill_span(s, pos, data + at * stride, front, e);
+    if (front != run.inside) {
+        fill_span(s, pos + front * width, data, run.inside - front, e);
     }
 }
 

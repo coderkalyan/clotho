@@ -13,6 +13,10 @@ module top;
   bit [7:0] flat [];
   logic [31:0] r;
   logic [23:0] part;
+  logic [11:0] run;
+  bit [1099:0] ones = '1;
+  logic [7:0] late = 8'bx0z1_0101;
+  logic [1107:0] long;
 
   initial begin
     wide[1] = {1'bz, 64'h0123_4567_89ab_cdef};
@@ -41,6 +45,20 @@ module top;
     ring[2] = 3'bxz0;
     part = {>>{ring, none}};
     $display("queue %b", part);
+
+    // 11.4.14.4, 7.4.5: a range past the end of that queue streams x for what
+    // it does not have, and an unpack over a range writes only the elements it
+    // names.
+    run = {>>{ring with [6 +: 4], none}};
+    $display("past the end %b", run);
+    {>>{ring with [1 +: 3], none}} = 9'b111_000_1x1;
+    part = {>>{ring, none}};
+    $display("queue after %b", part);
+
+    // 11.4.14: one 4-state operand makes the stream 4-state, however far into
+    // it it comes.
+    long = {>>{ones, late, none}};
+    $display("long %b", long[15:0]);
 
     kept = {>>{up}};
     flat = {>>{up}};

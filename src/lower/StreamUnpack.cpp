@@ -607,9 +607,33 @@ void Lowerer::store_stream_range(StreamItem&   item,
           },
           /*unlikely=*/true);
     }
-    const auto fill = [&](ir::Index k) {
-        fill_from_stream(stream_range_elem(lv, ty, first(), k, item.down, b, l), it.element, et, src, b, l, when);
-    };
+    const auto elem = [&](ir::Index k) { return stream_range_elem(lv, ty, first(), k, item.down, b, l); };
+    const auto fill = [&](ir::Index k) { fill_from_stream(elem(k), it.element, et, src, b, l, when); };
+    if (src.in_buffer() && et.isIntegral() && when.at == hir::When::Now && when.timing == nullptr) {
+        if (it.kind != ir::Type::Kind::UnpackedArray) {
+            // A queue or dynamic array takes its bits where its elements are.
+            emit_when(some, b, l, [&] {
+                const ir::Index at     = b.load(src.cursor.lv(b, l), l);
+                const ir::Index width  = int_const(module_.pool.layout(it.element).width, 64, b, l);
+                const ir::Place cursor = src.cursor.lv(b, l);
+                b.stream_fill_run(lv, at, first(), count, l);
+                b.assign(cursor, b.binary(T::Add, at, b.binary(T::Mul, count, width, l), l), l);
+            });
+            return;
+        }
+        // The elements of a fixed-size array are read into a temporary and assigned one by one,
+        // each with the checks and wake-ups of a write.
+        const ir::Ref   i32    = make_int_type(32, false);
+        const ir::Ref   aty    = dyn_array_type(it.element, it.elem_signed);
+        const ir::Place filled = make_arg_temp(aty, b, l);
+        b.dyn_array_new(filled, b.convert(count, i32, false, l), std::nullopt, aty, l);
+        fill_elements(filled, count, it.element, src, b, l);
+        emit_count_loop(count, b, l, [&](ir::Index k) {
+            const ir::Place from = b.elem_select(filled, b.convert(k, i32, false, l), aty, l);
+            assign_place(elem(k), b.load(from, l), b, l, when);
+        });
+        return;
+    }
     if (src.in_buffer()) {
         emit_count_loop(count, b, l, fill);
         return;
