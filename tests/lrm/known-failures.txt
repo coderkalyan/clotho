@@ -106,7 +106,7 @@ bug "intra_assignment_timing/nba_program_region" #484 the update comes in the NB
 bug "intra_assignment_timing/repeat_or_events_block" #492 two events at one time count once
 bug "event_control/selected_object_replaced" #457 a re-pointed handle is ignored
 bug "named_events/order_nonblocking" #456 an event is missed
-bug "continuous_assignments/delay_unpacked_net" #383 legal code rejected, and #487 and TODO: Continuous assignment delay on a select, concatenation or aggregate target
+bug "continuous_assignments/delay_unpacked_net" #383 legal code rejected, and #487
 bug "continuous_assignments/illegal_mixed_concat" #504 illegal code accepted
 bug "continuous_assignments/illegal_variable_strength" #504 illegal code accepted
 bug "continuous_assignments/nettype_whole" #383 legal code rejected, and TODO: User-defined nettypes
@@ -716,12 +716,9 @@ refused "intra_assignment_timing/repeat_iff" TODO: `iff` on a nonblocking intra-
 refused "semaphores_and_mailboxes/typeless_event" #81 typeless mailbox
 refused "intra_assignment_timing/nba_string" TODO: String or whole-container target of a timed form
 refused "intra_assignment_timing/nba_struct_string" TODO: String or whole-container target of a timed form
-refused "continuous_assignments/delay_concat" TODO: Continuous assignment delay on a select, concatenation or aggregate target
 refused "continuous_assignments/delay_scalar_three" TODO: Rise, fall and turn-off delays
-refused "continuous_assignments/delay_separate_assigns" TODO: Continuous assignment delay on a select, concatenation or aggregate target
-refused "continuous_assignments/delay_target_types" TODO: Continuous assignment delay on a select, concatenation or aggregate target
 refused "continuous_assignments/delay_scalar_two" TODO: Rise, fall and turn-off delays
-refused "continuous_assignments/delay_select_concat" TODO: Rise, fall and turn-off delays, and TODO: Continuous assignment delay on a select, concatenation or aggregate target
+refused "continuous_assignments/delay_select_concat" TODO: Rise, fall and turn-off delays
 refused "continuous_assignments/delay_vector_declaration" TODO: Rise, fall and turn-off delays
 refused "continuous_assignments/delay_vector_three" TODO: Rise, fall and turn-off delays
 refused "continuous_assignments/delay_vector_two" TODO: Rise, fall and turn-off delays
@@ -736,19 +733,14 @@ refused "nonblocking_assignments/nba_handle_at_execution" TODO: Class property t
 refused "nonblocking_assignments/nba_property_via_automatic_handle" TODO: Class property target
 refused "nonblocking_assignments/nba_property_via_queue" TODO: Class property target
 refused "nonblocking_assignments/nba_order_class_property" TODO: Class property target
-refused "procedural_continuous_assignments/assign_concat" TODO: Procedural `assign` / `deassign` of a concatenation of variables
-refused "procedural_continuous_assignments/deassign_concat" TODO: Procedural `assign` / `deassign` of a concatenation of variables
 refused "procedural_continuous_assignments/force_class_handle" #315 force of a string or class handle
 refused "procedural_continuous_assignments/force_delayed_assignment" #108 a delayed assignment to a force target
 refused "procedural_continuous_assignments/force_in_subroutines" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_input_port_and_always_comb" TODO: `force` of an input or inout port target
-refused "procedural_continuous_assignments/force_net_concat" TODO: `force` / `release` of a concatenation
 refused "procedural_continuous_assignments/force_second_execution" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/force_string" #315 force of a string or class handle
-refused "procedural_continuous_assignments/illegal_force_mixed_concat" #504 illegal code accepted
 refused "procedural_continuous_assignments/pca_in_automatic_task" TODO: `force` or procedural `assign` inside a task or function
 refused "procedural_continuous_assignments/release_gate_variable" #107 a gate on a force target
-refused "procedural_continuous_assignments/release_one_of_concat" TODO: `force` / `release` of a concatenation
 refused "procedural_continuous_assignments/release_trireg" TODO: `trireg` nets
 refused "nets_and_resolution/ambiguous_gap_filled" TODO: `%v` strength format
 refused "nets_and_resolution/ambiguous_known_values" TODO: Strength through MOS switches
@@ -840,7 +832,6 @@ refused "gates_and_switches/tranif_shared_control" TODO: Bidirectional pass swit
 refused "gates_and_switches/tranif_unknown_control" TODO: Bidirectional pass switches
 refused "gates_and_switches/tranif_unknown_delay" TODO: Bidirectional pass switches
 refused "gate_and_net_delays/and_two_delays" TODO: Rise, fall and turn-off delays
-refused "gate_and_net_delays/delayed_part_first_value" TODO: Continuous assignment delay on a select, concatenation or aggregate target
 refused "gate_and_net_delays/force_net_delay_rise_fall" TODO: Rise, fall and turn-off delays
 refused "gate_and_net_delays/gate_array" TODO: Rise, fall and turn-off delays, and TODO: Delayed gate with a bit-addressed output on a single-driver net
 refused "gate_and_net_delays/highz_strength_delay" TODO: Rise, fall and turn-off delays, and #488
@@ -867,7 +858,6 @@ refused "gate_and_net_delays/trireg_zero_decay" TODO: `trireg` nets
 refused "gate_and_net_delays/two_delays_minimum" TODO: Rise, fall and turn-off delays
 refused "gate_and_net_delays/udp_two_delays" TODO: User-defined primitives
 refused "gate_and_net_delays/unknown_and_negative_delay" TODO: Rise, fall and turn-off delays
-refused "gate_and_net_delays/variable_types_delay" #495 a delayed assignment to a real or string, and TODO: Continuous assignment delay on a select, concatenation or aggregate target
 refused "gate_and_net_delays/vector_assign_two_delays_to_z" TODO: Rise, fall and turn-off delays
 refused "gate_and_net_delays/vector_net_delay" TODO: Rise, fall and turn-off delays, and #498
 refused "gate_and_net_delays/wide_values_rise_fall" TODO: Rise, fall and turn-off delays

@@ -221,8 +221,6 @@ milestones its shapes fall in:
   is split into per-net or per-bit stores.
   - [ ] **Concatenation-operand driver of a multiply-driven net** (6.6) — needs a split into
     per-net stores.
-  - [ ] **Continuous assignment delay on a select, concatenation or aggregate target**
-    (10.3.3).
   - [ ] **Delayed gate with a bit-addressed output on a single-driver net** (28.16).
   - [ ] **Concatenation or part-select gate output terminal**.
 - [~] **Unpacked-array and unpacked-struct nets** (6.6, 28.16; M2) — resolution folds packed
@@ -246,14 +244,11 @@ milestones its shapes fall in:
   store paths carry its gate.
   - [ ] **`force` of an input or inout port target** (10.6.2) — the port-copy driver does not
     honour the force.
-  - [ ] **`force` / `release` of a concatenation** (10.6.2) — a concatenation of variables, nets
-    or constant net bit/part-selects as the target.
   - [ ] **`force` of a whole unpacked array, struct or union net, or of a member of an unpacked
     union net** (10.6.2) — refused.
   - [ ] **`force` or procedural `assign` inside a task or function** (10.6.1, 10.6.2) — a net
     force there, and a variable `force` or `assign` that no procedural block also holds, is
     refused: the scan reads procedural blocks only.
-  - [ ] **Procedural `assign` / `deassign` of a concatenation of variables** (10.6.1) — refused.
   - [ ] **`force` or procedural `assign` of a `string`, `chandle` or class-handle variable**
     (10.6.1, 10.6.2) — refused.
 - [~] **One signal map across top-level modules** (23.6; M2) — each top lowers with its own

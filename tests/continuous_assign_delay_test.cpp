@@ -56,10 +56,155 @@ TEST_CASE("inertial CA delay: a delay with an x or z bit is a zero delay") {
     CHECK(run_capture_finish(src) == "t=11 wa=1 wv=1 wd=1\n");
 }
 
-// Guard: only a whole integral scalar target is lowered; a bit/part-select
-// target fails loud.
-TEST_CASE("inertial CA delay: select target is rejected") {
+// LRM 10.3.3: the target is not written before the first delayed value arrives, so a member
+// keeps its default (7.2.2), and the bits of a net that the assignment drives are x while the
+// others are z (6.5).
+TEST_CASE("inertial CA delay: a select or concatenation target keeps its value until the first delivery") {
+    CHECK(run_capture_finish(R"(
+module m;
+  typedef struct { logic [3:0] a = 4'h9; logic [3:0] b; } pair_t;
+  pair_t p;
+  logic [7:0] x = 8'h12;
+  logic [3:0] c, d;
+  wire [3:0] w;
+  assign #5 p.a = 4'h0;
+  assign #5 w[2:1] = x[1:0];
+  assign #5 {c, d} = x;
+  initial begin
+    #1 $display("%h %b %h%h", p.a, w, c, d);
+    #5 $display("%h %b %h%h", p.a, w, c, d);
+    $finish;
+  end
+endmodule
+)") == "9 zxxz xx\n0 z10z 12\n");
+}
+
+// LRM 10.3.3 steps a to d, over the whole right-hand side: a pulse shorter than the delay
+// does not arrive, and each new value restarts the delay. The delay is inertial for every
+// type of value, so for a stream of targets, an array and a structure with a string and a
+// real member too.
+TEST_CASE("inertial CA delay: a short pulse does not reach a stream, array or structure target") {
+    CHECK(run_capture_finish(R"(
+module m;
+  typedef struct { int n; string s; real r; } rec_t;
+  logic [7:0] x = 8'h12;
+  logic [3:0] hi, lo;
+  logic [3:0] v [2], src [2] = '{1, 2};
+  rec_t st, ss = '{1, "a", 1.5};
+  int v_events = 0, s_events = 0, hi_events = 0;
+  assign #5 {>>{hi, lo}} = x;
+  assign #5 v = src;
+  assign #5 st = ss;
+  always @(v[0]) v_events++;
+  always @(st.s) s_events++;
+  always @(hi) hi_events++;
+  task show;
+    $display("%0d %h%h %p %p", $time, hi, lo, v, st);
+  endtask
+  initial begin
+    #6 show;
+    x = 8'hff; src[0] = 9; ss.s = "zz";
+    #3 x = 8'h12; src[0] = 1; ss.s = "a";
+    #10 show;
+    x = 8'h34; ss.r = 2.5;
+    #3 x = 8'h56; src[1] = 7; ss.n = 2;
+    #4 show;
+    #2 show;
+    $display("%0d %0d %0d", v_events, s_events, hi_events);
+    $finish;
+  end
+endmodule
+)") == "6 12 '{1, 2} '{n:1, s:\"a\", r:1.5}\n"
+       "19 12 '{1, 2} '{n:1, s:\"a\", r:1.5}\n"
+       "26 12 '{1, 2} '{n:1, s:\"a\", r:1.5}\n"
+       "28 56 '{1, 7} '{n:2, s:\"a\", r:2.5}\n"
+       "1 1 2\n");
+}
+
+// LRM 10.3.3 step b: a change of an operand that leaves the value as it was does not restart
+// the delay, whatever the type of the value.
+TEST_CASE("inertial CA delay: an unchanged string, real or structure does not restart the delay") {
+    CHECK(run_capture_finish(R"(
+module m;
+  typedef struct { logic [3:0] x; real r; } pair_t;
+  function automatic pair_t f(input int v);
+    pair_t made;
+    made.x = v > 0 ? 4'd1 : 4'd0;
+    made.r = 2.0;
+    return made;
+  endfunction
+  function automatic string g(input int v);
+    return v > 0 ? "y" : "n";
+  endfunction
+  int i = 0;
+  pair_t p;
+  string s;
+  real r;
+  assign #10 p = f(i);
+  assign #10 s = g(i);
+  assign #10 r = i > 0 ? 3.5 : 0.5;
+  initial begin
+    #20 i = 1;
+    #4 i = 2;
+    #5 $display("%h %s %.1f", p.x, s, r);
+    #2 $display("%h %s %.1f", p.x, s, r);
+    $finish;
+  end
+endmodule
+)") == "0 n 0.5\n1 y 3.5\n");
+}
+
+// A net declaration assignment is a continuous assignment (LRM 10.3.1): its delay applies to
+// an unpacked net too.
+TEST_CASE("inertial CA delay: an unpacked net, and an element of one") {
+    CHECK(run_capture_finish(R"(
+module m;
+  logic [3:0] a = 4'h5;
+  wire struct { logic [3:0] x; logic [3:0] y; } #5 sn = '{4'h1, 4'h2};
+  wire [3:0] el [2];
+  assign #5 el[1] = a;
+  initial begin
+    #1 $display("%h%h %h", sn.x, sn.y, el[1]);
+    #5 $display("%h%h %h", sn.x, sn.y, el[1]);
+    $finish;
+  end
+endmodule
+)") == "xx x\n12 5\n");
+}
+
+// Each instance has its own delay and its own pending value.
+TEST_CASE("inertial CA delay: a concatenation and an array target in two instances") {
+    CHECK(run_capture_finish(R"(
+module sub #(parameter int D = 1) (input logic [7:0] x);
+  logic [3:0] a, b;
+  logic [3:0] m [2], n [2];
+  assign #D {a, b} = x;
+  assign m = '{x[7:4], x[3:0]};
+  assign #D n = m;
+endmodule
+module top;
+  logic [7:0] x = 8'h12, y = 8'h34;
+  sub #(3) u (.x(x));
+  sub #(6) v (.x(y));
+  initial begin
+    #4 $display("%h%h %h%h %p %p", u.a, u.b, v.a, v.b, u.n, v.n);
+    #3 $display("%h%h %h%h %p %p", u.a, u.b, v.a, v.b, u.n, v.n);
+    $finish;
+  end
+endmodule
+)") == "12 xx '{1, 2} '{x, x}\n12 34 '{1, 2} '{3, 4}\n");
+}
+
+// The delayed store has no force gate (LRM 10.6.2), for any operand of the target.
+TEST_CASE("inertial CA delay: a force of an operand of the target is rejected") {
     const std::string err = lower_error(R"(
-        module m; logic a; logic [3:0] y; assign #5 y[2] = a; endmodule)");
-    CHECK(err.find("whole integral scalar") != std::string::npos);
+        module m; logic a, b; logic [1:0] x; assign #5 {a, b} = x; initial force b = 1'b0; endmodule)");
+    CHECK(err.find("continuous assignment delay on a force-target variable") != std::string::npos);
+}
+
+// TODO: a delayed value whose size is computed, which the hidden signals do not hold.
+TEST_CASE("inertial CA delay: a stream of dynamically sized operands into a stream is rejected") {
+    const std::string err = lower_error(R"(
+        module m; byte q [$]; logic [7:0] a, b; assign #5 {>>{a, b}} = {<<{q}}; endmodule)");
+    CHECK(err.find("dynamically sized operands") != std::string::npos);
 }

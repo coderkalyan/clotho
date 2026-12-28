@@ -416,6 +416,9 @@ std::vector<Lowerer::StreamItem> Lowerer::stream_items(const StreamingConcatenat
 // Binds the operands, all before any is written (bind_target).
 void Lowerer::bind_stream_items(std::span<StreamItem> items, hir::Builder& b) {
     for (StreamItem& item : items) {
+        if (item.target) {
+            continue;
+        }
         const bool place = item.range != nullptr || is_unpacked_array(*item.operand);
         item.target      = place ? bind_place(*item.operand, b) : bind_target(*item.operand, b);
     }
@@ -778,16 +781,26 @@ void Lowerer::store_stream_range(StreamItem&   item,
     }
 }
 
-// `{>>{...}} = rhs` / `{<<S{...}} = rhs`. The source is evaluated, then the targets are bound,
-// all before any target is written.
+// `{>>{...}} = rhs` / `{<<S{...}} = rhs`.
 void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
                                   const Expression&                       rhs_expr,
                                   hir::Builder&                           b,
                                   ir::SourceLoc                           l,
                                   WriteWhen                               when) {
-    const auto*             nested = rhs_expr.as_if<StreamingConcatenationExpression>();
-    const StreamShape       given  = nested != nullptr ? stream_shape(*nested) : stream_shape(*rhs_expr.type);
-    std::vector<StreamItem> items  = stream_items(sc);
+    std::vector<StreamItem> items = stream_items(sc);
+    unpack_expression(rhs_expr, items, sc, b, l, when);
+}
+
+// The source is evaluated, then the operands that are not bound yet are bound, all before any is
+// written.
+void Lowerer::unpack_expression(const Expression&                       rhs_expr,
+                                std::span<StreamItem>                   items,
+                                const StreamingConcatenationExpression& sc,
+                                hir::Builder&                           b,
+                                ir::SourceLoc                           l,
+                                WriteWhen                               when) {
+    const auto*       nested = rhs_expr.as_if<StreamingConcatenationExpression>();
+    const StreamShape given  = nested != nullptr ? stream_shape(*nested) : stream_shape(*rhs_expr.type);
     if (check_stream_target(sc, items, given)) {
         ir::Index bits;
         if (nested != nullptr) {
