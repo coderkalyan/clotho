@@ -15,6 +15,13 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
         return;
     }
     const std::string_view name = call.getSubroutineName();
+    // A randomization system call as a statement: `obj.randomize();` with the
+    // result discarded, and the task forms of rand_mode / constraint_mode. Asked
+    // first, as lower_sysfunc asks it, since its receiver may be a container.
+    if (name == "randomize" || name == "rand_mode" || name == "constraint_mode") {
+        lower_sysfunc(call, b);
+        return;
+    }
     // A string method used as a statement (s.putc(i, c); the others are
     // legal-but-pointless): lower for its effect, discard the value.
     if (!name.empty() && name[0] != '$' && !call.arguments().empty() && is_string_expr(*call.arguments()[0])) {
@@ -25,12 +32,6 @@ void Lowerer::lower_call(const CallExpression& call, hir::Builder& b) {
     // manipulation method whose result is unused): lower for effect, discard
     // the value.
     if (lower_container_method(call, b, loc(call))) {
-        return;
-    }
-    // A randomization system call as a statement: `obj.randomize();` with the
-    // result discarded, and the task forms of rand_mode / constraint_mode.
-    if (name == "randomize" || name == "rand_mode" || name == "constraint_mode") {
-        lower_sysfunc(call, b);
         return;
     }
     if (const char rx = display_radix(name, "$display")) {
