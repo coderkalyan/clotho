@@ -712,15 +712,15 @@ const char *crv_solver_error(const struct crv_solver *solver);
  * points to `value_count` values and `enabled` to `block_count` flags. `visit` may be
  * called with `context`. It must not unwind or use the solver.
  */
-bool crv_solver_reach(struct crv_solver*      solver,
-                      uint32_t                model,
-                      const struct crv_value* values,
-                      size_t                  value_count,
-                      const uint8_t*          enabled,
-                      size_t                  block_count,
-                      bool                    absorb,
+bool crv_solver_reach(struct crv_solver *solver,
+                      uint32_t model,
+                      const struct crv_value *values,
+                      size_t value_count,
+                      const uint8_t *enabled,
+                      size_t block_count,
+                      bool absorb,
                       void (*visit)(void*, uint32_t, uint32_t),
-                      void* context);
+                      void *context);
 
 /**
  * Draws values that satisfy the enabled constraints of all parts together, all
