@@ -302,9 +302,11 @@ public:
     bool reads_random(const Expression& e) {
         bool found = false;
         // A rand value of the caller's may be one of the object's, save where only state
-        // can stand: there the call checks that it is not (check_caller_state).
+        // can stand or where it cannot be a variable: there the call checks that it is not
+        // (check_caller_state).
         const auto maybe = [&](const Expression& n) {
-            return property_of(n).has_value() || (!in_state_ && caller_ref(n).has_value());
+            const std::optional<RandRef> ref = resolve(n);
+            return ref && (!ref->callers || (!in_state_ && linkable(*ref)));
         };
         auto scan = slang::ast::makeVisitor(
           [&](auto&, const slang::ast::NamedValueExpression& n) { found |= maybe(n); },
@@ -401,11 +403,8 @@ public:
         if (const std::optional<uint32_t> prop = size_use(e)) {
             return stand_in(size_of(*prop), l_.make_int_type(32, e.type->isFourState()), l_.loc(e));
         }
-        if (const std::optional<RandomRef> random = random_of(e)) {
-            return scratch->load(array_stand_in(*random, *e.type, l_.loc(e)), l_.loc(e));
-        }
-        if (const std::optional<CallerRef> caller = caller_ref(e)) {
-            return scratch->load(array_stand_in(*caller, *e.type, l_.loc(e)), l_.loc(e));
+        if (const std::optional<RandRef> ref = resolve(e); ref && (!ref->callers || linkable(*ref))) {
+            return scratch->load(array_stand_in(*ref, *e.type, l_.loc(e)), l_.loc(e));
         }
         // An input is a largest state expression without a connective: the connectives
         // are nodes of the model wherever they stand, since they decide which
@@ -474,18 +473,17 @@ public:
         if (&b != scratch || it == prop_index_.end() || (call_ != nullptr && props_[it->second].fields)) {
             return std::nullopt;
         }
-        return array_stand_in(RandomRef{ .prop = it->second }, vs.getType(), to_source_loc(vs.location));
+        return array_stand_in(RandRef{ .prop = &vs.as<slang::ast::ClassPropertySymbol>(), .own = it->second },
+                              vs.getType(),
+                              to_source_loc(vs.location));
     }
 
     std::optional<ir::Place> lvalue(const Expression& e, hir::Builder& b) override {
         if (&b != scratch) {
             return std::nullopt;
         }
-        if (const std::optional<RandomRef> random = random_of(e)) {
-            return array_stand_in(*random, *e.type, l_.loc(e));
-        }
-        if (const std::optional<CallerRef> caller = caller_ref(e)) {
-            return array_stand_in(*caller, *e.type, l_.loc(e));
+        if (const std::optional<RandRef> ref = resolve(e); ref && (!ref->callers || linkable(*ref))) {
+            return array_stand_in(*ref, *e.type, l_.loc(e));
         }
         return std::nullopt;
     }
@@ -493,23 +491,26 @@ public:
 private:
     // The selects of an element of an array, through each of its unpacked dimensions.
     using Selects = std::vector<const slang::ast::ElementSelectExpression*>;
-    // A random variable of the object: a scalar property, or the element of an array that
-    // `selects` selects, the outermost dimension's first.
-    struct RandomRef {
-        uint32_t prop;
-        Selects  selects{};
-    };
-    // A rand value that a name of the caller's reaches in an inline block: `whole` reads it,
-    // through the object that `holder` gives, or the caller's own if null. Which object that
-    // is, and so whether the value is random, is known only in the call.
-    struct CallerRef {
-        const Expression*                      whole;
-        const Expression*                      holder = nullptr;
-        const slang::ast::ClassPropertySymbol* prop   = nullptr;
+    // A rand property as an expression reaches it, whichever way it is written: the property,
+    // or the element of an array property that `selects` selects, the outermost dimension's
+    // first. A name of the object's own says which object holds it, the one the constraint is
+    // of. A name of the caller's, in an inline block, does not: which object of the call holds
+    // it, if one does, is known only in the call, and with it whether the value is random
+    // there (LRM 18.5.8, 18.7.1).
+    struct RandRef {
+        // How a name of the caller's reaches the object: through `handle`, or where it has
+        // none as a property of the caller's own.
+        struct Callers {
+            const Expression* handle = nullptr;
+        };
+        const slang::ast::ClassPropertySymbol* prop;
+        std::optional<Callers>                 callers{};
+        uint32_t                               own   = 0;       // among props_, for an own name
+        const Expression*                      whole = nullptr; // reads it, for a caller's
         Selects                                selects{};
     };
     // What a local of the scratch builder stands for.
-    using StandIn = std::variant<Term, RandomRef, CallerRef>;
+    using StandIn = std::variant<Term, RandRef>;
     // One step of a select from a stand-in to what is read.
     struct Step {
         ir::Index      instruction;
@@ -590,8 +591,8 @@ private:
         counted_.clear();
         when_on(l, [&] {
             attempt(l, [&] {
-                check_caller_state(e);
-                l_.give_value(out_, word(number, l), l_.lower_expr(e, out_), l);
+                const ir::Index v = lower_state(e, [&](const Expression& state) { return l_.lower_expr(state, out_); });
+                l_.give_value(out_, word(number, l), v, l);
             });
         });
         depends_on_counted(number);
@@ -850,8 +851,7 @@ private:
         }
         const auto read = [&] {
             return attempt(l, [&] {
-                check_caller_state(array);
-                read_array(array, l);
+                lower_state(array, [&](const Expression& state) { read_array(state, l); });
                 const ir::Index one = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
                 l_.give_value(out_, word(number, l), one, l);
             });
@@ -983,23 +983,6 @@ private:
         return named != nullptr && this_ != nullptr && &named->symbol == this_;
     }
 
-    // The random variable that `e` names, if it names one of the object's own: as a name, or as
-    // `this.name`.
-    std::optional<uint32_t> property_of(const Expression& e) {
-        const slang::ast::Symbol* symbol = nullptr;
-        if (const auto* named = e.as_if<slang::ast::NamedValueExpression>()) {
-            symbol = &named->symbol;
-        } else if (const auto* member = e.as_if<slang::ast::MemberAccessExpression>();
-                   member != nullptr && is_own_object(member->value())) {
-            symbol = &member->member;
-        }
-        const auto it = symbol != nullptr ? prop_index_.find(symbol) : prop_index_.end();
-        // In an inline block a bare name of a property is the caller's, save a static one.
-        const bool callers = call_ != nullptr && e.kind == ExpressionKind::NamedValue;
-        return it == prop_index_.end() || (callers && props_[it->second].fields) ? std::nullopt
-                                                                                 : std::optional(it->second);
-    }
-
     // Whether `e` is the object of an inline block, or is reached through it.
     bool from_object(const Expression& e) const {
         if (const auto* member = e.as_if<slang::ast::MemberAccessExpression>()) {
@@ -1011,43 +994,147 @@ private:
         return is_own_object(e);
     }
 
-    // The rand value that `e` reaches by a name of the caller's, if it does (see CallerRef).
-    std::optional<CallerRef> caller_ref(const Expression& e) {
-        if (call_ == nullptr) {
+    // The property that `e` names as a whole and by which kind of name, if it names one.
+    // In an inline block a bare name is the caller's, save that of a static property, which
+    // is one variable for all.
+    std::optional<RandRef> named_property(const Expression& e) {
+        const slang::ast::Symbol*       symbol = nullptr;
+        std::optional<RandRef::Callers> callers;
+        if (const auto* named = e.as_if<slang::ast::NamedValueExpression>()) {
+            symbol = &named->symbol;
+            if (call_ != nullptr) {
+                callers = RandRef::Callers{};
+            }
+        } else if (const auto* member = e.as_if<slang::ast::MemberAccessExpression>()) {
+            symbol = &member->member;
+            if (!is_own_object(member->value())) {
+                // A handle of the object's own is followed only by the object's class (E0409).
+                if (call_ == nullptr || from_object(member->value())) {
+                    return std::nullopt;
+                }
+                callers = RandRef::Callers{ &member->value() };
+            }
+        }
+        const auto* prop = symbol != nullptr ? symbol->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
+        if (prop == nullptr) {
             return std::nullopt;
         }
-        CallerRef         ref{ .whole = &e };
+        if (callers && callers->handle == nullptr && prop->lifetime == slang::ast::VariableLifetime::Static) {
+            callers.reset();
+        }
+        return RandRef{ .prop = prop, .callers = callers };
+    }
+
+    // The rand variable or rand value that `e` reaches, if it reaches one: the one rule for
+    // both kinds of name. Whether a name of the caller's reaches a random variable of the
+    // call is asked in the call.
+    std::optional<RandRef> resolve(const Expression& e) {
+        Selects           selects;
         const Expression* at = &e;
         while (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
             if (!select->value().type->isUnpackedArray()) {
                 break;
             }
-            ref.selects.push_back(select);
+            selects.push_back(select);
             at = &select->value();
         }
-        std::ranges::reverse(ref.selects);
-        if (const auto* named = at->as_if<slang::ast::NamedValueExpression>()) {
-            ref.prop = named->symbol.as_if<slang::ast::ClassPropertySymbol>();
-        } else if (const auto* member = at->as_if<slang::ast::MemberAccessExpression>();
-                   member != nullptr && !from_object(member->value())) {
-            ref.holder = &member->value();
-            ref.prop   = member->member.as_if<slang::ast::ClassPropertySymbol>();
-        }
-        if (ref.prop == nullptr || ref.prop->lifetime == slang::ast::VariableLifetime::Static ||
-            classify(*ref.prop, false) == Property::State) {
+        std::ranges::reverse(selects);
+        std::optional<RandRef> ref = named_property(*at);
+        if (!ref) {
             return std::nullopt;
         }
+        ref->whole   = &e;
+        ref->selects = std::move(selects);
+        if (ref->callers) {
+            const bool shared = ref->prop->lifetime == slang::ast::VariableLifetime::Static;
+            return shared || classify(*ref->prop, false) == Property::State ? std::nullopt : ref;
+        }
+        const auto it = prop_index_.find(ref->prop);
+        // A part of an array that is an array itself is no variable: the array is refused.
+        if (it == prop_index_.end() || (!ref->selects.empty() && e.type->isUnpackedArray())) {
+            return std::nullopt;
+        }
+        ref->own = it->second;
         return ref;
     }
 
-    // Whether `call` reads how many elements a rand array of the caller's has.
-    bool caller_count(const slang::ast::CallExpression& call) {
-        const auto read = Lowerer::element_count_of(call);
-        return read && caller_ref(*read->array).has_value();
+    // The random variable of the object that `e` names as a whole, by a name of its own.
+    std::optional<uint32_t> property_of(const Expression& e) {
+        const std::optional<RandRef> ref = resolve(e);
+        return ref && !ref->callers && ref->selects.empty() ? std::optional(ref->own) : std::nullopt;
     }
 
-    ir::Index holder_of(const CallerRef& ref, ir::SourceLoc l) {
-        return ref.holder != nullptr ? l_.lower_expr(*ref.holder, out_) : l_.implicit_this(out_, l).first;
+    // The random array of the object that `e` selects an element of, through every unpacked
+    // dimension, by a name of its own. `selects` is given the selects.
+    std::optional<uint32_t> element_of(const Expression& e, Selects& selects) {
+        std::optional<RandRef> ref = resolve(e);
+        if (!ref || ref->callers || ref->selects.empty()) {
+            return std::nullopt;
+        }
+        selects = std::move(ref->selects);
+        return ref->own;
+    }
+
+    // The rand value that `e` reaches by a name of the caller's, if it does.
+    std::optional<RandRef> caller_ref(const Expression& e) {
+        std::optional<RandRef> ref = resolve(e);
+        return ref && ref->callers ? ref : std::nullopt;
+    }
+
+    // The rand array of a name of the caller's whose number of elements `call` reads. The size
+    // of one of class handles is random too, though nothing chooses it (LRM 18.4).
+    std::optional<RandRef> caller_count(const slang::ast::CallExpression& call) {
+        const auto read = Lowerer::element_count_of(call);
+        if (!read) {
+            return std::nullopt;
+        }
+        if (std::optional<RandRef> ref = caller_ref(*read->array)) {
+            return ref;
+        }
+        std::optional<RandRef> ref = named_property(*read->array);
+        if (!ref || !ref->callers || ref->prop->randMode == slang::ast::RandMode::None ||
+            ref->prop->lifetime == slang::ast::VariableLifetime::Static) {
+            return std::nullopt;
+        }
+        const Lowerer::RandShape shape = Lowerer::rand_shape(ref->prop->getType());
+        if (!shape.dynamic() || !shape.leaf->isClass()) {
+            return std::nullopt;
+        }
+        ref->whole = read->array;
+        return ref;
+    }
+
+    // Whether a rand value of the caller's can be made a variable of the model: else it is
+    // read as state, and the call checks that it is that.
+    static bool linkable(const RandRef& ref) {
+        const slang::ast::Type& leaf = *Lowerer::rand_shape(ref.prop->getType()).leaf;
+        return leaf.isIntegral() && leaf.getBitWidth() <= 64;
+    }
+
+    // Emits `emit` where `cond` holds.
+    template<typename Emit>
+    void when(ir::Index cond, ir::SourceLoc l, Emit&& emit) {
+        out_.open_region();
+        emit();
+        const ir::ExtraSlice then_region = out_.close_region();
+        out_.open_region();
+        const ir::ExtraSlice else_region = out_.close_region();
+        out_.cond(cond, then_region, else_region, l);
+    }
+
+    // The object that a name of the caller's reads, and its class.
+    struct Holder {
+        ir::Index                    held{};
+        const slang::ast::ClassType* cls = nullptr;
+    };
+    Holder holder_of(const RandRef& ref, ir::SourceLoc l) {
+        const Expression* handle = ref.callers->handle;
+        if (handle == nullptr) {
+            const auto [held, cls] = l_.implicit_this(out_, l);
+            return { held, cls };
+        }
+        return { lower_state(*handle, [&](const Expression& e) { return l_.lower_expr(e, out_); }),
+                 &handle->type->getCanonicalType().as<slang::ast::ClassType>() };
     }
 
     // Which object of the call `held` is: 0 none, 1 the object randomized, 2 another one.
@@ -1056,46 +1143,78 @@ private:
         return out_.rand_query(ir::RandOp::Member, args, l_.make_int_type(64, false), l);
     }
 
+    // 1 where `ref`, held by `of`, which is object `kind` of the call, is random in the call,
+    // else 0: whichever object holds it is asked (LRM 18.8, 18.11).
+    ir::Index active_in_call(const RandRef& ref, const Holder& of, ir::Index kind, ir::SourceLoc l) {
+        const Lowerer::TempCell on = l_.make_temp_cell(l_.make_int_type(64, false), "rand_on");
+        out_.assign(on.lv(out_, l), word(0, l), l);
+        when(out_.binary(hir::Inst::Tag::Eq, kind, word(1, l), l), l, [&] {
+            out_.assign(on.lv(out_, l), call_->active(*ref.prop), l);
+        });
+        when(out_.binary(hir::Inst::Tag::Eq, kind, word(2, l), l), l, [&] {
+            out_.assign(on.lv(out_, l), call_->active_of(of.held, *of.cls, *ref.prop), l);
+        });
+        return out_.load(on.lv(out_, l), l);
+    }
+
     // Stops the run where `bad` holds: the call cannot take the value `ref` reads.
-    void stop_if(ir::Index bad, const CallerRef& ref, std::string_view why) {
+    void stop_if(ir::Index bad, const RandRef& ref, std::string_view why) {
         const ir::SourceLoc l      = l_.loc(*ref.whole);
         const std::string   banner = l_.banner_at(ref.whole->sourceRange.start());
+        when_unlikely(bad, l, [&] {
+            l_.emit_report(out_,
+                           static_cast<uint32_t>(ir::Severity::Fatal),
+                           banner,
+                           fmt::format("randomize() with: '{}' {}", ref.prop->name, why),
+                           {},
+                           l);
+            out_.finish(banner + "randomize", 1, l);
+        });
+    }
+    template<typename Emit>
+    void when_unlikely(ir::Index cond, ir::SourceLoc l, Emit&& emit) {
         out_.open_region();
-        l_.emit_report(out_,
-                       static_cast<uint32_t>(ir::Severity::Fatal),
-                       banner,
-                       fmt::format("randomize() with: '{}' {}", ref.prop->name, why),
-                       {},
-                       l);
-        out_.finish(banner + "randomize", 1, l);
-        const ir::ExtraSlice stop = out_.close_region();
+        emit();
+        const ir::ExtraSlice then_region = out_.close_region();
         out_.open_region();
-        const ir::ExtraSlice go_on = out_.close_region();
-        out_.cond(bad, stop, go_on, l, /*unlikely=*/true);
+        const ir::ExtraSlice else_region = out_.close_region();
+        out_.cond(cond, then_region, else_region, l, /*unlikely=*/true);
     }
 
     static constexpr std::string_view kOtherObject =
       "is a rand variable of another object that this call randomizes, which is not supported";
 
-    // Emits, for each rand value of the caller's that `e` reads where only state can stand,
-    // the check that it is state: its object is not one the call randomizes, or it is the
-    // object randomized and the variable is not random in the call.
+    // Lowers by `lower` what a constraint reads of `e` as state. Every read of state goes
+    // through here, so that each rand value that a name of the caller's reaches in `e` is
+    // first checked to be state.
+    template<typename Lower>
+    std::invoke_result_t<Lower&, const Expression&> lower_state(const Expression& e, Lower&& lower) {
+        check_caller_state(e);
+        return lower(e);
+    }
+
+    // Emits, for each rand value of the caller's that `e` reads, the check that it is state:
+    // its object is not one the call randomizes, or the variable is not random in the call.
     void check_caller_state(const Expression& e) {
         if (call_ == nullptr) {
             return;
         }
-        const auto require_state = [&](const CallerRef& ref) {
+        const auto require_state = [&](const RandRef& ref) {
             // A fixed-size array has its number of elements in every call.
             if (ref.selects.empty() && ref.whole->type->isUnpackedArray() &&
                 !Lowerer::rand_shape(ref.prop->getType()).dynamic()) {
                 return;
             }
             const ir::SourceLoc l    = l_.loc(*ref.whole);
-            const ir::Index     kind = member_of_call(holder_of(ref, l), l);
-            stop_if(out_.binary(hir::Inst::Tag::Eq, kind, word(2, l), l), ref, kOtherObject);
-            const ir::Index own = out_.binary(hir::Inst::Tag::Eq, kind, word(1, l), l);
-            const ir::Index on  = out_.binary(hir::Inst::Tag::Ne, call_->active(*ref.prop), word(0, l), l);
-            stop_if(out_.binary(hir::Inst::Tag::Band, own, on, l),
+            const Holder        of   = holder_of(ref, l);
+            const ir::Index     kind = member_of_call(of.held, l);
+            const ir::Index     on   = out_.binary(hir::Inst::Tag::Ne, active_in_call(ref, of, kind, l), word(0, l), l);
+            const auto          is   = [&](uint64_t which) {
+                return out_.binary(
+                  hir::Inst::Tag::Band, on, out_.binary(hir::Inst::Tag::Eq, kind, word(which, l), l), l);
+            };
+            stop_if(is(2), ref, kOtherObject);
+            stop_if(is(1),
                     ref,
                     "is a rand variable of the object randomized, and a name of the caller's reads it "
                     "where only a state value or its size would be read, which is not supported; name it "
@@ -1103,50 +1222,60 @@ private:
         };
         auto scan = slang::ast::makeVisitor(
           [&](auto&, const slang::ast::NamedValueExpression& n) {
-              if (const std::optional<CallerRef> ref = caller_ref(n)) {
+              if (const std::optional<RandRef> ref = caller_ref(n)) {
                   require_state(*ref);
               }
           },
           [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-              if (const std::optional<CallerRef> ref = caller_ref(n)) {
+              if (const std::optional<RandRef> ref = caller_ref(n)) {
                   require_state(*ref);
               }
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::ElementSelectExpression& n) {
-              const std::optional<CallerRef> ref = caller_ref(n);
+              const std::optional<RandRef> ref = caller_ref(n);
               if (!ref) {
                   v.visitDefault(n);
                   return;
               }
               require_state(*ref);
-              if (ref->holder != nullptr) {
-                  ref->holder->visit(v);
-              }
               for (const slang::ast::ElementSelectExpression* select : ref->selects) {
                   select->selector().visit(v);
               }
+          },
+          [&](auto& v, const slang::ast::CallExpression& n) {
+              if (const std::optional<RandRef> ref = caller_count(n)) {
+                  require_state(*ref);
+                  return;
+              }
+              v.visitDefault(n);
           });
         e.visit(scan);
     }
 
     // A variable of the model for a rand value of the caller's: in this call it is the
     // random variable of the object randomized that it reaches, or else state.
-    Term caller_variable(const CallerRef& ref, const Expression& at) {
+    Term caller_variable(const RandRef& ref, const Expression& at) {
         const slang::ast::Type& ty  = *ref.whole->type;
         const crv::Variable     var = new_random(ty, at);
         const ir::SourceLoc     l   = l_.loc(*ref.whole);
         attempt(l, [&] {
-            const ir::Index held = holder_of(ref, l);
-            const ir::Index kind = member_of_call(held, l);
-            stop_if(out_.binary(hir::Inst::Tag::Eq, kind, word(2, l), l), ref, kOtherObject);
+            const Holder    of   = holder_of(ref, l);
+            const ir::Index kind = member_of_call(of.held, l);
+            const ir::Index on   = out_.binary(hir::Inst::Tag::Ne, active_in_call(ref, of, kind, l), word(0, l), l);
+            stop_if(out_.binary(hir::Inst::Tag::Band, on, out_.binary(hir::Inst::Tag::Eq, kind, word(2, l), l), l),
+                    ref,
+                    kOtherObject);
             out_.open_region();
             name_own(ref, var.index, l);
             const ir::ExtraSlice own = out_.close_region();
             out_.open_region();
-            l_.give_value(out_, word(var.index, l), l_.lower_expr(*ref.whole, out_), l);
+            l_.give_value(out_,
+                          word(var.index, l),
+                          lower_state(*ref.whole, [&](const Expression& e) { return l_.lower_expr(e, out_); }),
+                          l);
             const ir::ExtraSlice state = out_.close_region();
-            out_.cond(out_.binary(hir::Inst::Tag::Eq, kind, word(1, l), l), own, state, l);
+            out_.cond(on, own, state, l);
         });
         return { var.expr, static_cast<uint32_t>(ty.getBitWidth()) };
     }
@@ -1154,7 +1283,7 @@ private:
     // Says that `variable` stands for the random variable of the object randomized that
     // `ref` reaches: a scalar, or an element of a fixed-size array. The sizes and elements of
     // a dynamic array or queue are reached by the object's own names only.
-    void name_own(const CallerRef& ref, uint32_t variable, ir::SourceLoc l) {
+    void name_own(const RandRef& ref, uint32_t variable, ir::SourceLoc l) {
         const ir::Index          yes   = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
         const Lowerer::RandShape shape = Lowerer::rand_shape(ref.prop->getType());
         if (ref.prop->randMode == slang::ast::RandMode::RandC) {
@@ -1174,14 +1303,14 @@ private:
             std::vector<ir::Index> indexes;
             indexes.reserve(ref.selects.size());
             for (const slang::ast::ElementSelectExpression* s : ref.selects) {
-                check_caller_state(s->selector());
-                indexes.push_back(l_.lower_index(s->selector(), out_));
+                indexes.push_back(
+                  lower_state(s->selector(), [&](const Expression& e) { return l_.lower_index(e, out_); }));
             }
             const Lowerer::RandElement at = l_.rand_element_at(place, shape, indexes, std::nullopt, out_, l);
             require(out_, out_.unary(hir::Inst::Tag::Lnot, at.valid, l), ref.selects.front()->selector());
             element = at.number;
         }
-        const ir::Index on  = call_->active(*ref.prop);
+        const ir::Index on  = word(1, l);
         const ir::Ref   u64 = l_.make_int_type(64, false);
         l_.if_known(out_, l_.lower_expr(*ref.whole, out_), on, l, [&](ir::Index value) {
             const uint32_t                   key = Lowerer::rand_key(l_.rand_ordinal_.at(ref.prop), false);
@@ -1198,36 +1327,6 @@ private:
 
     static const slang::ast::Type& leaf_of(const slang::ast::ClassPropertySymbol& prop) {
         return *Lowerer::rand_shape(prop.getType()).leaf;
-    }
-
-    // The random array of the object that `e` selects an element of, through every unpacked
-    // dimension. `selects` is given the selects, the outermost dimension's first.
-    std::optional<uint32_t> element_of(const Expression& e, Selects& selects) {
-        if (e.type->isUnpackedArray()) {
-            return std::nullopt;
-        }
-        const Expression* at = &e;
-        while (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
-            if (!select->value().type->isUnpackedArray()) {
-                break;
-            }
-            selects.push_back(select);
-            at = &select->value();
-        }
-        std::ranges::reverse(selects);
-        return selects.empty() ? std::nullopt : property_of(*at);
-    }
-
-    // The random variable of the object that `e` names, if it names one.
-    std::optional<RandomRef> random_of(const Expression& e) {
-        if (const std::optional<uint32_t> prop = property_of(e)) {
-            return RandomRef{ .prop = *prop };
-        }
-        Selects selects;
-        if (const std::optional<uint32_t> prop = element_of(e, selects)) {
-            return RandomRef{ .prop = *prop, .selects = std::move(selects) };
-        }
-        return std::nullopt;
     }
 
     // Whether `n` is a query of its operand's type or declaration (LRM 20.6.2, 20.7).
@@ -1468,17 +1567,10 @@ private:
 
     // The rand dynamic array or queue of the object, of whatever elements, that `e` names.
     const slang::ast::ClassPropertySymbol* resizable_of(const Expression& e) {
-        const slang::ast::Symbol* symbol = nullptr;
-        if (const auto* named = e.as_if<slang::ast::NamedValueExpression>()) {
-            symbol = &named->symbol;
-        } else if (const auto* member = e.as_if<slang::ast::MemberAccessExpression>();
-                   member != nullptr && is_own_object(member->value())) {
-            symbol = &member->member;
-        }
-        const auto* prop = symbol != nullptr ? symbol->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
-        return prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
-                   Lowerer::rand_shape(prop->getType()).dynamic()
-                 ? prop
+        const std::optional<RandRef> ref = named_property(e);
+        return ref && !ref->callers && ref->prop->randMode != slang::ast::RandMode::None &&
+                   Lowerer::rand_shape(ref->prop->getType()).dynamic()
+                 ? ref->prop
                  : nullptr;
     }
 
@@ -1624,7 +1716,7 @@ private:
           },
           [&](auto&, const slang::ast::DistExpression& n) { refuse(E(405), n, "dist constraints are not supported"); },
           [&](auto& v, const slang::ast::ElementSelectExpression& n) {
-              if (const std::optional<CallerRef> ref = caller_ref(n)) {
+              if (const std::optional<RandRef> ref = caller_ref(n)) {
                   for (const slang::ast::ElementSelectExpression* select : ref->selects) {
                       if (index_reads_random(select->selector())) {
                           refuse(E(412), *select, "a random index in a constraint is not supported");
@@ -1634,8 +1726,8 @@ private:
                       }
                       select->selector().visit(v);
                   }
-                  if (ref->holder != nullptr) {
-                      ref->holder->visit(v);
+                  if (ref->callers->handle != nullptr) {
+                      ref->callers->handle->visit(v);
                   }
                   return;
               }
@@ -1692,9 +1784,9 @@ private:
           [&](auto& v, const slang::ast::CallExpression& n) {
               // The number of elements of an array of the caller's is state (see
               // check_caller_state), and reads the array for that alone.
-              if (const auto read = Lowerer::element_count_of(n); read && caller_count(n)) {
-                  if (const std::optional<CallerRef> ref = caller_ref(*read->array); ref->holder != nullptr) {
-                      ref->holder->visit(v);
+              if (const std::optional<RandRef> ref = caller_count(n)) {
+                  if (ref->callers->handle != nullptr) {
+                      ref->callers->handle->visit(v);
                   }
                   return;
               }
@@ -2054,9 +2146,9 @@ private:
         }
         // A copy: translating an index makes further stand-ins.
         const StandIn what = standins_[local - kStandIn];
-        Term value         = std::holds_alternative<Term>(what)        ? std::get<Term>(what)
-                             : std::holds_alternative<RandomRef>(what) ? variable(std::get<RandomRef>(what), at)
-                                                                       : caller_variable(std::get<CallerRef>(what), at);
+        Term          value = std::holds_alternative<Term>(what) ? std::get<Term>(what)
+                              : std::get<RandRef>(what).callers  ? caller_variable(std::get<RandRef>(what), at)
+                                                                 : variable(std::get<RandRef>(what), at);
         for (const Step& step : steps) {
             value = packed_select(value, step, at);
         }
@@ -2085,20 +2177,20 @@ private:
 
     // Whether `a` and `b` are one random variable in every call: indexes that are equivalent
     // expressions select one element.
-    static bool same(const RandomRef& a, const RandomRef& b) {
-        return a.prop == b.prop && std::ranges::equal(a.selects, b.selects, [](const auto* x, const auto* y) {
+    static bool same(const RandRef& a, const RandRef& b) {
+        return a.own == b.own && std::ranges::equal(a.selects, b.selects, [](const auto* x, const auto* y) {
                    return x->selector().isEquivalentTo(y->selector());
                });
     }
 
     // The variable of the model that stands for `ref`, which `at` reads. The first read makes
     // it and says which random variable it is.
-    Term variable(const RandomRef& ref, const Expression& at) {
-        if (!ref.selects.empty() && resizable(ref.prop)) {
-            listed(ref.prop);
+    Term variable(const RandRef& ref, const Expression& at) {
+        if (!ref.selects.empty() && resizable(ref.own)) {
+            listed(ref.own);
         }
         const slang::ast::Type& ty =
-          (ref.selects.empty() ? props_[ref.prop].sym->getType() : *ref.selects.back()->type).getCanonicalType();
+          (ref.selects.empty() ? props_[ref.own].sym->getType() : *ref.selects.back()->type).getCanonicalType();
         for (const auto& [other, var] : random_) {
             if (same(other, ref)) {
                 return { var.expr, static_cast<uint32_t>(ty.getBitWidth()) };
@@ -2117,22 +2209,22 @@ private:
 
     // Says which random variable `variable` stands for, with the indexes of this call. An
     // index that is unknown or out of range ends the attempt (LRM 18.5.12).
-    void name(const RandomRef& ref, uint32_t variable, ir::SourceLoc l) {
+    void name(const RandRef& ref, uint32_t variable, ir::SourceLoc l) {
         // Said whether or not the element can be named: a size the array has yet to get can
         // put the index out of range.
-        if (sizes_ != nullptr && !ref.selects.empty() && resizable(ref.prop) && sizes_->set[ref.prop]) {
-            naming_.dep(variable, ref.prop, ir::CrvDepKind::Read);
+        if (sizes_ != nullptr && !ref.selects.empty() && resizable(ref.own) && sizes_->set[ref.own]) {
+            naming_.dep(variable, ref.own, ir::CrvDepKind::Read);
         }
         counted_.clear();
         attempt(l, [&] {
-            const Lowerer::RandShape shape = Lowerer::rand_shape(props_[ref.prop].sym->getType());
-            const ir::Place          place = naming_.place(ref.prop);
+            const Lowerer::RandShape shape = Lowerer::rand_shape(props_[ref.own].sym->getType());
+            const ir::Place          place = naming_.place(ref.own);
             // In the index of a queue, `$` is its last element (LRM 7.10.4), of the size it has
             // in this solve.
             const Lowerer::Restore<std::optional<Lowerer::QueueDollarCtx>> dollar(l_.queue_dollar_);
             std::optional<ir::Index>                                       count;
             if (!ref.selects.empty() && shape.dynamic()) {
-                count = sizes_ != nullptr ? naming_.extent(ref.prop, false) : naming_.current(ref.prop);
+                count = sizes_ != nullptr ? naming_.extent(ref.own, false) : naming_.current(ref.own);
                 if (shape.dims.front().array->kind == slang::ast::SymbolKind::QueueType) {
                     l_.queue_dollar_ =
                       Lowerer::QueueDollarCtx{ place, l_.lower_type(*shape.dims.front().array), count };
@@ -2141,14 +2233,14 @@ private:
             std::vector<ir::Index> indexes;
             indexes.reserve(ref.selects.size());
             for (const slang::ast::ElementSelectExpression* s : ref.selects) {
-                check_caller_state(s->selector());
-                indexes.push_back(l_.lower_index(s->selector(), out_));
+                indexes.push_back(
+                  lower_state(s->selector(), [&](const Expression& e) { return l_.lower_index(e, out_); }));
             }
             const Lowerer::RandElement element = l_.rand_element_at(place, shape, indexes, count, out_, l);
             if (!ref.selects.empty()) {
                 require(out_, out_.unary(hir::Inst::Tag::Lnot, element.valid, l), ref.selects.front()->selector());
             }
-            naming_.name(ref.prop, variable, element.number, false, element.held);
+            naming_.name(ref.own, variable, element.number, false, element.held);
         });
         if (sizes_ != nullptr) {
             depends_on_counted(variable);
@@ -2486,9 +2578,9 @@ private:
                 const std::optional<uint32_t> prop = property_of(item.arrayRef);
                 if (prop) {
                     check_random_property(*prop, item.arrayRef);
-                } else if (const std::optional<CallerRef> ref = caller_ref(item.arrayRef)) {
-                    if (ref->holder != nullptr) {
-                        check(*ref->holder);
+                } else if (const std::optional<RandRef> ref = caller_ref(item.arrayRef)) {
+                    if (ref->callers->handle != nullptr) {
+                        check(*ref->callers->handle);
                     }
                 } else {
                     check(item.arrayRef);
@@ -2552,7 +2644,7 @@ private:
     bool                                                              in_input_ = false;
     std::vector<StandIn>                                              standins_;
     // The variables of the model that stand for random variables.
-    std::vector<std::pair<RandomRef, crv::Variable>>                  random_;
+    std::vector<std::pair<RandRef, crv::Variable>> random_;
     // The source extent, block name and sized arrays of each constraint, in the order they were made.
     std::vector<ir::CrvConstraint> constraints_;
     // The blocks of the model (see units), and the source block of the constraints being

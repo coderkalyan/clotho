@@ -2005,9 +2005,9 @@ ir::FunctionId Lowerer::rand_driver(ir::Ref any_ref) {
     const ir::Ref        u64 = make_int_type(64, false);
     const ir::Ref        i32 = make_int_type(32, false);
     const ir::SourceLoc  l{};
-    hir::Builder    b(module_, this);
-    const ir::Index session = b.load(b.local(0, u64, l), l);
-    const auto      solve   = [&]() -> std::optional<ir::Index> {
+    hir::Builder         b(module_, this);
+    const ir::Index      session = b.load(b.local(0, u64, l), l);
+    const auto           solve   = [&]() -> std::optional<ir::Index> {
         if (!design_solves()) {
             return std::nullopt;
         }
@@ -2329,7 +2329,8 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
             one_result();
         });
         for (const RandProp& p : rd.props) {
-            if (!p.fields || is_rand_handle(p) || !rng_classes_->inline_named.contains(p.sym)) {
+            const bool handle = is_rand_handle(p) && !rand_shape(p.sym->getType()).dynamic();
+            if (!p.fields || handle || !rng_classes_->inline_named.contains(p.sym)) {
                 continue;
             }
             when(step_is(hir::Inst::Tag::Eq, kRandStepActive + rand_key(p.ordinal, false)), [&] {
@@ -3127,7 +3128,9 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
         std::vector<const slang::ast::ClassPropertySymbol*>               asked;
         for (const slang::ast::Symbol* symbol : block_named) {
             const auto& prop = symbol->as<slang::ast::ClassPropertySymbol>();
-            if (prop.lifetime != slang::ast::VariableLifetime::Static && !rand_shape(prop.getType()).leaf->isClass()) {
+            // Of an array of handles only the size can be random (LRM 18.4).
+            const RandShape shape = rand_shape(prop.getType());
+            if (prop.lifetime != slang::ast::VariableLifetime::Static && (!shape.leaf->isClass() || shape.dynamic())) {
                 // Laying out its class gives the property its ordinal, which its key is made of.
                 (void)lower_class_type(prop.getParentScope()->asSymbol().as<slang::ast::ClassType>());
                 if (rand_ordinal_.contains(&prop)) {
@@ -3136,7 +3139,8 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
             }
         }
         // In the order of the keys, so that the code does not depend on the table's.
-        std::ranges::sort(asked, {}, [&](const auto* p) { return std::pair(rand_ordinal_.at(p), p->location.offset()); });
+        std::ranges::sort(
+          asked, {}, [&](const auto* p) { return std::pair(rand_ordinal_.at(p), p->location.offset()); });
         for (const slang::ast::ClassPropertySymbol* prop : asked) {
             const TempCell cell = make_temp_cell(u64, "rand_active");
             b.assign(cell.lv(b, l), step(kRandStepActive + rand_key(rand_ordinal_.at(prop), false)), l);
@@ -3155,6 +3159,11 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
                   }
                   return b.load(found->second.lv(b, l), l);
               },
+            .active_of =
+              [&](ir::Index held, const slang::ast::ClassType& cls, const slang::ast::ClassPropertySymbol& prop) {
+                  const uint64_t what = kRandStepActive + rand_key(rand_ordinal_.at(&prop), false);
+                  return b.convert(emit_randomize_dispatch(cls, held, session, what, b, l), u64, false, l);
+              },
             .describe = [&] { (void)step(kRandStepDescribe); },
             .solve = [&] { return step(kRandStepSolveDescribed); },
             .session = session,
@@ -3162,14 +3171,15 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
         // The block sees the variables of the handle's class; an interface class has none.
         const auto            found = class_rand_.find(&clt);
         const ClassRand       rd    = found != class_rand_.end() ? found->second : ClassRand{}; // a copy
-        const ConstraintSolve solve = emit_constraint_solve(clt,
-                                                            rd,
-                                                            b.load(object.lv(b, l), l),
-                                                            class_ref,
-                                                            session,
-                                                            [&](const RandProp& p) { return inline_call.active(*p.sym); },
-                                                            b,
-                                                            { .call = &inline_call });
+        const ConstraintSolve solve =
+          emit_constraint_solve(clt,
+                                rd,
+                                b.load(object.lv(b, l), l),
+                                class_ref,
+                                session,
+                                [&](const RandProp& p) { return inline_call.active(*p.sym); },
+                                b,
+                                { .call = &inline_call });
 
         const TempCell result = make_temp_cell(i32, "rand_solved");
         b.assign(result.lv(b, l), b.constant(module_.pool.put_int(i32, 0), l), l);
@@ -3179,7 +3189,7 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
         });
         return b.load(result.lv(b, l), l);
     };
-    const ir::Index ok = emit_rand_call(class_ref, session, solve_all, [] {}, b, l);
+    const ir::Index                  ok = emit_rand_call(class_ref, session, solve_all, [] {}, b, l);
     const std::array<ir::Operand, 1> token{ session };
     b.rand_ctl(ir::RandOp::End, token, l);
     return b.convert(ok, lower_type(*call.type), call.type->isSigned(), l);
@@ -3197,7 +3207,7 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
 ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
     const auto                       draw   = [&] { return b.urandom(l); };
     const std::function<ir::Index()> drawer = draw;
-    const auto assign = [&](const Expression& target, const AssignTarget& bound) {
+    const auto                       assign = [&](const Expression& target, const AssignTarget& bound) {
         const slang::ast::Type& ty = target.type->getCanonicalType();
         if (!rand_shape(ty).dims.empty()) {
             emit_rand_value(std::get<ir::Place>(bound.storage), ty, drawer, b, loc(target));

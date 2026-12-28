@@ -245,10 +245,12 @@ where they name the same object, property and element.
   of the design finds them, the properties that blocks name and the arrays whose size some
   constraint uses, before anything lowers, since each `$randomize` is compiled against these.
 - **A name of the caller's that reaches a rand variable**, as `local::x` or `h.x`, can be a
-  variable of the object. Which object it is, is found in the call, among the objects that the
-  last walk took: none of them makes it state; the object called makes it that random
-  variable, linked by identity; another one stops the run, as do a size or element of a
-  dynamic array of the object and a `randc` variable of it.
+  variable of the call. Which object holds it is found in the call, among the objects that the
+  last walk took, and that object says whether the variable is active. Where it is not, or no
+  object of the call holds it, it is state. An active one of the object called is that random
+  variable, linked by identity. The run stops where it cannot be linked: an active variable of
+  another object, an active size or element of a dynamic array, an active `randc` variable,
+  and an active one that only state can stand for, as in an index.
 - A call without a block has no session of its own unless it needs one, and compiles as if
   no block were in the design, save in the classes a block can reach.
 

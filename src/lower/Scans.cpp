@@ -1105,6 +1105,35 @@ void collect_constraint_props(const slang::ast::Constraint&                     
     c.visit(scan);
 }
 
+// A name of the caller's in an inline block can reach a rand variable of an object that the
+// call randomizes, which is then asked whether the variable is random in it (LRM 18.7.1):
+// marks the classes of those objects.
+static void mark_held_receivers(const slang::ast::CallExpression::RandomizeCallInfo& info,
+                                ankerl::unordered_dense::set<const ClassType*>&      receivers) {
+    const auto rand = [](const slang::ast::Symbol& symbol) {
+        const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
+        return prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
+               prop->lifetime != slang::ast::VariableLifetime::Static;
+    };
+    auto scan = slang::ast::makeVisitor(
+      [&](auto&, const slang::ast::NamedValueExpression& n) {
+          // A property of the caller's own.
+          if (rand(n.symbol)) {
+              receivers.insert(&n.symbol.getParentScope()->asSymbol().as<ClassType>());
+          }
+      },
+      [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+          const auto* named = n.value().as_if<slang::ast::NamedValueExpression>();
+          const bool  own   = named != nullptr && &named->symbol == info.objectVar;
+          if (const ClassType* cls = n.value().type->getCanonicalType().as_if<ClassType>();
+              cls != nullptr && !own && rand(n.member)) {
+              receivers.insert(cls);
+          }
+          v.visitDefault(n);
+      });
+    info.inlineConstraints->visit(scan);
+}
+
 void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
     bool scope_randomize = false;
     bool inlined         = false;
@@ -1135,6 +1164,7 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
             out->inline_objects.emplace(info->objectVar, inline_call_receiver(call));
             if (!info->inlineConstraints->bad()) {
                 collect_constraint_props(*info->inlineConstraints, out->inline_named, out->sized);
+                mark_held_receivers(*info, out->inline_receivers);
             }
         }
     }

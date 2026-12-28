@@ -1965,6 +1965,10 @@ TEST_CASE("a name of the caller's that reaches a variable of the call stops the 
     stops("randc bit [1:0] n; rand bit [1:0] x;",
           "randomize() with (x) { x == n; }",
           "'n' is a randc variable of the object randomized");
+    // The size of an array of handles is random, though nothing chooses it.
+    stops("rand Inner q[$]; rand int x;",
+          "randomize() with (x) { x == q.size(); }",
+          "'q' is a rand variable of the object randomized");
     // In an index only a state value can stand.
     stops("rand int i; rand int x; int a[2];",
           "randomize() with (x) { x == a[i]; }",

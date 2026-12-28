@@ -2130,8 +2130,12 @@ private:
         const slang::ast::Constraint* constraints = nullptr;
         const slang::ast::Symbol*     object      = nullptr; // what names the object in them
         const TempCell*               self        = nullptr; // and holds it
-        // 1 where the property is random in the call, else 0, as 64 bits.
+        // 1 where the property is random in the call, else 0, as 64 bits: of the object
+        // randomized, and of another object of the call, `held` of class `cls`.
         std::function<ir::Index(const slang::ast::ClassPropertySymbol&)> active;
+        std::function<
+          ir::Index(ir::Index held, const slang::ast::ClassType& cls, const slang::ast::ClassPropertySymbol&)>
+          active_of;
         // The steps of the object's $randomize: it describes the parts of its class, and
         // solves all of them, returning as rt_crv_solve does.
         std::function<void()>      describe;
@@ -6898,15 +6902,15 @@ private:
                });
     }
     // Emits the steps of a call over the objects of `session`, from the walk of them to
-    // their post_randomize; who begins the session ends it, in the same body. `solve` returns an int, 0 where a constraint cannot be met, or nothing where there is
-    // nothing to solve; `assign` emits what the call site assigns itself, before the objects'
-    // variables. Returns that int, or 1.
-    ir::Index emit_rand_call(ir::Ref                                         any_ref,
-                             ir::Index                                       session,
-                             slang::function_ref<std::optional<ir::Index>()> solve,
-                             slang::function_ref<void()>                     assign,
-                             hir::Builder&                                   b,
-                             ir::SourceLoc                                   l);
+    // their post_randomize; who begins the session ends it, in the same body. `solve` returns an int, 0 where a
+    // constraint cannot be met, or nothing where there is nothing to solve; `assign` emits what the call site assigns
+    // itself, before the objects' variables. Returns that int, or 1.
+    ir::Index      emit_rand_call(ir::Ref                                         any_ref,
+                                  ir::Index                                       session,
+                                  slang::function_ref<std::optional<ir::Index>()> solve,
+                                  slang::function_ref<void()>                     assign,
+                                  hir::Builder&                                   b,
+                                  ir::SourceLoc                                   l);
     ir::FunctionId rand_driver(ir::Ref any_ref);
 
     ir::FunctionId rand_gather(ir::Ref any_ref);
