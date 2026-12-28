@@ -3034,16 +3034,21 @@ private:
     // A target of one force or procedural `assign` statement, with what says whether the
     // statement still holds it.
     struct Override {
+        struct Variable {
+            ir::Signal signal{};
+            ir::Signal state{}; // of the statement's layer, force or `assign`
+            // For `assign`, the force state, which overrides it while it is not 0 (LRM 10.6.2).
+            std::optional<ir::Signal> above{};
+        };
+        struct Net {
+            uint32_t net  = 0; // handle
+            uint32_t site = 0; // the statement's index in ForcedNet::sites
+        };
+
         OverrideTarget target;
-        // The statement's id: in `state` for a variable, in the owners of its bits for a net.
-        uint32_t id = 0;
-        // A variable: its signal and the state of the statement's layer, force or `assign`.
-        ir::Signal variable{};
-        ir::Signal state{};
-        // For `assign`, the force state, which overrides it while it is not 0 (LRM 10.6.2).
-        std::optional<ir::Signal> above{};
-        // A net: its handle and the index of the statement's site in ForcedNet::sites.
-        std::optional<std::pair<uint32_t, uint32_t>> net{};
+        // The statement's id: in Variable::state, or in the owners of a net's bits.
+        uint32_t                    id = 0;
+        std::variant<Variable, Net> where;
     };
 
     static std::vector<OverrideTarget> override_targets(const Expression& lhs);

@@ -2284,7 +2284,8 @@ std::optional<Lowerer::Override> Lowerer::bind_force(const OverrideTarget& targe
         if (!site->second) {
             return std::nullopt;
         }
-        return Override{ .target = target, .id = site->second->second + 1, .net = *site->second };
+        const auto [net, index] = *site->second;
+        return Override{ .target = target, .id = index + 1, .where = Override::Net{ .net = net, .site = index } };
     }
     const ir::ForceState* fs = force_state_of(*sym);
     if (fs == nullptr) {
@@ -2296,9 +2297,9 @@ std::optional<Lowerer::Override> Lowerer::bind_force(const OverrideTarget& targe
         unsupported(E(202), "force on an input or inout port variable is not supported");
     }
     const ir::Signal v = signal_of(*sym);
-    return Override{
-        .target = target, .id = ++pca_->ids[static_cast<uint32_t>(v)].force, .variable = v, .state = fs->force_site
-    };
+    return Override{ .target = target,
+                     .id     = ++pca_->ids[static_cast<uint32_t>(v)].force,
+                     .where  = Override::Variable{ .signal = v, .state = fs->force_site } };
 }
 
 // One target of a procedural continuous `assign` (LRM 10.6.1) -- variables only.
@@ -2314,11 +2315,9 @@ Lowerer::Override Lowerer::bind_procedural_assign(const OverrideTarget& target) 
         internal_error("internal: scan_pca_targets missed a procedural assign");
     }
     const ir::Signal v = signal_of(*sym);
-    return Override{ .target   = target,
-                     .id       = ++pca_->ids[static_cast<uint32_t>(v)].assign,
-                     .variable = v,
-                     .state    = *fs->assign_site,
-                     .above    = fs->force_site };
+    return Override{ .target = target,
+                     .id     = ++pca_->ids[static_cast<uint32_t>(v)].assign,
+                     .where  = Override::Variable{ .signal = v, .state = *fs->assign_site, .above = fs->force_site } };
 }
 
 // The value a force or procedural `assign` gives its targets: the right-hand side, or, for a
@@ -2391,9 +2390,9 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
     hir::Builder  rb(module_, this);
     const ir::Ref i32 = make_int_type(32, false);
     // The leaf of a net target, and the run of its bits that the statement forces.
-    const auto run_of = [&](const Override& o) {
-        const ForcedNet&    fn   = forced_nets_.at(o.net->first);
-        const NetForceSite& site = fn.sites[o.net->second];
+    const auto run_of = [&](const Override::Net& target) {
+        const ForcedNet&    fn   = forced_nets_.at(target.net);
+        const NetForceSite& site = fn.sites[target.site];
         const NetForceLeaf& leaf = fn.leaves[site.leaf];
         return std::tuple<const NetForceSite&, const NetForceLeaf&, uint32_t, uint32_t>{
             site, leaf, static_cast<uint32_t>(site.bits.lo - leaf.lo), static_cast<uint32_t>(site.bits.width)
@@ -2405,18 +2404,19 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
     };
     // Whether a variable target is still held. `state_lv` receives the state its store is
     // guarded by.
-    const auto holds_variable = [&](const Override& o, std::optional<ir::Place>* state_lv) {
-        const ir::Index mine = site_is(o.state, o.id, rb, l, state_lv);
-        return o.above ? rb.binary(hir::Inst::Tag::Land, mine, site_is(*o.above, 0, rb, l), l) : mine;
+    const auto holds_variable = [&](const Override::Variable& v, uint32_t id, std::optional<ir::Place>* state_lv) {
+        const ir::Index mine = site_is(v.state, id, rb, l, state_lv);
+        return v.above ? rb.binary(hir::Inst::Tag::Land, mine, site_is(*v.above, 0, rb, l), l) : mine;
     };
 
     // Whether the statement still holds any target.
     std::optional<ir::Signal> found; // for the bits of net targets, which take a loop
     for (const Override& o : overrides) {
-        if (!o.net) {
+        const auto* net = std::get_if<Override::Net>(&o.where);
+        if (net == nullptr) {
             continue;
         }
-        const auto [site, leaf, first, count] = run_of(o);
+        const auto [site, leaf, first, count] = run_of(*net);
         if (!found) {
             found = leaf.found;
             rb.assign(rb.signal(*found, l), iconst(i32, 0, rb, l), l);
@@ -2440,19 +2440,18 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
         held = rb.binary(hir::Inst::Tag::CaseEq, rb.load(rb.signal(*found, l), l), iconst(i32, 1, rb, l), l);
     }
     for (const Override& o : overrides) {
-        if (o.net) {
-            continue;
+        if (const auto* v = std::get_if<Override::Variable>(&o.where)) {
+            const ir::Index mine = holds_variable(*v, o.id, &state_lv);
+            held                 = held ? rb.binary(hir::Inst::Tag::Lor, *held, mine, l) : mine;
         }
-        const ir::Index mine = holds_variable(o, &state_lv);
-        held                 = held ? rb.binary(hir::Inst::Tag::Lor, *held, mine, l) : mine;
     }
 
     emit_when(*held, rb, l, [&] {
         const ir::Index value = override_value(a, targets, rb, l);
         for (const Override& o : overrides) {
             const ir::Index bits = override_bits(value, o.target, rb, l);
-            if (o.net) {
-                const auto [site, leaf, first, count] = run_of(o);
+            if (const auto* net = std::get_if<Override::Net>(&o.where)) {
+                const auto [site, leaf, first, count] = run_of(*net);
                 const auto select_w                   = static_cast<uint32_t>(o.target.expr->type->getBitWidth());
                 rb.assign(rb.signal(site.rhs, l), landing_bits(bits, select_w, site.bits, rb, l), l);
                 for_each_bit(
@@ -2470,15 +2469,16 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
                   l);
                 continue;
             }
-            const auto store = [&] {
-                const ir::Index mark = rb.assign(rb.signal(o.variable, l), bits, l);
+            const auto& v     = std::get<Override::Variable>(o.where);
+            const auto  store = [&] {
+                const ir::Index mark = rb.assign(rb.signal(v.signal, l), bits, l);
                 rb.mark_override(
-                  mark, o.above ? ir::OverrideKind::AssignApply : ir::OverrideKind::ForceApply, state_lv);
+                  mark, v.above ? ir::OverrideKind::AssignApply : ir::OverrideKind::ForceApply, state_lv);
             };
             if (overrides.size() == 1) {
                 store();
             } else {
-                const ir::Index mine = holds_variable(o, &state_lv);
+                const ir::Index mine = holds_variable(v, o.id, &state_lv);
                 emit_when(mine, rb, l, store);
             }
         }
@@ -2487,8 +2487,8 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
     std::vector<ir::WaitEvent> events = continuous_events(a.right());
     for (const Override& o : overrides) {
         // A `release` reestablishes an `assign` (LRM 10.6.2).
-        if (o.above) {
-            events.push_back(ir::WaitEvent{ .signal = *o.above, .edge = ir::Edge::Any });
+        if (const auto* v = std::get_if<Override::Variable>(&o.where); v != nullptr && v->above) {
+            events.push_back(ir::WaitEvent{ .signal = *v->above, .edge = ir::Edge::Any });
         }
     }
     add_continuous_process(std::move(events), l, rb);
@@ -2615,12 +2615,12 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
     bool                  stored = false;
     for (const Override& o : overrides) {
         const ir::Index bits = override_bits(value, o.target, b, l);
-        if (o.net) {
+        if (const auto* net = std::get_if<Override::Net>(&o.where)) {
             // Net force, whole or a constant select: the statement writes the value of its
             // bits, marks them forced and itself their owner; the net's resolver lays them
             // over the drivers' value, and reverts them on release (emit_wire_resolvers).
-            const ForcedNet&    fn       = forced_nets_.at(o.net->first);
-            const NetForceSite& site     = fn.sites[o.net->second];
+            const ForcedNet&    fn       = forced_nets_.at(net->net);
+            const NetForceSite& site     = fn.sites[net->site];
             const NetForceLeaf& leaf     = fn.leaves[site.leaf];
             const auto          first    = static_cast<uint32_t>(site.bits.lo - leaf.lo);
             const auto          count    = static_cast<uint32_t>(site.bits.width);
@@ -2648,23 +2648,24 @@ void Lowerer::lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder
             if (fn.type->isIntegral()) {
                 b.mark_override(mark, ir::OverrideKind::SiteState);
             }
-            if (std::ranges::find(nets, o.net->first) == nets.end()) {
-                nets.push_back(o.net->first);
+            if (std::ranges::find(nets, net->net) == nets.end()) {
+                nets.push_back(net->net);
             }
             continue;
         }
         // Apply now (an `assign` only while no force holds), then track the RHS while this
         // statement is the active one of its layer (the last one wins).
-        const ir::Place site_lv = b.signal(o.state, l);
+        const auto&     v       = std::get<Override::Variable>(o.where);
+        const ir::Place site_lv = b.signal(v.state, l);
         const ir::Index id      = site_const(o.id, b, l);
         b.mark_override(b.assign(site_lv, id, l),
-                        o.above ? ir::OverrideKind::AssignState : ir::OverrideKind::ForceState);
+                        v.above ? ir::OverrideKind::AssignState : ir::OverrideKind::ForceState);
         const auto apply = [&](ir::OverrideKind kind) {
-            const ir::Place dst = b.signal(o.variable, l);
+            const ir::Place dst = b.signal(v.signal, l);
             b.mark_override(b.assign(dst, bits, l), kind, site_lv);
         };
-        if (o.above) {
-            const ir::Index pred = site_is(*o.above, 0, b, l);
+        if (v.above) {
+            const ir::Index pred = site_is(*v.above, 0, b, l);
             b.open_region();
             apply(ir::OverrideKind::AssignApply);
             const ir::ExtraSlice then_r = b.close_region();
