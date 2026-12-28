@@ -1,22 +1,3 @@
-diff --git a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang/ast/expressions/OperatorExpressions.h
-index b32e3f121..74bc63d59 100644
---- a/include/slang/ast/expressions/OperatorExpressions.h
-+++ b/include/slang/ast/expressions/OperatorExpressions.h
-@@ -370,10 +370,13 @@ public:
- 
-     template<typename TVisitor>
-     void visitExprs(TVisitor&& visitor) const {
-+        // A `with` range selects from its operand, which is visited as the value of the
-+        // selection: analyses then see that only the selected elements are read or written.
-         for (auto& stream : streams()) {
--            stream.operand->visit(visitor);
-             if (stream.withExpr)
-                 stream.withExpr->visit(visitor);
-+            else
-+                stream.operand->visit(visitor);
-         }
-     }
- 
 diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
 index 13fd4149b..8f131d86e 100644
 --- a/scripts/diagnostics.txt
@@ -38,10 +19,10 @@ index 13fd4149b..8f131d86e 100644
  error BadForceNetType "force and release cannot be applied to nets with a user-defined nettype"
  error TimingInFuncNotAllowed "statements that pass time are not allowed in this context"
 diff --git a/source/ast/Bitstream.cpp b/source/ast/Bitstream.cpp
-index 0509d4adc..b58fc74c0 100644
+index 669982a1a..f18a25370 100644
 --- a/source/ast/Bitstream.cpp
 +++ b/source/ast/Bitstream.cpp
-@@ -904,13 +904,10 @@ bool Bitstream::canBeSource(const Type& target, const StreamingConcatenationExpr
+@@ -908,13 +908,10 @@ bool Bitstream::canBeSource(const Type& target, const StreamingConcatenationExpr
  }
  
  bool Bitstream::isBitstreamCast(const Type& type, const StreamingConcatenationExpression& arg) {
@@ -59,6 +40,72 @@ index 0509d4adc..b58fc74c0 100644
  }
  
  bool Bitstream::checkClassAccess(const Type& type, const ASTContext& context,
+diff --git a/source/ast/Constraints.cpp b/source/ast/Constraints.cpp
+index 6907717ab..96665c3a4 100644
+--- a/source/ast/Constraints.cpp
++++ b/source/ast/Constraints.cpp
+@@ -6,6 +6,9 @@
+ // SPDX-License-Identifier: MIT
+ //------------------------------------------------------------------------------
+ #include "slang/ast/Constraints.h"
++#include "slang/ast/expressions/SelectExpressions.h"
++#include "slang/ast/expressions/OperatorExpressions.h"
++#include "slang/ast/expressions/ConversionExpression.h"
+ 
+ #include "slang/ast/ASTVisitor.h"
+ #include "slang/ast/Compilation.h"
+@@ -160,7 +163,10 @@ struct ConstraintExprVisitor {
+ 
+                     const bool oldTop = std::exchange(isTop, false);
+                     const bool oldSawRand = std::exchange(sawRandVars, false);
+-                    expr.visitExprs(*this);
++                    if (auto stream = castStream(expr))
++                        visitStreamOperands(*stream);
++                    else
++                        expr.visitExprs(*this);
+                     isTop = oldTop;
+                     childrenHaveRand = sawRandVars;
+                     sawRandVars = oldSawRand;
+@@ -296,6 +302,39 @@ private:
+         return false;
+     }
+ 
++    /// Returns the stream that @a expr casts to an integral type, or null. Such a cast is an
++    /// integral expression ([18.3]), in which the stream itself, having no type, is not
++    /// checked.
++    static const StreamingConcatenationExpression* castStream(const Expression& expr) {
++        if (expr.kind != ExpressionKind::Conversion || !expr.type->isIntegral())
++            return nullptr;
++
++        return expr.as<ConversionExpression>().operand().as_if<StreamingConcatenationExpression>();
++    }
++
++    /// Visits what a stream reads: its operands, those of nested streams, and the bounds of
++    /// their `with` ranges.
++    void visitStreamOperands(const StreamingConcatenationExpression& stream) {
++        for (auto& element : stream.streams()) {
++            if (auto nested = element.operand->as_if<StreamingConcatenationExpression>())
++                visitStreamOperands(*nested);
++            else
++                element.operand->visit(*this);
++
++            if (!element.withExpr)
++                continue;
++
++            if (auto select = element.withExpr->as_if<ElementSelectExpression>()) {
++                select->selector().visit(*this);
++            }
++            else {
++                auto& range = element.withExpr->as<RangeSelectExpression>();
++                range.left().visit(*this);
++                range.right().visit(*this);
++            }
++        }
++    }
++
+     bool checkType(const Expression& expr) {
+         if (!expr.type->isValidForRand(RandMode::Rand,
+                                        context.getCompilation().languageVersion()) &&
 diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
 index e4f4146bc..560f9b1ab 100644
 --- a/source/ast/Expression.cpp
@@ -154,25 +201,6 @@ index e4f4146bc..560f9b1ab 100644
                  // A `with` range selects from the operand what is written ([11.4.14.4]).
                  auto& target = op.withExpr ? *op.withExpr : *op.operand;
                  if (!target.requireLValue(context, location, flags | AssignFlags::InConcat))
-diff --git a/source/ast/ValuePath.cpp b/source/ast/ValuePath.cpp
-index c2c011211..0efdd8afa 100644
---- a/source/ast/ValuePath.cpp
-+++ b/source/ast/ValuePath.cpp
-@@ -63,11 +63,12 @@ static std::optional<BitRange> computeBounds(SmallVector<const Expression*>& pat
- 
-         if (type->kind == SymbolKind::FixedSizeUnpackedArrayType) {
-             // Unpacked arrays need their selection adjusted since they
--            // return a simple index instead of a bit offset.
-+            // return a simple index instead of a bit offset. A slice covers all of
-+            // its elements, and no select can follow one.
-             type = &type->getArrayElementType()->getCanonicalType();
-             uint64_t elemWidth = type->getSelectableWidth();
-             result.first += start * elemWidth;
--            result.second = result.first + elemWidth - 1;
-+            result.second = result.first + width * elemWidth - 1;
-         }
-         else {
-             type = &elem.type->getCanonicalType();
 diff --git a/source/ast/expressions/ConversionExpression.cpp b/source/ast/expressions/ConversionExpression.cpp
 index 21f9c9358..65ef1afd7 100644
 --- a/source/ast/expressions/ConversionExpression.cpp
@@ -325,3 +353,97 @@ index 6a2f3d5f6..2821461fc 100644
  }
  
  } // namespace slang::ast
+diff --git a/tests/unittests/ast/ClassTests.cpp b/tests/unittests/ast/ClassTests.cpp
+index eb8b0dc5b..a1286eaa5 100644
+--- a/tests/unittests/ast/ClassTests.cpp
++++ b/tests/unittests/ast/ClassTests.cpp
+@@ -2017,6 +2017,40 @@ endclass
+     CHECK(diags[17].code == diag::RandCInSoft);
+ }
+ 
++TEST_CASE("A cast of a stream in a constraint") {
++    auto tree = SyntaxTree::fromText(R"(
++class C;
++    rand byte a[2];
++    rand shortint b;
++    rand int c, d;
++
++    constraint legal {
++        b == shortint'({<<8{a[0], a[1]}});
++        c == int'({>>{ {<<{a}}, b }});
++        d == int'({>>{a with [0 +: 2], b}});
++        if (shortint'({>>{a}}) > 0) c inside {[0:int'({<<{b, b}})]};
++    }
++
++    function int f(output int o);
++        return 0;
++    endfunction
++
++    constraint illegal {
++        b == {<<8{a[0]}};
++        c == int'({>>{f(d)}});
++    }
++endclass
++)");
++
++    Compilation compilation;
++    compilation.addSyntaxTree(tree);
++
++    auto& diags = compilation.getAllDiagnostics();
++    REQUIRE(diags.size() == 2);
++    CHECK(diags[0].code == diag::BadStreamContext);
++    CHECK(diags[1].code == diag::OutRefFuncConstraint);
++}
++
+ TEST_CASE("Constraint qualifiers") {
+     auto tree = SyntaxTree::fromText(R"(
+ class A;
+diff --git a/tests/unittests/ast/ExpressionTests.cpp b/tests/unittests/ast/ExpressionTests.cpp
+index d0aff7de5..0644e8a52 100644
+--- a/tests/unittests/ast/ExpressionTests.cpp
++++ b/tests/unittests/ast/ExpressionTests.cpp
+@@ -1644,6 +1644,10 @@ TEST_CASE("Streaming operators") {
+         {"shortint a,b; int c = {{>>{a}}, b};", diag::BadStreamContext},
+         {"int a,b; always_comb {>>{a}} += b;", diag::BadStreamContext},
+         {"int a,b; int c = a ? {>>{a}} + 2 : b;", diag::BadStreamContext},
++        {"wire c; assign c = c ? {<<8{c & c}} : c;", diag::BadStreamContext},
++        {"bit s; int a; byte b[4]; assign b = s ? b : {<<3{a}};", diag::BadStreamContext},
++        {"bit s; int a; byte b[4]; assign b = s ? {<<3{a}} : b;", diag::BadStreamContext},
++        {"bit s; int a; byte b[4]; assign b = s ? {<<2{a}} : {<<3{a}};", diag::BadStreamContext},
+         {"int a; int b = {<< string {a}};", diag::BadStreamSlice},
+         {"typedef bit t[]; int a; int b = {<<t{a}};", diag::BadStreamSlice},
+         {"int a, c; int b = {<< c {a}};", diag::ConstEvalNonConstVariable},
+@@ -1658,16 +1662,11 @@ TEST_CASE("Streaming operators") {
+         {"shortint a; byte b[2]; int c; assign {<<3{{<<5{b}}, a}}=c;", diag::BadStreamNestedTarget},
+         {"int a; real b = real'({<< 4 {a}});", diag::BadStreamCast},
+         {"int a; shortint b = shortint'({<< 4 {a}});", diag::BadStreamCast},
+-        {"typedef struct {byte a[$]; bit b;} dest_t; int a; dest_t b = dest_t'({<<{a}});",
+-         diag::BadStreamCast},
+         {"typedef struct {byte a[$]; bit b;} dest_t;int a;dest_t b;assign {>>{b}}={<<{a}};",
+          diag::BadStreamSize},
+ 
+         {"localparam string s=\"AB\"; localparam byte j= {<<2{s}};", diag::BadStreamSize},
+-        {"localparam string s=\"AB\"; localparam int j= byte'({<<{s}}) - 5;",
+-         diag::ConstEvalBitstreamCastSize},
+-        {"localparam string s=\"AB\"; localparam int j= int'({<<{s}}) - 5;",
+-         diag::ConstEvalBitstreamCastSize},
++        {"localparam string s=\"AB\"; localparam int j= byte'({<<{s}}) - 5;", diag::BadStreamSize},
+ 
+         {"int a,b,c; assign {>>{a,b,c}}=23'b1;", diag::BadStreamSize},
+         {"int a,b,c; int j={>>{a,b,c}};", diag::BadStreamSize},
+@@ -1732,11 +1731,10 @@ module sub(input byte b);
+         "struct{bit a[];int b;}a;int b;assign {>>{a}} = {<<{b}};",
+         "localparam int p = {<<{6}}; enum {a={>>{2}},b={<<{p}}, c} t;",
+ 
+-        // Streaming operator as a branch of a conditional (ternary) expression
+-        "wire c; assign c = c ? {<<8{c & c}} : c;",
+-        "bit s; int a; byte b[4]; assign b = s ? b : {<<3{a}};",
+-        "bit s; int a; byte b[4]; assign b = s ? {<<3{a}} : b;",
+-        "bit s; int a; byte b[4]; assign b = s ? {<<2{a}} : {<<3{a}};",
++        // A stream cast to a wider or dynamically sized type
++        "localparam string s=\"AB\"; localparam int j= int'({<<{s}}) - 5;",
++        "typedef struct {byte a[$]; bit b;} dest_t; int a; dest_t b; "
++        "initial b = dest_t'({<<{a}});",
+ 
+         R"(
+     bit [0:1] c [2:0];
