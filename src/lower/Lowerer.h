@@ -2284,10 +2284,22 @@ private:
     // (in_lvalue_domain).
     void assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when = {});
     // The update of `lv` that `t` releases: `value` is a scalar or a string, or the place of a
-    // container, sampled now (LRM 9.4.5).
-    void defer_write(ir::Place lv, ir::Index value, const IntraNbTiming& t, hir::Builder& b, ir::SourceLoc l);
-    // Writes a copy of the queue, dynamic array or associative array at `src` to `dst`.
-    void copy_container(ir::Place dst, ir::Place src, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
+    // container, sampled now (LRM 9.4.5). With `last_use`, that place is a temporary with no
+    // further use, whose elements the update may take.
+    void defer_write(ir::Place            lv,
+                     ir::Index            value,
+                     const IntraNbTiming& t,
+                     hir::Builder&        b,
+                     ir::SourceLoc        l,
+                     bool                 last_use = false);
+    // Writes a copy of the queue, dynamic array or associative array at `src` to `dst`. With
+    // `last_use`, `src` is such a temporary, and `when` is nonblocking.
+    void copy_container(ir::Place     dst,
+                        ir::Place     src,
+                        hir::Builder& b,
+                        ir::SourceLoc l,
+                        WriteWhen     when,
+                        bool          last_use = false);
 
     static bool struct_has_field_defaults(const slang::ast::Type& t);
 

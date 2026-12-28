@@ -177,8 +177,8 @@ Index BasicBuilder<I>::str_write(Tag tag, Place dst, Index value, SourceLoc loc)
 }
 
 template<class I>
-Index BasicBuilder<I>::store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(StoreNbDelayInfo{ {}, value, delay });
+Index BasicBuilder<I>::store_nb_delay(Place lvalue, Index value, Index delay, SourceLoc loc, bool last_use) {
+    const ExtraIndex extra = add_extra(StoreNbDelayInfo{ {}, value, delay, last_use });
 
     return emit({ Tag::StoreNbDelay, InstPayload{ .op_extra = { lvalue.i_, extra } } }, loc);
 }
@@ -195,8 +195,9 @@ Index BasicBuilder<I>::store_nb_event(Place                  lvalue,
                                       Index                  value,
                                       Index                  count,
                                       ExtraRun<IntraTrigger> trigs,
-                                      SourceLoc              loc) {
-    const ExtraIndex extra = add_extra(StoreNbEventInfo{ {}, value, count, trigs });
+                                      SourceLoc              loc,
+                                      bool                   last_use) {
+    const ExtraIndex extra = add_extra(StoreNbEventInfo{ {}, value, count, trigs, last_use });
 
     return emit({ Tag::StoreNbEvent, InstPayload{ .op_extra = { lvalue.i_, extra } } }, loc);
 }
@@ -541,8 +542,10 @@ Index BasicBuilder<I>::queue_delete(Place q, Index idx, Ref queue_type, SourceLo
 }
 
 template<class I>
-Index BasicBuilder<I>::handle_copy_nb(Place dst, Place src, SourceLoc loc) {
-    return emit({ Tag::HandleCopyNb, InstPayload{ .binary = { dst.i_, src.i_ } } }, loc);
+Index BasicBuilder<I>::handle_copy_nb(Place dst, Place src, SourceLoc loc, bool last_use) {
+    const ExtraIndex extra = add_extra(HandleCopyNbInfo{ src.i_, last_use });
+
+    return emit({ Tag::HandleCopyNb, InstPayload{ .op_extra = { dst.i_, extra } } }, loc);
 }
 
 template<class I>

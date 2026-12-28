@@ -37,9 +37,10 @@ oracle for every shape it can express.
   performed: one that waits for event objects the collector finds unreachable, and, at the end
   of the run, everything still in the log or waiting. A `disable` cancels no update (9.6.2), and
   no `force` can hold a string or a container (10.6.2), so there is no other way to drop one.
-- A source that is not a variable of the target's type is first assigned to a temporary by the
-  blocking-assignment code (`lower_container_nba`). A string or container operand of a streaming
-  target is filled into a temporary, whose copy is deferred.
+- A source that is not a variable or element of the target's type is first a temporary, built as
+  a blocking assignment builds it (`lower_container_nba`), and so is a string or container operand
+  of a streaming target. The record takes the elements of a container temporary
+  (`HandleCopyNbInfo::last_use`).
 - A container of handles in a waiting record is walked by the collector, like one in the log.
 
 ## Commit in the NBA region

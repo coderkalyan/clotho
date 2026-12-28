@@ -48,6 +48,7 @@ public:
                            llvm::function_ref<llvm::Value*(const LogLeaf&)> make);
     llvm::Value* fill_owned(const LValue&                                    lv,
                             Index                                            value,
+                            bool                                             last_use,
                             Index                                            at,
                             llvm::function_ref<llvm::Value*(const LogLeaf&)> make);
     // How the readers of the signal a record writes learn of its update.
@@ -1217,12 +1218,13 @@ private:
     // container it copies.
     struct DeferredValue {
         Plane planes{};
-        Index owned = kNoIndex;
-        Index at    = kNoIndex; // the store
+        Index owned    = kNoIndex;
+        bool  last_use = false;    // the record may take what `owned` holds
+        Index at       = kNoIndex; // the store
     };
 
     // The target of the deferred store `i`, and the value it samples.
-    std::pair<Guarded, DeferredValue> deferred_store(Index i, Index target, Index value);
+    std::pair<Guarded, DeferredValue> deferred_store(Index i, Index target, Index value, bool last_use);
     llvm::Value* wait_record(const LValue& lv, const DeferredValue& value, uint32_t events, const NbaHold& hold);
 
     void store_nb_after(const LValue& lv, const DeferredValue& value, llvm::Value* ticks, const NbaHold& hold);

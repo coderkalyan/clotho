@@ -157,7 +157,7 @@ private:
                 storage_.join(of(p.binary.l), of(p.binary.r));
                 break;
             case Inst::Tag::HandleCopyNb:
-                copy_nb(p.binary.l, p.binary.r);
+                copy_nb(p.op_extra.op, body_.extra_data<HandleCopyNbInfo>(p.op_extra.extra).src);
                 break;
             case Inst::Tag::StoreNbDelay:
                 deferred(i, body_.extra_data<StoreNbDelayInfo>(p.op_extra.extra).value);

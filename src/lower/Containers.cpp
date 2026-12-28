@@ -120,19 +120,29 @@ ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Bu
 }
 
 // `lhs <= rhs` and its timed forms onto a queue, dynamic array or associative array (LRM
-// 10.4.2), whose value is one update that owns a copy. A variable of the target's type, whatever
-// its bound, is copied from; any other source is first assigned to a temporary, as a blocking
-// assignment does it.
+// 10.4.2), whose value is one update that owns a copy. A variable or element of the target's
+// type, whatever its bound, is copied from. A call result of that type, and the queue built for
+// a concatenation, a pattern, a slice or a stream, are temporaries that the update takes. Any
+// other source is first assigned to a temporary, as a blocking assignment does it.
 void Lowerer::lower_container_nba(const Expression& rhs,
                                   ir::Place         dst,
                                   ir::Ref           ty,
                                   hir::Builder&     b,
                                   ir::SourceLoc     l,
                                   WriteWhen         when) {
-    const Expression& src   = unwrap_conversion(rhs);
-    const bool        plain = is_plain_handle_place(src) && without_bound(lower_type(*src.type)) == without_bound(ty);
-    const ir::Place   from  = plain ? lower_lvalue(src, b, Access::Read) : sample_value(rhs, ty, b, l).value;
-    copy_container(dst, from, b, l, when);
+    const Expression& src       = unwrap_conversion(rhs);
+    const bool        same_type = without_bound(lower_type(*src.type)) == without_bound(ty);
+    if (same_type && (is_plain_handle_place(src) || src.kind == ExpressionKind::ElementSelect)) {
+        copy_container(dst, lower_lvalue(src, b, Access::Read), b, l, when);
+        return;
+    }
+    const bool builds_queue =
+      is_queue(src) && (src.kind == ExpressionKind::Concatenation || src.kind == ExpressionKind::RangeSelect ||
+                        src.kind == ExpressionKind::Streaming || as_assignment_pattern(src) != nullptr);
+    const ir::Place from = same_type && src.kind == ExpressionKind::Call ? lower_lvalue(src, b, Access::Read)
+                           : same_type && builds_queue                   ? materialize_queue_rvalue(rhs, b)
+                                                                         : sample_value(rhs, ty, b, l).value;
+    copy_container(dst, from, b, l, when, /*last_use=*/true);
 }
 
 // The BLOCKING half of a whole-container store, `dst = rhs`, split out of the

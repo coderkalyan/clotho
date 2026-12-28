@@ -39,21 +39,32 @@ void Lowerer::assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::S
     defer_write(lv, v, *when.timing, b, l);
 }
 
-void Lowerer::defer_write(ir::Place lv, ir::Index value, const IntraNbTiming& t, hir::Builder& b, ir::SourceLoc l) {
+void Lowerer::defer_write(ir::Place            lv,
+                          ir::Index            value,
+                          const IntraNbTiming& t,
+                          hir::Builder&        b,
+                          ir::SourceLoc        l,
+                          bool                 last_use) {
     if (t.is_event) {
-        b.store_nb_event(lv, value, t.count, t.trigs, l);
+        b.store_nb_event(lv, value, t.count, t.trigs, l, last_use);
     } else {
-        b.store_nb_delay(lv, value, t.delay, l);
+        b.store_nb_delay(lv, value, t.delay, l, last_use);
     }
 }
 
-void Lowerer::copy_container(ir::Place dst, ir::Place src, hir::Builder& b, ir::SourceLoc l, WriteWhen when) {
+void Lowerer::copy_container(ir::Place     dst,
+                             ir::Place     src,
+                             hir::Builder& b,
+                             ir::SourceLoc l,
+                             WriteWhen     when,
+                             bool          last_use) {
     if (when.timing != nullptr) {
-        defer_write(dst, ir::place_as_value(src), *when.timing, b, l);
+        defer_write(dst, ir::place_as_value(src), *when.timing, b, l, last_use);
     } else if (when.at == hir::When::Now) {
+        assert(!last_use && "a blocking move is container_move");
         b.container_copy(dst, src, l);
     } else {
-        b.handle_copy_nb(dst, src, l);
+        b.handle_copy_nb(dst, src, l, last_use);
     }
 }
 
@@ -940,7 +951,7 @@ void Lowerer::emit_table7_1_default(ir::Place               lv,
             if (when.at != hir::When::Now) {
                 const ir::Place empty = make_arg_temp(ty, b, l);
                 b.container_reset(empty, l);
-                copy_container(lv, empty, b, l, when);
+                copy_container(lv, empty, b, l, when, /*last_use=*/true);
                 return;
             }
             b.container_reset(lv, l);
