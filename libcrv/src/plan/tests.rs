@@ -183,7 +183,7 @@ fn check_group(
 fn every_solution_of_a_group_is_equally_likely() {
     const PROBLEMS: u64 = 1000;
     let (mut checked, mut with_checks, mut skipped, mut largest) = (0, 0, 0, 0);
-    let (mut computed, mut direct) = (0, 0);
+    let (mut computed, mut direct, mut chains) = (0, 0, 0);
     for seed in 0..PROBLEMS {
         let problem = Problem::generate(seed);
         let Some(narrowed) = narrow(&problem.model, problem.request()) else {
@@ -198,6 +198,7 @@ fn every_solution_of_a_group_is_equally_likely() {
                     if let Some(plan) = plan {
                         computed += plan.computed();
                         direct += plan.direct();
+                        chains += plan.chains();
                     }
                     largest = largest.max(leaves);
                 }
@@ -208,9 +209,9 @@ fn every_solution_of_a_group_is_equally_likely() {
     println!(
         "{checked} groups checked, {with_checks} of them with something to check, \
          {skipped} too large; the largest tree has {largest} leaves; {computed} computed variables \
-         and {direct} direct steps"
+         and {direct} direct steps, {chains} of them chains"
     );
-    assert!(with_checks > 0 && computed > 0 && direct > 0);
+    assert!(with_checks > 0 && computed > 0 && direct > 0 && chains > 0);
 }
 
 /// The quotient has no value, so no step writes it and every try has to: a value left
@@ -1071,8 +1072,8 @@ fn the_exact_check_finds_faults() {
     let width = Width::new(3).unwrap();
     let mut m = ModelBuilder::new();
     let [a, b, c] = [(); 3].map(|()| m.variable(width).expr());
-    let first = m.less(a, b);
-    let second = m.less(b, c);
+    let first = m.not_equal(a, b);
+    let second = m.not_equal(b, c);
     require(&mut m, first);
     require(&mut m, second);
     let model = m.finish();
@@ -1116,4 +1117,627 @@ fn the_exact_check_finds_faults() {
     })
     .expect("a small tree");
     assert!(check_tree(&tree, &solutions, bound).is_err());
+}
+
+/// Constraints over variables of 3 bits.
+type Ordered = fn(&mut ModelBuilder, &[Expr]) -> Vec<Expr>;
+
+/// Walks every try of every group of `constrain` over `count` variables, of which the
+/// third has the value `given` if there is one. Returns the number of steps that write
+/// several variables, over all groups.
+fn check_ordered(count: usize, given: Option<u64>, constrain: Ordered) -> usize {
+    let mut m = ModelBuilder::new();
+    let width = Width::new(3).unwrap();
+    let variables: Vec<Expr> = (0..count).map(|_| m.variable(width).expr()).collect();
+    for constraint in constrain(&mut m, &variables) {
+        require(&mut m, constraint);
+    }
+    let model = m.finish();
+    let mut values = vec![Value::Random; count];
+    if let Some(given) = given {
+        values[2] = Value::Known(given);
+    }
+    let request = Request {
+        values: &values,
+        enabled: &vec![true; model.blocks()],
+    };
+    let narrowed = narrow(&model, request).expect("there are solutions");
+    let mut direct = 0;
+    for group in narrowed.groups(&model) {
+        check_group(&model, &narrowed, &group, "ordered").expect("a small tree");
+        let plan = Plan::new(&model, &narrowed, &group).expect("there are solutions");
+        direct += plan.direct();
+    }
+    direct
+}
+
+/// Each two neighbors of `of` with `relate`.
+fn links(
+    m: &mut ModelBuilder,
+    of: &[Expr],
+    relate: fn(&mut ModelBuilder, Expr, Expr) -> Expr,
+) -> Vec<Expr> {
+    of.windows(2)
+        .map(|pair| relate(m, pair[0], pair[1]))
+        .collect()
+}
+
+/// The links of a sorted array and one more constraint: `x[at] < 3`, or `x[at] > 4`.
+fn sorted_and_bounded(m: &mut ModelBuilder, x: &[Expr], at: usize, below: bool) -> Vec<Expr> {
+    let mut all = links(m, x, ModelBuilder::less_equal);
+    let width = m.width(x[at]);
+    let bound = m.constant(width, if below { 3 } else { 4 });
+    all.push(if below {
+        m.less(x[at], bound)
+    } else {
+        m.less(bound, x[at])
+    });
+    all
+}
+
+/// Every try of a plan with chains gives each solution with the probability `1 / U`,
+/// and nothing else: whole chains, chains cut where an element has a bound of its own,
+/// sets with holes, a given value in between, a comparison made twice, comparisons
+/// that are no chain, and other constraints on the members.
+#[test]
+fn chains_of_comparisons_are_equally_likely() {
+    let cases: [(usize, Option<u64>, Ordered, usize); 19] = [
+        (4, None, |m, x| links(m, x, ModelBuilder::less), 1),
+        (4, None, |m, x| links(m, x, ModelBuilder::less_equal), 1),
+        (4, None, |m, x| links(m, x, ModelBuilder::less_signed), 1),
+        (
+            4,
+            None,
+            |m, x| links(m, x, ModelBuilder::less_equal_signed),
+            1,
+        ),
+        // Strict and not, mixed.
+        (
+            4,
+            None,
+            |m, x| {
+                vec![
+                    m.less(x[0], x[1]),
+                    m.less_equal(x[1], x[2]),
+                    m.less(x[2], x[3]),
+                ]
+            },
+            1,
+        ),
+        // A bound on the first element, on the middle one and on the last.
+        (5, None, |m, x| sorted_and_bounded(m, x, 0, true), 1),
+        (6, None, |m, x| sorted_and_bounded(m, x, 2, true), 2),
+        (6, None, |m, x| sorted_and_bounded(m, x, 3, false), 2),
+        (5, None, |m, x| sorted_and_bounded(m, x, 4, false), 1),
+        // One set with holes for all.
+        (
+            4,
+            None,
+            |m, x| {
+                let mut all = links(m, x, ModelBuilder::less);
+                for &each in x {
+                    all.push(m.inside(each, &[0..=1, 3..=3, 6..=7]));
+                }
+                all
+            },
+            1,
+        ),
+        // Sets with holes that differ.
+        (
+            4,
+            None,
+            |m, x| {
+                let mut all = links(m, x, ModelBuilder::less_equal_signed);
+                all.push(m.inside(x[1], &[0..=2, 5..=7]));
+                all.push(m.inside(x[2], &[0..=1, 3..=3, 6..=7]));
+                all
+            },
+            1,
+        ),
+        // A given value in between leaves two chains.
+        (6, Some(3), |m, x| links(m, x, ModelBuilder::less_equal), 1),
+        // The same two variables compared twice.
+        (
+            3,
+            None,
+            |m, x| {
+                let mut all = links(m, x, ModelBuilder::less_equal);
+                all.extend(links(m, x, ModelBuilder::less));
+                all
+            },
+            1,
+        ),
+        // A tree and a diamond: one path is a chain, the other links are checked.
+        (
+            3,
+            None,
+            |m, x| vec![m.less(x[0], x[1]), m.less(x[0], x[2])],
+            0,
+        ),
+        (
+            4,
+            None,
+            |m, x| {
+                vec![
+                    m.less(x[0], x[1]),
+                    m.less(x[1], x[3]),
+                    m.less(x[0], x[2]),
+                    m.less(x[2], x[3]),
+                ]
+            },
+            1,
+        ),
+        // Other constraints on the members.
+        (
+            4,
+            None,
+            |m, x| {
+                let mut all = links(m, x, ModelBuilder::less);
+                let five = m.constant(Width::new(3).unwrap(), 5);
+                let sum = m.add(x[0], x[3]);
+                all.push(m.not_equal(sum, five));
+                all.push(m.not_equal(x[1], five));
+                all
+            },
+            1,
+        ),
+        // Of two that an equality gives from each other, the one outside the chain
+        // is computed.
+        (
+            4,
+            None,
+            |m, x| {
+                let mut all = links(m, &x[..3], ModelBuilder::less);
+                all.push(m.equal(x[1], x[3]));
+                all
+            },
+            1,
+        ),
+        // Links of both orders: a path keeps to one.
+        (
+            5,
+            None,
+            |m, x| {
+                vec![
+                    m.less(x[0], x[1]),
+                    m.less(x[1], x[2]),
+                    m.less_signed(x[2], x[3]),
+                    m.less_signed(x[3], x[4]),
+                ]
+            },
+            1,
+        ),
+        // An equality among the members alone takes one of them out of the path.
+        (
+            4,
+            None,
+            |m, x| {
+                let mut all = links(m, x, ModelBuilder::less);
+                let sum = m.add(x[0], x[1]);
+                all.push(m.equal(x[3], sum));
+                all
+            },
+            1,
+        ),
+    ];
+    for (number, (count, given, constrain, steps)) in cases.into_iter().enumerate() {
+        let direct = check_ordered(count, given, constrain);
+        assert_eq!(direct, steps, "case {number}");
+    }
+}
+
+/// The links of a chain move the bounds of its members where narrowing stopped before
+/// it did: 8 values of 3 bits in strict order have one solution, and 9 have none.
+#[test]
+fn a_chain_moves_the_bounds_that_narrowing_left() {
+    let width = Width::new(3).unwrap();
+    for count in [8, 9] {
+        let mut m = ModelBuilder::new();
+        let x: Vec<Expr> = (0..count).map(|_| m.variable(width).expr()).collect();
+        for constraint in links(&mut m, &x, ModelBuilder::less) {
+            require(&mut m, constraint);
+        }
+        let model = m.finish();
+        let request = Request {
+            values: &vec![Value::Random; count],
+            enabled: &vec![true; count - 1],
+        };
+        let Ok(Some((values, open))) = settle(&model, request) else {
+            panic!("open");
+        };
+        // Too little work to narrow: the links are decided, the bounds stay as they
+        // were.
+        let narrowed = Narrowed::new(&model, &values, &open.constraints, &mut Budget::new(1))
+            .expect("not narrowed far enough to tell");
+        let groups = narrowed.groups(&model);
+        let [group] = groups.as_slice() else {
+            panic!("one group, not {groups:?}");
+        };
+        let plan = Plan::new(&model, &narrowed, group);
+        assert_eq!(plan.is_some(), count == 8, "{count}");
+        if let Some(plan) = plan {
+            let mut buffer = vec![None; model.nodes().len()];
+            let tree = walk(|decisions| {
+                plan.attempt(&model, &mut buffer, decisions)
+                    .then(|| plan.values(&buffer).collect::<Vec<_>>())
+            });
+            let tree = tree.expect("one way to choose");
+            check_tree(&tree, &[(0..8).collect()], 1).unwrap();
+        }
+    }
+}
+
+/// Constraints over `count` variables of the widths of `widths`, repeated.
+struct Ordering {
+    name: &'static str,
+    widths: &'static [u32],
+    count: usize,
+    constrain: fn(&mut ModelBuilder, &[Expr]) -> Vec<Expr>,
+}
+
+/// `lower[i] < lower[i + 1]`, or `<=`.
+fn sorted(m: &mut ModelBuilder, of: &[Expr], strict: bool) -> Vec<Expr> {
+    let relate = if strict {
+        ModelBuilder::less
+    } else {
+        ModelBuilder::less_equal
+    };
+    links(m, of, relate)
+}
+
+/// `narrow` zero extended to the width of `wide`.
+fn extended(m: &mut ModelBuilder, narrow: Expr, wide: Expr) -> Expr {
+    let width = m.width(wide);
+    m.zero_extend(narrow, width)
+}
+
+/// Chains beside what competes with them for their variables, or orders them badly:
+/// equalities that compute a member, `unique`, bounds on all from one variable, and
+/// sets with holes that are cheaper drawn apart.
+const ORDERINGS: [Ordering; 15] = [
+    Ordering {
+        name: "a < b <= c; b == a + l",
+        widths: &[32, 32, 32, 4],
+        count: 4,
+        constrain: |m, x| {
+            let l = extended(m, x[3], x[0]);
+            let sum = m.add(x[0], l);
+            vec![
+                m.less(x[0], x[1]),
+                m.less_equal(x[1], x[2]),
+                m.equal(x[1], sum),
+            ]
+        },
+    },
+    Ordering {
+        name: "a <= b <= c; b - a == l",
+        widths: &[32, 32, 32, 4],
+        count: 4,
+        constrain: |m, x| {
+            let l = extended(m, x[3], x[0]);
+            let difference = m.subtract(x[1], x[0]);
+            let mut all = sorted(m, &x[..3], false);
+            all.push(m.equal(difference, l));
+            all
+        },
+    },
+    Ordering {
+        name: "3 regions of a start, an end and a length",
+        widths: &[32, 32, 4],
+        count: 9,
+        constrain: |m, x| {
+            let mut all = Vec::new();
+            for (number, region) in x.chunks(3).enumerate() {
+                let length = extended(m, region[2], region[0]);
+                let sum = m.add(region[0], length);
+                all.push(m.equal(region[1], sum));
+                all.push(m.less(region[0], region[1]));
+                if number > 0 {
+                    let end = x[3 * number - 2];
+                    all.push(m.less_equal(end, region[0]));
+                }
+            }
+            all
+        },
+    },
+    Ordering {
+        name: "sorted t[i] == t[i - 1] + gap[i]",
+        widths: &[32, 4],
+        count: 8,
+        constrain: |m, x| {
+            let t: Vec<Expr> = x.iter().step_by(2).copied().collect();
+            let mut all = sorted(m, &t, true);
+            for i in 1..t.len() {
+                let gap = extended(m, x[2 * i + 1], t[0]);
+                let sum = m.add(t[i - 1], gap);
+                all.push(m.equal(t[i], sum));
+            }
+            all
+        },
+    },
+    Ordering {
+        name: "sorted addr[i] == row[i] * 1024 + col[i]",
+        widths: &[32, 16, 10],
+        count: 15,
+        constrain: |m, x| {
+            let addresses: Vec<Expr> = x.iter().step_by(3).copied().collect();
+            let mut all = sorted(m, &addresses, true);
+            for region in x.chunks(3) {
+                let row = extended(m, region[1], region[0]);
+                let column = extended(m, region[2], region[0]);
+                let size = m.constant(Width::new(32).unwrap(), 1024);
+                let base = m.multiply(row, size);
+                let sum = m.add(base, column);
+                all.push(m.equal(region[0], sum));
+            }
+            all
+        },
+    },
+    Ordering {
+        name: "unique of 16 below 16, 3 of them sorted",
+        widths: &[8],
+        count: 16,
+        constrain: |m, x| {
+            let mut all = sorted(m, &x[..3], true);
+            let top = m.constant(Width::new(8).unwrap(), 16);
+            all.extend(x.iter().map(|&each| m.less(each, top)));
+            all.push(m.unique(x));
+            all
+        },
+    },
+    Ordering {
+        name: "lo <= x[i] <= hi before x sorted",
+        widths: &[32],
+        count: 10,
+        constrain: |m, x| {
+            let (lo, hi) = (x[0], x[1]);
+            let mut all = Vec::new();
+            for &each in &x[2..] {
+                all.push(m.less_equal(lo, each));
+                all.push(m.less_equal(each, hi));
+            }
+            all.extend(sorted(m, &x[2..], true));
+            all
+        },
+    },
+    Ordering {
+        name: "sorted a, then e <= f == e + l",
+        widths: &[32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 4],
+        count: 11,
+        constrain: |m, x| {
+            let l = extended(m, x[10], x[0]);
+            let sum = m.add(x[8], l);
+            let mut all = sorted(m, &x[..10], false);
+            all.push(m.equal(x[9], sum));
+            all
+        },
+    },
+    // Narrowing leaves the sets of the starts and the ends a few values apart, and
+    // the starts, which are in order, are not the ones to compute.
+    Ordering {
+        name: "16 regions of 4 bytes",
+        widths: &[32],
+        count: 32,
+        constrain: |m, x| {
+            let starts: Vec<Expr> = x.iter().step_by(2).copied().collect();
+            let mut all = sorted(m, &starts, true);
+            let size = m.constant(Width::new(32).unwrap(), 4);
+            for (number, region) in x.chunks(2).enumerate() {
+                let end = m.add(region[0], size);
+                all.push(m.equal(region[1], end));
+                if let Some(&next) = starts.get(number + 1) {
+                    all.push(m.less_equal(region[1], next));
+                }
+            }
+            all
+        },
+    },
+    // A path keeps no chain, but changes which variables are computed.
+    Ordering {
+        name: "a < b < c; y == a; a + b + y == 900; a == b + c",
+        widths: &[32],
+        count: 4,
+        constrain: |m, x| {
+            let [a, b, c, y] = [x[0], x[1], x[2], x[3]];
+            let sum = m.sum(Width::new(32).unwrap(), &[a, b, y]);
+            let total = m.constant(Width::new(32).unwrap(), 900);
+            let other = m.add(b, c);
+            vec![
+                m.less(a, b),
+                m.less(b, c),
+                m.equal(y, a),
+                m.equal(sum, total),
+                m.equal(a, other),
+            ]
+        },
+    },
+    // The path keeps no chain, and computing by it gives a larger `U` than without.
+    Ordering {
+        name: "x2 <= x1 <= x0; x1 == x1 + x2; x1 == x3 + 4; x3 + x0 + x0 == 112",
+        widths: &[8],
+        count: 4,
+        constrain: |m, x| {
+            let width = Width::new(8).unwrap();
+            // In this order of the expressions, which decides between equals.
+            let first = m.less_equal(x[1], x[0]);
+            let second = m.less_equal(x[2], x[1]);
+            let sum = m.add(x[1], x[2]);
+            let third = m.equal(x[1], sum);
+            let four = m.constant(width, 4);
+            let next = m.add(x[3], four);
+            let fourth = m.equal(x[1], next);
+            let total = m.sum(width, &[x[3], x[0], x[0]]);
+            let value = m.constant(width, 112);
+            vec![first, second, third, fourth, m.equal(total, value)]
+        },
+    },
+    // A chain beside a computation and no `unique`.
+    Ordering {
+        name: "x2 == x0 <= x1 < x3; x2 + x1 + x1 == 191",
+        widths: &[8],
+        count: 4,
+        constrain: |m, x| {
+            let width = Width::new(8).unwrap();
+            let same = m.equal(x[2], x[0]);
+            let first = m.less_equal(x[0], x[1]);
+            let second = m.less(x[1], x[3]);
+            let total = m.sum(width, &[x[2], x[1], x[1]]);
+            let value = m.constant(width, 191);
+            vec![same, first, second, m.equal(total, value)]
+        },
+    },
+    // The path keeps no chain, and computing by it instead gives the same `U`.
+    Ordering {
+        name: "a < b < c; y == a; a + b + y == 900; a == b + c, declared a, y, c, b",
+        widths: &[32],
+        count: 4,
+        constrain: |m, x| {
+            let [a, y, c, b] = [x[0], x[1], x[2], x[3]];
+            let width = Width::new(32).unwrap();
+            let sum = m.add(a, b);
+            let sum = m.add(sum, y);
+            let total = m.constant(width, 900);
+            let other = m.add(b, c);
+            vec![
+                m.less(a, b),
+                m.less(b, c),
+                m.equal(y, a),
+                m.equal(sum, total),
+                m.equal(a, other),
+            ]
+        },
+    },
+    // The second path comes to a variable that the first one has taken.
+    Ordering {
+        name: "x0 <= x1 <= x2 <= x3; x4 <= x5 <= x2 <= x6",
+        widths: &[32],
+        count: 7,
+        constrain: |m, x| {
+            let mut all = sorted(m, &x[..4], false);
+            all.extend(sorted(m, &[x[4], x[5], x[2], x[6]], false));
+            all
+        },
+    },
+    Ordering {
+        name: "sets with holes that differ",
+        widths: &[8],
+        count: 3,
+        constrain: |m, x| {
+            let mut all = sorted(m, x, false);
+            for (&each, middle) in x.iter().zip([1, 50, 99]) {
+                all.push(m.inside(each, &[0..=0, middle..=middle, 100..=100]));
+            }
+            all
+        },
+    },
+];
+
+/// The model of an ordering with its constraints in `order`, narrowed, and its
+/// groups.
+fn narrowed_ordering(ordering: &Ordering, order: fn(&mut Vec<Expr>)) -> (Model, Narrowed) {
+    let mut m = ModelBuilder::new();
+    let widths = ordering.widths.iter().cycle().take(ordering.count);
+    let x: Vec<Expr> = widths
+        .map(|&width| m.variable(Width::new(width).unwrap()).expr())
+        .collect();
+    let mut constraints = (ordering.constrain)(&mut m, &x);
+    order(&mut constraints);
+    for &constraint in &constraints {
+        require(&mut m, constraint);
+    }
+    let model = m.finish();
+    let request = Request {
+        values: &vec![Value::Random; ordering.count],
+        enabled: &vec![true; constraints.len()],
+    };
+    let narrowed = narrow(&model, request).expect("there are solutions");
+    (model, narrowed)
+}
+
+/// A plan with chains has no larger `U` than one without, whatever else wants the
+/// variables of a chain, and where `U` is the same, it computes the same variables.
+/// The order of the constraints does not change `U`.
+#[test]
+fn chains_never_make_u_larger() {
+    let mut chained = 0;
+    for ordering in &ORDERINGS {
+        let (model, narrowed) = narrowed_ordering(ordering, |_| {});
+        let (turned, turned_narrowed) = narrowed_ordering(ordering, |all| all.reverse());
+        let groups = narrowed.groups(&model);
+        let turned_groups = turned_narrowed.groups(&turned);
+        assert_eq!(groups.len(), turned_groups.len(), "{}", ordering.name);
+        for (group, turned_group) in groups.iter().zip(&turned_groups) {
+            let with = Plan::new(&model, &narrowed, group).expect("values to draw");
+            let without = Plan::with(&model, &narrowed, group, false).expect("values to draw");
+            assert!(
+                !smaller(without.weight(), with.weight()),
+                "{}: {:?} with chains, {:?} without",
+                ordering.name,
+                with.weight(),
+                without.weight()
+            );
+            if with.weight() == without.weight() {
+                let computed = |plan: &Plan| plan.variables_without_factor().collect::<Vec<_>>();
+                assert_eq!(computed(&with), computed(&without), "{}", ordering.name);
+            }
+            // A chain's step counts no less than the draws whose place it takes.
+            assert!(with.cost() >= without.cost(), "{}", ordering.name);
+            // Where the plan without chains was made too, its work is counted.
+            if ordering.name.starts_with("unique") {
+                assert!(with.building_cost() > without.building_cost());
+            }
+            let other = Plan::new(&turned, &turned_narrowed, turned_group);
+            let other = other.expect("values to draw").weight();
+            assert_eq!(with.weight(), other, "{}", ordering.name);
+            chained += with.chains();
+        }
+    }
+    assert!(chained > 0);
+}
+
+/// Writes down how many values each choice is among, and takes the last.
+#[derive(Default)]
+struct Last(Vec<u128>);
+
+impl Choose for Last {
+    fn below(&mut self, count: u128) -> u64 {
+        self.below_wide(count) as u64
+    }
+
+    fn below_wide(&mut self, count: u128) -> u128 {
+        self.0.push(count);
+        count - 1
+    }
+}
+
+/// A chain over 64 bits chooses among more than 2^64 numbers, whether the chosen
+/// numbers are few enough for a list or kept in a tree.
+#[test]
+fn a_chain_of_64_bits_chooses_among_more_than_2_to_the_64() {
+    for count in [3, 65] {
+        let mut m = ModelBuilder::new();
+        let width = Width::new(64).unwrap();
+        let x: Vec<Expr> = (0..count).map(|_| m.variable(width).expr()).collect();
+        for constraint in links(&mut m, &x, ModelBuilder::less_equal) {
+            require(&mut m, constraint);
+        }
+        let model = m.finish();
+        let request = Request {
+            values: &vec![Value::Random; count],
+            enabled: &vec![true; count - 1],
+        };
+        let narrowed = narrow(&model, request).expect("there are solutions");
+        let groups = narrowed.groups(&model);
+        let [group] = groups.as_slice() else {
+            panic!("one group, not {groups:?}");
+        };
+        let plan = Plan::new(&model, &narrowed, group).expect("values to draw");
+        assert_eq!(plan.chains(), 1);
+        let mut choose = Last::default();
+        let mut buffer = vec![None; model.nodes().len()];
+        assert!(plan.attempt(&model, &mut buffer, &mut choose));
+        let among = (0..count as u128).map(|number| (1 << 64) + number);
+        assert!(choose.0.into_iter().eq(among), "{count}");
+        assert!(plan.values(&buffer).eq(vec![u64::MAX; count]));
+    }
 }

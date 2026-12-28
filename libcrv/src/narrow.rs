@@ -615,5 +615,7 @@ impl DisjointSets {
 
 mod order;
 
+pub(crate) use order::link;
+
 #[cfg(test)]
 mod tests;

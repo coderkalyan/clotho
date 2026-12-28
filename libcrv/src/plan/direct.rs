@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: MIT
 
-//! Steps that write several variables at once, for the two operators that values
-//! drawn independently almost never satisfy: `unique` (18.5.4) and a sum with few
-//! totals, which is drawn by cutting its total into parts ([`Cuts`]).
+//! Steps that write several variables at once, for the constraints that values
+//! drawn independently almost never satisfy: `unique` (18.5.4), a sum with few
+//! totals, which is drawn by cutting its total into parts ([`Cuts`]), and a chain of
+//! `<` and `<=` ([`Chain`]).
 //!
 //! Each step has its own `U`: every combination of values that satisfies its
 //! operator comes out with probability `1 / U`, and otherwise the step misses or
 //! gives one that fails a later check. A step takes the place of the draws of its
 //! variables, so the `U` of a plan stays the product over its steps.
 
+use std::collections::BTreeSet;
+
 use smallvec::SmallVec;
 
-use super::{Parts, count_of, index_of, member};
+use super::{Parts, count_of, holds, index_of, member};
 use crate::model::Expr;
 use crate::plan::weight::Weight;
 use crate::random::Choose;
+use crate::set::Set;
 
 /// Distinct values for several variables, taken one after the other from what is
 /// left of each variable's set.
@@ -61,21 +65,11 @@ impl Unique {
         Some(Unique { members })
     }
 
-    /// Whether leaving this step out, as well as those of `left_out`, would at least
-    /// double `U`. If not, this step is added to them: `left_out` holds the `U` of
-    /// the steps left out and that of drawing their variables from their sets. So
-    /// all steps that are left out together less than double the tries.
+    /// Whether the step is worth taking; see [`narrows`].
     pub(super) fn narrows(&self, left_out: &mut (Weight, Weight)) -> bool {
-        let (mut left, mut apart) = *left_out;
-        for member in &self.members {
-            left = left.times(member.choices);
-            apart = apart.times(count_of(&member.parts));
-        }
-        if left.times(2) <= apart {
-            return true;
-        }
-        *left_out = (left, apart);
-        false
+        let choices = self.members.iter().map(|member| member.choices);
+        let u = choices.fold(Weight::ONE, Weight::times);
+        narrows(u, self.members.iter().map(|member| &member.parts), left_out)
     }
 
     /// The number of choices of each member.
@@ -197,14 +191,9 @@ impl Cuts {
         })
     }
 
-    /// `U`, the number of ways to cut, as a numerator and a denominator:
-    /// `(t + 1) ... (t + n - 1) / (n - 1)!`, which needs no division.
+    /// `U`, the number of ways to cut, as a numerator and a denominator.
     pub(super) fn ways(&self) -> (Weight, Weight) {
-        let cuts = self.parts() as u64 - 1;
-        let total = u128::from(self.total);
-        let times =
-            |first: u128| (1..=cuts).fold(Weight::ONE, |w, i| w.times(first + u128::from(i)));
-        (times(total), times(0))
+        binomial(self.points(), self.parts() as u128 - 1)
     }
 
     /// The number of parts.
@@ -239,7 +228,7 @@ impl Cuts {
         let points = self.points();
         let chosen = choose_sorted(points, self.parts() - 1, choose);
         let mut start = 0;
-        let mut ends = chosen.iter().map(|&at| u128::from(at)).chain([points]);
+        let mut ends = chosen.iter().copied().chain([points]);
         let mut part = || {
             let end = ends.next().expect("a part");
             let part = end - start;
@@ -257,6 +246,278 @@ impl Cuts {
         }
         self.slack == 0 || part() <= u128::from(self.slack)
     }
+}
+
+/// Whether leaving out a step with this `U` that draws the variables with these sets,
+/// as well as the steps of `left_out`, would at least double `U`. If not, the step is
+/// added to them: `left_out` holds the `U` of the steps left out and that of drawing
+/// their variables from their sets. So all steps that are left out together less than
+/// double the tries.
+fn narrows<'a>(
+    u: Weight,
+    sets: impl Iterator<Item = &'a Parts>,
+    left_out: &mut (Weight, Weight),
+) -> bool {
+    let left = left_out.0.and(u);
+    let apart = sets.fold(left_out.1, |apart, parts| apart.times(count_of(parts)));
+    if left.times(2) <= apart {
+        return true;
+    }
+    *left_out = (left, apart);
+    false
+}
+
+/// Values for the variables of a chain of `<` and `<=`, each at most the next, or
+/// below it, as their links require.
+///
+/// The members of the union of the variables' sets are numbered in the order of the
+/// comparisons, from 0, and `r_i` is the number of the `i`-th variable's value. With
+/// `o_i` the number of strict links before it, the chain says that `b_i = r_i - o_i`
+/// does not decrease. So every `b_i` of a solution lies in one range of `M` numbers,
+/// from the number of the first set's least member to that of the last set's greatest
+/// less the strict links. The non-decreasing `b_1 ... b_n` over that range correspond
+/// to the sets of `n` of the numbers below `M + n - 1`, by
+/// `c_i = b_i - b_least + i - 1`. So with each set equally likely, every such
+/// sequence, and with it every solution, has the probability `1 / C(M + n - 1, n)`,
+/// and that is `U`. A try misses where a value is not in its variable's set: never
+/// where all sets are alike.
+///
+/// The bounds of each `b_i` are those of its set, moved along the chain by the links.
+/// Where they change, as with a bound on one element, one range for all would miss
+/// often, so the chain is cut there into pieces, each a step of its own with its own
+/// range and `U`. The links between pieces are left to their checks.
+#[derive(Clone)]
+pub(super) struct Chain {
+    /// Each variable with its set and `o_i`, in the order of the chain.
+    terms: Vec<(Expr, Parts, u64)>,
+    /// The union of the sets, or more, and the number of its members.
+    union: Set,
+    count: u128,
+    /// The number of members of the union that come before the least in the order of
+    /// the comparisons: those below the sign bit for signed ones, else none.
+    wrap: u128,
+    /// The least `b_i`, and the number `M + n - 1` of numbers to choose from.
+    least: u64,
+    points: u128,
+    /// `U`.
+    weight: Weight,
+}
+
+impl Chain {
+    /// The steps for the variables of a chain, in order, each with its set and whether
+    /// the link to the next one is strict, in the order of signed or of unsigned
+    /// numbers: one step for each piece of at least two, with the number of variables
+    /// before it. `None`: no values of the sets are in this order.
+    pub(super) fn pieces(
+        variables: impl Iterator<Item = (Expr, Parts, bool)>,
+        signed: bool,
+    ) -> Option<Vec<(usize, Chain)>> {
+        let mut terms = Vec::new();
+        let mut union: Option<Set> = None;
+        let mut strict_before = 0;
+        for (variable, parts, strict) in variables {
+            for (set, _) in &parts {
+                union = Some(match union {
+                    None => set.clone(),
+                    Some(union) if set.is_subset(&union) => union,
+                    Some(union) => union.union(set),
+                });
+            }
+            terms.push((variable, parts, strict_before));
+            strict_before += u64::from(strict);
+        }
+        let union = union.expect("a variable");
+        let width = union.width();
+        // The sign bit, or 0, and the values with it.
+        let sign = if signed { width.max_value() / 2 + 1 } else { 0 };
+        let negative = signed.then(|| Set::range(width, sign, width.max_value()));
+        let count = union.count();
+        let wrap = negative
+            .as_ref()
+            .map_or(0, |negative| count - union.intersect(negative).count());
+        let number = |value: u64| {
+            let index = u128::from(union.index_of(value).expect("in the union"));
+            (index + count - wrap) % count
+        };
+        // The least and the greatest member of a set in the order of the comparisons.
+        let ends = |parts: &Parts| {
+            let sets = || parts.iter().map(|(set, _)| set);
+            let least = || sets().find_map(Set::min).expect("a value");
+            let greatest = || sets().rev().find_map(Set::max).expect("a value");
+            let Some(negative) = &negative else {
+                return (least(), greatest());
+            };
+            let positive = Set::range(width, 0, sign - 1);
+            let low = sets().find_map(|set| set.intersect(negative).min());
+            let high = sets().rev().find_map(|set| set.intersect(&positive).max());
+            (low.unwrap_or_else(least), high.unwrap_or_else(greatest))
+        };
+        // The bounds of each `b_i`, which the links move along the chain.
+        let (mut lows, mut highs) = (Vec::new(), Vec::new());
+        let mut floor = 0;
+        for (_, parts, strict_before) in &terms {
+            let (low, high) = ends(parts);
+            let strict_before = i128::from(*strict_before);
+            floor = i128::max(floor, number(low) as i128 - strict_before);
+            lows.push(floor);
+            highs.push(number(high) as i128 - strict_before);
+        }
+        for at in (1..terms.len()).rev() {
+            highs[at - 1] = highs[at - 1].min(highs[at]);
+        }
+        if lows.iter().zip(&highs).any(|(low, high)| low > high) {
+            return None;
+        }
+        // Cut where the bounds change, then join each run of equal bounds to the piece
+        // before it unless one chain for both has about more tries than two.
+        let mut factorials = vec![Weight::ONE];
+        for factor in 1..=terms.len() {
+            let before = factorials[factor - 1];
+            factorials.push(before.times(factor as u128));
+        }
+        // About `C(M + n - 1, n)` times `n!`, without a factor for each `n`.
+        let about = |from: usize, to: usize| {
+            let n = to - from;
+            let middle = (highs[to - 1] - lows[from]) as u128 + 1 + n as u128 / 2;
+            power(middle, n)
+        };
+        let mut starts = vec![0];
+        let mut run = 0;
+        for at in 1..=terms.len() {
+            if at < terms.len() && (lows[at], highs[at]) == (lows[at - 1], highs[at - 1]) {
+                continue;
+            }
+            if run > 0 {
+                let before = *starts.last().expect("a piece");
+                let joined = about(before, at)
+                    .and(factorials[run - before])
+                    .and(factorials[at - run]);
+                let apart = about(before, run)
+                    .and(about(run, at))
+                    .and(factorials[at - before]);
+                if joined > apart {
+                    starts.push(run);
+                }
+            }
+            run = at;
+        }
+        starts.push(terms.len());
+        let pieces = starts.windows(2).map(|piece| (piece[0], piece[1]));
+        let chains = pieces
+            .filter(|&(from, to)| to - from > 1)
+            .map(|(from, to)| {
+                let n = (to - from) as u128;
+                // `M + n - 1`, where `M` is at least 1.
+                let points = (highs[to - 1] - lows[from]) as u128 + n;
+                let (over, under) = binomial(points, n);
+                let chain = Chain {
+                    terms: terms[from..to].to_vec(),
+                    union: union.clone(),
+                    count,
+                    wrap,
+                    least: lows[from] as u64,
+                    points,
+                    weight: over.divided_by(under),
+                };
+                (from, chain)
+            });
+        Some(chains.collect())
+    }
+
+    /// Whether the step is worth taking; see [`narrows`].
+    pub(super) fn narrows(&self, left_out: &mut (Weight, Weight)) -> bool {
+        let sets = self.terms.iter().map(|(_, parts, _)| parts);
+        narrows(self.weight, sets, left_out)
+    }
+
+    /// The number of variables.
+    pub(super) fn len(&self) -> usize {
+        self.terms.len()
+    }
+
+    /// `U`.
+    pub(super) fn weight(&self) -> Weight {
+        self.weight
+    }
+
+    /// `U`, or `None` if it does not fit.
+    #[cfg(test)]
+    pub(super) fn count(&self) -> Option<u128> {
+        let count = self.terms.len() as u128;
+        binomial_factors((self.points - count) as u64, count as u64)
+            .into_iter()
+            .try_fold(1u128, u128::checked_mul)
+    }
+
+    /// Writes the values into `buffer`; `false` is a miss.
+    pub(super) fn attempt(&self, buffer: &mut [Option<u64>], choose: &mut impl Choose) -> bool {
+        let chosen = choose_sorted(self.points, self.terms.len(), choose);
+        for (number, ((variable, parts, strict_before), at)) in
+            self.terms.iter().zip(chosen).enumerate()
+        {
+            // At most the number of the last set's greatest member, as `at - number`
+            // is at most `M - 1`.
+            let ranked = u128::from(self.least) + (at - number as u128);
+            let mut index = ranked + u128::from(*strict_before) + self.wrap;
+            if index >= self.count {
+                index -= self.count;
+            }
+            let value = self.union.nth(index as u64);
+            if !holds(parts, value) {
+                return false;
+            }
+            buffer[variable.index()] = Some(value);
+        }
+        true
+    }
+}
+
+/// `C(points, count)`, the number of ways to choose `count` of the numbers below
+/// `points`, as a numerator and a denominator, which needs no division:
+/// `(points - count + 1) ... points / count!`.
+fn binomial(points: u128, count: u128) -> (Weight, Weight) {
+    let times = |first: u128| (1..=count).fold(Weight::ONE, |w, i| w.times(first + i));
+    (times(points - count), times(0))
+}
+
+/// `base` to the power of `exponent`, or a little more.
+fn power(base: u128, exponent: usize) -> Weight {
+    let mut result = Weight::ONE;
+    for bit in (0..usize::BITS - exponent.leading_zeros()).rev() {
+        result = result.and(result);
+        if exponent >> bit & 1 == 1 {
+            result = result.times(base);
+        }
+    }
+    result
+}
+
+/// `count` of the numbers below `points`, ascending, every such set equally likely
+/// (R. Floyd, in J. Bentley, "A sample of brilliance", 1987). `points` is at least
+/// `count`.
+fn choose_sorted(points: u128, count: usize, choose: &mut impl Choose) -> SmallVec<[u128; 32]> {
+    // Inserting into a sorted list moves half of it, which for many numbers costs
+    // far more than a tree does. Both make the same decisions and give the same.
+    if count > 64 {
+        let mut chosen = BTreeSet::new();
+        for next in points - count as u128..points {
+            let drawn = choose.below_wide(next + 1);
+            if !chosen.insert(drawn) {
+                chosen.insert(next);
+            }
+        }
+        return chosen.into_iter().collect();
+    }
+    let mut chosen: SmallVec<[u128; 32]> = SmallVec::new();
+    for next in points - count as u128..points {
+        let drawn = choose.below_wide(next + 1);
+        // `next` is above every number chosen before.
+        match chosen.binary_search(&drawn) {
+            Ok(_) => chosen.push(next),
+            Err(at) => chosen.insert(at, drawn),
+        }
+    }
+    chosen
 }
 
 /// Numbers above 1 whose product is `C(rest + count, count)`, the number of ways to
@@ -282,20 +543,4 @@ fn binomial_factors(rest: u64, count: u64) -> Vec<u128> {
     }
     factors.retain(|&factor| factor > 1);
     factors
-}
-
-/// `count` of the numbers below `points`, ascending, every such set equally likely
-/// (R. Floyd, in J. Bentley, "A sample of brilliance", 1987). `points` is at most
-/// 2^64 and at least `count`.
-fn choose_sorted(points: u128, count: usize, choose: &mut impl Choose) -> SmallVec<[u64; 64]> {
-    let mut chosen: SmallVec<[u64; 64]> = SmallVec::new();
-    for next in points - count as u128..points {
-        let drawn = choose.below(next + 1);
-        // `next` is above every number chosen before.
-        match chosen.binary_search(&drawn) {
-            Ok(_) => chosen.push(next as u64),
-            Err(at) => chosen.insert(at, drawn),
-        }
-    }
-    chosen
 }

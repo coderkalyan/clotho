@@ -35,7 +35,7 @@ use smallvec::{SmallVec, smallvec};
 
 use self::build::Builder;
 use self::computed::Computation;
-use self::direct::{Cuts, Unique};
+use self::direct::{Chain, Cuts, Unique};
 use self::weight::Weight;
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model, Node};
@@ -64,6 +64,8 @@ enum Step {
     Draw { variable: Expr, parts: Parts },
     /// Writes distinct values for several variables.
     Unique(Unique),
+    /// Writes values in order for the variables of a chain of comparisons.
+    Chain(Box<Chain>),
     /// Values for the variables of a sum.
     Cuts(Cuts),
     /// Writes a variable: the one value with which the computation's path gives its
@@ -92,41 +94,78 @@ pub(crate) struct Plan {
     /// In the order they run.
     steps: Vec<Step>,
     cost: u64,
+    /// The work of making the plans that were made and not kept, those without
+    /// chains among them.
+    dropped: u64,
 }
 
 impl Plan {
     /// The plan for `group`, one of `narrowed.groups(model)`. `None`: a variable has
     /// no value left, so there is no solution.
     pub(crate) fn new(model: &Model, narrowed: &Narrowed, group: &Group) -> Option<Plan> {
+        Plan::with(model, narrowed, group, true)
+    }
+
+    /// [`new`](Self::new), with or without steps for chains of comparisons.
+    fn with(model: &Model, narrowed: &Narrowed, group: &Group, chains: bool) -> Option<Plan> {
         let first = Builder::new(model, narrowed, group)?;
         let sums = first.cut_steps();
-        let finish = |mut builder: Builder, taken: &[usize]| {
-            // Sums claim their variables first, then computations, and then
-            // `unique`, which takes what is left of its operands: an equality gives
-            // a value for certain, where distinct values give it only by chance.
+        // The plan, and whether the plan without chains can differ in what it computes
+        // or what `unique` draws.
+        let finish = |mut builder: Builder, taken: &[usize], chains: bool| {
+            // Sums claim their variables first, then computations, then chains, and
+            // then `unique`, which takes what is left of its operands: an equality
+            // gives a value for certain, where distinct values give it only by
+            // chance.
             for &number in taken {
                 let (at, cuts) = &sums[number];
                 builder.cut(at, cuts);
             }
             let uniques = builder.unique_operands();
-            let computations = builder.computations(&uniques);
+            let paths = if chains { builder.paths() } else { Vec::new() };
+            let (computations, reordered) = builder.computations(&uniques, &paths);
+            let others = !uniques.is_empty() || computations.iter().any(Option::is_some);
+            let chained = builder.chains(paths, &computations)?;
             builder.uniques(uniques, &computations)?;
-            Some(builder.order(computations))
+            Some((
+                builder.order(computations),
+                others && (chained || reordered),
+            ))
+        };
+        // A chain takes variables that a `unique` would draw, a computed variable
+        // cuts it in pieces, and a path can change which variables are computed. So
+        // beside those, the plan without chains is made too, and the plan with them
+        // is kept only if its `U` is smaller.
+        let mut dropped = 0;
+        let mut plan = |builder: Builder, taken: &[usize]| {
+            let (plan, contested) = finish(builder, taken, chains)?;
+            if !contested {
+                return Some(plan);
+            }
+            let without = Builder::new(model, narrowed, group)?;
+            let (without, _) = finish(without, taken, false)?;
+            let (kept, other) = match smaller(plan.weight(), without.weight()) {
+                true => (plan, without),
+                false => (without, plan),
+            };
+            dropped += 1 + group.evaluated.len() as u64 + other.building_cost();
+            Some(kept)
         };
         // A sum that takes variables leaves fewer to compute, so it is cut only if
         // the `U` of the whole plan is smaller with it.
-        let mut best = finish(first, &[])?;
+        let mut best = plan(first, &[])?;
         let mut taken = Vec::new();
         for number in 0..sums.len().min(MOST_SUMS) {
             taken.push(number);
-            let plan = finish(Builder::new(model, narrowed, group)?, &taken)?;
-            match smaller(plan.weight(), best.weight()) {
-                true => best = plan,
+            let cut = plan(Builder::new(model, narrowed, group)?, &taken)?;
+            match smaller(cut.weight(), best.weight()) {
+                true => best = cut,
                 false => {
                     taken.pop();
                 }
             }
         }
+        best.dropped = dropped;
         Some(best)
     }
 
@@ -144,6 +183,7 @@ impl Plan {
                     let (ways, orders) = cuts.ways();
                     (over, under) = (over.and(ways), under.and(orders));
                 }
+                Step::Chain(chain) => over = over.and(chain.weight()),
                 Step::Compute { .. } | Step::Evaluate { .. } => {}
             }
         }
@@ -181,6 +221,11 @@ impl Plan {
                 }
                 Step::Cuts(cuts) => {
                     if !cuts.attempt(buffer, choose) {
+                        return false;
+                    }
+                }
+                Step::Chain(chain) => {
+                    if !chain.attempt(buffer, choose) {
                         return false;
                     }
                 }
@@ -242,8 +287,16 @@ impl Plan {
     /// The number of steps that write several variables.
     #[cfg(test)]
     pub(crate) fn direct(&self) -> usize {
-        let direct = |step: &&Step| matches!(step, Step::Unique(_) | Step::Cuts(_));
+        let direct =
+            |step: &&Step| matches!(step, Step::Unique(_) | Step::Cuts(_) | Step::Chain(_));
         self.steps.iter().filter(direct).count()
+    }
+
+    /// The number of chains of comparisons that the plan draws.
+    #[cfg(test)]
+    pub(crate) fn chains(&self) -> usize {
+        let chain = |step: &&Step| matches!(step, Step::Chain(_));
+        self.steps.iter().filter(chain).count()
     }
 
     /// The number of variables that a try computes.
@@ -263,7 +316,8 @@ impl Plan {
     }
 
     /// What making the plan takes beyond a pass over its group, in units of work:
-    /// [`Unique::new`] compares each of its variables with those before it.
+    /// [`Unique::new`] compares each of its variables with those before it, and a
+    /// second plan may have been made and dropped.
     fn building_cost(&self) -> u64 {
         let unique = self.steps.iter().map(|step| {
             let length = match step {
@@ -272,7 +326,7 @@ impl Plan {
             };
             length.saturating_mul(length) / 4
         });
-        unique.sum()
+        self.dropped + unique.sum::<u64>()
     }
 
     /// `U`, the product of the numbers of values that the steps choose from, or `None`
@@ -285,6 +339,7 @@ impl Plan {
                 Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
                 Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
                 Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
+                Step::Chain(chain) => product.checked_mul(chain.count()?),
                 Step::Compute { .. } | Step::Evaluate { .. } => Some(product),
             })
     }

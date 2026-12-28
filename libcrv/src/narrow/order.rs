@@ -18,6 +18,15 @@ use crate::model::{BinaryOperator, Expr, Model, Node};
 /// is set.
 type Link = (Expr, Expr, bool);
 
+/// The link that `left < right`, decided as `value`, gives: `left` is below `right`,
+/// or else `right` is at most `left`.
+pub(crate) fn link(left: Expr, right: Expr, value: u64) -> Link {
+    match value {
+        1 => (left, right, true),
+        _ => (right, left, false),
+    }
+}
+
 /// The operator and the operands of `node` if it is a comparison or an equality, the
 /// expressions that [`contradicts`] reads once they are decided.
 pub(super) fn relation(node: &Node) -> Option<(BinaryOperator, Expr, Expr)> {
@@ -52,12 +61,8 @@ pub(super) fn contradicts(model: &Model, narrowed: &Narrowed) -> bool {
             }
             continue;
         }
-        // `left < right`, or else `right <= left`.
-        let link = match value {
-            1 => (left, right, true),
-            _ => (right, left, false),
-        };
-        orders[usize::from(operator == BinaryOperator::LessSigned)].push(link);
+        let found = link(left, right, value);
+        orders[usize::from(operator == BinaryOperator::LessSigned)].push(found);
     }
     orders.into_iter().any(|mut links| {
         // Without a strict one there is nothing to look for.
