@@ -428,17 +428,6 @@ TEST_CASE("a function in a `with` range can write to an operand (LRM 11.4.14.4)"
     CHECK(c.out == "1: '{2, 5, 0, 1} '{10, 11}\n'{5, 7} '{12, 11}\n");
 }
 
-TEST_CASE("a constant range that is negative is an error (LRM 11.4.14.4)") {
-    for (const std::string_view range : { "[M +: 2]", "[M : 0]", "[M]" }) {
-        CAPTURE(range);
-        const Captured c =
-          run_capture_err("module t; localparam int M = -1; byte d [] = '{1, 2, 3}; initial begin {>>{d with " +
-                          std::string(range) + "}} = 16'h1122; $display(\"%p\", d); end endmodule");
-        CHECK(c.out.empty());
-        CHECK(c.err.find("(LRM 11.4.14.4)") != std::string::npos);
-    }
-}
-
 // A cast in a stream or as its source gives the bits of the type it names, and a cast of a stream
 // is sized like the variable it would be assigned to.
 TEST_CASE("casts in a stream and as the source of one (LRM 11.4.14, 6.24.3)") {

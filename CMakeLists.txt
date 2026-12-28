@@ -331,11 +331,11 @@ FetchContent_Declare(
   # not have a fixed size, and its range may be empty; an untagged union contributes its
   # first member; an unpack can write an associative array's entries, but not
   # nonblocking; a source stream may be wider than an unpack takes; and a target holds
-  # no nested stream (A.10 item 52).
-  # Constant evaluation follows the same rules, or reports that the expression is not
-  # constant. A target's `with` operand is one write, of the selected elements if they are
-  # constant, for which a slice of an unpacked array covers all of its elements; its range
-  # is read before the writes. Not upstream.
+  # no nested stream (A.10 item 52), and a target's `with` range whose constant bounds are
+  # negative or unknown is an error. Constant evaluation follows the same rules, or reports
+  # that the expression is not constant. A target's `with` operand is one write, of the
+  # selected elements if they are constant, for which a slice of an unpacked array covers
+  # all of its elements; its range is read before the writes. Not upstream.
   #
   # slang-const-eval-static-init: LRM 13.4.3 says a constant function call's
   # variables "are initialized as they would be for normal simulation". slang
