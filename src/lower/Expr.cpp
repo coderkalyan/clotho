@@ -2349,13 +2349,26 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             if (access != Access::Read || !(is_handle_expr(expr) || is_agg_abi_type(*expr.type))) {
                 unsupported(E(173), "unsupported assignment target kind=Conversion");
             }
-            const Expression& e = unwrap_conversion(expr);
+            const Expression& e       = unwrap_conversion(expr);
+            const ir::Ref     ty      = lower_type(*expr.type);
+            const auto        kind_of = [&](ir::Ref t) { return std::get<ir::Type>(module_.pool.get(t)).kind; };
             if (const auto* cast = e.as_if<ConversionExpression>()) {
-                return regrouped_place(*cast, b);
+                const ir::Place built   = regrouped_place(*cast, b);
+                const ir::Ref   cast_ty = lower_type(*cast->type);
+                if (is_agg_abi_ref(ty) || kind_of(ty) == kind_of(cast_ty)) {
+                    return built;
+                }
+                // The cast gives another kind of array, whose elements are assigned to the kind
+                // asked for (LRM 7.5.1, 7.10.2).
+                const ir::Place temp = make_arg_temp(ty, b, l);
+                if (is_handle_ref(cast_ty)) {
+                    b.container_copy(temp, built, l);
+                } else {
+                    emit_fixed_place_into_container(temp, ty, built, cast_ty, b, l);
+                }
+                return temp;
             }
-            const ir::Ref ty = lower_type(*expr.type);
-            if (is_agg_abi_ref(ty) || std::get<ir::Type>(module_.pool.get(ty)).kind ==
-                                        std::get<ir::Type>(module_.pool.get(lower_type(*e.type))).kind) {
+            if (is_agg_abi_ref(ty) || kind_of(ty) == kind_of(lower_type(*e.type))) {
                 return lower_agg_eq_operand(e, b);
             }
             const ir::Place temp = make_arg_temp(ty, b, l);

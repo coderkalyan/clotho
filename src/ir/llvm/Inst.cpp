@@ -394,7 +394,7 @@ void BodyEmitter::lower_inst(Index i) {
             if (lv.is_string) {
                 // Must precede value_of because a string operand has no plane form.
                 lv.when_valid(b_, [&](const LValue& v) {
-                    fill_owned(v, rhs_i, i, [&](const LogLeaf& leaf) { return log_append(leaf); });
+                    fill_owned(v, rhs_i, /*last_use=*/false, i, [&](const LogLeaf& leaf) { return log_append(leaf); });
                 });
                 return;
             }
@@ -441,7 +441,7 @@ void BodyEmitter::lower_inst(Index i) {
         // `x <= #d y` (LRM 9.4.5): the value is sampled now, and its update created in `d`.
         case Inst::Tag::StoreNbDelay: {
             const auto info        = ir_->extra_data<StoreNbDelayInfo>(p.op_extra.extra);
-            const auto [lv, value] = deferred_store(i, p.op_extra.op, info.value);
+            const auto [lv, value] = deferred_store(i, p.op_extra.op, info.value, info.last_use != 0);
             llvm::Value* ticks     = cast(must_of(info.delay), 64, false);
             // LRM 7.4.5, 11.5.1. Do not arm an invalid index.
             lv.when_valid(b_, [&](const LValue& v) { store_nb_after(v, value, ticks, nba_hold_of(*ir_, i)); });
@@ -463,7 +463,7 @@ void BodyEmitter::lower_inst(Index i) {
         // LRM 9.4.5.
         case Inst::Tag::StoreNbEvent: {
             const auto info                          = ir_->extra_data<StoreNbEventInfo>(p.op_extra.extra);
-            const auto [lv, value]                   = deferred_store(i, p.op_extra.op, info.value);
+            const auto [lv, value]                   = deferred_store(i, p.op_extra.op, info.value, info.last_use != 0);
             llvm::Value*                       count = cast(must_of(info.count), 64, false);
             llvm::SmallVector<llvm::Value*, 4> ids;
             for (const IntraTrigger& tr : ir_->intra_trigs(p.op_extra.extra)) {
@@ -509,12 +509,13 @@ void BodyEmitter::lower_inst(Index i) {
             lower_queue_delete_idx(i);
             return;
         case Inst::Tag::HandleCopyNb: {
-            const Guarded lv = place(p.binary.l, Access::Create);
+            const auto    info = ir_->extra_data<HandleCopyNbInfo>(p.op_extra.extra);
+            const Guarded lv   = place(p.op_extra.op, Access::Create);
             emit_bounds_reports(lv, /*is_write=*/true);
             assert(lv.gc_owner == nullptr && "a whole-container NBA targets a signal");
             emit_gc_container_barrier(lv);
             lv.when_valid(b_, [&](const LValue& v) {
-                fill_owned(v, p.binary.r, i, [&](const LogLeaf& leaf) { return log_append(leaf); });
+                fill_owned(v, info.src, info.last_use != 0, i, [&](const LogLeaf& leaf) { return log_append(leaf); });
             });
             return;
         }

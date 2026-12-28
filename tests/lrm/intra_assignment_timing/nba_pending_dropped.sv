@@ -21,7 +21,8 @@ module top;
     s <= @never_fires "no";
     q <= repeat (2) @never_fires r;
     begin
-      event alias_of = both_a;
+      event alias_of;
+      alias_of = both_a;
       alias_of = both_b;
       s <= @alias_of "other";
     end

@@ -2288,10 +2288,22 @@ private:
     // (in_lvalue_domain).
     void assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when = {});
     // The update of `lv` that `t` releases: `value` is a scalar or a string, or the place of a
-    // container, sampled now (LRM 9.4.5).
-    void defer_write(ir::Place lv, ir::Index value, const IntraNbTiming& t, hir::Builder& b, ir::SourceLoc l);
-    // Writes a copy of the queue, dynamic array or associative array at `src` to `dst`.
-    void copy_container(ir::Place dst, ir::Place src, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
+    // container, sampled now (LRM 9.4.5). With `last_use`, that place is a temporary with no
+    // further use, whose elements the update may take.
+    void defer_write(ir::Place            lv,
+                     ir::Index            value,
+                     const IntraNbTiming& t,
+                     hir::Builder&        b,
+                     ir::SourceLoc        l,
+                     bool                 last_use = false);
+    // Writes a copy of the queue, dynamic array or associative array at `src` to `dst`. With
+    // `last_use`, `src` is such a temporary, and `when` is nonblocking.
+    void copy_container(ir::Place     dst,
+                        ir::Place     src,
+                        hir::Builder& b,
+                        ir::SourceLoc l,
+                        WriteWhen     when,
+                        bool          last_use = false);
 
     static bool struct_has_field_defaults(const slang::ast::Type& t);
 
@@ -2306,18 +2318,6 @@ private:
     void emit_field_defaults(ir::Place lv, const slang::ast::Type& sv_type, hir::Builder& b, ir::SourceLoc l);
 
     void emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str, hir::Builder& b, ir::SourceLoc l);
-
-    ir::Index lower_value(const Expression& expr, hir::Builder& b);
-
-    ir::Index lower_byte_array(const slang::ast::StringLiteral& literal, ir::Ref type, hir::Builder& b);
-
-    ir::Index lower_pattern_value(const Expression& expr, hir::Builder& b);
-
-    ir::Index lower_container_value(const Expression& expr, hir::Builder& b);
-
-    ir::Place hold_value(ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
-
-    void store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
 
     // Storage for a hidden compiler temporary: a loop counter, a once-evaluated
     // bound, an iteration flag. Nothing in the source names one and nothing
@@ -2348,36 +2348,48 @@ private:
         }
     };
 
-    // While sample_value builds a value in `builder`: the variable to clear if a
-    // concatenation in it is not copied (fill_from_concat).
-    struct SkipFlag {
-        const hir::Builder* builder;
-        TempCell            cell;
+    // The condition under which a value is written: every unpacked array concatenation that
+    // went into it has as many elements as its fixed-size array (fill_from_concat). Empty where
+    // none can have another number.
+    using Fits = std::optional<ir::Index>;
+
+    // A value, or the place that holds one, and the condition under which it is written.
+    template<typename T>
+    struct Checked {
+        T    value;
+        Fits fits;
     };
-    std::optional<SkipFlag> skip_flag_;
 
-    ir::Place sample_value(const Expression&        rhs,
-                           ir::Ref                  type,
-                           hir::Builder&            b,
-                           ir::SourceLoc            l,
-                           std::optional<TempCell>* fits = nullptr);
-
-    ir::Index lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when, bool value_used);
-
-    // Where lower_value records, for the write it is lowering a value for, whether every
-    // concatenation in the value has as many elements as its fixed-size array
-    // (fill_from_concat). Empty where no concatenation can have another number.
-    std::optional<ir::Index>* sizes_fit_ = nullptr;
+    Fits both_fit(Fits a, Fits c, hir::Builder& b, ir::SourceLoc l);
 
     // Runs `write` where `fits` holds, or always if it is empty.
     template<typename Write>
-    void emit_where_sizes_fit(std::optional<ir::Index> fits, hir::Builder& b, ir::SourceLoc l, Write write) {
+    void emit_where_fits(Fits fits, hir::Builder& b, ir::SourceLoc l, Write write) {
         if (fits) {
             emit_when(*fits, b, l, write);
         } else {
             write();
         }
     }
+
+    Checked<ir::Index> lower_value(const Expression& expr, hir::Builder& b);
+
+    ir::Index lower_byte_array(const slang::ast::StringLiteral& literal, ir::Ref type, hir::Builder& b);
+
+    Checked<ir::Index> lower_pattern_value(const Expression& expr, hir::Builder& b);
+
+    ir::Index lower_container_value(const Expression& expr, hir::Builder& b);
+
+    ir::Place hold_value(ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
+
+    void store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
+
+    Checked<ir::Place> sample_value(const Expression& rhs, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
+
+    Checked<ir::Index> lower_whole_assign(const AssignmentExpression& a,
+                                          hir::Builder&               b,
+                                          WriteWhen                   when,
+                                          bool                        value_used);
 
     ir::Operand lower_blocking_intra(const AssignmentExpression& a, hir::Builder& b);
 
@@ -2387,7 +2399,9 @@ private:
 
     void emit_temp_store(ir::Place temp, ir::Ref type, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
 
-    void emit_agg_store(ir::Place         lhs,
+    // Returns the condition under which `lhs` took the value of `rhs`, which a caller that goes
+    // on to read `lhs`, a temporary, tests.
+    Fits emit_agg_store(ir::Place         lhs,
                         ir::Ref           type,
                         const Expression& rhs,
                         hir::Builder&     b,
@@ -2398,14 +2412,14 @@ private:
 
     bool conditions_may_be_ambiguous(std::span<const ConditionalExpression::Condition> conds);
 
-    void emit_agg_conditional(ir::Place                    lhs,
+    Fits emit_agg_conditional(ir::Place                    lhs,
                               ir::Ref                      type,
                               const ConditionalExpression& c,
                               hir::Builder&                b,
                               ir::SourceLoc                l,
                               WriteWhen                    when);
 
-    void emit_agg_cond_ambiguous(ir::Place                    lhs,
+    Fits emit_agg_cond_ambiguous(ir::Place                    lhs,
                                  ir::Ref                      type,
                                  const slang::ast::Type&      sv_type,
                                  const ConditionalExpression& c,

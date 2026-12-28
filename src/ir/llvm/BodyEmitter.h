@@ -48,6 +48,7 @@ public:
                            llvm::function_ref<llvm::Value*(const LogLeaf&)> make);
     llvm::Value* fill_owned(const LValue&                                    lv,
                             Index                                            value,
+                            bool                                             last_use,
                             Index                                            at,
                             llvm::function_ref<llvm::Value*(const LogLeaf&)> make);
     // How the readers of the signal a record writes learn of its update.
@@ -1213,16 +1214,17 @@ private:
 
     llvm::Value* agg_arg_ptr(const Guarded& lv, Ref type, ArgDir dir);
 
-    // What a deferred write samples (LRM 9.4.5): the planes of a scalar, or else the string or
-    // container it copies.
-    struct DeferredValue {
-        Plane planes{};
-        Index owned = kNoIndex;
-        Index at    = kNoIndex; // the store
+    // A string or container that a deferred write copies.
+    struct OwnedValue {
+        Index value;    // the string, or the place of the container
+        bool  last_use; // the record may take what the place holds (HandleCopyNbInfo)
+        Index at;       // the store
     };
+    // What a deferred write samples (LRM 9.4.5): the planes of a scalar, or else a value it owns.
+    using DeferredValue = std::variant<Plane, OwnedValue>;
 
     // The target of the deferred store `i`, and the value it samples.
-    std::pair<Guarded, DeferredValue> deferred_store(Index i, Index target, Index value);
+    std::pair<Guarded, DeferredValue> deferred_store(Index i, Index target, Index value, bool last_use);
     llvm::Value* wait_record(const LValue& lv, const DeferredValue& value, uint32_t events, const NbaHold& hold);
 
     void store_nb_after(const LValue& lv, const DeferredValue& value, llvm::Value* ticks, const NbaHold& hold);

@@ -99,7 +99,7 @@ void Lowerer::fill_from_stream(ir::Place               lv,
         if (cls == StorageClass::String) {
             assign_place(lv, b.load(temp, l), b, l, when);
         } else {
-            copy_container(lv, temp, b, l, when);
+            copy_container(lv, temp, b, l, when, /*last_use=*/true);
         }
         return;
     }

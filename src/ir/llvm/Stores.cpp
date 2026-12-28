@@ -807,9 +807,11 @@ llvm::Value* BodyEmitter::fill_bits(const LValue&                               
 
 // A record of the write of the string or container `value` to `lv`, in the room that `make`
 // returns. It owns a copy (LRM 4.9.4: sampled now, updated later), which its commit moves. A
-// container value is its place. `at` is the store.
+// container value is its place, which with `last_use` is a temporary with no further use, so the
+// record takes what it holds where that is what a copy would give. `at` is the store.
 llvm::Value* BodyEmitter::fill_owned(const LValue&                                    lv,
                                      Index                                            value,
+                                     bool                                             last_use,
                                      Index                                            at,
                                      llvm::function_ref<llvm::Value*(const LogLeaf&)> make) {
     const bool    string = lv.is_string;
@@ -828,6 +830,10 @@ llvm::Value* BodyEmitter::fill_owned(const LValue&                              
     const Guarded      src  = place(value, Access::Read);
     llvm::Value* const from = container_ptr(src, lv.type, HandleUse::Read);
     b_.CreateMemSet(staged, b_.getInt8(0), b_.getInt64(storage_.extent(lv.type).bytes), llvm::MaybeAlign{ 1 });
+    if (last_use && assignment_keeps_value(lv.type, src.type)) {
+        move_value(lv.type, staged, from);
+        return rec;
+    }
     emit_container_assign(staged,
                           from,
                           lv.type,
@@ -1019,7 +1025,10 @@ llvm::Value* BodyEmitter::agg_arg_ptr(const Guarded& g, Ref type, ArgDir dir) {
     return dir == ArgDir::In ? agg_read_ptr(g, type) : agg_place_ptr(g, type);
 }
 
-std::pair<Guarded, BodyEmitter::DeferredValue> BodyEmitter::deferred_store(Index i, Index target, Index value) {
+std::pair<Guarded, BodyEmitter::DeferredValue> BodyEmitter::deferred_store(Index i,
+                                                                           Index target,
+                                                                           Index value,
+                                                                           bool  last_use) {
     const Guarded lv = place(target, Access::Create);
     emit_bounds_reports(lv, /*is_write=*/true);
     assert(lv.gc_owner == nullptr && "a deferred store targets a signal");
@@ -1029,12 +1038,12 @@ std::pair<Guarded, BodyEmitter::DeferredValue> BodyEmitter::deferred_store(Index
         emit_gc_container_barrier(lv);
     }
     if (container || lv.is_string) {
-        return { lv, { .owned = value, .at = i } };
+        return { lv, OwnedValue{ .value = value, .last_use = last_use, .at = i } };
     }
     emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
     const Plane rhs = value_of(value);
     emit_encoding_check(rhs, type_of(value).four_state, i);
-    return { lv, { .planes = rhs, .at = i } };
+    return { lv, rhs };
 }
 
 // A record of the update that waits for up to `events` events.
@@ -1042,10 +1051,11 @@ llvm::Value* BodyEmitter::wait_record(const LValue&        lv,
                                       const DeferredValue& value,
                                       uint32_t             events,
                                       const NbaHold&       hold) {
-    if (value.owned == kNoIndex) {
-        return wait_bits(lv, value.planes, events, hold);
+    if (const Plane* planes = std::get_if<Plane>(&value)) {
+        return wait_bits(lv, *planes, events, hold);
     }
-    return fill_owned(lv, value.owned, value.at, [&](const LogLeaf& leaf) {
+    const OwnedValue& owned = std::get<OwnedValue>(value);
+    return fill_owned(lv, owned.value, owned.last_use, owned.at, [&](const LogLeaf& leaf) {
         return b_.CreateCall(RUNTIME_FN(rt_nba_wait), { b_.getInt32(log_rec_size(leaf)), b_.getInt32(events) });
     });
 }
@@ -1057,8 +1067,8 @@ void BodyEmitter::store_nb_after(const LValue&        lv,
                                  llvm::Value*         ticks,
                                  const NbaHold&       hold) {
     llvm::Value* rec = wait_record(lv, value, 0, hold);
-    if (value.owned == kNoIndex) {
-        emit_trace_nba(rec, trace_nba_of(lv, value.planes, hold.force != NbaHold::no_hold), RT_TRACE_NBA_TIMER, ticks);
+    if (const Plane* planes = std::get_if<Plane>(&value)) {
+        emit_trace_nba(rec, trace_nba_of(lv, *planes, hold.force != NbaHold::no_hold), RT_TRACE_NBA_TIMER, ticks);
     }
     b_.CreateCall(RUNTIME_FN(rt_nba_after), { wheel_, rec, ticks });
 }
@@ -1072,8 +1082,8 @@ void BodyEmitter::store_nb_on(const LValue&                lv,
                               const NbaHold&               hold) {
     const auto   n   = static_cast<uint32_t>(trig_ids.size());
     llvm::Value* rec = wait_record(lv, value, n, hold);
-    if (value.owned == kNoIndex) {
-        emit_trace_nba(rec, trace_nba_of(lv, value.planes, hold.force != NbaHold::no_hold), RT_TRACE_NBA_EVENT);
+    if (const Plane* planes = std::get_if<Plane>(&value)) {
+        emit_trace_nba(rec, trace_nba_of(lv, *planes, hold.force != NbaHold::no_hold), RT_TRACE_NBA_EVENT);
         emit_trace_nba_events(rec, count, traced);
     }
     if (n == 1) {
