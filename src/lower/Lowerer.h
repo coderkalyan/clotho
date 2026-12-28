@@ -2041,10 +2041,10 @@ private:
         std::vector<const slang::ast::ConstraintBlockSymbol*> blocks;
     };
     // A solve of a class's constraints as emitted: whether it succeeded, and for each of
-    // ClassRand::props, the number of its variable of the model if a constraint reads it.
+    // ClassRand::props, whether a constraint names it.
     struct ConstraintSolve {
-        ir::Index                            ok{};
-        std::vector<std::optional<uint32_t>> variables;
+        ir::Index         ok{};
+        std::vector<bool> named;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
     // Calls `emit` with the 2-state value of `v` in a region that runs where `v` has no x or z

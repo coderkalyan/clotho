@@ -1293,8 +1293,9 @@ struct rt_crv_model {
 // rt_crv_solve and rt_crv_result. A variable of a part has a value (rt_crv_put), stands
 // for a random variable (rt_crv_ref) or, with neither, is an evaluation error.
 //
-// rt_crv_ref: `object`, `key` and `element` identify the random variable; the parts that
-// name one share it. The first one says whether it is chosen (`active`) or has `value`.
+// rt_crv_ref: `object`, `key` and `element` identify the random variable, a scalar being
+// element 0; the variables that name one share it. The first one says whether it is chosen
+// (`active`) or has `value`.
 //
 // rt_crv_part: `iteration` counts the parts of the current run of its `foreach`, for reports.
 //
@@ -1303,14 +1304,15 @@ struct rt_crv_model {
 //
 // `session` is that of the randomize() call, or 0; in one, the values are kept for each of
 // its objects. rt_crv_solve returns 1 if solved; 0 leaves no values and reports an invalid
-// constraint. rt_crv_result: the value of a variable of the first part.
+// constraint. rt_crv_result: 1 and the value in `value` if the solve had the random
+// variable, else 0.
 void     rt_crv_begin(void);
 void     rt_crv_put(uint32_t variable, uint64_t value);
 void rt_crv_ref(uint32_t variable, uint64_t object, uint32_t key, uint64_t element, uint32_t active, uint64_t value);
 void     rt_crv_part(const struct rt_crv_model* model, uint64_t iteration);
 uint64_t rt_crv_holds(const struct rt_crv_model* model);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
-uint64_t rt_crv_result(uint64_t session, uint32_t variable);
+uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint64_t* value);
 
 // -- randomize() sessions (LRM 18.5.8, Randomize.cpp) --
 //

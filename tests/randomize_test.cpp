@@ -909,7 +909,9 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
             "  class N; rand int v; endclass\n"
             "  class C;\n"
             "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r;\n"
-            "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str; rand bit signed [3:0] sg; int sv; int unsigned us; logic [3:0] la[2]; logic [3:0] lq[$]; real rv;\n"
+            "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str; rand "
+            "bit signed [3:0] sg; int sv; int unsigned us; logic [3:0] la[2]; logic [3:0] lq[$]; real rv;\n"
+            "    static rand bit [3:0] sa[2]; rand N hs[2];\n"
             "    constraint k { ") +
           std::string(item) +
           " }\n    function bit f(); return 1; endfunction\n  endclass\n"
@@ -917,7 +919,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
         CAPTURE(item);
         const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, message);
         CHECK(d.code == code);
-        CHECK(d.rendered.find(":6:") != std::string::npos);
+        CHECK(d.rendered.find(":7:") != std::string::npos);
     };
     refused("soft x == 1;", "soft constraints are not supported", "E0405");
     refused("x dist {1 := 1, 2 := 2};", "dist constraints are not supported", "E0405");
@@ -956,7 +958,6 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("y inside {[0 : (x inside {[4 +/- 1]})]};", "a tolerance range in a constraint is not supported", "E0405");
     refused(
       "if (x == 1) x inside {[4 +/- 1]}; else y == 2;", "a tolerance range in a constraint is not supported", "E0405");
-    refused("foreach (a[i]) a[i] < 4;", "a random array in a constraint is not supported", "E0412");
     refused("foreach (st[i]) soft x == 1;", "soft constraints are not supported", "E0405");
     refused("unique { x, y };", "unique constraints are not supported", "E0405");
     refused("x == (y ** 2);", "** in a constraint is not supported", "E0406");
@@ -970,9 +971,20 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("r < 3;", "a randc variable in a constraint is not supported", "E0410");
     refused("s < 3;", "a static rand variable in a constraint is not supported", "E0411");
     refused("h.v == x;", "a constraint that reads a rand variable through a handle is not supported", "E0409");
-    refused("a[0] == 1;", "a random array in a constraint is not supported", "E0412");
+    refused("a == a;", "a whole random array in a constraint is not supported", "E0412");
     refused("x == a[y];", "a random index in a constraint is not supported", "E0412");
+    refused("a[y] == 1;", "a random index in a constraint is not supported", "E0412");
+    refused("foreach (st[i]) a[y] > i;", "a random index in a constraint is not supported", "E0412");
     refused("x[y] == 1;", "a random index in a constraint is not supported", "E0412");
+    refused("x inside {a};", "inside over an array, queue or string is not supported in a constraint", "E0405");
+    refused("a.sum() == 4'd1;", "a function call in a constraint is not supported", "E0407");
+    refused("unique {a};", "unique constraints are not supported", "E0405");
+    refused("sa[0] == x;", "a static rand variable in a constraint is not supported", "E0411");
+    refused("foreach (sa[i]) x != i;", "a static rand variable in a constraint is not supported", "E0411");
+    refused("hs[0] == null;", "a rand variable of another object in a constraint is not supported", "E0409");
+    refused("foreach (hs[i]) x != i;", "a rand variable of another object in a constraint is not supported", "E0409");
+    refused(
+      "foreach (hs[i]) hs[i].v < 4;", "a rand variable of another object in a constraint is not supported", "E0409");
     refused("w == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
     {
         const LowerResult r = lower_text(R"(module m;
@@ -981,6 +993,17 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
 endmodule
 )");
         CHECK(r.diagnostic_text().find("'string' type is not valid in a constraint expression") != std::string::npos);
+    }
+
+    {
+        const LowerResult r = lower_text(R"(module m;
+  class C; randc bit [1:0] ca[2]; constraint k { foreach (ca[i]) ca[i] < 2; } endclass
+  initial begin automatic C c = new(); end
+endmodule
+)");
+        const Diagnostic& d =
+          clotho::test::check_error(r, ErrorReason::Unsupported, "randc is supported on an integral property only");
+        CHECK(d.code == "E0220");
     }
 
     CHECK(reject(R"(

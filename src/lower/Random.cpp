@@ -2226,7 +2226,8 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // Solve, in a design with constraints: in this object's turn of a session, or here if
     // the call has no session of its own to drive. A call that cannot satisfy the
     // constraints ends, with nothing stored and no post_randomize (LRM 18.6.3).
-    std::vector<std::optional<uint32_t>> solved(rd.props.size());
+    // Whether a constraint names each variable, so that its value may come from a solve.
+    std::vector<bool> named(rd.props.size());
     if (design_solves()) {
         if (!rd.blocks.empty()) {
             const ir::Index in_turn = step_is(hir::Inst::Tag::Eq, kRandStepSolve);
@@ -2240,13 +2241,53 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 ConstraintSolve solve = emit_constraint_solve(
                   clt, rd, *block, class_ref, session(), [&](const RandProp& p) { return active(p, random); }, b);
                 swap_call_rng();
-                solved = std::move(solve.variables);
+                named = std::move(solve.named);
                 when(b.binary(hir::Inst::Tag::Eq, solve.ok, word(0), l),
                      [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
             });
         }
         when(step_is(hir::Inst::Tag::Eq, kRandStepSolve), one_result);
     }
+
+    // A variable that a constraint names takes, element by element, the value of the solve
+    // where that had the element, and else is drawn like any other (LRM 18.4).
+    const auto assign_named = [&](const RandProp& p) {
+        const ir::Place value = rand_places(p, rd, *block, class_ref, b, l).value;
+        const RandShape shape = rand_shape(p.sym->getType());
+        const ir::Ref   type  = lower_type(*shape.leaf);
+        const RandDraw  draw  = [&] { return b.obj_random(rng(), l); };
+        const auto      one   = [&](ir::Place element, ir::Index number) {
+            const TempCell                   cell = make_temp_cell(u64, "crv_value");
+            const std::array<ir::Operand, 5> args{ session(), self, key(p), number, cell.lv(b, l) };
+            const ir::Index                  found = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
+            b.open_region();
+            b.assign(element, b.convert(b.load(cell.lv(b, l), l), type, false, l), l);
+            const ir::ExtraSlice solved = b.close_region();
+            b.open_region();
+            emit_rand_value(element, *shape.leaf, draw, b, l);
+            const ir::ExtraSlice drawn = b.close_region();
+            b.cond(is_nonzero(found), solved, drawn, l);
+        };
+        if (shape.dims.empty()) {
+            one(value, word(0));
+            return;
+        }
+        // A loop, so that the code does not grow with the number of elements. It draws in
+        // the order of for_each_rand_element.
+        const TempCell next = make_temp_cell(u64, "crv_element");
+        const auto     k    = [&] { return b.load(next.lv(b, l), l); };
+        b.assign(next.lv(b, l), word(0), l);
+        b.open_region();
+        const ir::Index      more = b.binary(hir::Inst::Tag::ULt, k(), word(shape.count), l);
+        const ir::ExtraSlice cond = b.close_region();
+        b.open_region();
+        one(rand_element(value, shape, k(), b, l), k());
+        const ir::ExtraSlice body = b.close_region();
+        b.open_region();
+        b.assign(next.lv(b, l), b.binary(hir::Inst::Tag::Add, k(), word(1), l), l);
+        const ir::ExtraSlice step = b.close_region();
+        b.loop(cond, more, body, step, /*bottom_test=*/false, l);
+    };
 
     // Assign: the values of the active variables, from the solve or drawn.
     const auto assign_step = [&] {
@@ -2260,13 +2301,10 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
         }
         swap_call_rng();
         for (const auto& [p, on] : chosen) {
-            const std::optional<uint32_t> variable = solved[static_cast<size_t>(p - rd.props.data())];
+            const bool solvable = named[static_cast<size_t>(p - rd.props.data())];
             when(is_nonzero(on), [&, p = p] {
-                if (variable) {
-                    const std::array<ir::Operand, 2> args{ session(), word(*variable) };
-                    const ir::Index                  value = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
-                    const ir::Place                  place = rand_places(*p, rd, *block, class_ref, b, l).value;
-                    b.assign(place, b.convert(value, lower_type(p->sym->getType()), false, l), l);
+                if (solvable) {
+                    assign_named(*p);
                     return;
                 }
                 if (p->fields) {
