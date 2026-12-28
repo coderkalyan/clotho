@@ -1102,6 +1102,11 @@ refused "random_variables_and_randomize/rand_mode_array" TODO: Inline constraint
 refused "random_variables_and_randomize/rand_mode_element_in_constraint" TODO: rand_mode() on a subelement, and TODO: Inline constraints
 refused "random_variables_and_randomize/rand_mode_struct" #182 `rand` property of an unsupported type, and TODO: Inline constraints, and TODO: rand_mode() on a subelement
 refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: Constraint solver and the random-variable model
+refused "constraint_arrays/contained_objects" TODO: Random variables in constraints
+refused "constraint_arrays/nonrand_handle_array" TODO: Random variables in constraints
+refused "constraint_arrays/same_object_twice" TODO: Random variables in constraints
+refused "constraint_arrays/inline_loop" TODO: Inline constraints
+refused "constraint_arrays/randomize_nonrand_array" TODO: randomize(x) naming a non-rand property
 refused "constraint_blocks/foreach_state_guard" TODO: Random variables in constraints
 refused "constraint_blocks/foreach_state_of_handles" TODO: Random variables in constraints
 refused "constraint_blocks/inside_array" TODO: Constraint blocks
