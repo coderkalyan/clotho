@@ -6782,6 +6782,21 @@ private:
 
     ir::Place rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
+    // An element of a random variable: its place, and its number as rand_element counts them.
+    struct RandElement {
+        ir::Place place;
+        ir::Index number;
+    };
+
+    // The element of `lv` that `indexes` select, one for each dimension, outermost first. The
+    // number is that of the element only where each index is in range: a read of the place
+    // then succeeds.
+    RandElement rand_element_at(ir::Place                  lv,
+                                const RandShape&           shape,
+                                std::span<const ir::Index> indexes,
+                                hir::Builder&              b,
+                                ir::SourceLoc              l);
+
     // Call `act` with element `k` of `lv` if it is an element of the variable: each one of a fixed array, and
     // of a dynamic array or queue those it holds now. A hook may remove the element a handle path leads to
     // (LRM 18.6.2): then `act` is not called and that path is not reached.

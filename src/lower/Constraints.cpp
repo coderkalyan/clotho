@@ -1264,22 +1264,15 @@ private:
     // read of an element ends the attempt where an index is unknown or out of range (LRM
     // 18.5.12).
     void name(const RandomRef& ref, uint32_t variable, ir::SourceLoc l) {
-        const ir::Ref u64 = l_.make_int_type(64, false);
         attempt(l, [&] {
-            ir::Place place = naming_.place(ref.prop);
-            ir::Index at    = word(0, l);
+            std::vector<ir::Index> indexes;
+            indexes.reserve(ref.selects.size());
             for (const slang::ast::ElementSelectExpression* s : ref.selects) {
-                const slang::ast::Type&    array = s->value().type->getCanonicalType();
-                const slang::ConstantRange range = array.getFixedRange();
-                const ir::Index            index = l_.lower_index(s->selector(), out_);
-                place                            = out_.elem_select(place, index, l_.lower_type(array), l);
-                // In range here or the element is not read, so 64 bits hold the index.
-                const ir::Index low    = word(static_cast<uint64_t>(static_cast<int64_t>(range.lower())), l);
-                const ir::Index offset = out_.binary(hir::Inst::Tag::Sub, out_.convert(index, u64, true, l), low, l);
-                at                     = out_.binary(
-                  hir::Inst::Tag::Add, out_.binary(hir::Inst::Tag::Mul, at, word(range.width(), l), l), offset, l);
+                indexes.push_back(l_.lower_index(s->selector(), out_));
             }
-            naming_.name(ref.prop, variable, at, out_.load(place, l));
+            const Lowerer::RandElement element = l_.rand_element_at(
+              naming_.place(ref.prop), Lowerer::rand_shape(props_[ref.prop].sym->getType()), indexes, out_, l);
+            naming_.name(ref.prop, variable, element.number, out_.load(element.place, l));
         });
     }
 

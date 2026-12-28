@@ -2405,6 +2405,29 @@ ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, ir::Index 
     return lv;
 }
 
+Lowerer::RandElement Lowerer::rand_element_at(ir::Place                  lv,
+                                              const RandShape&           shape,
+                                              std::span<const ir::Index> indexes,
+                                              hir::Builder&              b,
+                                              ir::SourceLoc              l) {
+    assert(indexes.size() == shape.dims.size() && "an index for each dimension");
+    const ir::Ref u64    = make_int_type(64, false);
+    const auto    word   = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    ir::Index     number = word(0);
+    for (size_t k = 0; k < indexes.size(); ++k) {
+        // A dynamic array or queue is the only dimension, and counts from index 0.
+        const std::optional<slang::ConstantRange>& range = shape.dims[k].range;
+        const int64_t                              lower = range ? range->lower() : 0;
+        lv = b.elem_select(lv, indexes[k], lower_type(*shape.dims[k].array), l);
+        // In range here or the element is not read, so 64 bits hold the index.
+        const ir::Index offset =
+          b.binary(hir::Inst::Tag::Sub, b.convert(indexes[k], u64, true, l), word(static_cast<uint64_t>(lower)), l);
+        number = b.binary(
+          hir::Inst::Tag::Add, b.binary(hir::Inst::Tag::Mul, number, word(range ? range->width() : 0), l), offset, l);
+    }
+    return { lv, number };
+}
+
 void Lowerer::emit_rand_element_if(ir::Place        lv,
                                    const RandShape& shape,
                                    ir::Index        k,
