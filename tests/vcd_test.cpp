@@ -663,39 +663,35 @@ TEST_CASE("vcd: $dumplimit cuts the dump at the first write that would pass the 
     // LRM 21.7.1.5: when the file reaches the limit, dumping stops and a comment records it.
     // Each write is checked, so the file never exceeds the limit, and it ends on a whole line.
     // Once cut, nothing resumes it: the trailing $dumpon / $dumpall add nothing.
-    const std::string_view note         = "$comment Dump file limit (300 bytes) reached. $end\n";
-    const std::string      capped_src   = R"(
-        module top;
-          reg [7:0] a = 0;
-          always #5 a = a + 1;
-          initial begin
-            $dumpfile("OUT.vcd");
-            $dumplimit(300);
-            $dumpvars;
-            #500 $dumpon;
-            #5 $dumpall;
-            #5 $finish;
-          end
-        endmodule
-    )";
-    const std::string uncapped_src = R"(
-        module top;
-          reg [7:0] a = 0;
-          always #5 a = a + 1;
-          initial begin
-            $dumpfile("OUT.vcd");
-            $dumpvars;
-            #500 $dumpon;
-            #5 $dumpall;
-            #5 $finish;
-          end
-        endmodule
-    )";
-    const std::string capped   = run_vcd(capped_src);
-    const std::string uncapped = run_vcd(uncapped_src);
+    const auto design = [](const std::string& limit) {
+        return R"(
+            module top;
+              reg [7:0] a = 0;
+              always #5 a = a + 1;
+              initial begin
+                $dumpfile("OUT.vcd");
+                )" +
+               limit +
+               R"(
+                $dumpvars;
+                #500 $dumpon;
+                #5 $dumpall;
+                #5 $finish;
+              end
+            endmodule
+        )";
+    };
+    const std::string uncapped = run_vcd(design(""));
+    // The header holds the temporary file's path, whose length depends on the platform, so
+    // the limit is set past the header: the cut then falls among the value changes.
+    const auto defs = uncapped.find("$enddefinitions");
+    REQUIRE(defs != std::string::npos);
+    const size_t      limit  = defs + 150;
+    const std::string note   = std::format("$comment Dump file limit ({} bytes) reached. $end\n", limit);
+    const std::string capped = run_vcd(design(std::format("$dumplimit({});", limit)));
 
     REQUIRE(capped.ends_with(note));
-    REQUIRE(capped.size() <= 300);
+    REQUIRE(capped.size() <= limit);
     const std::string kept = capped.substr(0, capped.size() - note.size());
     // Strip $version before comparing: the two runs write to different temp paths.
     const auto after_version = [](const std::string& vcd) {
@@ -703,13 +699,16 @@ TEST_CASE("vcd: $dumplimit cuts the dump at the first write that would pass the 
         REQUIRE(pos != std::string::npos);
         return vcd.substr(pos);
     };
-    CHECK(after_version(uncapped).starts_with(after_version(kept))); // identical content up to the cut
-    CHECK(kept.ends_with("\n"));          // no value cut short
-    CHECK(kept.size() < uncapped.size()); // and the run really was truncated
-    // The cut is as late as the limit allows: the reserved $end and comment, and at most
-    // one more line of this design (a time marker or a one-bit change, six bytes at most),
-    // would not both fit.
-    CHECK(capped.size() + 12 > 300);
+    const std::string whole = after_version(uncapped);
+    const std::string head  = after_version(kept);
+    REQUIRE(whole.starts_with(head));    // identical content up to the cut
+    REQUIRE(whole.size() > head.size()); // and the run really was truncated
+    CHECK(head.ends_with("\n"));         // no value cut short
+    CHECK(changes_of(kept).find("#5\n") != std::string::npos);
+    // The cut is as late as the limit allows: the next line, with the 5 bytes reserved for
+    // an open section's $end and the comment, would not fit.
+    const size_t next = whole.find('\n', head.size()) + 1 - head.size();
+    CHECK(capped.size() + next + 5 > limit);
 }
 
 TEST_CASE("vcd: $dumplimit does not write a value that does not fit whole") {
@@ -773,9 +772,8 @@ std::string run_default_name(const std::string& source) {
         std::fclose(null);
     }
 
-    std::ifstream     in(dir / "dump.vcd");
     std::stringstream ss;
-    ss << in.rdbuf();
+    ss << std::ifstream(dir / "dump.vcd").rdbuf(); // closed here: Windows cannot remove an open file
     std::filesystem::current_path(before);
     std::filesystem::remove_all(dir);
     return ss.str();
