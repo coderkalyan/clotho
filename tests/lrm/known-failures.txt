@@ -1918,3 +1918,4 @@ bug "inline_constraints/unlisted_foreach" TODO: Random variables in constraints:
 bug "inline_constraints/unlisted_element" TODO: Random variables in constraints: an element of a queue of the object, read through a name of the caller's, stops the run
 bug "inline_constraints/unlisted_randc" TODO: Random variables in constraints: a randc variable of the object, read through a name of the caller's, stops the run
 refused "inline_constraints/caller_wide_variable" TODO: Random variables in constraints: a variable wider than 64 bits
+refused "inline_constraints/loop_receiver_member" #1279

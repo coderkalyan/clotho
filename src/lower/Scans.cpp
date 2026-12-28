@@ -1887,17 +1887,21 @@ void SensitivityCollector::handle(const CallExpression& c) {
         arg->visit(*this);
     }
     if (c.isSystemCall()) {
-        // An array method's `with` clause (LRM 7.12) and the inline block of a randomize
-        // call (18.7) are read by the call. An iterator is no signal, so it adds nothing.
-        const auto& extra   = std::get<1>(c.subroutine).extraInfo;
-        const auto* info    = std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&extra);
-        const bool  outer   = in_inner_expression;
-        in_inner_expression = true;
+        // An array method's `with` clause (LRM 7.12) is read by the call. Its iterator is
+        // no signal, so it adds nothing.
+        const bool outer = in_inner_expression;
         if (const Expression* clause = std::get<1>(c.subroutine).getIteratorInfo().first) {
+            in_inner_expression = true;
             clause->visit(*this);
         }
+        // What the inline block of a randomize call reads through a handle (18.7) is read
+        // as by a statement, also where the call is in a clause or an initializer: a park
+        // that cannot evaluate a handle is an error, and no wait is left out.
+        const auto* info =
+          std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&std::get<1>(c.subroutine).extraInfo);
         if (info != nullptr && info->inlineConstraints != nullptr) {
             inline_objects.emplace(info->objectVar, inline_call_receiver(c));
+            in_inner_expression = false;
             info->inlineConstraints->visit(*this);
         }
         in_inner_expression = outer;
