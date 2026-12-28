@@ -5897,6 +5897,21 @@ private:
 
     StreamGrowth stream_growth(const slang::ast::Type& t);
 
+    // Takes `count` elements of `width` bits off a buffer, and returns the position of the first.
+    ir::Index take_stream_elements(const StreamCursor& cursor,
+                                   ir::Index           count,
+                                   uint64_t            width,
+                                   hir::Builder&       b,
+                                   ir::SourceLoc       l);
+
+    // Appends the element at `element` to the queue `queue` of type `ty`.
+    void push_stream_element(ir::Place     queue,
+                             ir::Ref       ty,
+                             ir::Place     element,
+                             ir::Ref       element_ty,
+                             hir::Builder& b,
+                             ir::SourceLoc l);
+
     ir::Index next_stream_bits(StreamSource& src, uint32_t width, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
 
     void fill_elements(ir::Place     array,
@@ -6006,6 +6021,14 @@ private:
     void store_stream_item(StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
 
     void store_stream_range(StreamItem&   item,
+                            ir::Place     lv,
+                            ir::Ref       ty,
+                            StreamSource& src,
+                            hir::Builder& b,
+                            ir::SourceLoc l,
+                            WriteWhen     when);
+
+    void write_stream_range(StreamItem&   item,
                             ir::Place     lv,
                             ir::Ref       ty,
                             StreamSource& src,

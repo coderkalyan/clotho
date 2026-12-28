@@ -321,6 +321,11 @@ Lowerer::StreamOperand Lowerer::stream_operand(const Expression& e, hir::Builder
     if (!is_string_expr(*u) && (is_queue(*u) || is_dyn_array(*u) || is_assoc(*u) || is_agg_bitstream_operand(*u))) {
         return { .bits = lower_array_operand(*u, b), .type = u->type };
     }
+    // A packed variable is read where it is stored.
+    if (u->kind == ExpressionKind::NamedValue && u->type->isIntegral() &&
+        u->as<slang::ast::NamedValueExpression>().symbol.kind == SymbolKind::Variable) {
+        return { .bits = lower_lvalue(*u, b, Access::Read), .type = u->type };
+    }
     const ir::Index value = lower_expr(*u, b);
     if (const slang::ast::Type& ct = u->type->getCanonicalType(); ct.isUnpackedUnion()) {
         const slang::ast::Type& member = first_union_member(ct);
@@ -359,8 +364,10 @@ void Lowerer::put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type&
         for (const FieldSymbol* f : ct.as<slang::ast::UnpackedStructType>().fields) {
             put_stream_place(b.member_select(lv, f->fieldIndex, ty, l), fields[f->fieldIndex].type, f->getType(), b, l);
         }
+    } else if (ct.isIntegral()) {
+        b.stream_put_place(lv, l);
     } else {
-        b.stream_put(b.load(lv, l), l);
+        b.stream_put(b.load(lv, l), l); // a string
     }
 }
 

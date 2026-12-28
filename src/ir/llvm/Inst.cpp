@@ -1003,21 +1003,6 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::StreamFill:
             lower_stream_fill(i);
             return;
-        case Inst::Tag::StrAppendPacked: {
-            // The runtime keeps 0x00 bytes because a stream has a known bit count.
-            const ValueType t   = type_of(p.binary.r);
-            const uint32_t pb  = plane_bytes(t.width);
-            llvm::Value*    buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.append");
-            b_.CreateAlignedStore(must_of(p.binary.r), buf, llvm::Align(1));
-            const Guarded alv  = place(p.binary.l, Access::Create);
-            llvm::Value*  snap = str_chg_snapshot(alv);
-            b_.CreateCall(RUNTIME_FN(rt_string_append_packed),
-                          { lv_string_ptr(alv, StringUse::Write), buf, b_.getInt32(t.width),
-                            alloc_site_global(loc_text(i), "string") });
-            str_chg_after(alv, snap);
-            return;
-        }
-
         case Inst::Tag::Cond:
             lower_cond(i);
             return;

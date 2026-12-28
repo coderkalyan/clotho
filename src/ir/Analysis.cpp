@@ -1710,7 +1710,6 @@ struct ValueSweep {
                 case Inst::Tag::FormatP:
                 case Inst::Tag::StrFromPacked:
                 case Inst::Tag::StrToPacked:
-                case Inst::Tag::StrAppendPacked:
                 case Inst::Tag::StreamOp:
                 case Inst::Tag::StreamPut:
                 case Inst::Tag::StreamLength:

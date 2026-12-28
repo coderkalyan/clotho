@@ -171,7 +171,7 @@ Index BasicBuilder<I>::load(Place place, SourceLoc loc) {
 template<class I>
 Index BasicBuilder<I>::str_write(Tag tag, Place dst, Index value, SourceLoc loc) {
     assert((tag == Tag::StrItoa || tag == Tag::StrHextoa || tag == Tag::StrOctoa || tag == Tag::StrBintoa ||
-            tag == Tag::StrRealtoa || tag == Tag::StrAppendPacked || tag == Tag::StrAppendByte) &&
+            tag == Tag::StrRealtoa || tag == Tag::StrAppendByte) &&
            "not a string-writing tag");
     return emit({ tag, InstPayload{ .binary = { dst.i_, value } } }, loc);
 }
@@ -295,24 +295,26 @@ Index BasicBuilder<I>::stream_join(SourceLoc loc) {
 
 template<class I>
 Index BasicBuilder<I>::stream_put(Index value, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(StreamInfo{ kNoIndex, kNoIndex, kNoIndex, 0 });
+    const ExtraIndex extra = add_extra(StreamInfo{ StreamInfo::Kind::Value, kNoIndex, kNoIndex, kNoIndex, 0 });
     return emit({ Tag::StreamPut, InstPayload{ .op_extra = { value, extra } } }, loc);
 }
 
 template<class I>
 Index BasicBuilder<I>::stream_put_place(Place array, SourceLoc loc) {
-    return stream_put(array.i_, loc);
+    const ExtraIndex extra = add_extra(StreamInfo{ StreamInfo::Kind::Whole, kNoIndex, kNoIndex, kNoIndex, 0 });
+    return emit({ Tag::StreamPut, InstPayload{ .op_extra = { array.i_, extra } } }, loc);
 }
 
 template<class I>
 Index BasicBuilder<I>::stream_put_run(Place array, Index first, Index count, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(StreamInfo{ kNoIndex, first, count, 0 });
+    const ExtraIndex extra = add_extra(StreamInfo{ StreamInfo::Kind::Run, kNoIndex, first, count, 0 });
     return emit({ Tag::StreamPut, InstPayload{ .op_extra = { array.i_, extra } } }, loc);
 }
 
 template<class I>
 Index BasicBuilder<I>::stream_fill(Place array, Index pos, bool two_state, SourceLoc loc) {
-    return stream_fill_run(array, pos, kNoIndex, kNoIndex, two_state, loc);
+    const ExtraIndex extra = add_extra(StreamInfo{ StreamInfo::Kind::Whole, pos, kNoIndex, kNoIndex, two_state });
+    return emit({ Tag::StreamFill, InstPayload{ .op_extra = { array.i_, extra } } }, loc);
 }
 
 template<class I>
@@ -322,13 +324,14 @@ Index BasicBuilder<I>::stream_fill_run(Place     array,
                                        Index     count,
                                        bool      two_state,
                                        SourceLoc loc) {
-    const ExtraIndex extra = add_extra(StreamInfo{ pos, first, count, two_state });
+    const ExtraIndex extra = add_extra(StreamInfo{ StreamInfo::Kind::Run, pos, first, count, two_state });
     return emit({ Tag::StreamFill, InstPayload{ .op_extra = { array.i_, extra } } }, loc);
 }
 
 template<class I>
 Index BasicBuilder<I>::stream_fill_string(Place string, Index pos, Index count, SourceLoc loc) {
-    return stream_fill_run(string, pos, kNoIndex, count, /*two_state=*/true, loc);
+    const ExtraIndex extra = add_extra(StreamInfo{ StreamInfo::Kind::String, pos, kNoIndex, count, 1 });
+    return emit({ Tag::StreamFill, InstPayload{ .op_extra = { string.i_, extra } } }, loc);
 }
 
 template<class I>

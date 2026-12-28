@@ -48,13 +48,36 @@ ir::Index Lowerer::next_stream_bits(StreamSource& src, uint32_t width, ir::Ref t
           bits->pos == 0 ? bits->value : b.binary(T::Srl, bits->value, int_const(bits->pos, 32, b, l), l);
         return b.convert(v, ty, false, l);
     }
-    const bool      four  = src.four && module_.pool.layout(ty).domain == ir::Domain::Four;
-    const ir::Index at    = b.load(src.cursor().at.lv(b, l), l);
-    const ir::Index bits  = b.stream_get(at, make_int_type(width, four), l);
-    const ir::Index value = b.convert(bits, ty, false, l);
-    const ir::Place slot  = src.cursor().at.lv(b, l);
-    b.assign(slot, b.binary(T::Add, at, int_const(width, 64, b, l), l), l);
-    return value;
+    const bool      four = src.four && module_.pool.layout(ty).domain == ir::Domain::Four;
+    const ir::Index at   = take_stream_elements(src.cursor(), int_const(1, 64, b, l), width, b, l);
+    return b.convert(b.stream_get(at, make_int_type(width, four), l), ty, false, l);
+}
+
+ir::Index Lowerer::take_stream_elements(const StreamCursor& cursor,
+                                        ir::Index           count,
+                                        uint64_t            width,
+                                        hir::Builder&       b,
+                                        ir::SourceLoc       l) {
+    using T              = hir::Inst::Tag;
+    const ir::Index at   = b.load(cursor.at.lv(b, l), l);
+    const ir::Index bits = b.binary(T::Mul, count, int_const(width, 64, b, l), l);
+    const ir::Place slot = cursor.at.lv(b, l);
+    b.assign(slot, b.binary(T::Add, at, bits, l), l);
+    return at;
+}
+
+void Lowerer::push_stream_element(ir::Place     queue,
+                                  ir::Ref       ty,
+                                  ir::Place     element,
+                                  ir::Ref       element_ty,
+                                  hir::Builder& b,
+                                  ir::SourceLoc l) {
+    const StorageClass cls = storage_class(element_ty);
+    if (cls == StorageClass::Plane || cls == StorageClass::String) {
+        b.queue_push(queue, b.load(element, l), /*front=*/false, ty, l);
+    } else {
+        b.queue_push(queue, element, /*front=*/false, ty, l);
+    }
 }
 
 Lowerer::StreamCursor Lowerer::make_stream_cursor() {
@@ -69,12 +92,8 @@ void Lowerer::fill_elements(ir::Place     array,
                             StreamSource& src,
                             hir::Builder& b,
                             ir::SourceLoc l) {
-    using T                = hir::Inst::Tag;
-    const ir::Index at     = b.load(src.cursor().at.lv(b, l), l);
-    const ir::Index width  = int_const(module_.pool.layout(element).width, 64, b, l);
-    const ir::Place cursor = src.cursor().at.lv(b, l);
+    const ir::Index at = take_stream_elements(src.cursor(), count, module_.pool.layout(element).width, b, l);
     b.stream_fill(array, at, !src.four, l);
-    b.assign(cursor, b.binary(T::Add, at, b.binary(T::Mul, count, width, l), l), l);
 }
 
 // Fills the variable `lv` of IR type `ty`, the reverse of put_stream_place.
@@ -163,10 +182,7 @@ void Lowerer::fill_growing(ir::Place               lv,
     if (text) {
         const ir::Index empty = b.constant(string_value_ref(""), l);
         b.assign(lv, empty, l);
-        const ir::Index at     = b.load(src.cursor().at.lv(b, l), l);
-        const ir::Place cursor = src.cursor().at.lv(b, l);
-        b.stream_fill_string(lv, at, count, l);
-        b.assign(cursor, b.binary(T::Add, at, b.binary(T::Mul, count, int_const(8, 64, b, l), l), l), l);
+        b.stream_fill_string(lv, take_stream_elements(src.cursor(), count, 8, b, l), count, l);
         return;
     }
     const slang::ast::Type& et  = *t.getCanonicalType().getArrayElementType();
@@ -197,17 +213,12 @@ void Lowerer::fill_growing(ir::Place               lv,
         return;
     }
     b.container_reset(lv, l);
-    const StorageClass cls = storage_class(it.element);
+    const bool agg = storage_class(it.element) == StorageClass::Aggregate;
     emit_count_loop(count, b, l, [&](ir::Index) {
-        const ir::Place next =
-          cls == StorageClass::Aggregate ? make_canonical_agg_temp(it.element, b, l) : make_arg_temp(it.element, b, l);
+        const ir::Place next = agg ? make_canonical_agg_temp(it.element, b, l) : make_arg_temp(it.element, b, l);
         emit_default_init(next, it.element, b, l);
         fill_from_stream(next, it.element, et, src, b, l);
-        if (cls == StorageClass::Plane || cls == StorageClass::String) {
-            b.queue_push(lv, b.load(next, l), /*front=*/false, ty, l);
-        } else {
-            b.queue_push(lv, next, /*front=*/false, ty, l);
-        }
+        push_stream_element(lv, ty, next, it.element, b, l);
     });
 }
 
@@ -571,13 +582,41 @@ void Lowerer::store_stream_range(StreamItem&   item,
                                  WriteWhen     when) {
     using T = hir::Inst::Tag;
     if (const ir::Ref unbounded = without_bound(ty); unbounded != ty && item.checked) {
-        // The bound applies once the elements are written (LRM 7.10.5).
-        const ir::Place whole = make_arg_temp(unbounded, b, l);
-        b.container_copy(whole, lv, l);
-        store_stream_range(item, whole, unbounded, src, b, l, when);
-        b.container_copy(lv, whole, l);
+        // The bound applies once the elements are written (LRM 7.10.5). A range that ends within
+        // it is written in place.
+        const ir::Ref   wide  = item.first.type;
+        const uint64_t  most  = static_cast<uint64_t>(std::get<ir::Type>(module_.pool.get(ty)).left) + 1;
+        const ir::Index bound = b.convert(int_const(most, 64, b, l), wide, false, l);
+        const ir::Index end =
+          b.binary(T::Add, item.first.get(b, l), b.convert(item.count.get(b, l), wide, false, l), l);
+        const ir::Index    over  = b.binary(T::SLt, bound, end, l);
+        const StreamSource start = src;
+        emit_when(over, b, l, [&] {
+            const ir::Place whole = make_arg_temp(unbounded, b, l);
+            b.container_copy(whole, lv, l);
+            store_stream_range(item, whole, unbounded, src, b, l, when);
+            b.container_copy(lv, whole, l);
+        });
+        // A value's position is counted here, so the second form starts where the first did.
+        src = start;
+        emit_when(b.binary(T::Eq, over, int_const(0, 1, b, l), l), b, l, [&] {
+            StreamItem within = item;
+            write_stream_range(within, lv, ty, src, b, l, when);
+        });
         return;
     }
+    write_stream_range(item, lv, ty, src, b, l, when);
+}
+
+// store_stream_range for an array that takes the range as it is.
+void Lowerer::write_stream_range(StreamItem&   item,
+                                 ir::Place     lv,
+                                 ir::Ref       ty,
+                                 StreamSource& src,
+                                 hir::Builder& b,
+                                 ir::SourceLoc l,
+                                 WriteWhen     when) {
+    using T = hir::Inst::Tag;
     const ir::Type          it         = std::get<ir::Type>(module_.pool.get(ty));
     const slang::ast::Type& ct         = item.operand->type->getCanonicalType();
     const slang::ast::Type& et         = *ct.getArrayElementType();
@@ -604,15 +643,7 @@ void Lowerer::store_stream_range(StreamItem&   item,
             const bool      agg   = storage_class(it.element) == StorageClass::Aggregate;
             const ir::Place fresh = agg ? make_canonical_agg_temp(it.element, b, l) : make_arg_temp(it.element, b, l);
             emit_default_init(fresh, it.element, b, l);
-            const bool by_value =
-              storage_class(it.element) == StorageClass::Plane || storage_class(it.element) == StorageClass::String;
-            emit_count_loop(more, b, l, [&](ir::Index) {
-                if (by_value) {
-                    b.queue_push(lv, b.load(fresh, l), /*front=*/false, ty, l);
-                } else {
-                    b.queue_push(lv, fresh, /*front=*/false, ty, l);
-                }
-            });
+            emit_count_loop(more, b, l, [&](ir::Index) { push_stream_element(lv, ty, fresh, it.element, b, l); });
         });
     }
     if (item.checked && !src.trial && ct.hasFixedRange()) {
@@ -647,11 +678,9 @@ void Lowerer::store_stream_range(StreamItem&   item,
         if (it.kind != ir::Type::Kind::UnpackedArray) {
             // A queue or dynamic array takes its bits where its elements are.
             emit_when(some, b, l, [&] {
-                const ir::Index at     = b.load(src.cursor().at.lv(b, l), l);
-                const ir::Index width  = int_const(module_.pool.layout(it.element).width, 64, b, l);
-                const ir::Place cursor = src.cursor().at.lv(b, l);
+                const uint32_t  width = module_.pool.layout(it.element).width;
+                const ir::Index at    = take_stream_elements(src.cursor(), count, width, b, l);
                 b.stream_fill_run(lv, at, first(), count, !src.four, l);
-                b.assign(cursor, b.binary(T::Add, at, b.binary(T::Mul, count, width, l), l), l);
             });
             return;
         }

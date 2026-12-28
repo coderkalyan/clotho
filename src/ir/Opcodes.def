@@ -392,10 +392,6 @@ OPCODE(StreamView,            "stream_view",              OpImm,       fx::none,
 // op can also be the place of a string, with a count and no first index: it appends that many bytes
 // from the position, without the zero ones (LRM 6.16).
 OPCODE(StreamFill,            "stream_fill",              OpExtra,     fx::none,    ty::none,      StreamInfo)
-// l is the string lvalue, r the packed value. A string streaming-concatenation target (LRM
-// 11.4.14), by the same byte rule as StrFromPacked (LRM 6.16), so it agrees with a constant-folded
-// stream.
-OPCODE(StrAppendPacked,       "str_append_packed",        Binary,      fx::none,    ty::none)
 // l is the string lvalue, r a byte, appended even when zero.
 OPCODE(StrAppendByte,         "str_append_byte",          Binary,      fx::none,    ty::none)
 // LRM 6.16.9: skips '_', stops at the first other character, takes no whitespace or sign; 0 if
