@@ -92,8 +92,7 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   `rand_mode` for the called object (18.11).
 - A link of the walk is an element of a variable of an object, never an address,
   so that the storage of a handle may move.
-- A variable that no constraint names is assigned by straight-line
-  `if active[k]: <field rule k>` in ordinal order.
+- A variable is assigned `if active[k]: <field rule k>` in ordinal order.
 - Hooks are not chained by the caller: `find_rand_hook` walks the class chain
   most-derived-first and calls the first *user* declaration (slang's synthesized
   empty built-in is filtered out). Reaching a base's hook is the override's job
@@ -164,9 +163,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   is drawn in the assign step like any unconstrained variable, from the same generator: that
   of the object `randomize()` was called on. So is every element that no constraint refers to.
   A `foreach` over a `rand` array does refer to all the elements that its body reads.
-- An array that a constraint names is assigned by a loop over its elements, in the draw order
-  of an unconstrained one. A variable that no constraint names keeps straight-line code and
-  draws.
+- A variable that a constraint names is assigned by the same walk over its elements as any
+  other, in the same draw order; each element takes its solved value where the solve had it,
+  and is drawn otherwise. A variable that no constraint names is only drawn.
 - In the model around a `foreach`, the `foreach` itself holds if its array can be reached,
   under the same guards. An error in a guard is therefore an error also when the array is
   empty, and a null handle or invalid index on the way to the array is an error where no
@@ -234,9 +233,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 A constraint form that the solver does not support is refused at its construct by
 `unsupported`: `unique`, `dist`, `soft`, `disable soft`,
 `solve … before`, `**`, tolerance ranges, `inside` over an array, a queue or a string, a real value in a constraint such as
-`if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read as a whole, a `rand` dynamic array or queue
-named outside a query (its size or elements, E0412), `randc` and
-`static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
+`if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
+as a whole, a `rand` dynamic array or queue named outside a query (its size or elements,
+E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own, and `constraint_mode()` and inline
 `with` constraints. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
