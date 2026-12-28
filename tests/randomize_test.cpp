@@ -2074,8 +2074,8 @@ TEST_CASE("a block elsewhere in the design leaves the values of other calls as t
         )", elsewhere));
     };
     const std::string without = design("");
-    CHECK(without == design("if (0) void'(o.randomize() with { y == local::c.x + local::c.a[0] + local::k.n; });"));
-    CHECK(without == design("if (0) void'(c.randomize() with { d.size() == 2; x == 1; });"));
+    CHECK(without == design("if ($test$plusargs(\"never\")) void'(o.randomize() with { y == local::c.x + local::c.a[0] + local::k.n; });"));
+    CHECK(without == design("if ($test$plusargs(\"never\")) void'(c.randomize() with { d.size() == 2; x == 1; });"));
 }
 
 // Dispatch on a null receiver fails as it does without a block, before the block is read.
