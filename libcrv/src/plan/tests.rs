@@ -1032,6 +1032,32 @@ fn the_work_of_the_graph_is_counted() {
     assert!(left.building_cost() >= 4, "{}", left.building_cost());
 }
 
+/// Only sets without a common value make two variables differ on their own, and a
+/// variable joins a clique only if it differs from each of its members.
+#[test]
+fn a_clique_holds_only_variables_that_differ() {
+    // The sets of `a` and `b` share their end.
+    check_small(2, 3, |m, x| {
+        let sets = [1..=2, 0..=1, 0..=2];
+        let mut all: Vec<Expr> = x
+            .iter()
+            .zip(&sets)
+            .map(|(&x, set)| m.inside(x, std::slice::from_ref(set)))
+            .collect();
+        all.extend(unequal(m, x, &[(0, 2), (1, 2)]));
+        all
+    });
+    // The last differs from the fourth, which differs from the first of the three,
+    // and may have its value.
+    let tail = check_small(2, 5, |m, x| {
+        let mut all = below(m, x, 3);
+        all.push(m.unique(&x[..3]));
+        all.extend(unequal(m, x, &[(0, 3), (3, 4)]));
+        all
+    });
+    assert_eq!(tail, (1, 0, 3 * 2 * 2 * 2));
+}
+
 /// Windows give one `U` in whatever order their variables are declared, and as
 /// pairs, of which narrowing settles those whose sets have no value in common.
 #[test]
