@@ -1428,18 +1428,21 @@ TEST_CASE("queries of an array in a constraint read no value (LRM 20.7)") {
             end
         endmodule
     )") == "x=35 y=7\n");
-    // Nor of an array of another object.
-    CHECK(run_capture(R"(
-        class D; rand int d[]; endclass
-        class C; D h = new; rand int x; constraint k { x == $size(h.d); } endclass
-        module top;
-            C p = new;
-            initial begin
-                p.h.d = new[3];
-                if (p.randomize()) $display("x=%0d", p.x);
-            end
-        endmodule
-    )") == "x=3\n");
+}
+
+// The same call may choose the number of elements of a rand array of another object, which every
+// handle may reach (LRM 18.5.8), so a query of one is refused as its value would be.
+TEST_CASE("a query of a rand array of another object is refused through any handle") {
+    for (const char* members : { "D h; rand int x; constraint k { x == $size(h.d); }",
+                                 "rand D h; rand int x; constraint k { x == $bits(h.d) / 32; }",
+                                 "rand int d[]; C me; rand int x; constraint k { x == $size(me.d); }",
+                                 "rand D h; rand int x; constraint k { x == h.kids.size(); }" }) {
+        CAPTURE(members);
+        const LowerResult r = lower_text(std::string("module m;\n class D; rand int d[]; rand D kids[]; "
+                                                     "endclass\n class C; ") +
+                                         members + " endclass\n C p = new;\nendmodule\n");
+        CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "through a handle").code == "E0409");
+    }
 }
 
 // A query that reads a type reads no value through any handle (LRM 20.6.2, 20.7).
