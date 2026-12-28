@@ -542,7 +542,13 @@ private:
 
     Term new_input(const Expression& e, uint32_t width) {
         check_width(width, e);
-        const Term          t      = new_variable(width);
+        // A part translated once for each kind reads the guards around it each time: one
+        // input serves.
+        const auto [at, first] = inputs_.try_emplace({ &e, source_ });
+        if (!first) {
+            return at->second;
+        }
+        const Term          t = at->second = new_variable(width);
         const uint32_t      number = variables_ - 1;
         const ir::SourceLoc l      = l_.loc(e);
         counted_.clear();
@@ -1235,18 +1241,61 @@ private:
                  : nullptr;
     }
 
-    // Whether `e` names a rand property of an object through a handle, or an element of one.
+    // Whether a call may choose the number of elements `symbol` has: a rand property whose
+    // elements are not class handles, since nothing chooses how many handles an array has.
+    bool has_chosen_count(const slang::ast::Symbol& symbol) {
+        const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
+        return prop != nullptr && prop->randMode != slang::ast::RandMode::None && !leaf_of(*prop).isClass();
+    }
+
+    // Whether `e` names such an array of an object through a handle, or an element of one.
     bool is_other_objects_rand(const Expression& e) {
         const Expression* at = &e;
         while (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
             at = &select->value();
         }
         const auto* member = at->as_if<slang::ast::MemberAccessExpression>();
-        if (member == nullptr || is_own_object(member->value())) {
+        return member != nullptr && !is_own_object(member->value()) && has_chosen_count(member->member);
+    }
+
+    // Whether `e` names as a whole a dynamic array or queue of this or another object whose
+    // number of elements a call may choose.
+    bool holds_resizable(const Expression& e) {
+        bool       found = false;
+        const auto names = [&](const slang::ast::Symbol& symbol) {
+            const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
+            return has_chosen_count(symbol) && prop->lifetime != slang::ast::VariableLifetime::Static &&
+                   Lowerer::rand_shape(prop->getType()).dynamic();
+        };
+        auto scan =
+          slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) { found |= names(n.symbol); },
+                                  [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+                                      found |= names(n.member);
+                                      v.visitDefault(n);
+                                  },
+                                  [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+                                      // An element is not the array.
+                                      if (const auto* member = n.value().as_if<slang::ast::MemberAccessExpression>()) {
+                                          member->value().visit(v);
+                                      } else if (n.value().kind != ExpressionKind::NamedValue) {
+                                          n.value().visit(v);
+                                      }
+                                      n.selector().visit(v);
+                                  });
+        e.visit(scan);
+        return found;
+    }
+
+    // Whether the query `call` reads how many elements an array has that is only part of its
+    // operand, as of a slice or of a pattern. Only the array itself is read as it will be.
+    bool queries_part_of_array(const slang::ast::CallExpression& call) {
+        const std::string_view name = call.getSubroutineName();
+        if ((name != "$size" && name != "$high" && name != "$right" && name != "$bits") || call.arguments().empty()) {
             return false;
         }
-        const auto* prop = member->member.as_if<slang::ast::ClassPropertySymbol>();
-        return prop != nullptr && prop->randMode != slang::ast::RandMode::None;
+        const Expression& operand = Lowerer::unwrap_conversion(*call.arguments()[0]);
+        const bool whole = operand.kind == ExpressionKind::NamedValue || operand.kind == ExpressionKind::MemberAccess;
+        return !whole && !operand.type->isFixedSize() && holds_resizable(operand);
     }
 
     // Whether `t` is, or holds, a 4-state value: an integral type, or an array (fixed, dynamic, queue or
@@ -1382,6 +1431,12 @@ private:
               // The number of elements of a rand array of another object may be chosen in
               // the same call, which every handle may reach (LRM 18.5.8): by the size method or
               // a query.
+              if (is_query_call(n) && queries_part_of_array(n)) {
+                  refuse(E(412),
+                         n,
+                         "a query of part of a rand dynamic array or queue, or of a value that holds one, is not "
+                         "supported in a constraint");
+              }
               if (Lowerer::element_count_of(n) && is_other_objects_rand(*n.arguments()[0])) {
                   refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
               }
@@ -2116,6 +2171,10 @@ private:
                 // set even when another item is false (LRM 18.5.5, 18.5.12), so they join with the strict and_.
                 std::optional<crv::Expr> all;
                 for (const slang::ast::Constraint* item : c.as<slang::ast::ConstraintList>().list) {
+                    // One of another kind is true here, and adds nothing.
+                    if (kind_ != nullptr && other_kind(*item)) {
+                        continue;
+                    }
                     const crv::Expr h = holds(*item);
                     all               = all ? model_.and_(*all, h) : h;
                 }
@@ -2227,6 +2286,8 @@ private:
     // The object of the block being translated: `this` names it, and its variables.
     const slang::ast::Symbol* this_ = nullptr;
     uint32_t                                                 variables_ = 0;
+    // The input of each state expression of each source block.
+    ankerl::unordered_dense::map<std::pair<const Expression*, size_t>, Term> inputs_;
 };
 
 // One solve of the constraints of `clt` for the object in `body`: describe the parts of this

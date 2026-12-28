@@ -163,10 +163,16 @@ std::vector<Dep> g_deps; // of the parts, one after another, each part's sorted 
 // last walk found: the arrays whose elements or sizes each block reads, the sizes it uses as
 // random variables, and the keys of the sizes that wait for others, as {that of the array
 // waited for, its own}. g_walked says the walk was of the class's part, and not undone.
-std::vector<Use>                           g_needs;
-std::vector<Use>                           g_sets;
-std::vector<std::pair<uint32_t, uint32_t>> g_waits;
-bool                                       g_walked = false;
+struct Wait {
+    uint32_t needs; // the key of the array whose elements the constraint reads
+    uint32_t sets;  // that of the array whose size it uses, or may
+    uint32_t part;
+    uint32_t block;
+};
+std::vector<Use>  g_needs;
+std::vector<Use>  g_sets;
+std::vector<Wait> g_waits;
+bool              g_walked = false;
 
 // Storage of a walk, kept from one to the next.
 std::vector<crv::Value> g_walk_values; // of the variables of one part
@@ -272,6 +278,20 @@ void report_invalid(uint32_t part, size_t constraint) {
                                     "(LRM 18.5.12, 18.3); randomize() returns 0" };
     if (!g_chosen.empty()) {
         notes.push_back(chosen_note());
+    }
+    // An array that has yet to get a size holds what it did before the call, which may be why.
+    std::vector<std::pair<uint32_t, uint32_t>> said;
+    for (const Wait& wait : g_waits) {
+        const bool reads =
+          std::ranges::any_of(std::span(g_deps).subspan(part == 0 ? 0 : g_parts[part - 1].deps,
+                                                        g_parts[part].deps - (part == 0 ? 0 : g_parts[part - 1].deps)),
+                              [&](const Dep& dep) { return dep.key == wait.sets && dep.kind == RT_CRV_READ; });
+        const std::pair pair{ wait.sets, wait.needs };
+        if (reads && chosen(wait.sets) == nullptr && std::ranges::find(said, pair) == said.end()) {
+            said.push_back(pair);
+            notes.push_back(fmt::format(
+              "the size of '{}' waits for that of '{}' (LRM 18.5.7.1)", array_name(wait.sets), array_name(wait.needs)));
+        }
     }
     print_report({ .kind     = ReportKind::Error,
                    .headline = fmt::format(
@@ -430,7 +450,7 @@ void walk_part(size_t part, const std::vector<uint32_t>& open) {
                 g_sets.push_back(at);
             }
             for (size_t k = needs; k < g_needs.size(); ++k) {
-                g_waits.emplace_back(g_needs[k].key, dep.key);
+                g_waits.push_back({ g_needs[k].key, dep.key, at.part, block });
             }
         }
     }
@@ -456,6 +476,42 @@ void walk(size_t parts) {
         }
     } while (
       std::erase_if(open, [](uint32_t key) { return std::ranges::find(g_sets, key, &Use::key) == g_sets.end(); }) != 0);
+}
+
+// Reports sizes that no solve can choose first (E0419): those of `blocked` wait, each for
+// another of them, so a walk back through the waits comes round.
+void report_cycle(const std::vector<uint32_t>& blocked) {
+    std::vector<const Wait*> path;
+    for (uint32_t key = blocked.front();;) {
+        const auto again = std::ranges::find_if(path, [&](const Wait* wait) { return wait->sets == key; });
+        if (again != path.end()) {
+            path.erase(path.begin(), again);
+            break;
+        }
+        const auto wait = std::ranges::find_if(
+          g_waits, [&](const Wait& w) { return w.sets == key && chosen(w.sets) == nullptr && has(blocked, w.needs); });
+        assert(wait != g_waits.end() && "a size that cannot be chosen waits for another");
+        path.push_back(&*wait);
+        key = wait->needs;
+    }
+    const auto               at = [](const Wait& wait) { return g_parts[wait.part].model->constraints[wait.block].at; };
+    std::vector<std::string> notes;
+    for (size_t k = 1; k < path.size(); ++k) {
+        notes.push_back(fmt::format("{}: a constraint on elements of '{}' sets the size of '{}'",
+                                    at(*path[k])->where,
+                                    array_name(path[k]->needs),
+                                    array_name(path[k]->sets)));
+    }
+    notes.emplace_back("randomize() returns 0");
+    print_report({ .kind     = ReportKind::Error,
+                   .headline = fmt::format("randomize() of class {}: array sizes that wait for each other are not "
+                                           "supported: a constraint on elements of '{}' sets the size of '{}', which "
+                                           "they depend on in turn",
+                                           g_parts.front().model->class_name,
+                                           array_name(path.front()->needs),
+                                           array_name(path.front()->sets)),
+                   .loc      = at(*path.front()),
+                   .notes    = std::move(notes) });
 }
 
 // One solve of an object whose constraints use sizes: 1 if it solved all constraints, 2 if it
@@ -511,11 +567,11 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
     std::vector<uint32_t>     blocked = unfixed;
     std::vector<uint32_t>     waiting;
     for (size_t k = 0; k < blocked.size(); ++k) {
-        for (const auto& [key, then] : g_waits) {
-            if (key == blocked[k] && chosen(then) == nullptr) {
-                waiting.push_back(then);
-                if (!has(blocked, then)) {
-                    blocked.push_back(then);
+        for (const Wait& wait : g_waits) {
+            if (wait.needs == blocked[k] && chosen(wait.sets) == nullptr && !has(waiting, wait.sets)) {
+                waiting.push_back(wait.sets);
+                if (!has(blocked, wait.sets)) {
+                    blocked.push_back(wait.sets);
                 }
             }
         }
@@ -524,8 +580,7 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
     // value of the other, which is discarded, would take part in deciding it. One that another
     // size waits for is chosen first all the same, so that some size always is.
     const auto waited_for = [&](uint32_t key) {
-        return std::ranges::any_of(g_waits,
-                                   [&](const auto& w) { return w.first == key && chosen(w.second) == nullptr; });
+        return std::ranges::any_of(g_waits, [&](const Wait& w) { return w.needs == key && chosen(w.sets) == nullptr; });
     };
     for (bool grew = true; grew;) {
         grew = false;
@@ -563,9 +618,8 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
         f = f == 1 ? 1 : 0;
     }
     if (ready.empty()) {
-        fatal_report(
-          { .kind     = ReportKind::Internal,
-            .headline = fmt::format("randomize() of class {}: no array size can be chosen first", model->class_name) });
+        report_cycle(blocked);
+        return 0;
     }
     const crv::SolveResult result = solve_parts(flags, rng);
     if (result.status != crv::Status::Solved) {
