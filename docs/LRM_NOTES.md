@@ -4783,6 +4783,15 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`. Tests: `tests/lrm/co
   (8.23 class scope "to all static elements", "constraints"; 8.9, 8.10; A.8.2, A.8.4). Against it,
   18.9 gives only `object[.constraint_identifier]`. Inferred. On a non-static block the scoped form
   has no object, and slang refuses it.
+- A static block named through a handle is the block that the handle's object has under that name,
+  as for a non-static block (18.5.2): `a.s.constraint_mode(0)` with `A a = d;` turns off `D::s`.
+  The mode is one for the class, so the call affects every object that uses the selected block
+  (18.5.10). Against it, 18.5.10 "that particular class" can be read as the class of the handle.
+- `super.s.constraint_mode(0)` names the base block `A::s`, for every object that has it, and not
+  the object's own block (8.15, 18.5.10).
+- A static block named through a null handle is an error, for the set and the query form, as a
+  null handle is in any other use (8.4). The run ends with "dereference of a null class handle".
+  Against it, 18.9 does not state the error.
 
 Ruled by the LRM judges, two independent rulings agreeing. Maintainer question open: whether the
 scoped form `A::s.constraint_mode(0)` is accepted (accepted here), since 18.9's syntax line does
