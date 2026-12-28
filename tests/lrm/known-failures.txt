@@ -448,7 +448,6 @@ bug "structures/default_array_member" #272 the default value of a type is comput
 bug "structures/packed_dimension_signed" #480 treated as signed
 bug "structures/default_of_structure_member" #272 the default value of a type is computed in eight places that disagree
 bug "unions_and_pattern_matching/binding_is_writable" #383 legal code rejected
-bug "unions_and_pattern_matching/bits_of_unpacked_union" #504 illegal code accepted
 bug "unions_and_pattern_matching/compare_unpacked_unions" #504 illegal code accepted
 bug "unions_and_pattern_matching/default_in_union" #504 illegal code accepted
 bug "unions_and_pattern_matching/if_z_is_no_wildcard" #383 legal code rejected
@@ -598,8 +597,6 @@ bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Clas
 bug "query_functions/bits_class_name_illegal" #814 `$bits` of a class name is accepted
 bug "query_functions/bits_constant_string_illegal" #504 illegal code accepted
 bug "query_functions/bits_containers" #164 `$+1` as an index
-bug "query_functions/bits_real_illegal" #504 illegal code accepted
-bug "query_functions/bits_unpacked_union_illegal" #504 illegal code accepted
 bug "query_functions/bounds_part_select" #815 a part-select or slice keeps the selected indices as its range
 bug "query_functions/bounds_slice" #815 a part-select or slice keeps the selected indices as its range
 bug "query_functions/dimensions_element_nonarray" #816 array queries count a dimension for enum, packed struct or string elements
@@ -612,8 +609,7 @@ bug "query_functions/size_inner_dynamic_type_illegal" #504 illegal code accepted
 bug "query_functions/typename_constant_element_illegal" #504 illegal code accepted
 bug "query_functions/typename_enum_base" #818 `$typename` omits the base type of an enum
 bug "query_functions/typename_operator" #820 an operator on two operands of one type keeps that type, not `[n-1:0]`
-bug "math_and_bit_functions/bit_vector_associative" #784 `$countones` and `$countbits` do not count the bits of aggregate operands
-bug "math_and_bit_functions/bit_vector_class" #784 `$countones` and `$countbits` do not count the bits of aggregate operands, and #475 the handle is streamed
+refused "math_and_bit_functions/bit_vector_class" TODO: Class object in a stream
 bug "math_and_bit_functions/discarded_without_cast" #843 no warning for a discarded system function result
 bug "math_and_bit_functions/rtoi_out_of_range" #754 infinity and NaN convert to numbers, not x
 bug "compiler_directives/argument_expanded_late" #786 macro arguments are expanded before substitution
@@ -973,7 +969,6 @@ refused "modports/forkjoin_concurrent" #426 extern methods of an interface, and 
 refused "modports/forkjoin_calls_every_exporter" #426 extern methods of an interface, and #79
 refused "modports/forkjoin_disable_by_module" #426 extern methods of an interface, and #79
 refused "modports/forkjoin_disable_by_interface" #426 extern methods of an interface, and #79
-refused "virtual_interfaces/array_concat_null" TODO: Whole-array or slice assignment from a concatenation or streaming result
 refused "virtual_interfaces/assign_instance_array" #585 an instance array assigned to handles
 refused "virtual_interfaces/assign_instance_slice" #585 an instance array assigned to handles
 refused "virtual_interfaces/clocking_cycle_delay" TODO: Cycle-delayed drive cb.sig <= ##n expr, and #437
@@ -1697,31 +1692,15 @@ refused "type_compatibility_and_casting/dyncast_struct" #726 $cast to a fixed-si
 refused "type_compatibility_and_casting/dyncast_task_unchecked" #726 $cast to a fixed-size array reports success and stores wrong values
 refused "type_compatibility_and_casting/equiv_conditional" TODO: ?: over a queue, dynamic array or associative array, or a fixed array of them
 refused "dynamic_arrays/elem_union" #728 an unpacked union cannot be a dynamic array, queue or associative element, and TODO: Table 7-1 default of an unpacked union
-refused "dynamic_arrays/new_init_concatenation" #525 `new[n](q)` with a queue as the source is refused
 refused "dynamic_arrays/read_invalid_union" #728 an unpacked union cannot be a dynamic array, queue or associative element, and TODO: Table 7-1 default of an unpacked union
 refused "array_assignment_and_arguments/arg_fixed_formal" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
-refused "array_assignment_and_arguments/arg_concat_queue" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/arg_input_mismatch" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
 refused "array_assignment_and_arguments/arg_output_fixed_actual" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
 refused "array_assignment_and_arguments/arg_output_mismatch" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
-refused "array_assignment_and_arguments/arg_ref_resize" #724 a concatenation is refused as a dynamic array value, argument or return value
 refused "array_assignment_and_arguments/assign_size_mismatch" TODO: Dynamic array or queue assigned to a fixed-size array
 refused "array_assignment_and_arguments/assign_to_fixed" TODO: Dynamic array or queue assigned to a fixed-size array
-refused "array_assignment_and_arguments/assign_wakes_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value
-refused "array_assignment_and_arguments/concat_assoc_item" TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_bounded_queue" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/concat_conditional" TODO: ?: over a queue, dynamic array or associative array, or a fixed array of them
-refused "array_assignment_and_arguments/concat_element_convert" TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_empty_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value
-refused "array_assignment_and_arguments/concat_item_order" TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_null" TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_self_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_size_mismatch" TODO: Whole-array or slice assignment from a concatenation or streaming result
-refused "array_assignment_and_arguments/concat_string_slices" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
-refused "array_assignment_and_arguments/concat_struct_items" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/init_kinds" #732 a queue or dynamic array cannot be initialized by a function call
-refused "array_assignment_and_arguments/return_concat" #724 a concatenation is refused as a dynamic array value, argument or return value
-refused "array_assignment_and_arguments/return_method" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "associative_arrays/default_queue" TODO: Associative-array literal with an aggregate value element
 refused "associative_arrays/eq_ambiguous" #109 `==` on associative arrays of 4-state elements
 refused "associative_arrays/literal_nested" TODO: Associative-array literal with an aggregate value element
@@ -1734,7 +1713,6 @@ refused "queues/append_empty" #164 `$+1` as an index
 refused "queues/append_index" #164 `$+1` as an index
 refused "queues/append_new" #164 `$+1` as an index
 refused "queues/bounded_append_overflow" #164 `$+1` as an index
-refused "queues/bounded_assign_sources" #724 a concatenation is refused as a dynamic array value, argument or return value
 refused "queues/dollar_arithmetic_member" #164 `$+1` as an index
 refused "queues/dollar_arithmetic_nested" #164 `$+1` as an index
 refused "queues/dollar_arithmetic" #164 `$+1` as an index
@@ -1760,7 +1738,7 @@ refused "array_locator_methods/wildcard_unique_index_legal" #65 locator methods 
 refused "array_ordering_and_reduction/map_basic" #63 array `map` method is not lowered
 refused "array_ordering_and_reduction/map_assoc" #63 array `map` method is not lowered
 refused "array_ordering_and_reduction/map_compare" #63 array `map` method is not lowered
-refused "array_ordering_and_reduction/map_concatenated" #63 array `map` method is not lowered, and #724 a concatenation is refused as a dynamic array value, argument or return value
+refused "array_ordering_and_reduction/map_concatenated" #63 array `map` method is not lowered
 refused "array_ordering_and_reduction/map_default" #63 array `map` method is not lowered
 refused "array_ordering_and_reduction/map_empty" #63 array `map` method is not lowered
 refused "array_ordering_and_reduction/map_four_state" #63 array `map` method is not lowered

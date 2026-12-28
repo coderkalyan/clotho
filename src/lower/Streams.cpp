@@ -333,31 +333,96 @@ ir::Index Lowerer::stream_operand_bits(const StreamOperand& operand, hir::Builde
     return serialize_place(operand.place(), *operand.type, b, l);
 }
 
-// Puts what the place, of IR type `ty`, holds into the stream (LRM 11.4.14.1): the elements of an
-// array from its left bound, or in index order, and the members of a struct in declaration order.
-void Lowerer::put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l) {
+// Calls `leaf` with the place and IR type of each integral or string value that what the place `lv`, of IR
+// type `ty`, holds gives a stream, in stream order (LRM 11.4.14.1): the elements of an array from
+// its left bound, or in index order, and the members of a struct in declaration order. `array`
+// can take a fixed array, queue or dynamic array of integral elements whole, by returning true.
+template<typename Leaf, typename Array>
+void Lowerer::walk_stream_place(ir::Place               lv,
+                                ir::Ref                 ty,
+                                const slang::ast::Type& t,
+                                hir::Builder&           b,
+                                ir::SourceLoc           l,
+                                const Leaf&             leaf,
+                                const Array&            array) {
     const slang::ast::Type& ct = t.getCanonicalType();
     const ir::Type          it = std::get<ir::Type>(module_.pool.get(ty));
     if (ct.isUnpackedUnion()) {
-        b.stream_put(b.load(union_stream_bits(lv, ct, b, l), l), l);
+        leaf(union_stream_bits(lv, ct, b, l), ty);
     } else if (ct.isUnpackedArray()) {
-        const slang::ast::Type& et  = *ct.getArrayElementType();
-        const auto              put = [&](ir::Place elem) { put_stream_place(elem, it.element, et, b, l); };
+        const slang::ast::Type& et = *ct.getArrayElementType();
+        const auto each = [&](ir::Place elem) { walk_stream_place(elem, it.element, et, b, l, leaf, array); };
         if (it.kind == ir::Type::Kind::Assoc) {
-            emit_entry_loop(lv, ty, b, l, put);
-        } else if (et.isIntegral()) {
-            b.stream_put_place(lv, l);
-        } else {
-            emit_elem_loop(lv, ty, b, l, put);
+            emit_entry_loop(lv, ty, b, l, each);
+        } else if (!et.isIntegral() || !array(lv)) {
+            emit_elem_loop(lv, ty, b, l, each);
         }
     } else if (ct.isUnpackedStruct()) {
         const auto fields = module_.pool.struct_fields(it.fields_id);
         for (const FieldSymbol* f : ct.as<slang::ast::UnpackedStructType>().fields) {
-            put_stream_place(b.member_select(lv, f->fieldIndex, ty, l), fields[f->fieldIndex].type, f->getType(), b, l);
+            walk_stream_place(
+              b.member_select(lv, f->fieldIndex, ty, l), fields[f->fieldIndex].type, f->getType(), b, l, leaf, array);
         }
     } else {
-        b.stream_put(b.load(lv, l), l);
+        leaf(lv, ty);
     }
+}
+
+// Puts what the place, of IR type `ty`, holds into the stream.
+void Lowerer::put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l) {
+    walk_stream_place(
+      lv,
+      ty,
+      t,
+      b,
+      l,
+      [&](ir::Place leaf, ir::Ref) { b.stream_put(b.load(leaf, l), l); },
+      [&](ir::Place whole) {
+          b.stream_put_place(whole, l);
+          return true;
+      });
+}
+
+// Adds to `acc` the bits of `value`, a packed value or if `string` a string, that `mask` counts.
+void Lowerer::add_value_bit_count(ir::Index       value,
+                                  bool            string,
+                                  uint32_t        mask,
+                                  const TempCell& acc,
+                                  hir::Builder&   b,
+                                  ir::SourceLoc   l) {
+    const auto add = [&](ir::Index bits) {
+        const ir::Index term = b.count_bits(bits, mask, l);
+        b.assign(acc.lv(b, l), b.binary(hir::Inst::Tag::Add, b.load(acc.lv(b, l), l), term, l), l);
+    };
+    if (string) {
+        emit_stream_byte_loop(value, b, l, add);
+    } else {
+        add(value);
+    }
+}
+
+// Adds to `acc` the bits that `mask` counts in what `operand` puts in a
+// stream (LRM 20.9). `string` says that the operand is a string.
+void Lowerer::add_bit_count(const StreamOperand& operand,
+                            bool                 string,
+                            uint32_t             mask,
+                            const TempCell&      acc,
+                            hir::Builder&        b,
+                            ir::SourceLoc        l) {
+    if (const auto* value = std::get_if<ir::Index>(&operand.bits)) {
+        add_value_bit_count(*value, string, mask, acc, b, l);
+        return;
+    }
+    walk_stream_place(
+      operand.place(),
+      lower_type(*operand.type),
+      *operand.type,
+      b,
+      l,
+      [&](ir::Place leaf, ir::Ref leaf_ty) {
+          add_value_bit_count(b.load(leaf, l), storage_class(leaf_ty) == StorageClass::String, mask, acc, b, l);
+      },
+      [](ir::Place) { return false; });
 }
 
 void Lowerer::put_stream_operand(const StreamOperand& operand, hir::Builder& b, ir::SourceLoc l) {

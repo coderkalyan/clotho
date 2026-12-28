@@ -2362,6 +2362,17 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             emit_container_store(temp, ty, expr, b, l);
             return temp;
         }
+        case ExpressionKind::Concatenation: {
+            // An unpacked array concatenation read as a whole queue or dynamic array, as an
+            // actual is (LRM 10.10): built in a temporary of its type.
+            if (access != Access::Read || !(is_dyn_array(expr) || is_queue(expr))) {
+                unsupported(E(173), "unsupported assignment target kind=Concatenation");
+            }
+            const ir::Ref   cty  = without_bound(lower_type(*expr.type));
+            const ir::Place temp = make_arg_temp(cty, b, l);
+            emit_container_store(temp, cty, expr, b, l);
+            return temp;
+        }
         case ExpressionKind::ConditionalOp: {
             // An aggregate `?:` in a position that structurally requires an
             // lvalue (LRM 11.4.11), for the same reason the aggregate call above

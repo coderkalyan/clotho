@@ -71,8 +71,6 @@ milestones its shapes fall in:
     `return x[0:1];` are refused.
   - [ ] **Array slice as a `ref` actual** (13.5.2) — no slice has an anchored place a pointer can
     name, so it is refused.
-  - [ ] **Whole-array or slice assignment from a concatenation or streaming result** (10.10,
-    11.4.14) — an unpacked-array source that is not a variable, pattern or call is refused.
   - [ ] **Streaming concatenation as an unpacked-aggregate actual** (11.4.14.3) — an lvalue on an
     `output` / `inout` formal and an rvalue on an `input` formal are refused.
   - [ ] **Whole aggregate element of an associative array in a by-value context** (7.8) — as a
@@ -91,9 +89,6 @@ milestones its shapes fall in:
   - [ ] **Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to
     an output or inout container formal** (13.5, 7.6) — refused; same run-time size compare.
   - [ ] **Queue from an unpacked-array cast or a replication** (7.10) — refused.
-  - [ ] **Dynamic or unpacked array spliced into a queue concatenation** (10.10) — `q = {q, d}`
-    is refused.
-  - [ ] **Queue or dynamic-array member from a pattern or concatenation** (7.5, 7.10) — refused.
   - [ ] **Assignment-pattern lvalue over a container, handle or non-variable source** (10.9) — a
     queue, dynamic-array or associative-array right-hand side, a `string` / handle member, or a
     call or concatenation source, is refused.

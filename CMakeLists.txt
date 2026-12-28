@@ -477,6 +477,10 @@ FetchContent_Declare(
   # operand of `$bits`, folding one that returns a queue to the element's width and running
   # one that returns a string. Not upstream.
   #
+  # slang-bits-operand-type: IEEE 1800-2023 20.6.2 takes the legal operands of `$bits` from
+  # 6.24.3, the bit-stream types. slang also accepted a real, a shortreal and an unpacked
+  # union. Not upstream.
+  #
   # slang-string-ato-const: `atoi`, `atohex`, `atooct`, `atobin` and `atoreal` gave a
   # constant expression another value than the runtime does (src/runtime/Strings.cpp):
   # slang took a sign, which IEEE 1800-2023 6.16.9 says the conversion does not parse, gave

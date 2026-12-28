@@ -1433,7 +1433,7 @@ bool Lowerer::writes_force_target(const AssignTarget& target) {
             }
         } else if (const auto* stream = std::get_if<AssignTarget::Stream>(&t.storage)) {
             for (const StreamItem& item : stream->items) {
-                work.push_back(&item.target);
+                work.push_back(&*item.target);
             }
         } else if (const ValueSymbol* root = lvalue_root(*t.expr);
                    root != nullptr && force_state_of(*root) != nullptr) {

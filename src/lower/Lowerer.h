@@ -2312,6 +2312,21 @@ private:
 
     ir::Index lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when, bool value_used);
 
+    // Where lower_value records, for the write it is lowering a value for, whether every
+    // concatenation in the value has as many elements as its fixed-size array
+    // (fill_from_concat). Empty where no concatenation can have another number.
+    std::optional<ir::Index>* sizes_fit_ = nullptr;
+
+    // Runs `write` where `fits` holds, or always if it is empty.
+    template<typename Write>
+    void emit_where_sizes_fit(std::optional<ir::Index> fits, hir::Builder& b, ir::SourceLoc l, Write write) {
+        if (fits) {
+            emit_when(*fits, b, l, write);
+        } else {
+            write();
+        }
+    }
+
     void emit_agg_store(ir::Place         lhs,
                         ir::Ref           type,
                         const Expression& rhs,
@@ -5053,21 +5068,6 @@ private:
                               hir::Builder&         b,
                               const ir::SourceLoc   l);
 
-    // Adds to `acc` the bits of `lv`, of type `ty`, that `mask` counts (LRM 20.9, 6.24.3): a
-    // container is walked element by element, a string byte by byte, and a struct field by field, so
-    // the operand is never packed into one value. `ty` must pass counts_by_leaves.
-    void add_bit_count(ir::Place           lv,
-                       ir::Ref             ty,
-                       uint32_t            mask,
-                       const TempCell&     acc,
-                       hir::Builder&       b,
-                       const ir::SourceLoc l);
-    void add_string_bit_count(ir::Index           str,
-                              uint32_t            mask,
-                              const TempCell&     acc,
-                              hir::Builder&       b,
-                              const ir::SourceLoc l);
-
     ir::Index bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_array_query(const CallExpression& call,
@@ -5415,6 +5415,22 @@ private:
 
     ir::Place materialize_queue_rvalue(const Expression& expr, hir::Builder& b);
 
+    static bool is_array_concat(const Expression& expr);
+
+    static bool splices_elements(const Expression& item, const slang::ast::Type& element);
+
+    void append_array_elements(ir::Place               dst,
+                               ir::Ref                 qty,
+                               const Expression&       item,
+                               const slang::ast::Type& element,
+                               hir::Builder&           b);
+
+    ir::Ref element_queue_type(const slang::ast::Type& array);
+
+    bool is_looped_concat(const Expression& expr);
+
+    ir::Index fill_from_concat(ir::Place dst, ir::Ref type, const Expression& expr, hir::Builder& b);
+
     void append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qty, hir::Builder& b, ir::SourceLoc l);
 
     ir::Place lower_queue_assign(const AssignmentExpression& a, hir::Builder& b);
@@ -5691,7 +5707,30 @@ private:
 
     void put_stream_operand(const StreamOperand& operand, hir::Builder& b, ir::SourceLoc l);
 
+    template<typename Leaf, typename Array>
+    void walk_stream_place(ir::Place               lv,
+                           ir::Ref                 ty,
+                           const slang::ast::Type& t,
+                           hir::Builder&           b,
+                           ir::SourceLoc           l,
+                           const Leaf&             leaf,
+                           const Array&            array);
+
     void put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
+
+    void add_value_bit_count(ir::Index       value,
+                             bool            string,
+                             uint32_t        mask,
+                             const TempCell& acc,
+                             hir::Builder&   b,
+                             ir::SourceLoc   l);
+
+    void add_bit_count(const StreamOperand& operand,
+                       bool              string,
+                       uint32_t          mask,
+                       const TempCell&   acc,
+                       hir::Builder&     b,
+                       ir::SourceLoc     l);
 
     // Leaves the stream of `sc` on top of the buffers; the caller ends it.
     void build_stream(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l);

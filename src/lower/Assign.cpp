@@ -287,19 +287,22 @@ ir::Index Lowerer::lower_pattern_value(const Expression& expr, hir::Builder& b, 
     }
 
     const uint32_t n = ir::types::array_dim(t);
+    if (pat == nullptr && is_looped_concat(expr)) {
+        const ir::Place built = make_canonical_agg_temp(type, b, l);
+        const ir::Index fits  = fill_from_concat(built, type, expr, b);
+        assert(sizes_fit_ != nullptr && "a value is lowered for a write");
+        *sizes_fit_ = *sizes_fit_ ? b.binary(hir::Inst::Tag::Band, **sizes_fit_, fits, l) : fits;
+        return b.load(built, l);
+    }
     if (pat == nullptr) {
         // LRM 10.10: an item is an element, or an array whose elements all join the result.
         const slang::ast::Type& element = *expr.type->getCanonicalType().getArrayElementType();
         uint32_t                count   = 0;
         for (const Expression* item : elems) {
-            if (!item->type->isUnpackedArray() || item->type->isEquivalent(element)) {
+            if (!splices_elements(*item, element)) {
                 values.push_back(value_of(item));
                 ++count;
                 continue;
-            }
-            if (!is_unpacked_array(*item)) {
-                // TODO: a queue or dynamic array item, whose size is known only at run time.
-                unsupported(E(43), "whole unpacked array assignment is not supported");
             }
             const ir::Ref   item_ty = lower_type(*item->type);
             const ir::Type  items   = std::get<ir::Type>(module_.pool.get(item_ty));
@@ -323,7 +326,8 @@ ir::Index Lowerer::lower_pattern_value(const Expression& expr, hir::Builder& b, 
             }
         }
         if (count != n) {
-            unsupported(E(43), "whole unpacked array assignment is not supported");
+            internal_error("internal: an unpacked array concatenation of the wrong size reached lowering, "
+                           "which slang rejects");
         }
         return b.make(values, type, l);
     }
@@ -465,34 +469,32 @@ void Lowerer::emit_agg_store(ir::Place         lhs,
         // A container target: a variable, a temporary or a dynamic-array element.
         assert(when.at == hir::When::Now && "a member of a deferred write is a value");
         const auto* pat = as_assignment_pattern(rhs);
-        // A bare `{...}` concatenation literal targeting a queue / dynamic array is an
-        // unpacked-array concatenation (LRM 10.10): slang already resolved the expression's
-        // own type to the target, so it is positional like a `'{...}` pattern.
-        const bool is_concat_literal =
-          pat == nullptr && rhs.kind == ExpressionKind::Concatenation && rhs.type->isUnpackedArray();
-        if (pat == nullptr && !is_concat_literal) {
-            emit_handle_member_copy(lhs, rhs, type, b, l);
-            return;
-        }
-        if (t.kind == ir::Type::Kind::Assoc) {
-            if (pat == nullptr) {
+        if (is_array_concat(rhs)) {
+            if (t.kind == ir::Type::Kind::Assoc) {
                 illegal(E(49),
                         "an unpacked array concatenation cannot target an associative array: \"A target of "
                         "any other type (including associative array) shall be illegal\" (LRM 10.10)");
             }
+            emit_container_store(lhs, type, rhs, b, l);
+            return;
+        }
+        if (pat == nullptr) {
+            emit_handle_member_copy(lhs, rhs, type, b, l);
+            return;
+        }
+        if (t.kind == ir::Type::Kind::Assoc) {
             // An associative-array literal is keyed, never positional, so it has no element
             // list to walk (slang keeps the entries and the `default:` in the structured
             // pattern's own setters).
             emit_assoc_literal_init(lhs, type, rhs, b, l);
             return;
         }
-        const auto     elems = pat != nullptr ? pat->elements() : rhs.as<ConcatenationExpression>().operands();
         const uint32_t reps =
           rhs.kind == ExpressionKind::ReplicatedAssignmentPattern
             ? static_cast<uint32_t>(const_uint(rhs.as<ReplicatedAssignmentPatternExpression>().count(),
                                                "an assignment-pattern replication count (LRM 10.9.1)"))
             : 1;
-        emit_handle_literal_init(lhs, type, t, elems, reps, b, l);
+        emit_handle_literal_init(lhs, type, t, pat->elements(), reps, b, l);
         return;
     }
     if (is_leaf_ref(type)) {
@@ -500,15 +502,17 @@ void Lowerer::emit_agg_store(ir::Place         lhs,
         b.assign(lhs, lower_expr(rhs, b), l, when.at);
         return;
     }
-    ir::Index v;
+    ir::Index                v;
+    std::optional<ir::Index> fits;
     if (const Expression& source = unwrap_conversion(rhs); source.kind == ExpressionKind::StringLiteral) {
         // Some callers take the conversion off, and the literal's own type is packed.
         v = lower_byte_array(source.as<StringLiteral>(), type, b);
     } else {
-        const Restore<slang::SourceRange> statement(cur_range_);
+        const Restore<slang::SourceRange>        statement(cur_range_);
+        const Restore<std::optional<ir::Index>*> check(sizes_fit_, &fits);
         v = lower_value(rhs, b, when);
     }
-    store_value(lhs, v, type, b, l, when);
+    emit_where_sizes_fit(fits, b, l, [&] { store_value(lhs, v, type, b, l, when); });
 }
 
 // -- LRM 11.4.11 conditional operator over an aggregate operand --
@@ -965,14 +969,12 @@ void Lowerer::emit_table7_1_default(ir::Place               lv,
     b.assign(lv, b.constant(dv, l), l, when.at);
 }
 
-// Build a dynamic-array or queue handle from a flat positional element list
-// (an assignment-pattern or bare unpacked-concatenation literal, LRM 7.5 /
-// 7.10 / 11.4.14). A dynamic array is allocated to the element count and
+// Build a dynamic-array or queue handle from the elements of an assignment-pattern literal
+// (LRM 7.5 / 7.10). A dynamic array is allocated to the element count and
 // stored element-wise; a queue has no bulk-allocate op, so it is cleared
 // (whole-handle assignment replaces, not appends) then rebuilt with
 // push_back. `reps` is the `'{N{...}}` replicated-pattern multiplier (1 for
-// a positional/keyed pattern or a bare concatenation, which has no repeat
-// form of its own).
+// a positional or keyed pattern).
 void Lowerer::emit_handle_literal_init(ir::Place                          lhs,
                                        ir::Ref                            type,
                                        const ir::Type&                    t,
@@ -1985,18 +1987,22 @@ ir::Index Lowerer::lower_whole_assign(const AssignmentExpression& a, hir::Builde
         emit_agg_store(dst, type, a.right(), b, l, when);
         return b.load(dst, l);
     }
-    ir::Index v;
+    ir::Index                v;
+    std::optional<ir::Index> fits;
     {
         // What the statement cannot do is reported at the statement, not at its source.
-        const Restore<slang::SourceRange> statement(cur_range_);
+        const Restore<slang::SourceRange>        statement(cur_range_);
+        const Restore<std::optional<ir::Index>*> check(sizes_fit_, &fits);
         v = lower_value(a.right(), b, when);
     }
-    if (positional) {
-        const ir::Place from = hold_value(v, type, b, l);
-        emit_indexed_slice_copy(a.left().as<RangeSelectExpression>(), from, /*into_slice=*/true, b, l, when);
-        return v;
-    }
-    store_value(lower_lvalue(a.left(), b, Access::Write), v, type, b, l, when);
+    emit_where_sizes_fit(fits, b, l, [&] {
+        if (positional) {
+            const ir::Place from = hold_value(v, type, b, l);
+            emit_indexed_slice_copy(a.left().as<RangeSelectExpression>(), from, /*into_slice=*/true, b, l, when);
+        } else {
+            store_value(lower_lvalue(a.left(), b, Access::Write), v, type, b, l, when);
+        }
+    });
     return v;
 }
 
@@ -2057,8 +2063,15 @@ ir::Index Lowerer::lower_pattern_assign(const Expression& target,
     }
     // A target may be part of the source, so all of it is read before any is written (LRM
     // 10.4.1).
-    const ir::Place from = hold_value(lower_value(rhs_expr, b), rty, b, l);
-    write_target_from(bind_target(target, b), from, *rhs_expr.type, b, l, when);
+    std::optional<ir::Index> fits;
+    ir::Index                value;
+    {
+        const Restore<std::optional<ir::Index>*> check(sizes_fit_, &fits);
+        value = lower_value(rhs_expr, b);
+    }
+    const ir::Place from = hold_value(value, rty, b, l);
+    emit_where_sizes_fit(
+      fits, b, l, [&] { write_target_from(bind_target(target, b), from, *rhs_expr.type, b, l, when); });
     return b.load(from, l);
 }
 

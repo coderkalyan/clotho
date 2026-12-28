@@ -109,7 +109,8 @@ ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Bu
             b.handle_copy_nb(dst, lower_lvalue(unwrap_conversion(a.right()), b, Access::Read), l);
             return dst;
         }
-        if (as_assignment_pattern(a.right()) != nullptr || a.right().kind == ExpressionKind::NewArray) {
+        if (as_assignment_pattern(a.right()) != nullptr || a.right().kind == ExpressionKind::NewArray ||
+            is_array_concat(a.right())) {
             // `d <= '{e0, e1, ...}` / `d <= new[n]` / `d <= new[n](src)`
             // (confirmed against a real design: uvm_id_register's
             // `id_register_value <= '{'ha0, 'ha1, ...}` in reg_dut.sv,
@@ -127,11 +128,7 @@ ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Bu
             // deep-copied it. Mirrors materialize_queue_rvalue's
             // "materialize into a temp, then move" shape for a queue.
             const ir::Place tmp = make_arg_temp(aty, b, l);
-            if (as_assignment_pattern(a.right()) != nullptr) {
-                emit_agg_store(tmp, aty, a.right(), b, l);
-            } else {
-                emit_dyn_array_new_expr(tmp, a.right().as<slang::ast::NewArrayExpression>(), aty, b, l);
-            }
+            emit_dyn_array_store(tmp, aty, a.right(), b, l);
             b.handle_copy_nb(dst, tmp, l);
             return dst;
         }
@@ -178,6 +175,10 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
                                    const Expression& rhs_expr,
                                    hir::Builder&     b,
                                    ir::SourceLoc     l) {
+    if (is_array_concat(rhs_expr)) {
+        b.container_move(dst, materialize_queue_rvalue(rhs_expr, b), l);
+        return;
+    }
     // `d = '{e0, e1, ...}` (LRM 10.9): the source is an assignment-pattern
     // literal, not another handle — materialize it element-wise rather than
     // deep-copying a handle (emit_handle_literal_init allocates + stores).
@@ -975,7 +976,8 @@ ir::Place Lowerer::materialize_queue_rvalue(const Expression& expr, hir::Builder
     // slang types the expression with a bounded target's type: the consumer that stores
     // it applies its own bound, once, and reports an overflow once with the full count
     // (docs/LRM_NOTES.md, note 6).
-    const ir::Ref   qty = without_bound(lower_type(*expr.type));
+    // A concatenation can be of a dynamic or fixed-size array type too.
+    const ir::Ref   qty = expr.type->isQueue() ? without_bound(lower_type(*expr.type)) : element_queue_type(*expr.type);
     const ir::Place tmp = make_arg_temp(qty, b, l);
     if (const auto* cast = e.as_if<ConversionExpression>()) {
         store_regrouped(tmp, qty, *cast, b, l);
@@ -1032,10 +1034,6 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
     }
     const std::span<const Expression* const> pieces =
       pat != nullptr ? pat->elements() : e.as<ConcatenationExpression>().operands();
-    // A full-queue append: lo = 0, hi = INT64_MAX (runtime-clamped to len-1).
-    const ir::Ref   i64   = make_int_type(64, false);
-    const ir::Index lo0   = b.constant(module_.pool.put_int(i64, 0), l);
-    const ir::Index hiEnd = b.constant(module_.pool.put_int(i64, static_cast<uint64_t>(INT64_MAX)), l);
     // A CONCATENATION operand is either one element or an array whose
     // elements splice in (LRM 10.10 / 11.4.12): `{q, e}` flattens q's own
     // elements, one array-typed operand contributing many. Which one an
@@ -1055,23 +1053,161 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
     // 7.10.2), so `'{1,2}` in `'{'{1,2}, '{3,4}}` is one inner queue to push.
     const slang::ast::Type* concat_elem_ty = pat == nullptr ? e.type->getArrayElementType() : nullptr;
     for (const Expression* op : pieces) {
-        const bool splices = concat_elem_ty != nullptr && !concat_elem_ty->isEquivalent(*op->type);
-        if (splices && is_queue(*op)) {
-            b.queue_append_range(dst, materialize_queue_rvalue(*op, b), lo0, hiEnd, qty, l);
+        if (concat_elem_ty != nullptr && splices_elements(*op, *concat_elem_ty)) {
+            append_array_elements(dst, qty, *op, *concat_elem_ty, b);
             continue;
-        }
-        if (splices && (is_dyn_array(*op) || op->type->getCanonicalType().isUnpackedArray())) {
-            // A dynamic-array / unpacked-array operand splices its elements
-            // (LRM 11.4.12), but rt_queue_append_range only walks an rt_queue
-            // source; the frontend would otherwise push the whole aggregate as
-            // one (garbage) scalar element.
-            unsupported(E(97),
-                        "concatenation of a dynamic array / unpacked array into a queue "
-                        "is not supported");
         }
         // A single element operand.
         b.queue_push(dst, lower_container_element_value(*op, qty, b, l), /*front=*/false, qty, l);
     }
+}
+
+// Whether an item of an unpacked array concatenation of `element`s represents the elements of
+// an array rather than one element (LRM 10.10).
+bool Lowerer::splices_elements(const Expression& item, const slang::ast::Type& element) {
+    return item.type->isUnpackedArray() && !item.type->isEquivalent(element);
+}
+
+// Appends the elements of the array `item` to the queue `dst`, from the left, those of an
+// associative array in index order, each converted to `element`, the queue's element type
+// (LRM 10.10, 10.8).
+void Lowerer::append_array_elements(ir::Place               dst,
+                                    ir::Ref                 qty,
+                                    const Expression&       item,
+                                    const slang::ast::Type& element,
+                                    hir::Builder&           b) {
+    const ir::SourceLoc l  = loc(item);
+    const ir::Ref       er = std::get<ir::Type>(module_.pool.get(qty)).element;
+    // A cast to an array type keeps the elements, which are converted below, but the operand
+    // of a cast of a stream has no type of its own (LRM 11.4.14).
+    const Expression& bare  = unwrap_conversion(item);
+    const Expression& array = bare.kind == ExpressionKind::Streaming ? item : bare;
+    // A cast that regroups the bits (LRM 6.24.3): its operand is not its value. TODO: #744.
+    if (!array.type->isUnpackedArray() || !same_members(*array.type->getCanonicalType().getArrayElementType(),
+                                                        *item.type->getCanonicalType().getArrayElementType())) {
+        cur_range_ = item.sourceRange;
+        unsupported(E(42), "whole unpacked array assignment is not supported");
+    }
+    const ir::Ref   sty = lower_type(*array.type);
+    const ir::Type  st  = std::get<ir::Type>(module_.pool.get(sty));
+    const ir::Place src = lower_agg_eq_operand(array, b);
+    if (st.kind == ir::Type::Kind::Queue && st.element == er) {
+        // Every element: the upper bound is clamped to the last one.
+        const ir::Ref   i64  = make_int_type(64, false);
+        const ir::Index from = b.constant(module_.pool.put_int(i64, 0), l);
+        const ir::Index to   = b.constant(module_.pool.put_int(i64, static_cast<uint64_t>(INT64_MAX)), l);
+        b.queue_append_range(dst, src, from, to, qty, l);
+        return;
+    }
+    const slang::ast::Type& from = *array.type->getCanonicalType().getArrayElementType();
+    const auto              push = [&](ir::Place elem) {
+        ir::Operand value = elem;
+        if (storage_class(er) == StorageClass::Container) {
+            if (st.element != er) {
+                const ir::Place copy = make_arg_temp(er, b, l);
+                if (std::get<ir::Type>(module_.pool.get(st.element)).kind == ir::Type::Kind::UnpackedArray) {
+                    emit_fixed_place_into_container(copy, er, elem, st.element, b, l);
+                } else {
+                    b.container_copy(copy, elem, l);
+                }
+                value = copy;
+            }
+        } else if (is_agg_abi_ref(er)) {
+            // Into the layout `rt_elem_ops::stride` is computed from
+            // (lower_container_element_value).
+            const ir::Place copy = make_canonical_agg_temp(er, b, l);
+            b.assign(copy, b.load(elem, l), l);
+            value = copy;
+        } else {
+            ir::Index v = b.load(elem, l);
+            if (element.isIntegral() || element.isFloating()) {
+                v = coerce(v, from, er, b, l);
+            }
+            value = v;
+        }
+        b.queue_push(dst, value, /*front=*/false, qty, l);
+    };
+    if (st.kind == ir::Type::Kind::Assoc) {
+        emit_entry_loop(src, sty, b, l, push);
+    } else {
+        emit_elem_loop(src, sty, b, l, push);
+    }
+}
+
+// Whether `expr` is an unpacked array concatenation (LRM 10.10).
+bool Lowerer::is_array_concat(const Expression& expr) {
+    const Expression& e = unwrap_conversion(expr);
+    return e.kind == ExpressionKind::Concatenation && e.type->isUnpackedArray();
+}
+
+// The unbounded queue type of the elements of `array`, an unpacked array type.
+ir::Ref Lowerer::element_queue_type(const slang::ast::Type& array) {
+    const slang::ast::Type& element = *array.getCanonicalType().getArrayElementType();
+    ir::Type                t;
+    t.kind        = ir::Type::Kind::Queue;
+    t.element     = lower_type(element);
+    t.elem_signed = element.isSigned();
+    guard_container_element(element.getCanonicalType(), t.element, "queue");
+    return module_.pool.put(ir::Item{ t });
+}
+
+// Whether `expr` is a concatenation of a fixed-size array type that has to be built as a queue
+// first: it has a queue, dynamic or associative array item, whose number of elements only the
+// run finds, or an array item whose elements are containers of another kind than the target's.
+bool Lowerer::is_looped_concat(const Expression& expr) {
+    if (!is_array_concat(expr)) {
+        return false;
+    }
+    const auto&             concat  = unwrap_conversion(expr).as<ConcatenationExpression>();
+    const slang::ast::Type& element = *concat.type->getCanonicalType().getArrayElementType();
+    return is_unpacked_array(concat) && std::ranges::any_of(concat.operands(), [&](const Expression* item) {
+               if (!splices_elements(*item, element)) {
+                   return false;
+               }
+               const slang::ast::Type& from = *item->type->getCanonicalType().getArrayElementType();
+               return !is_unpacked_array(*item) ||
+                      (storage_class(lower_type(element)) == StorageClass::Container && !from.isEquivalent(element));
+           });
+}
+
+// Copies the elements of the concatenation `expr`, one is_looped_concat accepts, into `dst`, a
+// fixed-size array of type `type`. Returns whether there are as many as `dst` has. Where there
+// are not, that is a run-time error and `dst` is left alone (LRM 10.10, 7.6).
+ir::Index Lowerer::fill_from_concat(ir::Place dst, ir::Ref type, const Expression& expr, hir::Builder& b) {
+    using T                  = hir::Inst::Tag;
+    const ir::SourceLoc l    = loc(expr);
+    const ir::Type      t    = std::get<ir::Type>(module_.pool.get(type));
+    const uint32_t      n    = ir::types::array_dim(t);
+    const ir::Ref       qty  = element_queue_type(*unwrap_conversion(expr).type);
+    const ir::Place     all  = materialize_queue_rvalue(expr, b);
+    const ir::Ref       i32  = make_int_type(32, false);
+    const ir::Index     size = b.convert(b.container_size(all, l), i32, false, l);
+    const ir::Index     fits = b.binary(T::Eq, size, b.constant(module_.pool.put_int(i32, n), l), l);
+    emit_when(
+      b.unary(T::Bnot, fits, l),
+      b,
+      l,
+      [&] {
+          emit_report(b,
+                      static_cast<uint32_t>(ir::Severity::Error),
+                      banner_at(expr.sourceRange.start()),
+                      "the concatenation does not have as many elements as its fixed-size target (LRM 10.10)",
+                      {},
+                      l);
+      },
+      /*unlikely=*/true);
+    emit_when(fits, b, l, [&] {
+        const DeclIndexMap map{ .first = t.left, .step = t.left <= t.right ? 1 : -1 };
+        emit_count_loop(int_const(n, 64, b, l), b, l, [&](ir::Index k) {
+            const ir::Index at = b.convert(k, i32, false, l);
+            emit_agg_copy(b.elem_select(dst, decl_index_at(map, at, i32, b, l), type, l),
+                          b.elem_select(all, at, qty, l),
+                          t.element,
+                          b,
+                          l);
+        });
+    });
+    return fits;
 }
 
 // Whole-queue assignment (LRM 7.10): `q = other` deep-copies the source
@@ -1222,24 +1358,27 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
     const ir::Ref er = std::get<ir::Type>(module_.pool.get(container_ty)).element;
     if (storage_class(er) == StorageClass::Container) {
         // A nested container element crosses as a pointer to ITS handle, which the
-        // runtime then deep-copies. A queue value that is not already a handle
-        // lvalue (a '{...} pattern, a concatenation, a slice) materializes into a
-        // temp handle first, exactly as a whole-queue assignment source does.
-        if (std::get<ir::Type>(module_.pool.get(er)).kind == ir::Type::Kind::Queue) {
-            // A dynamic / fixed array converting to the inner queue type is a
-            // different handle (or no handle) at run time: it needs the
-            // array-into-queue copy, not a read of its storage as an rt_queue.
-            const Expression& arr = unwrap_conversion(val);
-            if (is_dyn_array(arr) || is_unpacked_array(arr)) {
-                const ir::Place tmp = make_arg_temp(er, b, l);
-                b.container_delete(tmp, l);
-                emit_queue_store(tmp, er, val, b, l);
-                return tmp;
-            }
+        // runtime then deep-copies.
+        const ir::Type::Kind kind = std::get<ir::Type>(module_.pool.get(er)).kind;
+        const Expression&    src  = unwrap_conversion(val);
+        // An array of another kind converting to the element's type is another handle (or
+        // no handle) at run time: it is assigned to a temporary of the element's kind, not
+        // read as one.
+        const bool other = kind == ir::Type::Kind::Queue      ? is_dyn_array(src) || is_unpacked_array(src)
+                           : kind == ir::Type::Kind::DynArray ? is_queue(src) || is_unpacked_array(src)
+                                                              : false;
+        if (other) {
+            const ir::Place tmp = make_arg_temp(er, b, l);
+            emit_container_store(tmp, er, val, b, l);
+            return tmp;
+        }
+        // A queue value that is not already a handle lvalue (a '{...} pattern, a
+        // concatenation, a slice) materializes into a temp handle first, exactly as a
+        // whole-queue assignment source does.
+        if (kind == ir::Type::Kind::Queue) {
             return materialize_queue_rvalue(val, b);
         }
-        const Expression& src = unwrap_conversion(val);
-        if (!is_struct_lvalue_shape(src) && src.kind != ExpressionKind::Call) {
+        if (!is_struct_lvalue_shape(src) && src.kind != ExpressionKind::Call && !is_array_concat(src)) {
             // TODO: a non-variable dynamic-array element value (`new[n]` / a
             // pattern), which needs the dynamic-array twin of
             // materialize_queue_rvalue.
