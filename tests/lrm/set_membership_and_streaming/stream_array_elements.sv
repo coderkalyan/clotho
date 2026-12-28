@@ -17,6 +17,8 @@ module top;
   bit [1099:0] ones = '1;
   logic [7:0] late = 8'bx0z1_0101;
   logic [1107:0] long;
+  byte len [1];
+  byte body [$];
 
   initial begin
     wide[1] = {1'bz, 64'h0123_4567_89ab_cdef};
@@ -59,6 +61,11 @@ module top;
     // it it comes.
     long = {>>{ones, late, none}};
     $display("long %b", long[15:0]);
+
+    // 11.4.14.3, 11.4.14.4: a range reads the element of an array that the same re-ordered
+    // stream has just unpacked.
+    {<<8{len, body with [0 +: len[0]], none}} = 24'h221102;
+    $display("counted %0d %0d %h %h", len[0], body.size(), body[0], body[1]);
 
     kept = {>>{up}};
     flat = {>>{up}};

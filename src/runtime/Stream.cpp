@@ -340,7 +340,7 @@ void append_missing(BitStream& s, uint64_t count, const Elements& e) {
 
 // Writes `count` elements of 8 bits from bit `pos` of the stream, eight to a word of each plane.
 void fill_bytes(const BitStream& s, uint64_t pos, uint8_t* at, uint64_t count, const Elements& e) {
-    if (!e.four_state && e.stride == 1) {
+    if (!e.four_state && e.stride == 1 && s.slice == 0) {
         for (; count >= 8; count -= 8, at += 8, pos += 64) {
             const uint64_t word = __builtin_bswap64(read_word(s, 0, pos, 64));
             std::memcpy(at, &word, 8);
@@ -348,9 +348,9 @@ void fill_bytes(const BitStream& s, uint64_t pos, uint8_t* at, uint64_t count, c
     }
     while (count != 0) {
         const uint32_t n             = count < 8 ? static_cast<uint32_t>(count) : 8;
-        const uint64_t value[planes] = { read_word(s, 0, pos, n * 8),
-                                         read_word(s, 1, pos, n * 8),
-                                         read_word(s, 2, pos, n * 8) };
+        const uint64_t value[planes] = { view_word(s, 0, pos, n * 8),
+                                         view_word(s, 1, pos, n * 8),
+                                         view_word(s, 2, pos, n * 8) };
         for (uint32_t k = 0; k < n; ++k, at += e.stride) {
             const uint32_t shift = (n - 1 - k) * 8;
             at[0]                = static_cast<uint8_t>(value[0] >> shift);
@@ -378,12 +378,12 @@ void fill_span(const BitStream& s, uint64_t pos, uint8_t* data, uint64_t count, 
         for (uint32_t rest = e.width; rest != 0;) {
             const uint32_t n  = rest % 64 != 0 ? rest % 64 : 64;
             const uint32_t lo = rest - n;
-            or_value_bits(data, lo, n, read_word(s, 0, pos, n));
+            or_value_bits(data, lo, n, view_word(s, 0, pos, n));
             if (e.four_state) {
-                or_value_bits(data, uint64_t{ e.width } + lo, n, read_word(s, 1, pos, n));
+                or_value_bits(data, uint64_t{ e.width } + lo, n, view_word(s, 1, pos, n));
             }
             if (e.z_off != 0) {
-                or_value_bits(data + e.z_off, lo, n, read_word(s, 2, pos, n));
+                or_value_bits(data + e.z_off, lo, n, view_word(s, 2, pos, n));
             }
             pos += n;
             rest = lo;
