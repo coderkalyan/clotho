@@ -358,7 +358,6 @@ milestones its shapes fall in:
     than 64 bits, and reads of a `rand` variable through a handle.
   - [ ] **Inline constraints** — `randomize() with { … }`, on an object and on
     `std::randomize`.
-  - [ ] **`constraint_mode()`** — enabling and disabling constraint blocks.
   - [ ] **`rand` dynamic arrays, queues, associative arrays and unpacked structs** — not
     accepted as random variables.
   - [ ] **`rand real`** — a real-typed random variable.

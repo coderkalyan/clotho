@@ -4765,3 +4765,25 @@ Ruled by the LRM judges (Inferred). Code: `src/lower/Constraints.cpp`. Tests:
   `foreach` of that form still runs its body zero times (note 47).
 
 Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`. Tests: `tests/lrm/constraint_blocks`.
+
+## 270. `constraint_mode()` through a base handle, rand members, static blocks (18.5.2, 18.5.8, 18.5.10, 18.9, 8.23, 8.25)
+
+- A same-named derived block replaces the base block, so `b.c.constraint_mode(0)` through a base
+  handle acts on the block the object has under that name. The base block is not in the object
+  (18.5.2 "shall replace"; "like virtual methods"). Against it, 8.14 gives "the original members"
+  through a base handle. Inferred.
+- The unnamed form `obj.constraint_mode(0)` acts on the constraints of `obj` only, not those of
+  its `rand` member objects, which are objects of their own (18.9 "within the specified object";
+  18.8 says the same of a handle variable). Against it, 18.5.8 calls member objects "contained
+  within" the object. Inferred.
+- A static constraint block has one mode for each specialization of its class, since the class
+  is the scope of its mode (18.5.10 "that particular class"; 8.25). Against it, 18.5.10 says "all
+  instances". Inferred.
+- `A::s.constraint_mode(0)` on a static block is legal and sets its one mode, with no object
+  (8.23 class scope "to all static elements", "constraints"; 8.9, 8.10; A.8.2, A.8.4). Against it,
+  18.9 gives only `object[.constraint_identifier]`. Inferred. On a non-static block the scoped form
+  has no object, and slang refuses it.
+
+Ruled by the LRM judges, two independent rulings agreeing. Maintainer question open: whether the
+scoped form `A::s.constraint_mode(0)` is accepted (accepted here), since 18.9's syntax line does
+not name it. Code: `src/lower/Random.cpp`. Tests: `tests/lrm/constraint_mode`.

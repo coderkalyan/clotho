@@ -681,6 +681,8 @@ struct RngClasses {
     ankerl::unordered_dense::set<const ClassType*> marked;
     // Some class of the design declares a constraint block.
     bool constraints = false;
+    // Some call of the design is constraint_mode (LRM 18.9).
+    bool constraint_modes = false;
 };
 
 struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::AllGood> {
@@ -2037,8 +2039,12 @@ private:
         uint32_t              mode_field = 0;
         uint32_t              mode_words = 0;
         std::vector<RandProp> props;
-        // The constraint blocks of the chain (constraint_blocks).
+        // The constraint blocks of the chain (constraint_blocks). With constraint_mode in the
+        // design, their modes are the body words at con_mode_field, one bit per block (set
+        // for a block that is off), and there are con_mode_words of them; otherwise none.
         std::vector<const slang::ast::ConstraintBlockSymbol*> blocks;
+        uint32_t                                              con_mode_field = 0;
+        uint32_t                                              con_mode_words = 0;
     };
     // A solve of a class's constraints as emitted: whether it succeeded, and for each of
     // ClassRand::props, the number of its variable of the model if a constraint reads it.
@@ -2047,6 +2053,8 @@ private:
         std::vector<std::optional<uint32_t>> variables;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
+    // The signal of each static constraint block's mode (static_constraint_state).
+    ankerl::unordered_dense::map<const slang::ast::ConstraintBlockSymbol*, ir::Signal> constraint_off_;
     // Calls `emit` with the 2-state value of `v` in a region that runs where `v` has no x or z
     // bit (LRM 18.3, 18.5.12), or where the 64-bit flag `also` is not 0.
     void if_known(hir::Builder&                         b,
@@ -2111,6 +2119,23 @@ private:
                            hir::Builder&    b,
                            ir::SourceLoc    l);
     ModeBit    static_mode(const slang::ast::ClassPropertySymbol& prop, hir::Builder& b, ir::SourceLoc l);
+    // The mode of block `block` of the class's chain (LRM 18.9), a static block's in its signal.
+    ModeBit constraint_mode_bit(const ClassRand& rd,
+                                size_t           block,
+                                ir::Place        body,
+                                ir::Ref          class_ref,
+                                hir::Builder&    b,
+                                ir::SourceLoc    l);
+    // The object's bit of the block at `position`, which is known only when the call runs. A
+    // static block has no bit in the object: the caller tells those apart.
+    ModeBit    constraint_mode_at(const ClassRand& rd,
+                                  ir::Place        body,
+                                  ir::Ref          class_ref,
+                                  ir::Index        position,
+                                  hir::Builder&    b,
+                                  ir::SourceLoc    l);
+    ir::Signal static_constraint_state(const slang::ast::ConstraintBlockSymbol& block);
+    ir::Index  lower_constraint_mode_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
     ir::Index  get_modes(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
     ir::Index  get_mode(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
     void       set_mode(const ModeBit& m, ir::Index on, hir::Builder& b, ir::SourceLoc l);
@@ -6707,6 +6732,10 @@ private:
     bool design_solves() const {
         return rng_classes_ != nullptr && rng_classes_->constraints;
     }
+    // Whether some call of the design is constraint_mode, so that the classes keep modes.
+    bool design_modes() const {
+        return rng_classes_ != nullptr && rng_classes_->constraint_modes;
+    }
     ir::FunctionId rand_driver(ir::Ref any_ref);
 
     ir::FunctionId rand_gather(ir::Ref any_ref);
@@ -7603,6 +7632,11 @@ private:
     static constexpr uint64_t kRandOpModeAll   = 1;
     static constexpr uint64_t kRandOpModeOne   = 2;
     static constexpr uint64_t kRandOpModeQuery = 3;
+    // constraint_mode (LRM 18.9): ConAll takes the on bit, ConOne `position << 1 | on`, and
+    // ConQuery the position of the block in the class's chain.
+    static constexpr uint64_t kRandOpConAll   = 4;
+    static constexpr uint64_t kRandOpConOne   = 5;
+    static constexpr uint64_t kRandOpConQuery = 6;
     // The randstate pair (LRM 18.13.4, 18.13.5). The state is four 64-bit words and the
     // call returns one i64, so it crosses a word at a time: StateGet + k returns word k of
     // it, and StateSet + k stores `arg` into word k.

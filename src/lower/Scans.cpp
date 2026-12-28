@@ -1047,6 +1047,11 @@ void RngReceiverScan::handle(const slang::ast::ConstraintBlockSymbol& /*block*/)
 
 void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
     bool scope_randomize = false;
+    if (call.getSubroutineName() == "constraint_mode") {
+        out->constraint_modes = true;
+        visitDefault(call);
+        return;
+    }
     if (call.subroutine.index() == 0) {
         const SubroutineSymbol& sub = *std::get<0>(call.subroutine);
         const Scope*            own = sub.getParentScope();
