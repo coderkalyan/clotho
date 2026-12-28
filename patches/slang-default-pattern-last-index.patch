@@ -1,0 +1,27 @@
+diff --git a/source/ast/expressions/AssignmentExpressions.cpp b/source/ast/expressions/AssignmentExpressions.cpp
+index b8cdc9b51..d71a0473c 100644
+--- a/source/ast/expressions/AssignmentExpressions.cpp
++++ b/source/ast/expressions/AssignmentExpressions.cpp
+@@ -1264,7 +1264,8 @@ static const Expression* matchElementValue(
+ 
+         SmallVector<const Expression*> elements;
+         auto arrayRange = elementType.getFixedRange();
+-        for (int32_t i = arrayRange.lower(); i <= arrayRange.upper(); i++)
++        // 64 bits, because the upper bound can be the largest int32_t.
++        for (int64_t i = arrayRange.lower(); i <= arrayRange.upper(); i++)
+             elements.push_back(elemExpr);
+ 
+         auto& comp = context.getCompilation();
+@@ -1504,9 +1505,10 @@ Expression& StructuredAssignmentPatternExpression::forFixedArray(
+     std::optional<const Expression*> cachedVal;
+     auto arrayRange = type.getFixedRange();
+ 
+-    for (int32_t i = arrayRange.lower(); i <= arrayRange.upper(); i++) {
++    // 64 bits, because the upper bound can be the largest int32_t.
++    for (int64_t i = arrayRange.lower(); i <= arrayRange.upper(); i++) {
+         // If we already have a setter for this index we don't have to do anything else.
+-        if (auto it = indexMap.find(i); it != indexMap.end()) {
++        if (auto it = indexMap.find(int32_t(i)); it != indexMap.end()) {
+             elements.push_back(it->second);
+             continue;
+         }

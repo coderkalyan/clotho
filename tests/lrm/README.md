@@ -56,8 +56,8 @@ suite, so the fix deletes the entry, and so does a `refused` one that is not ref
 
 ## Running
 
-Each design is a ctest entry, `lrm/<feature>/<name>`, so `ctest -R '^lrm/<feature>/'`
-runs a suite. To run one design directly:
+Each suite is a ctest entry, so `ctest -R '^lrm/<feature>$'` runs one, and a failure gives the
+path of the design. To run one design directly, or a whole suite by naming its directory:
 
 ```
 CLOTHO_LRM_DESIGN=tests/lrm/<feature>/<name>.sv build/clotho_test -tc='lrm: *'
