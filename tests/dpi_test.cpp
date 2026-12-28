@@ -306,10 +306,13 @@ TEST_CASE("DPI import: open array over a slice") {
     constexpr std::string_view src = R"(
         module m;
           import "DPI-C" function int dpi_oa_sum_int(input int a[]);
+          import "DPI-C" function int dpi_oa_logic_planes(input logic [7:0] a[]);
           int arr[4] = '{1, 2, 3, 4};
-          initial $display("%0d", dpi_oa_sum_int(arr[1:2]));
+          // One bit an element, and never z: an OR of the selected elements names them.
+          logic [7:0] bits[5] = '{8'h01, 8'h02, 8'h04, 8'h08, 8'h10};
+          initial $display("%0d %0h", dpi_oa_sum_int(arr[1:2]), dpi_oa_logic_planes(bits[1:3]));
         endmodule)";
-    CHECK(run_capture(src) == "5\n");
+    CHECK(run_capture(src) == "5 e\n");
 }
 
 // A packed `logic[7:0]` element is marshalled into a contiguous svLogicVecVal buffer
