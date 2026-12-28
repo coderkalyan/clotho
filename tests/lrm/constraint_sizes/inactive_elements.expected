@@ -1,0 +1,3 @@
+rand_mode(0): fails=0 changes=0 x=1001
+randomize(x): fails=0 changes=0 x=1001
+randomize(): fails=0 size=2 d[0]=1111 d[1]=1111

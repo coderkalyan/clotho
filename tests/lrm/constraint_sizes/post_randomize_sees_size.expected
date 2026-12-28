@@ -1,0 +1,6 @@
+pre: size=0
+post: size=3 last=12
+ok=1
+pre: size=3
+post: size=1 last=10
+ok=1

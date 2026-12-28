@@ -1,0 +1,5 @@
+off: fails=0 changes=0
+  n=0000000000001000
+  m=1111111111110000
+off, element 15: ok=0 size=3 a=1 15 3
+on: fails=0 resized=1
