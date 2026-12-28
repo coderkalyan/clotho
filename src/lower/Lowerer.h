@@ -252,6 +252,11 @@ const slang::ast::SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& 
 // callee goes through here.
 const slang::ast::SubroutineSymbol& called_subroutine(const slang::ast::CallExpression& call);
 
+// The scoped name a call is made through, as written: `a.f`, `super.f`, `A::f`. The parentheses of
+// the call are optional without arguments (LRM 13.5.5), so the call's syntax is the name itself or an
+// invocation of it, and may be wrapped in parentheses. Null when the call is not made through one.
+const slang::syntax::ScopedNameSyntax* callee_scoped_name(const slang::ast::CallExpression& call);
+
 // Whether a call uses the object of the enclosing method (`this`, LRM 8.8): the one test every scan
 // that decides whether a body needs `this` goes through. Also true for a bare built-in randomization
 // method (`randomize()`, `rand_mode(0)`, `constraint_mode(0)`), and for `constraint_mode` naming a

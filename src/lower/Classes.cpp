@@ -1032,16 +1032,10 @@ ir::FunctionId Lowerer::virtual_sig_id(const slang::ast::SubroutineSymbol& sub) 
     return pure_stub_id(*proto);
 }
 
-// True if `call` names one class's version of the method, which binds STATICALLY
-// to that method and bypasses virtual dispatch (LRM 8.20): `super.method()`
-// (LRM 8.15) and `Class::method()` (LRM 8.23). slang lowers either with a null
-// `thisClass` (an implicit `this`), indistinguishable from a bare in-method call
-// at the AST level, so detect it syntactically from the callee name. `obj.method()`,
-// `this.method()` and a bare `method()` stay virtual.
-bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
+const slang::syntax::ScopedNameSyntax* callee_scoped_name(const slang::ast::CallExpression& call) {
     const slang::syntax::SyntaxNode* s = call.syntax;
     if (s == nullptr) {
-        return false;
+        return nullptr;
     }
     // slang gives an expression the syntax of the parentheses around it.
     while (const auto* paren = s->as_if<slang::syntax::ParenthesizedExpressionSyntax>()) {
@@ -1050,10 +1044,21 @@ bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
     if (s->kind == slang::syntax::SyntaxKind::InvocationExpression) {
         s = s->as<slang::syntax::InvocationExpressionSyntax>().left;
     }
-    if (s == nullptr || s->kind != slang::syntax::SyntaxKind::ScopedName) {
+    return s != nullptr ? s->as_if<slang::syntax::ScopedNameSyntax>() : nullptr;
+}
+
+// True if `call` names one class's version of the method, which binds STATICALLY
+// to that method and bypasses virtual dispatch (LRM 8.20): `super.method()`
+// (LRM 8.15) and `Class::method()` (LRM 8.23). slang lowers either with a null
+// `thisClass` (an implicit `this`), indistinguishable from a bare in-method call
+// at the AST level, so detect it syntactically from the callee name. `obj.method()`,
+// `this.method()` and a bare `method()` stay virtual.
+bool Lowerer::names_class_version(const slang::ast::CallExpression& call) {
+    const slang::syntax::ScopedNameSyntax* name = callee_scoped_name(call);
+    if (name == nullptr) {
         return false;
     }
-    const auto& scoped = s->as<slang::syntax::ScopedNameSyntax>();
+    const auto& scoped = *name;
     if (scoped.separator.kind == slang::parsing::TokenKind::DoubleColon) {
         // `local::f()` is a call in the scope of a `randomize() with` (LRM 18.7.1), not of a class.
         return scoped.left->kind != slang::syntax::SyntaxKind::LocalScope;

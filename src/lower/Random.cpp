@@ -2994,9 +2994,8 @@ Lowerer::ModeBit Lowerer::constraint_mode_at(const ClassRand& rd,
 // which names the declaration of the class (LRM 8.15, 8.23). slang does not keep the syntax of a bare
 // symbol that a class scope names, so it is read from the call's own syntax.
 bool receiver_by_declaration(const CallExpression& call) {
-    const auto* invocation = call.syntax != nullptr ? call.syntax->as_if<slang::syntax::InvocationExpressionSyntax>() : nullptr;
-    const auto* member     = invocation != nullptr ? invocation->left->as_if<slang::syntax::ScopedNameSyntax>() : nullptr;
-    const auto* receiver   = member != nullptr ? member->left->as_if<slang::syntax::NameSyntax>() : nullptr;
+    const auto* member   = callee_scoped_name(call);
+    const auto* receiver = member != nullptr ? member->left->as_if<slang::syntax::NameSyntax>() : nullptr;
     return receiver != nullptr && slang::ast::namesClassVersion(*receiver);
 }
 
