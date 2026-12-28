@@ -832,6 +832,10 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
             // one (ClassSymbols.cpp:233-249), so this is clotho's to reject.
             illegal(E(84), "rand_mode through an interface class handle is not legal (LRM 8.26.9)");
         }
+        if (sub.name == "rand_mode" && call.thisClass() != nullptr && is_rand_element(*call.thisClass())) {
+            // The mode of the element, not those of the object's variables (LRM 18.8).
+            unsupported(E(225), "rand_mode is supported on a whole rand property only");
+        }
         if (args.size() != 1) {
             internal_error("internal: built-in class method '" + std::string(sub.name) +
                            "' without exactly one argument");

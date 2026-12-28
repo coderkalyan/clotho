@@ -6780,6 +6780,9 @@ private:
 
     static RandShape rand_shape(const slang::ast::Type& ty);
 
+    // Whether `e` selects an element of an array that is a `rand` property.
+    static bool is_rand_element(const Expression& e);
+
     ir::Place rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
     // An element of a random variable: its place, and its number as rand_element counts them.

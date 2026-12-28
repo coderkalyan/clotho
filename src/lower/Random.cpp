@@ -2382,6 +2382,16 @@ Lowerer::RandShape Lowerer::rand_shape(const slang::ast::Type& ty) {
     }
 }
 
+bool Lowerer::is_rand_element(const Expression& e) {
+    const Expression* at = &e;
+    while (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
+        at = &select->value();
+    }
+    const slang::ast::Symbol* symbol = at == &e ? nullptr : at->getSymbolReference();
+    const auto*               prop   = symbol != nullptr ? symbol->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
+    return prop != nullptr && prop->randMode != slang::ast::RandMode::None;
+}
+
 // Element `k` of `lv`, counted from each dimension's lowest index to its highest, the last dimension
 // fastest, as the draw walk counts them (emit_rand_walk). A dynamic array or queue is the only dimension,
 // and its element `k` is the one at index `k`. `k` must be below the number of elements.
