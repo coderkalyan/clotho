@@ -2138,6 +2138,18 @@ private:
     // Gives the model variable `variable` the value `v`. A value with an x or z bit gives the
     // variable none: an evaluation error, which the solver reads as one.
     void             give_value(hir::Builder& b, ir::Index variable, ir::Index v, ir::SourceLoc l);
+    // The operands of CrvRef but the value, each in 64 bits (rt_crv_ref).
+    struct CrvRefOperands {
+        ir::Index variable;
+        ir::Index object;
+        ir::Index key;
+        ir::Index element;
+        ir::Index size;
+        ir::Index active;
+    };
+    // Says which random variable of the solve a variable of the model stands for, which
+    // holds `held`.
+    void emit_crv_ref(hir::Builder& b, const CrvRefOperands& of, ir::Index held, ir::SourceLoc l);
     struct TempCell;
     // A call with inline constraints (LRM 18.7), as the site that solves them with the
     // object's own has it.

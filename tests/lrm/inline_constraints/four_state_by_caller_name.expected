@@ -1,0 +1,10 @@
+same object: 1 5
+local: 1 5
+argument: 1 1
+own method: 1 5
+both names: 1 6 7
+elements: 1 5 3 B
+foreach: 1 1 1
+select and guard: 1 5 A
+inactive: 0 xxxxxxxx
+not in the arguments: 0

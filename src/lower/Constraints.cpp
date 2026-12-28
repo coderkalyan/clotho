@@ -1285,7 +1285,8 @@ private:
 
     // Says that `variable` stands for the random variable of the object randomized that
     // `ref` reaches: a scalar, or an element of a fixed-size array. The sizes and elements of
-    // a dynamic array or queue are reached by the object's own names only.
+    // a dynamic array or queue are reached by the object's own names only. The call assigns
+    // the variable, so its old value is not read: x or z in it is no error (18.3).
     void name_own(const RandRef& ref, uint32_t variable, ir::SourceLoc l) {
         const ir::Index          yes   = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
         const Lowerer::RandShape shape = Lowerer::rand_shape(ref.prop->getType());
@@ -1299,33 +1300,27 @@ private:
                     "name it as a member of the object");
             return;
         }
-        ir::Index element = word(0, l);
-        if (!ref.selects.empty()) {
-            const Expression*      base  = &ref.selects.front()->value();
-            const ir::Place        place = l_.lower_lvalue(*base, out_, Access::Read);
-            std::vector<ir::Index> indexes;
-            indexes.reserve(ref.selects.size());
-            for (const slang::ast::ElementSelectExpression* s : ref.selects) {
-                indexes.push_back(
-                  lower_state(s->selector(), [&](const Expression& e) { return l_.lower_index(e, out_); }));
-            }
-            const Lowerer::RandElement at = l_.rand_element_at(place, shape, indexes, std::nullopt, out_, l);
-            require(out_, out_.unary(hir::Inst::Tag::Lnot, at.valid, l), ref.selects.front()->selector());
-            element = at.number;
+        const Expression&      base  = ref.selects.empty() ? *ref.whole : ref.selects.front()->value();
+        const ir::Place        place = l_.lower_lvalue(base, out_, Access::Read);
+        std::vector<ir::Index> indexes;
+        indexes.reserve(ref.selects.size());
+        for (const slang::ast::ElementSelectExpression* s : ref.selects) {
+            indexes.push_back(lower_state(s->selector(), [&](const Expression& e) { return l_.lower_index(e, out_); }));
         }
-        const ir::Index on  = word(1, l);
-        const ir::Ref   u64 = l_.make_int_type(64, false);
-        l_.if_known(out_, l_.lower_expr(*ref.whole, out_), on, l, [&](ir::Index value) {
-            const uint32_t                   key = Lowerer::rand_key(l_.rand_ordinal_.at(ref.prop), false);
-            const std::array<ir::Operand, 7> args{ word(variable, l),
-                                                   out_.load(call_->self->lv(out_, l), l),
-                                                   word(key, l),
-                                                   element,
-                                                   word(0, l),
-                                                   on,
-                                                   out_.convert(value, u64, false, l) };
-            out_.rand_ctl(ir::RandOp::CrvRef, args, l);
-        });
+        const Lowerer::RandElement at = l_.rand_element_at(place, shape, indexes, std::nullopt, out_, l);
+        if (!ref.selects.empty()) {
+            require(out_, out_.unary(hir::Inst::Tag::Lnot, at.valid, l), ref.selects.front()->selector());
+        }
+        const uint32_t key = Lowerer::rand_key(l_.rand_ordinal_.at(ref.prop), false);
+        l_.emit_crv_ref(out_,
+                        { .variable = word(variable, l),
+                          .object   = out_.load(call_->self->lv(out_, l), l),
+                          .key      = word(key, l),
+                          .element  = at.number,
+                          .size     = word(0, l),
+                          .active   = word(1, l) },
+                        at.held,
+                        l);
     }
 
     static const slang::ast::Type& leaf_of(const slang::ast::ClassPropertySymbol& prop) {
@@ -2780,16 +2775,18 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     naming.place = [&](uint32_t prop) {
         return rand_places(rd.props[prop], rd, b.handle_deref(self, class_ref, l), class_ref, b, l).value;
     };
-    naming.name  = [&](uint32_t prop, uint32_t variable, ir::Index element, bool size, ir::Index held) {
-        const RandProp& p  = rd.props[prop];
-        const ir::Index on = active(p);
-        solve.named[prop]  = solve.named[prop] || !size;
-        // An inactive variable with an x or z bit has no value, so it is not named.
-        if_known(b, held, on, l, [&](ir::Index value) {
-            const std::array<ir::Operand, 7> args{ word(variable), self, word(rand_key(p.ordinal, !p.fields)), element,
-                                                   word(size),     on,   b.convert(value, u64, false, l) };
-            b.rand_ctl(ir::RandOp::CrvRef, args, l);
-        });
+    naming.name = [&](uint32_t prop, uint32_t variable, ir::Index element, bool size, ir::Index held) {
+        const RandProp& p = rd.props[prop];
+        solve.named[prop] = solve.named[prop] || !size;
+        emit_crv_ref(b,
+                     { .variable = word(variable),
+                       .object   = self,
+                       .key      = word(rand_key(p.ordinal, !p.fields)),
+                       .element  = element,
+                       .size     = word(size),
+                       .active   = active(p) },
+                     held,
+                     l);
     };
     naming.current = [&](uint32_t prop) { return b.convert(b.container_size(naming.place(prop), l), u64, false, l); };
     naming.dep     = [&](uint32_t variable, uint32_t prop, ir::CrvDepKind kind) {
@@ -3062,6 +3059,20 @@ void Lowerer::if_known(hir::Builder&                         b,
     b.open_region();
     const ir::ExtraSlice without = b.close_region();
     b.cond(known, with, without, l);
+}
+
+void Lowerer::emit_crv_ref(hir::Builder& b, const CrvRefOperands& of, ir::Index held, ir::SourceLoc l) {
+    // An inactive variable with an x or z bit has no value, so it is not named.
+    if_known(b, held, of.active, l, [&](ir::Index value) {
+        const std::array<ir::Operand, 7> args{ of.variable,
+                                               of.object,
+                                               of.key,
+                                               of.element,
+                                               of.size,
+                                               of.active,
+                                               b.convert(value, make_int_type(64, false), false, l) };
+        b.rand_ctl(ir::RandOp::CrvRef, args, l);
+    });
 }
 
 void Lowerer::give_value(hir::Builder& b, ir::Index variable, ir::Index v, ir::SourceLoc l) {
