@@ -7889,7 +7889,7 @@ private:
     static constexpr uint64_t kRandStepBind           = 7;  // give the session the object's generator
     static constexpr uint64_t kRandStepDescribe       = 8;  // describe the class's parts of the solve
     static constexpr uint64_t kRandStepSolveDescribed = 9;  // solve the parts described
-    static constexpr uint64_t kRandStepActive         = 10; // plus a key: whether that variable is random
+    static constexpr uint64_t kRandStepActive         = 10; // plus w: which of ordinals 32w.. are random
     std::optional<ir::FunctionId>                                         rand_driver_;
     std::optional<ir::FunctionId>                                         rand_gather_;
     std::optional<ir::FunctionId>                                         rand_finish_;

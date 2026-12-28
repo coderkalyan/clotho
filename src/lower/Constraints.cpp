@@ -373,11 +373,14 @@ public:
         return std::move(table_);
     }
 
-    // For the model of the class, in a class that uses a size: the names of the properties, by
-    // the key of each, for reports, and the loops over one array that use the size of another,
+    // For the model of the class, in a class that uses a size: the names of the dynamic arrays
+    // and queues, by the key of each, for reports, and the loops over one array that use the size of another,
     // which then waits also while the array has no element to iterate.
     void describe_class() {
         for (const Lowerer::RandProp& p : props_) {
+            if (!Lowerer::rand_shape(p.sym->getType()).dynamic()) {
+                continue;
+            }
             const uint32_t at = Lowerer::rand_key(p.ordinal, !p.fields);
             table_.names.resize(std::max<size_t>(table_.names.size(), at + 1));
             table_.names[at] = p.sym->name;

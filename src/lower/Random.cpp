@@ -2328,18 +2328,26 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
             when(is_nonzero(ask_about(ir::RandOp::Named, self)), leave_out_statics);
             one_result();
         });
+        // Which variables of this object are random in the call, 32 to a step, by ordinal.
+        std::vector<uint32_t> halves;
         for (const RandProp& p : rd.props) {
-            const bool handle = is_rand_handle(p) && !rand_shape(p.sym->getType()).dynamic();
-            if (!p.fields || handle || !rng_classes_->inline_named.contains(p.sym)) {
-                continue;
+            if (p.fields) {
+                halves.push_back(p.ordinal / 32);
             }
-            when(step_is(hir::Inst::Tag::Eq, kRandStepActive + rand_key(p.ordinal, false)), [&] {
-                const Random random = random_variables([&](const RandProp& q) { return &q == &p; });
-                b.ret(b.convert(active(p, random), i32, false, l), l);
+        }
+        std::ranges::sort(halves);
+        halves.erase(std::ranges::unique(halves).begin(), halves.end());
+        for (const uint32_t half : halves) {
+            when(step_is(hir::Inst::Tag::Eq, kRandStepActive + half), [&] {
+                const Random random =
+                  random_variables([&](const RandProp& p) { return p.fields && p.ordinal / 32 == half; });
+                const ir::Index bits =
+                  b.binary(hir::Inst::Tag::Srl, *random.object[half / 2], word(32 * (half % 2)), l);
+                b.ret(b.convert(bits, i32, false, l), l);
             });
         }
-        // A key that no variable of the class has: a property of the caller's, of a class
-        // that the object's is not, so no value of the object's depends on the answer.
+        // Ordinals that no variable of the class has: those of a property of the caller's, of
+        // a class that the object's is not, so no value of the object's depends on the answer.
         when(step_is(hir::Inst::Tag::UGe, kRandStepActive),
              [&] { b.ret(b.constant(module_.pool.put_int(i32, 0), l), l); });
     }
@@ -3123,28 +3131,35 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
     // then in their turns (LRM 18.5.8).
     const auto solve_all = [&]() -> std::optional<ir::Index> {
         // Whether each variable the block names is random in the call, asked of the object once
-        // the hooks have run.
-        ankerl::unordered_dense::map<const slang::ast::Symbol*, TempCell> actives;
-        std::vector<const slang::ast::ClassPropertySymbol*>               asked;
+        // the hooks have run, 32 to a question.
+        const auto bit_of_call = [&](ir::Index bits, const slang::ast::ClassPropertySymbol& prop) {
+            const ir::Index at = b.binary(hir::Inst::Tag::Srl, bits, word(rand_ordinal_.at(&prop) % 32), l);
+            return b.binary(hir::Inst::Tag::Band, at, word(1), l);
+        };
+        const auto half_of = [&](const slang::ast::ClassPropertySymbol& prop) {
+            return kRandStepActive + rand_ordinal_.at(&prop) / 32;
+        };
+        std::vector<uint64_t> asked;
         for (const slang::ast::Symbol* symbol : block_named) {
             const auto& prop = symbol->as<slang::ast::ClassPropertySymbol>();
             // Of an array of handles only the size can be random (LRM 18.4).
             const RandShape shape = rand_shape(prop.getType());
             if (prop.lifetime != slang::ast::VariableLifetime::Static && (!shape.leaf->isClass() || shape.dynamic())) {
-                // Laying out its class gives the property its ordinal, which its key is made of.
+                // Laying out its class gives the property its ordinal.
                 (void)lower_class_type(prop.getParentScope()->asSymbol().as<slang::ast::ClassType>());
                 if (rand_ordinal_.contains(&prop)) {
-                    asked.push_back(&prop);
+                    asked.push_back(half_of(prop));
                 }
             }
         }
-        // In the order of the keys, so that the code does not depend on the table's.
-        std::ranges::sort(
-          asked, {}, [&](const auto* p) { return std::pair(rand_ordinal_.at(p), p->location.offset()); });
-        for (const slang::ast::ClassPropertySymbol* prop : asked) {
+        // In order, so that the code does not depend on the table's.
+        std::ranges::sort(asked);
+        asked.erase(std::ranges::unique(asked).begin(), asked.end());
+        ankerl::unordered_dense::map<uint64_t, TempCell> actives;
+        for (const uint64_t what : asked) {
             const TempCell cell = make_temp_cell(u64, "rand_active");
-            b.assign(cell.lv(b, l), step(kRandStepActive + rand_key(rand_ordinal_.at(prop), false)), l);
-            actives.emplace(prop, cell);
+            b.assign(cell.lv(b, l), step(what), l);
+            actives.emplace(what, cell);
         }
 
         const InlineCall inline_call{
@@ -3153,16 +3168,16 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
             .self        = &object,
             .active =
               [&](const slang::ast::ClassPropertySymbol& prop) {
-                  const auto found = actives.find(&prop);
+                  const auto found = actives.find(half_of(prop));
                   if (found == actives.end()) {
                       internal_error("internal: a variable of an inline constraint block was not asked about");
                   }
-                  return b.load(found->second.lv(b, l), l);
+                  return bit_of_call(b.load(found->second.lv(b, l), l), prop);
               },
             .active_of =
               [&](ir::Index held, const slang::ast::ClassType& cls, const slang::ast::ClassPropertySymbol& prop) {
-                  const uint64_t what = kRandStepActive + rand_key(rand_ordinal_.at(&prop), false);
-                  return b.convert(emit_randomize_dispatch(cls, held, session, what, b, l), u64, false, l);
+                  const ir::Index bits = emit_randomize_dispatch(cls, held, session, half_of(prop), b, l);
+                  return bit_of_call(b.convert(bits, u64, false, l), prop);
               },
             .describe = [&] { (void)step(kRandStepDescribe); },
             .solve = [&] { return step(kRandStepSolveDescribed); },
