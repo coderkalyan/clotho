@@ -8,7 +8,9 @@ only through a member that the caller may not access, is the caller's; a listed
 name that the object lacks is an error, and an empty list restricts like any
 other. Whether a dotted name resolves in the object is what the binder finds:
 the name is bound with the errors of a missing member held back. The arguments of
-`super.randomize()` are properties of the base class (18.11). An operand of `==` in a block is not tried as an interface name, which
+`super.randomize()` are properties of the base class (18.11). Only a name bound in
+the object is read without the caller having one: a non-static property named by
+the caller from a static method is an error (8.10). An operand of `==` in a block is not tried as an interface name, which
 crashed on `super.x`.
 
 --- a/include/slang/ast/ASTContext.h
@@ -32,6 +34,17 @@ crashed on `super.x`.
          /// A set of variables for a scope randomize call that should be
          /// treated as a rand variable.
          flat_hash_set<const Symbol*> scopeRandVars;
+@@ -305,6 +312,10 @@
+     /// for example.
+     const RandomizeDetails* randomizeDetails = nullptr;
+ 
++    /// The name being bound was found in the object of a randomize call, so it is read
++    /// through the object, also where the call is in a static method or outside any class.
++    bool boundInObject = false;
++
+     /// If this context is for creating an instantiation of a sequence or
+     /// property this points to information about that instantiation.
+     const AssertionInstanceDetails* assertionInstance = nullptr;
 --- a/include/slang/ast/Compilation.h
 +++ b/include/slang/ast/Compilation.h
 @@ -826,6 +826,14 @@
@@ -177,7 +190,15 @@ crashed on `super.x`.
                                                      range);
 --- a/source/ast/Lookup.cpp
 +++ b/source/ast/Lookup.cpp
-@@ -1693,7 +1693,8 @@
+@@ -1632,6 +1632,7 @@
+ bool Lookup::ensureAccessible(const Symbol& symbol, const ASTContext& context,
+                               std::optional<SourceRange> sourceRange) {
+     if (context.randomizeDetails && context.randomizeDetails->classType &&
++        (!context.randomizeDetails->objectVar || context.boundInObject) &&
+         Lookup::isAccessibleFrom(symbol, context.randomizeDetails->classType->asSymbol())) {
+         return true;
+     }
+@@ -1693,7 +1694,8 @@
  }
  
  bool Lookup::withinClassRandomize(const ASTContext& context, const NameSyntax& syntax,
@@ -187,7 +208,7 @@ crashed on `super.x`.
      int colonParts = 0;
      SmallVector<NamePlusLoc, 4> nameParts;
      const NameSyntax* first = &syntax;
-@@ -1704,16 +1705,9 @@
+@@ -1704,16 +1706,9 @@
      auto& details = *context.randomizeDetails;
      auto& classScope = *details.classType;
  
@@ -207,7 +228,7 @@ crashed on `super.x`.
      NameComponents name = *first;
      result.nameRange = syntax.sourceRange();
  
-@@ -1724,10 +1718,9 @@
+@@ -1724,10 +1719,9 @@
              if (name.text.empty())
                  return false;
  
@@ -221,7 +242,7 @@ crashed on `super.x`.
                  if (std::ranges::find(details.nameRestrictions, name.text) ==
                      details.nameRestrictions.end()) {
                      return false;
-@@ -1735,6 +1728,24 @@
+@@ -1735,6 +1729,24 @@
              }
  
              result.found = classScope.find(name.text);
@@ -246,7 +267,7 @@ crashed on `super.x`.
  
              // Warn if the same identifier is also declared as a value in an enclosing
              // scope. This is a common source of bugs in testbench code: the programmer
-@@ -1752,21 +1763,23 @@
+@@ -1752,21 +1764,23 @@
  
              break;
          case SyntaxKind::ThisHandle:
@@ -274,7 +295,7 @@ crashed on `super.x`.
              colonParts = 1; // pretend we used colon access to resolve class scoped name
              break;
          default:
-@@ -2325,7 +2338,8 @@
+@@ -2325,7 +2339,8 @@
              return;
          case SyntaxKind::ThisHandle:
              result.found = findThisHandle(scope, flags, first.range, result);
@@ -286,7 +307,7 @@ crashed on `super.x`.
                  first = nameParts.back().name;
 --- a/source/ast/Expression.cpp
 +++ b/source/ast/Expression.cpp
-@@ -1131,9 +1131,30 @@
+@@ -1131,9 +1131,32 @@
              // Inside a class-scoped randomize call, first do a lookup in the class scope.
              // If it's not found, we proceed to do a normal lookup.
              LookupResult result;
@@ -312,14 +333,16 @@ crashed on `super.x`.
 +                    object = comp.emplace<NamedValueExpression>(var->as<ValueSymbol>(),
 +                                                                result.nameRange);
 +                }
-+                auto& expr = bindLookupResult(comp, result, invocation, withClause, context, object);
++                ASTContext inObject = context;
++                inObject.boundInObject = true;
++                auto& expr = bindLookupResult(comp, result, invocation, withClause, inObject, object);
 +                comp.nameTrial = outer;
 +                if (!trial.unresolved)
 +                    return expr;
              }
              else if (result.hasError()) {
                  result.reportDiags(context);
-@@ -1468,6 +1489,9 @@
+@@ -1468,6 +1491,9 @@
  
      // Try to look up that name.
      LookupResult result;
