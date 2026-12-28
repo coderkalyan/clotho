@@ -1,6 +1,6 @@
 // A bare `s` in a method of A names the block that the object has under that name (LRM 18.5.2, as for
 // a virtual method). Called on a D object, the method turns off D's static block s, not A's; A's
-// block stays on for A objects. Only D's block is in force for D, so its randomize() draws x == 2.
+// block stays on for A objects.
 class A;
   rand bit [3:0] x;
   static constraint s { x == 1; }

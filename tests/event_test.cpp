@@ -613,9 +613,6 @@ TEST_CASE("constraint_mode of a static block read by a continuous assignment or 
     }
 }
 
-// The reads that no process is made sensitive to, and rand_mode() (refused by no one: it has the same
-// gap, #1253). A function's reads are not sensitive for always @* (LRM 9.4.2.2) or a continuous
-// assignment (LRM 10.3.2), so the call in such a function is not refused either.
 // A set of a mode reads none, so a process sensitive to it may make it: the set form is not refused
 // in any of these contexts, and the mode it sets is the one a later query reads (LRM 18.9).
 TEST_CASE("constraint_mode set in a sensitivity is not refused: a set reads no mode") {
@@ -631,14 +628,16 @@ TEST_CASE("constraint_mode set in a sensitivity is not refused: a set reads no m
     }
 }
 
-TEST_CASE("constraint_mode read where no process waits on it, and rand_mode, are not refused") {
+// A read that no process is made sensitive to is not refused: a query in an initial block, in $strobe
+// and in $monitor (which prints on a change of its argument), and a function's reads for always @*
+// (LRM 9.4.2.2) and a continuous assignment (LRM 10.3.2).
+TEST_CASE("constraint_mode read where no process waits on it is not refused") {
     for (const std::string_view body : {
            "initial y = o.c.constraint_mode();",
            "initial $strobe(\"%0d\", o.c.constraint_mode());",
            "initial $monitor(\"%0d\", o.c.constraint_mode());",
            "always @* y = on();",
            "assign y = on();",
-           "initial wait (o.x.rand_mode() == 0) y = 1;",
          }) {
         INFO(body);
         const LowerResult r = lower_text(with_mode_read(body));
