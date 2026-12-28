@@ -5906,7 +5906,7 @@ private:
                         hir::Builder&           b,
                         ir::SourceLoc           l);
 
-    void lower_item_range(StreamItem& item, hir::Builder& b, ir::SourceLoc l, ir::Index* bad);
+    ir::Index lower_item_range(StreamItem& item, hir::Builder& b, ir::SourceLoc l);
 
     void place_stream_items(std::span<StreamItem> items,
                             size_t                from,
