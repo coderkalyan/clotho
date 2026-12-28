@@ -312,6 +312,27 @@ TEST_CASE("a reversed source that its operands fill is unpacked as a whole (LRM 
     CHECK(c.out == "2 2 c1\n2 2 c1\n");
 }
 
+// The lengths to try start from what the array takes and go up by whole elements of the range.
+TEST_CASE("a counted range after an associative array is found in few tries (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte n, aa [int], data [], q [$];
+            int  tries = 0;
+            function automatic int count(); tries++; return n; endfunction
+            initial begin
+                aa[1] = 0;
+                aa[2] = 0;
+                q = {<<byte{8'd3, 8'h11, 8'h22, 8'h33, 8'h44, 8'h55}};
+                q = {q, 8'h00, 8'h00};
+                {<<byte{n, aa, data with [0 +: count()]}} = q;
+                $display("%0d %h %h %0d %h, %0d tries", n, aa[1], aa[2], data.size(), data[0], tries);
+            end
+        endmodule
+    )");
+    // The whole source, then 3, 4, 5 and 6 bytes.
+    CHECK(c.out == "3 11 22 3 33, 5 tries\n");
+}
+
 TEST_CASE("the source of an unpack is read before the index of a target is evaluated") {
     const Captured c = run_capture_err(R"(
         module t;

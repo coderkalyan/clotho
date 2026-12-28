@@ -623,9 +623,9 @@ void Lowerer::store_stream_range(StreamItem&   item,
         const ir::Index low  = item.down ? z : a;
         const ir::Index high = item.down ? a : z;
         const ir::Index out  = b.binary(T::Bor,
-                                       b.binary(T::SLt, low, wide_const(ct.getFixedRange().lower()), l),
-                                       b.binary(T::SLt, wide_const(ct.getFixedRange().upper()), high, l),
-                                       l);
+                                        b.binary(T::SLt, low, wide_const(ct.getFixedRange().lower()), l),
+                                        b.binary(T::SLt, wide_const(ct.getFixedRange().upper()), high, l),
+                                        l);
         emit_when(
           b.binary(T::Band, some, out, l),
           b,
@@ -881,12 +881,21 @@ void Lowerer::find_stream_layout(std::span<StreamItem>                   items,
     const auto      slice = static_cast<uint32_t>(sc.getSliceSize());
     const bool      may_grow = layout.first_growing != items.size();
     const ir::Index len      = b.stream_length(l);
-    // The least that the operands take, and by how much the lengths to try differ.
-    const ir::Index least = k(stream_shape(sc).bits);
-    uint64_t        step  = 0;
-    for (const StreamItem& item : items) {
-        step = std::gcd(step, item.shape.entries ? 1 : item.range != nullptr ? item.shape.bits : 0);
+    // The operands without a range take the same bits whatever is unpacked, so the lengths to try
+    // are those bits and any number of range elements.
+    layout.need.set(k(stream_shape(sc).bits), b, l);
+    if (may_grow) {
+        layout.grown.set(flag(false), b, l);
     }
+    uint64_t step = 0;
+    for (const StreamItem& item : items) {
+        if (item.range != nullptr) {
+            step = std::gcd(step, item.shape.entries ? 1 : item.shape.bits);
+        } else if (item.shape.entries) {
+            measure_stream_item(item, layout, b, l);
+        }
+    }
+    const ir::Index least = layout.need.get(b, l);
     fail_stream_if(b.binary(T::ULt, len, least, l), kStreamTooShort, sc.sourceRange, b, l);
 
     const TempCell size  = make_temp_cell(u64, "stream_size");
