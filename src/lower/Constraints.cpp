@@ -106,22 +106,26 @@ public:
         ir::Index fault{};
     };
 
-    // Emits the code that says which random variable a variable of a model stands for: the
-    // element `element` of the property `prop`, which holds `held`.
-    using Name = std::function<void(uint32_t prop, uint32_t variable, ir::Index element, ir::Index held)>;
+    // What the code that says which random variable a variable of a model stands for needs.
+    struct Naming {
+        // The place of the property `prop` of the object.
+        std::function<ir::Place(uint32_t prop)> place;
+        // Emits that code: `variable` stands for element `element` of `prop`, which holds `held`.
+        // A scalar is element 0.
+        std::function<void(uint32_t prop, uint32_t variable, ir::Index element, ir::Index held)> name;
+    };
 
     ConstraintBuilder(Lowerer&                              lowerer,
                       const std::vector<Lowerer::RandProp>& props,
                       hir::Builder&                         out,
-                      const Name&                           name)
+                      const Naming&                         naming)
       : l_(lowerer)
       , props_(props)
       , out_(out)
-      , name_(name)
+      , naming_(naming)
       , scratch_builder_(lowerer.module_) {
         scratch = &scratch_builder_;
         block_  = model_.block();
-        vars.resize(props.size());
         // A rand handle is not assigned (LRM 18.4), and a variable with nothing to assign is
         // not a variable of the model: reading either is reading state.
         for (uint32_t k = 0; k < props.size(); ++k) {
@@ -132,8 +136,6 @@ public:
         }
     }
 
-    // For each scalar random variable that some constraint reads, its variable of the model.
-    std::vector<std::optional<crv::Variable>> vars;
     // The `foreach` constraints of the model, in source order, and their conditions, each
     // after those around it.
     std::vector<Loop>      loops;
@@ -183,7 +185,7 @@ public:
         if (&b != scratch || !e.type->isIntegral()) {
             return std::nullopt;
         }
-        if (const std::optional<StandIn> random = random_of(e)) {
+        if (const std::optional<RandomRef> random = random_of(e)) {
             return scratch->load(array_stand_in(*random, *e.type, l_.loc(e)), l_.loc(e));
         }
         // An input is a largest state expression without a connective: the connectives
@@ -212,34 +214,30 @@ public:
         if (&b != scratch || it == prop_index_.end()) {
             return std::nullopt;
         }
-        return array_stand_in(StandIn{ .prop = it->second }, vs.getType(), to_source_loc(vs.location));
+        return array_stand_in(RandomRef{ .prop = it->second }, vs.getType(), to_source_loc(vs.location));
     }
 
     std::optional<ir::Place> lvalue(const Expression& e, hir::Builder& b) override {
         if (&b != scratch) {
             return std::nullopt;
         }
-        if (const std::optional<StandIn> random = random_of(e)) {
+        if (const std::optional<RandomRef> random = random_of(e)) {
             return array_stand_in(*random, *e.type, l_.loc(e));
         }
         return std::nullopt;
     }
 
 private:
-    // What a local of the scratch builder stands for: a node, or a random variable of the
-    // class, with for an element of an array the select of it.
-    struct StandIn {
-        std::optional<Term>     term{};
-        std::optional<uint32_t> prop{};
-        const Expression*       select = nullptr;
-    };
     // The selects of an element of an array, through each of its unpacked dimensions.
     using Selects = std::vector<const slang::ast::ElementSelectExpression*>;
-    // A variable of the model that stands for the element that `select` selects.
-    struct Element {
-        const Expression* select;
-        crv::Variable     variable;
+    // A random variable of the object: a scalar property, or the element of an array that
+    // `selects` selects, the outermost dimension's first.
+    struct RandomRef {
+        uint32_t prop;
+        Selects  selects{};
     };
+    // What a local of the scratch builder stands for.
+    using StandIn = std::variant<Term, RandomRef>;
     // One step of a select from a stand-in to what is read.
     struct Step {
         ir::Index      instruction;
@@ -443,7 +441,7 @@ private:
 
     ir::Index stand_in(Term term, ir::Ref type, ir::SourceLoc l) {
         const auto local = kStandIn + static_cast<uint32_t>(standins_.size());
-        standins_.push_back(StandIn{ .term = term });
+        standins_.emplace_back(term);
         return scratch->load(scratch->local(local, type, l), l);
     }
 
@@ -495,14 +493,14 @@ private:
         return selects.empty() ? std::nullopt : property_of(*at);
     }
 
-    // The random variable of the object that `e` names: a scalar one, or an element.
-    std::optional<StandIn> random_of(const Expression& e) {
+    // The random variable of the object that `e` names, if it names one.
+    std::optional<RandomRef> random_of(const Expression& e) {
         if (const std::optional<uint32_t> prop = property_of(e)) {
-            return StandIn{ .prop = *prop };
+            return RandomRef{ .prop = *prop };
         }
         Selects selects;
         if (const std::optional<uint32_t> prop = element_of(e, selects)) {
-            return StandIn{ .prop = *prop, .select = &e };
+            return RandomRef{ .prop = *prop, .selects = std::move(selects) };
         }
         return std::nullopt;
     }
@@ -1193,10 +1191,9 @@ private:
             refuse(E(415), at, "this expression is not supported in a constraint");
         }
         // A copy: translating an index makes further stand-ins.
-        const StandIn what  = standins_[local - kStandIn];
-        Term          value = what.term     ? *what.term
-                              : what.select ? element(*what.prop, *what.select, at)
-                                            : variable(*what.prop, at);
+        const StandIn what = standins_[local - kStandIn];
+        const Term*   node = std::get_if<Term>(&what);
+        Term          value = node != nullptr ? *node : variable(std::get<RandomRef>(what), at);
         for (const Step& step : steps) {
             value = packed_select(value, step, at);
         }
@@ -1223,42 +1220,39 @@ private:
         return model_.variable_in(width, values);
     }
 
-    // The variable of the model of the scalar random variable `prop`.
-    Term variable(uint32_t prop, const Expression& at) {
-        const slang::ast::Type&       ty  = props_[prop].sym->getType().getCanonicalType();
-        std::optional<crv::Variable>& var = vars[prop];
-        if (!var) {
-            var = new_random(ty, at);
-        }
-        return { var->expr, static_cast<uint32_t>(ty.getBitWidth()) };
+    // Whether `a` and `b` are one random variable in every call: indexes that are equivalent
+    // expressions select one element.
+    static bool same(const RandomRef& a, const RandomRef& b) {
+        return a.prop == b.prop && std::ranges::equal(a.selects, b.selects, [](const auto* x, const auto* y) {
+                   return x->selector().isEquivalentTo(y->selector());
+               });
     }
 
-    // The variable of the model of the element of `prop` that `select` selects. Equivalent
-    // selects read one element, and get one variable.
-    Term element(uint32_t prop, const Expression& select, const Expression& at) {
-        const uint32_t width = select.type->getBitWidth();
-        for (const Element& e : elements_) {
-            if (e.select->isEquivalentTo(select)) {
-                return { e.variable.expr, width };
+    // The variable of the model that stands for `ref`, which `at` reads. The first read makes
+    // it and says which random variable it is.
+    Term variable(const RandomRef& ref, const Expression& at) {
+        const slang::ast::Type& ty =
+          (ref.selects.empty() ? props_[ref.prop].sym->getType() : *ref.selects.back()->type).getCanonicalType();
+        for (const auto& [other, var] : random_) {
+            if (same(other, ref)) {
+                return { var.expr, static_cast<uint32_t>(ty.getBitWidth()) };
             }
         }
-        const crv::Variable var = new_random(select.type->getCanonicalType(), at);
-        elements_.push_back({ &select, var });
-        name_element(prop, var.index, select);
-        return { var.expr, width };
+        const crv::Variable var = new_random(ty, at);
+        random_.emplace_back(ref, var);
+        name(ref, var.index, l_.loc(at));
+        return { var.expr, static_cast<uint32_t>(ty.getBitWidth()) };
     }
 
-    // Says which element `variable` stands for, with the index of this call. The read of
-    // the element ends the attempt where an index is unknown or out of range (LRM 18.5.12).
-    void name_element(uint32_t prop, uint32_t variable, const Expression& select) {
-        Selects selects;
-        (void)element_of(select, selects);
-        const ir::SourceLoc l   = l_.loc(select);
-        const ir::Ref       u64 = l_.make_int_type(64, false);
+    // Says which random variable `variable` stands for, with the indexes of this call. The
+    // read of an element ends the attempt where an index is unknown or out of range (LRM
+    // 18.5.12).
+    void name(const RandomRef& ref, uint32_t variable, ir::SourceLoc l) {
+        const ir::Ref u64 = l_.make_int_type(64, false);
         attempt(l, [&] {
-            ir::Place place = l_.lower_lvalue(selects.front()->value(), out_, Access::Read);
+            ir::Place place = naming_.place(ref.prop);
             ir::Index at    = word(0, l);
-            for (const slang::ast::ElementSelectExpression* s : selects) {
+            for (const slang::ast::ElementSelectExpression* s : ref.selects) {
                 const slang::ast::Type&    array = s->value().type->getCanonicalType();
                 const slang::ConstantRange range = array.getFixedRange();
                 const ir::Index            index = l_.lower_index(s->selector(), out_);
@@ -1269,7 +1263,7 @@ private:
                 at                     = out_.binary(
                   hir::Inst::Tag::Add, out_.binary(hir::Inst::Tag::Mul, at, word(range.width(), l), l), offset, l);
             }
-            name_(prop, variable, at, out_.load(place, l));
+            naming_.name(ref.prop, variable, at, out_.load(place, l));
         });
     }
 
@@ -1566,14 +1560,15 @@ private:
     Lowerer&                                                          l_;
     const std::vector<Lowerer::RandProp>&                             props_;
     hir::Builder&                                                     out_;
-    const Name&                                                       name_;
+    const Naming&                                                     naming_;
     hir::Builder                                                      scratch_builder_;
     crv::Builder                                                      model_;
     ankerl::unordered_dense::map<const slang::ast::Symbol*, uint32_t> prop_index_;
     // Whether new_input is lowering an input: its reads and divisors are tested (see read).
     bool                                                              in_input_ = false;
     std::vector<StandIn>                                              standins_;
-    std::vector<Element>                                              elements_;
+    // The variables of the model that stand for random variables.
+    std::vector<std::pair<RandomRef, crv::Variable>>                  random_;
     // The source extent and block name of each constraint, in the order they were made.
     std::vector<std::pair<ir::SourceSpan, std::string_view>> constraints_;
     crv::BlockId                                             block_{};
@@ -1612,7 +1607,9 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     const ir::Index self = b.load(b.local(0, class_ref, l), l);
     ConstraintSolve solve;
     solve.named.resize(rd.props.size());
-    const ConstraintBuilder::Name name = [&](uint32_t prop, uint32_t variable, ir::Index element, ir::Index held) {
+    ConstraintBuilder::Naming naming;
+    naming.place = [&](uint32_t prop) { return rand_places(rd.props[prop], rd, body, class_ref, b, l).value; };
+    naming.name  = [&](uint32_t prop, uint32_t variable, ir::Index element, ir::Index held) {
         const RandProp& p  = rd.props[prop];
         const ir::Index on = active(p);
         solve.named[prop]  = true;
@@ -1623,16 +1620,9 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             b.rand_ctl(ir::RandOp::CrvRef, args, l);
         });
     };
-    // Names the scalar random variables of `sheet`, whose inputs have their values and whose
-    // elements are named, and closes its part, that of iteration `iteration` of its foreach.
+    // Closes the part of `sheet`, whose inputs have their values, that of iteration
+    // `iteration` of its foreach.
     const auto part = [&](ConstraintBuilder& sheet, ir::Index iteration) {
-        for (uint32_t k = 0; k < rd.props.size(); ++k) {
-            if (!sheet.vars[k]) {
-                continue;
-            }
-            const RandProp& p = rd.props[k];
-            name(k, sheet.vars[k]->index, word(0), b.load(rand_places(p, rd, body, class_ref, b, l).value, l));
-        }
         const std::array<ir::Operand, 1> args{ iteration };
         b.rand_model(ir::RandOp::CrvPart, args, sheet.finish(clt.name), ir::Ref::Invalid, l);
     };
@@ -1667,7 +1657,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             b.assign(cell.lv(b, l), word(0), l);
             const auto ask = [&] {
                 const DeclScope                 decl(*this, static_cast<const slang::ast::Scope*>(condition.block));
-                ConstraintBuilder               guard(*this, rd.props, b, name);
+                ConstraintBuilder               guard(*this, rd.props, b, naming);
                 const Restore<ConstraintScope*> scope(constraint_scope_, &guard);
                 guard.only(condition);
                 b.assign(cell.lv(b, l), b.rand_model(ir::RandOp::CrvHolds, {}, guard.finish(clt.name), u64, l), l);
@@ -1695,7 +1685,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                               .range = loop.node->arrayRef.sourceRange,
                               .loc   = this->loc(loop.node->arrayRef),
                               .body  = [&](hir::Builder&) {
-                                ConstraintBuilder               sheet(*this, rd.props, b, name);
+                                ConstraintBuilder               sheet(*this, rd.props, b, naming);
                                 const Restore<ConstraintScope*> scope(constraint_scope_, &sheet);
                                 sheet.body(loop);
                                 const ir::Index at = b.load(count.lv(b, l), l);
@@ -1738,7 +1728,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             }
         });
     };
-    ConstraintBuilder model(*this, rd.props, b, name);
+    ConstraintBuilder model(*this, rd.props, b, naming);
     {
         const Restore<ConstraintScope*> scope(constraint_scope_, &model);
         for (const slang::ast::ConstraintBlockSymbol* block : rd.blocks) {
