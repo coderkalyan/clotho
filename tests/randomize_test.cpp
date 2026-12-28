@@ -995,7 +995,6 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
             "E0409");
     refused("sd[0] == 1;", "a static rand variable in a constraint is not supported", "E0411");
     refused("sd.size() == 1;", "a static rand variable in a constraint is not supported", "E0411");
-    refused("$size(sd) == 1;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (sd[i]) x != i;", "a static rand variable in a constraint is not supported", "E0411");
     refused("w == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
     {
@@ -1243,19 +1242,18 @@ TEST_CASE("a use of a rand dynamic array or queue that nothing solves is refused
         { "h.d.size() == 3;", "E0409" },
         { "h.d[0] == 3;", "E0409" },
         { "foreach (h.d[i]) y != i;", "E0409" },
-        // The size of an array of handles is random too, however it is written (LRM 20.7).
+        // The size of an array of handles is random too.
         { "hd.size() == 1;", "E0412" },
-        { "$size(hd) == 1;", "E0412" },
-        { "$high(hd) == 0;", "E0412" },
-        { "$right(hd) == 0;", "E0412" },
-        { "$size(h.d) == 3;", "E0409" },
+        // Through a rand handle the array is a random variable of another object.
+        { "$size(rh.d) == 3;", "E0409" },
+        { "$high(hd[0].d) == 3;", "E0409" },
     };
     for (const auto& [item, code] : cases) {
         const LowerResult r = lower_text(std::string(R"(
             module m;
                 class D; rand int d[]; endclass
                 class B; rand int d[]; rand int q[$]; rand D hd[]; endclass
-                class C extends B; D h = new; rand int y; constraint k { )") +
+                class C extends B; D h = new; rand D rh = new; rand int y; constraint k { )") +
                                          std::string(item) + R"( } endclass
                 initial begin automatic C p = new; p.d.rand_mode(0); void'(p.randomize()); end
             endmodule
@@ -1275,7 +1273,7 @@ TEST_CASE("a derived class constrains the rand arrays of its base") {
             class C extends B;
                 rand int y;
                 constraint k { d.size() == 3; q.size() == 2; foreach (d[i]) d[i] == i + 2; q[0] == hd[0].v;
-                               q[1] == q[0] + d.size(); hd[0] != null; y == q[1]; }
+                               q[1] == q[0] + d.size(); hd[0] != null; y == q[1] + $size(hd) - $size(hd); }
             endclass
             initial begin
                 automatic C p = new;
@@ -1413,9 +1411,10 @@ TEST_CASE("queries of an array in a constraint read no value (LRM 20.7)") {
     CHECK(run_capture(R"(
         class C;
             rand int d[2];
+            static rand int sd[];
             int st[];
             rand int x, y;
-            constraint k { x == $size(d) + $bits(d[0]) + $high(d); y == $size(st) + $high(st); }
+            constraint k { x == $size(d) + $bits(d[0]) + $high(d); y == $size(st) + $high(st) + $size(sd); }
         endclass
         module top;
             C p = new;
@@ -1425,29 +1424,57 @@ TEST_CASE("queries of an array in a constraint read no value (LRM 20.7)") {
             end
         endmodule
     )") == "x=35 y=5\n");
+    // Nor of an array of another object.
+    CHECK(run_capture(R"(
+        class D; rand int d[]; endclass
+        class C; D h = new; rand int x; constraint k { x == $size(h.d); } endclass
+        module top;
+            C p = new;
+            initial begin
+                p.h.d = new[3];
+                if (p.randomize()) $display("x=%0d", p.x);
+            end
+        endmodule
+    )") == "x=3\n");
 }
 
-// `$size`, `$high` and `$right` of a rand dynamic array or queue are its size, or one less (LRM 20.7):
-// they constrain it as `size()` does, and inside a foreach over the array they are state.
-TEST_CASE("the size queries of a rand dynamic array constrain its size") {
+// A query of a rand dynamic array or queue reads the size it has in the call, that which the
+// constraints chose (LRM 18.5.7.1, 20.6.2, 20.7), and `$` in its index is its last element (7.10.4).
+TEST_CASE("the queries of a rand dynamic array read the size the call chose") {
     CHECK(run_capture(R"(
         class C;
-            rand int d[], q[$], e[];
+            rand int d[], q[$];
             rand int n;
             constraint k {
-                $size(d) == 3; $high(q) == 1; $right(e, 1) == 3; n == $size(d) * 10 + $size(q);
+                d.size() == 3; q.size() == 2; q[$] == 9; q[$ - 1] == 8;
+                n == $size(d) * 10 + $size(q) + $high(d) + $right(d, 1) + $bits(q);
                 foreach (d[i]) d[i] == $size(d) + $high(d) + i;
-                q[$size(q) - 1] == 9;
             }
         endclass
         module top;
             C p = new;
             initial begin
                 $write("%0d", p.randomize());
-                $display(" %p %0d %0d %0d %0d", p.d, p.q.size(), p.q[1], p.e.size(), p.n);
+                $display(" %p %p %0d", p.d, p.q, p.n);
             end
         endmodule
-    )") == "1 '{5, 6, 7} 2 9 4 32\n");
+    )") == "1 '{5, 6, 7} '{8, 9} 100\n");
+    // Without `size()` a query chooses no size: the arrays keep theirs.
+    CHECK(run_capture(R"(
+        class C;
+            rand int d[];
+            rand int x;
+            constraint k { x < $size(d); x == $high(d); }
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                p.d = new[5];
+                $write("%0d", p.randomize());
+                $display(" %0d %0d", p.d.size(), p.x);
+            end
+        endmodule
+    )") == "1 5 4\n");
 }
 
 // A scalar that a model of the class names takes the value of the solve with no draw of its own: also

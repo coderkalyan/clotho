@@ -1525,6 +1525,8 @@ struct ConstraintScope {
     virtual std::optional<ir::Place> lvalue(const slang::ast::Expression& e, hir::Builder& b) = 0;
     // Called with the value `v` of each rvalue `e` that lowering makes in `b`.
     virtual void read(const slang::ast::Expression& e, ir::Index v, hir::Builder& b) = 0;
+    // The number of elements `array` has where it is not the number it holds: a solve chooses it.
+    virtual std::optional<ir::Index> element_count(const slang::ast::Expression& array, hir::Builder& b) = 0;
     // Called with the converted divisor `d` of `right`, the divisor of a `/` or `%` lowered in `b`.
     virtual void divisor(const slang::ast::Expression& right, ir::Index d, hir::Builder& b) = 0;
     // Whether an input is being lowered: its arms of `?:` are lowered only where they are chosen.
@@ -5165,6 +5167,14 @@ private:
                               hir::Builder&       b,
                               const ir::SourceLoc l);
 
+    // The dynamic array or queue whose number of elements `call` reads, and whether it does by the
+    // size method (LRM 7.5.2, 7.10.2) and not by a query: `$size`, `$high` or `$right` of its first
+    // dimension, which a dimension given at run time may be (20.7), or `$bits` of it (20.6.2).
+    struct ElementCount {
+        const Expression* array;
+        bool              method;
+    };
+    static std::optional<ElementCount> element_count_of(const CallExpression& call);
     ir::Index bits_of_expr(const Expression& e, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_array_query(const CallExpression& call,
@@ -6411,8 +6421,9 @@ private:
     // constant folded earlier by slang). Nullopt outside such a slice's bounds;
     // scoped by Restore, never assigned bare.
     struct QueueDollarCtx {
-        ir::Place src;
-        ir::Ref   qty;
+        ir::Place                src;
+        ir::Ref                  qty;
+        std::optional<ir::Index> count; // else the queue's size, read at the `$`
     };
 
     // Restore a saved piece of Lowerer state when the scope exits — on the throwing

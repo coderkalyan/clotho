@@ -2295,7 +2295,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     const auto assign_named = [&](const RandProp& p) {
         const RandDraw draw = [&] { return b.obj_random(rng(), l); };
         const auto     one  = [&](ir::Place element, ir::Index number, const slang::ast::Type& type) {
-            const std::array<ir::Operand, 4> args{ session(), self, key(p), number };
+            const std::array<ir::Operand, 5> args{ session(), self, key(p), number, word(0) };
             const ir::Index                  found = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
             const auto                       take  = [&] {
                 const std::array<ir::Operand, 1> had{ found };
@@ -2320,7 +2320,7 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // A dynamic array or queue whose size the solve chose takes it before its elements take
     // their values (LRM 18.4).
     const auto resize_to_solved = [&](const RandProp& p) {
-        const std::array<ir::Operand, 4> args{ session(), self, key(p), word(~uint64_t{ 0 }) };
+        const std::array<ir::Operand, 5> args{ session(), self, key(p), word(0), word(1) };
         const ir::Index                  found = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
         when(is_nonzero(found), [&] {
             const std::array<ir::Operand, 1> had{ found };

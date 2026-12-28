@@ -1304,7 +1304,7 @@ Index BasicBuilder<I>::rand_model(RandOp                   op,
     // The constraints are one run of records. Each block name is added to the buffer first.
     constexpr size_t      kWords = sizeof(CrvConstraintInfo) / sizeof(uint32_t);
     std::vector<uint32_t> words;
-    for (const auto& [span, block, arrays] : model.constraints) {
+    for (const auto& [span, block] : model.constraints) {
         const auto              start = static_cast<uint64_t>(span.start);
         const auto              end   = static_cast<uint64_t>(span.end);
         const CrvConstraintInfo c{ add_bytes(block),
@@ -1312,20 +1312,26 @@ Index BasicBuilder<I>::rand_model(RandOp                   op,
                                    static_cast<uint32_t>(start),
                                    static_cast<uint32_t>(start >> 32),
                                    static_cast<uint32_t>(end),
-                                   static_cast<uint32_t>(end >> 32),
-                                   add_bytes(arrays),
-                                   static_cast<uint32_t>(arrays.size()) };
+                                   static_cast<uint32_t>(end >> 32) };
         const auto              w = std::bit_cast<std::array<uint32_t, kWords>>(c);
         words.insert(words.end(), w.begin(), w.end());
     }
     const ExtraSlice   constraints = add_u32_slice(words);
+    std::string        names;
+    for (const std::string_view name : model.names) {
+        names.append(name).push_back('\0');
+    }
     const CrvModelInfo info{ .model       = add_bytes(model.model),
                              .model_size  = static_cast<uint32_t>(model.model.size()),
                              .class_name  = add_bytes(model.class_name),
                              .class_size  = static_cast<uint32_t>(model.class_name.size()),
                              .variables   = model.variables,
                              .blocks      = model.blocks,
-                             .constraints = ExtraRun<CrvConstraintInfo>{ constraints } };
+                             .constraints = ExtraRun<CrvConstraintInfo>{ constraints },
+                             .uses        = add_u32_slice(model.uses),
+                             .guards      = add_u32_slice(model.guards),
+                             .names       = add_bytes(names),
+                             .names_size  = static_cast<uint32_t>(names.size()) };
     const ExtraIndex   extra = add_extra(RandInfo{ run, type, op, add_extra(info) });
     const Tag          tag   = type == Ref::Invalid ? Tag::RandCtl : Tag::RandQuery;
 

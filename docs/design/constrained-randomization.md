@@ -188,20 +188,24 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - A `foreach` makes the size of a solve depend on the data: a few hundred to a few thousand
   elements can reach the solver's work limit, which stops the run with an error (#1190).
 - Where a constraint uses the size method of a `rand` dynamic array or queue (18.4), the sizes
-  are chosen before the elements (18.5.7.1), so an object takes several solves. Each constraint is
-  then a block of its own, and each part says which arrays its blocks read elements of and which
-  sizes they use (`rt_crv_use`). Each member under an `->` or `if` is an implication of its own
-  (18.5.6); where they differ in the arrays whose elements they read, or in the state guards that
-  can remove their use of a size, the constraint is translated once for each such kind, with the
-  other members left true. A constraint whose members are alike stays whole, since the solver
-  handles the arms of one long `if`-`else` chain far better than a constraint for each. A solve
-  leaves out every block that reads elements of an array whose size it still has to choose, and
-  keeps a size only when all blocks in force that use it take part. The generated code then
-  describes the parts again, iterating and indexing the arrays at their chosen sizes
-  (`rt_crv_size`), until a solve takes every block. Only the sizes are kept from one solve to the
-  next, and the arrays are resized in the assign step, so a call that fails changes nothing. A
-  size that no block in force uses, its guards considered, is the size the array has. Sizes that
-  wait for each other are an error (18.5.11).
+  are chosen before the elements (18.5.7.1), so an object takes several solves. Only `size()`
+  makes a size random. A query (`$size`, `$high`, `$right`, `$bits`) reads the size the call
+  has, so a constraint with one waits for that size as a constraint that reads an element does,
+  and `$` in the index of a queue is its last element (7.10.4). Before it translates any
+  constraint, lowering finds which arrays each one reads, which sizes it uses and under which
+  guards. Each constraint of the model is then a block of its own, and the model carries a table
+  of those findings (`rt_crv_use`, `rt_crv_guard`). Each member under an `->` or `if` is an
+  implication of its own (18.5.6); where members differ in the arrays they read, the constraint
+  is translated once for each set of arrays, with the other members left true. A constraint
+  whose members are alike stays whole, since the solver handles the arms of one long `if`-`else`
+  chain far better than a constraint for each. A solve first asks libcrv for the value of each
+  guard from the values the call gave, without solving: a size used only under false guards, or
+  by blocks that are off, keeps its value (18.5.12). The solve leaves out every block that reads
+  an array whose size it still has to choose, and keeps a size only when all blocks that use it
+  take part. The generated code then describes the parts again, iterating and indexing the
+  arrays at their chosen sizes (`rt_crv_size`), until a solve takes every block. Only the sizes
+  are kept from one solve to the next, and the arrays are resized in the assign step, so a call
+  that fails changes nothing. Sizes that wait for each other are not supported (E0419).
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
   out) is a state value in the solve (18.8, 18.11).
 - A constraint form that is not supported is a compile error at its construct
@@ -244,9 +248,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   (`pre_`/`post_randomize` are functions and lower as atomic calls).
 - `RandQuery` and `RandCtl` are the steps of a session and of a solve
   (`RandOp`). `CrvPart` carries a `CrvModelInfo` record: the libcrv bytes of a
-  model, the class name, the number of variables, and the source extent, block
-  name and sized arrays of each constraint. The function that begins a session ends it in its
-  epilogue, whichever way it is left.
+  model, the class name, the number of variables, the source extent and block
+  name of each constraint, and the tables of sizes above. The function that begins a session
+  ends it in its epilogue, whichever way it is left.
 
 ## `std::randomize`
 

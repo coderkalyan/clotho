@@ -1275,15 +1275,30 @@ uint32_t rt_randc_next(uint64_t* seen, uint32_t nvals, uint64_t* rng);
 struct rt_crv_constraint {
     const char*   block;
     const rt_loc* at;
-    const char*   arrays; // whose sizes it sets, comma separated in the order of its RT_CRV_SETS
 };
 
-// What rt_crv_use says about sizes, as ir::CrvUseKind.
+// What the blocks of a model do with the sizes of arrays, as ir::CrvUseKind.
 enum rt_crv_use_kind {
-    RT_CRV_NEEDS,   // (block, key): the block reads elements of the array of `key`
-    RT_CRV_SETS,    // (block, key): it uses that size as a random variable
-    RT_CRV_PENDING, // (key, key): a foreach over the first array uses the size of the second
-    RT_CRV_DROP,    // (block, 0): a state guard eliminates the block
+    RT_CRV_NEEDS,   // block `block` reads elements of the array of `key`
+    RT_CRV_SETS,    // it uses that size as a random variable, under guard `guard`
+    RT_CRV_PENDING, // a foreach over the array of `key` uses the size of that of `guard`
+};
+
+#define RT_CRV_NO_GUARD (~(uint32_t)0)
+
+struct rt_crv_use {
+    uint32_t kind;
+    uint32_t block;
+    uint32_t key;
+    uint32_t guard;
+};
+
+// A guard of constraints: an expression of the model, or its negation, and the guard around it,
+// which comes before it.
+struct rt_crv_guard {
+    uint32_t expression;
+    uint32_t negated;
+    uint32_t parent;
 };
 
 // A model, emitted by the backend as a constant global whose address identifies it: that
@@ -1296,6 +1311,12 @@ struct rt_crv_model {
     uint32_t                         constraint_count;
     uint32_t                         variable_count;
     uint32_t                         block_count; // constraint blocks: one enable flag each
+    const struct rt_crv_use*         uses;
+    uint32_t                         use_count;
+    const struct rt_crv_guard*       guards;
+    uint32_t                         guard_count;
+    const char* const*               names; // by key, in the model of a class that uses sizes
+    uint32_t                         name_count;
 };
 
 // One solve: rt_crv_begin; then the parts, each the values of its variables followed by
@@ -1313,34 +1334,36 @@ struct rt_crv_model {
 //
 // rt_crv_part: `iteration` counts the parts of the current run of its `foreach`, for reports.
 //
-// rt_crv_holds: whether `model`, one without random variables, is satisfied by the values
+// rt_crv_holds: whether the guard of `model`, one without random variables, holds for the values
 // given since the last part, which it drops. It reports nothing.
 //
-// In a class whose constraints use the size of a rand dynamic array or queue, rt_crv_size_ref
-// names such a size as rt_crv_ref names a variable, `current` being the elements the array
-// holds; rt_crv_use, after the rt_crv_part of a part, says what its blocks do with sizes; and
-// rt_crv_size gives the number of elements the array has in this solve. rt_crv_begin's
-// `first` is 1 in the first solve of an object in a call.
+// In a class whose constraints use the size of a rand dynamic array or queue, rt_crv_ref also
+// names such a size, `size` being 1 and `value` the elements the array holds, the model's tables
+// say what its blocks do with sizes, and rt_crv_size gives the number of elements the array has
+// in this solve. rt_crv_begin's `first` is 1 in the first solve of an object in a call.
 //
 // `session` is that of the randomize() call, or 0; in one, the values are kept for each of
 // its objects. rt_crv_solve returns 1 if solved; 2 if it has only chosen sizes, and the
 // parts are to be described again; 0 leaves no values and reports an invalid constraint.
-// rt_crv_result: 1 if the solve had the random variable, whose value rt_crv_value then
-// returns, else 0; the element RT_CRV_SIZE asks for the size chosen for the array. The value
-// is returned and not stored through a pointer: an address of a frame variable that is given
-// to a call keeps LLVM from splitting up the whole frame.
-#define RT_CRV_SIZE (~(uint64_t)0)
+// rt_crv_result: 1 if the solve had the random variable, or the size, whose value
+// rt_crv_value then returns, else 0. The value is returned and not stored through a pointer:
+// an address of a frame variable that is given to a call keeps LLVM from splitting up the
+// whole frame.
 void     rt_crv_begin(uint32_t first);
 void     rt_crv_put(uint32_t variable, uint64_t value);
 void     rt_crv_block(uint32_t word, uint64_t bits);
-void rt_crv_ref(uint32_t variable, uint64_t object, uint32_t key, uint64_t element, uint32_t active, uint64_t value);
+void     rt_crv_ref(uint32_t variable,
+                    uint64_t object,
+                    uint32_t key,
+                    uint64_t element,
+                    uint32_t size,
+                    uint32_t active,
+                    uint64_t value);
 void     rt_crv_part(const struct rt_crv_model* model, uint64_t iteration);
 uint64_t rt_crv_holds(const struct rt_crv_model* model);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
-uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element);
+uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint32_t size);
 uint64_t rt_crv_value(uint64_t found);
-void     rt_crv_size_ref(uint32_t variable, uint64_t object, uint32_t key, uint32_t active, uint64_t current);
-void     rt_crv_use(uint32_t kind, uint32_t a, uint32_t b);
 uint64_t rt_crv_size(uint32_t key, uint64_t current);
 
 // -- randomize() sessions (LRM 18.5.8, Randomize.cpp) --

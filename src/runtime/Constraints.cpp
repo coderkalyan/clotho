@@ -50,20 +50,24 @@ std::vector<uint8_t>    g_enabled;    // the block flags of the parts, one after
 std::vector<uint64_t>   g_block_bits; // the flags rt_crv_block gave for the part being described
 std::vector<crv::Part>  g_solved; // the parts as the solver takes them
 
-// A named random variable, with the part and variable that first named it. `word` is the
-// place of that variable among those of all parts and, once solved, its value.
+// A named random variable: an element of a rand property of the object, a scalar being element
+// 0, or the size of a rand dynamic array or queue of it. With the part and variable that first
+// named it: `word` is the place of that variable among those of all parts and, once solved,
+// its value.
 struct Home {
     uint32_t key;
     uint64_t element;
+    bool     size;
     uint32_t part;
     uint32_t variable;
     uint64_t word;
+    bool     active;  // else it keeps its value
+    uint64_t current; // that value, for a size the elements the array holds
 };
 
 // The random variables of a solve, all of one object, found by the key of the property and
-// the element, a scalar being element 0. A table and not a map, since a call asks for each
-// element of a constrained array in turn. Keys are small, two to a rand property of the
-// class.
+// the element or the size. A table and not a map, since a call asks for each element of a
+// constrained array in turn. Keys are small, two to a rand property of the class.
 class Names {
 public:
     void clear() {
@@ -71,31 +75,40 @@ public:
     }
 
     // Null if the random variable is not named.
-    const Home* find(uint64_t object, uint32_t key, uint64_t element) const {
-        if (key >= at_.size() || element >= at_[key].size()) {
-            return nullptr;
-        }
-        const uint32_t at = at_[key][element];
-        if (at >= homes_.size() || homes_[at].key != key || homes_[at].element != element) {
-            return nullptr;
-        }
-        assert(object == object_ && "one object in a solve");
-        return &homes_[at];
+    const Home* find(uint64_t object, uint32_t key, uint64_t element, bool size) const {
+        const Home* const home = at(key, size ? 0 : element + 1);
+        assert((home == nullptr || object == object_) && "one object in a solve");
+        return home;
+    }
+
+    // The size of the array of `key`, or null if it is not named.
+    const Home* find_size(uint32_t key) const {
+        return at(key, 0);
     }
 
     // Names a random variable that find did not give.
     void add(uint64_t object, const Home& home) {
         assert((homes_.empty() || object == object_) && "one object in a solve");
         object_ = object;
+        add(home);
+    }
+
+    // The same for one of the object of the variables named last.
+    void add(const Home& home) {
+        const uint64_t slot = home.size ? 0 : home.element + 1;
         if (at_.size() <= home.key) {
             at_.resize(home.key + 1);
         }
         std::vector<uint32_t>& of = at_[home.key];
-        if (of.size() <= home.element) {
-            of.resize(home.element + 1);
+        if (of.size() <= slot) {
+            of.resize(slot + 1);
         }
-        of[home.element] = static_cast<uint32_t>(homes_.size());
+        of[slot] = static_cast<uint32_t>(homes_.size());
         homes_.push_back(home);
+    }
+
+    std::span<const Home> homes() const {
+        return homes_;
     }
 
     // Gives each named variable its value, from the `values` of all parts.
@@ -107,56 +120,42 @@ public:
     }
 
 private:
+    const Home* at(uint32_t key, uint64_t slot) const {
+        if (key >= at_.size() || slot >= at_[key].size()) {
+            return nullptr;
+        }
+        const uint32_t k = at_[key][slot];
+        if (k >= homes_.size() || homes_[k].key != key || (homes_[k].size ? 0 : homes_[k].element + 1) != slot) {
+            return nullptr;
+        }
+        return &homes_[k];
+    }
+
     std::vector<Home> homes_;
-    // By key and element, the position in homes_ of the variable if it is named there.
-    // An entry that an earlier solve left counts only if the home at it agrees, so that
-    // clear need not visit them.
+    // By key, and 0 for the size or one more than the element, the position in homes_ of the
+    // variable if it is named there. An entry that an earlier solve left counts only if the
+    // home at it agrees, so that clear need not visit them.
     std::vector<std::vector<uint32_t>> at_;
     uint64_t                           object_ = 0;
 };
 Names g_names;
 
-// The size of a rand dynamic array or queue of the object, of the key of the property: the
-// part and variable that first named it. `word` is the place of that variable among those
-// of all parts.
-struct SizeHome {
-    uint32_t key;
-    uint32_t part;
-    uint32_t variable;
-    size_t   word;
-    bool     active;
-    uint32_t current; // the elements the array holds
-};
-
-// What a block of a part does with the array of `key`.
+// What a constraint in force does with the array of `key`: block `block` of part `part`.
 struct Use {
     uint32_t part;
     uint32_t block;
     uint32_t key;
 };
 
-using Sizes = std::vector<std::pair<uint32_t, uint32_t>>; // key and size
-
-// What the calls since rt_crv_begin said about sizes (rt_crv_size_ref, rt_crv_use).
-std::vector<SizeHome>                      g_size_homes;
-std::vector<Use>                           g_needs;
-std::vector<Use>                           g_sets;
-std::vector<std::pair<uint32_t, uint32_t>> g_pending; // keys
-std::vector<std::pair<uint32_t, uint32_t>> g_dropped; // part and block
-// The sizes chosen so far for the object, kept from one of its solves to the next.
-Sizes                g_chosen;
-std::vector<uint8_t> g_block_flags; // of all parts, in a solve with sizes
+// The sizes chosen so far for the object, by key, kept from one of its solves to the next.
+std::vector<std::pair<uint32_t, uint32_t>> g_chosen;
 
 // The value of the last rt_crv_result that had its random variable.
 uint64_t g_result_value = 0;
 
 // What the last solve of each object of each live randomize() call gave: [session token]
 // [object of the session]; token 0 is a call without a session.
-struct Results {
-    Names names;
-    Sizes sizes;
-};
-std::vector<std::vector<Results>> g_results;
+std::vector<std::vector<Names>> g_results;
 
 // The greatest size the solver may give an array: a larger one is taken for a missing
 // constraint.
@@ -166,12 +165,12 @@ constexpr uint32_t kSizeLimit = 1u << 24;
 std::optional<crv::Solver>                                      g_solver;
 ankerl::unordered_dense::map<const rt_crv_model*, crv::ModelId> g_models;
 
-Results& results_of(uint64_t session) {
+Names& results_of(uint64_t session) {
     const uint32_t object = session == 0 ? 0 : rand_object_index(session);
     if (g_results.size() <= session) {
         g_results.resize(session + 1);
     }
-    std::vector<Results>& objects = g_results[session];
+    std::vector<Names>& objects = g_results[session];
     if (objects.size() <= object) {
         objects.resize(object + 1);
     }
@@ -212,6 +211,20 @@ crv::ModelId model_of(const rt_crv_model* model) {
     return *id;
 }
 
+// The values of `expressions` of `model`, given `id`, for the variables' `values`.
+void evaluate(crv::ModelId                   id,
+              const rt_crv_model*            model,
+              std::span<const crv::Value>    values,
+              std::span<const std::uint32_t> expressions,
+              crv::Value*                    results) {
+    if (!g_solver->evaluate(id, values, expressions, results)) {
+        fatal_report({ .kind     = ReportKind::Internal,
+                       .headline = fmt::format("the constraint solver failed on a guard of class {}: {}",
+                                               model->class_name,
+                                               g_solver->error() != nullptr ? g_solver->error() : "") });
+    }
+}
+
 const uint32_t* chosen(uint32_t key) {
     for (const auto& [other, size] : g_chosen) {
         if (other == key) {
@@ -221,29 +234,17 @@ const uint32_t* chosen(uint32_t key) {
     return nullptr;
 }
 
-// The name of the array of `set`, one of g_sets.
-std::string_view array_name(const Use& set) {
-    size_t before = 0;
-    for (const Use& other : g_sets) {
-        if (&other == &set) {
-            break;
-        }
-        before += other.part == set.part && other.block == set.block ? 1 : 0;
-    }
-    std::string_view names = g_parts[set.part].model->constraints[set.block].arrays;
-    for (; before != 0; --before) {
-        names.remove_prefix(names.find(',') + 1);
-    }
-    return names.substr(0, names.find(','));
+// The name of the property of `key`, in a class whose constraints use sizes.
+const char* array_name(uint32_t key) {
+    assert(key < g_parts.front().model->name_count);
+    return g_parts.front().model->names[key];
 }
 
 // The sizes a solve was given, for the report of its failure.
 std::string chosen_note() {
     std::string note = "with the sizes chosen first:";
     for (const auto& [key, size] : g_chosen) {
-        const auto set = std::ranges::find(g_sets, key, &Use::key);
-        assert(set != g_sets.end() && "a chosen size is used by a constraint");
-        note += fmt::format(" {} = {}", array_name(*set), size);
+        note += fmt::format(" {} = {}", array_name(key), size);
     }
     return note + " (LRM 18.5.7.1)";
 }
@@ -324,66 +325,127 @@ uint64_t failed(const crv::SolveResult& result) {
                                            g_solver->error() != nullptr ? g_solver->error() : "") });
 }
 
+// The values of the variables of part `part`, each linked one with that of the variable it is.
+void resolve(size_t part, std::vector<crv::Value>& values) {
+    const Part  before = part == 0 ? Part{} : g_parts[part - 1];
+    const Part& p      = g_parts[part];
+    values.assign(g_values.begin() + before.values, g_values.begin() + p.values);
+    for (size_t k = before.links; k < p.links; ++k) {
+        const crv::Link& link  = g_links[k];
+        const size_t     start = link.part == 0 ? 0 : g_parts[link.part - 1].values;
+        values[link.variable]  = g_values[start + link.other];
+    }
+}
+
+// Sets in `no` which guards of part `part` are false whatever the random variables are: what
+// is under one uses no size (LRM 18.5.12).
+void false_guards(size_t part, std::vector<uint8_t>& no) {
+    static std::vector<crv::Value> values;
+    static std::vector<uint32_t>   expressions;
+    static std::vector<crv::Value> results;
+    const rt_crv_model* const      model = g_parts[part].model;
+    no.clear();
+    if (model->guard_count == 0) {
+        return;
+    }
+    resolve(part, values);
+    expressions.clear();
+    for (const rt_crv_guard& guard : std::span(model->guards, model->guard_count)) {
+        expressions.push_back(guard.expression);
+    }
+    results.resize(model->guard_count);
+    evaluate(g_parts[part].id, model, values, expressions, results.data());
+    for (uint32_t k = 0; k < model->guard_count; ++k) {
+        const rt_crv_guard& guard = model->guards[k];
+        const bool decided = results[k].kind == CRV_VALUE_KIND_KNOWN && (results[k].value != 0) == (guard.negated != 0);
+        // A guard comes after the one around it.
+        assert(guard.parent == RT_CRV_NO_GUARD || guard.parent < k);
+        no.push_back(decided || (guard.parent != RT_CRV_NO_GUARD && no[guard.parent] != 0) ? 1 : 0);
+    }
+}
+
 // One solve of an object whose constraints use sizes: 1 if it solved all constraints, 2 if it
 // chose sizes, so that the parts are to be described again, 0 if it failed.
 uint64_t solve_sized(uint64_t session, uint64_t* rng) {
-    // The flags of all blocks of all parts, and where each part's begin.
-    g_block_flags.clear();
-    std::vector<size_t> starts;
-    size_t              before = 0;
-    for (const Part& p : g_parts) {
-        starts.push_back(g_block_flags.size());
+    static std::vector<uint8_t>                       flags; // of all blocks of all parts
+    static std::vector<size_t>                        starts;
+    static std::vector<Use>                           needs;
+    static std::vector<Use>                           sets;
+    static std::vector<std::pair<uint32_t, uint32_t>> pending; // keys
+    static std::vector<uint8_t>                       no;
+    flags.clear();
+    starts.clear();
+    needs.clear();
+    sets.clear();
+    pending.clear();
+    size_t before = 0;
+    for (size_t k = 0; k < g_parts.size(); ++k) {
+        const Part& p = g_parts[k];
+        starts.push_back(flags.size());
         if (p.flagged) {
-            g_block_flags.insert(g_block_flags.end(), g_enabled.begin() + before, g_enabled.begin() + p.enabled);
+            flags.insert(flags.end(), g_enabled.begin() + before, g_enabled.begin() + p.enabled);
         } else {
-            g_block_flags.push_back(1);
+            flags.push_back(1);
         }
         before = p.enabled;
+        false_guards(k, no);
+        // A block that is off, or whose guard is false, uses no size (LRM 18.9).
+        for (const rt_crv_use& use : std::span(p.model->uses, p.model->use_count)) {
+            const auto part = static_cast<uint32_t>(k);
+            switch (use.kind) {
+                case RT_CRV_NEEDS:
+                    needs.push_back({ part, use.block, use.key });
+                    break;
+                case RT_CRV_SETS:
+                    if (flags[starts[k] + use.block] != 0 && (use.guard == RT_CRV_NO_GUARD || no[use.guard] == 0)) {
+                        sets.push_back({ part, use.block, use.key });
+                    }
+                    break;
+                case RT_CRV_PENDING:
+                    pending.emplace_back(use.key, use.guard);
+                    break;
+            }
+        }
     }
-    const auto flag = [&](const Use& use) -> uint8_t& { return g_block_flags[starts[use.part] + use.block]; };
-    // Whether a constraint in force uses the size: a block that is off, or whose state guard is
-    // false, does not (LRM 18.5.12, 18.9).
-    const auto in_force = [&](const Use& set) {
-        return (flag(set) & 1) != 0 && std::ranges::find(g_dropped, std::pair(set.part, set.block)) == g_dropped.end();
-    };
-    const auto home_of = [](uint32_t key) {
-        const auto home = std::ranges::find(g_size_homes, key, &SizeHome::key);
-        return home == g_size_homes.end() ? nullptr : &*home;
-    };
-    const auto has = [](const std::vector<uint32_t>& keys, uint32_t key) {
+    const auto flag = [&](const Use& use) -> uint8_t& { return flags[starts[use.part] + use.block]; };
+    const auto has  = [](const std::vector<uint32_t>& keys, uint32_t key) {
         return std::ranges::find(keys, key) != keys.end();
     };
     // The arrays that get a size from a solve and have none yet.
     std::vector<uint32_t> unfixed;
-    for (const Use& set : g_sets) {
-        const SizeHome* const home = home_of(set.key);
+    for (const Use& set : sets) {
+        const Home* const home = g_names.find_size(set.key);
         assert(home != nullptr && "a used size is named");
-        if (home->active && chosen(set.key) == nullptr && !has(unfixed, set.key) && in_force(set)) {
+        if (home->active && chosen(set.key) == nullptr && !has(unfixed, set.key)) {
             unfixed.push_back(set.key);
         }
     }
     // The others keep their size (LRM 18.4).
-    for (const SizeHome& home : g_size_homes) {
-        if (chosen(home.key) == nullptr && !has(unfixed, home.key)) {
+    for (const Home& home : g_names.homes()) {
+        if (home.size && chosen(home.key) == nullptr && !has(unfixed, home.key)) {
             g_values[home.word] = crv::known(home.current);
         }
     }
     if (unfixed.empty()) {
-        const crv::SolveResult result = solve_parts(g_block_flags, rng);
+        const crv::SolveResult result = solve_parts(flags, rng);
         if (result.status != crv::Status::Solved) {
             return failed(result);
         }
         g_names.solve(result.values);
-        Results& results = results_of(session);
-        std::swap(results.names, g_names); // cleared by the next rt_crv_begin
-        results.sizes = g_chosen;
+        // A size chosen earlier that this solve did not name.
+        for (const auto& [key, size] : g_chosen) {
+            if (g_names.find_size(key) == nullptr) {
+                g_names.add({ .key = key, .element = 0, .size = true, .part = 0, .variable = 0, .word = size });
+            }
+        }
+        std::swap(results_of(session), g_names); // cleared by the next rt_crv_begin
         return 1;
     }
     // A foreach over an array without a size can use the size of another, which waits too.
     std::vector<uint32_t> blocked = unfixed;
     std::vector<uint32_t> waits;
     for (size_t k = 0; k < blocked.size(); ++k) {
-        for (const auto& [over, of] : g_pending) {
+        for (const auto& [over, of] : pending) {
             if (over == blocked[k] && chosen(of) == nullptr) {
                 waits.push_back(of);
                 if (!has(blocked, of)) {
@@ -392,7 +454,7 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
             }
         }
     }
-    for (const Use& need : g_needs) {
+    for (const Use& need : needs) {
         if (has(blocked, need.key)) {
             flag(need) |= 2; // left out of this solve
         }
@@ -400,13 +462,13 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
     // A size is chosen when every constraint in force that uses it takes part.
     std::vector<uint32_t> ready;
     for (const uint32_t key : unfixed) {
-        const bool all = std::ranges::all_of(
-          g_sets, [&](const Use& set) { return set.key != key || !in_force(set) || (flag(set) & 2) == 0; });
+        const bool all =
+          std::ranges::all_of(sets, [&](const Use& set) { return set.key != key || (flag(set) & 2) == 0; });
         if (all && !has(waits, key)) {
             ready.push_back(key);
         }
     }
-    for (uint8_t& f : g_block_flags) {
+    for (uint8_t& f : flags) {
         f = f == 1 ? 1 : 0;
     }
     const rt_crv_model* const model = g_parts.front().model;
@@ -415,20 +477,20 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
           { .kind     = ReportKind::Internal,
             .headline = fmt::format("randomize() of class {}: no array size can be chosen first", model->class_name) });
     }
-    const crv::SolveResult result = solve_parts(g_block_flags, rng);
+    const crv::SolveResult result = solve_parts(flags, rng);
     if (result.status != crv::Status::Solved) {
         return failed(result);
     }
     for (const uint32_t key : ready) {
-        const uint64_t size = result.values[home_of(key)->word];
+        const uint64_t size = result.values[g_names.find_size(key)->word];
         if (size > kSizeLimit) {
-            const Use& set = *std::ranges::find(g_sets, key, &Use::key);
+            const Use& set = *std::ranges::find(sets, key, &Use::key);
             fatal_report({ .kind     = ReportKind::Fatal,
                            .headline = fmt::format("randomize() of class {}: the size {} chosen for the rand array "
                                                    "'{}' is above the limit of {} elements",
                                                    model->class_name,
                                                    size,
-                                                   array_name(set),
+                                                   array_name(key),
                                                    kSizeLimit),
                            .loc      = g_parts[set.part].model->constraints[set.block].at,
                            .notes    = { "a size may be any value its constraints allow (LRM 18.4); give it a "
@@ -445,11 +507,6 @@ extern "C" void rt_crv_begin(uint32_t first) {
     if (first != 0) {
         g_chosen.clear();
     }
-    g_size_homes.clear();
-    g_needs.clear();
-    g_sets.clear();
-    g_pending.clear();
-    g_dropped.clear();
     g_parts.clear();
     g_values.clear();
     g_links.clear();
@@ -473,15 +530,25 @@ extern "C" void rt_crv_ref(uint32_t variable,
                            uint64_t object,
                            uint32_t key,
                            uint64_t element,
+                           uint32_t size,
                            uint32_t active,
                            uint64_t value) {
-    if (const Home* const home = g_names.find(object, key, element)) {
+    if (const Home* const home = g_names.find(object, key, element, size != 0)) {
         g_links.push_back({ .variable = variable, .part = home->part, .other = home->variable });
         return;
     }
     const size_t start = g_parts.empty() ? 0 : g_parts.back().values;
-    g_names.add(object, { key, element, static_cast<uint32_t>(g_parts.size()), variable, start + variable });
-    set_value(variable, active != 0 ? crv::random_value : crv::known(value));
+    g_names.add(object,
+                { .key      = key,
+                  .element  = element,
+                  .size     = size != 0,
+                  .part     = static_cast<uint32_t>(g_parts.size()),
+                  .variable = variable,
+                  .word     = start + variable,
+                  .active   = active != 0,
+                  .current  = value });
+    const uint32_t* const fixed = size != 0 ? chosen(key) : nullptr;
+    set_value(variable, fixed != nullptr ? crv::known(*fixed) : active != 0 ? crv::random_value : crv::known(value));
 }
 
 extern "C" void rt_crv_part(const rt_crv_model* model, uint64_t iteration) {
@@ -506,63 +573,11 @@ extern "C" uint64_t rt_crv_holds(const rt_crv_model* model) {
     const crv::ModelId id    = model_of(model);
     const size_t       start = g_parts.empty() ? 0 : g_parts.back().values;
     g_values.resize(start + model->variable_count, crv::error_value);
-    assert(model->block_count == 1 && "a guard has one block, in force");
-    static constexpr uint8_t enabled[] = { 1 };
-    const crv::Part          part      = crv::part(id, std::span(g_values).subspan(start), enabled);
-    // With no random variable the solver draws nothing.
-    const crv::SolveResult result = g_solver->solve({ &part, 1 }, [] { return uint64_t{ 0 }; });
+    assert(model->guard_count == 1 && "a condition is one guard");
+    crv::Value result{};
+    evaluate(id, model, std::span(g_values).subspan(start), { &model->guards[0].expression, 1 }, &result);
     g_values.resize(start);
-    switch (result.status) {
-        case crv::Status::Solved:
-            return 1;
-        case crv::Status::NoSolution:
-        case crv::Status::InvalidConstraint:
-            return 0;
-        case crv::Status::LimitReached:
-        case crv::Status::InternalError:
-            break;
-    }
-    fatal_report({ .kind     = ReportKind::Internal,
-                   .headline = fmt::format("the constraint solver failed on a guard of class {}: {}",
-                                           model->class_name,
-                                           g_solver->error() != nullptr ? g_solver->error() : "") });
-}
-
-extern "C" void rt_crv_size_ref(uint32_t variable, uint64_t, uint32_t key, uint32_t active, uint64_t current) {
-    const auto home = std::ranges::find(g_size_homes, key, &SizeHome::key);
-    if (home != g_size_homes.end()) {
-        g_links.push_back({ .variable = variable, .part = home->part, .other = home->variable });
-        return;
-    }
-    const size_t start = g_parts.empty() ? 0 : g_parts.back().values;
-    g_size_homes.push_back({ .key      = key,
-                             .part     = static_cast<uint32_t>(g_parts.size()),
-                             .variable = variable,
-                             .word     = start + variable,
-                             .active   = active != 0,
-                             .current  = static_cast<uint32_t>(current) });
-    const uint32_t* const size = chosen(key);
-    set_value(variable, size != nullptr ? crv::known(*size) : active != 0 ? crv::random_value : crv::known(current));
-}
-
-extern "C" void rt_crv_use(uint32_t kind, uint32_t a, uint32_t b) {
-    if (kind == RT_CRV_PENDING) {
-        g_pending.emplace_back(a, b);
-        return;
-    }
-    assert(!g_parts.empty() && "a use of the part described last");
-    const auto part = static_cast<uint32_t>(g_parts.size() - 1);
-    switch (kind) {
-        case RT_CRV_NEEDS:
-            g_needs.push_back({ part, a, b });
-            return;
-        case RT_CRV_SETS:
-            g_sets.push_back({ part, a, b });
-            return;
-        case RT_CRV_DROP:
-            g_dropped.emplace_back(part, a);
-            return;
-    }
+    return result.kind == CRV_VALUE_KIND_KNOWN && result.value != 0 ? 1 : 0;
 }
 
 extern "C" uint64_t rt_crv_size(uint32_t key, uint64_t current) {
@@ -571,7 +586,8 @@ extern "C" uint64_t rt_crv_size(uint32_t key, uint64_t current) {
 }
 
 extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
-    if (!g_size_homes.empty()) {
+    // The model of a class whose constraints use sizes names them.
+    if (g_parts.front().model->name_count != 0) {
         return solve_sized(session, rng);
     }
     const crv::SolveResult result = solve_parts({}, rng);
@@ -579,24 +595,12 @@ extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
         return failed(result);
     }
     g_names.solve(result.values);
-    Results& results = results_of(session);
-    std::swap(results.names, g_names); // cleared by the next rt_crv_begin
-    results.sizes.clear();
+    std::swap(results_of(session), g_names); // cleared by the next rt_crv_begin
     return 1;
 }
 
-extern "C" uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element) {
-    const Results& results = results_of(session);
-    if (element == RT_CRV_SIZE) {
-        for (const auto& [other, size] : results.sizes) {
-            if (other == key) {
-                g_result_value = size;
-                return 1;
-            }
-        }
-        return 0;
-    }
-    const Home* const home = results.names.find(object, key, element);
+extern "C" uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint32_t size) {
+    const Home* const home = results_of(session).find(object, key, element, size != 0);
     if (home == nullptr) {
         return 0;
     }
