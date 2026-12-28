@@ -2213,6 +2213,9 @@ void     rt_stream_put(const uint8_t*       must,
                        uint32_t             width,
                        const rt_alloc_site* site);
 void     rt_stream_put_string(const rt_string* str, const rt_alloc_site* site);
+// Appends the `count` bytes of the stream from bit `pos` to the string, without the zero ones
+// (LRM 6.16).
+void rt_stream_fill_string(rt_string* dst, uint64_t pos, uint64_t count, const rt_alloc_site* site);
 // The elements of an array of packed values as they lie in memory, `stride` bytes apart. Each
 // starts with a little-endian integer of `width` bits, or for a 4-state element one of 2 * width
 // bits with `must` below `may`, and has a z word `z_off` bytes in, or none if `z_off` is 0.
@@ -2237,7 +2240,7 @@ void rt_stream_put_array(const uint8_t*       data,
 // Overwrites the elements of the run that the array has with consecutive bits of the stream, each
 // element of the run having `width` of them from bit `pos` on, whether it is there or not. Bits
 // past the end of the stream are zero. A 2-state element takes `must`, so an x or z bit of the
-// stream reads as 0.
+// stream reads as 0; a 4-state one with `four_state` 2 is filled as from such a reading.
 void     rt_stream_fill(uint64_t pos,
                         uint8_t* data,
                         uint64_t head,
@@ -2265,6 +2268,9 @@ void rt_stream_get(uint64_t pos, uint32_t width, uint32_t bytes, uint8_t* must, 
 // constant-folded `localparam string P = {>>{...}}` agree. X/Z bits read as 0
 // (the caller passes the val plane only).
 void rt_string_append_packed(rt_string* dst, const uint8_t* val, uint32_t width_bits, const rt_alloc_site* site);
+
+// Appends `n` bytes, zero ones included.
+void rt_string_append_bytes(rt_string* dst, const char* bytes, uint64_t n, const rt_alloc_site* site);
 
 // Append one byte to `dst`, a zero byte included: an element of an unpacked array of byte
 // being read as text. Such a string is only a format argument (LRM 21.2.1.7).

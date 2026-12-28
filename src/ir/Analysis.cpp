@@ -1172,8 +1172,9 @@ struct ValueSweep {
                     break;
                 }
                 case Inst::Tag::StreamFill:
-                    // Seed: the bits of a stream may be x or z, whatever built it.
-                    if (storage_four_state(ir, fn, p.op_extra.op)) {
+                    // Seed: the bits of a stream may be x or z, unless none of its sources can.
+                    if (ir.extra_data<StreamInfo>(p.op_extra.extra).two_state == 0 &&
+                        storage_four_state(ir, fn, p.op_extra.op)) {
                         store_into(ir, fn, p.op_extra.op, true, true);
                     }
                     val_z[raw] = 0;

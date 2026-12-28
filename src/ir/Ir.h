@@ -577,11 +577,14 @@ struct StreamInfo {
     // Where in the stream a fill reads from; kNoIndex for a put.
     Index pos;
     // The index of the first element of a run of an array's and their number, a 64-bit value;
-    // kNoIndex both for a value and for a whole array.
+    // kNoIndex both for a value and for a whole array. A string's fill has `count` alone, of bytes.
     Index first;
     Index count;
+    // A fill of a stream that no x or z bit can be in. A u32 because the record has no padding.
+    uint32_t two_state;
 
-    static constexpr auto fields = std::tuple{ &StreamInfo::pos, &StreamInfo::first, &StreamInfo::count };
+    static constexpr auto fields =
+      std::tuple{ &StreamInfo::pos, &StreamInfo::first, &StreamInfo::count, &StreamInfo::two_state };
 };
 
 // Extra payload for the one-operand queue tags (QueuePushBack / QueuePushFront

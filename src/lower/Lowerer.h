@@ -5984,6 +5984,8 @@ private:
         std::variant<StreamValue, StreamCursor> from;
         // The bits are written to be read back, and taken away again (try_stream_items).
         bool trial = false;
+        // An x or z bit can be in the stream: a source of it is 4-state.
+        bool four = true;
 
         bool in_buffer() const {
             return std::holds_alternative<StreamCursor>(from);
@@ -6047,6 +6049,7 @@ private:
                        ir::Ref                 ty,
                        const slang::ast::Type& t,
                        ir::Index               rest,
+                       bool                    four,
                        hir::Builder&           b,
                        ir::SourceLoc           l,
                        WriteWhen               when);
@@ -6103,6 +6106,7 @@ private:
         TempCell need;  // how many bits they take without `share`
         TempCell share; // those of the first part that grows, which takes what the others leave
         TempCell legal; // whether every range is
+        bool     four = true; // StreamSource::four
         // Whether a part that grows is met, and its StreamGrowth. An associative array or a range
         // can hold one or not, so `first_growing` is the first operand that may.
         TempCell grown{};
@@ -6170,6 +6174,7 @@ private:
     void unpack_buffer(std::span<StreamItem>                   items,
                        const StreamingConcatenationExpression& sc,
                        const StreamShape&                      given,
+                       bool                                    four,
                        hir::Builder&                           b,
                        ir::SourceLoc                           l,
                        WriteWhen                               when);

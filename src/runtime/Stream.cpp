@@ -283,6 +283,7 @@ struct Elements {
     uint32_t width;
     uint32_t z_off;
     bool     four_state;
+    bool     known = false; // a fill reads `must` alone, for every plane
 };
 
 // Appends `count` elements of 8 bits, eight to a word of each plane.
@@ -341,7 +342,7 @@ void append_missing(BitStream& s, uint64_t count, const Elements& e) {
 
 // Writes `count` elements of 8 bits from bit `pos` of the stream, eight to a word of each plane.
 void fill_bytes(const BitStream& s, uint64_t pos, uint8_t* at, uint64_t count, const Elements& e) {
-    if (!e.four_state && e.stride == 1) {
+    if (!e.four_state && e.stride == 1 && s.slice == 0) {
         for (; count >= 8; count -= 8, at += 8, pos += 64) {
             const uint64_t word = __builtin_bswap64(read_word(s, 0, pos, 64));
             std::memcpy(at, &word, 8);
@@ -349,9 +350,9 @@ void fill_bytes(const BitStream& s, uint64_t pos, uint8_t* at, uint64_t count, c
     }
     while (count != 0) {
         const uint32_t n             = count < 8 ? static_cast<uint32_t>(count) : 8;
-        const uint64_t value[planes] = { read_word(s, 0, pos, n * 8),
-                                         read_word(s, 1, pos, n * 8),
-                                         read_word(s, 2, pos, n * 8) };
+        const uint64_t value[planes] = { view_word(s, 0, pos, n * 8),
+                                         view_word(s, e.known ? 0 : 1, pos, n * 8),
+                                         e.known ? 0 : view_word(s, 2, pos, n * 8) };
         for (uint32_t k = 0; k < n; ++k, at += e.stride) {
             const uint32_t shift = (n - 1 - k) * 8;
             at[0]                = static_cast<uint8_t>(value[0] >> shift);
@@ -379,12 +380,12 @@ void fill_span(const BitStream& s, uint64_t pos, uint8_t* data, uint64_t count, 
         for (uint32_t rest = e.width; rest != 0;) {
             const uint32_t n  = rest % 64 != 0 ? rest % 64 : 64;
             const uint32_t lo = rest - n;
-            or_value_bits(data, lo, n, read_word(s, 0, pos, n));
+            or_value_bits(data, lo, n, view_word(s, 0, pos, n));
             if (e.four_state) {
-                or_value_bits(data, uint64_t{ e.width } + lo, n, read_word(s, 1, pos, n));
+                or_value_bits(data, uint64_t{ e.width } + lo, n, view_word(s, e.known ? 0 : 1, pos, n));
             }
-            if (e.z_off != 0) {
-                or_value_bits(data + e.z_off, lo, n, read_word(s, 2, pos, n));
+            if (e.z_off != 0 && !e.known) {
+                or_value_bits(data + e.z_off, lo, n, view_word(s, 2, pos, n));
             }
             pos += n;
             rest = lo;
@@ -534,14 +535,38 @@ extern "C" void rt_stream_put_array(const uint8_t*       data,
 }
 
 extern "C" void rt_stream_put_string(const rt_string* str, const rt_alloc_site* site) {
-    BitStream&        s   = top();
+    BitStream&     s   = top();
     const uint64_t len = str_len(str);
-    const char*    at  = str_data(str);
     reserve(s, s.bits + len * 8, site);
-    for (uint64_t i = 0; i < len; ++i) {
-        const auto c = static_cast<uint64_t>(static_cast<uint8_t>(at[i]));
-        append_word(s, c, c, 0, 8);
+    append_bytes(s, reinterpret_cast<const uint8_t*>(str_data(str)), len, Elements{ 1, 8, 0, false });
+}
+
+extern "C" void rt_stream_fill_string(rt_string* dst, uint64_t pos, uint64_t count, const rt_alloc_site* site) {
+    const BitStream& s = top();
+    char             bytes[256];
+    size_t           held = 0;
+    for (uint64_t k = 0; k < count; k += 8) {
+        const uint32_t n    = count - k < 8 ? static_cast<uint32_t>(count - k) : 8;
+        const uint64_t word = view_word(s, 0, pos + k * 8, n * 8);
+        if (held + 8 > sizeof(bytes)) {
+            rt_string_append_bytes(dst, bytes, held, site);
+            held = 0;
+        }
+        // Eight bytes, none of them zero, go in one copy.
+        if (n == 8 && ((word - 0x0101010101010101) & ~word & 0x8080808080808080) == 0) {
+            const uint64_t swapped = __builtin_bswap64(word);
+            std::memcpy(bytes + held, &swapped, 8);
+            held += 8;
+            continue;
+        }
+        for (uint32_t j = n; j-- != 0;) {
+            // A zero byte is not part of a string (LRM 6.16).
+            if (const auto c = static_cast<char>(word >> (j * 8)); c != 0) {
+                bytes[held++] = c;
+            }
+        }
     }
+    rt_string_append_bytes(dst, bytes, held, site);
 }
 
 namespace {
@@ -640,7 +665,7 @@ extern "C" void rt_stream_fill(uint64_t pos,
                                uint32_t z_off,
                                uint32_t four_state) {
     const BitStream& s = top();
-    const Elements   e{ stride, width, z_off, four_state != 0 };
+    const Elements   e{ stride, width, z_off, four_state != 0, four_state == 2 };
     const Run        run = run_in(size, first, count);
     if (run.inside == 0) {
         return;
