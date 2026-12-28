@@ -188,9 +188,13 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - A `foreach` makes the size of a solve depend on the data: a few hundred to a few thousand
   elements can reach the solver's work limit, which stops the run with an error (#1190).
 - Where a constraint uses the size method of a `rand` dynamic array or queue (18.4), the sizes
-  are chosen before the elements (18.5.7.1), so an object takes several solves. Each constraint,
-  and each member of a braced set under `->` or `if`, is then a block of its own, and each part
-  says which arrays its blocks read elements of and which sizes they use (`rt_crv_use`). A solve
+  are chosen before the elements (18.5.7.1), so an object takes several solves. Each constraint is
+  then a block of its own, and each part says which arrays its blocks read elements of and which
+  sizes they use (`rt_crv_use`). Each member under an `->` or `if` is an implication of its own
+  (18.5.6); where they differ in the arrays whose elements they read, or in the state guards that
+  can remove their use of a size, the constraint is translated once for each such kind, with the
+  other members left true. A constraint whose members are alike stays whole, since the solver
+  handles the arms of one long `if`-`else` chain far better than a constraint for each. A solve
   leaves out every block that reads elements of an array whose size it still has to choose, and
   keeps a size only when all blocks in force that use it take part. The generated code then
   describes the parts again, iterating and indexing the arrays at their chosen sizes

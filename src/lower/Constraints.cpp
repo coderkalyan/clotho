@@ -2084,6 +2084,10 @@ private:
     Sizes*                                                            sizes_;
     // The variables of the model that are sizes, by property.
     std::vector<std::pair<uint32_t, Term>> size_vars_;
+    // While an `->` or `if` is one constraint for each kind of its parts (top): the kind of
+    // each part, and the kind being translated.
+    ankerl::unordered_dense::map<const slang::ast::Constraint*, size_t> kind_of_;
+    std::optional<size_t>                                               filter_;
     // Around and in the constraint being translated: the arrays whose size it reads as a
     // random variable, those whose elements it reads, those of the loops around it and all
     // guards around it.
