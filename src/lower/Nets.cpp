@@ -1493,7 +1493,7 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
     const ir::Signal done    = hidden("$done", i32);
 
     hir::Builder sb(module_, this);
-    emit_agg_store(sb.signal(source, l), ty, rhs, sb, l);
+    emit_agg_store(Dest::Existing, sb.signal(source, l), ty, rhs, sb, l);
     add_continuous_process(continuous_events(rhs), l, sb);
 
     hir::Builder    cb(module_, this);
@@ -2849,7 +2849,7 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
         // as a bare `assign n = ...` on a struct.
         hir::Builder        ab(module_, this);
         const ir::SourceLoc al = loc(*init);
-        emit_agg_store(value_lvalue(ns, ab, al), lower_type(ns.getType()), *init, ab, al);
+        emit_agg_store(Dest::Existing, value_lvalue(ns, ab, al), lower_type(ns.getType()), *init, ab, al);
         add_continuous_process(continuous_events(*init), to_source_loc(ns.location), ab);
         return;
     }

@@ -2355,7 +2355,7 @@ private:
 
     // A value, or the place that holds one, and the condition under which it is written.
     template<typename T>
-    struct Checked {
+    struct [[nodiscard]] Checked {
         T    value;
         Fits fits;
     };
@@ -2395,37 +2395,48 @@ private:
 
     void check_pattern_assign(const AssignmentExpression& a);
 
-    bool may_skip_write(const Expression& rhs);
+    // What a store leaves in its destination where it is skipped (Fits).
+    enum class Dest : uint8_t {
+        Existing, // a variable, which keeps its value (LRM 7.6)
+        New,      // a new variable or temporary, which takes its type's default (LRM 6.21)
+    };
 
-    void emit_temp_store(ir::Place temp, ir::Ref type, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
-
-    // Returns the condition under which `lhs` took the value of `rhs`, which a caller that goes
-    // on to read `lhs`, a temporary, tests.
-    Fits emit_agg_store(ir::Place         lhs,
+    void emit_agg_store(Dest              dest,
+                        ir::Place         lhs,
                         ir::Ref           type,
                         const Expression& rhs,
                         hir::Builder&     b,
                         ir::SourceLoc     l,
                         WriteWhen         when = {});
 
+    // emit_agg_store for a caller that goes on to use what `lhs` holds, which also takes the
+    // condition under which that is the value of `rhs`.
+    [[nodiscard]] Fits emit_checked_store(Dest              dest,
+                                          ir::Place         lhs,
+                                          ir::Ref           type,
+                                          const Expression& rhs,
+                                          hir::Builder&     b,
+                                          ir::SourceLoc     l,
+                                          WriteWhen         when = {});
+
     const ConditionalExpression* as_agg_conditional(const Expression& rhs, ir::Ref type) const;
 
     bool conditions_may_be_ambiguous(std::span<const ConditionalExpression::Condition> conds);
 
-    Fits emit_agg_conditional(ir::Place                    lhs,
-                              ir::Ref                      type,
-                              const ConditionalExpression& c,
-                              hir::Builder&                b,
-                              ir::SourceLoc                l,
-                              WriteWhen                    when);
+    [[nodiscard]] Fits emit_agg_conditional(ir::Place                    lhs,
+                                            ir::Ref                      type,
+                                            const ConditionalExpression& c,
+                                            hir::Builder&                b,
+                                            ir::SourceLoc                l,
+                                            WriteWhen                    when);
 
-    Fits emit_agg_cond_ambiguous(ir::Place                    lhs,
-                                 ir::Ref                      type,
-                                 const slang::ast::Type&      sv_type,
-                                 const ConditionalExpression& c,
-                                 hir::Builder&                b,
-                                 ir::SourceLoc                l,
-                                 WriteWhen                    when);
+    [[nodiscard]] Fits emit_agg_cond_ambiguous(ir::Place                    lhs,
+                                               ir::Ref                      type,
+                                               const slang::ast::Type&      sv_type,
+                                               const ConditionalExpression& c,
+                                               hir::Builder&                b,
+                                               ir::SourceLoc                l,
+                                               WriteWhen                    when);
 
     void emit_agg_cond_elementwise(ir::Place               lhs,
                                    ir::Ref                 type,
@@ -5624,12 +5635,12 @@ private:
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, const AssignTarget& target, hir::Builder& b);
 
-    ir::Index lower_pattern_assign(const Expression&    target,
-                                   const Expression&    rhs_expr,
-                                   hir::Builder&        b,
-                                   ir::SourceLoc        l,
-                                   WriteWhen            when = {},
-                                   const TimingControl* wait = nullptr);
+    Checked<ir::Index> lower_pattern_assign(const Expression&    target,
+                                            const Expression&    rhs_expr,
+                                            hir::Builder&        b,
+                                            ir::SourceLoc        l,
+                                            WriteWhen            when = {},
+                                            const TimingControl* wait = nullptr);
 
     // -- Expressions --
 
@@ -5935,6 +5946,17 @@ private:
     }
 
     // Runs `then` where `cond` holds.
+    // Runs `then` where `cond` does not hold.
+    template<typename Then>
+    void emit_unless(ir::Index cond, hir::Builder& b, ir::SourceLoc l, Then then) {
+        b.open_region();
+        const ir::ExtraSlice then_r = b.close_region();
+        b.open_region();
+        then();
+        const ir::ExtraSlice else_r = b.close_region();
+        b.cond(cond, then_r, else_r, l);
+    }
+
     template<typename Then>
     void emit_when(ir::Index cond, hir::Builder& b, ir::SourceLoc l, Then then, bool unlikely = false) {
         b.open_region();

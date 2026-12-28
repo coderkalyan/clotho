@@ -235,7 +235,7 @@ Lowerer::Checked<ir::Index> Lowerer::lower_value(const Expression& expr, hir::Bu
             // Built in a temporary, since its arms are conditional (LRM 11.4.11).
             const ir::Ref   ty    = lower_type(*expr.type);
             const ir::Place built = make_canonical_agg_temp(ty, b, l);
-            const Fits      fits  = emit_agg_store(built, ty, e, b, l);
+            const Fits      fits  = emit_checked_store(Dest::New, built, ty, e, b, l);
             return { b.load(built, l), fits };
         }
         case ExpressionKind::Conversion:
@@ -244,10 +244,14 @@ Lowerer::Checked<ir::Index> Lowerer::lower_value(const Expression& expr, hir::Bu
             // LRM 11.3.6: the value assigned, which the target does not hold where the write
             // is dropped.
             const auto& assignment = e.as<AssignmentExpression>();
-            if (!assignment.isCompound() && as_assignment_pattern(assignment.left()) == nullptr) {
-                return lower_whole_assign(assignment, b, { hir::When::Now, nullptr }, /*value_used=*/true);
+            if (assignment.isCompound()) {
+                return { ir::as_value(lower_assign(assignment, b, /*value_used=*/true)), {} };
             }
-            return { ir::as_value(lower_assign(assignment, b, /*value_used=*/true)), {} };
+            if (as_assignment_pattern(assignment.left()) != nullptr) {
+                check_pattern_assign(assignment);
+                return lower_pattern_assign(assignment.left(), assignment.right(), b, loc(assignment), {});
+            }
+            return lower_whole_assign(assignment, b, { hir::When::Now, nullptr }, /*value_used=*/true);
         }
         case ExpressionKind::MinTypMax:
             return lower_value(e.as<slang::ast::MinTypMaxExpression>().selected(), b);
@@ -394,7 +398,7 @@ ir::Index Lowerer::lower_container_value(const Expression& expr, hir::Builder& b
     }
     const ir::Ref   ty   = lower_type(*expr.type);
     const ir::Place temp = make_arg_temp(ty, b, l);
-    emit_agg_store(temp, ty, expr, b, l);
+    emit_agg_store(Dest::New, temp, ty, expr, b, l);
     return b.load(temp, l);
 }
 
@@ -428,35 +432,6 @@ Lowerer::Fits Lowerer::both_fit(Fits a, Fits c, hir::Builder& b, ir::SourceLoc l
     return b.binary(hir::Inst::Tag::Band, *a, *c, l);
 }
 
-// Whether a write of `rhs` can be skipped: it has a concatenation whose number of elements only
-// the run compares with its fixed-size target's (fill_from_concat).
-bool Lowerer::may_skip_write(const Expression& rhs) {
-    struct Looped : slang::ast::ASTVisitor<Looped, slang::ast::VisitFlags::Expressions> {
-        Lowerer& lowerer;
-        bool     found = false;
-
-        explicit Looped(Lowerer& l)
-          : lowerer(l) {}
-
-        void handle(const ConcatenationExpression& e) {
-            found = found || lowerer.is_looped_concat(e);
-            visitDefault(e);
-        }
-    } looped(*this);
-    rhs.visit(looped);
-    return looped.found;
-}
-
-// Assigns `rhs` to `temp`, a new variable of `type` such as a formal argument or a queue element.
-// Where the write is skipped, it has the type's default value (LRM 7.6, 6.21), not what an
-// earlier use of the storage left.
-void Lowerer::emit_temp_store(ir::Place temp, ir::Ref type, const Expression& rhs, hir::Builder& b, ir::SourceLoc l) {
-    if (may_skip_write(rhs)) {
-        emit_default_init(temp, type, b, l);
-    }
-    emit_agg_store(temp, type, rhs, b, l);
-}
-
 // A temporary holding what a blocking assignment of `rhs` to a variable of `type` stores there,
 // which the writes made from here on leave alone. A queue's bound is left to the store from the
 // temporary, which reports an overflow once.
@@ -471,19 +446,38 @@ Lowerer::Checked<ir::Place> Lowerer::sample_value(const Expression& rhs,
         return { temp, {} };
     }
     const ir::Place temp = is_agg_abi_ref(held) ? make_canonical_agg_temp(held, b, l) : make_arg_temp(held, b, l);
-    const Fits      fits = emit_agg_store(temp, held, rhs, b, l);
+    const Fits      fits = emit_checked_store(Dest::New, temp, held, rhs, b, l);
     return { temp, fits };
 }
 
 // Assign `rhs` to `lhs`, a place of type `type` that the caller has already addressed: a
 // declaration initializer, a temporary or a member. A struct or array is its value
 // (lower_value), and an arm of a conditional one writes `lhs` itself.
-Lowerer::Fits Lowerer::emit_agg_store(ir::Place         lhs,
-                                      ir::Ref           type,
-                                      const Expression& rhs,
-                                      hir::Builder&     b,
-                                      ir::SourceLoc     l,
-                                      WriteWhen         when) {
+void Lowerer::emit_agg_store(Dest              dest,
+                             ir::Place         lhs,
+                             ir::Ref           type,
+                             const Expression& rhs,
+                             hir::Builder&     b,
+                             ir::SourceLoc     l,
+                             WriteWhen         when) {
+    // Only a caller that uses what `lhs` holds needs the condition.
+    static_cast<void>(emit_checked_store(dest, lhs, type, rhs, b, l, when));
+}
+
+Lowerer::Fits Lowerer::emit_checked_store(Dest              dest,
+                                          ir::Place         lhs,
+                                          ir::Ref           type,
+                                          const Expression& rhs,
+                                          hir::Builder&     b,
+                                          ir::SourceLoc     l,
+                                          WriteWhen         when) {
+    // Where the store is skipped, a new destination holds no value to keep.
+    const auto checked = [&](Fits fits) {
+        if (fits && dest == Dest::New) {
+            emit_unless(*fits, b, l, [&] { emit_default_init(lhs, type, b, l); });
+        }
+        return fits;
+    };
     // By value: InternPool::get hands back a reference into its items_ vector, which
     // interning anything (a constant, a type) can move.
     const ir::Type t = std::get<ir::Type>(module_.pool.get(type));
@@ -505,9 +499,9 @@ Lowerer::Fits Lowerer::emit_agg_store(ir::Place         lhs,
             const ir::Place built = make_canonical_agg_temp(type, b, l);
             const Fits      fits  = emit_agg_conditional(built, type, *cond, b, l, {});
             emit_where_fits(fits, b, l, [&] { emit_agg_copy(lhs, built, type, b, l, when); });
-            return fits;
+            return checked(fits);
         }
-        return emit_agg_conditional(lhs, type, *cond, b, l, when);
+        return checked(emit_agg_conditional(lhs, type, *cond, b, l, when));
     }
     if (storage_class(type) == StorageClass::Container) {
         // A container target: a variable, a temporary or a dynamic-array element.
@@ -555,7 +549,7 @@ Lowerer::Fits Lowerer::emit_agg_store(ir::Place         lhs,
         v = lower_value(rhs, b);
     }
     emit_where_fits(v.fits, b, l, [&] { store_value(lhs, v.value, type, b, l, when); });
-    return v.fits;
+    return checked(v.fits);
 }
 
 // -- LRM 11.4.11 conditional operator over an aggregate operand --
@@ -668,33 +662,38 @@ Lowerer::Fits Lowerer::emit_agg_conditional(ir::Place                    lhs,
     // here, so both arms below see them.
     const ir::Index pred = lower_conditions(c.conditions, b, l);
     // The arms are regions, whose values end with them, so what each finds of its sizes is kept
-    // in a cell.
+    // in a cell. The statement's own write of the cell goes before the branch that runs the
+    // arms, for the arm that has no condition.
     std::optional<TempCell> cell;
-    if (may_skip_write(c.left()) || may_skip_write(c.right())) {
-        cell = make_temp_cell(make_int_type(1, false), "fits");
-        b.assign(cell->lv(b, l), int_const(1, 1, b, l), l);
-    }
-    const auto note = [&](Fits fits) {
-        if (fits) {
-            assert(cell && "a condition comes of a concatenation");
-            b.assign(cell->lv(b, l), *fits, l);
+    const auto              note = [&](Fits fits) {
+        if (!fits) {
+            return;
         }
+        if (!cell) {
+            cell = make_temp_cell(make_int_type(1, false), "fits");
+        }
+        b.assign(cell->lv(b, l), *fits, l);
     };
-    const auto noted = [&]() -> Fits { return cell ? Fits(b.load(cell->lv(b, l), l)) : std::nullopt; };
+    const auto branch = [&](ir::Index cond, ir::ExtraSlice then_r, ir::ExtraSlice else_r) -> Fits {
+        if (cell) {
+            b.assign(cell->lv(b, l), int_const(1, 1, b, l), l);
+        }
+        b.cond(cond, then_r, else_r, l);
+        return cell ? Fits(b.load(cell->lv(b, l), l)) : std::nullopt;
+    };
 
     if (!conditions_may_be_ambiguous(c.conditions)) {
         // A cond_predicate that cannot be x or z makes the ambiguous-condition
         // rule unreachable, so it is not emitted: two regions and one Cond.
         b.open_region();
-        note(emit_agg_store(lhs, type, c.left(), b, l, when));
+        note(emit_checked_store(Dest::Existing, lhs, type, c.left(), b, l, when));
         const ir::ExtraSlice t_region = b.close_region();
 
         b.open_region();
-        note(emit_agg_store(lhs, type, c.right(), b, l, when));
+        note(emit_checked_store(Dest::Existing, lhs, type, c.right(), b, l, when));
         const ir::ExtraSlice f_region = b.close_region();
 
-        b.cond(pred, t_region, f_region, l);
-        return noted();
+        return branch(pred, t_region, f_region);
     }
 
     // A 4-state cond_predicate: three ways, in the clause's own order.
@@ -704,14 +703,14 @@ Lowerer::Fits Lowerer::emit_agg_conditional(ir::Place                    lhs,
     const ir::Index is_true = b.binary(hir::Inst::Tag::CaseEq, pred, bit_like(pred, 1, b, l), l);
 
     b.open_region();
-    note(emit_agg_store(lhs, type, c.left(), b, l, when));
+    note(emit_checked_store(Dest::Existing, lhs, type, c.left(), b, l, when));
     const ir::ExtraSlice t_region = b.close_region();
 
     b.open_region();
     const ir::Index is_false = b.binary(hir::Inst::Tag::CaseEq, pred, bit_like(pred, 0, b, l), l);
 
     b.open_region();
-    note(emit_agg_store(lhs, type, c.right(), b, l, when));
+    note(emit_checked_store(Dest::Existing, lhs, type, c.right(), b, l, when));
     const ir::ExtraSlice f_region = b.close_region();
 
     b.open_region();
@@ -721,8 +720,7 @@ Lowerer::Fits Lowerer::emit_agg_conditional(ir::Place                    lhs,
     b.cond(is_false, f_region, x_region, l);
     const ir::ExtraSlice else_region = b.close_region();
 
-    b.cond(is_true, t_region, else_region, l);
-    return noted();
+    return branch(is_true, t_region, else_region);
 }
 
 // The ambiguous-condition arm of an aggregate `?:` (LRM 11.4.11): "If
@@ -750,9 +748,9 @@ Lowerer::Fits Lowerer::emit_agg_cond_ambiguous(ir::Place                    lhs,
                                                ir::SourceLoc                l,
                                                WriteWhen                    when) {
     const ir::Place ta = make_canonical_agg_temp(type, b, l);
-    const Fits      left  = emit_agg_store(ta, type, c.left(), b, l);
+    const Fits      left  = emit_checked_store(Dest::New, ta, type, c.left(), b, l);
     const ir::Place tb    = make_canonical_agg_temp(type, b, l);
-    const Fits      right = emit_agg_store(tb, type, c.right(), b, l);
+    const Fits      right = emit_checked_store(Dest::New, tb, type, c.right(), b, l);
     // Two values are combined, so both have to be there.
     const Fits fits = both_fit(left, right, b, l);
 
@@ -1052,7 +1050,7 @@ void Lowerer::emit_handle_literal_init(ir::Place                          lhs,
             if (is_agg_abi_ref(t.element)) {
                 // An aggregate element is copied into the slot, not stored as a
                 // value: the slot IS its storage image.
-                emit_agg_store(b.elem_select(lhs, idx, type, l), t.element, *elems[k % n], b, l);
+                emit_agg_store(Dest::New, b.elem_select(lhs, idx, type, l), t.element, *elems[k % n], b, l);
                 continue;
             }
             const ir::Place slot = b.elem_select(lhs, idx, type, l);
@@ -1334,7 +1332,7 @@ ir::Place Lowerer::lower_agg_eq_operand(const Expression& e, hir::Builder& b) {
     const ir::SourceLoc l   = loc(e);
     const ir::Ref       ty  = lower_type(*e.type);
     const ir::Place     tmp = is_dyn_array(e) ? make_arg_temp(ty, b, l) : make_canonical_agg_temp(ty, b, l);
-    emit_agg_store(tmp, ty, e, b, l);
+    emit_agg_store(Dest::New, tmp, ty, e, b, l);
     return tmp;
 }
 
@@ -1784,7 +1782,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         // would otherwise misroute into the ordinary whole-object paths and
         // hit lower_lvalue's default case (a pattern has no single address).
         check_pattern_assign(a);
-        return lower_pattern_assign(a.left(), a.right(), b, loc(a), when);
+        return lower_pattern_assign(a.left(), a.right(), b, loc(a), when).value;
     }
     if (is_aggregate(*a.left().type)) {
         // An unpacked struct, or an array of them.
@@ -1896,7 +1894,7 @@ ir::Operand Lowerer::lower_blocking_intra(const AssignmentExpression& a, hir::Bu
     const ir::SourceLoc l   = loc(a);
     if (as_assignment_pattern(lhs) != nullptr) {
         check_pattern_assign(a);
-        return lower_pattern_assign(lhs, a.right(), b, l, {}, a.timingControl);
+        return lower_pattern_assign(lhs, a.right(), b, l, {}, a.timingControl).value;
     }
     if (lhs.kind == ExpressionKind::Streaming) {
         store_stream_target(lhs.as<StreamingConcatenationExpression>(), a.right(), b, l, {}, a.timingControl);
@@ -1954,7 +1952,7 @@ Lowerer::Checked<ir::Index> Lowerer::lower_whole_assign(const AssignmentExpressi
         // The arms write the target themselves (emit_agg_conditional), so it is addressed
         // first. A value that is read is built apart, since the target may not take it.
         const ir::Place dst = lower_lvalue(a.left(), b, Access::Write);
-        emit_agg_store(dst, type, a.right(), b, l, when);
+        emit_agg_store(Dest::Existing, dst, type, a.right(), b, l, when);
         return { b.load(dst, l), {} };
     }
     Checked<ir::Index> v{};
@@ -2011,12 +2009,12 @@ ir::Index Lowerer::lower_compound_assign(const AssignmentExpression& a, hir::Bui
 // right-hand side is rejected outright — the pattern's positional
 // correspondence needs a statically-known element count, which those types
 // do not have.
-ir::Index Lowerer::lower_pattern_assign(const Expression&    target,
-                                        const Expression&    rhs_expr,
-                                        hir::Builder&        b,
-                                        ir::SourceLoc        l,
-                                        WriteWhen            when,
-                                        const TimingControl* wait) {
+Lowerer::Checked<ir::Index> Lowerer::lower_pattern_assign(const Expression&    target,
+                                                          const Expression&    rhs_expr,
+                                                          hir::Builder&        b,
+                                                          ir::SourceLoc        l,
+                                                          WriteWhen            when,
+                                                          const TimingControl* wait) {
     if (is_queue(rhs_expr) || is_dyn_array(rhs_expr) || is_assoc(rhs_expr)) {
         unsupported(E(75),
                     "an assignment-pattern lvalue with a queue, dynamic array or associative "
@@ -2031,7 +2029,7 @@ ir::Index Lowerer::lower_pattern_assign(const Expression&    target,
             lower_intra_timing(*wait, b, l);
         }
         write_target(bind_target(target, b), value, b, l, when);
-        return value;
+        return { value, {} };
     }
     // A target may be part of the source, so all of it is read before any is written (LRM
     // 10.4.1). One that is written after a wait is sampled before it (9.4.5).
@@ -2046,7 +2044,7 @@ ir::Index Lowerer::lower_pattern_assign(const Expression&    target,
     }();
     emit_where_fits(
       from.fits, b, l, [&] { write_target_from(bind_target(target, b), from.value, *rhs_expr.type, b, l, when); });
-    return b.load(from.value, l);
+    return { b.load(from.value, l), from.fits };
 }
 
 } // namespace clotho::lower

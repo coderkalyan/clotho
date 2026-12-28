@@ -2413,7 +2413,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             }
             const ir::Ref   cty  = lower_type(*expr.type);
             const ir::Place temp = make_canonical_agg_temp(cty, b, l);
-            emit_temp_store(temp, cty, expr, b, l);
+            emit_agg_store(Dest::New, temp, cty, expr, b, l);
             return temp;
         }
         default:
@@ -2700,7 +2700,8 @@ ir::Place Lowerer::agg_return_operand(const Expression& src, hir::Builder& b, ir
         unsupported(E(175), "return of an unpacked-array slice is not supported");
     }
     const ir::Place rv = ret_var_ref(*fn_ctx_, l, b);
-    emit_agg_store(rv, fn_ctx_->ret_type, src, b, l);
+    // A static function's cell only stages the value (ret_var_ref).
+    emit_agg_store(fn_ctx_->ret_static ? Dest::New : Dest::Existing, rv, fn_ctx_->ret_type, src, b, l);
     return rv;
 }
 

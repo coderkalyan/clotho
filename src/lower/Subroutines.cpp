@@ -2825,7 +2825,7 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
         unsupported(E(273), "a slice of a struct-bearing array argument is not supported");
     }
     const ir::Place temp = make_canonical_agg_temp(pty, b, l);
-    emit_temp_store(temp, pty, src, b, l);
+    emit_agg_store(Dest::New, temp, pty, src, b, l);
     return temp;
 }
 

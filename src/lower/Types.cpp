@@ -2157,7 +2157,7 @@ ir::Signal Lowerer::declare_static_prop(const slang::ast::ClassPropertySymbol& p
             // handle-aware path a module-level declaration initializer takes
             // (lower_var_initializer). A plain scalar `assign` would bit-blast the
             // container's handle instead.
-            emit_agg_store(pb.signal(sig, il), pty, *init, pb, il);
+            emit_agg_store(Dest::New, pb.signal(sig, il), pty, *init, pb, il);
         } else if (prop.getType().getCanonicalType().isString()) {
             // A string assigns as a whole handle, never through coerce: an integer
             // conversion rejects a string value outright. Mirrors emit_class_property_inits' string case.
