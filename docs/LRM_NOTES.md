@@ -4922,6 +4922,19 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constra
 - A property that a name of the caller's reaches, as `local::x`, is a random variable of the call
   only where its object is one that the call randomizes, and else a state variable (18.5.8,
   18.7.1).
+- `super.randomize() with` is legal (A.8.2). Against it, 18.7 also writes the call as
+  `class_variable_identifier . randomize`, and `super` is no object.
+- `super.randomize()` randomizes the whole object, with the derived class's variables and
+  constraints (18.6.1, 18.5.8, 18.6.3). Against it, `super.f()` runs the base class's version of
+  an ordinary method (8.15).
+- In its block a name starts in the base class and then in the scope of the call, so
+  `this.y` is an error where only the derived class has `y`, and a `y` found from the calling
+  method is random all the same (18.7, 18.5.8). Against it, the object's class is the derived
+  one.
+- `super.randomize(y)` is an error where the base class has no `y` (18.11). Against it, the
+  object has one.
+- `super.randomize()` runs the hooks of the object's class (18.6.2). Against it, 18.6.2 calls the
+  hooks virtual only in appearance, because `randomize()` is.
 
 Ruled by the LRM judges (Inferred).
 
