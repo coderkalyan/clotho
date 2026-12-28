@@ -5829,6 +5829,8 @@ private:
         TempCell  rest{};
         // The bits are written to be read back, and taken away again (try_stream_items).
         bool trial = false;
+        // An x or z bit can be in the stream: a source of it is 4-state.
+        bool four = true;
 
         bool in_buffer() const {
             return value == ir::kNoIndex;
@@ -5907,6 +5909,7 @@ private:
     struct StreamLayout {
         TempCell need;
         TempCell share;
+        bool     four = true; // StreamSource::four
         TempCell legal;
         size_t   grower; // the first operand that grows, or how many operands there are
     };
@@ -5941,6 +5944,7 @@ private:
                             const StreamingConcatenationExpression& sc,
                             const StreamShape&                      given,
                             const std::optional<StreamGrowth>&      growth,
+                            bool                                    four,
                             hir::Builder&                           b,
                             ir::SourceLoc                           l,
                             WriteWhen                               when);

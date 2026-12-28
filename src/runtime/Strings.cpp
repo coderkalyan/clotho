@@ -525,6 +525,13 @@ extern "C" void rt_string_append_packed(rt_string* dst, const uint8_t* val, uint
     str_set_len(dst, len);
 }
 
+extern "C" void rt_string_append_bytes(rt_string* dst, const char* bytes, uint64_t n, const rt_alloc_site* site) {
+    const uint64_t len = str_len(dst);
+    str_reserve(dst, len + n, site);
+    std::memcpy(str_data(dst) + len, bytes, n);
+    str_set_len(dst, len + n);
+}
+
 extern "C" void rt_string_append_byte(rt_string* dst, uint32_t c, const rt_alloc_site* site) {
     const uint64_t len = str_len(dst);
     str_reserve(dst, len + 1, site);

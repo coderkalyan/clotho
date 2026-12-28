@@ -295,7 +295,7 @@ Index BasicBuilder<I>::stream_join(SourceLoc loc) {
 
 template<class I>
 Index BasicBuilder<I>::stream_put(Index value, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(StreamInfo{ kNoIndex, kNoIndex, kNoIndex });
+    const ExtraIndex extra = add_extra(StreamInfo{ kNoIndex, kNoIndex, kNoIndex, 0 });
     return emit({ Tag::StreamPut, InstPayload{ .op_extra = { value, extra } } }, loc);
 }
 
@@ -306,19 +306,29 @@ Index BasicBuilder<I>::stream_put_place(Place array, SourceLoc loc) {
 
 template<class I>
 Index BasicBuilder<I>::stream_put_run(Place array, Index first, Index count, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(StreamInfo{ kNoIndex, first, count });
+    const ExtraIndex extra = add_extra(StreamInfo{ kNoIndex, first, count, 0 });
     return emit({ Tag::StreamPut, InstPayload{ .op_extra = { array.i_, extra } } }, loc);
 }
 
 template<class I>
-Index BasicBuilder<I>::stream_fill(Place array, Index pos, SourceLoc loc) {
-    return stream_fill_run(array, pos, kNoIndex, kNoIndex, loc);
+Index BasicBuilder<I>::stream_fill(Place array, Index pos, bool two_state, SourceLoc loc) {
+    return stream_fill_run(array, pos, kNoIndex, kNoIndex, two_state, loc);
 }
 
 template<class I>
-Index BasicBuilder<I>::stream_fill_run(Place array, Index pos, Index first, Index count, SourceLoc loc) {
-    const ExtraIndex extra = add_extra(StreamInfo{ pos, first, count });
+Index BasicBuilder<I>::stream_fill_run(Place     array,
+                                       Index     pos,
+                                       Index     first,
+                                       Index     count,
+                                       bool      two_state,
+                                       SourceLoc loc) {
+    const ExtraIndex extra = add_extra(StreamInfo{ pos, first, count, two_state });
     return emit({ Tag::StreamFill, InstPayload{ .op_extra = { array.i_, extra } } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_fill_string(Place string, Index pos, Index count, SourceLoc loc) {
+    return stream_fill_run(string, pos, kNoIndex, count, /*two_state=*/true, loc);
 }
 
 template<class I>
