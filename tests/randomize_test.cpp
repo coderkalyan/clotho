@@ -2094,3 +2094,43 @@ TEST_CASE("randomize() with on a null handle is the error of a null handle") {
     CHECK_MESSAGE(run.err.find("cannot be evaluated") == std::string::npos, run.err);
     CHECK(test::design_exit_code(run) != 0);
 }
+
+// A name that neither the object nor the caller has is reported for what the object lacks or
+// hides (LRM 18.7), and the warning about a caller's variable of the same name is for a name
+// that is the object's.
+TEST_CASE("the messages about the names of an inline block say which lookup the name took") {
+    const auto messages = [](std::string_view block) {
+        const test::DesignRun run = test::run_design_captured(fmt::format(R"(
+            module m;
+                class K; local int hid = 1; endclass
+                class Has; int z = 1; endclass
+                class C;
+                    rand int x; struct packed {{ int len; }} hdr; int arr[2]; K k = new; Has a = new;
+                    int b = 3; int idx = 1;
+                    static function int go(C o);
+                        int two[2] = '{{5, 6}};
+                        return o.randomize() with {{ x == two[local::idx]; }};
+                    endfunction
+                endclass
+                C c = new;
+                struct {{ int y; }} a;
+                int b;
+                initial $display("%0d", {});
+            endmodule
+        )",
+                                                                          block));
+        return run.err;
+    };
+    const auto call = [&](std::string_view constraint) {
+        return messages(fmt::format("c.randomize() with {{ {}; }}", constraint));
+    };
+    const auto has = [](const std::string& err, std::string_view message) {
+        CHECK_MESSAGE(err.find(message) != std::string::npos, err);
+    };
+    has(call("x == hdr.lenn"), "no member named 'lenn'");
+    has(call("x == arr[k.hid]"), "'hid' is a local member of 'K'");
+    has(messages("C::go(c)"), "invalid use of non-static class property 'idx'");
+    has(call("x == b"), "randomize-var-shadow");
+    const std::string fallback = call("x == a.y");
+    CHECK_MESSAGE(fallback.find("randomize-var-shadow") == std::string::npos, fallback);
+}

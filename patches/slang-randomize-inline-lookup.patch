@@ -7,7 +7,8 @@ wherever the call is. A name that does not resolve in the object as a whole, or
 only through a member that the caller may not access, is the caller's; a listed
 name that the object lacks is an error, and an empty list restricts like any
 other. Whether a dotted name resolves in the object is what the binder finds:
-the name is bound with the errors of a missing member held back. The arguments of
+the name is bound with the errors of a missing member held back. Where the caller
+does not have the name either, that error is the one reported. The arguments of
 `super.randomize()` are properties of the base class (18.11). Only a name bound in
 the object is read without the caller having one: a non-static property named by
 the caller from a static method is an error (8.10). An operand of `==` in a block is not tried as an interface name, which
@@ -47,22 +48,35 @@ crashed on `super.x`.
      const AssertionInstanceDetails* assertionInstance = nullptr;
 --- a/include/slang/ast/Compilation.h
 +++ b/include/slang/ast/Compilation.h
-@@ -826,6 +826,14 @@
+@@ -8,6 +8,7 @@
+ #pragma once
+ 
+ #include <memory>
++#include <optional>
+ 
+ #include "slang/ast/ASTDiagMap.h"
+ #include "slang/ast/InstanceCacheKey.h"
+@@ -826,6 +827,19 @@
  
      /// @}
  
-+    /// A trial binding of a name in the object of a randomize call: an error in the name that
-+    /// says a member of it is missing or may not be accessed is kept back and noted here.
++    /// A trial binding of a name in the object of a randomize call. The first error in the
++    /// name that says a member of it is missing or may not be accessed is held back, as are
++    /// the warnings that only hold where the name is the object's.
 +    struct NameTrial {
 +        SourceRange range;
-+        bool unresolved = false;
++        std::optional<Diagnostic> unresolved;
++        std::vector<Diagnostic> shadows;
 +    };
 +    NameTrial* nameTrial = nullptr;
++
++    /// Issues a diagnostic that a trial held back.
++    void reissue(Diagnostic diag) { addDiag(std::move(diag)); }
 +
  private:
      friend class Lookup;
      friend class Scope;
-@@ -858,6 +866,7 @@
+@@ -858,6 +872,7 @@
  
      Diagnostic& addDiag(Diagnostic diag);
  
@@ -108,21 +122,28 @@ crashed on `super.x`.
  #include "slang/diagnostics/LookupDiags.h"
  #include "slang/parsing/Parser.h"
  #include "slang/parsing/Preprocessor.h"
-@@ -1844,6 +1845,21 @@
+@@ -1844,6 +1845,28 @@
          return tempDiag;
      }
  
 +    if (nameTrial && diag.location.buffer() == nameTrial->range.start().buffer() &&
 +        diag.location >= nameTrial->range.start() && diag.location < nameTrial->range.end()) {
++        if (diag.code == diag::RandomizeConstraintShadow) {
++            nameTrial->shadows.push_back(std::move(diag));
++            return nameTrial->shadows.back();
++        }
 +        for (DiagCode code : {diag::UnknownMember, diag::InvalidMemberAccess, diag::InvalidClassAccess,
 +                              diag::UnknownSystemMethod, diag::CouldNotResolveHierarchicalPath,
 +                              diag::NotAHierarchicalScope, diag::DotOnType, diag::DotIntoInstArray,
 +                              diag::ChainedMethodParens, diag::AutoVariableHierarchical,
 +                              diag::LocalMemberAccess, diag::ProtectedMemberAccess}) {
 +            if (diag.code == code) {
-+                nameTrial->unresolved = true;
-+                tempDiag = std::move(diag);
-+                return tempDiag;
++                if (nameTrial->unresolved) {
++                    tempDiag = std::move(diag);
++                    return tempDiag;
++                }
++                nameTrial->unresolved = std::move(diag);
++                return *nameTrial->unresolved;
 +            }
 +        }
 +    }
@@ -307,7 +328,33 @@ crashed on `super.x`.
                  first = nameParts.back().name;
 --- a/source/ast/Expression.cpp
 +++ b/source/ast/Expression.cpp
-@@ -1131,9 +1131,32 @@
+@@ -1095,6 +1095,14 @@
+                                  const InvocationExpressionSyntax* invocation,
+                                  const ArrayOrRandomizeMethodExpressionSyntax* withClause,
+                                  const ASTContext& context) {
++    // A name inside one that was bound in an object, as in an index of it, is looked up
++    // on its own.
++    if (context.boundInObject) {
++        ASTContext own = context;
++        own.boundInObject = false;
++        return bindName(comp, syntax, invocation, withClause, own);
++    }
++
+     bitmask<LookupFlags> flags = LookupFlags::None;
+     if (invocation && invocation->arguments)
+         flags |= LookupFlags::AllowDeclaredAfter | LookupFlags::AlwaysAllowUpward;
+@@ -1114,6 +1122,10 @@
+         flags |= LookupFlags::AllowIncompleteForwardTypedefs | LookupFlags::TypeReference;
+     }
+ 
++    // The error of a name that the object of a randomize call does not resolve, to report
++    // if the caller does not have the name either.
++    std::optional<Diagnostic> unresolved;
++
+     // Special case scenarios: temporary variables, class-scoped randomize calls,
+     // and expanding sequences and properties.
+     if (context.firstTempVar || context.randomizeDetails || context.assertionInstance) {
+@@ -1131,9 +1143,36 @@
              // Inside a class-scoped randomize call, first do a lookup in the class scope.
              // If it's not found, we proceed to do a normal lookup.
              LookupResult result;
@@ -337,12 +384,27 @@ crashed on `super.x`.
 +                inObject.boundInObject = true;
 +                auto& expr = bindLookupResult(comp, result, invocation, withClause, inObject, object);
 +                comp.nameTrial = outer;
-+                if (!trial.unresolved)
++                if (!trial.unresolved) {
++                    for (auto& diag : trial.shadows)
++                        comp.reissue(std::move(diag));
 +                    return expr;
++                }
++                unresolved = std::move(trial.unresolved);
              }
              else if (result.hasError()) {
                  result.reportDiags(context);
-@@ -1468,6 +1491,9 @@
+@@ -1154,6 +1193,10 @@
+     // Normal name lookup and resolution.
+     LookupResult result;
+     Lookup::name(syntax, context, flags, result);
++    if (unresolved && !result.found && !result.systemSubroutine) {
++        comp.reissue(std::move(*unresolved));
++        return badExpr(comp, nullptr);
++    }
+     result.reportDiags(context);
+ 
+     if (result.systemSubroutine) {
+@@ -1468,6 +1511,9 @@
  
      // Try to look up that name.
      LookupResult result;
