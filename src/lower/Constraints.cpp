@@ -540,12 +540,8 @@ private:
         if (it == prop_index_.end()) {
             // Not an own variable of the model: a state property, a rand handle, or a property
             // with no domain reads state. Any other rand property belongs to another object.
-            const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
-            if (prop == nullptr || prop->randMode == slang::ast::RandMode::None || prop->getType().isClass() ||
-                l_.rand_domain(prop->getType()).kind == Lowerer::RandDomain::Kind::None) {
-                return;
-            }
-            refuse(E(409), e, "a rand variable of another object in a constraint is not supported");
+            check_other_object(e, symbol);
+            return;
         }
         const Lowerer::RandProp& p = props_[it->second];
         if (p.cyclic) {
@@ -556,6 +552,45 @@ private:
         }
         if (p.sym->getType().getCanonicalType().isUnpackedArray()) {
             refuse(E(412), e, "a random array in a constraint is not supported");
+        }
+    }
+
+    // The operand of a query (LRM 20.6.2, 20.7) reads the type or the size of what it names, not its
+    // value, so an own variable is not checked here: `$size(d)` of a random array is allowed. A variable
+    // of another object is refused as it is anywhere else in a constraint.
+    void check_query_operand(const Expression& e) {
+        auto scan = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::NamedValueExpression& n) {
+              if (!prop_index_.contains(&n.symbol)) {
+                  check_other_object(n, n.symbol);
+              }
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              if (!is_own_object(n.value())) {
+                  check_through_handle(n);
+              }
+              v.visitDefault(n);
+          });
+        e.visit(scan);
+    }
+
+    // A random variable of another object that a name reaches, as a static variable of another class
+    // or through a handle of the object's own: refused (E0409).
+    void check_other_object(const Expression& e, const slang::ast::Symbol& symbol) {
+        const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
+        if (prop == nullptr || prop->randMode == slang::ast::RandMode::None || prop->getType().isClass() ||
+            l_.rand_domain(prop->getType()).kind == Lowerer::RandDomain::Kind::None) {
+            return;
+        }
+        refuse(E(409), e, "a rand variable of another object in a constraint is not supported");
+    }
+
+    // A member of another object that is a random variable: refused (E0409).
+    void check_through_handle(const slang::ast::MemberAccessExpression& n) {
+        if (const auto* prop = n.member.as_if<slang::ast::ClassPropertySymbol>();
+            prop != nullptr && prop->randMode != slang::ast::RandMode::None && !prop->getType().isClass()) {
+            refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
         }
     }
 
@@ -579,36 +614,8 @@ private:
         return false;
     }
 
-    // The first mention in `e` of a rand dynamic array or queue of the object or a base, or null. Its size
-    // and elements are not variables of the model: a size constraint is not supported (LRM 18.4), and an
-    // element is no variable either. Every mention counts, in a query, a select or an inactive variable.
-    static const Expression* random_container(const Expression& e) {
-        const Expression* found     = nullptr;
-        const auto        container = [&](const slang::ast::Symbol& symbol, const Expression& at) {
-            const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
-            if (found == nullptr && prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
-                Lowerer::rand_shape(prop->getType()).dynamic()) {
-                found = &at;
-            }
-        };
-        auto scan = slang::ast::makeVisitor(
-          [&](auto& v, const slang::ast::NamedValueExpression& n) {
-              container(n.symbol, n);
-              v.visitDefault(n);
-          },
-          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-              container(n.member, n);
-              v.visitDefault(n);
-          });
-        e.visit(scan);
-        return found;
-    }
-
     // Refuse what a constraint may not or cannot yet hold. slang rejects assignments and `++`.
     void check(const Expression& e) {
-        if (const Expression* mention = random_container(e)) {
-            refuse(E(412), *mention, "a random array in a constraint is not supported");
-        }
         auto scan = slang::ast::makeVisitor(
           [&](auto&, const slang::ast::IntegerLiteral& n) {
               if (n.getValue().hasUnknown()) {
@@ -672,19 +679,20 @@ private:
           [&](auto& v, const slang::ast::MemberAccessExpression& n) {
               if (is_own_object(n.value())) {
                   check_own_variable(n, n.member);
-              } else if (const auto* prop = n.member.as_if<slang::ast::ClassPropertySymbol>();
-                         prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
-                         !prop->getType().isClass()) {
-                  refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
+              } else {
+                  check_through_handle(n);
               }
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::CallExpression& n) {
-              // A query does not read its operand, so the operand is not visited. A cast (LRM 6.24.1),
+              // A query reads no value of its operands (see check_query_operand). A cast (LRM 6.24.1),
               // a count of ones or a one-hot test is translated, also over random variables, and a
               // bit-vector function or $clog2 that reads no random variable is an input. Any other
               // function call is not supported.
               if (is_query_call(n)) {
+                  for (const Expression* arg : n.arguments()) {
+                      check_query_operand(*arg);
+                  }
                   return;
               }
               const std::string_view name  = n.getSubroutineName();

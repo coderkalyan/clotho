@@ -903,11 +903,13 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("s < 3;", "a static rand variable in a constraint is not supported", "E0411");
     refused("h.v == x;", "a constraint that reads a rand variable through a handle is not supported", "E0409");
     refused("a[0] == 1;", "a random array in a constraint is not supported", "E0412");
-    // A dynamic array or queue is a random array too: its size and its elements (LRM 18.4).
-    refused("dyn.size() == 3;", "a random array in a constraint is not supported", "E0412");
+    // A dynamic array or queue is a random array too: its elements are no variables of the model (LRM 18.4),
+    // and its size is read by no method (the method is a call, as for any array).
     refused("dyn[0] == 1;", "a random array in a constraint is not supported", "E0412");
-    refused("dq.size() > 0;", "a random array in a constraint is not supported", "E0412");
-    refused("x inside {dyn};", "a random array in a constraint is not supported", "E0412");
+    refused("dyn.size() == 3;", "a function call in a constraint is not supported", "E0407");
+    refused("dq.size() > 0;", "a function call in a constraint is not supported", "E0407");
+    refused("dyn.sum() == 3;", "a function call in a constraint is not supported", "E0407");
+    refused("x inside {dyn};", "inside in a constraint is not supported", "E0405");
     refused("foreach (dyn[i]) dyn[i] < 4;", "foreach constraints are not supported", "E0405");
     refused("x == a[y];", "a random index in a constraint is not supported", "E0412");
     refused("x[y] == 1;", "a random index in a constraint is not supported", "E0412");
@@ -1119,6 +1121,47 @@ TEST_CASE("-> inside the second operand of ?: in a constraint (LRM 11.4.11)") {
         const auto& cond = item->as<ExpressionConstraintSyntax>().expr->as<ConditionalExpressionSyntax>();
         CHECK((cond.left->kind == SyntaxKind::LogicalEquivalenceExpression));
     }
+}
+
+// A query of a random array reads its type or its size, not a value (LRM 20.6.2, 20.7): `$size` and `$bits`
+// of an array in the object's constraint are accepted, static or not. The size is not random, so 34 here.
+TEST_CASE("queries of a random array in a constraint read no value (LRM 20.7)") {
+    CHECK(run_capture(R"(
+        class C;
+            rand int d[];
+            rand int x;
+            constraint k { x == $size(d) + $bits(d[0]); }
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                p.d = new[2];
+                if (p.randomize()) $display("x=%0d", p.x);
+            end
+        endmodule
+    )") == "x=34\n");
+    CHECK(run_capture(R"(
+        class C;
+            static rand int d[];
+            rand int x;
+            constraint k { x == $size(d) + $bits(d[0]); }
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                C::d = new[2];
+                if (p.randomize()) $display("x=%0d", p.x);
+            end
+        endmodule
+    )") == "x=34\n");
+    // Another object's array is refused as any other variable of another object (E0409).
+    const LowerResult other = lower_text(R"(
+        class D; rand int d[]; endclass
+        class C; D h; rand int x; constraint k { x == $size(h.d); } endclass
+        module top; C p = new; endmodule
+    )");
+    const Diagnostic& d = clotho::test::check_error(other, ErrorReason::Unsupported, "through a handle");
+    CHECK(d.code == "E0409");
 }
 
 // A rand property of a type step 1 cannot draw (LRM 18.3 / 18.4), one case per kind,
