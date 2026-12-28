@@ -142,11 +142,147 @@ void append_range(BitStream& dst, const BitStream& src, uint64_t from, uint64_t 
     }
 }
 
-// Bits [lo, lo + n) of a little-endian packed value, `lo` a multiple of 64.
-uint64_t value_word(const uint8_t* value, uint64_t lo, uint32_t n) {
-    uint64_t v = 0;
-    std::memcpy(&v, value + lo / 8, (n + 7) / 8);
-    return v & low_bits(n);
+// Bits [lo, lo + n) of a little-endian packed value, `n` from 1 to 64. Only the bytes that hold
+// them are read.
+uint64_t value_bits(const uint8_t* value, uint64_t lo, uint32_t n) {
+    const auto        off = static_cast<uint32_t>(lo % 8);
+    unsigned __int128 v   = 0;
+    std::memcpy(&v, value + lo / 8, (off + n + 7) / 8);
+    return static_cast<uint64_t>(v >> off) & low_bits(n);
+}
+
+// ORs the low `n` bits of `bits` into a little-endian packed value from bit `lo`.
+void or_value_bits(uint8_t* value, uint64_t lo, uint32_t n, uint64_t bits) {
+    const auto        off = static_cast<uint32_t>(lo % 8);
+    unsigned __int128 v   = 0;
+    std::memcpy(&v, value + lo / 8, (off + n + 7) / 8);
+    v |= static_cast<unsigned __int128>(bits & low_bits(n)) << off;
+    std::memcpy(value + lo / 8, &v, (off + n + 7) / 8);
+}
+
+// Appends a value of `width` bits, the stream having room for it: `must` from bit 0 of its
+// integer, `may` from bit `may_lo` of its own, `z` from bit 0 of its own. A 2-state value passes
+// null for `may`, and one that holds no z null for `z`.
+void append_value(BitStream&     s,
+                  const uint8_t* must,
+                  const uint8_t* may,
+                  uint64_t       may_lo,
+                  const uint8_t* z,
+                  uint32_t       width) {
+    // The first chunk is the most significant one, which holds what is left over of whole words.
+    for (uint32_t rest = width; rest != 0;) {
+        const uint32_t n             = rest % 64 != 0 ? rest % 64 : 64;
+        const uint32_t lo            = rest - n;
+        const uint64_t ones          = value_bits(must, lo, n);
+        const uint64_t value[planes] = { ones,
+                                         may != nullptr ? value_bits(may, may_lo + lo, n) : ones,
+                                         z != nullptr ? value_bits(z, lo, n) : 0 };
+        append_word(s, value, n);
+        rest = lo;
+    }
+}
+
+// How the elements of an array lie in memory (rt_stream_put_array).
+struct Elements {
+    uint64_t stride;
+    uint32_t width;
+    uint32_t z_off;
+    bool     four_state;
+};
+
+// Appends `count` elements of 8 bits, eight to a word of each plane.
+void append_bytes(BitStream& s, const uint8_t* at, uint64_t count, const Elements& e) {
+    if (!e.four_state && e.stride == 1) {
+        for (; count >= 8; count -= 8, at += 8) {
+            uint64_t word;
+            std::memcpy(&word, at, 8);
+            word                         = __builtin_bswap64(word);
+            const uint64_t value[planes] = { word, word, 0 };
+            append_word(s, value, 64);
+        }
+    }
+    const uint32_t may_off = e.four_state ? 1 : 0;
+    while (count != 0) {
+        const uint32_t n             = count < 8 ? static_cast<uint32_t>(count) : 8;
+        uint64_t       value[planes] = { 0, 0, 0 };
+        for (uint32_t k = 0; k < n; ++k, at += e.stride) {
+            value[0] = value[0] << 8 | at[0];
+            value[1] = value[1] << 8 | at[may_off];
+            value[2] = value[2] << 8 | (e.z_off != 0 ? at[e.z_off] : 0);
+        }
+        append_word(s, value, n * 8);
+        count -= n;
+    }
+}
+
+void append_elements(BitStream& s, const uint8_t* at, uint64_t count, const Elements& e) {
+    if (e.width == 8) {
+        append_bytes(s, at, count, e);
+        return;
+    }
+    for (; count != 0; --count, at += e.stride) {
+        append_value(s, at, e.four_state ? at : nullptr, e.width, e.z_off != 0 ? at + e.z_off : nullptr, e.width);
+    }
+}
+
+// Writes `count` elements of 8 bits from bit `pos` of the stream, eight to a word of each plane.
+void fill_bytes(const BitStream& s, uint64_t pos, uint8_t* at, uint64_t count, const Elements& e) {
+    if (!e.four_state && e.stride == 1) {
+        for (; count >= 8; count -= 8, at += 8, pos += 64) {
+            const uint64_t word = __builtin_bswap64(read_word(s, 0, pos, 64));
+            std::memcpy(at, &word, 8);
+        }
+    }
+    while (count != 0) {
+        const uint32_t n             = count < 8 ? static_cast<uint32_t>(count) : 8;
+        const uint64_t value[planes] = { read_word(s, 0, pos, n * 8),
+                                         read_word(s, 1, pos, n * 8),
+                                         read_word(s, 2, pos, n * 8) };
+        for (uint32_t k = 0; k < n; ++k, at += e.stride) {
+            const uint32_t shift = (n - 1 - k) * 8;
+            at[0]                = static_cast<uint8_t>(value[0] >> shift);
+            if (e.four_state) {
+                at[1] = static_cast<uint8_t>(value[1] >> shift);
+            }
+            if (e.z_off != 0) {
+                at[e.z_off] = static_cast<uint8_t>(value[2] >> shift);
+            }
+        }
+        pos += n * 8;
+        count -= n;
+    }
+}
+
+// `v` with the order of its `slice`-bit units reversed, `slice` a power of two of at most 64.
+uint64_t reverse_units(uint64_t v, uint32_t slice) {
+    // The low `size` bits of every 2 * size, for a size of 1, 2, 4 and so on.
+    static constexpr uint64_t masks[6] = { 0x5555555555555555, 0x3333333333333333, 0x0f0f0f0f0f0f0f0f,
+                                           0x00ff00ff00ff00ff, 0x0000ffff0000ffff, 0x00000000ffffffff };
+    for (uint32_t size = slice; size < 64; size *= 2) {
+        const uint64_t mask = masks[__builtin_ctz(size)];
+        v                   = ((v >> size) & mask) | ((v & mask) << size);
+    }
+    return v;
+}
+
+// Appends bits [from, to) of `src` to `dst`, which has room for them, in reverse order of their
+// `slice`-bit blocks, a word at a time. `slice` is a power of two of at most 64 and divides the
+// number of bits.
+void append_reversed(BitStream& dst, const BitStream& src, uint64_t from, uint64_t to, uint32_t slice) {
+    for (uint64_t end = to; end != from;) {
+        const auto n = static_cast<uint32_t>(end - from < 64 ? end - from : 64);
+        end -= n;
+        uint64_t value[planes];
+        for (uint32_t p = 0; p < planes; ++p) {
+            value[p] = reverse_units(read_word(src, p, end, n), slice) >> (64 - n);
+        }
+        append_word(dst, value, n);
+    }
+}
+
+// Whether append_reversed takes `slice`.
+bool divides_word(uint32_t slice) {
+    return slice <= 64 && (slice & (slice - 1)) == 0;
 }
 
 } // namespace
@@ -182,15 +318,28 @@ extern "C" void rt_stream_put(
   const uint8_t* must, const uint8_t* may, const uint8_t* z, uint32_t width, const rt_alloc_site* site) {
     BitStream& s = top();
     reserve(s, s.bits + width, site);
-    // The first chunk is the most significant one, which holds what is left over of whole words.
-    for (uint32_t rest = width; rest != 0;) {
-        const uint32_t n             = rest % 64 != 0 ? rest % 64 : 64;
-        const uint32_t lo            = rest - n;
-        const uint64_t ones          = value_word(must, lo, n);
-        const uint64_t value[planes] = { ones, may != nullptr ? value_word(may, lo, n) : ones,
-                                         z != nullptr ? value_word(z, lo, n) : 0 };
-        append_word(s, value, n);
-        rest = lo;
+    append_value(s, must, may, 0, z, width);
+}
+
+extern "C" void rt_stream_put_array(const uint8_t*       data,
+                                    uint64_t             head,
+                                    uint64_t             cap,
+                                    uint64_t             count,
+                                    uint64_t             stride,
+                                    uint32_t             width,
+                                    uint32_t             z_off,
+                                    uint32_t             four_state,
+                                    const rt_alloc_site* site) {
+    BitStream& s = top();
+    reserve(s, s.bits + count * width, site);
+    const Elements e{ stride, width, z_off, four_state != 0 };
+    // A ring's elements run from `head` to the end of its buffer, then from the buffer's start.
+    const uint64_t first = count < cap - head ? count : cap - head;
+    if (first != 0) {
+        append_elements(s, data + head * stride, first, e);
+    }
+    if (count != first) {
+        append_elements(s, data, count - first, e);
     }
 }
 
@@ -225,10 +374,16 @@ extern "C" void rt_stream_reorder(uint32_t slice, const rt_alloc_site* site) {
     const BitStream& s = top();
     spare.bits         = 0;
     reserve(spare, s.bits, site);
-    for (uint64_t end = s.bits; end != 0;) {
-        const uint64_t start = end > slice ? end - slice : 0;
-        append_range(spare, s, start, end);
-        end = start;
+    if (divides_word(slice)) {
+        const uint64_t rest = s.bits % slice;
+        append_reversed(spare, s, rest, s.bits, slice);
+        append_range(spare, s, 0, rest);
+    } else {
+        for (uint64_t end = s.bits; end != 0;) {
+            const uint64_t start = end > slice ? end - slice : 0;
+            append_range(spare, s, start, end);
+            end = start;
+        }
     }
     take_spare();
 }
@@ -252,9 +407,15 @@ extern "C" void rt_stream_settle(const rt_alloc_site* site) {
     if (s.slice != 0) {
         spare.bits = 0;
         reserve(spare, s.bits, site);
-        for (uint64_t block = (s.bits + s.slice - 1) / s.slice; block-- != 0;) {
-            const uint64_t start = block * s.slice;
-            append_range(spare, s, start, start + s.slice < s.bits ? start + s.slice : s.bits);
+        if (divides_word(s.slice)) {
+            const uint64_t whole = s.bits - s.bits % s.slice;
+            append_range(spare, s, whole, s.bits);
+            append_reversed(spare, s, 0, whole, s.slice);
+        } else {
+            for (uint64_t block = (s.bits + s.slice - 1) / s.slice; block-- != 0;) {
+                const uint64_t start = block * s.slice;
+                append_range(spare, s, start, start + s.slice < s.bits ? start + s.slice : s.bits);
+            }
         }
         take_spare();
     }
@@ -268,6 +429,38 @@ extern "C" void rt_stream_join(const rt_alloc_site* site) {
     reserve(outer, outer.bits + inner.bits, site);
     append_range(outer, inner, 0, inner.bits);
     --stack.depth;
+}
+
+extern "C" void rt_stream_fill(uint64_t pos,
+                               uint8_t* data,
+                               uint64_t count,
+                               uint64_t stride,
+                               uint32_t width,
+                               uint32_t z_off,
+                               uint32_t four_state) {
+    const BitStream& s = top();
+    const Elements   e{ stride, width, z_off, four_state != 0 };
+    if (width == 8) {
+        fill_bytes(s, pos, data, count, e);
+        return;
+    }
+    for (; count != 0; --count, data += stride) {
+        // The padding bits of an element are zero.
+        std::memset(data, 0, stride);
+        for (uint32_t rest = width; rest != 0;) {
+            const uint32_t n  = rest % 64 != 0 ? rest % 64 : 64;
+            const uint32_t lo = rest - n;
+            or_value_bits(data, lo, n, read_word(s, 0, pos, n));
+            if (e.four_state) {
+                or_value_bits(data, uint64_t{ width } + lo, n, read_word(s, 1, pos, n));
+            }
+            if (z_off != 0) {
+                or_value_bits(data + z_off, lo, n, read_word(s, 2, pos, n));
+            }
+            pos += n;
+            rest = lo;
+        }
+    }
 }
 
 // Writes the `width` bits of the stream from bit `pos` to three little-endian planes, each

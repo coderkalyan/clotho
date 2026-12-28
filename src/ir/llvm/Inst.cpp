@@ -1000,6 +1000,9 @@ void BodyEmitter::lower_inst(Index i) {
         case Inst::Tag::StreamView:
             b_.CreateCall(RUNTIME_FN(rt_stream_view), { must_of(p.op_imm.op), b_.getInt32(p.op_imm.imm) });
             return;
+        case Inst::Tag::StreamFill:
+            lower_stream_fill(i);
+            return;
         case Inst::Tag::StrAppendPacked: {
             // The runtime keeps 0x00 bytes because a stream has a known bit count.
             const ValueType t   = type_of(p.binary.r);

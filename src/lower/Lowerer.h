@@ -5830,6 +5830,13 @@ private:
 
     ir::Index next_stream_bits(StreamSource& src, uint32_t width, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
 
+    void fill_elements(ir::Place     array,
+                       ir::Index     count,
+                       ir::Ref       element,
+                       StreamSource& src,
+                       hir::Builder& b,
+                       ir::SourceLoc l);
+
     void fill_from_stream(ir::Place               lv,
                           ir::Ref                 ty,
                           const slang::ast::Type& t,

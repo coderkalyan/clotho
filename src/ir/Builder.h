@@ -238,6 +238,8 @@ public:
     Index stream_end(SourceLoc loc);
     Index stream_join(SourceLoc loc);
     Index stream_put(Index value, SourceLoc loc);
+    Index stream_put_place(Place array, SourceLoc loc);
+    Index stream_fill(Place array, Index pos, SourceLoc loc);
     Index stream_reorder(uint32_t slice, SourceLoc loc);
     Index stream_view(Index length, uint32_t slice, SourceLoc loc);
     Index stream_settle(SourceLoc loc);

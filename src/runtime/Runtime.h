@@ -2207,6 +2207,30 @@ void     rt_stream_put(const uint8_t*       must,
                        uint32_t             width,
                        const rt_alloc_site* site);
 void     rt_stream_put_string(const rt_string* str, const rt_alloc_site* site);
+// The elements of an array of packed values as they lie in memory, `stride` bytes apart. Each
+// starts with a little-endian integer of `width` bits, or for a 4-state element one of 2 * width
+// bits with `must` below `may`, and has a z word `z_off` bytes in, or none if `z_off` is 0.
+//
+// Appends `count` elements of a ring of `cap` elements at `data`, from element `head` on. A
+// contiguous array has head 0 and cap `count`.
+void rt_stream_put_array(const uint8_t*       data,
+                         uint64_t             head,
+                         uint64_t             cap,
+                         uint64_t             count,
+                         uint64_t             stride,
+                         uint32_t             width,
+                         uint32_t             z_off,
+                         uint32_t             four_state,
+                         const rt_alloc_site* site);
+// Overwrites `count` contiguous elements with consecutive bits of the stream from bit `pos`, zero
+// past the end. A 2-state element takes `must`, so an x or z bit of the stream reads as 0.
+void     rt_stream_fill(uint64_t pos,
+                        uint8_t* data,
+                        uint64_t count,
+                        uint64_t stride,
+                        uint32_t width,
+                        uint32_t z_off,
+                        uint32_t four_state);
 void     rt_stream_reorder(uint32_t slice, const rt_alloc_site* site);
 // What rt_stream_get reads from then on: the first `bits` bits, with the reversal of `slice`-bit
 // blocks undone unless it is 0. rt_stream_settle makes that the contents.

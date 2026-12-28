@@ -299,6 +299,16 @@ Index BasicBuilder<I>::stream_put(Index value, SourceLoc loc) {
 }
 
 template<class I>
+Index BasicBuilder<I>::stream_put_place(Place array, SourceLoc loc) {
+    return emit({ Tag::StreamPut, builder_detail::pay(&InstPayload::unary, array.i_) }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_fill(Place array, Index pos, SourceLoc loc) {
+    return emit({ Tag::StreamFill, InstPayload{ .binary = { array.i_, pos } } }, loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::stream_reorder(uint32_t slice, SourceLoc loc) {
     assert(slice > 0);
     return emit({ Tag::StreamOp,

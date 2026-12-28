@@ -2020,6 +2020,20 @@ private:
     void  lower_stream_op(Index i);
     void  lower_stream_put(Index i);
     void  lower_stream_get(Index i);
+    void  lower_stream_fill(Index i);
+
+    // How the elements of an array of packed values lie in memory, as rt_stream_put_array and
+    // rt_stream_fill take it (Runtime.h).
+    struct StreamElements {
+        llvm::Constant* stride;
+        llvm::Constant* width;
+        llvm::Constant* z_off;
+        llvm::Constant* four_state;
+    };
+    // `array` is the type of the storage, so the layout is that of the place read or written,
+    // with or without a z word.
+    StreamElements stream_elements(Ref array);
+    void           put_stream_array(Index place, Ref type, llvm::Value* site);
 
     // `count` copies of the `part_width`-bit value `v`, side by side, as one iW value.
     llvm::Value* replicate(llvm::Value* v, uint32_t part_width, uint32_t count);

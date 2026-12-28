@@ -1698,11 +1698,86 @@ void BodyEmitter::lower_stream_op(Index i) {
     }
 }
 
+BodyEmitter::StreamElements BodyEmitter::stream_elements(Ref array) {
+    const Ref          element = std::get<Type>(mod_.pool.get(array)).element;
+    const Layout       lay     = mod_.pool.layout(element);
+    const FieldLayout& planes  = layout_of(design_.agg_leaf_slot_ty(element));
+    return { b_.getInt64(planes.extent().bytes),
+             b_.getInt32(lay.width == 0 ? 1 : lay.width),
+             b_.getInt32(planes.size() > 1 ? static_cast<uint32_t>(planes.offset(1)) : 0),
+             b_.getInt32(lay.domain == Domain::Four ? 1 : 0) };
+}
+
+// One call appends every element of the array at `place_of`, of type `type`, read where it lies.
+void BodyEmitter::put_stream_array(Index place_of, Ref type, llvm::Value* site) {
+    const Guarded g = place(place_of, Access::Read);
+    emit_bounds_reports(g, /*writes=*/false);
+    const Type&          t = std::get<Type>(mod_.pool.get(g.type));
+    const StreamElements e = stream_elements(g.type);
+    llvm::Value*         data;
+    llvm::Value*         head = b_.getInt64(0);
+    llvm::Value*         cap;
+    llvm::Value*         count;
+    if (t.kind == Type::Kind::UnpackedArray) {
+        // Storage runs from the left bound, whichever way the range counts.
+        // A slice's storage is that of the array it is cut from, from its own first element;
+        // only `type` has its length.
+        data  = agg_read_ptr(g, g.type);
+        count = cap = b_.getInt64(array_dim(std::get<Type>(mod_.pool.get(type))));
+    } else {
+        const SequenceFields s = load_sequence(lv_handle_ptr(g, HandleUse::Read), g.type);
+        data                   = s.data;
+        count                  = s.len;
+        head                   = s.ring ? s.ring->head : head;
+        cap                    = s.ring ? s.ring->cap : s.len;
+    }
+    b_.CreateCall(RUNTIME_FN(rt_stream_put_array),
+                  { data, head, cap, count, e.stride, e.width, e.z_off, e.four_state, site });
+}
+
+void BodyEmitter::lower_stream_fill(Index i) {
+    const auto&   p = ir_->payload(i).binary;
+    const Guarded g = place(p.l, Access::Create);
+    // Nothing is woken or marked changed, which is right only for a temporary.
+    if (g.valid() != nullptr || g.ref_wake_fn != nullptr || g.chg != nullptr ||
+        (g.is_signal && design_.signal_has_waiters(g.sig))) {
+        internal_error("internal: stream_fill into storage that is not a temporary");
+    }
+    const Type&          t = std::get<Type>(mod_.pool.get(g.type));
+    const StreamElements e = stream_elements(g.type);
+    llvm::Value*         data;
+    llvm::Value*         count;
+    if (t.kind == Type::Kind::UnpackedArray) {
+        data  = agg_read_ptr(g, g.type);
+        count = b_.getInt64(array_dim(t));
+    } else if (t.kind == Type::Kind::DynArray) {
+        const SequenceFields s = load_sequence(lv_handle_ptr(g, HandleUse::Read), g.type);
+        data                   = s.data;
+        count                  = s.len;
+    } else {
+        internal_error("internal: stream_fill into an array that is neither fixed-size nor dynamic");
+    }
+    // The value sweep keeps the z word of what a stream fills (mark_never_z).
+    const Layout element = mod_.pool.layout(t.element);
+    if (element.domain == Domain::Four && !element.may_z) {
+        internal_error("internal: stream_fill into 4-state elements without a z word");
+    }
+    b_.CreateCall(RUNTIME_FN(rt_stream_fill), { must_of(p.r), data, count, e.stride, e.width, e.z_off, e.four_state });
+}
+
 // A packed value reaches a stream buffer as its planes in memory, one after another.
 void BodyEmitter::lower_stream_put(Index i) {
-    const Index     op   = ir_->payload(i).unary;
-    const ValueType t    = type_of(op);
-    llvm::Value*    site = alloc_site_global(loc_text(i), "stream");
+    const Index  op     = ir_->payload(i).unary;
+    const Ref    placed = place_type(mod_, cur_fn_, *ir_, op);
+    llvm::Value* site   = alloc_site_global(loc_text(i), "stream");
+    if (placed != Ref::Invalid) {
+        const Type::Kind kind = std::get<Type>(mod_.pool.get(placed)).kind;
+        if (kind == Type::Kind::UnpackedArray || kind == Type::Kind::Queue || kind == Type::Kind::DynArray) {
+            put_stream_array(op, placed, site);
+            return;
+        }
+    }
+    const ValueType t = type_of(op);
     if (t.is_string) {
         b_.CreateCall(RUNTIME_FN(rt_stream_put_string), { str_of(op), site });
         return;

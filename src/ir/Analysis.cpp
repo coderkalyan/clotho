@@ -1162,6 +1162,14 @@ struct ValueSweep {
                     val_x[raw]         = to.four_state ? 1 : 0;
                     break;
                 }
+                case Inst::Tag::StreamFill:
+                    // Seed: the bits of a stream may be x or z, whatever built it.
+                    if (storage_four_state(ir, fn, p.binary.l)) {
+                        store_into(ir, fn, p.binary.l, true, true);
+                    }
+                    val_z[raw] = 0;
+                    val_x[raw] = 0;
+                    break;
                 case Inst::Tag::IfaceRef:
                     // The instance address is a 2-state 64-bit word; never x/z.
                     val_z[raw] = 0;

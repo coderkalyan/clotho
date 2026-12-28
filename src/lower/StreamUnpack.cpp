@@ -56,6 +56,21 @@ ir::Index Lowerer::next_stream_bits(StreamSource& src, uint32_t width, ir::Ref t
     return value;
 }
 
+// Overwrites the `count` elements of `array`, a temporary of packed elements, from the buffer.
+void Lowerer::fill_elements(ir::Place     array,
+                            ir::Index     count,
+                            ir::Ref       element,
+                            StreamSource& src,
+                            hir::Builder& b,
+                            ir::SourceLoc l) {
+    using T                = hir::Inst::Tag;
+    const ir::Index at     = b.load(src.cursor.lv(b, l), l);
+    const ir::Index width  = int_const(module_.pool.layout(element).width, 64, b, l);
+    const ir::Place cursor = src.cursor.lv(b, l);
+    b.stream_fill(array, at, l);
+    b.assign(cursor, b.binary(T::Add, at, b.binary(T::Mul, count, width, l), l), l);
+}
+
 // Fills the variable `lv` of IR type `ty`, the reverse of put_stream_place.
 void Lowerer::fill_from_stream(ir::Place               lv,
                                ir::Ref                 ty,
@@ -90,6 +105,10 @@ void Lowerer::fill_from_stream(ir::Place               lv,
         if (it.kind == ir::Type::Kind::Assoc) {
             // The entries there are, in index order (docs/LRM_NOTES.md).
             emit_entry_loop(lv, ty, b, l, fill);
+        } else if (src.in_buffer() && et.isIntegral() && when.timing == nullptr) {
+            const ir::Place filled = make_canonical_agg_temp(ty, b, l);
+            fill_elements(filled, int_const(ct.getFixedRange().width(), 64, b, l), it.element, src, b, l);
+            emit_agg_copy(lv, filled, ty, b, l, when);
         } else if (src.in_buffer()) {
             emit_elem_loop(lv, ty, b, l, fill);
         } else {
@@ -147,8 +166,16 @@ void Lowerer::fill_growing(ir::Place               lv,
     }
     const slang::ast::Type& et = *t.getCanonicalType().getArrayElementType();
     const ir::Type          it = std::get<ir::Type>(module_.pool.get(ty));
+    const ir::Ref           i32 = make_int_type(32, false);
+    if (et.isIntegral()) {
+        const ir::Ref   aty    = dyn_array_type(it.element, it.elem_signed);
+        const ir::Place filled = make_arg_temp(aty, b, l);
+        b.dyn_array_new(filled, b.convert(count, i32, false, l), std::nullopt, aty, l);
+        fill_elements(filled, count, it.element, src, b, l);
+        b.container_move(lv, filled, l);
+        return;
+    }
     if (it.kind == ir::Type::Kind::DynArray) {
-        const ir::Ref i32 = make_int_type(32, false);
         b.dyn_array_new(lv, b.convert(count, i32, false, l), std::nullopt, ty, l);
         emit_count_loop(count, b, l, [&](ir::Index k) {
             fill_from_stream(b.elem_select(lv, b.convert(k, i32, false, l), ty, l), it.element, et, src, b, l);
@@ -166,13 +193,6 @@ void Lowerer::fill_growing(ir::Place               lv,
     }
     b.container_reset(lv, l);
     const StorageClass cls = storage_class(it.element);
-    if (cls == StorageClass::Plane && !et.isUnpackedUnion()) {
-        emit_count_loop(count, b, l, [&](ir::Index) {
-            const ir::Index value = next_stream_bits(src, static_cast<uint32_t>(elem.bits), it.element, b, l);
-            b.queue_push(lv, value, /*front=*/false, ty, l);
-        });
-        return;
-    }
     emit_count_loop(count, b, l, [&](ir::Index) {
         const ir::Place next =
           cls == StorageClass::Aggregate ? make_canonical_agg_temp(it.element, b, l) : make_arg_temp(it.element, b, l);

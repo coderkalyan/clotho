@@ -357,9 +357,12 @@ void Lowerer::put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type&
     if (ct.isUnpackedUnion()) {
         b.stream_put(b.load(union_stream_bits(lv, ct, b, l), l), l);
     } else if (ct.isUnpackedArray()) {
-        const auto put = [&](ir::Place elem) { put_stream_place(elem, it.element, *ct.getArrayElementType(), b, l); };
+        const slang::ast::Type& et  = *ct.getArrayElementType();
+        const auto              put = [&](ir::Place elem) { put_stream_place(elem, it.element, et, b, l); };
         if (it.kind == ir::Type::Kind::Assoc) {
             emit_entry_loop(lv, ty, b, l, put);
+        } else if (et.isIntegral()) {
+            b.stream_put_place(lv, l);
         } else {
             emit_elem_loop(lv, ty, b, l, put);
         }
