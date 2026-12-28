@@ -5,16 +5,17 @@
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use smallvec::SmallVec;
 
 use super::computed::{self, Computation, Needs};
 use super::direct::{Chain, Cuts, Unique};
+use super::graph::Graph;
 use super::weight::Weight;
 use super::{Parts, Plan, Step, count_of, parts};
 use crate::model::{BinaryOperator, Expr, Model, Node, UnaryOperator};
-use crate::narrow::{Group, Narrowed, link};
+use crate::narrow::{DisjointSets, Group, Narrowed, link};
 use crate::set::{Range, overlaps};
 
 /// A path along comparisons among the variables of a group: each item with whether
@@ -22,6 +23,17 @@ use crate::set::{Range, overlaps};
 pub(super) struct Path {
     items: Vec<(usize, bool)>,
     signed: bool,
+}
+
+/// Variables that pairs and `unique`s connect, with those.
+#[derive(Default)]
+struct Component {
+    /// Ascending.
+    variables: Vec<usize>,
+    uniques: Vec<Vec<usize>>,
+    pairs: Vec<(usize, usize)>,
+    /// The steps of the `unique`s on their own.
+    written: Vec<(Vec<usize>, Unique)>,
 }
 
 /// A plan being built.
@@ -42,6 +54,8 @@ pub(super) struct Builder<'a> {
     operands: usize,
     /// The items that a direct step writes.
     claimed: Vec<bool>,
+    /// The items whose value every try of the direct steps gives as required.
+    sure: Vec<bool>,
     /// Each direct step with the items it writes.
     direct: Vec<(Vec<usize>, Step)>,
 }
@@ -107,6 +121,7 @@ impl<'a> Builder<'a> {
         }
 
         let claimed = vec![false; items.len()];
+        let sure = vec![false; items.len()];
         Some(Builder {
             model,
             narrowed,
@@ -118,6 +133,7 @@ impl<'a> Builder<'a> {
             constants,
             operands,
             claimed,
+            sure,
             direct: Vec::new(),
         })
     }
@@ -351,41 +367,207 @@ impl<'a> Builder<'a> {
         (computations, inside & outside != 0)
     }
 
-    /// Takes what is left of the variables of each `unique`. `None`: they cannot all
-    /// differ.
+    /// The pairs of variables that a comparison says differ in every solution, each
+    /// with the item of the comparison. None where there is no `unique` and no step
+    /// along them could be worth it: with `n` pairs and sets of `c` members or more,
+    /// `U` along them is at least `1 - 2n / c` of that of drawing apart, and a step
+    /// is taken only if it at least halves that.
+    pub(super) fn unequal_pairs(&self, uniques: &[Vec<usize>]) -> Vec<(usize, usize, usize)> {
+        let pair = |&expr: &Expr| match *self.model.node(expr) {
+            Node::Binary {
+                operator: BinaryOperator::Equal,
+                left,
+                right,
+            } if self.narrowed.decided(expr) == Some(Some(0)) => {
+                let (first, next) = (self.item(left)?, self.item(right)?);
+                let variables = self.choices[first].is_some() && self.choices[next].is_some();
+                (variables && first != next).then(|| (first, next, self.item(expr)))
+            }
+            _ => None,
+        };
+        let pairs = self.group.evaluated.iter().filter_map(pair);
+        let pairs: Vec<_> = pairs
+            .filter_map(|(first, next, at)| Some((first, next, at?)))
+            .collect();
+        let count = |at: usize| count_of(self.choices[at].as_ref().expect("a variable"));
+        let ends = pairs.iter().flat_map(|&(first, next, _)| [first, next]);
+        let fewest = ends.map(count).min().unwrap_or(0);
+        if uniques.is_empty() && fewest > 4 * pairs.len() as u128 {
+            return Vec::new();
+        }
+        pairs
+    }
+
+    /// Draws the variables that the operands of each `unique` and the two of each of
+    /// `pairs` are, without those claimed or computed, so that they differ. Values
+    /// drawn apart can still collide with what a sum, a chain or a computation gives,
+    /// and with the other operands, as the check finds.
     pub(super) fn uniques(
         &mut self,
-        uniques: Vec<Vec<usize>>,
+        mut uniques: Vec<Vec<usize>>,
+        mut pairs: Vec<(usize, usize, usize)>,
         computations: &[Option<Computation>],
     ) -> Option<()> {
+        let free = |at: usize| !self.claimed[at] && computations[at].is_none();
+        for group in &mut uniques {
+            group.retain(|&at| free(at));
+            group.sort_unstable();
+            group.dedup();
+        }
+        uniques.retain(|group| group.len() >= 2);
+        pairs.retain(|&(first, next, _)| free(first) && free(next));
+        let written = self.written(&uniques)?;
+        let mut members: Vec<usize> = uniques.iter().flatten().copied().collect();
+        members.sort_unstable();
+        if pairs.is_empty() && members.windows(2).all(|two| two[0] != two[1]) {
+            for (at, unique) in written {
+                self.apart(at, unique);
+            }
+            return Some(());
+        }
+        // Each connected part of the graph is drawn on its own.
+        let mut sets = DisjointSets::new(self.items.len());
+        for group in &uniques {
+            group.iter().for_each(|&at| sets.join(group[0], at));
+        }
+        for &(first, next, _) in &pairs {
+            sets.join(first, next);
+        }
+        members.extend(pairs.iter().flat_map(|&(first, next, _)| [first, next]));
+        members.sort_unstable();
+        members.dedup();
+        // By the first variable of each, so that the order of the constraints does
+        // not matter.
+        let mut number = vec![None; self.items.len()];
+        let mut components: Vec<Component> = Vec::new();
+        for &at in &members {
+            let root = sets.find(at);
+            let number = *number[root].get_or_insert_with(|| {
+                components.push(Component::default());
+                components.len() - 1
+            });
+            components[number].variables.push(at);
+        }
+        for group in uniques {
+            let number = number[sets.find(group[0])].expect("has its members");
+            components[number].uniques.push(group);
+        }
+        for &(first, next, _) in &pairs {
+            let number = number[sets.find(first)].expect("has its members");
+            components[number].pairs.push((first, next));
+        }
+        for (at, unique) in written {
+            let number = number[sets.find(at[0])].expect("has its members");
+            components[number].written.push((at, unique));
+        }
+        for component in components {
+            self.component(component)?;
+        }
+        // A comparison of two variables that one step draws is as required in every
+        // try, so no try has to evaluate it. What reads it has it as a constant, as
+        // narrowing decided it.
+        let mut step = vec![None; self.items.len()];
+        for (number, (at, _)) in self.direct.iter().enumerate() {
+            at.iter().for_each(|&at| step[at] = Some(number));
+        }
+        for (first, next, at) in pairs {
+            if step[first].is_some() && step[first] == step[next] {
+                self.sure[at] = true;
+                self.operands -= self.needs[at].len();
+                self.needs[at].clear();
+            }
+        }
+        Some(())
+    }
+
+    /// The step for each `unique` on its own, of the variables that those before it
+    /// have left, if it is worth taking.
+    fn written(&self, uniques: &[Vec<usize>]) -> Option<Vec<(Vec<usize>, Unique)>> {
         // What drawing apart costs for the steps that are left out.
         let mut left_out = (Weight::ONE, Weight::ONE);
-        for mut at in uniques {
-            at.retain(|&at| !self.claimed[at] && computations[at].is_none());
-            at.sort_unstable();
-            at.dedup();
+        let mut steps: Vec<(Vec<usize>, Unique)> = Vec::new();
+        let mut taken = BTreeSet::new();
+        for group in uniques {
+            let at: Vec<usize> = (group.iter().copied())
+                .filter(|at| !taken.contains(at))
+                .collect();
             if at.len() < 2 {
                 continue;
             }
-            let members = at.iter().map(|&at| {
-                (
-                    self.items[at],
-                    self.choices[at].clone().expect("a variable"),
-                )
-            });
-            let unique = Unique::new(members.collect())?;
+            let unique = Unique::new(self.sets(&at))?;
             // A try of the step costs the square of the number of variables, so it
             // has to save tries: otherwise plain draws are cheaper, and the check
             // finds the collisions.
-            if !unique.narrows(&mut left_out) {
-                continue;
+            if unique.narrows(&mut left_out) {
+                taken.extend(at.iter().copied());
+                steps.push((at, unique));
             }
-            at.iter().for_each(|&at| self.claimed[at] = true);
-            // Each value is written, after reading those taken before it.
-            self.operands += at.len() * (at.len() + 1) / 2;
-            self.direct.push((at, Step::Unique(unique)));
+        }
+        Some(steps)
+    }
+
+    /// Draws a connected part of the graph: with one step along its edges if that
+    /// lowers `U`, else with the steps of its `unique`s.
+    fn component(&mut self, part: Component) -> Option<()> {
+        let variables = &part.variables;
+        let local = |at: &usize| variables.binary_search(at).expect("a member");
+        let uniques: Vec<Vec<usize>> = (part.uniques.iter())
+            .map(|group| group.iter().map(local).collect())
+            .collect();
+        let pairs: Vec<(usize, usize)> = (part.pairs.iter())
+            .map(|(first, next)| (local(first), local(next)))
+            .collect();
+        // One `unique` of all of them says all that the pairs do.
+        let along = if uniques.len() == 1 && uniques[0].len() == variables.len() {
+            None
+        } else {
+            let graph = Graph::new(variables.len(), &uniques, &pairs);
+            Some(match graph.is_complete() {
+                true => Unique::new(self.sets(variables))?,
+                false => graph.step(self.sets(variables))?,
+            })
+        };
+        // `U` of the `unique`s and the draws of the variables that they leave.
+        let taken = part.written.iter().flat_map(|(at, _)| at);
+        let taken: BTreeSet<usize> = taken.copied().collect();
+        let drawn = variables.iter().filter(|at| !taken.contains(at));
+        let drawn = drawn.map(|&at| count_of(self.choices[at].as_ref().expect("a variable")));
+        let chosen = part.written.iter().flat_map(|(_, unique)| unique.bounds());
+        let written = drawn.chain(chosen).fold(Weight::ONE, Weight::times);
+        match along {
+            // Where no step is taken yet, one has to save enough tries to be worth
+            // its own cost.
+            Some(along)
+                if along.bounds().fold(Weight::ONE, Weight::times) < written
+                    && (!part.written.is_empty()
+                        || along.narrows(&mut (Weight::ONE, Weight::ONE))) =>
+            {
+                self.apart(part.variables, along);
+            }
+            _ => {
+                for (at, unique) in part.written {
+                    self.apart(at, unique);
+                }
+            }
         }
         Some(())
+    }
+
+    fn sets(&self, at: &[usize]) -> Vec<(Expr, Parts)> {
+        let set = |&at: &usize| {
+            (
+                self.items[at],
+                self.choices[at].clone().expect("a variable"),
+            )
+        };
+        at.iter().map(set).collect()
+    }
+
+    /// Takes the step, which writes the items `at`.
+    fn apart(&mut self, at: Vec<usize>, unique: Unique) {
+        at.iter().for_each(|&at| self.claimed[at] = true);
+        self.operands += unique.operands();
+        self.direct.push((at, Step::Unique(unique)));
     }
 
     /// The plan, with its steps in the order they run.
@@ -411,7 +593,7 @@ impl<'a> Builder<'a> {
                 if !self.claimed[at] {
                     choosing.push((vec![at], None));
                 }
-            } else if needed.is_empty() {
+            } else if needed.is_empty() && !self.sure[at] {
                 ready.push_back(at);
             }
         }
