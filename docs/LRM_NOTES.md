@@ -103,7 +103,10 @@ Code: `src/lower/Containers.cpp` (`lower_array_iter_method`). Tests: `tests/arra
 A delayed continuous assignment updates its net in the Active region, not in the
 NBA region where a procedural `<= #d` commits. Clotho commits the delayed value
 when the timing wheel reaches that time step, before any Active-region process
-runs, so every process in that time step reads the new value.
+runs, so every process in that time step reads the new value of a whole signal. A
+target that a process writes from the committed value (a resolved net, a select, a
+concatenation, a stream, or a value that is not packed bits) takes it in the Active
+region, in no order with the other processes of the time step.
 
 - The "current left-hand side value" of 10.3.3 is what this assignment last drove, not the resolved
   net: with `assign #5 w = a;` beside a stronger driver, a change of `a` that the other driver hides
@@ -120,7 +123,7 @@ runs, so every process in that time step reads the new value.
 
 Ruled by the LRM judges (Inferred).
 
-Code: `src/ir/llvm/DesignEmitter.h` (`inertial_sigs_`), `src/ir/llvm/Scheduler.cpp` (`emit_active_run`). Tests: `tests/lrm/continuous_assignments` (`delay_after_cancel`, `delay_same_value`).
+Code: `src/ir/llvm/DesignEmitter.h` (`inertial_sigs_`), `src/ir/llvm/Scheduler.cpp` (`emit_active_run`), `src/lower/Nets.cpp` (`add_delayed_assign`). Tests: `tests/lrm/continuous_assignments` (`delay_after_cancel`, `delay_same_value`), `tests/continuous_assign_delay_test.cpp`.
 
 ## 10. Re-forcing a forced variable (10.6.2)
 

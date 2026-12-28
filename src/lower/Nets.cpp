@@ -1422,6 +1422,130 @@ ir::FunctionId Lowerer::net_resolver_fn(uint32_t net) {
     return it->second;
 }
 
+bool Lowerer::writes_force_target(const AssignTarget& target) {
+    std::vector<const AssignTarget*> work{ &target };
+    while (!work.empty()) {
+        const AssignTarget& t = *work.back();
+        work.pop_back();
+        if (const auto* concat = std::get_if<AssignTarget::Concat>(&t.storage)) {
+            for (const AssignTarget& op : concat->operands) {
+                work.push_back(&op);
+            }
+        } else if (const auto* stream = std::get_if<AssignTarget::Stream>(&t.storage)) {
+            for (const StreamItem& item : stream->items) {
+                work.push_back(&item.target);
+            }
+        } else if (const ValueSymbol* root = lvalue_root(*t.expr);
+                   root != nullptr && force_state_of(*root) != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A delayed continuous assignment (LRM 10.3.3) of `rhs`, of type `type`, to a target that the
+// delayed store cannot write, which `bind` binds: a select, a concatenation, a stream, or a
+// value that is not packed bits. The delay is inertial and of the whole right-hand side: only
+// the value that it still has when the delay is up arrives, and the target is not written
+// before the first one does.
+template<typename Bind>
+void Lowerer::add_delayed_assign(const Expression&       rhs,
+                                 const slang::ast::Type& type,
+                                 const Expression&       delay,
+                                 ir::SourceLoc           l,
+                                 Bind                    bind) {
+    using T                  = hir::Inst::Tag;
+    const std::string name   = prefix_ + "$delay" + std::to_string(next_temp_id());
+    const auto        hidden = [&](const char* suffix, ir::Ref ty) {
+        ir::SignalInfo info;
+        info.name = name + suffix;
+        info.type = ty;
+        info.dir  = ir::SignalInfo::Direction::Internal;
+        return register_hidden_signal(std::move(info));
+    };
+    const auto on = [](ir::Signal s) { return ir::WaitEvent{ .signal = s, .edge = ir::Edge::Any }; };
+
+    // A stream of targets takes a stream as it is, which has no type.
+    const bool stream_source = type.isVoid();
+    if (stream_source && !stream_shape(rhs.as<StreamingConcatenationExpression>()).fixed()) {
+        unsupported(E(198),
+                    "continuous assignment delay is not supported from a streaming concatenation of "
+                    "dynamically sized operands to a streaming concatenation");
+    }
+    if (stream_source || type.isIntegral()) {
+        // Packed bits go through the delay themselves, above a bit that is 1 in every value
+        // that has arrived. It differs from the hidden signal's initial value, so the first
+        // evaluation is always scheduled.
+        hir::Builder ib(module_, this);
+        ir::Index    value;
+        if (stream_source) {
+            const auto& nested = rhs.as<StreamingConcatenationExpression>();
+            const auto  bits   = static_cast<uint32_t>(stream_shape(nested).bits);
+            value = lower_streaming_concat(nested, make_int_type(bits, is_four_state_stream(nested)), ib, l);
+        } else {
+            value = lower_expr(rhs, ib);
+        }
+        const ir::ValueType            vt      = ib.type_of(value);
+        const ir::Ref                  bit     = make_int_type(1, vt.four_state);
+        const std::array<ir::Index, 2> parts   = { iconst(bit, 1, ib, l), value };
+        const ir::Index                tagged  = ib.concat(parts, l);
+        const ir::Signal               delayed = hidden("", make_int_type(vt.width + 1, vt.four_state));
+        const ir::Index                ticks   = scaled_delay(delay, ib);
+        ib.store_inertial_delay(ib.signal(delayed, l), tagged, ticks, l);
+        add_continuous_process(continuous_events(rhs), l, ib);
+
+        hir::Builder    ob(module_, this);
+        const ir::Index top     = iconst(make_int_type(32, false), vt.width, ob, l);
+        const ir::Index arrived = ob.load(ob.bit_select(ob.signal(delayed, l), top, l), l);
+        emit_when(ob.binary(T::CaseEq, arrived, iconst(bit, 1, ob, l), l), ob, l, [&] {
+            const AssignTarget target = bind(ob);
+            const ir::Index    bits   = ob.load(ob.part_select(ob.signal(delayed, l), vt.width - 1, 0, l), l);
+            write_target(target, bits, ob, l);
+        });
+        add_continuous_process({ on(delayed) }, l, ob);
+        return;
+    }
+
+    // Any other value has no deferred record. The delay is then of a count of the changes of
+    // the value, which restarts with every change, and the value held when the count was
+    // scheduled is written when it arrives.
+    const ir::Ref    ty      = lower_type(type);
+    const ir::Ref    i32     = make_int_type(32, false);
+    const ir::Signal source  = hidden("$rhs", ty);
+    const ir::Signal changes = hidden("$changes", i32);
+    const ir::Signal held    = hidden("$held", ty);
+    const ir::Signal counted = hidden("$counted", i32);
+    const ir::Signal due     = hidden("$due", i32);
+    const ir::Signal done    = hidden("$done", i32);
+
+    hir::Builder sb(module_, this);
+    emit_agg_store(sb.signal(source, l), ty, rhs, sb, l);
+    add_continuous_process(continuous_events(rhs), l, sb);
+
+    hir::Builder    cb(module_, this);
+    const ir::Index count = cb.load(cb.signal(changes, l), l);
+    const ir::Index next  = cb.binary(T::Add, count, iconst(i32, 1, cb, l), l);
+    cb.assign(cb.signal(changes, l), next, l);
+    add_continuous_process({ on(source) }, l, cb);
+
+    hir::Builder ob(module_, this);
+    // What has arrived is written before a later value takes its place in `held`.
+    const ir::Index arrived = ob.load(ob.signal(due, l), l);
+    emit_when(ob.binary(T::Ne, arrived, ob.load(ob.signal(done, l), l), l), ob, l, [&] {
+        ob.assign(ob.signal(done, l), ob.load(ob.signal(due, l), l), l);
+        const AssignTarget target = bind(ob);
+        write_target_from(target, ob.signal(held, l), type, ob, l);
+    });
+    const ir::Index latest = ob.load(ob.signal(changes, l), l);
+    emit_when(ob.binary(T::Ne, latest, ob.load(ob.signal(counted, l), l), l), ob, l, [&] {
+        ob.assign(ob.signal(counted, l), ob.load(ob.signal(changes, l), l), l);
+        emit_agg_copy(ob.signal(held, l), ob.signal(source, l), ty, ob, l);
+        const ir::Index ticks = scaled_delay(delay, ob);
+        ob.store_inertial_delay(ob.signal(due, l), ob.load(ob.signal(changes, l), l), ticks, l);
+    });
+    add_continuous_process({ on(changes), on(due) }, l, ob);
+}
+
 void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
     const uint16_t    strength = pack_strength(sym.getDriveStrength());
     const Expression& e        = sym.getAssignment();
@@ -1478,33 +1602,40 @@ void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
     reject_concat_resolved_driver(left);
 
     if (delay != nullptr) {
-        // Only a whole integral scalar / packed net lvalue is lowered — the
-        // deferred record is monomorphized per whole signal (like `x <= #d`),
-        // so a select / concat / aggregate target has no record shape.
-        // TODO: inertial delay on a bit/part-select, concat, or aggregate net.
+        const auto check_forced = [&](const AssignTarget& target) {
+            if (writes_force_target(target)) {
+                // TODO: a delayed continuous assignment onto a force-target variable (#108).
+                // The delayed store of a whole signal commits from the timing wheel with no
+                // force gate, so it would land over an active force (LRM 10.6.2: the force
+                // overrides a continuous assignment until released), and what a release does
+                // with the delay is not settled: 10.6.2 has it "reestablish that assignment
+                // and schedule a reevaluation in the continuous assignment's scheduling
+                // region", 10.3.3 delays every update of the assignment, and iverilog 13
+                // takes the driver's value at once. Every other target is refused alike. A
+                // net with a delayed driver is unaffected: its driver stores into a slot the
+                // resolver folds under the force.
+                unsupported(E(199), "continuous assignment delay on a force-target variable is not supported");
+            }
+        };
+        // The delayed store writes a whole packed signal. Every other target takes the value
+        // from a hidden signal that the delayed store can write.
         const bool whole_scalar =
           (left.kind == ExpressionKind::NamedValue || left.kind == ExpressionKind::HierarchicalValue) &&
           left.type->isIntegral() && !left.type->isUnpackedArray() && !is_aggregate(*left.type);
         if (!whole_scalar) {
-            unsupported(E(198),
-                        "continuous assignment delay is only supported for a whole integral "
-                        "scalar target");
+            const bool stream = left.kind == ExpressionKind::Streaming;
+            add_delayed_assign(a.right(), stream ? *a.right().type : *left.type, *delay, l, [&](hir::Builder& tb) {
+                AssignTarget target = bind_target(left, tb);
+                check_forced(target);
+                return target;
+            });
+            return;
         }
-        if (const ValueSymbol* root = lvalue_root(left); root != nullptr && force_state_of(*root) != nullptr) {
-            // TODO: a delayed continuous assignment onto a force-target variable. The
-            // delayed store commits from the timing wheel with no force gate, so it
-            // lands over an active force (LRM 10.6.2: the force overrides a continuous
-            // assignment until released), and what a release does with the delay is
-            // not settled: 10.6.2 has it "reestablish that assignment and schedule a
-            // reevaluation in the continuous assignment's scheduling region", 10.3.3
-            // delays every update of the assignment, and iverilog 13 takes the driver's
-            // value at once. A net with a delayed driver is unaffected: its driver
-            // stores into a slot the resolver folds under the force.
-            unsupported(E(199), "continuous assignment delay on a force-target variable is not supported");
-        }
+        const AssignTarget target = bind_target(left, b);
+        check_forced(target);
         const ir::Index rhs   = lower_expr(a.right(), b);
         const ir::Index ticks = scaled_delay(*delay, b);
-        b.store_inertial_delay(lower_lvalue(left, b, Access::Write), rhs, ticks, l);
+        b.store_inertial_delay(std::get<ir::Place>(target.storage), rhs, ticks, l);
         add_continuous_process(continuous_events(e), l, b);
         return;
     }
@@ -2295,15 +2426,7 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
     }
 
     hir::Builder  rb(module_, this);
-    const ir::Ref i32  = make_int_type(32, false);
-    const auto    when = [&](ir::Index pred, auto then) {
-        rb.open_region();
-        then();
-        const ir::ExtraSlice then_r = rb.close_region();
-        rb.open_region();
-        const ir::ExtraSlice else_r = rb.close_region();
-        rb.cond(pred, then_r, else_r, l);
-    };
+    const ir::Ref i32 = make_int_type(32, false);
     // The leaf of a net target, and the run of its bits that the statement forces.
     const auto run_of = [&](const Override& o) {
         const ForcedNet&    fn   = forced_nets_.at(o.net->first);
@@ -2341,8 +2464,9 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
           count,
           [&](ir::Index i) {
               const ir::Index forced = rb.load(rb.bit_select(rb.signal(leaf.forced, l), i, l), l);
-              when(rb.binary(hir::Inst::Tag::Land, owns(leaf, i, o.id), forced, l),
-                   [&] { rb.assign(rb.signal(*found, l), iconst(i32, 1, rb, l), l); });
+              emit_when(rb.binary(hir::Inst::Tag::Land, owns(leaf, i, o.id), forced, l), rb, l, [&] {
+                  rb.assign(rb.signal(*found, l), iconst(i32, 1, rb, l), l);
+              });
           },
           rb,
           l);
@@ -2360,7 +2484,7 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
         held                 = held ? rb.binary(hir::Inst::Tag::Lor, *held, mine, l) : mine;
     }
 
-    when(*held, [&] {
+    emit_when(*held, rb, l, [&] {
         const ir::Index value = override_value(a, targets, rb, l);
         for (const Override& o : overrides) {
             const ir::Index bits = override_bits(value, o.target, rb, l);
@@ -2373,7 +2497,7 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
                   first,
                   count,
                   [&](ir::Index i) {
-                      when(owns(leaf, i, o.id), [&] {
+                      emit_when(owns(leaf, i, o.id), rb, l, [&] {
                           const ir::Index from = rb.binary(hir::Inst::Tag::Sub, i, iconst(i32, first, rb, l), l);
                           const ir::Index bit  = rb.load(rb.bit_select(rb.signal(site.rhs, l), from, l), l);
                           rb.assign(rb.bit_select(rb.signal(leaf.val, l), i, l), bit, l);
@@ -2392,7 +2516,7 @@ void Lowerer::add_override_reeval(const AssignmentExpression&     a,
                 store();
             } else {
                 const ir::Index mine = holds_variable(o, &state_lv);
-                when(mine, store);
+                emit_when(mine, rb, l, store);
             }
         }
     });
@@ -2761,12 +2885,17 @@ void Lowerer::lower_net_initializer(const NetSymbol& ns) {
             // WireRes folds packed planes only.
             unsupported(E(186), "multiple drivers on an aggregate net are not supported");
         }
-        if (ns.getDelay() != nullptr) {
-            // TODO: net declaration assignment delay on an unpacked
-            // aggregate — emit_agg_store has no inertial-delay counterpart
-            // (that needs a leaf-wise replay, like the intra-assignment
-            // aggregate commit does for `<= #d`).
-            unsupported(E(210), "a delay on an aggregate net declaration assignment is not supported");
+        const Expression* delay = ns.getDelay() != nullptr ? single_delay_expr(*ns.getDelay()) : nullptr;
+        if (ns.getDelay() != nullptr && delay == nullptr) {
+            unsupported(E(194),
+                        "net declaration assignment rise/fall/turn-off delays (wire #(a,b,c) w = ...) "
+                        "are not supported");
+        }
+        if (delay != nullptr) {
+            add_delayed_assign(*init, ns.getType(), *delay, to_source_loc(ns.location), [&](hir::Builder& tb) {
+                return AssignTarget{ init, value_lvalue(ns, tb, loc(*init)) };
+            });
+            return;
         }
         // A whole unpacked-struct / aggregate net initializer is a whole-object
         // continuous copy (one process on the source's sensitivity), the same

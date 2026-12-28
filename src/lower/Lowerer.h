@@ -2867,6 +2867,13 @@ private:
 
     void lower_continuous_assign(const ContinuousAssignSymbol& sym);
 
+    template<typename Bind>
+    void add_delayed_assign(const Expression&       rhs,
+                            const slang::ast::Type& type,
+                            const Expression&       delay,
+                            ir::SourceLoc           l,
+                            Bind                    bind);
+
     std::vector<ir::WaitEvent> continuous_events(const Expression& e);
 
     void add_continuous_process(std::vector<ir::WaitEvent> wait_events,
@@ -5487,6 +5494,9 @@ private:
     ir::Place string_char_bits(const Expression& e, ir::Place chr, hir::Builder& b);
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
+
+    // Whether a `force` statement names a variable that `target` writes.
+    bool writes_force_target(const AssignTarget& target);
 
     // The bits of `value` from `at` that an operand of type `type` of a concatenation takes.
     ir::Index operand_bits(ir::Index               value,
