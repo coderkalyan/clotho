@@ -775,6 +775,9 @@ void CalleeReadScan::enter(const SubroutineSymbol& sub, const CalleeScope& calle
 void CalleeReadScan::handle(const CallExpression& call) {
     // The receiver and the arguments belong to the expression the call sits in.
     visitDefault(call);
+    if (is_constraint_mode_call(call)) {
+        out->mode_calls.push_back(&call);
+    }
     if (call.isSystemCall() || call.subroutine.index() != 0) {
         return;
     }
@@ -837,6 +840,52 @@ CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides) 
     e.visit(scan);
     drop_written_reads(reads.vif, scan.written);
     return reads;
+}
+
+bool is_constraint_mode_call(const CallExpression& call) {
+    if (call.getSubroutineName() != "constraint_mode") {
+        return false;
+    }
+    return call.isSystemCall() || called_subroutine(call).flags.has(slang::ast::MethodFlags::BuiltIn);
+}
+
+// Finds the first constraint_mode() call of a sensitivity walk (first_mode_read).
+struct ModeReadScan : slang::ast::ASTVisitor<ModeReadScan, VisitFlags::AllGood> {
+    const MethodOverrides* callees = nullptr;
+    const CallExpression*  found   = nullptr;
+
+    void handle(const CallExpression& call) {
+        if (found != nullptr) {
+            return;
+        }
+        if (callees != nullptr) {
+            // callee_reads covers the call, its receiver and arguments, and every body it reaches.
+            const CalleeReads reads = callee_reads(call, *callees);
+            if (!reads.mode_calls.empty()) {
+                found = reads.mode_calls.front();
+            }
+            return;
+        }
+        if (is_constraint_mode_call(call)) {
+            found = &call;
+            return;
+        }
+        visitDefault(call);
+    }
+};
+
+const CallExpression* first_mode_read(const Expression& e, const MethodOverrides* callees) {
+    ModeReadScan scan;
+    scan.callees = callees;
+    e.visit(scan);
+    return scan.found;
+}
+
+const CallExpression* first_mode_read(const Statement& s, const MethodOverrides* callees) {
+    ModeReadScan scan;
+    scan.callees = callees;
+    s.visit(scan);
+    return scan.found;
 }
 
 // The design-wide notifiers `e` needs: one per instance property and per built-in

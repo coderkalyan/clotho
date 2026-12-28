@@ -1745,6 +1745,9 @@ ir::Index Lowerer::lower_port_output(const AssignmentExpression& a, ir::Index po
 // any-change wait) to `out`. Mirrors collect_inferred_sensitivity for an
 // expression with no writes.
 void Lowerer::collect_expr_reads(const Expression& expr, std::vector<ir::WaitEvent>& out) {
+    if (const CallExpression* call = first_mode_read(expr, nullptr)) {
+        refuse_mode_read(*call);
+    }
     // A port connection is a continuous copy (LRM 23.3.3), so it follows the
     // continuous-assign sensitivity rule: function-internal reads do not
     // contribute (ImplicitEvent), only the expression's own operands and any

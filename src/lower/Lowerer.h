@@ -562,6 +562,9 @@ struct CalleeReads {
     // The expression calls a method on an object, at its top or in a callee. Such an
     // expression cannot be evaluated outside the process that waits on it.
     bool method_call = false;
+    // The constraint_mode() calls at its top or in a callee. Its mode is not a change
+    // event, so a process sensitive to one is refused (refuse_mode_read).
+    std::vector<const CallExpression*> mode_calls;
 };
 
 struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGood> {
@@ -588,6 +591,18 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
 };
 
 CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides);
+
+// Whether `call` is constraint_mode (LRM 18.9). slang binds it as a built-in method or as a
+// system call. rand_mode is a call of the same kind and is not one of these (see
+// refuse_mode_read).
+bool is_constraint_mode_call(const CallExpression& call);
+
+// The first constraint_mode() call that a process sensitive to `e` (or to `s`) reads: the calls
+// `e` makes, and with `callees` set, the calls in the bodies of the functions they reach
+// (always_comb, 9.2.2.2.1; wait and @, 9.4.2). An `always @*` is sensitive to a function's
+// arguments only (9.4.2.2), so it is walked without `callees`. Null when there is none.
+const CallExpression* first_mode_read(const Expression& e, const MethodOverrides* callees);
+const CallExpression* first_mode_read(const Statement& s, const MethodOverrides* callees);
 
 // Whether an event expression reads state that no wait source of its own covers, so that a
 // process has to wait on it by sampling it (Lowerer::lower_sampled_event_wait): a class
@@ -3377,6 +3392,12 @@ private:
     void add_callee_wait_events(const Expression&           e,
                                 std::vector<ir::WaitEvent>& reads,
                                 std::vector<VifRead>*       vif = nullptr);
+
+    // Refuses a constraint_mode() call that a process is sensitive to (E0085): a change of the
+    // mode does not wake the process. rand_mode() is not refused; it has the same gap (#1253).
+    [[noreturn]] void refuse_mode_read(const CallExpression& call);
+    // The overrides the callee walks use: the pre-pass's, once it has run.
+    const MethodOverrides& method_overrides() const;
 
     void push_wait_edges(const ExprWaitDeps&        deps,
                          const ParkReads&           park,
