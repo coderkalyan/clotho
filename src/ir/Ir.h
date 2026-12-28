@@ -1343,15 +1343,14 @@ enum class RandOp : uint32_t {
     CrvResult, // (session, object, key, element, size) -> 1 if the solve had the random variable
     CrvValue,  // (found) -> the value of the CrvResult that returned found, which is 1
     CrvBlock,  // (word, bits): the enable flags of 64 blocks of the part being described
-    CrvSize,   // (key, current) -> the size the array has in this solve
+    CrvSize,   // (key, current, loop) -> the size the array has in this solve
 };
 
 // What the blocks of a model do with the sizes of arrays (rt_crv_use, runtime/Runtime.h): four
 // words for each use, the kind, the block, the key of the array and the guard it is under.
 enum class CrvUseKind : uint32_t {
-    Needs,   // the block reads elements of the array
-    Sets,    // the block reads its size as a random variable
-    Pending, // a loop over the array's elements sets the size of that whose key is the guard
+    Needs, // the block reads elements of the array
+    Sets,  // the block reads its size as a random variable
 };
 inline constexpr uint32_t kCrvNoGuard = UINT32_MAX;
 
@@ -1382,12 +1381,15 @@ struct CrvModelInfo {
     ExtraRun<uint32_t>          guards;          // three words each: expression, negated, the guard around
     ExtraIndex                  names      = {}; // by key, each ended by a NUL
     uint32_t                    names_size = 0;
+    ExtraRun<uint32_t>          waits; // two words each: the keys of rt_crv_wait
+    uint32_t                    chooses_sizes = 0;
 
     static constexpr auto fields =
-      std::tuple{ &CrvModelInfo::model,       &CrvModelInfo::model_size, &CrvModelInfo::class_name,
-                  &CrvModelInfo::class_size,  &CrvModelInfo::variables,  &CrvModelInfo::blocks,
-                  &CrvModelInfo::constraints, &CrvModelInfo::uses,       &CrvModelInfo::guards,
-                  &CrvModelInfo::names,       &CrvModelInfo::names_size };
+      std::tuple{ &CrvModelInfo::model,        &CrvModelInfo::model_size, &CrvModelInfo::class_name,
+                  &CrvModelInfo::class_size,   &CrvModelInfo::variables,  &CrvModelInfo::blocks,
+                  &CrvModelInfo::constraints,  &CrvModelInfo::uses,       &CrvModelInfo::guards,
+                  &CrvModelInfo::names,        &CrvModelInfo::names_size, &CrvModelInfo::waits,
+                  &CrvModelInfo::chooses_sizes };
 };
 
 // A constraint of a CrvModel.
@@ -1408,6 +1410,9 @@ struct CrvModel {
     std::vector<uint32_t>                                guards{};
     // The names of the properties by key, in the model of a class that uses sizes.
     std::vector<std::string_view> names{};
+    std::vector<uint32_t>         waits{};
+    // The model of a class whose solves choose sizes.
+    bool chooses_sizes = false;
 };
 
 // Extra payload for the two randomization session tags.

@@ -6891,18 +6891,20 @@ private:
 
     ir::Place rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
-    // An element of a random variable: its place, and its number as rand_element counts them.
+    // What the indexes of a select of a random variable give.
     struct RandElement {
-        ir::Place place;
-        ir::Index number;
+        ir::Index number; // as rand_element counts the elements, in 64 bits, where `valid`
+        ir::Index valid;  // every index is known and in range
+        ir::Index held;   // what the element holds, 0 where the variable does not hold it
     };
 
-    // The element of `lv` that `indexes` select, one for each dimension, outermost first. The
-    // number is that of the element only where each index is in range: a read of the place
-    // then succeeds.
+    // The element of `lv`, of type `shape`, that `indexes` select, one for each dimension,
+    // outermost first. A dynamic array or queue has `count` elements in this solve, in 64
+    // bits, which need not be those it holds.
     RandElement rand_element_at(ir::Place                  lv,
                                 const RandShape&           shape,
                                 std::span<const ir::Index> indexes,
+                                std::optional<ir::Index>   count,
                                 hir::Builder&              b,
                                 ir::SourceLoc              l);
 

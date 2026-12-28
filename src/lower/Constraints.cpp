@@ -98,14 +98,6 @@ public:
         bool              operator==(const Guard&) const = default;
     };
 
-    // A guard of this model, around a foreach of it, that reads no random variable.
-    struct Condition {
-        const slang::ast::ConstraintBlockSymbol* block;
-        Guard                                    guard;
-        std::optional<size_t>                    outer; // the condition around it
-        size_t                                   source; // the block of the model it is in
-    };
-
     // What the constraints of a class do with its rand dynamic arrays and queues (LRM 18.4,
     // 18.5.7.1), found before any is translated (analyze).
     struct Sizes {
@@ -121,11 +113,13 @@ public:
             int      guard;
             bool     operator==(const Set&) const = default;
         };
-        // The parts of a constraint that read elements of the same arrays, `needs`: they wait
-        // for the sizes of those, which are state in them.
+        // The parts of a constraint that wait for the same sizes, translated together: a part
+        // is a constraint that no `->` or `if` divides. The arrays whose elements or number
+        // of elements the parts and their guards read, `needs`, are state in them.
         struct Kind {
-            std::vector<uint32_t> needs;
-            std::vector<Set>      sets;
+            std::vector<uint32_t>                      needs; // sorted
+            std::vector<Set>                           sets;
+            std::vector<const slang::ast::Constraint*> parts;
         };
         // A constraint reads elements of `needs` and uses the size of `sets`, so that `sets`
         // is chosen after the size of `needs`.
@@ -137,11 +131,55 @@ public:
         };
         // Each constraint of a block or of a `foreach` body, by the kinds of its parts.
         ankerl::unordered_dense::map<const slang::ast::Constraint*, std::vector<Kind>> items;
-        // The kind of each part of a constraint, a constraint that no `->` or `if` divides.
-        ankerl::unordered_dense::map<const slang::ast::Constraint*, size_t> kind_of;
-        std::vector<Node>                                                   guards;
-        std::vector<Edge>                                                   edges;
+        // The kind of each part, once grouped (group).
+        ankerl::unordered_dense::map<const slang::ast::Constraint*, const Kind*> kind_of;
+        std::vector<Node>                                                        guards;
+        std::vector<Edge>                                                        edges;
         std::vector<bool> set; // by property: some constraint uses its size
+
+        // Puts together the kinds that differ only in arrays whose size no constraint
+        // chooses, which there is nothing to wait for. Called once, after the analysis.
+        void group() {
+            const auto waits = [&](const Kind& kind) {
+                std::vector<uint32_t> of;
+                std::ranges::copy_if(kind.needs, std::back_inserter(of), [&](uint32_t k) { return set[k]; });
+                return of;
+            };
+            for (auto& [constraint, kinds] : items) {
+                std::vector<Kind> grouped;
+                for (Kind& kind : kinds) {
+                    const auto at = std::ranges::find(grouped, waits(kind), waits);
+                    if (at == grouped.end()) {
+                        grouped.push_back(std::move(kind));
+                        continue;
+                    }
+                    std::vector<uint32_t> needs;
+                    std::ranges::set_union(at->needs, kind.needs, std::back_inserter(needs));
+                    at->needs = std::move(needs);
+                    for (const Set& use : kind.sets) {
+                        if (std::ranges::find(at->sets, use) == at->sets.end()) {
+                            at->sets.push_back(use);
+                        }
+                    }
+                    at->parts.insert(at->parts.end(), kind.parts.begin(), kind.parts.end());
+                }
+                kinds = std::move(grouped);
+                for (const Kind& kind : kinds) {
+                    for (const slang::ast::Constraint* part : kind.parts) {
+                        kind_of.emplace(part, &kind);
+                    }
+                }
+            }
+        }
+    };
+
+    // A guard of this model, around a foreach of it, that reads no random variable.
+    struct Condition {
+        const slang::ast::ConstraintBlockSymbol* block;
+        Guard                                    guard;
+        std::optional<size_t>                    outer;  // the condition around it
+        size_t                                   source; // the block of the model it is in
+        const Sizes::Kind*                       kind;   // that of the parts it guards, or null
     };
 
     // A `foreach` of this model, whose body is another (LRM 18.5.7.1).
@@ -156,6 +194,8 @@ public:
         size_t source = 0;
         // The array of the loop, if a solve may resize it.
         std::optional<uint32_t> resized;
+        // The kind of the `foreach` itself, or null.
+        const Sizes::Kind* kind = nullptr;
     };
 
     // What the code that says which random variable a variable of a model stands for needs.
@@ -165,9 +205,10 @@ public:
         // Emits that code: `variable` stands for element `element` of `prop`, which holds `held`,
         // or for the size of the dynamic array or queue `prop` if `size`. A scalar is element 0.
         std::function<void(uint32_t prop, uint32_t variable, ir::Index element, bool size, ir::Index held)> name;
-        // The number of elements that `prop` holds, and the number it has in this solve.
-        std::function<ir::Index(uint32_t prop)> current;
-        std::function<ir::Index(uint32_t prop)> extent;
+        // The number of elements that `prop` holds, and the number it has in this solve: for
+        // a `loop` over it, 0 while the solve has yet to choose it.
+        std::function<ir::Index(uint32_t prop)>            current;
+        std::function<ir::Index(uint32_t prop, bool loop)> extent;
     };
 
     ConstraintBuilder(Lowerer&                              lowerer,
@@ -214,6 +255,7 @@ public:
         enter(*loop.block);
         guards_ = loop.guards;
         source_ = loop.source;
+        kind_   = loop.kind;
         for (const Guard& guard : guards_) {
             outer_.push_back(node(guard));
         }
@@ -224,11 +266,8 @@ public:
     // a size in it is that of the solve.
     void only(const Condition& condition) {
         enter(*condition.block);
-        all_sizes_state_   = true;
-        const crv::Expr at = node(condition.guard);
-        (void)model_.constraint(blocks_[unit()], at);
-        constraints_.push_back({ to_source_span(condition.guard.predicate->sourceRange), symbol_->name });
-        table_.guards = { at.number, 0, ir::kCrvNoGuard };
+        kind_         = condition.kind;
+        table_.guards = { node(condition.guard).number, 0, ir::kCrvNoGuard };
     }
 
     // The constraints translated next are those of source block `k`. `on` is its flag when the
@@ -298,9 +337,10 @@ public:
         }
         for (const Sizes::Edge& e : sizes_->edges) {
             if (sizes_->set[e.needs]) {
-                use(ir::CrvUseKind::Pending, 0, key(e.needs), key(e.sets));
+                table_.waits.insert(table_.waits.end(), { key(e.needs), key(e.sets) });
             }
         }
+        table_.chooses_sizes = true;
     }
 
     // The size of an array of this solve, where state is read: by the size method here, and by
@@ -345,6 +385,23 @@ public:
         return std::nullopt;
     }
 
+    // The analysis lists what each constraint reads and sets, and the translation finds it
+    // again. Were they to differ, a constraint could be solved before a size it depends on
+    // is chosen: a chosen size, or an element of such an array, that is named here and not
+    // listed for the constraint being translated stops the compiler.
+    void listed(uint32_t prop, bool size) const {
+        if (sizes_ == nullptr || !sizes_->set[prop]) {
+            return;
+        }
+        const bool found = size ? std::ranges::find(kind_->sets, prop, &Sizes::Set::prop) != kind_->sets.end()
+                                : std::ranges::binary_search(kind_->needs, prop);
+        if (!found) {
+            l_.internal_error(fmt::format("internal: a constraint uses the {} of '{}', which its analysis did not find",
+                                          size ? "size" : "elements",
+                                          props_[prop].sym->name));
+        }
+    }
+
     std::optional<ir::Index> element_count(const Expression& array, hir::Builder& b) override {
         // Only in a class that uses a size can an array have another than it holds.
         if (&b != &out_ || sizes_ == nullptr) {
@@ -354,7 +411,8 @@ public:
         if (!prop || !resizable(*prop)) {
             return std::nullopt;
         }
-        return naming_.extent(*prop);
+        listed(*prop, false);
+        return naming_.extent(*prop, false);
     }
 
     std::optional<ir::Place> variable_place(const slang::ast::ValueSymbol& vs, hir::Builder& b) override {
@@ -493,17 +551,18 @@ private:
     // the constraint reads no element of it (18.5.7.1). A query reads the size (18.5.11).
     std::optional<uint32_t> size_use(const Expression& e) {
         const auto* call = e.as_if<slang::ast::CallExpression>();
-        if (sizes_ == nullptr || all_sizes_state_ || call == nullptr || call->getSubroutineName() != "size") {
+        if (kind_ == nullptr || call == nullptr || call->getSubroutineName() != "size") {
             return std::nullopt;
         }
         const std::optional<uint32_t> prop  = counted_array(*call);
-        const bool                    state = prop && std::ranges::find(state_sizes_, *prop) != state_sizes_.end();
+        const bool                    state = prop && std::ranges::binary_search(kind_->needs, *prop);
         return prop && !state ? prop : std::nullopt;
     }
 
     // The variable of the model that is the size of `prop`: 0 to the bound of a queue, else to
     // the greatest `int` (LRM 7.10.1).
     Term size_of(uint32_t prop) {
+        listed(prop, true);
         for (const auto& [other, size] : size_vars_) {
             if (other == prop) {
                 return size;
@@ -618,7 +677,9 @@ private:
         std::vector<Sizes::Kind> kinds;
         analyze_parts(c, around, kinds, found);
         if (kinds.empty()) {
-            kinds.push_back({ around.needs, {} }); // as an empty set under a guard
+            std::vector<uint32_t> needs = around.needs;
+            std::ranges::sort(needs);
+            kinds.push_back({ std::move(needs), {}, {} }); // as an empty set under a guard
         }
         found.items.emplace(&c, std::move(kinds));
     }
@@ -641,9 +702,9 @@ private:
             needs.erase(std::ranges::unique(needs).begin(), needs.end());
             auto kind = std::ranges::find(kinds, needs, &Sizes::Kind::needs);
             if (kind == kinds.end()) {
-                kind = kinds.insert(kinds.end(), { needs, {} });
+                kind = kinds.insert(kinds.end(), { needs, {}, {} });
             }
-            found.kind_of.emplace(&c, static_cast<size_t>(kind - kinds.begin()));
+            kind->parts.push_back(&c);
             for (const Sizes::Set& set : sets) {
                 // A constraint that reads elements of an array waits for its size, which is
                 // state in it (LRM 18.5.7.1).
@@ -1315,15 +1376,16 @@ private:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::CallExpression& n) {
+              // The number of elements of an array of another random object may be chosen in
+              // the same call (LRM 18.5.8), by the size method or a query.
+              if (Lowerer::element_count_of(n) && through_rand_handle(*n.arguments()[0])) {
+                  refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
+              }
               // A query does not read its operand, so the operand is not visited. A cast (LRM 6.24.1),
               // a count of ones or a one-hot test is translated, also over random variables, and a
               // bit-vector function, $clog2 or the size method of an array (LRM 7.5.2, 7.10.2) that reads no
               // random variable is an input. Any other function call is not supported.
               if (is_query_call(n)) {
-                  // Through a rand handle, the array is one of another random object (18.5.8).
-                  if (!n.arguments().empty() && through_rand_handle(*n.arguments()[0])) {
-                      refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
-                  }
                   return;
               }
               const std::string_view name  = n.getSubroutineName();
@@ -1695,6 +1757,9 @@ private:
     // The variable of the model that stands for `ref`, which `at` reads. The first read makes
     // it and says which random variable it is.
     Term variable(const RandomRef& ref, const Expression& at) {
+        if (!ref.selects.empty() && resizable(ref.prop)) {
+            listed(ref.prop, false);
+        }
         const slang::ast::Type& ty =
           (ref.selects.empty() ? props_[ref.prop].sym->getType() : *ref.selects.back()->type).getCanonicalType();
         for (const auto& [other, var] : random_) {
@@ -1713,25 +1778,21 @@ private:
         naming_.name(prop, variable, word(0, l), true, naming_.current(prop));
     }
 
-    // Says which random variable `variable` stands for, with the indexes of this call. The
-    // read of an element ends the attempt where an index is unknown or out of range (LRM
-    // 18.5.12).
+    // Says which random variable `variable` stands for, with the indexes of this call. An
+    // index that is unknown or out of range ends the attempt (LRM 18.5.12).
     void name(const RandomRef& ref, uint32_t variable, ir::SourceLoc l) {
         attempt(l, [&] {
             const Lowerer::RandShape shape = Lowerer::rand_shape(props_[ref.prop].sym->getType());
+            const ir::Place          place = naming_.place(ref.prop);
             // In the index of a queue, `$` is its last element (LRM 7.10.4), of the size it has
             // in this solve.
             const Lowerer::Restore<std::optional<Lowerer::QueueDollarCtx>> dollar(l_.queue_dollar_);
+            std::optional<ir::Index>                                       count;
             if (!ref.selects.empty() && shape.dynamic()) {
-                const ir::Place place = naming_.place(ref.prop);
-                const ir::Ref   type  = l_.lower_type(*shape.dims.front().array);
-                const ir::Index size  = sizes_ != nullptr ? naming_.extent(ref.prop) : naming_.current(ref.prop);
+                count = sizes_ != nullptr ? naming_.extent(ref.prop, false) : naming_.current(ref.prop);
                 if (shape.dims.front().array->kind == slang::ast::SymbolKind::QueueType) {
-                    l_.queue_dollar_ = Lowerer::QueueDollarCtx{ place, type, size };
-                }
-                if (sizes_ != nullptr) {
-                    name_resizable(ref, variable, shape, size, l);
-                    return;
+                    l_.queue_dollar_ =
+                      Lowerer::QueueDollarCtx{ place, l_.lower_type(*shape.dims.front().array), count };
                 }
             }
             std::vector<ir::Index> indexes;
@@ -1739,48 +1800,12 @@ private:
             for (const slang::ast::ElementSelectExpression* s : ref.selects) {
                 indexes.push_back(l_.lower_index(s->selector(), out_));
             }
-            const Lowerer::RandElement element = l_.rand_element_at(naming_.place(ref.prop), shape, indexes, out_, l);
-            naming_.name(ref.prop, variable, element.number, false, out_.load(element.place, l));
+            const Lowerer::RandElement element = l_.rand_element_at(place, shape, indexes, count, out_, l);
+            if (!ref.selects.empty()) {
+                require(out_, out_.unary(hir::Inst::Tag::Lnot, element.valid, l), ref.selects.front()->selector());
+            }
+            naming_.name(ref.prop, variable, element.number, false, element.held);
         });
-    }
-
-    // name() for an element of a dynamic array or queue whose size may be chosen by the solve:
-    // the index is in range of the size in this solve, `size`, and an element that the array
-    // does not hold yet has no value to keep.
-    void name_resizable(const RandomRef&          ref,
-                        uint32_t                  variable,
-                        const Lowerer::RandShape& shape,
-                        ir::Index                 size,
-                        ir::SourceLoc             l) {
-        const Expression&   selector = ref.selects.front()->selector();
-        const ir::Ref       i64      = l_.make_int_type(64, true);
-        const ir::Ref       u64      = l_.make_int_type(64, false);
-        ir::Index           index    = l_.lower_index(selector, out_);
-        const ir::ValueType t        = out_.type_of(index);
-        if (t.four_state) {
-            require(out_, out_.unary(hir::Inst::Tag::IsUnknown, index, l), selector);
-            index = out_.to_two(index, l_.make_int_type(t.width, false), l);
-        }
-        const ir::Index number = out_.convert(index, i64, true, l);
-        const auto      below  = [&](ir::Index count) {
-            return out_.binary(hir::Inst::Tag::ULt, out_.convert(number, u64, false, l), count, l);
-        };
-        require(out_, out_.unary(hir::Inst::Tag::Lnot, below(size), l), selector);
-        const ir::Ref           type = l_.lower_type(*shape.leaf);
-        const Lowerer::TempCell held = l_.make_temp_cell(type, "crv_held");
-        out_.assign(held.lv(out_, l), out_.constant(l_.module_.pool.put_int(type, 0), l), l);
-        const ir::Index has = below(naming_.current(ref.prop));
-        out_.open_region();
-        const ir::Place element = out_.elem_select(naming_.place(ref.prop),
-                                                   out_.convert(number, l_.make_int_type(32, true), true, l),
-                                                   l_.lower_type(*shape.dims.front().array),
-                                                   l);
-        out_.assign(held.lv(out_, l), out_.load(element, l), l);
-        const ir::ExtraSlice then = out_.close_region();
-        out_.open_region();
-        const ir::ExtraSlice other = out_.close_region();
-        out_.cond(has, then, other, l);
-        naming_.name(ref.prop, variable, out_.convert(number, u64, false, l), false, out_.load(held.lv(out_, l), l));
     }
 
     // The index of a select of `width` bits from a value of `value_width` bits. An extension that
@@ -1984,21 +2009,48 @@ private:
             return;
         }
         if (sizes_ == nullptr) {
-            constrain(c, nullptr);
+            constrain(c);
             return;
         }
-        const std::vector<Sizes::Kind>& kinds = sizes_->items.at(&c);
-        for (size_t k = 0; k < kinds.size(); ++k) {
-            filter_      = k;
-            state_sizes_ = kinds[k].needs;
-            constrain(c, &kinds[k]);
+        for (const Sizes::Kind& kind : sizes_->items.at(&c)) {
+            kind_ = &kind;
+            constrain(c);
         }
-        filter_.reset();
-        state_sizes_.clear();
     }
 
-    // `c`, or the parts of it that filter_ selects, as a constraint of the model.
-    void constrain(const slang::ast::Constraint& c, const Sizes::Kind* kind) {
+    // Whether `c` has parts, and none of them is of the kind being translated: nothing of it
+    // is translated then, its guards neither.
+    bool other_kind(const slang::ast::Constraint& c) const {
+        bool       parts = false;
+        bool       ours  = false;
+        const auto walk  = [&](const auto& self, const slang::ast::Constraint& at) -> void {
+            using slang::ast::ConstraintKind;
+            if (ours) {
+                return;
+            }
+            if (at.kind == ConstraintKind::List) {
+                for (const slang::ast::Constraint* item : at.as<slang::ast::ConstraintList>().list) {
+                    self(self, *item);
+                }
+            } else if (at.kind == ConstraintKind::Implication) {
+                self(self, at.as<slang::ast::ImplicationConstraint>().body);
+            } else if (at.kind == ConstraintKind::Conditional) {
+                const auto& item = at.as<slang::ast::ConditionalConstraint>();
+                self(self, item.ifBody);
+                if (item.elseBody != nullptr) {
+                    self(self, *item.elseBody);
+                }
+            } else {
+                parts = true;
+                ours  = sizes_->kind_of.at(&at) == kind_;
+            }
+        };
+        walk(walk, c);
+        return parts && !ours;
+    }
+
+    // `c`, or the parts of it of the kind being translated, as a constraint of the model.
+    void constrain(const slang::ast::Constraint& c) {
         crv::Expr whole = holds(c);
         for (const crv::Expr when : std::views::reverse(outer_)) {
             whole = model_.implies(when, whole);
@@ -2006,8 +2058,8 @@ private:
         const uint32_t block = unit();
         (void)model_.constraint(blocks_[block], whole);
         constraints_.push_back({ to_source_span(range_of(c)), symbol_->name });
-        if (kind != nullptr) {
-            record(block, *kind);
+        if (kind_ != nullptr) {
+            record(block, *kind_);
         }
     }
 
@@ -2017,7 +2069,7 @@ private:
         if (random) {
             guards_.push_back(guard);
         } else {
-            conditions.push_back({ symbol_, guard, condition_, source_ });
+            conditions.push_back({ symbol_, guard, condition_, source_, kind_ });
             condition_ = conditions.size() - 1;
         }
         return random;
@@ -2045,9 +2097,7 @@ private:
     // one constraint, and an if/else is one select.
     crv::Expr holds(const slang::ast::Constraint& c) {
         using slang::ast::ConstraintKind;
-        const bool part = c.kind != ConstraintKind::List && c.kind != ConstraintKind::Implication &&
-                          c.kind != ConstraintKind::Conditional;
-        if (part && filter_ && sizes_->kind_of.at(&c) != *filter_) {
+        if (kind_ != nullptr && c.kind != ConstraintKind::List && other_kind(c)) {
             return model_.constant(1, 1);
         }
         switch (c.kind) {
@@ -2093,6 +2143,7 @@ private:
                 }
                 Loop& loop  = loops.emplace_back(&item, symbol_, guards_, condition_);
                 loop.source = source_;
+                loop.kind   = kind_;
                 if (sizes_ != nullptr && prop && resizable(*prop)) {
                     loop.resized = prop;
                 }
@@ -2125,11 +2176,9 @@ private:
     const Sizes*                                                      sizes_;
     // The variables of the model that are sizes, by property.
     std::vector<std::pair<uint32_t, Term>> size_vars_;
-    // The kind of the parts of a constraint that is being translated, in a class that uses a
-    // size (top), and the arrays whose sizes are state in them.
-    std::optional<size_t> filter_;
-    std::vector<uint32_t> state_sizes_;
-    bool                  all_sizes_state_ = false;
+    // In a class that uses a size, the kind of what is being translated: the parts of a
+    // constraint that are translated, and what is state in them (Sizes::Kind).
+    const Sizes::Kind* kind_ = nullptr;
     // The node of each guard predicate translated, and the numbers its guards have in the table.
     ankerl::unordered_dense::map<const Expression*, uint32_t> guard_exprs_;
     std::map<std::array<uint32_t, 3>, uint32_t>               guard_at_;
@@ -2256,9 +2305,9 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         });
     };
     naming.current = [&](uint32_t prop) { return b.convert(b.container_size(naming.place(prop), l), u64, false, l); };
-    naming.extent  = [&](uint32_t prop) {
+    naming.extent  = [&](uint32_t prop, bool loop) {
         const RandProp&                  p = rd.props[prop];
-        const std::array<ir::Operand, 2> args{ word(rand_key(p.ordinal, !p.fields)), naming.current(prop) };
+        const std::array<ir::Operand, 3> args{ word(rand_key(p.ordinal, !p.fields)), naming.current(prop), word(loop) };
         return b.rand_query(ir::RandOp::CrvSize, args, u64, l);
     };
     // A class whose constraints use the size of a rand dynamic array or queue takes several
@@ -2275,6 +2324,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             sizes.reset();
         } else {
             check_size_order(*sizes);
+            sizes->group();
         }
     }
     const ConstraintBuilder::Sizes* const size_uses = sizes ? &*sizes : nullptr;
@@ -2383,7 +2433,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
               b.assign(count.lv(b, l), word(0), l);
               // An array that may be resized is iterated to the size it has in this solve.
               if (loop.resized) {
-                  over.length = naming.extent(*loop.resized);
+                  over.length = naming.extent(*loop.resized, true);
               }
               // With no loop variable no dimension is iterated, and the body holds once (LRM
               // 18.5.7.1, LRM_NOTES 270).

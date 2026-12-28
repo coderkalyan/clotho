@@ -560,6 +560,7 @@ llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
     };
     const auto [uses, use_count]     = records(model.uses, 4, "crv.uses");
     const auto [guards, guard_count] = records(model.guards, 3, "crv.guards");
+    const auto [waits, wait_count]   = records(model.waits, 2, "crv.waits");
     const std::string            all = ir_->extra_bytes(model.names, model.names_size);
     std::vector<llvm::Constant*> names;
     for (size_t at = 0; at < all.size(); at = all.find('\0', at) + 1) {
@@ -583,7 +584,10 @@ llvm::Constant* BodyEmitter::crv_model_global(const RandInfo& info) {
                       guards,
                       guard_count,
                       name_table,
-                      llvm::ConstantInt::get(i32, names.size()) }),
+                      llvm::ConstantInt::get(i32, names.size()),
+                      waits,
+                      wait_count,
+                      llvm::ConstantInt::get(i32, model.chooses_sizes) }),
                   "crv.model");
 }
 
@@ -696,7 +700,7 @@ void BodyEmitter::lower_rand(Index i) {
             call(RUNTIME_FN(rt_crv_put), { u32(0), word(1) });
             return;
         case RandOp::CrvSize:
-            call(RUNTIME_FN(rt_crv_size), { u32(0), word(1) });
+            call(RUNTIME_FN(rt_crv_size), { u32(0), word(1), u32(2) });
             return;
         case RandOp::CrvBlock:
             call(RUNTIME_FN(rt_crv_block), { u32(0), word(1) });

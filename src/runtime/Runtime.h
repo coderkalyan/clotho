@@ -1279,9 +1279,8 @@ struct rt_crv_constraint {
 
 // What the blocks of a model do with the sizes of arrays, as ir::CrvUseKind.
 enum rt_crv_use_kind {
-    RT_CRV_NEEDS,   // block `block` reads elements of the array of `key`
-    RT_CRV_SETS,    // it uses that size as a random variable, under guard `guard`
-    RT_CRV_PENDING, // a foreach over the array of `key` uses the size of that of `guard`
+    RT_CRV_NEEDS, // block `block` reads elements of the array of `key`
+    RT_CRV_SETS,  // it uses that size as a random variable, under guard `guard`
 };
 
 #define RT_CRV_NO_GUARD (~(uint32_t)0)
@@ -1291,6 +1290,13 @@ struct rt_crv_use {
     uint32_t block;
     uint32_t key;
     uint32_t guard;
+};
+
+// Constraints read the array of `key` and set the size of that of `then`, which waits while the
+// size of the first is not chosen.
+struct rt_crv_wait {
+    uint32_t key;
+    uint32_t then;
 };
 
 // A guard of constraints: an expression of the model, or its negation, and the guard around it,
@@ -1315,8 +1321,11 @@ struct rt_crv_model {
     uint32_t                         use_count;
     const struct rt_crv_guard*       guards;
     uint32_t                         guard_count;
-    const char* const*               names; // by key, in the model of a class that uses sizes
+    const char* const*               names; // by key, in the model of a class whose solves choose sizes
     uint32_t                         name_count;
+    const struct rt_crv_wait*        waits;
+    uint32_t                         wait_count;
+    uint32_t                         chooses_sizes;
 };
 
 // One solve: rt_crv_begin; then the parts, each the values of its variables followed by
@@ -1336,6 +1345,9 @@ struct rt_crv_model {
 //
 // rt_crv_holds: whether the guard of `model`, one without random variables, holds for the values
 // given since the last part, which it drops. It reports nothing.
+//
+// rt_crv_size: with `loop`, the length of a foreach over the array, which is 0 where the solve
+// has yet to choose the size: what the loop reads waits for it.
 //
 // In a class whose constraints use the size of a rand dynamic array or queue, rt_crv_ref also
 // names such a size, `size` being 1 and `value` the elements the array holds, the model's tables
@@ -1364,7 +1376,7 @@ uint64_t rt_crv_holds(const struct rt_crv_model* model);
 uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
 uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint32_t size);
 uint64_t rt_crv_value(uint64_t found);
-uint64_t rt_crv_size(uint32_t key, uint64_t current);
+uint64_t rt_crv_size(uint32_t key, uint64_t current, uint32_t loop);
 
 // -- randomize() sessions (LRM 18.5.8, Randomize.cpp) --
 //
