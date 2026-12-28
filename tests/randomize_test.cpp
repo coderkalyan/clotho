@@ -986,10 +986,9 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("unique {a};", "unique constraints are not supported", "E0405");
     refused("sa[0] == x;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (sa[i]) x != i;", "a static rand variable in a constraint is not supported", "E0411");
-    refused("hs[0] == null;", "a rand variable of another object in a constraint is not supported", "E0409");
-    refused("foreach (hs[i]) x != i;", "a rand variable of another object in a constraint is not supported", "E0409");
-    refused(
-      "foreach (hs[i]) hs[i].v < 4;", "a rand variable of another object in a constraint is not supported", "E0409");
+    refused("foreach (hs[i]) hs[i].v < 4;",
+            "a constraint that reads a rand variable through a handle is not supported",
+            "E0409");
     refused("sd[0] == 1;", "a static rand variable in a constraint is not supported", "E0411");
     refused("sd.size() == 1;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (sd[i]) x != i;", "a static rand variable in a constraint is not supported", "E0411");
@@ -1254,12 +1253,16 @@ TEST_CASE("a rand dynamic array or queue of a base class or another object is re
         { "h.d.size() == 3;", "E0409" },
         { "h.d[0] == 3;", "E0409" },
         { "foreach (h.d[i]) y != i;", "E0409" },
+        // The size of an array of handles is random too.
+        { "hd.size() == 1;", "E0412" },
+        { "hd[0] == null;", "E0412" },
+        { "foreach (hd[i]) y != i;", "E0412" },
     };
     for (const auto& [item, code] : cases) {
         const LowerResult r = lower_text(std::string(R"(
             module m;
                 class D; rand int d[]; endclass
-                class B; rand int d[]; rand int q[$]; endclass
+                class B; rand int d[]; rand int q[$]; rand D hd[]; endclass
                 class C extends B; D h = new; rand int y; constraint k { )") +
                                          std::string(item) + R"( } endclass
                 initial begin automatic C p = new; p.d.rand_mode(0); void'(p.randomize()); end
@@ -1268,6 +1271,24 @@ TEST_CASE("a rand dynamic array or queue of a base class or another object is re
         CAPTURE(item);
         CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "not supported").code == code);
     }
+}
+
+// An array of rand handles is state, as a single handle is: randomize() assigns it no value (LRM 18.4),
+// and a constraint reads what its elements refer to.
+TEST_CASE("a constraint reads state through an array of rand handles") {
+    CHECK(run_capture(R"(
+        class P; int x = 3; endclass
+        class C;
+            rand P c[2];
+            rand bit [3:0] v, w[2];
+            constraint k { c[0] != null; v == c[1].x; foreach (c[i]) w[i] == c[i].x + i; }
+            function new(); foreach (c[i]) c[i] = new; endfunction
+        endclass
+        module top;
+            C p = new;
+            initial if (p.randomize()) $display("v=%0d w=%0d %0d", p.v, p.w[0], p.w[1]);
+        endmodule
+    )") == "v=3 w=3 4\n");
 }
 
 // A query of a random array reads its type or its size, not a value (LRM 20.6.2, 20.7): `$size` and `$bits`

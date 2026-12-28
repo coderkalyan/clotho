@@ -126,11 +126,8 @@ public:
       , scratch_builder_(lowerer.module_) {
         scratch = &scratch_builder_;
         block_  = model_.block();
-        // A rand handle is not assigned (LRM 18.4), and a variable with nothing to assign is
-        // not a variable of the model: reading either is reading state.
         for (uint32_t k = 0; k < props.size(); ++k) {
-            if (!Lowerer::is_rand_handle(props[k]) &&
-                l_.rand_domain(leaf_of(*props[k].sym)).kind != Lowerer::RandDomain::Kind::None) {
+            if (classify(*props[k].sym, true) == Property::Random) {
                 prop_index_.emplace(props[k].sym, k);
             }
         }
@@ -708,19 +705,41 @@ private:
         return l_.fold_const(e, Lowerer::Fold::Runtime, context);
     }
 
+    // What a property in a constraint is.
+    enum class Property : uint8_t {
+        Random, // a random variable of the object of the block
+        Other,  // a random variable of another object
+        State,
+    };
+
+    // What `symbol`, named as a property of the object of the block if `own`, is. A handle, or an
+    // array of handles, is state: randomize() follows it and assigns it no value (LRM 18.4). So
+    // is a property with no value to take. The size of a dynamic array is random all the same
+    // (check_resizable).
+    Property classify(const slang::ast::Symbol& symbol, bool own) {
+        const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
+        if (prop == nullptr || prop->randMode == slang::ast::RandMode::None) {
+            return Property::State;
+        }
+        const slang::ast::Type& leaf = leaf_of(*prop);
+        if (leaf.isClass() || l_.rand_domain(leaf).kind == Lowerer::RandDomain::Kind::None) {
+            return Property::State;
+        }
+        return own ? Property::Random : Property::Other;
+    }
+
     // A rand variable of the object that `e` names as a whole: it is a variable of the model
     // only if it is scalar. An array is one element by element (check_random_property).
     void check_own_variable(const Expression& e, const slang::ast::Symbol& symbol) {
         const auto it = prop_index_.find(&symbol);
         if (it == prop_index_.end()) {
-            // Not an own variable of the model: a state property, a rand handle, or a property
-            // with no domain reads state. Any other rand property belongs to another object.
-            const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
-            if (prop == nullptr || prop->randMode == slang::ast::RandMode::None || prop->getType().isClass() ||
-                l_.rand_domain(leaf_of(*prop)).kind == Lowerer::RandDomain::Kind::None) {
-                return;
+            // Not a random variable of the object: state, or one of another, as a static one of
+            // another class.
+            if (classify(symbol, false) == Property::Other) {
+                refuse(E(409), e, "a rand variable of another object in a constraint is not supported");
             }
-            refuse(E(409), e, "a rand variable of another object in a constraint is not supported");
+            check_resizable(symbol, e); // an array of handles
+            return;
         }
         check_random_property(it->second, e);
         if (props_[it->second].sym->getType().getCanonicalType().isUnpackedArray()) {
@@ -729,7 +748,7 @@ private:
     }
 
     // The random variables of `prop`, which `e` names, may be in a model: not randc, not
-    // static, and not of a dynamic array or queue.
+    // static, and not of a dynamic array or queue (check_resizable).
     void check_random_property(uint32_t prop, const Expression& e) {
         const Lowerer::RandProp& p = props_[prop];
         if (p.cyclic) {
@@ -869,9 +888,7 @@ private:
           [&](auto& v, const slang::ast::MemberAccessExpression& n) {
               if (is_own_object(n.value())) {
                   check_own_variable(n, n.member);
-              } else if (const auto* prop = n.member.as_if<slang::ast::ClassPropertySymbol>();
-                         prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
-                         !prop->getType().isClass()) {
+              } else if (classify(n.member, false) == Property::Other) {
                   refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
               }
               v.visitDefault(n);
