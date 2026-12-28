@@ -49,11 +49,23 @@ void Lowerer::emit_fixed_place_into_dynarr(ir::Place     dst,
     const ir::Type st  = std::get<ir::Type>(module_.pool.get(src_ty));
     const ir::Type dt  = std::get<ir::Type>(module_.pool.get(dst_ty));
     const ir::Ref  i32 = make_int_type(32, false);
-    for (uint32_t k = 0; k < n; ++k) {
-        const ir::Place dst_el = b.elem_select(dst, b.constant(module_.pool.put_int(i32, k), l), dst_ty, l);
-        const ir::Place src_el = b.elem_select(src_lv, elem_coord_const(st, k, b, l), src_ty, l);
-        emit_agg_copy(dst_el, src_el, dt.element, b, l);
+    // Element by element in the code for a few, and in a loop for more: the code of the first
+    // grows with the array.
+    constexpr uint32_t kUnrolled = 8;
+    const auto         copy      = [&](ir::Index at, ir::Index from) {
+        emit_agg_copy(b.elem_select(dst, at, dst_ty, l), b.elem_select(src_lv, from, src_ty, l), dt.element, b, l);
+    };
+    if (n <= kUnrolled) {
+        for (uint32_t k = 0; k < n; ++k) {
+            copy(b.constant(module_.pool.put_int(i32, k), l), elem_coord_const(st, k, b, l));
+        }
+        return;
     }
+    const DeclIndexMap map{ .first = st.left, .step = st.left <= st.right ? 1 : -1 };
+    emit_count_loop(int_const(n, 64, b, l), b, l, [&](ir::Index k) {
+        const ir::Index at = b.convert(k, i32, false, l);
+        copy(at, decl_index_at(map, at, i32, b, l));
+    });
 }
 
 // `dst = src` for a dynamic array or queue `dst` of type `dst_ty` and a fixed-size array
