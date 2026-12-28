@@ -206,7 +206,7 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
         // resolves ANY queue rvalue shape (a variable, a slice, a
         // concatenation) to a handle lvalue, matching the plain-dynarr
         // fallback below.
-        b.container_copy(dst, materialize_queue_rvalue(rhs, b), l);
+        store_queue_rvalue(dst, rhs, b, l);
         return;
     }
     if (is_unpacked_array(rhs)) {
@@ -959,6 +959,28 @@ ir::Operand Lowerer::capture_assoc_key(ir::Operand key, ir::Ref assoc_ty, hir::B
     return copy;
 }
 
+namespace {
+
+// Whether `e`, stripped of implicit conversions, names a queue that is stored somewhere: a
+// variable, or an element or member of one, a nested queue or a class property included.
+bool is_stored_queue(const Expression& e) {
+    return e.kind == ExpressionKind::NamedValue || e.kind == ExpressionKind::HierarchicalValue ||
+           e.kind == ExpressionKind::ElementSelect || e.kind == ExpressionKind::MemberAccess;
+}
+
+} // namespace
+
+// Assigns to `dst` the queue that materialize_queue_rvalue gives for `rhs`: a stored queue is
+// copied, and a result or a temporary, which has no further use, is moved.
+void Lowerer::store_queue_rvalue(ir::Place dst, const Expression& rhs, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Place from = materialize_queue_rvalue(rhs, b);
+    if (is_stored_queue(unwrap_conversion(rhs))) {
+        b.container_copy(dst, from, l);
+    } else {
+        b.container_move(dst, from, l);
+    }
+}
+
 // Materialize a queue-typed rvalue into a handle place. A plain queue
 // variable / queue-returning call already has a handle place and is returned
 // as-is (no copy). A non-lvalue queue value — an assignment pattern '{...}, a
@@ -969,12 +991,7 @@ ir::Operand Lowerer::capture_assoc_key(ir::Operand key, ir::Ref assoc_ty, hir::B
 ir::Place Lowerer::materialize_queue_rvalue(const Expression& expr, hir::Builder& b) {
     const Expression&   e = unwrap_conversion(expr);
     const ir::SourceLoc l = loc(e);
-    if (e.kind == ExpressionKind::NamedValue || e.kind == ExpressionKind::HierarchicalValue ||
-        e.kind == ExpressionKind::Call ||
-        // A queue that IS an element or a member of something -- a nested queue
-        // element, a struct member, a class property -- already has a handle
-        // lvalue, so it needs no temp either.
-        e.kind == ExpressionKind::ElementSelect || e.kind == ExpressionKind::MemberAccess) {
+    if (is_stored_queue(e) || e.kind == ExpressionKind::Call) {
         return lower_lvalue(e, b, Access::Read);
     }
     // The temp holds the expression's whole value, so its type is unbounded even where
@@ -1259,7 +1276,7 @@ void Lowerer::emit_queue_store(ir::Place         dst,
         store_regrouped(dst, qty, *cast, b, l);
         return;
     }
-    b.container_copy(dst, materialize_queue_rvalue(rhs_expr, b), l);
+    store_queue_rvalue(dst, rhs_expr, b, l);
 }
 
 // Whole-associative-array assignment (LRM 7.9): `a = other` deep-copies the

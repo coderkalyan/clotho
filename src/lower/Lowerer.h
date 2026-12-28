@@ -5471,6 +5471,8 @@ private:
 
     ir::Place materialize_queue_rvalue(const Expression& expr, hir::Builder& b);
 
+    void store_queue_rvalue(ir::Place dst, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
+
     static bool is_array_concat(const Expression& expr);
 
     static bool splices_elements(const Expression& item, const slang::ast::Type& element);

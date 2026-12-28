@@ -1919,7 +1919,11 @@ ir::Operand Lowerer::lower_blocking_intra(const AssignmentExpression& a, hir::Bu
             emit_indexed_slice_copy(lhs.as<RangeSelectExpression>(), from.value, /*into_slice=*/true, b, l);
         } else {
             const ir::Place dst = lower_lvalue(lhs, b, Access::Write);
-            b.assign(dst, b.load(from.value, l), l);
+            if (storage_class(lower_type(*lhs.type)) == StorageClass::Container) {
+                b.container_move(dst, from.value, l);
+            } else {
+                b.assign(dst, b.load(from.value, l), l);
+            }
         }
     });
     // No expression holds an assignment with a timing control, so nothing reads its value.
