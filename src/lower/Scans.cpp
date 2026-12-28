@@ -1,5 +1,6 @@
 // AST pre-scans and helpers that run before or beside the Lowerer.
 
+#include "lower/ForEachTarget.h"
 #include "lower/Lowerer.h"
 
 #include <slang/syntax/SyntaxVisitor.h>
@@ -360,39 +361,40 @@ static const slang::ast::Symbol* storage_member(const slang::ast::Symbol& m) {
 static void note_vif_writes(const Expression&                                        lhs,
                             const CalleeScope&                                       scope,
                             ankerl::unordered_dense::set<const slang::ast::Symbol*>& out) {
-    switch (lhs.kind) {
-        case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue:
-            if (const std::optional<VifRead> place = scope.bare_member(lhs.as<ValueExpressionBase>().symbol)) {
-                out.insert(storage_member(*place->member));
+    const auto note = [&](const Expression& place) {
+        for (const Expression* next = &place; next != nullptr;) {
+            const Expression& at = *std::exchange(next, nullptr);
+            switch (at.kind) {
+                case ExpressionKind::NamedValue:
+                case ExpressionKind::HierarchicalValue:
+                    if (const std::optional<VifRead> member = scope.bare_member(at.as<ValueExpressionBase>().symbol)) {
+                        out.insert(storage_member(*member->member));
+                    }
+                    break;
+                case ExpressionKind::MemberAccess: {
+                    const auto& ma = at.as<MemberAccessExpression>();
+                    if (ma.value().type->getCanonicalType().isVirtualInterface()) {
+                        out.insert(storage_member(ma.member));
+                    } else {
+                        next = &ma.value();
+                    }
+                    break;
+                }
+                case ExpressionKind::ElementSelect:
+                    next = &at.as<ElementSelectExpression>().value();
+                    break;
+                case ExpressionKind::RangeSelect:
+                    next = &at.as<RangeSelectExpression>().value();
+                    break;
+                case ExpressionKind::Conversion:
+                    next = &at.as<ConversionExpression>().operand();
+                    break;
+                default:
+                    break;
             }
-            break;
-        case ExpressionKind::MemberAccess: {
-            const auto& ma = lhs.as<MemberAccessExpression>();
-            if (ma.value().type->getCanonicalType().isVirtualInterface()) {
-                out.insert(storage_member(ma.member));
-            } else {
-                note_vif_writes(ma.value(), scope, out);
-            }
-            break;
         }
-        case ExpressionKind::ElementSelect:
-            note_vif_writes(lhs.as<ElementSelectExpression>().value(), scope, out);
-            break;
-        case ExpressionKind::RangeSelect:
-            note_vif_writes(lhs.as<RangeSelectExpression>().value(), scope, out);
-            break;
-        case ExpressionKind::Concatenation:
-            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                note_vif_writes(*op, scope, out);
-            }
-            break;
-        case ExpressionKind::Conversion:
-            note_vif_writes(lhs.as<ConversionExpression>().operand(), scope, out);
-            break;
-        default:
-            break;
-    }
+    };
+    for_each_target(lhs, note, [](const Expression&) {});
 }
 
 // LRM 9.2.2.2.1 b) leaves out what the block or a function it calls also writes. Which
@@ -1506,82 +1508,58 @@ static bool roots_at_class_prop(const Expression& e) {
 // selector expression on it (an index or a non-constant part-select bound) is
 // a read and is descended into.
 void SensitivityCollector::record_write(const Expression& lhs) {
-    switch (lhs.kind) {
-        case ExpressionKind::NamedValue:
-        case ExpressionKind::HierarchicalValue: {
-            const ValueSymbol& sym = lhs.as<ValueExpressionBase>().symbol;
-            if (const std::optional<VifRead> write = scope.bare_member(sym)) {
-                written_bare.push_back(*write);
+    const auto write = [&](const Expression& place) {
+        for (const Expression* next = &place; next != nullptr;) {
+            const Expression& at = *std::exchange(next, nullptr);
+            switch (at.kind) {
+                case ExpressionKind::NamedValue:
+                case ExpressionKind::HierarchicalValue: {
+                    const ValueSymbol& sym = at.as<ValueExpressionBase>().symbol;
+                    if (const std::optional<VifRead> member = scope.bare_member(sym)) {
+                        written_bare.push_back(*member);
+                    }
+                    mark_written(sym);
+                    break;
+                }
+                case ExpressionKind::ElementSelect:
+                    next = &at.as<ElementSelectExpression>().value();
+                    break;
+                case ExpressionKind::RangeSelect:
+                    next = &at.as<RangeSelectExpression>().value();
+                    break;
+                case ExpressionKind::Conversion:
+                    next = &at.as<ConversionExpression>().operand();
+                    break;
+                case ExpressionKind::MemberAccess: {
+                    // The member written is not read; the handle it goes through is.
+                    const auto& ma = at.as<MemberAccessExpression>();
+                    written_members.insert(&ma.member);
+                    if (ma.value().type->getCanonicalType().isVirtualInterface() ||
+                        instance_class_prop(ma) != nullptr) {
+                        read_object(ma.value());
+                        break;
+                    }
+                    // A member of a variable or class property (`s.f = ...`, `obj.s.f = ...`)
+                    // is a write of it, which the statement does not read (LRM 9.4.2.2); the
+                    // handle it goes through is. An `always_comb` that reads another member of
+                    // the variable waits for it.
+                    if (ma.member.kind == SymbolKind::Field &&
+                        (mode == SensitivityMode::ImplicitEvent || roots_at_class_prop(ma.value()))) {
+                        next = &ma.value();
+                        break;
+                    }
+                    at.visit(*this);
+                    break;
+                }
+                default:
+                    // An unrecognized lvalue shape: descend conservatively so any
+                    // reads inside it are still picked up.
+                    at.visit(*this);
+                    break;
             }
-            mark_written(sym);
-            break;
         }
-        case ExpressionKind::ElementSelect: {
-            const ElementSelectExpression& es = lhs.as<ElementSelectExpression>();
-            record_write(es.value());
-            es.selector().visit(*this);
-            break;
-        }
-        case ExpressionKind::RangeSelect: {
-            const RangeSelectExpression& rs = lhs.as<RangeSelectExpression>();
-            record_write(rs.value());
-            rs.left().visit(*this);
-            rs.right().visit(*this);
-            break;
-        }
-        case ExpressionKind::Concatenation:
-            for (const Expression* op : lhs.as<ConcatenationExpression>().operands()) {
-                record_write(*op);
-            }
-            break;
-        case ExpressionKind::Streaming:
-            for (const auto& stream : lhs.as<StreamingConcatenationExpression>().streams()) {
-                // A `with` range is a select of the operand it follows.
-                record_write(stream.withExpr != nullptr ? *stream.withExpr : *stream.operand);
-            }
-            break;
-        case ExpressionKind::SimpleAssignmentPattern:
-        case ExpressionKind::StructuredAssignmentPattern:
-        case ExpressionKind::ReplicatedAssignmentPattern: {
-            // `'{a, b} = rhs` (LRM 10.9): each pattern member is a write
-            // target, same shape as a concatenation lvalue. Keyed/replicated
-            // are illegal as an lvalue (rejected at lowering) but are walked
-            // the same way here — sensitivity analysis is best-effort ahead
-            // of that guard.
-            const auto& pat = static_cast<const slang::ast::AssignmentPatternExpressionBase&>(lhs);
-            for (const Expression* op : pat.elements()) {
-                record_write(*op);
-            }
-            break;
-        }
-        case ExpressionKind::MemberAccess: {
-            // The member written is not read; the handle it goes through is.
-            const auto& ma = lhs.as<MemberAccessExpression>();
-            written_members.insert(&ma.member);
-            if (ma.value().type->getCanonicalType().isVirtualInterface() || instance_class_prop(ma) != nullptr) {
-                read_object(ma.value());
-                break;
-            }
-            // A member of a variable or class property (`s.f = ...`, `obj.s.f = ...`) is a write
-            // of it, which the statement does not read (LRM 9.4.2.2); the handle it goes through
-            // is. An `always_comb` that reads another member of the variable waits for it.
-            if (ma.member.kind == SymbolKind::Field &&
-                (mode == SensitivityMode::ImplicitEvent || roots_at_class_prop(ma.value()))) {
-                record_write(ma.value());
-                break;
-            }
-            lhs.visit(*this);
-            break;
-        }
-        case ExpressionKind::Conversion:
-            record_write(lhs.as<ConversionExpression>().operand());
-            break;
-        default:
-            // An unrecognized lvalue shape: descend conservatively so any
-            // reads inside it are still picked up.
-            lhs.visit(*this);
-            break;
-    }
+    };
+    for_each_target(lhs, write, [&](const Expression& read) { read.visit(*this); });
 }
 
 // A variable named by itself. In a function of an interface called through a handle it

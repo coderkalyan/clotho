@@ -1596,6 +1596,10 @@ public:
     // and does not read its value (LRM 20.6.2, 20.7).
     static bool is_query_sysfn(std::string_view name);
 
+    // The variable or net at the root of a chain of selects and members, or null when `e`
+    // has no single named root.
+    static const ValueSymbol* lvalue_root(const Expression& e);
+
     // `tick_fs` is the femtoseconds-per-wheel-tick (design-wide smallest time
     // unit), or 0 when no design unit set a timescale (unitless ticks).
     // `sources` shows the file names the simulation's banners print.
@@ -2728,7 +2732,6 @@ private:
 
     void force_net_resolved(ir::Signal net);
 
-    static const ValueSymbol* lvalue_root(const Expression& e);
 
     static bool is_elaboration_constant(const ValueSymbol& s);
 
@@ -3076,16 +3079,21 @@ private:
     // A target of one force or procedural `assign` statement, with what says whether the
     // statement still holds it.
     struct Override {
+        struct Variable {
+            ir::Signal signal{};
+            ir::Signal state{}; // of the statement's layer, force or `assign`
+            // For `assign`, the force state, which overrides it while it is not 0 (LRM 10.6.2).
+            std::optional<ir::Signal> above{};
+        };
+        struct Net {
+            uint32_t net  = 0; // handle
+            uint32_t site = 0; // the statement's index in ForcedNet::sites
+        };
+
         OverrideTarget target;
-        // The statement's id: in `state` for a variable, in the owners of its bits for a net.
-        uint32_t id = 0;
-        // A variable: its signal and the state of the statement's layer, force or `assign`.
-        ir::Signal variable{};
-        ir::Signal state{};
-        // For `assign`, the force state, which overrides it while it is not 0 (LRM 10.6.2).
-        std::optional<ir::Signal> above{};
-        // A net: its handle and the index of the statement's site in ForcedNet::sites.
-        std::optional<std::pair<uint32_t, uint32_t>> net{};
+        // The statement's id: in Variable::state, or in the owners of a net's bits.
+        uint32_t                    id = 0;
+        std::variant<Variable, Net> where;
     };
 
     static std::vector<OverrideTarget> override_targets(const Expression& lhs);
@@ -5552,8 +5560,8 @@ private:
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
 
-    // Whether a `force` statement names a variable that `target` writes.
-    bool writes_force_target(const AssignTarget& target);
+    // Whether a `force` statement names a variable that the target `lhs` writes.
+    bool writes_force_target(const Expression& lhs);
 
     // The bits of `value` from `at` that an operand of type `type` of a concatenation takes.
     ir::Index operand_bits(ir::Index               value,

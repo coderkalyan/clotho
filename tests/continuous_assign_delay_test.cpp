@@ -172,6 +172,25 @@ endmodule
 )") == "xx x\n12 5\n");
 }
 
+// The same for an unpacked array net, from a pattern and from a variable.
+TEST_CASE("inertial CA delay: an unpacked array net declaration assignment") {
+    CHECK(run_capture_finish(R"(
+module m;
+  logic [3:0] src [2] = '{4'h5, 4'h6};
+  wire [3:0] #5 p [2] = '{4'h1, 4'h2};
+  wire [3:0] #5 q [2] = src;
+  initial begin
+    #1 $display("%p %p", p, q);
+    #5 $display("%p %p", p, q);
+    src[1] = 4'h7;
+    #3 $display("%p", q);
+    #3 $display("%p", q);
+    $finish;
+  end
+endmodule
+)") == "'{x, x} '{x, x}\n'{1, 2} '{5, 6}\n'{5, 6}\n'{5, 7}\n");
+}
+
 // Each instance has its own delay and its own pending value.
 TEST_CASE("inertial CA delay: a concatenation and an array target in two instances") {
     CHECK(run_capture_finish(R"(
