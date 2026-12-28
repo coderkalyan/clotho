@@ -196,7 +196,15 @@ TEST_CASE("stream reversal code shapes: bitreverse, bswap, and terms for other s
     const std::string odd = emit_raw("module m(input bit [23:0] a, output bit [23:0] y); assign y = {<<8 {a}}; endmodule");
     CHECK(odd.find("@llvm.bswap.i32") != std::string::npos);
     CHECK(odd.find("lshr i32") != std::string::npos);
-    // Any other size: no intrinsic, one shift and mask per block.
+    // Many blocks of 2 to 4 bits: one reversal and a fixup, however many blocks there are. Blocks
+    // of 4 bits in whole bytes start from a byte reversal.
+    const auto wide = [](std::string_view slice) {
+        return emit_raw("module m(input bit [1023:0] a, output bit [1023:0] y); assign y = {<<" + std::string(slice) +
+                        " {a}}; endmodule");
+    };
+    CHECK(wide("2").find("@llvm.bitreverse.i1024") != std::string::npos);
+    CHECK(wide("4").find("@llvm.bswap.i1024") != std::string::npos);
+    // Wider blocks: no intrinsic, one shift and mask per block.
     const std::string gen = emit_raw(src("bit", "16"));
     CHECK(gen.find("@llvm.bswap") == std::string::npos);
     CHECK(gen.find("@llvm.bitreverse") == std::string::npos);
