@@ -1581,7 +1581,7 @@ void Lowerer::emit_unsupported_body_stub(const SubroutineSymbol& sub,
 
 namespace {
 // Formals read on the right-hand side of a `force` or procedural `assign` in `body`,
-// which add_pca_reeval evaluates in a separate continuous process without frame locals.
+// which add_override_reeval evaluates in a separate continuous process without frame locals.
 ankerl::unordered_dense::set<const FormalArgumentSymbol*> pca_rhs_formals(const Statement& body) {
     struct Scan : ASTVisitor<Scan, VisitFlags::AllGood> {
         ankerl::unordered_dense::set<const FormalArgumentSymbol*> out;

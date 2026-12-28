@@ -195,11 +195,18 @@ void Lowerer::write_target(const AssignTarget& target,
     uint32_t    offset = 0;
     for (size_t k = ops.size(); k-- > 0;) {
         const slang::ast::Type& type = *ops[k].expr->type;
-        const ir::Index         bits =
-          offset == 0 ? value : b.binary(hir::Inst::Tag::Srl, value, int_const(offset, 32, b, l), l);
-        write_target(ops[k], b.convert(bits, lower_type(type), type.isSigned(), l), b, l, when);
+        write_target(ops[k], operand_bits(value, offset, type, b, l), b, l, when);
         offset += type.getBitWidth();
     }
+}
+
+ir::Index Lowerer::operand_bits(ir::Index               value,
+                                uint32_t                at,
+                                const slang::ast::Type& type,
+                                hir::Builder&           b,
+                                ir::SourceLoc           l) {
+    const ir::Index bits = at == 0 ? value : b.binary(hir::Inst::Tag::Srl, value, int_const(at, 32, b, l), l);
+    return b.convert(bits, lower_type(type), type.isSigned(), l);
 }
 
 // Assigns the variable `from` of type `type`, as a subroutine's output is (LRM 13.5). A

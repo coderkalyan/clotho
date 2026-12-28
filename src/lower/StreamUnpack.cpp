@@ -717,6 +717,26 @@ void Lowerer::store_stream_range(StreamItem&   item,
     }
 }
 
+std::pair<Lowerer::StreamPart, Lowerer::StreamShape> Lowerer::unpack_source(const Expression& rhs,
+                                                                            hir::Builder&     b,
+                                                                            ir::SourceLoc     l) {
+    if (rhs.kind != ExpressionKind::Streaming) {
+        const StreamShape shape = stream_shape(*rhs.type);
+        return { stream_source_part(rhs, b), shape };
+    }
+    const auto&       nested = rhs.as<StreamingConcatenationExpression>();
+    const StreamShape shape  = stream_shape(nested);
+    StreamPart        source;
+    if (shape.fixed() && shape.bits != 0 && shape.bits <= kMaxInlineStreamBits) {
+        const ir::Ref ty = make_int_type(static_cast<uint32_t>(shape.bits), is_four_state_stream(nested));
+        source.value     = lower_streaming_concat(nested, ty, b, l);
+    } else {
+        source.nested = stream_parts(nested, b, l);
+        source.slice  = static_cast<uint32_t>(nested.getSliceSize());
+    }
+    return { std::move(source), shape };
+}
+
 // `{>>{...}} = rhs` / `{<<S{...}} = rhs`. The source is evaluated, then the targets are bound,
 // all before any target is written.
 void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
@@ -724,22 +744,7 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
                                   hir::Builder&                           b,
                                   ir::SourceLoc                           l,
                                   WriteWhen                               when) {
-    StreamShape given;
-    StreamPart  source;
-    if (rhs_expr.kind == ExpressionKind::Streaming) {
-        const auto& nested = rhs_expr.as<StreamingConcatenationExpression>();
-        given              = stream_shape(nested);
-        if (given.fixed() && given.bits != 0 && given.bits <= kMaxInlineStreamBits) {
-            const ir::Ref ty = make_int_type(static_cast<uint32_t>(given.bits), is_four_state_stream(nested));
-            source.value     = lower_streaming_concat(nested, ty, b, l);
-        } else {
-            source.nested = stream_parts(nested, b, l);
-            source.slice  = static_cast<uint32_t>(nested.getSliceSize());
-        }
-    } else {
-        given  = stream_shape(*rhs_expr.type);
-        source = stream_source_part(rhs_expr, b);
-    }
+    const auto [source, given]    = unpack_source(rhs_expr, b, l);
     std::vector<StreamItem> items = bind_stream_items(sc, b);
     unpack_stream(sc, items, source, given, b, l, when);
 }

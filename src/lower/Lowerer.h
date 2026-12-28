@@ -2933,10 +2933,10 @@ private:
     ankerl::unordered_dense::map<uint32_t, ir::FunctionId> net_resolver_fn_;
 
     ir::FunctionId net_resolver_fn(uint32_t net);
-    // A `force` statement -> (net handle, index into ForcedNet::sites) so the Emit
-    // lowering reuses the site the Classify scan (scan_force_targets) created, or
-    // nullopt when the statement's select has no bit of the net.
-    ankerl::unordered_dense::map<const void*, std::optional<std::pair<uint32_t, uint32_t>>> stmt_force_site_;
+    // A net target of a `force` statement -> (net handle, index into ForcedNet::sites) so the
+    // Emit lowering reuses the site the Classify scan (scan_force_targets) created, or
+    // nullopt when the target's select has no bit of the net.
+    ankerl::unordered_dense::map<const Expression*, std::optional<std::pair<uint32_t, uint32_t>>> target_force_site_;
 
     // The index in `forced.leaves` of the leaf of the net that holds bit `bit`,
     // made at the first force that reaches it.
@@ -2987,13 +2987,50 @@ private:
                           hir::Builder&       b,
                           ir::SourceLoc       l);
 
-    // The process that keeps the right-hand side of the net force `id` in the value
-    // of the bits it still owns.
-    void add_net_force_reeval(const AssignmentExpression& a,
-                              const NetForceLeaf&         leaf,
-                              const NetForceSite&         site,
-                              uint32_t                    id,
-                              ir::SourceLoc               l);
+    // One target of a force, release, assign or deassign: the statement's whole target, or an
+    // operand of a concatenation or streaming concatenation of targets.
+    struct OverrideTarget {
+        const Expression* expr;
+        // For an operand, where its bits begin in the value the statement assigns.
+        std::optional<uint32_t> at{};
+    };
+
+    // A target of one force or procedural `assign` statement, with what says whether the
+    // statement still holds it.
+    struct Override {
+        OverrideTarget target;
+        // The statement's id: in `state` for a variable, in the owners of its bits for a net.
+        uint32_t id = 0;
+        // A variable: its signal and the state of the statement's layer, force or `assign`.
+        ir::Signal variable{};
+        ir::Signal state{};
+        // For `assign`, the force state, which overrides it while it is not 0 (LRM 10.6.2).
+        std::optional<ir::Signal> above{};
+        // A net: its handle and the index of the statement's site in ForcedNet::sites.
+        std::optional<std::pair<uint32_t, uint32_t>> net{};
+    };
+
+    static std::vector<OverrideTarget> override_targets(const Expression& lhs);
+
+    void check_override_kinds(std::span<const OverrideTarget> targets);
+
+    std::optional<Override> bind_force(const OverrideTarget& target);
+
+    Override bind_procedural_assign(const OverrideTarget& target);
+
+    ir::Index override_value(const AssignmentExpression&     a,
+                             std::span<const OverrideTarget> targets,
+                             hir::Builder&                   b,
+                             ir::SourceLoc                   l);
+
+    ir::Index override_bits(ir::Index value, const OverrideTarget& target, hir::Builder& b, ir::SourceLoc l);
+
+    // The process that keeps the right-hand side of a force or procedural `assign` in the
+    // targets the statement still holds.
+    void add_override_reeval(const AssignmentExpression&     a,
+                             std::span<const OverrideTarget> targets,
+                             std::span<const Override>       overrides,
+                             ir::SourceLoc                   l);
 
     const ValueSymbol* force_target(const Expression& lhs, bool* is_net);
 
@@ -3013,7 +3050,7 @@ private:
 
     void register_pca_site(const ProceduralAssignStatement& s);
 
-    void register_net_force_site(const ProceduralAssignStatement& s, const Expression& lhs, const ValueSymbol& root);
+    void register_net_force_site(const Expression& lhs, const ValueSymbol& root);
 
     static const MemberAccessExpression* vif_member_access(const Expression& lhs);
 
@@ -3033,63 +3070,18 @@ private:
 
     void check_force_target_singular(const Expression& lhs, const char* verb);
 
-    // Build a continuous re-eval process that stores `a.right()` into `v` while
-    // `pred_fn(rb)` holds, sensitive to the RHS reads plus `extra` wait events. A store that
-    // applies an override to a variable (`apply` ForceApply or AssignApply) is marked with the
-    // state lvalue `state_lv` names, which `pred_fn` sets (site_is) when it reads the layer's
-    // state.
-    template<typename PredFn>
-    void add_pca_reeval(const AssignmentExpression&     a,
-                        ir::Signal                      v,
-                        ir::SourceLoc                   l,
-                        std::vector<ir::WaitEvent>      extra,
-                        std::optional<ir::OverrideKind> apply,
-                        const std::optional<ir::Place>& state_lv,
-                        PredFn                          pred_fn) {
-        // The re-eval runs as its own continuous process with no frame locals,
-        // so clear fn_ctx_ and expose any mirrored static formals as signals.
-        FnCtx* const                    saved_fn = fn_ctx_;
-        const Restore<FnCtx*>           no_fn(fn_ctx_, nullptr);
-        std::vector<const ValueSymbol*> added_mirrors;
-        struct RestoreMirrors {
-            ankerl::unordered_dense::map<const ValueSymbol*, ir::Signal>& map;
-            std::vector<const ValueSymbol*>&                              added;
-            ~RestoreMirrors() {
-                for (const ValueSymbol* vs : added) {
-                    map.erase(vs);
-                }
-            }
-        } restore_mirrors{ sigmap_, added_mirrors };
-        if (saved_fn != nullptr) {
-            for (const auto& [fa, sig] : saved_fn->formal_mirrors) {
-                if (sigmap_.try_emplace(fa, sig).second) {
-                    added_mirrors.push_back(fa);
-                }
-            }
-        }
-        hir::Builder    rb(module_, this);
-        const ir::Index pred = pred_fn(rb);
-        rb.open_region();
-        const ir::Place dst   = rb.signal(v, l);
-        const ir::Index rhs   = lower_expr(a.right(), rb);
-        const ir::Index store = rb.assign(dst, rhs, l);
-        if (apply) {
-            rb.mark_override(store, *apply, state_lv);
-        }
-        const ir::ExtraSlice then_r = rb.close_region();
-        rb.open_region();
-        const ir::ExtraSlice else_r = rb.close_region();
-        rb.cond(pred, then_r, else_r, l);
-        std::vector<ir::WaitEvent> ev = continuous_events(a.right());
-        ev.insert(ev.end(), extra.begin(), extra.end());
-        add_continuous_process(std::move(ev), l, rb);
-    }
-
     void lower_proc_assign(const ProceduralAssignStatement& s, hir::Builder& b);
 
     void lower_proc_deassign(const ProceduralDeassignStatement& s, hir::Builder& b);
 
-    void release_net(const Expression& lv, const ValueSymbol& root, hir::Builder& b, ir::SourceLoc l);
+    void release_variable(const Expression& lv, bool release, hir::Builder& b, ir::SourceLoc l);
+
+    // Frees the bits of the net that `lv` refers to. Gives the net when it has to be
+    // resolved again.
+    std::optional<uint32_t> release_net(const Expression&  lv,
+                                        const ValueSymbol& root,
+                                        hir::Builder&      b,
+                                        ir::SourceLoc      l);
 
     void lower_net_initializer(const NetSymbol& ns);
 
@@ -5496,6 +5488,13 @@ private:
 
     ir::Index read_target(const AssignTarget& target, hir::Builder& b, ir::SourceLoc l);
 
+    // The bits of `value` from `at` that an operand of type `type` of a concatenation takes.
+    ir::Index operand_bits(ir::Index               value,
+                           uint32_t                at,
+                           const slang::ast::Type& type,
+                           hir::Builder&           b,
+                           ir::SourceLoc           l);
+
     void write_target(const AssignTarget& target,
                       ir::Index           value,
                       hir::Builder&       b,
@@ -5979,6 +5978,9 @@ private:
                             hir::Builder&               b,
                             ir::SourceLoc               l,
                             WriteWhen                   when);
+
+    // The source of an assignment to a streaming concatenation, evaluated, and its shape.
+    std::pair<StreamPart, StreamShape> unpack_source(const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
 
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,
