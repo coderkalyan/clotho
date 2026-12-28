@@ -197,8 +197,8 @@ milestones its shapes fall in:
     `rtranif0`, `rtranif1`; conduction is a net merge.
 - [~] **Driver on part of a net** (6.6, 10.3.3, 28.16; M2) — a driver stores a whole net; none
   is split into per-net or per-bit stores.
-  - [ ] **Concatenation-operand driver of a multiply-driven net** (6.6) — needs a split into
-    per-net stores.
+  - [ ] **Concatenation or assignment-pattern operand driver of a multiply-driven net** (6.6,
+    10.9) — needs a split into per-net stores.
   - [ ] **Delayed gate with a bit-addressed output on a single-driver net** (28.16).
   - [ ] **Concatenation or part-select gate output terminal**.
 - [~] **Unpacked-array and unpacked-struct nets** (6.6, 28.16; M2) — resolution folds packed

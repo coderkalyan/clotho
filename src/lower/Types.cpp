@@ -1227,9 +1227,6 @@ bool Lowerer::needs_port_coercion(const PortConnection& pc, const PortSymbol& p)
         return false;
     }
     const Expression& out = e.as<AssignmentExpression>().left();
-    if (as_assignment_pattern(out) != nullptr) {
-        return false;
-    }
     bool shared = false;
     for_each_target(
       out, [&](const Expression& place) { shared = shared || other_driver_of(place); }, [](const Expression&) {});
