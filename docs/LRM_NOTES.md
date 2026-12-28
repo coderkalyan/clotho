@@ -4814,19 +4814,20 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`. Tests: `tests/lrm/co
   instances". Inferred.
 - `A::s.constraint_mode(0)` on a static block is legal and sets its one mode, with no object
   (8.23 class scope "to all static elements", "constraints"; 8.9, 8.10; A.8.2, A.8.4). Against it,
-  18.9 gives only `object[.constraint_identifier]`. Inferred. On a non-static block the scoped form
-  has no object, and slang refuses it.
+  18.9 gives only `object[.constraint_identifier]`. Inferred. On a non-static block, `A::n.constraint_mode(0)`
+  in a non-static method of the class hierarchy is legal and acts on `this` when the object has that block
+  (see the super rule above); outside the class it is an error, as no object is given (constraint-blocks.final.md,
+  Q6). Clotho accepts the in-class form and refuses the outside one.
 - A static block named through a handle is the block that the handle's object has under that name,
   as for a non-static block (18.5.2): `a.s.constraint_mode(0)` with `A a = d;` turns off `D::s`.
   The mode is one for the class, so the call affects every object that uses the selected block
   (18.5.10). Against it, 18.5.10 "that particular class" can be read as the class of the handle.
 - `super.s.constraint_mode(0)` names the base block `A::s`, for every object that has it, and not
-  the object's own block (8.15, 18.5.10). For a non-static block, `super.c` in a method of a class that
-  replaces `c` is illegal (E0419): the base block is not in the object (18.5.2, 8.15). Inferred. The two
-  first LRM reports differed on it: one left it open, the other had the call act on the derived block.
-  Against it: no clause states this error, and the object does have a constraint named `c` that the
-  call could act on. In a method of a class that does not replace `c`, `super.c` acts on the object's
-  block under that name.
+  the object's own block (8.15, 18.5.10). Non-static `super.c` and `A::c` name that class's block, legal only if
+  the object has it; a plain `c` is the object's block (8.15, 8.23, 18.5.2). Inferred; the LRM judges' first
+  reports differed. Pure, or replaced between the method's class and the named class: E0420. Replaced only
+  below the method's class: a FATAL run-time stop, no mode change. Against the stop: no clause states it, and
+  a B method that works on every B object fails once someone derives C and replaces `c`.
 - A static block named through a null handle is an error, for the set and the query form, as a
   null handle is in any other use (8.4). The run ends with "dereference of a null class handle".
   Against it, 18.9 does not state the error.

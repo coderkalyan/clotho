@@ -807,10 +807,10 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     RngReceiverScan rng_scan;
     rng_scan.out = &rng_classes;
     root.visit(rng_scan);
-    // A super.c call that a replacing class makes is illegal (LRM 8.15, 18.5.2), so the design is refused
-    // before anything lowers. Only a design that calls constraint_mode can make one.
+    // A `super` or class-scope constraint_mode call the design makes illegal (LRM 8.15, 8.23, 18.5.2) refuses the
+    // design before anything lowers. Only a design that calls constraint_mode can make one.
     if (rng_classes.constraint_modes) {
-        if (std::optional<LowerError> bad = first_replaced_base_block(root)) {
+        if (std::optional<LowerError> bad = check_super_block_calls(root, rng_classes)) {
             result.diagnostics.push_back(bad->diagnostic());
             return result;
         }

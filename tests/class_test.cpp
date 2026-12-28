@@ -463,6 +463,36 @@ TEST_CASE("null handle dereference is a located fatal, not a segfault") {
     CHECK(run.err.find("  |         ^\n") != std::string::npos);
 }
 
+// `super.c` in a method of B names A's block, which B does not replace: legal on a B object. On a C object, which
+// replaces c below B, the object has no such block, so the call stops the run (LRM 8.15, 8.23, 18.5.2). Plain `c`
+// is the object's own block and stays legal.
+TEST_CASE("constraint_mode through super stops the run when a subclass of the method's class replaces the block") {
+    constexpr std::string_view src = "module m;\n"
+                                     "    class A; rand int x; constraint c { x == 1; } endclass\n"
+                                     "    class B extends A;\n"
+                                     "        function void f(); super.c.constraint_mode(0); endfunction\n"
+                                     "        function int q(); return super.c.constraint_mode(); endfunction\n"
+                                     "        function void h(); c.constraint_mode(0); endfunction\n"
+                                     "    endclass\n"
+                                     "    class C extends B; constraint c { x == 2; } endclass\n"
+                                     "    B b; C o;\n"
+                                     "    initial begin\n"
+                                     "        b = new; b.f(); $display(\"B %0d\", b.q());\n"
+                                     "        o = new; o.h(); $display(\"C %0d\", o.c.constraint_mode());\n"
+                                     "        o.f();\n"
+                                     "        $display(\"unreached\");\n"
+                                     "    end\n"
+                                     "endmodule\n";
+
+    const test::DesignRun run = test::run_design_captured(src);
+
+    CHECK(run.out == "B 0\nC 0\n");
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.err.find("FATAL: ") != std::string::npos);
+    CHECK(run.err.find("constraint_mode() through super or a class scope names a constraint that the object's class "
+                       "replaces") != std::string::npos);
+}
+
 // A method called on a null handle passes null as `this`, so the guard fires at
 // the first property the body touches -- inside the callee, where the source
 // spells no handle at all. The report then points at the property reference.

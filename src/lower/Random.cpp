@@ -2997,11 +2997,18 @@ bool receiver_by_declaration(const CallExpression& call) {
     return receiver != nullptr && slang::ast::namesClassVersion(*receiver);
 }
 
-// Whether the receiver of a call is written `super.name` (LRM 8.15). `this.super.name` is the same.
-bool receiver_is_super(const CallExpression& call) {
+// Whether the receiver of a call is written through `super` or a class scope (`super.c`, `A::c`; LRM 8.15,
+// 8.23). `local::` is a scope of a `randomize() with`, not a class.
+bool receiver_is_class_scope(const CallExpression& call) {
     const auto* member   = callee_scoped_name(call);
     const auto* receiver = member != nullptr ? member->left->as_if<slang::syntax::ScopedNameSyntax>() : nullptr;
-    if (receiver == nullptr || receiver->separator.kind != slang::parsing::TokenKind::Dot) {
+    if (receiver == nullptr) {
+        return false;
+    }
+    if (receiver->separator.kind == slang::parsing::TokenKind::DoubleColon) {
+        return receiver->left->kind != slang::syntax::SyntaxKind::LocalScope;
+    }
+    if (receiver->separator.kind != slang::parsing::TokenKind::Dot) {
         return false;
     }
     const slang::syntax::SyntaxNode* qualifier = receiver->left;
@@ -3011,60 +3018,149 @@ bool receiver_is_super(const CallExpression& call) {
     return qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::SuperHandle;
 }
 
-// Whether `call`, written `super.c.constraint_mode(...)` in a method of `method_class`, names a block that
-// `method_class` replaces. `super.c` names the base's block (LRM 8.15); a class that declares its own block
-// of that name has replaced it, and the object does not keep the replaced block (LRM 18.5.2). Static blocks
-// are not checked. A pure base block is not checked: no LRM ruling covers it yet.
-bool replaces_base_block(const CallExpression& call, const slang::ast::Scope& method_class) {
-    const ConstraintBlockSymbol* block = named_block(call);
-    if (block == nullptr || block->flags.has(ConstraintBlockFlags::Static) ||
-        block->flags.has(ConstraintBlockFlags::Pure) || !receiver_is_super(call)) {
-        return false;
-    }
-    // Scope::find also returns the members the class inherits (as transparent members), so the block must
-    // be declared in the class itself.
-    const slang::ast::Symbol* own = method_class.find(block->name);
-    return own != nullptr && own->as_if<ConstraintBlockSymbol>() != nullptr && own->getParentScope() == &method_class;
+// The base class of `k`, or null.
+const slang::ast::ClassType* base_class_or_null(const slang::ast::ClassType& k) {
+    const slang::ast::Type* base = k.getBaseClass();
+    return base != nullptr ? &base->getCanonicalType().as<slang::ast::ClassType>() : nullptr;
 }
 
-// The calls of replaces_base_block, in any method of the design, used or not: a method that nothing calls
-// is lowered nowhere, and the call is illegal all the same.
-struct ReplacedBaseScan : slang::ast::ASTVisitor<ReplacedBaseScan, VisitFlags::AllGood> {
-    const slang::ast::Scope* method_class = nullptr;
-    const CallExpression*    found        = nullptr;
+// The nearest class from `from` up its base chain that declares a block named `name`, or null. Scope::find
+// also returns the members a class inherits (as transparent members), so the block must be the class's own.
+const slang::ast::ClassType* declaring_class(const slang::ast::ClassType& from, std::string_view name) {
+    for (const slang::ast::ClassType* k = &from; k != nullptr; k = base_class_or_null(*k)) {
+        const slang::ast::Symbol* own = k->find(name);
+        if (own != nullptr && own->as_if<ConstraintBlockSymbol>() != nullptr && own->getParentScope() == k) {
+            return k;
+        }
+    }
+    return nullptr;
+}
+
+// Whether `sub` is `base` or a class derived from it.
+bool derives_from(const slang::ast::ClassType& sub, const slang::ast::ClassType& base) {
+    for (const slang::ast::ClassType* k = &sub; k != nullptr; k = base_class_or_null(*k)) {
+        if (k == &base) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A constraint block declared in a class, by name (ScopeBlockScan).
+struct BlockDecl {
+    std::string_view             name;
+    const slang::ast::ClassType* owner;
+};
+
+// Every `super` and class-scope constraint_mode call of the design, used or not: a method that nothing calls is
+// lowered nowhere, and the call is illegal all the same. A non-static call is illegal (E0420) when the block it
+// names is pure, or when the nearest declaration of the name from the method's class is not the block's own class
+// (LRM 8.15, 8.23, 18.5.2). A legal call is a use: the classes below its method's class that declare the name
+// replace it for their objects (RngClasses::replaced_below).
+struct ScopeBlockScan : slang::ast::ASTVisitor<ScopeBlockScan, VisitFlags::AllGood> {
+    struct Use {
+        const CallExpression*        call;
+        const slang::ast::ClassType* method;
+        std::string_view             name;
+    };
+
+    const slang::ast::ClassType* method_class = nullptr;
+    std::optional<LowerError>    error;
+    std::vector<Use>             uses;
+    std::vector<BlockDecl>       decls;
 
     void handle(const SubroutineSymbol& sub) {
-        const slang::ast::Scope* outer  = method_class;
-        const slang::ast::Scope* parent = sub.getParentScope();
-        method_class =
-          parent != nullptr && parent->asSymbol().kind == slang::ast::SymbolKind::ClassType ? parent : nullptr;
+        const slang::ast::ClassType* outer  = method_class;
+        const slang::ast::Scope*     parent = sub.getParentScope();
+        method_class = parent != nullptr && parent->asSymbol().kind == slang::ast::SymbolKind::ClassType
+                         ? &parent->asSymbol().as<slang::ast::ClassType>()
+                         : nullptr;
         visitDefault(sub);
         method_class = outer;
     }
 
+    void handle(const ConstraintBlockSymbol& cb) {
+        const slang::ast::Scope* parent = cb.getParentScope();
+        if (parent != nullptr && parent->asSymbol().kind == slang::ast::SymbolKind::ClassType) {
+            decls.push_back({ cb.name, &parent->asSymbol().as<slang::ast::ClassType>() });
+        }
+        visitDefault(cb);
+    }
+
     void handle(const CallExpression& call) {
-        if (found == nullptr && method_class != nullptr && call.getSubroutineName() == "constraint_mode" &&
-            replaces_base_block(call, *method_class)) {
-            found = &call;
+        if (!error && method_class != nullptr && call.getSubroutineName() == "constraint_mode") {
+            classify(call);
         }
         visitDefault(call);
     }
+
+    void classify(const CallExpression& call) {
+        const ConstraintBlockSymbol* block = named_block(call);
+        if (block == nullptr || block->flags.has(ConstraintBlockFlags::Static) || !receiver_is_class_scope(call)) {
+            return;
+        }
+        const auto&                  owner   = block->getParentScope()->asSymbol().as<slang::ast::ClassType>();
+        const slang::ast::ClassType* nearest = declaring_class(*method_class, block->name);
+        if (block->flags.has(ConstraintBlockFlags::Pure) || (nearest != nullptr && nearest != &owner)) {
+            const std::string name(block->name);
+            error = LowerError(
+              ErrorReason::Illegal,
+              E(420),
+              "constraint_mode() through super or a class scope names a constraint " + name +
+                " that the object does not have: the base class's " + name +
+                " is pure, or a class between the method's class and that base replaces it (LRM 8.15, 8.23, 18.5.2); "
+                "write this." +
+                name + ".constraint_mode() to act on the object's " + name,
+              to_source_span(call.sourceRange));
+            return;
+        }
+        uses.push_back({ &call, method_class, block->name });
+    }
 };
 
-std::optional<LowerError> first_replaced_base_block(const slang::ast::RootSymbol& root) {
-    ReplacedBaseScan scan;
+std::optional<LowerError> check_super_block_calls(const slang::ast::RootSymbol& root, RngClasses& out) {
+    ScopeBlockScan scan;
     root.visit(scan);
-    if (scan.found == nullptr) {
-        return std::nullopt;
+    if (scan.error) {
+        return std::move(scan.error);
     }
-    const std::string name(named_block(*scan.found)->name);
-    return LowerError(ErrorReason::Illegal,
-                      E(419),
-                      "super." + name + ".constraint_mode() names the base class's constraint " + name +
-                        ", which this class replaces, so the object does not have that constraint (LRM 8.15, 18.5.2); "
-                        "write this." +
-                        name + ".constraint_mode() to act on the object's " + name,
-                      to_source_span(scan.found->sourceRange));
+    for (const ScopeBlockScan::Use& use : scan.uses) {
+        std::vector<const slang::ast::ClassType*> replacers;
+        for (const BlockDecl& decl : scan.decls) {
+            if (decl.name == use.name && decl.owner != use.method && derives_from(*decl.owner, *use.method)) {
+                replacers.push_back(decl.owner);
+            }
+        }
+        if (!replacers.empty()) {
+            out.replaced_below.emplace(use.call, std::move(replacers));
+        }
+    }
+    return std::nullopt;
+}
+
+void Lowerer::emit_replaced_fatal(ir::Index                                        object,
+                                  const std::vector<const slang::ast::ClassType*>& replacers,
+                                  const CallExpression&                            call,
+                                  hir::Builder&                                    b,
+                                  ir::SourceLoc                                    l) {
+    ir::Index hit = b.class_is_a(object, lower_class_type(*replacers.front()), l);
+    for (const slang::ast::ClassType* replacer : std::span(replacers).subspan(1)) {
+        hit = b.binary(hir::Inst::Tag::Bor, hit, b.class_is_a(object, lower_class_type(*replacer), l), l);
+    }
+    b.open_region();
+    const std::string banner = banner_at(call.sourceRange.start());
+    emit_report(b,
+                static_cast<uint32_t>(ir::Severity::Fatal),
+                banner,
+                "constraint_mode() through super or a class scope names a constraint that the object's class replaces "
+                "(LRM 8.15, 8.23, 18.5.2)",
+                {},
+                l);
+    b.finish(banner + "constraint_mode", 1, l);
+    const ir::ExtraSlice then_region = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice else_region = b.close_region();
+    b.cond(hit, then_region, else_region, l, /*unlikely=*/true);
 }
 
 // `obj.c.constraint_mode(on)` and `obj.c.constraint_mode()` (LRM 18.9), with `c` as arguments()[0].
@@ -3114,6 +3210,14 @@ ir::Index Lowerer::lower_constraint_mode_call(const CallExpression& call, hir::B
             return shared();
         }
         std::tie(self, clt) = implicit_this(b, l);
+    }
+    // A class below the method's class replaces the name this call reaches through super or a class scope
+    // (LRM 8.15, 18.5.2): the object has no such block, so the call stops the run. Only a recorded call is checked.
+    if (rng_classes_ != nullptr) {
+        if (const auto replaced = rng_classes_->replaced_below.find(&call);
+            replaced != rng_classes_->replaced_below.end()) {
+            emit_replaced_fatal(self, replaced->second, call, b, l);
+        }
     }
     // The object's class has the name in its chain (constraint_blocks); its position is the same in
     // every class derived from it (LRM 18.5.2). A static block of an enclosing class, named bare, is not
