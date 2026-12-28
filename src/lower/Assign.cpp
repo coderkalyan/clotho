@@ -416,20 +416,33 @@ Lowerer::Fits Lowerer::both_fit(Fits a, Fits c, hir::Builder& b, ir::SourceLoc l
     return b.binary(hir::Inst::Tag::Band, *a, *c, l);
 }
 
-bool Lowerer::holds_looped_concat(const Expression& expr) {
-    struct Finds : slang::ast::ASTVisitor<Finds, slang::ast::VisitFlags::AllGood> {
+// Whether a write of `rhs` can be skipped: it has a concatenation whose number of elements only
+// the run compares with its fixed-size target's (fill_from_concat).
+bool Lowerer::may_skip_write(const Expression& rhs) {
+    struct Looped : slang::ast::ASTVisitor<Looped, slang::ast::VisitFlags::Expressions> {
         Lowerer& lowerer;
         bool     found = false;
 
-        explicit Finds(Lowerer& l)
+        explicit Looped(Lowerer& l)
           : lowerer(l) {}
-        void handle(const ConcatenationExpression& concat) {
-            found = found || lowerer.is_looped_concat(concat);
-            visitDefault(concat);
+
+        void handle(const ConcatenationExpression& e) {
+            found = found || lowerer.is_looped_concat(e);
+            visitDefault(e);
         }
-    } finds(*this);
-    expr.visit(finds);
-    return finds.found;
+    } looped(*this);
+    rhs.visit(looped);
+    return looped.found;
+}
+
+// Assigns `rhs` to `temp`, a new variable of `type` such as a formal argument or a queue element.
+// Where the write is skipped, it has the type's default value (LRM 7.6, 6.21), not what an
+// earlier use of the storage left.
+void Lowerer::emit_temp_store(ir::Place temp, ir::Ref type, const Expression& rhs, hir::Builder& b, ir::SourceLoc l) {
+    if (may_skip_write(rhs)) {
+        emit_default_init(temp, type, b, l);
+    }
+    emit_agg_store(temp, type, rhs, b, l);
 }
 
 // A temporary holding what a blocking assignment of `rhs` to a variable of `type` stores there,
@@ -645,7 +658,7 @@ Lowerer::Fits Lowerer::emit_agg_conditional(ir::Place                    lhs,
     // The arms are regions, whose values end with them, so what each finds of its sizes is kept
     // in a cell.
     std::optional<TempCell> cell;
-    if (holds_looped_concat(c.left()) || holds_looped_concat(c.right())) {
+    if (may_skip_write(c.left()) || may_skip_write(c.right())) {
         cell = make_temp_cell(make_int_type(1, false), "fits");
         b.assign(cell->lv(b, l), int_const(1, 1, b, l), l);
     }

@@ -595,7 +595,7 @@ TEST_CASE("an unpacked array concatenation of the wrong size leaves its fixed-si
                 sl[1:2] = {d, 0};
                 sl[i +: 3] = {d};
                 take(a);
-                #1 $display("%p %p %p %p", a, n, s, sl);
+                #1 $display("%p %p %p %p", a, n, s.f, sl);
                 $display("%p", make());
                 a = fit();
                 n <= {d, 3};
@@ -604,7 +604,7 @@ TEST_CASE("an unpacked array concatenation of the wrong size leaves its fixed-si
             end
         endmodule
     )");
-    CHECK(r.out == "'{7, 8, 9} '{7, 8, 9} '{f:'{0, 0}, k:0} '{4, 4, 4, 4}\n"
+    CHECK(r.out == "'{7, 8, 9} '{7, 8, 9} '{0, 0} '{4, 4, 4, 4}\n"
                    "'{0, 0, 0}\n"
                    "'{1, 2, 3} '{1, 2, 3} '{4, 1, 2, 5}\n");
     CHECK(count_of_text(r.err, "as many elements") == 7);
@@ -635,4 +635,41 @@ TEST_CASE("an unpacked array concatenation is an actual, a port connection and a
             end
         endmodule
     )") == "'{1, 2, 9, 1, 2} '{1, 2, 9} '{4, 5, 6} '{4, 5, 4, 5}\nport '{1, 2, 3}\n");
+}
+
+// LRM 7.6, 6.21: an assignment of the wrong size does nothing, so a formal argument, a return
+// value and a new queue element have the type's default, not what an earlier one had, and a
+// delayed assignment writes nothing.
+TEST_CASE("a concatenation of the wrong size leaves a new variable at its default") {
+    const Captured r = run_capture_both(R"(
+        module t;
+            typedef int A [3];
+            typedef A Q [$];
+            typedef struct { int f [3]; } S;
+            int d [] = '{1, 2};
+            Q q;
+            A a, x = '{7, 7, 7};
+            bit c = 1;
+            function automatic void show(A v); $write("%p ", v); endfunction
+            function automatic void shows(S v); $write("%p ", v); endfunction
+            function automatic A make(); return {d, 3}; endfunction
+            initial begin
+                repeat (2) begin
+                    show({d, 3});
+                    shows('{f: {d, 3}});
+                    show(c ? {d, 3} : x);
+                    q.push_back({d, 3});
+                    $display("%p %p", make(), q[$]);
+                    a = '{7, 7, 7};
+                    a = #1 {d, 3};
+                    $display("%p", a);
+                    d = '{1, 2, 4, 5};
+                end
+            end
+        endmodule
+    )");
+    CHECK(r.out == "'{1, 2, 3} '{f:'{1, 2, 3}} '{1, 2, 3} '{1, 2, 3} '{1, 2, 3}\n"
+                   "'{1, 2, 3}\n"
+                   "'{0, 0, 0} '{f:'{0, 0, 0}} '{0, 0, 0} '{0, 0, 0} '{0, 0, 0}\n"
+                   "'{7, 7, 7}\n");
 }

@@ -633,9 +633,10 @@ void BodyEmitter::lower_queue_append_range(Index i) {
     llvm::Value* bad = b_.CreateOr(any_unknown(qs.lo), any_unknown(qs.hi));
     lo               = b_.CreateSelect(bad, b_.getInt64(1), lo);
     hi               = b_.CreateSelect(bad, b_.getInt64(0), hi);
-    engine_call(RUNTIME_FN(rt_queue_append_range),
+    const Guarded src = place(qs.src, Access::Read);
+    engine_call(is_queue_type(src.type) ? RUNTIME_FN(rt_queue_append_range) : RUNTIME_FN(rt_queue_append_dynarr),
                 { lv_handle_ptr(dst, HandleUse::Mutate),
-                  container_ptr(place(qs.src, Access::Read), dst.type, HandleUse::Read),
+                  container_ptr(src, dst.type, HandleUse::Read),
                   design_.elem_ops_global(dst.type),
                   bound,
                   lo,
