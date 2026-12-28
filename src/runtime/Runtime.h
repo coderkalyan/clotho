@@ -1740,6 +1740,9 @@ void rt_queue_move(rt_queue* dst, rt_queue* src, const rt_elem_ops* ops);
 // the slice or concatenation for an allocation-failure report.
 void rt_queue_append_range(rt_queue* dst, const rt_queue* src, const rt_elem_ops* ops,
                            uint64_t bound, int64_t lo, int64_t hi, const rt_alloc_site* site);
+// The same from a dynamic array.
+void rt_queue_append_dynarr(rt_queue* dst, const rt_dynarr* src, const rt_elem_ops* ops,
+                            uint64_t bound, int64_t lo, int64_t hi, const rt_alloc_site* site);
 
 // The same for a queue, whose positions are those of the ring's logical order.
 void rt_queue_reverse(rt_queue* h, const rt_elem_ops* ops);

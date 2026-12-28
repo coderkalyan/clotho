@@ -49,11 +49,23 @@ void Lowerer::emit_fixed_place_into_dynarr(ir::Place     dst,
     const ir::Type st  = std::get<ir::Type>(module_.pool.get(src_ty));
     const ir::Type dt  = std::get<ir::Type>(module_.pool.get(dst_ty));
     const ir::Ref  i32 = make_int_type(32, false);
-    for (uint32_t k = 0; k < n; ++k) {
-        const ir::Place dst_el = b.elem_select(dst, b.constant(module_.pool.put_int(i32, k), l), dst_ty, l);
-        const ir::Place src_el = b.elem_select(src_lv, elem_coord_const(st, k, b, l), src_ty, l);
-        emit_agg_copy(dst_el, src_el, dt.element, b, l);
+    // Element by element in the code for a few, and in a loop for more: the code of the first
+    // grows with the array.
+    constexpr uint32_t kUnrolled = 8;
+    const auto         copy      = [&](ir::Index at, ir::Index from) {
+        emit_agg_copy(b.elem_select(dst, at, dst_ty, l), b.elem_select(src_lv, from, src_ty, l), dt.element, b, l);
+    };
+    if (n <= kUnrolled) {
+        for (uint32_t k = 0; k < n; ++k) {
+            copy(b.constant(module_.pool.put_int(i32, k), l), elem_coord_const(st, k, b, l));
+        }
+        return;
     }
+    const DeclIndexMap map{ .first = st.left, .step = st.left <= st.right ? 1 : -1 };
+    emit_count_loop(int_const(n, 64, b, l), b, l, [&](ir::Index k) {
+        const ir::Index at = b.convert(k, i32, false, l);
+        copy(at, decl_index_at(map, at, i32, b, l));
+    });
 }
 
 // `dst = src` for a dynamic array or queue `dst` of type `dst_ty` and a fixed-size array
@@ -895,7 +907,7 @@ ir::Operand Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, hi
         return lower_lvalue(src, b, Access::Read);
     }
     const ir::Place temp = make_canonical_agg_temp(kr, b, l);
-    emit_agg_store(temp, kr, src, b, l);
+    emit_temp_store(temp, kr, src, b, l);
     return temp;
 }
 
@@ -1061,20 +1073,12 @@ void Lowerer::append_array_elements(ir::Place               dst,
                                     hir::Builder&           b) {
     const ir::SourceLoc l  = loc(item);
     const ir::Ref       er = std::get<ir::Type>(module_.pool.get(qty)).element;
-    // A cast to an array type keeps the elements, which are converted below, but the operand
-    // of a cast of a stream has no type of its own (LRM 11.4.14).
-    const Expression& bare  = unwrap_conversion(item);
-    const Expression& array = bare.kind == ExpressionKind::Streaming ? item : bare;
-    // A cast that regroups the bits (LRM 6.24.3): its operand is not its value. TODO: #744.
-    if (!array.type->isUnpackedArray() || !same_members(*array.type->getCanonicalType().getArrayElementType(),
-                                                        *item.type->getCanonicalType().getArrayElementType())) {
-        cur_range_ = item.sourceRange;
-        unsupported(E(42), "whole unpacked array assignment is not supported");
-    }
-    const ir::Ref   sty = lower_type(*array.type);
-    const ir::Type  st  = std::get<ir::Type>(module_.pool.get(sty));
-    const ir::Place src = lower_agg_eq_operand(array, b);
-    if (st.kind == ir::Type::Kind::Queue && st.element == er) {
+    // What is left of a cast is one that regroups the bits, which is a value of its own.
+    const Expression& array = unwrap_conversion(item);
+    const ir::Ref     sty   = lower_type(*array.type);
+    const ir::Type    st    = std::get<ir::Type>(module_.pool.get(sty));
+    const ir::Place   src   = lower_agg_eq_operand(array, b);
+    if ((st.kind == ir::Type::Kind::Queue || st.kind == ir::Type::Kind::DynArray) && st.element == er) {
         // Every element: the upper bound is clamped to the last one.
         const ir::Ref   i64  = make_int_type(64, false);
         const ir::Index from = b.constant(module_.pool.put_int(i64, 0), l);
@@ -1177,6 +1181,9 @@ ir::Index Lowerer::fill_from_concat(ir::Place dst, ir::Ref type, const Expressio
                       "the concatenation does not have as many elements as its fixed-size target (LRM 10.10)",
                       {},
                       l);
+          if (skip_flag_ && skip_flag_->builder == &b) {
+              b.assign(skip_flag_->cell.lv(b, l), int_const(0, 1, b, l), l);
+          }
       },
       /*unlikely=*/true);
     emit_when(fits, b, l, [&] {
@@ -1351,7 +1358,7 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
     if (is_struct_lvalue_shape(src)) {
         emit_agg_copy(temp, lower_lvalue(src, b, Access::Read), er, b, l);
     } else {
-        emit_agg_store(temp, er, src, b, l);
+        emit_temp_store(temp, er, src, b, l);
     }
     return temp;
 }
