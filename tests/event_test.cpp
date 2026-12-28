@@ -552,3 +552,77 @@ TEST_CASE("nonblocking intra-assignment delay and repeat count may be automatic 
         clotho::test::check_error(r, ErrorReason::Illegal, "cannot refer to automatic variable");
     }
 }
+
+// A module with a class whose constraint block `c` has a mode, and the calls of that mode the
+// cases below read: directly, and through a function that a function calls (`on2`).
+static std::string with_mode_read(std::string_view body) {
+    return std::string(R"(
+        class C; rand bit [7:0] x; constraint c { x == 1; } endclass
+        module top;
+          C o = new;
+          bit y;
+          function automatic bit on(); return o.c.constraint_mode(); endfunction
+          function automatic bit on2(); return on(); endfunction
+    )") + std::string(body) +
+           "\n        endmodule\n";
+}
+
+// A constraint_mode() that a process is sensitive to is refused (E0085): a change of the mode does
+// not wake the process. A wait, @ and always_comb are sensitive to what the functions they call read
+// (LRM 9.4.2, 9.2.2.2.1); always @* and a continuous assignment to the call in their own statement
+// or expression (LRM 9.4.2.2, 10.3.2). A class member read through a handle is no operand of a
+// continuous assignment or a port connection (slang refuses it), so those forms use a static block.
+TEST_CASE("constraint_mode read by a process sensitive to it is refused (E0085)") {
+    for (const std::string_view body : {
+           "initial wait (o.c.constraint_mode() == 0) y = 1;",
+           "initial wait (on() == 0) y = 1;",
+           "initial wait (on2() == 0) y = 1;",
+           "initial @(o.c.constraint_mode()) y = 1;",
+           "initial @(on2()) y = 1;",
+           "always_comb y = o.c.constraint_mode();",
+           "always_comb y = on2();",
+           "always @* y = o.c.constraint_mode();",
+           "initial $monitor(\"%0d\", o.c.constraint_mode());",
+         }) {
+        INFO(body);
+        const LowerResult r = lower_text(with_mode_read(body));
+        const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "constraint_mode() in a wait, @");
+        CHECK(d.code == "E0085");
+    }
+}
+
+// The continuous and port forms, with a static block: its mode is named through the class, so
+// slang accepts it in those places.
+TEST_CASE("constraint_mode of a static block read by a continuous assignment or port is refused (E0085)") {
+    for (const std::string_view body : {
+           "wire w = A::s.constraint_mode();",
+           "assign y = A::s.constraint_mode();",
+           "sub u(.p(A::s.constraint_mode()));",
+         }) {
+        INFO(body);
+        const LowerResult r = lower_text(std::string(R"(
+            class A; rand bit [7:0] x; static constraint s { x == 1; } endclass
+            module sub(input bit p); endmodule
+            module top;
+              bit y;
+        )") + std::string(body) + "\n            endmodule\n");
+        const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "constraint_mode() in a wait, @");
+        CHECK(d.code == "E0085");
+    }
+}
+
+// The reads that no process is made sensitive to, and rand_mode() (refused by no one: it has the same
+// gap, #1253). A function's reads are not sensitive for always @* (LRM 9.4.2.2) or a continuous
+// assignment (LRM 10.3.2), so the call in such a function is not refused either.
+TEST_CASE("constraint_mode read where no process waits on it, and rand_mode, are not refused") {
+    for (const std::string_view body : {
+           "initial y = o.c.constraint_mode();",
+           "always @* y = on();",
+           "assign y = on();",
+           "initial wait (o.x.rand_mode() == 0) y = 1;",
+         }) {
+        INFO(body);
+        const LowerResult r = lower_text(with_mode_read(body));
+        CHECK(r.ok);
+    }
+}
