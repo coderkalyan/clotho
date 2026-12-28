@@ -895,7 +895,7 @@ ir::Operand Lowerer::lower_assoc_key(const Expression& key, ir::Ref assoc_ty, hi
         return lower_lvalue(src, b, Access::Read);
     }
     const ir::Place temp = make_canonical_agg_temp(kr, b, l);
-    emit_agg_store(temp, kr, src, b, l);
+    emit_temp_store(temp, kr, src, b, l);
     return temp;
 }
 
@@ -1177,6 +1177,9 @@ ir::Index Lowerer::fill_from_concat(ir::Place dst, ir::Ref type, const Expressio
                       "the concatenation does not have as many elements as its fixed-size target (LRM 10.10)",
                       {},
                       l);
+          if (skip_flag_ && skip_flag_->builder == &b) {
+              b.assign(skip_flag_->cell.lv(b, l), int_const(0, 1, b, l), l);
+          }
       },
       /*unlikely=*/true);
     emit_when(fits, b, l, [&] {
@@ -1351,7 +1354,7 @@ ir::Operand Lowerer::lower_container_element_value(const Expression& val,
     if (is_struct_lvalue_shape(src)) {
         emit_agg_copy(temp, lower_lvalue(src, b, Access::Read), er, b, l);
     } else {
-        emit_agg_store(temp, er, src, b, l);
+        emit_temp_store(temp, er, src, b, l);
     }
     return temp;
 }

@@ -399,10 +399,44 @@ void Lowerer::store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder
     b.assign(lhs, v, l, when.at);
 }
 
+// Whether a write of `rhs` can be skipped: it has a concatenation whose number of elements only
+// the run compares with its fixed-size target's (fill_from_concat).
+bool Lowerer::may_skip_write(const Expression& rhs) {
+    struct Looped : slang::ast::ASTVisitor<Looped, slang::ast::VisitFlags::Expressions> {
+        Lowerer& lowerer;
+        bool     found = false;
+
+        explicit Looped(Lowerer& l)
+          : lowerer(l) {}
+
+        void handle(const ConcatenationExpression& e) {
+            found = found || lowerer.is_looped_concat(e);
+            visitDefault(e);
+        }
+    } looped(*this);
+    rhs.visit(looped);
+    return looped.found;
+}
+
+// Assigns `rhs` to `temp`, a new variable of `type` such as a formal argument or a queue element.
+// Where the write is skipped, it has the type's default value (LRM 7.6, 6.21), not what an
+// earlier use of the storage left.
+void Lowerer::emit_temp_store(ir::Place temp, ir::Ref type, const Expression& rhs, hir::Builder& b, ir::SourceLoc l) {
+    if (may_skip_write(rhs)) {
+        emit_default_init(temp, type, b, l);
+    }
+    emit_agg_store(temp, type, rhs, b, l);
+}
+
 // A temporary holding what a blocking assignment of `rhs` to a variable of `type` stores there,
 // which the writes made from here on leave alone. A queue's bound is left to the store from the
-// temporary, which reports an overflow once.
-ir::Place Lowerer::sample_value(const Expression& rhs, ir::Ref type, hir::Builder& b, ir::SourceLoc l) {
+// temporary, which reports an overflow once. Where `rhs` can have the wrong number of elements,
+// `fits` gets a variable that says whether the temporary was written.
+ir::Place Lowerer::sample_value(const Expression&        rhs,
+                                ir::Ref                  type,
+                                hir::Builder&            b,
+                                ir::SourceLoc            l,
+                                std::optional<TempCell>* fits) {
     const ir::Ref held = without_bound(type);
     if (storage_class(held) == StorageClass::Container) {
         const ir::Place temp = make_arg_temp(held, b, l);
@@ -410,6 +444,12 @@ ir::Place Lowerer::sample_value(const Expression& rhs, ir::Ref type, hir::Builde
         return temp;
     }
     const ir::Place temp = is_agg_abi_ref(held) ? make_canonical_agg_temp(held, b, l) : make_arg_temp(held, b, l);
+    std::optional<Restore<std::optional<SkipFlag>>> noted;
+    if (fits != nullptr && may_skip_write(rhs)) {
+        *fits = make_temp_cell(make_int_type(1, false), "fits");
+        b.assign((*fits)->lv(b, l), int_const(1, 1, b, l), l);
+        noted.emplace(skip_flag_, SkipFlag{ &b, **fits });
+    }
     emit_agg_store(temp, held, rhs, b, l);
     return temp;
 }
@@ -676,9 +716,9 @@ void Lowerer::emit_agg_cond_ambiguous(ir::Place                    lhs,
                                       ir::SourceLoc                l,
                                       WriteWhen                    when) {
     const ir::Place ta = make_canonical_agg_temp(type, b, l);
-    emit_agg_store(ta, type, c.left(), b, l);
+    emit_temp_store(ta, type, c.left(), b, l);
     const ir::Place tb = make_canonical_agg_temp(type, b, l);
-    emit_agg_store(tb, type, c.right(), b, l);
+    emit_temp_store(tb, type, c.right(), b, l);
 
     const ir::Type t = std::get<ir::Type>(module_.pool.get(type));
     if (t.kind == ir::Type::Kind::UnpackedArray) {
@@ -1844,14 +1884,17 @@ ir::Operand Lowerer::lower_blocking_intra(const AssignmentExpression& a, hir::Bu
         }
         return rhs;
     }
-    const ir::Place from = sample_value(a.right(), lower_type(*lhs.type), b, l);
+    std::optional<TempCell> fits;
+    const ir::Place         from = sample_value(a.right(), lower_type(*lhs.type), b, l, &fits);
     lower_intra_timing(*a.timingControl, b, l);
-    if (is_positional_array_slice(lhs)) {
-        emit_indexed_slice_copy(lhs.as<RangeSelectExpression>(), from, /*into_slice=*/true, b, l);
-    } else {
-        const ir::Place dst = lower_lvalue(lhs, b, Access::Write);
-        b.assign(dst, b.load(from, l), l);
-    }
+    emit_where_sizes_fit(fits ? std::optional(b.load(fits->lv(b, l), l)) : std::nullopt, b, l, [&] {
+        if (is_positional_array_slice(lhs)) {
+            emit_indexed_slice_copy(lhs.as<RangeSelectExpression>(), from, /*into_slice=*/true, b, l);
+        } else {
+            const ir::Place dst = lower_lvalue(lhs, b, Access::Write);
+            b.assign(dst, b.load(from, l), l);
+        }
+    });
     // No expression holds an assignment with a timing control, so nothing reads its value.
     return ir::kNoIndex;
 }
@@ -1963,12 +2006,19 @@ ir::Index Lowerer::lower_pattern_assign(const Expression&    target,
     // A target may be part of the source, so all of it is read before any is written (LRM
     // 10.4.1). One that is written after a wait is sampled before it (9.4.5).
     std::optional<ir::Index> fits;
+    std::optional<TempCell>  sampled_fits;
     const ir::Place          from = [&] {
+        if (wait != nullptr) {
+            return sample_value(rhs_expr, rty, b, l, &sampled_fits);
+        }
         const Restore<std::optional<ir::Index>*> check(sizes_fit_, &fits);
-        return wait != nullptr ? sample_value(rhs_expr, rty, b, l) : hold_value(lower_value(rhs_expr, b), rty, b, l);
+        return hold_value(lower_value(rhs_expr, b), rty, b, l);
     }();
     if (wait != nullptr) {
         lower_intra_timing(*wait, b, l);
+    }
+    if (sampled_fits) {
+        fits = b.load(sampled_fits->lv(b, l), l);
     }
     emit_where_sizes_fit(
       fits, b, l, [&] { write_target_from(bind_target(target, b), from, *rhs_expr.type, b, l, when); });

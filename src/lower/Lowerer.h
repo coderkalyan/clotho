@@ -2315,7 +2315,48 @@ private:
 
     void store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
 
-    ir::Place sample_value(const Expression& rhs, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
+    // Storage for a hidden compiler temporary: a loop counter, a once-evaluated
+    // bound, an iteration flag. Nothing in the source names one and nothing
+    // outside the construct that made it can read it, so its only requirement is
+    // one cell per *activation*.
+    //
+    // A descriptor rather than a ready-made place because a loop's cond /
+    // body / step are three separate instruction regions and each needs its own
+    // leaf; `lv` re-emits one wherever it is wanted.
+    struct TempCell {
+        ir::Ref    type     = ir::Ref::Invalid;
+        bool       is_local = false;
+        uint32_t   local    = 0;
+        ir::Signal sig{};
+
+        template<class Builder>
+        ir::Place lv(Builder& b, ir::SourceLoc l) const {
+            return is_local ? b.local(local, type, l) : b.signal(sig, l);
+        }
+
+        ir::Index get(hir::Builder& b, ir::SourceLoc l) const {
+            return b.load(lv(b, l), l);
+        }
+
+        void set(ir::Index value, hir::Builder& b, ir::SourceLoc l) const {
+            const ir::Place slot = lv(b, l);
+            b.assign(slot, value, l);
+        }
+    };
+
+    // While sample_value builds a value in `builder`: the variable to clear if a
+    // concatenation in it is not copied (fill_from_concat).
+    struct SkipFlag {
+        const hir::Builder* builder;
+        TempCell            cell;
+    };
+    std::optional<SkipFlag> skip_flag_;
+
+    ir::Place sample_value(const Expression&        rhs,
+                           ir::Ref                  type,
+                           hir::Builder&            b,
+                           ir::SourceLoc            l,
+                           std::optional<TempCell>* fits = nullptr);
 
     ir::Index lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when, bool value_used);
 
@@ -2337,6 +2378,10 @@ private:
     ir::Operand lower_blocking_intra(const AssignmentExpression& a, hir::Builder& b);
 
     void check_pattern_assign(const AssignmentExpression& a);
+
+    bool may_skip_write(const Expression& rhs);
+
+    void emit_temp_store(ir::Place temp, ir::Ref type, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
 
     void emit_agg_store(ir::Place         lhs,
                         ir::Ref           type,
@@ -4339,35 +4384,6 @@ private:
                                  ir::Place                   iter_lv,
                                  hir::Builder&               b,
                                  ir::SourceLoc               l);
-
-    // Storage for a hidden compiler temporary: a loop counter, a once-evaluated
-    // bound, an iteration flag. Nothing in the source names one and nothing
-    // outside the construct that made it can read it, so its only requirement is
-    // one cell per *activation*.
-    //
-    // A descriptor rather than a ready-made place because a loop's cond /
-    // body / step are three separate instruction regions and each needs its own
-    // leaf; `lv` re-emits one wherever it is wanted.
-    struct TempCell {
-        ir::Ref    type     = ir::Ref::Invalid;
-        bool       is_local = false;
-        uint32_t   local    = 0;
-        ir::Signal sig{};
-
-        template<class Builder>
-        ir::Place lv(Builder& b, ir::SourceLoc l) const {
-            return is_local ? b.local(local, type, l) : b.signal(sig, l);
-        }
-
-        ir::Index get(hir::Builder& b, ir::SourceLoc l) const {
-            return b.load(lv(b, l), l);
-        }
-
-        void set(ir::Index value, hir::Builder& b, ir::SourceLoc l) const {
-            const ir::Place slot = lv(b, l);
-            b.assign(slot, value, l);
-        }
-    };
 
     TempCell make_temp_cell(ir::Ref type, std::string_view role, bool force_agg = false);
 

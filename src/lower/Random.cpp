@@ -1195,7 +1195,7 @@ ir::Place Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
         if (is_struct_lvalue_shape(src)) {
             emit_agg_copy(cell, lower_lvalue(src, b, Access::Read), pty, b, l);
         } else {
-            emit_agg_store(cell, pty, src, b, l);
+            emit_temp_store(cell, pty, src, b, l);
         }
     } else if (is_handle_ref(pty)) {
         emit_container_store(cell, pty, *actual, b, l);

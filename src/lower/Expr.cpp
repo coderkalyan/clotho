@@ -2400,7 +2400,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             }
             const ir::Ref   cty  = lower_type(*expr.type);
             const ir::Place temp = make_canonical_agg_temp(cty, b, l);
-            emit_agg_store(temp, cty, expr, b, l);
+            emit_temp_store(temp, cty, expr, b, l);
             return temp;
         }
         default:
