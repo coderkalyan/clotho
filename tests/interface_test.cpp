@@ -148,6 +148,40 @@ TEST_CASE("virtual interface: a process's sensitivity list over members") {
     CHECK(out == "n=3 at 1 3 4 \n");
 }
 
+// LRM 9.2.2.2.1: an always_comb does not wait for what it writes, so a later write of the
+// member by another process does not run it again, whether the member stands in a
+// concatenation or in a stream.
+TEST_CASE("virtual interface: an always_comb does not wait for a member it writes through a stream") {
+    for (const std::string_view target : { "{v.a}", "{>>{v.a}}" }) {
+        const std::string out = run_capture(std::string(R"(
+            interface ifc; logic [7:0] a, y; endinterface
+            module top;
+              ifc i();
+              virtual ifc v = i;
+              logic [7:0] c;
+              int runs;
+              function automatic logic [7:0] member(bit take);
+                virtual ifc h;
+                if (take) h = v;
+                return h.a;
+              endfunction
+              function automatic void count(); runs++; endfunction
+              always_comb begin )") + std::string(target) +
+                                            R"( = v.y; c = member(1); count(); end
+              initial begin
+                int was;
+                i.y = 0;
+                #1 i.y = 1;
+                #1 was = runs;
+                i.a = 9;
+                #1 $display("%0d %0d", runs - was, i.a);
+              end
+            endmodule
+        )");
+        CHECK_MESSAGE(out == "0 9\n", target, " printed ", out);
+    }
+}
+
 // LRM 25.9: "Attempting to use a null virtual interface shall result in a fatal run-time
 // error." An explicit control evaluates its expression where the wait begins, so a null
 // handle in a term of a list is that fatal at the wait (1 s), as for a lone term. Out of
