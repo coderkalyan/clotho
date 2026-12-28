@@ -165,7 +165,7 @@ struct NbaWaiting {
             NbaWaiting* prev;
             NbaWaiting* next;
         } root;
-        // Of a continuous assignment (LRM 10.3.3), which is never a root.
+        // Of a continuous assignment (LRM 10.3.3), marked `delayed`, which is never a root.
         struct {
             uint64_t epoch;
             uint32_t site;
@@ -174,8 +174,9 @@ struct NbaWaiting {
     uint64_t count;       // of the occurrences left
     uint32_t bytes;       // of the block
     uint32_t seq;         // the order the statements executed in
-    uint32_t n_ids  : 31; // of the triggers
-    uint32_t rooted : 1;  // on the list
+    uint32_t n_ids   : 30; // of the triggers
+    uint32_t rooted  : 1;  // on the list
+    uint32_t delayed : 1;  // of a continuous assignment
 
     rt_nba_rec* update() {
         return reinterpret_cast<rt_nba_rec*>(this + 1);
@@ -343,6 +344,10 @@ void sort_by_statement(std::span<NbaWaiting*> updates) {
     std::ranges::sort(updates, {}, &NbaWaiting::seq);
 }
 
+// Whether no later evaluation has descheduled the delayed update `w`. Defined with the
+// sites below.
+bool inertial_current(const NbaWaiting* w);
+
 void* perform_batch(void* rec, void*) {
     auto* const batch = static_cast<NbaBatch*>(rec);
     const auto  first = static_cast<size_t>(batch->first - nba_released_base);
@@ -353,6 +358,17 @@ void* perform_batch(void* rec, void*) {
         // An update can release others, which grows the list.
         NbaWaiting* const w = nba_released[first + k];
         ++nba_performed;
+        if (w->delayed != 0) {
+            // A delay of zero ticks: the update can be descheduled after its release too.
+            const bool current = inertial_current(w);
+#ifdef CLOTHO_EXTRA_ASSERTS
+            rt_trace_inertial_fire(w->update(), current ? 1 : 0);
+#endif
+            if (!current) {
+                nba_free(w);
+                continue;
+            }
+        }
         nba_perform(w);
     }
     return batch + 1;
@@ -415,6 +431,10 @@ std::vector<InertialState> inertial_states; // indexed by dense site id
 std::vector<std::unique_ptr<unsigned char[]>> inertial_bufs;      // indexed by dense site id
 std::vector<uint32_t>                         inertial_buf_bytes; // allocated size of each, parallel
 std::vector<NbaWaiting*>                      inertial_due;       // of this tick
+
+bool inertial_current(const NbaWaiting* w) {
+    return w->inertial.epoch == inertial_states[w->inertial.site].epoch;
+}
 
 } // namespace
 
@@ -629,7 +649,7 @@ namespace {
 
 void inertial_fired(rt_timer* timer, void*) {
     auto* const w       = reinterpret_cast<NbaWaiting*>(timer);
-    const bool  current = w->inertial.epoch == inertial_states[w->inertial.site].epoch;
+    const bool  current = inertial_current(w);
 #ifdef CLOTHO_EXTRA_ASSERTS
     rt_trace_inertial_fire(w->update(), current ? 1 : 0);
 #endif
@@ -647,9 +667,7 @@ extern "C" void rt_inertial_after(rt_wheel* wheel, void* rec, uint64_t ticks, ui
     w->inertial         = { .epoch = epoch, .site = idx };
     assert(w->update()->kind->roots == RT_NBA_NO_ROOTS && "a net holds no handle");
     if (ticks == 0) {
-#ifdef CLOTHO_EXTRA_ASSERTS
-        rt_trace_inertial_fire(rec, 1);
-#endif
+        w->delayed = 1;
         nba_release(w, 0);
         return;
     }
