@@ -1276,3 +1276,37 @@ fn many_sorted_elements_leave_out_each_value_equally_often() {
     }
     assert_even(&counts, draws, "65 sorted elements");
 }
+
+/// 32 regions of 4 bytes each, sorted by their start, none over the next: the starts
+/// are drawn in order and the ends computed from them.
+#[test]
+fn sorted_regions_of_one_size_are_solved() {
+    let mut m = ModelBuilder::new();
+    let regions: Vec<[Expr; 2]> = (0..32)
+        .map(|_| [(); 2].map(|()| m.variable(width(32)).expr()))
+        .collect();
+    let size = m.constant(width(32), 4);
+    for (number, &[start, end]) in regions.iter().enumerate() {
+        let past = m.add(start, size);
+        let constraint = m.equal(end, past);
+        require(&mut m, constraint);
+        if let Some(&[next, _]) = regions.get(number + 1) {
+            let sorted = m.less(start, next);
+            require(&mut m, sorted);
+            let apart = m.less_equal(end, next);
+            require(&mut m, apart);
+        }
+    }
+    let model = m.finish();
+    let (values, enabled) = all_random(&model);
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut random = seeded(1);
+    for _ in 0..3 {
+        let found = solver.solve(request, &mut random);
+        assert!(matches!(found, Ok(Some(_))), "{found:?}");
+    }
+}
