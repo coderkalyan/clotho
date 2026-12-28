@@ -1405,6 +1405,62 @@ TEST_CASE("the size queries of a rand dynamic array constrain its size") {
     )") == "1 '{5, 6, 7} 2 9 4 32\n");
 }
 
+// A scalar that a model of the class names takes the value of the solve with no draw of its own: also
+// where only a block that is off names it, and where only a constraint of a later solve does, after
+// the sizes are chosen. Both are then free over their whole range.
+TEST_CASE("a scalar only an off block or a later solve names still takes a value") {
+    CHECK(run_capture(R"(
+        class C;
+            rand bit [1:0] x, y;
+            rand bit [1:0] z;
+            rand bit [1:0] d[];
+            constraint off { x < 2; }
+            constraint sizes { d.size() == 1; }
+            constraint late { d[0] <= z; y == d[0]; }
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                bit [3:0] seen_x, seen_y, seen_z;
+                int bad;
+                p.off.constraint_mode(0);
+                repeat (200) begin
+                    if (!p.randomize() || p.d.size() != 1 || p.d[0] > p.z || p.y != p.d[0]) bad++;
+                    seen_x[p.x] = 1;
+                    seen_y[p.y] = 1;
+                    seen_z[p.z] = 1;
+                end
+                $display("%0d %b %b %b", bad, seen_x, seen_y, seen_z);
+                p.late.constraint_mode(0);
+                seen_y = 0;
+                seen_z = 0;
+                repeat (200) begin
+                    if (!p.randomize()) bad++;
+                    seen_y[p.y] = 1;
+                    seen_z[p.z] = 1;
+                end
+                $display("%0d %b %b", bad, seen_y, seen_z);
+            end
+        endmodule
+    )") == "0 1111 1111 1111\n0 1111 1111\n");
+}
+
+// The queries of a fixed-size rand array of another object read its declaration, not a value.
+TEST_CASE("size queries of a fixed rand array of another object are read as state") {
+    CHECK(run_capture(R"(
+        class D; rand int f[4]; rand int m[2][3]; endclass
+        class C;
+            D h = new;
+            rand int x;
+            constraint k { x == $size(h.f) * 100 + $high(h.f) * 10 + $size(h.m, 2); }
+        endclass
+        module top;
+            C p = new;
+            initial if (p.randomize()) $display("%0d", p.x);
+        endmodule
+    )") == "433\n");
+}
+
 // A rand property of a type step 1 cannot draw (LRM 18.3 / 18.4), one case per kind,
 // is refused at the property, naming the property and its type.
 TEST_CASE("rand properties of an undrawable type are refused at the property") {
