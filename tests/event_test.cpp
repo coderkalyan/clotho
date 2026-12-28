@@ -584,7 +584,6 @@ TEST_CASE("constraint_mode read by a process sensitive to it is refused (E0085)"
            "always_comb y = o.c.constraint_mode();",
            "always_comb y = on2();",
            "always @* y = o.c.constraint_mode();",
-           "initial $monitor(\"%0d\", o.c.constraint_mode());",
          }) {
         INFO(body);
         const LowerResult r = lower_text(with_mode_read(body));
@@ -635,6 +634,8 @@ TEST_CASE("constraint_mode set in a sensitivity is not refused: a set reads no m
 TEST_CASE("constraint_mode read where no process waits on it, and rand_mode, are not refused") {
     for (const std::string_view body : {
            "initial y = o.c.constraint_mode();",
+           "initial $strobe(\"%0d\", o.c.constraint_mode());",
+           "initial $monitor(\"%0d\", o.c.constraint_mode());",
            "always @* y = on();",
            "assign y = on();",
            "initial wait (o.x.rand_mode() == 0) y = 1;",
