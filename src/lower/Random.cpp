@@ -2997,6 +2997,76 @@ bool receiver_by_declaration(const CallExpression& call) {
     return receiver != nullptr && slang::ast::namesClassVersion(*receiver);
 }
 
+// Whether the receiver of a call is written `super.name` (LRM 8.15). `this.super.name` is the same.
+bool receiver_is_super(const CallExpression& call) {
+    const auto* member   = callee_scoped_name(call);
+    const auto* receiver = member != nullptr ? member->left->as_if<slang::syntax::ScopedNameSyntax>() : nullptr;
+    if (receiver == nullptr || receiver->separator.kind != slang::parsing::TokenKind::Dot) {
+        return false;
+    }
+    const slang::syntax::SyntaxNode* qualifier = receiver->left;
+    if (qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::ScopedName) {
+        qualifier = qualifier->as<slang::syntax::ScopedNameSyntax>().right;
+    }
+    return qualifier != nullptr && qualifier->kind == slang::syntax::SyntaxKind::SuperHandle;
+}
+
+// Whether `call`, written `super.c.constraint_mode(...)` in a method of `method_class`, names a block that
+// `method_class` replaces. `super.c` names the base's block (LRM 8.15); a class that declares its own block
+// of that name has replaced it, and the object does not keep the replaced block (LRM 18.5.2). Static blocks
+// are not checked. A pure base block is not checked: no LRM ruling covers it yet.
+bool replaces_base_block(const CallExpression& call, const slang::ast::Scope& method_class) {
+    const ConstraintBlockSymbol* block = named_block(call);
+    if (block == nullptr || block->flags.has(ConstraintBlockFlags::Static) ||
+        block->flags.has(ConstraintBlockFlags::Pure) || !receiver_is_super(call)) {
+        return false;
+    }
+    // Scope::find also returns the members the class inherits (as transparent members), so the block must
+    // be declared in the class itself.
+    const slang::ast::Symbol* own = method_class.find(block->name);
+    return own != nullptr && own->as_if<ConstraintBlockSymbol>() != nullptr && own->getParentScope() == &method_class;
+}
+
+// The calls of replaces_base_block, in any method of the design, used or not: a method that nothing calls
+// is lowered nowhere, and the call is illegal all the same.
+struct ReplacedBaseScan : slang::ast::ASTVisitor<ReplacedBaseScan, VisitFlags::AllGood> {
+    const slang::ast::Scope* method_class = nullptr;
+    const CallExpression*    found        = nullptr;
+
+    void handle(const SubroutineSymbol& sub) {
+        const slang::ast::Scope* outer  = method_class;
+        const slang::ast::Scope* parent = sub.getParentScope();
+        method_class =
+          parent != nullptr && parent->asSymbol().kind == slang::ast::SymbolKind::ClassType ? parent : nullptr;
+        visitDefault(sub);
+        method_class = outer;
+    }
+
+    void handle(const CallExpression& call) {
+        if (found == nullptr && method_class != nullptr && call.getSubroutineName() == "constraint_mode" &&
+            replaces_base_block(call, *method_class)) {
+            found = &call;
+        }
+        visitDefault(call);
+    }
+};
+
+std::optional<LowerError> first_replaced_base_block(const slang::ast::RootSymbol& root) {
+    ReplacedBaseScan scan;
+    root.visit(scan);
+    if (scan.found == nullptr) {
+        return std::nullopt;
+    }
+    const std::string name(named_block(*scan.found)->name);
+    return LowerError(ErrorReason::Illegal,
+                      E(419),
+                      "super." + name + ".constraint_mode() names the base class's constraint " + name +
+                        ", which this class replaces, so the object does not have that constraint (LRM 8.15, 18.5.2); "
+                        "write this." +
+                        name + ".constraint_mode() to act on the object's " + name,
+                      to_source_span(scan.found->sourceRange));
+}
+
 // `obj.c.constraint_mode(on)` and `obj.c.constraint_mode()` (LRM 18.9), with `c` as arguments()[0].
 // A name written through `super` or a class scope (`super.s`, `A::s`) is the declaration of its class
 // (LRM 8.15, 8.23): a static block is then its one signal, read or written where it lives. Any other
