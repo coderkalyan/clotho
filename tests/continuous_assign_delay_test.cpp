@@ -191,6 +191,81 @@ endmodule
 )") == "'{x, x} '{x, x}\n'{1, 2} '{5, 6}\n'{5, 6}\n'{5, 7}\n");
 }
 
+// LRM 10.3.3 b, c for the types that are compared by their value: a class handle, a virtual
+// interface, a union and a structure holding them. An evaluation that changes nothing does
+// not restart the delay, and a return to the target's value schedules nothing.
+TEST_CASE("inertial CA delay: handles and unions are compared by value") {
+    CHECK(run_capture_finish(R"(
+interface bus; int v = 7; endinterface
+module m;
+  class C; int v; function new(int x); v = x; endfunction endclass
+  typedef union { logic [7:0] a; logic [3:0] b; } un_t;
+  typedef struct { C h; virtual bus i; } pair_t;
+  bus b1(), b2();
+  C one, two, h, o;
+  pair_t p, po;
+  un_t u, uo;
+  virtual bus vi, vo;
+  assign #5 o = h;
+  assign #5 po = p;
+  assign #5 uo = u;
+  assign #5 vo = vi;
+  initial begin
+    one = new(1); two = new(2); b1.v = 3; b2.v = 4;
+    #10 h = one; p = '{one, b1}; u.a = 8'h11; vi = b1;
+    repeat (3) #2 begin h = one; p = '{one, b1}; u.a = 8'h11; vi = b1; end
+    #0 $display("%0d %0d %h %0d", o.v, po.h.v, uo.a, vo.v);
+    #4 $display("%0d %0d %h %0d", o.v, po.h.v, uo.a, vo.v);
+    h = two; p = '{two, b2}; u.a = 8'h22; vi = b2;
+    #2 h = one; p = '{one, b1}; u.a = 8'h11; vi = b1;
+    #4 $display("%0d %0d %h %0d", o.v, po.h.v, uo.a, vo.v);
+    $finish;
+  end
+endmodule
+)") == "1 1 11 3\n1 1 11 3\n1 1 11 3\n");
+}
+
+// LRM 10.3.3 b to d: an array concatenation of the wrong size (7.6) gives no value, so it
+// schedules nothing, and an update already pending arrives.
+TEST_CASE("inertial CA delay: a concatenation of the wrong size schedules nothing") {
+    CHECK(run_capture_finish(R"(
+module m;
+  int q [$] = '{8, 9};
+  int o [2];
+  assign #5 o = {q};
+  initial begin
+    #2 q = '{1};
+    #5 $display("%p", o);
+    $finish;
+  end
+endmodule
+)") == "'{8, 9}\n");
+}
+
+// LRM 10.3.3 c, 28.16: a delay of zero is inertial too, so an update that is released and then
+// descheduled in the same time step is not made.
+TEST_CASE("inertial CA delay: a zero delay drops a descheduled update") {
+    CHECK(run_capture_finish(R"(
+module m;
+  logic i, a, sel [2];
+  wire #0 n;
+  string si, s;
+  int d = 0;
+  assign #0 a = i;
+  assign #(d) sel[1] = i;
+  assign #0 s = si;
+  assign n = i;
+  initial begin
+    i = 1; si = "one";
+    #10 i = 0; si = "zero";
+    #0 i = 1; si = "one";
+    #5 $display("%b %b %b %s", a, sel[1], n, s);
+    $finish;
+  end
+endmodule
+)") == "1 1 1 one\n");
+}
+
 // Each instance has its own delay and its own pending value.
 TEST_CASE("inertial CA delay: a concatenation and an array target in two instances") {
     CHECK(run_capture_finish(R"(
