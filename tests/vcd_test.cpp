@@ -64,10 +64,9 @@ std::string run_vcd(std::string source, ir::SimulationConfig config = {}) {
         std::fclose(null);
     }
 
-    std::ifstream in(path);
-    REQUIRE(in.good());
+    REQUIRE(std::filesystem::exists(path));
     std::stringstream ss;
-    ss << in.rdbuf();
+    ss << std::ifstream(path).rdbuf(); // closed here: Windows cannot remove an open file
     std::remove(path.c_str());
     return ss.str();
 }
@@ -714,26 +713,45 @@ TEST_CASE("vcd: $dumplimit cuts the dump at the first write that would pass the 
 TEST_CASE("vcd: $dumplimit does not write a value that does not fit whole") {
     // A 64-bit value is one write. A limit inside it leaves it out rather than cutting it
     // short, and the file still stops within the limit.
-    for (int cap = 180; cap <= 280; cap += 4) {
-        const std::string note = std::format("$comment Dump file limit ({} bytes) reached. $end\n", cap);
-        const std::string src  = std::format(R"(
+    const auto design = [](const std::string& limit) {
+        return R"(
             module top;
               logic [63:0] v = 0;
               initial begin
                 $dumpfile("OUT.vcd");
-                $dumplimit({});
+                )" +
+               limit +
+               R"(
                 $dumpvars;
                 #1 v = '1;
+                repeat (16) begin #1 v = 0; #1 v = 2; end // enough for every limit to cut
                 #1 $finish;
               end
             endmodule
-        )",
-                                             cap);
-        const std::string vcd  = run_vcd(src);
-        REQUIRE(vcd.size() <= static_cast<size_t>(cap));
+        )";
+    };
+    const std::string value = "b" + std::string(64, '1') + " !\n";
+    // Where the value is in the whole dump: the header before it holds the temporary path.
+    const size_t at = run_vcd(design("")).find(value);
+    REQUIRE(at != std::string::npos);
+    // The comment and the reserved $end take under 64 bytes, so these limits run from
+    // cutting before the value to keeping all of it.
+    bool omitted    = false;
+    bool kept_whole = false;
+    for (size_t cap = at; cap <= at + value.size() + 64; cap += 4) {
+        const std::string note = std::format("$comment Dump file limit ({} bytes) reached. $end\n", cap);
+        const std::string vcd  = run_vcd(design(std::format("$dumplimit({});", cap)));
+        REQUIRE(vcd.size() <= cap);
         REQUIRE(vcd.ends_with(note));
-        CHECK(vcd.substr(0, vcd.size() - note.size()).ends_with("\n"));
+        const std::string kept = vcd.substr(0, vcd.size() - note.size());
+        CHECK(kept.ends_with("\n"));
+        const bool whole = kept.find(value) != std::string::npos;
+        CHECK((whole || kept.find("b11") == std::string::npos));
+        omitted |= !whole;
+        kept_whole |= whole;
     }
+    CHECK(omitted);
+    CHECK(kept_whole);
 }
 
 TEST_CASE("vcd: $dumplimit counts the header") {

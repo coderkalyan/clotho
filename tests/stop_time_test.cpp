@@ -221,10 +221,9 @@ TEST_CASE("stop time: a run that is cut off leaves a dump that ends at the stop 
                                  50 * kNs);
     CHECK(r.err == "clotho: stopped at --stop-time 50 ns\n");
 
-    std::ifstream in(path);
-    REQUIRE(in.good());
+    REQUIRE(std::filesystem::exists(path));
     std::stringstream ss;
-    ss << in.rdbuf();
+    ss << std::ifstream(path).rdbuf(); // closed here: Windows cannot remove an open file
     std::remove(path.c_str());
     const std::string vcd = ss.str();
 

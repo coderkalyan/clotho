@@ -372,10 +372,11 @@ TEST_CASE("DPI import: inout open array marshals in and back") {
           initial begin
             la[0]=8'd10; la[1]=8'd20; la[2]=8'd99;
             dpi_oa_inc_logic(la);
+            dpi_oa_inc_logic(la[1:2]);
             $display("%0d %0d %0d", la[0], la[1], la[2]);
           end
         endmodule)";
-    CHECK(run_capture(src) == "11 21 100\n");
+    CHECK(run_capture(src) == "11 22 101\n");
 }
 
 // A 33..64-bit packed element marshals into two svVecVal words per element (the
