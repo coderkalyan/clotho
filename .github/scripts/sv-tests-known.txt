@@ -60,4 +60,4 @@ oracle regress-vlg_fread_iv LRM_NOTES 34 (21.3.4.4): the EOL check expects a 9-b
 known-ran basic-tagged-union the test's :assert: expression has unbalanced quotes (''{valid:10}'), so sv-tests' Python eval of it raises SyntaxError and no tool can pass; broken upstream
 known-ran property_disable_iff_fail_test expects the tool to fail on a failed property; $error and a failed assertion leave exit status 0 (LRM_NOTES 28), only $fatal exits 1
 known-ran string_concat LRM_NOTES 33 (21.2.1.7): %s prints the zero bytes after the first non-zero one, and sv-tests' Python eval rejects an :assert: line holding NUL bytes
-known-ran ungetc_function 21.3.4: $ungetc and $fgetc fail on a file opened "w", which only r and r+ modes can read; the test expects the pushed-back byte
+known-ran ungetc_function 21.3.4: $ungetc and $fgetc fail on a file opened "w", which is open for writing only; the test expects the pushed-back byte
