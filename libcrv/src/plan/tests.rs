@@ -1180,7 +1180,7 @@ fn sorted_and_bounded(m: &mut ModelBuilder, x: &[Expr], at: usize, below: bool) 
 /// that are no chain, and other constraints on the members.
 #[test]
 fn chains_of_comparisons_are_equally_likely() {
-    let cases: [(usize, Option<u64>, Ordered, usize); 17] = [
+    let cases: [(usize, Option<u64>, Ordered, usize); 19] = [
         (4, None, |m, x| links(m, x, ModelBuilder::less), 1),
         (4, None, |m, x| links(m, x, ModelBuilder::less_equal), 1),
         (4, None, |m, x| links(m, x, ModelBuilder::less_signed), 1),
@@ -1291,6 +1291,31 @@ fn chains_of_comparisons_are_equally_likely() {
             },
             1,
         ),
+        // Links of both orders: a path keeps to one.
+        (
+            4,
+            None,
+            |m, x| {
+                vec![
+                    m.less(x[0], x[1]),
+                    m.less_signed(x[1], x[2]),
+                    m.less(x[2], x[3]),
+                ]
+            },
+            1,
+        ),
+        // An equality among the members alone takes one of them out of the path.
+        (
+            4,
+            None,
+            |m, x| {
+                let mut all = links(m, x, ModelBuilder::less);
+                let sum = m.add(x[0], x[1]);
+                all.push(m.equal(x[3], sum));
+                all
+            },
+            1,
+        ),
     ];
     for (number, (count, given, constrain, steps)) in cases.into_iter().enumerate() {
         let direct = check_ordered(count, given, constrain);
@@ -1298,30 +1323,43 @@ fn chains_of_comparisons_are_equally_likely() {
     }
 }
 
-/// The links of a chain move the bounds of its members, which finds that there are no
-/// values in order where narrowing stopped before it did.
+/// The links of a chain move the bounds of its members where narrowing stopped before
+/// it did: 8 values of 3 bits in strict order have one solution, and 9 have none.
 #[test]
-fn a_chain_without_values_has_no_plan() {
+fn a_chain_moves_the_bounds_that_narrowing_left() {
     let width = Width::new(3).unwrap();
-    let mut m = ModelBuilder::new();
-    let x: Vec<Expr> = (0..9).map(|_| m.variable(width).expr()).collect();
-    for constraint in links(&mut m, &x, ModelBuilder::less) {
-        require(&mut m, constraint);
+    for count in [8, 9] {
+        let mut m = ModelBuilder::new();
+        let x: Vec<Expr> = (0..count).map(|_| m.variable(width).expr()).collect();
+        for constraint in links(&mut m, &x, ModelBuilder::less) {
+            require(&mut m, constraint);
+        }
+        let model = m.finish();
+        let request = Request {
+            values: &vec![Value::Random; count],
+            enabled: &vec![true; count - 1],
+        };
+        let Ok(Some((values, open))) = settle(&model, request) else {
+            panic!("open");
+        };
+        // Too little work to narrow: the links are decided, the bounds stay as they
+        // were.
+        let narrowed = Narrowed::new(&model, &values, &open.constraints, &mut Budget::new(1))
+            .expect("not narrowed far enough to tell");
+        let groups = narrowed.groups(&model);
+        let [group] = groups.as_slice() else {
+            panic!("one group, not {groups:?}");
+        };
+        let plan = Plan::new(&model, &narrowed, group);
+        assert_eq!(plan.is_some(), count == 8, "{count}");
+        if let Some(plan) = plan {
+            let mut buffer = vec![None; model.nodes().len()];
+            let tree = walk(|decisions| {
+                plan.attempt(&model, &mut buffer, decisions)
+                    .then(|| plan.values(&buffer).collect::<Vec<_>>())
+            });
+            let tree = tree.expect("one way to choose");
+            check_tree(&tree, &[(0..8).collect()], 1).unwrap();
+        }
     }
-    let model = m.finish();
-    let request = Request {
-        values: &[Value::Random; 9],
-        enabled: &[true; 8],
-    };
-    let Ok(Some((values, open))) = settle(&model, request) else {
-        panic!("open");
-    };
-    // Too little work to narrow: the links are decided, the bounds stay as they were.
-    let narrowed = Narrowed::new(&model, &values, &open.constraints, &mut Budget::new(1))
-        .expect("not narrowed far enough to tell");
-    let groups = narrowed.groups(&model);
-    let [group] = groups.as_slice() else {
-        panic!("one group, not {groups:?}");
-    };
-    assert!(Plan::new(&model, &narrowed, group).is_none());
 }
