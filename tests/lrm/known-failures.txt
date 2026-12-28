@@ -1104,7 +1104,6 @@ refused "random_variables_and_randomize/rand_mode_struct" #182 `rand` property o
 refused "random_variables_and_randomize/rand_mode_struct_in_constraint" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/rand_range" TODO: Inline constraints
 refused "random_variables_and_randomize/rand_real" #182 `rand` property of an unsupported type, and TODO: Constraint blocks
-refused "random_variables_and_randomize/rand_spread_dynamic" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/rand_spread_struct" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/rand_uniform_real" TODO: Constraint solver and the random-variable model
 refused "random_variables_and_randomize/randc_array" #139 `randc` on an array property
@@ -1915,25 +1914,6 @@ refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
 refused "formatted_input/plusargs_string_variable" #87 the search string has to be a literal
 refused "formatted_input/scan_format_variable" #87 the format has to be a literal
-refused "random_variables_and_randomize/rda_copy" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_dynarray" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_empty" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_enum" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_fail_keeps" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_handle_cycle" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_handle_twice" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_handles" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_inherited" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_inline_args" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_inline_mode_off" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_one_constrained" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_packed" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_pre_randomize" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_queue" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_rand_mode" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_rand_mode_handles" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_rand_mode_query" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_seed_object" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_seed_thread" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_std_randomize" TODO: rand dynamic arrays and queues (LRM 18.4)
-refused "random_variables_and_randomize/rda_typedef" TODO: rand dynamic arrays and queues (LRM 18.4)
+refused "random_variables_and_randomize/rda_fail_keeps" TODO: Inline constraints
+refused "random_variables_and_randomize/rda_inline_args" TODO: randomize(x) naming a non-rand property
+refused "random_variables_and_randomize/rda_one_constrained" TODO: Inline constraints, and a random array in a constraint (E0412)

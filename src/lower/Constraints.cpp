@@ -579,8 +579,36 @@ private:
         return false;
     }
 
+    // The first mention in `e` of a rand dynamic array or queue of the object or a base, or null. Its size
+    // and elements are not variables of the model: a size constraint is not supported (LRM 18.4), and an
+    // element is no variable either. Every mention counts, in a query, a select or an inactive variable.
+    static const Expression* random_container(const Expression& e) {
+        const Expression* found     = nullptr;
+        const auto        container = [&](const slang::ast::Symbol& symbol, const Expression& at) {
+            const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
+            if (found == nullptr && prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
+                Lowerer::rand_shape(prop->getType()).dynamic()) {
+                found = &at;
+            }
+        };
+        auto scan = slang::ast::makeVisitor(
+          [&](auto& v, const slang::ast::NamedValueExpression& n) {
+              container(n.symbol, n);
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              container(n.member, n);
+              v.visitDefault(n);
+          });
+        e.visit(scan);
+        return found;
+    }
+
     // Refuse what a constraint may not or cannot yet hold. slang rejects assignments and `++`.
     void check(const Expression& e) {
+        if (const Expression* mention = random_container(e)) {
+            refuse(E(412), *mention, "a random array in a constraint is not supported");
+        }
         auto scan = slang::ast::makeVisitor(
           [&](auto&, const slang::ast::IntegerLiteral& n) {
               if (n.getValue().hasUnknown()) {

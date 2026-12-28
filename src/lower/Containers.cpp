@@ -300,6 +300,11 @@ std::optional<ir::Operand> Lowerer::lower_container_method(const CallExpression&
     if (!call.isSystemCall() || name.empty() || name[0] == '$' || call.arguments().empty()) {
         return std::nullopt;
     }
+    // `randomize`, `rand_mode` and `constraint_mode` are randomization calls that slang rewrites to system
+    // calls, and their receiver or argument may be a container: they are not methods of one (LRM 18.4, 18.8).
+    if (name == "randomize" || name == "rand_mode" || name == "constraint_mode") {
+        return std::nullopt;
+    }
     const Expression& recv = *call.arguments()[0];
     if (is_dyn_array(recv)) {
         return lower_dyn_array_method(name, call, b, l);

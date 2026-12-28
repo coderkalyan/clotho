@@ -6720,15 +6720,18 @@ private:
             const slang::ast::Type* array = nullptr;
             int32_t                 lower = 0;
             uint32_t                width = 0;
+            // A dynamic array or queue: its size is read when a call reaches it.
+            bool dynamic = false;
         };
         const slang::ast::Type* leaf  = nullptr;
-        uint64_t                count = 1;
+        uint64_t                count = 1; // the elements of the fixed dimensions
         std::vector<Dim>        dims;
+        bool                    dynamic() const {
+            return std::ranges::any_of(dims, &Dim::dynamic);
+        }
     };
 
     static RandShape rand_shape(const slang::ast::Type& ty);
-
-    ir::Place rand_element(ir::Place lv, const RandShape& shape, uint64_t k, hir::Builder& b, ir::SourceLoc l);
 
     ir::Place rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l);
 
@@ -6745,7 +6748,7 @@ private:
                           hir::Builder&    b,
                           ir::SourceLoc    l);
 
-    using RandElementAction = slang::function_ref<void(ir::Place, const slang::ast::Type&)>;
+    using RandElementAction = slang::function_ref<void(ir::Place, ir::Index, const slang::ast::Type&)>;
 
     void for_each_rand_element(ir::Place               lv,
                                const slang::ast::Type& ty,

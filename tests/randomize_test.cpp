@@ -871,7 +871,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
             "module m;\n"
             "  class N; rand int v; endclass\n"
             "  class C;\n"
-            "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r;\n"
+            "    rand bit [3:0] x, y; rand N h; int q[$]; randc bit [1:0] r; rand int dyn[]; rand int dq[$];\n"
             "    rand bit [3:0] a[2]; static rand bit [3:0] s; rand bit [64:0] w; int st[2]; bit kk; string str;\n"
             "    constraint k { ") +
           std::string(item) +
@@ -903,6 +903,12 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("s < 3;", "a static rand variable in a constraint is not supported", "E0411");
     refused("h.v == x;", "a constraint that reads a rand variable through a handle is not supported", "E0409");
     refused("a[0] == 1;", "a random array in a constraint is not supported", "E0412");
+    // A dynamic array or queue is a random array too: its size and its elements (LRM 18.4).
+    refused("dyn.size() == 3;", "a random array in a constraint is not supported", "E0412");
+    refused("dyn[0] == 1;", "a random array in a constraint is not supported", "E0412");
+    refused("dq.size() > 0;", "a random array in a constraint is not supported", "E0412");
+    refused("x inside {dyn};", "a random array in a constraint is not supported", "E0412");
+    refused("foreach (dyn[i]) dyn[i] < 4;", "foreach constraints are not supported", "E0405");
     refused("x == a[y];", "a random index in a constraint is not supported", "E0412");
     refused("x[y] == 1;", "a random index in a constraint is not supported", "E0412");
     refused("w == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
@@ -1119,7 +1125,7 @@ TEST_CASE("-> inside the second operand of ?: in a constraint (LRM 11.4.11)") {
 // is refused at the property, naming the property and its type.
 TEST_CASE("rand properties of an undrawable type are refused at the property") {
     const char* const decls[] = {
-        "rand real r;", "rand int q[];", "rand int q[$];", "rand int q[string];", "rand struct { int a; } s;",
+        "rand real r;", "rand real q[];", "rand int q[$][2];", "rand int q[string];", "rand struct { int a; } s;",
     };
     for (const char* decl : decls) {
         CAPTURE(decl);
