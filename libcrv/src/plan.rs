@@ -94,6 +94,9 @@ pub(crate) struct Plan {
     /// In the order they run.
     steps: Vec<Step>,
     cost: u64,
+    /// The work of making the plans that were made and not kept, those without
+    /// chains among them.
+    dropped: u64,
 }
 
 impl Plan {
@@ -107,7 +110,8 @@ impl Plan {
     fn with(model: &Model, narrowed: &Narrowed, group: &Group, chains: bool) -> Option<Plan> {
         let first = Builder::new(model, narrowed, group)?;
         let sums = first.cut_steps();
-        // The plan, and whether it has a chain beside a `unique` or a computation.
+        // The plan, and whether the plan without chains can differ in what it computes
+        // or what `unique` draws.
         let finish = |mut builder: Builder, taken: &[usize], chains: bool| {
             // Sums claim their variables first, then computations, then chains, and
             // then `unique`, which takes what is left of its operands: an equality
@@ -119,26 +123,33 @@ impl Plan {
             }
             let uniques = builder.unique_operands();
             let paths = if chains { builder.paths() } else { Vec::new() };
-            let computations = builder.computations(&uniques, &paths);
-            let chained = builder.chains(paths, &computations)?;
+            let (computations, reordered) = builder.computations(&uniques, &paths);
             let others = !uniques.is_empty() || computations.iter().any(Option::is_some);
+            let chained = builder.chains(paths, &computations)?;
             builder.uniques(uniques, &computations)?;
-            Some((builder.order(computations), chained && others))
+            Some((
+                builder.order(computations),
+                others && (chained || reordered),
+            ))
         };
-        // A chain takes variables that a `unique` would draw, and a computed variable
-        // cuts it in pieces. So beside those, the plan without chains is made too,
-        // and the chains are kept only if `U` is no larger with them.
-        let plan = |builder: Builder, taken: &[usize]| {
+        // A chain takes variables that a `unique` would draw, a computed variable
+        // cuts it in pieces, and a path can change which variables are computed. So
+        // beside those, the plan without chains is made too, and the plan with them
+        // is kept only if its `U` is smaller.
+        let mut dropped = 0;
+        let mut plan = |builder: Builder, taken: &[usize]| {
             let (plan, contested) = finish(builder, taken, chains)?;
             if !contested {
                 return Some(plan);
             }
             let without = Builder::new(model, narrowed, group)?;
             let (without, _) = finish(without, taken, false)?;
-            Some(match smaller(without.weight(), plan.weight()) {
-                true => without,
-                false => plan,
-            })
+            let (kept, other) = match smaller(plan.weight(), without.weight()) {
+                true => (plan, without),
+                false => (without, plan),
+            };
+            dropped += 1 + group.evaluated.len() as u64 + other.building_cost();
+            Some(kept)
         };
         // A sum that takes variables leaves fewer to compute, so it is cut only if
         // the `U` of the whole plan is smaller with it.
@@ -154,6 +165,7 @@ impl Plan {
                 }
             }
         }
+        best.dropped = dropped;
         Some(best)
     }
 
@@ -304,7 +316,8 @@ impl Plan {
     }
 
     /// What making the plan takes beyond a pass over its group, in units of work:
-    /// [`Unique::new`] compares each of its variables with those before it.
+    /// [`Unique::new`] compares each of its variables with those before it, and a
+    /// second plan may have been made and dropped.
     fn building_cost(&self) -> u64 {
         let unique = self.steps.iter().map(|step| {
             let length = match step {
@@ -313,7 +326,7 @@ impl Plan {
             };
             length.saturating_mul(length) / 4
         });
-        unique.sum()
+        self.dropped + unique.sum::<u64>()
     }
 
     /// `U`, the product of the numbers of values that the steps choose from, or `None`

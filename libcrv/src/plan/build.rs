@@ -292,12 +292,13 @@ impl<'a> Builder<'a> {
         Some(any)
     }
 
-    /// The computation of each item that is computed.
+    /// The computation of each item that is computed, and whether the `paths` can
+    /// have changed which those are.
     pub(super) fn computations(
         &mut self,
         uniques: &[Vec<usize>],
         paths: &[Path],
-    ) -> Vec<Option<Computation>> {
+    ) -> (Vec<Option<Computation>>, bool) {
         // Whether each item is in a `unique`, and whether it is in a path: it is then
         // in a chain unless it is computed, so that among equals others are computed
         // first.
@@ -316,19 +317,38 @@ impl<'a> Builder<'a> {
                     && self.narrowed.decided(expr).flatten().is_some()
             })
             .collect();
+        // The bit length of the number of values of a variable.
+        let length = |count: u128| u128::BITS - count.saturating_sub(1).leading_zeros();
+        // Being in a path counts between variables of one length only, so without
+        // one length that is both in a path and outside, the order is as without.
+        let (mut inside, mut outside) = (0u128, 0u128);
+        for (at, choices) in self.choices.iter().enumerate() {
+            if let Some(parts) = choices
+                && !self.claimed[at]
+            {
+                let lengths = if marks[at].1 {
+                    &mut inside
+                } else {
+                    &mut outside
+                };
+                *lengths |= 1 << length(count_of(parts));
+            }
+        }
         let rank = |at: usize| {
             let count = self.choices[at].as_ref().map_or(0, count_of);
             let (distinct, ordered) = marks[at];
-            (!self.claimed[at]).then_some((Reverse(count), ordered, distinct))
+            let rank = (Reverse(length(count)), ordered, Reverse(count), distinct);
+            (!self.claimed[at]).then_some(rank)
         };
-        computed::choose(
+        let computations = computed::choose(
             self.model,
             self.narrowed,
             &self.items,
             &starts,
             rank,
             &mut self.needs,
-        )
+        );
+        (computations, inside & outside != 0)
     }
 
     /// Takes what is left of the variables of each `unique`. `None`: they cannot all
@@ -450,6 +470,7 @@ impl<'a> Builder<'a> {
             constants: self.constants,
             cost: 1 + (steps.len() + operands) as u64 / 16,
             steps,
+            dropped: 0,
         }
     }
 }

@@ -20,12 +20,14 @@ use crate::rules::is_invertible;
 /// items.
 pub(super) type Needs = SmallVec<[usize; 3]>;
 
-/// Which variables to compute first: the ones with the most values, since that is the
-/// factor by which computing one raises the chance that a try succeeds, among equal
-/// ones those outside every chain of comparisons, which draws its variables in order,
-/// and then those outside every `unique`, whose value would have to differ from the
-/// others by chance.
-pub(super) type Rank = (Reverse<u128>, bool, bool);
+/// Which variables to compute first. The ones with the most values, since that is the
+/// factor by which computing one raises the chance that a try succeeds. Numbers of
+/// values of one bit length count as equal at first, as narrowing can leave sets that
+/// differ by a few values, and among those the variables outside every chain of
+/// comparisons come first, which draws its variables in order. Then the exact number
+/// decides, and then being outside every `unique`, whose value would have to differ
+/// from the others by chance.
+pub(super) type Rank = (Reverse<u32>, bool, Reverse<u128>, bool);
 
 /// How to get from the value of a node to that of a variable below it.
 #[derive(Clone)]
