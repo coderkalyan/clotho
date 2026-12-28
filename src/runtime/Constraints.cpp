@@ -40,87 +40,88 @@ std::vector<crv::Value> g_values;
 std::vector<crv::Link>  g_links;
 std::vector<crv::Part>  g_solved; // the parts as the solver takes them
 
-// The part and variable that first named a random variable, and the place of that
-// variable among those of all parts.
+// The part and variable that first named a random variable. `word` is the place of that
+// variable among those of all parts and, once solved, its value.
 struct Home {
     static constexpr uint32_t none = UINT32_MAX;
     uint32_t                  part = none;
     uint32_t                  variable;
-    uint64_t                  at;
+    uint64_t                  word;
 };
 
-// The random variables of a solve: by property of an object, the homes of its elements, a
-// scalar being element 0. A table and not a map of names, since a call asks for each element
-// of a constrained array in turn.
+// The random variables of a solve, all of one object: by the key of the property, the
+// homes of its elements, a scalar being element 0. A table and not a map, since a call
+// asks for each element of a constrained array in turn. Keys are small, two to a rand
+// property of the class.
 class Names {
 public:
+    // Forgets the names, and keeps the memory.
     void clear() {
-        used_ = 0;
-    }
-
-    // The elements of the property, or null if none was named.
-    const std::vector<Home>* find(uint64_t object, uint32_t key) const {
-        const auto is = [&](const Property& p) { return p.object == object && p.key == key; };
-        if (last_ < used_ && is(properties_[last_])) {
-            return &properties_[last_].elements;
+        for (const uint32_t key : keys_) {
+            properties_[key].clear();
         }
-        for (size_t k = 0; k < used_; ++k) {
-            if (is(properties_[k])) {
-                last_ = k;
-                return &properties_[k].elements;
-            }
-        }
-        return nullptr;
+        keys_.clear();
     }
 
     Home& home(uint64_t object, uint32_t key, uint64_t element) {
-        if (find(object, key) == nullptr) {
-            if (used_ == properties_.size()) {
-                properties_.emplace_back();
-            }
-            last_                     = used_++;
-            properties_[last_].object = object;
-            properties_[last_].key    = key;
-            properties_[last_].elements.clear();
+        assert((keys_.empty() || object == object_) && "one object in a solve");
+        object_ = object;
+        if (properties_.size() <= key) {
+            properties_.resize(key + 1);
         }
-        std::vector<Home>& elements = properties_[last_].elements;
+        std::vector<Home>& elements = properties_[key];
+        if (elements.empty()) {
+            keys_.push_back(key);
+        }
         if (elements.size() <= element) {
             elements.resize(element + 1);
         }
         return elements[element];
     }
 
+    // Gives each named element the value of its variable, from the `values` of all parts.
+    void solve(std::span<const uint64_t> values) {
+        for (const uint32_t key : keys_) {
+            for (Home& home : properties_[key]) {
+                if (home.part != Home::none) {
+                    assert(home.word < values.size() && "a solved variable");
+                    home.word = values[home.word];
+                }
+            }
+        }
+    }
+
+    // The value of a random variable after solve, if it was named.
+    std::optional<uint64_t> value(uint64_t object, uint32_t key, uint64_t element) const {
+        if (key >= properties_.size() || element >= properties_[key].size() ||
+            properties_[key][element].part == Home::none) {
+            return std::nullopt;
+        }
+        assert(object == object_ && "one object in a solve");
+        return properties_[key][element].word;
+    }
+
 private:
-    struct Property {
-        uint64_t          object;
-        uint32_t          key;
-        std::vector<Home> elements;
-    };
-    std::vector<Property> properties_; // the first used_, the rest kept for their memory
-    size_t                used_ = 0;
-    mutable size_t        last_ = 0; // the property asked for last
+    std::vector<std::vector<Home>> properties_; // by key, then element
+    std::vector<uint32_t>          keys_;       // those with an element
+    uint64_t                       object_ = 0;
 };
 Names g_names;
 
-// What the last solve of each object of each live randomize() call gave: the random
-// variables it had, and the values of the variables of its parts. [session token][object
-// of the session]; token 0 is a call without a session.
-struct Solved {
-    Names                 names;
-    std::vector<uint64_t> values;
-};
-std::vector<std::vector<Solved>> g_results;
+// What the last solve of each object of each live randomize() call gave: [session token]
+// [object of the session]; token 0 is a call without a session.
+std::vector<std::vector<Names>> g_results;
 
 // The run's one solver and the models it has been given.
 std::optional<crv::Solver>                                      g_solver;
 ankerl::unordered_dense::map<const rt_crv_model*, crv::ModelId> g_models;
 
-Solved& results_of(uint64_t session) {
+Names& results_of(uint64_t session) {
     const uint32_t object = session == 0 ? 0 : rand_object_index(session);
     if (g_results.size() <= session) {
         g_results.resize(session + 1);
     }
-    std::vector<Solved>& objects = g_results[session];
+    std::vector<Names>& objects = g_results[session];
     if (objects.size() <= object) {
         objects.resize(object + 1);
     }
@@ -255,12 +256,10 @@ extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
     const rt_crv_model* const model  = g_parts.front().model;
     const crv::SolveResult    result = g_solver->solve(g_solved, [rng] { return xoshiro_next(rng); });
     switch (result.status) {
-        case crv::Status::Solved: {
-            Solved& solved = results_of(session);
-            solved.values.assign(result.values.begin(), result.values.end());
-            std::swap(solved.names, g_names); // cleared by the next rt_crv_begin
+        case crv::Status::Solved:
+            g_names.solve(result.values);
+            std::swap(results_of(session), g_names); // cleared by the next rt_crv_begin
             return 1;
-        }
         case crv::Status::NoSolution:
             return 0;
         case crv::Status::InvalidConstraint:
@@ -281,13 +280,9 @@ extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
 }
 
 extern "C" uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint64_t* value) {
-    const Solved&                  solved = results_of(session);
-    const std::vector<Home>* const homes  = solved.names.find(object, key);
-    if (homes == nullptr || element >= homes->size() || (*homes)[element].part == Home::none) {
-        return 0;
+    const std::optional<uint64_t> solved = results_of(session).value(object, key, element);
+    if (solved) {
+        *value = *solved;
     }
-    const uint64_t at = (*homes)[element].at;
-    assert(at < solved.values.size() && "a solved variable");
-    *value = solved.values[at];
-    return 1;
+    return solved ? 1 : 0;
 }
