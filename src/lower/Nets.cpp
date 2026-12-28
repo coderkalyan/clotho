@@ -449,12 +449,8 @@ ir::Place Lowerer::select_base_lvalue(const Expression& base, hir::Builder& b, i
 }
 
 // Record the net-driver coverage of one continuous-assignment lvalue. Each operand
-// of a concatenation is driven, at the bits net_bits gives.
+// of a concatenation or assignment pattern is driven, at the bits net_bits gives.
 void Lowerer::record_net_driver(const Expression& lhs) {
-    // An assignment pattern is not taken as several targets here.
-    if (as_assignment_pattern(lhs) != nullptr) {
-        return;
-    }
     const auto drive = [&](const Expression& place) {
         const ValueSymbol* root = lvalue_root(place);
         if (root == nullptr || root->kind != SymbolKind::Net) {
@@ -1027,9 +1023,6 @@ ir::Index Lowerer::build_driver_slot_value(ir::Signal        net,
 // V1 (a concat driver spans several nets at once), so storing it directly
 // would race the resolver — fail loudly instead.
 void Lowerer::reject_concat_resolved_driver(const Expression& lhs) {
-    if (as_assignment_pattern(lhs) != nullptr) {
-        return;
-    }
     const auto reject = [&](const Expression& place) {
         if (resolved_net_of(place)) {
             // TODO: split a concatenation driver into per-net slot stores.
@@ -3406,12 +3399,9 @@ void Lowerer::lower_cmos_switch(const PrimitiveInstanceSymbol& gi) {
     emit_half(TriGate{ .active_high = false, .invert = false }, pctrl);
 }
 
-// Record that `lhs` is driven at a weak strength: every net it names, through
-// concatenations and conversions like record_net_driver.
+// Record that `lhs` is driven at a weak strength: every net it writes, as
+// record_net_driver finds them.
 void Lowerer::note_weak_driver(const Expression& lhs) {
-    if (as_assignment_pattern(lhs) != nullptr) {
-        return;
-    }
     const auto note = [&](const Expression& place) {
         const ValueSymbol* root = lvalue_root(place);
         if (root != nullptr && canonical_value_symbol(*root).kind == SymbolKind::Net) {
