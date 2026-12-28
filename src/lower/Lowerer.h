@@ -2061,7 +2061,7 @@ private:
     // block at all and its synthesized bodies are the trivial ones.
     // The bits of one object's body words that hold a mode: one per ordinal, set for an ordinal that is
     // off, so that zeroed storage starts on (rand_mode, LRM 18.8; constraint_mode, LRM 18.9). Only
-    // object_mode and clear_mode_words know the layout.
+    // object_mode and fill_mode_words know the layout.
     struct ModeWords {
         uint32_t field = 0; // the body field of the words
         uint32_t count = 0; // how many words; 0 when the class keeps none
@@ -2154,9 +2154,16 @@ private:
                         ir::Index        ordinal,
                         hir::Builder&    b,
                         ir::SourceLoc    l);
-    // Sets every bit of the object's words to on, which is how a new object starts (LRM 18.8, 18.9).
-    void clear_mode_words(const ModeWords& words, ir::Place body, ir::Ref class_ref, hir::Builder& b, ir::SourceLoc l);
-    ModeBit    static_mode(const slang::ast::ClassPropertySymbol& prop, hir::Builder& b, ir::SourceLoc l);
+    // Sets every mode of the object's words on (`on` is 1) or off (`on` is 0): a new object starts on
+    // (LRM 18.8, 18.9), and a constraint_mode call with no block sets them all (LRM 18.9).
+    void    fill_mode_words(const ModeWords& words,
+                            ir::Place        body,
+                            ir::Ref          class_ref,
+                            ir::Index        on,
+                            hir::Builder&    b,
+                            ir::SourceLoc    l);
+    ModeBit static_mode(const slang::ast::ClassPropertySymbol& prop, hir::Builder& b, ir::SourceLoc l);
+    ModeBit static_mode(const slang::ast::ConstraintBlockSymbol& block, hir::Builder& b, ir::SourceLoc l);
     // The mode of block `block` of the class's chain (LRM 18.9), a static block's in its signal.
     ModeBit constraint_mode_bit(const ClassRand& rd,
                                 size_t           block,
