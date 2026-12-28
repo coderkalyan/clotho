@@ -67,7 +67,7 @@ check() { # <sha256> <file>
 
 case $RUNNER_OS in
 Linux)
-    dnf install -y zstd
+    command -v zstd > /dev/null || dnf install -y --repo=appstream zstd
     /opt/python/cp312-cp312/bin/pip install ninja
     echo /opt/python/cp312-cp312/bin >> "$GITHUB_PATH" ;;
 macOS)
