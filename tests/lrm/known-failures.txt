@@ -1924,3 +1924,53 @@ refused "dynamic_arrays/illegal_new_in_expression" #504 illegal code accepted
 refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal with an aggregate value element
 refused "formatted_input/plusargs_string_variable" #87 the search string has to be a literal
 refused "formatted_input/scan_format_variable" #87 the format has to be a literal
+refused "constraint_mode/argument_truncated" TODO: constraint_mode()
+refused "constraint_mode/argument_x" TODO: constraint_mode()
+refused "constraint_mode/base_handle_replaced" TODO: constraint_mode()
+refused "constraint_mode/base_handle_unnamed" TODO: constraint_mode()
+refused "constraint_mode/blocks_in_turn" TODO: constraint_mode()
+refused "constraint_mode/copied" TODO: constraint_mode()
+refused "constraint_mode/copy_independent" TODO: constraint_mode()
+refused "constraint_mode/derived_block_legal" TODO: constraint_mode()
+refused "constraint_mode/empty_prototype" TODO: constraint_mode()
+refused "constraint_mode/function_calls_mode" TODO: constraint_mode()
+refused "constraint_mode/implicit_this_named" TODO: constraint_mode()
+refused "constraint_mode/implicit_this_unnamed" TODO: constraint_mode()
+refused "constraint_mode/in_constructor" TODO: constraint_mode()
+refused "constraint_mode/inherited_block" TODO: constraint_mode()
+refused "constraint_mode/initially_on" TODO: constraint_mode()
+refused "constraint_mode/interface_class_legal" TODO: constraint_mode()
+refused "constraint_mode/kept_by_randomize" TODO: constraint_mode()
+refused "constraint_mode/legal_calls" TODO: constraint_mode()
+refused "constraint_mode/member_object" TODO: Random variables in constraints
+refused "constraint_mode/named_off_unnamed_on" TODO: constraint_mode()
+refused "constraint_mode/object_expression" TODO: constraint_mode()
+refused "constraint_mode/off_array_size" TODO: rand dynamic arrays, queues, associative arrays and unpacked structs
+refused "constraint_mode/off_block_ignored" TODO: constraint_mode()
+refused "constraint_mode/off_checker" TODO: constraint_mode()
+refused "constraint_mode/off_disable_soft" TODO: Constraint blocks
+refused "constraint_mode/off_dist" TODO: Constraint blocks
+refused "constraint_mode/off_foreach" TODO: constraint_mode()
+refused "constraint_mode/off_foreach_index" TODO: constraint_mode()
+refused "constraint_mode/off_function_order" TODO: Constraint blocks
+refused "constraint_mode/off_null_handle" TODO: constraint_mode()
+refused "constraint_mode/off_randc" TODO: Random variables in constraints
+refused "constraint_mode/off_soft" TODO: Constraint blocks
+refused "constraint_mode/per_object" TODO: constraint_mode()
+refused "constraint_mode/repeated_calls" TODO: constraint_mode()
+refused "constraint_mode/replaced_block_off" TODO: constraint_mode()
+refused "constraint_mode/returns_int" TODO: constraint_mode()
+refused "constraint_mode/static_class_scope" TODO: constraint_mode()
+refused "constraint_mode/static_inherited" TODO: constraint_mode()
+refused "constraint_mode/static_later_object" TODO: constraint_mode()
+refused "constraint_mode/static_parameterized" TODO: constraint_mode()
+refused "constraint_mode/static_replaced" TODO: constraint_mode()
+refused "constraint_mode/static_shared" TODO: constraint_mode()
+refused "constraint_mode/static_unnamed" TODO: constraint_mode()
+refused "constraint_mode/super" TODO: constraint_mode()
+refused "constraint_mode/super_replaced" TODO: constraint_mode()
+refused "constraint_mode/super_unnamed" TODO: constraint_mode()
+refused "constraint_mode/this" TODO: constraint_mode()
+refused "constraint_mode/unnamed_member_object" TODO: constraint_mode()
+refused "constraint_mode/unnamed_off_named_on" TODO: constraint_mode()
+refused "constraint_mode/unnamed_sets_all" TODO: constraint_mode()
