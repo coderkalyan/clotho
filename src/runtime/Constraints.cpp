@@ -340,20 +340,18 @@ void resolve(size_t part, std::vector<crv::Value>& values) {
 // Sets in `no` which guards of part `part` are false whatever the random variables are: what
 // is under one uses no size (LRM 18.5.12).
 void false_guards(size_t part, std::vector<uint8_t>& no) {
-    static std::vector<crv::Value> values;
-    static std::vector<uint32_t>   expressions;
-    static std::vector<crv::Value> results;
-    const rt_crv_model* const      model = g_parts[part].model;
+    const rt_crv_model* const model = g_parts[part].model;
     no.clear();
     if (model->guard_count == 0) {
         return;
     }
+    std::vector<crv::Value> values;
+    std::vector<uint32_t>   expressions;
     resolve(part, values);
-    expressions.clear();
     for (const rt_crv_guard& guard : std::span(model->guards, model->guard_count)) {
         expressions.push_back(guard.expression);
     }
-    results.resize(model->guard_count);
+    std::vector<crv::Value> results(model->guard_count);
     evaluate(g_parts[part].id, model, values, expressions, results.data());
     for (uint32_t k = 0; k < model->guard_count; ++k) {
         const rt_crv_guard& guard = model->guards[k];
@@ -367,17 +365,12 @@ void false_guards(size_t part, std::vector<uint8_t>& no) {
 // One solve of an object whose constraints use sizes: 1 if it solved all constraints, 2 if it
 // chose sizes, so that the parts are to be described again, 0 if it failed.
 uint64_t solve_sized(uint64_t session, uint64_t* rng) {
-    static std::vector<uint8_t>                       flags; // of all blocks of all parts
-    static std::vector<size_t>                        starts;
-    static std::vector<Use>                           needs;
-    static std::vector<Use>                           sets;
-    static std::vector<std::pair<uint32_t, uint32_t>> pending; // keys
-    static std::vector<uint8_t>                       no;
-    flags.clear();
-    starts.clear();
-    needs.clear();
-    sets.clear();
-    pending.clear();
+    std::vector<uint8_t>                       flags; // of all blocks of all parts
+    std::vector<size_t>                        starts;
+    std::vector<Use>                           needs;
+    std::vector<Use>                           sets;
+    std::vector<std::pair<uint32_t, uint32_t>> pending; // keys
+    std::vector<uint8_t>                       no;
     size_t before = 0;
     for (size_t k = 0; k < g_parts.size(); ++k) {
         const Part& p = g_parts[k];
