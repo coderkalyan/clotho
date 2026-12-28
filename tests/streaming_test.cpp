@@ -209,6 +209,14 @@ TEST_CASE("a `with` range that is negative or unknown is a fatal error (LRM 11.4
     }
 }
 
+// Each operand is written once, and a range reads those before it by rule.
+TEST_CASE("a `with` target gives no warning of an undefined order (LRM 11.4.14.4)") {
+    const LowerResult r = lower_text("module t; byte n, a[4], b[4]; initial begin {>>{n, a with [0 +: n]}} = 40'h0; "
+                                     "{>>{b with [1:2]}} = 16'h1234; $display(\"%p %p\", a, b); end endmodule");
+    REQUIRE_MESSAGE(r.ok, r.diagnostic_text());
+    CHECK_MESSAGE(r.diagnostic_text().find("same expression") == std::string::npos, r.diagnostic_text());
+}
+
 // An unknown range names no elements of a fixed-size array either.
 TEST_CASE("an unknown `with` range leaves a fixed-size array alone (LRM 11.4.14.4)") {
     for (const std::string_view assign : { "=", "<=" }) {
