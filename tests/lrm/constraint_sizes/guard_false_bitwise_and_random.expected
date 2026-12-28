@@ -1,1 +1,2 @@
 fails=0 resized=0 low=1 high=1
+fails=0 wrong=0 resized=1 low=1 high=1

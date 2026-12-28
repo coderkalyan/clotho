@@ -1,5 +1,6 @@
-// The legal counterpart of value_of_named_set, value_of_unnamed_set,
-// unnamed_query, unknown_block and of_variable. The class and module are the same,
+// The legal counterpart of value_of_named_set, value_of_unnamed_set, of_variable and,
+// in random_variables_and_randomize, illegal_constraint_mode_query_object and
+// illegal_constraint_mode_unknown. The class and module are the same,
 // and each call form is used as 18.9 allows.
 class A;
   rand int x;

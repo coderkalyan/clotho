@@ -596,6 +596,8 @@ TEST_CASE("constraint_mode read by a process sensitive to it is refused (E0085)"
 TEST_CASE("constraint_mode of a static block read in a sensitivity is refused (E0085)") {
     for (const std::string_view body : {
            "always_comb y = A::s.constraint_mode();",
+           // A static method called through the class is analyzed as a function (9.2.2.2.1).
+           "always_comb y = A::get();",
            "always @* y = A::s.constraint_mode();",
            "initial wait (A::s.constraint_mode() == 0) y = 1;",
            "wire w = A::s.constraint_mode();",
@@ -605,7 +607,11 @@ TEST_CASE("constraint_mode of a static block read in a sensitivity is refused (E
          }) {
         INFO(body);
         const LowerResult r = lower_text(std::string(R"(
-            class A; rand bit [7:0] x; static constraint s { x == 1; } endclass
+            class A;
+              rand bit [7:0] x;
+              static constraint s { x == 1; }
+              static function bit get(); return s.constraint_mode(); endfunction
+            endclass
             module sub(input bit p); endmodule
             module top;
               bit y;

@@ -1244,14 +1244,17 @@ TEST_CASE("a use of a rand dynamic array or queue that nothing solves is refused
         { "foreach (h.d[i]) y != i;", "E0409" },
         // The size of an array of handles is random too.
         { "hd.size() == 1;", "E0412" },
-        // Through a rand handle the array is a random variable of another object.
+        // Through a rand handle the array is a random variable of another object, whose size
+        // may be chosen with it (18.5.8).
         { "$size(rh.d) == 3;", "E0409" },
+        { "rh.hd.size() == 3;", "E0409" },
+        { "$size(rh.hd) == 3;", "E0409" },
         { "$high(hd[0].d) == 3;", "E0409" },
     };
     for (const auto& [item, code] : cases) {
         const LowerResult r = lower_text(std::string(R"(
             module m;
-                class D; rand int d[]; endclass
+                class D; rand int d[]; rand D hd[]; endclass
                 class B; rand int d[]; rand int q[$]; rand D hd[]; endclass
                 class C extends B; D h = new; rand D rh = new; rand int y; constraint k { )") +
                                          std::string(item) + R"( } endclass
@@ -1420,10 +1423,11 @@ TEST_CASE("queries of an array in a constraint read no value (LRM 20.7)") {
             C p = new;
             initial begin
                 p.st = new[3];
+                C::sd = new[2];
                 if (p.randomize()) $display("x=%0d y=%0d", p.x, p.y);
             end
         endmodule
-    )") == "x=35 y=5\n");
+    )") == "x=35 y=7\n");
     // Nor of an array of another object.
     CHECK(run_capture(R"(
         class D; rand int d[]; endclass
@@ -1436,6 +1440,51 @@ TEST_CASE("queries of an array in a constraint read no value (LRM 20.7)") {
             end
         endmodule
     )") == "x=3\n");
+}
+
+// A query that reads a type reads no value through any handle (LRM 20.6.2, 20.7).
+TEST_CASE("queries of a type through a rand handle are accepted") {
+    CHECK(run_capture(R"(
+        class S; rand bit [7:0] x; rand bit f[4]; endclass
+        class T; rand S s = new; rand int n; constraint c { n == $bits(s.x) * 10 + $size(s.f); } endclass
+        module top;
+            T t = new;
+            initial begin
+                $write("%0d", t.randomize());
+                $display(" %0d", t.n);
+            end
+        endmodule
+    )") == "1 84\n");
+}
+
+// In an index, `$` is the last element of the innermost queue that is being selected (LRM 6.20.7).
+TEST_CASE("$ in an index of a random queue is of the queue it is written in") {
+    CHECK(run_capture(R"(
+        class C;
+            int s[$] = '{2, 0, 1};
+            rand int q[$];
+            constraint k { q.size() == 3; q[s[$]] == 9; q[$] == 7; q[$ - 2] == 5; }
+        endclass
+        module top;
+            C p = new;
+            initial begin
+                $write("%0d", p.randomize());
+                $display(" %p", p.q);
+            end
+        endmodule
+    )") == "1 '{5, 9, 7}\n");
+    // An element select of an ordinary queue takes no `$` with operators, wherever it is.
+    const LowerResult r = lower_text(R"(
+        module m;
+            class C;
+                int s[$];
+                rand int q[$];
+                constraint k { q[s[$ - 1]] == 9; }
+            endclass
+            initial begin automatic C p = new; void'(p.randomize()); end
+        endmodule
+    )");
+    CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "'$' is not supported").code == "E0159");
 }
 
 // A query of a rand dynamic array or queue reads the size it has in the call, that which the

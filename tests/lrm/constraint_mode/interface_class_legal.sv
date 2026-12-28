@@ -1,4 +1,4 @@
-// The legal counterpart of interface_class: the call uses the handle of class A.
+// The legal counterpart of interface_classes/illegal_constraint_mode: the call uses the handle of class A.
 interface class Item;
 endclass
 
