@@ -56,6 +56,8 @@ pub(super) struct Builder<'a> {
     claimed: Vec<bool>,
     /// The items whose value every try of the direct steps gives as required.
     sure: Vec<bool>,
+    /// The work of building what no step holds: graphs whose steps are not taken.
+    built: u64,
     /// Each direct step with the items it writes.
     direct: Vec<(Vec<usize>, Step)>,
 }
@@ -134,6 +136,7 @@ impl<'a> Builder<'a> {
             operands,
             claimed,
             sure,
+            built: 0,
             direct: Vec::new(),
         })
     }
@@ -368,10 +371,8 @@ impl<'a> Builder<'a> {
     }
 
     /// The pairs of variables that a comparison says differ in every solution, each
-    /// with the item of the comparison. None where there is no `unique` and no step
-    /// along them could be worth it: with `n` pairs and sets of `c` members or more,
-    /// `U` along them is at least `1 - 2n / c` of that of drawing apart, and a step
-    /// is taken only if it at least halves that.
+    /// with the item of the comparison, where their sets are narrow enough for a
+    /// step along them; see [`most_members`](Self::most_members).
     pub(super) fn unequal_pairs(&self, uniques: &[Vec<usize>]) -> Vec<(usize, usize, usize)> {
         let pair = |&expr: &Expr| match *self.model.node(expr) {
             Node::Binary {
@@ -381,21 +382,26 @@ impl<'a> Builder<'a> {
             } if self.narrowed.decided(expr) == Some(Some(0)) => {
                 let (first, next) = (self.item(left)?, self.item(right)?);
                 let variables = self.choices[first].is_some() && self.choices[next].is_some();
-                (variables && first != next).then(|| (first, next, self.item(expr)))
+                (variables && first != next).then_some((first, next, self.item(expr)?))
             }
             _ => None,
         };
-        let pairs = self.group.evaluated.iter().filter_map(pair);
-        let pairs: Vec<_> = pairs
-            .filter_map(|(first, next, at)| Some((first, next, at?)))
-            .collect();
-        let count = |at: usize| count_of(self.choices[at].as_ref().expect("a variable"));
-        let ends = pairs.iter().flat_map(|&(first, next, _)| [first, next]);
-        let fewest = ends.map(count).min().unwrap_or(0);
-        if uniques.is_empty() && fewest > 4 * pairs.len() as u128 {
-            return Vec::new();
-        }
+        let mut pairs: Vec<_> = self.group.evaluated.iter().filter_map(pair).collect();
+        let most = Builder::most_members(uniques.len() + pairs.len());
+        pairs.retain(|&(first, next, _)| self.narrow(first, most) && self.narrow(next, most));
         pairs
+    }
+
+    /// The most members of the sets of a `unique` or pair that is part of the graph,
+    /// with `count` of those. A step along pairs of sets with more than `2 * count`
+    /// members saves less than half of the tries, even all of them together, and so
+    /// is never taken.
+    fn most_members(count: usize) -> u128 {
+        2 * count as u128
+    }
+
+    fn narrow(&self, at: usize, most: u128) -> bool {
+        count_of(self.choices[at].as_ref().expect("a variable")) <= most
     }
 
     /// Draws the variables that the operands of each `unique` and the two of each of
@@ -417,10 +423,20 @@ impl<'a> Builder<'a> {
         uniques.retain(|group| group.len() >= 2);
         pairs.retain(|&(first, next, _)| free(first) && free(next));
         let written = self.written(&uniques)?;
+        // The `unique`s in the graph: those that have a step of their own, and those
+        // of narrow sets.
+        let most = Builder::most_members(uniques.len() + pairs.len());
+        let mut joined = vec![false; uniques.len()];
+        written.iter().for_each(|&(group, ..)| joined[group] = true);
+        for (group, joined) in uniques.iter().zip(&mut joined) {
+            *joined |= group.iter().all(|&at| self.narrow(at, most));
+        }
+        let mut joined = joined.into_iter();
+        uniques.retain(|_| joined.next().expect("one for each"));
         let mut members: Vec<usize> = uniques.iter().flatten().copied().collect();
         members.sort_unstable();
         if pairs.is_empty() && members.windows(2).all(|two| two[0] != two[1]) {
-            for (at, unique) in written {
+            for (_, at, unique) in written {
                 self.apart(at, unique);
             }
             return Some(());
@@ -456,7 +472,7 @@ impl<'a> Builder<'a> {
             let number = number[sets.find(first)].expect("has its members");
             components[number].pairs.push((first, next));
         }
-        for (at, unique) in written {
+        for (_, at, unique) in written {
             let number = number[sets.find(at[0])].expect("has its members");
             components[number].written.push((at, unique));
         }
@@ -481,13 +497,13 @@ impl<'a> Builder<'a> {
     }
 
     /// The step for each `unique` on its own, of the variables that those before it
-    /// have left, if it is worth taking.
-    fn written(&self, uniques: &[Vec<usize>]) -> Option<Vec<(Vec<usize>, Unique)>> {
+    /// have left, if it is worth taking: each with the number of its `unique`.
+    fn written(&self, uniques: &[Vec<usize>]) -> Option<Vec<(usize, Vec<usize>, Unique)>> {
         // What drawing apart costs for the steps that are left out.
         let mut left_out = (Weight::ONE, Weight::ONE);
-        let mut steps: Vec<(Vec<usize>, Unique)> = Vec::new();
+        let mut steps = Vec::new();
         let mut taken = BTreeSet::new();
-        for group in uniques {
+        for (number, group) in uniques.iter().enumerate() {
             let at: Vec<usize> = (group.iter().copied())
                 .filter(|at| !taken.contains(at))
                 .collect();
@@ -500,14 +516,14 @@ impl<'a> Builder<'a> {
             // finds the collisions.
             if unique.narrows(&mut left_out) {
                 taken.extend(at.iter().copied());
-                steps.push((at, unique));
+                steps.push((number, at, unique));
             }
         }
         Some(steps)
     }
 
-    /// Draws a connected part of the graph: with one step along its edges if that
-    /// lowers `U`, else with the steps of its `unique`s.
+    /// Draws a connected part of the graph: with one step along its edges if that at
+    /// least halves `U`, else with the steps of its `unique`s.
     fn component(&mut self, part: Component) -> Option<()> {
         let variables = &part.variables;
         let local = |at: &usize| variables.binary_search(at).expect("a member");
@@ -522,9 +538,10 @@ impl<'a> Builder<'a> {
             None
         } else {
             let graph = Graph::new(variables.len(), &uniques, &pairs);
-            Some(match graph.is_complete() {
-                true => Unique::new(self.sets(variables))?,
-                false => graph.step(self.sets(variables))?,
+            let sets = self.sets(variables);
+            Some(match graph.is_complete(&sets) {
+                true => Unique::new(sets)?,
+                false => graph.step(sets)?,
             })
         };
         // `U` of the `unique`s and the draws of the variables that they leave.
@@ -535,16 +552,14 @@ impl<'a> Builder<'a> {
         let chosen = part.written.iter().flat_map(|(_, unique)| unique.bounds());
         let written = drawn.chain(chosen).fold(Weight::ONE, Weight::times);
         match along {
-            // Where no step is taken yet, one has to save enough tries to be worth
-            // its own cost.
-            Some(along)
-                if along.bounds().fold(Weight::ONE, Weight::times) < written
-                    && (!part.written.is_empty()
-                        || along.narrows(&mut (Weight::ONE, Weight::ONE))) =>
-            {
+            // A try of the step reads more than the checks that it replaces, which
+            // end at the first one that fails, so it has to save tries.
+            Some(along) if along.bounds().fold(Weight::ONE, Weight::times).times(2) <= written => {
                 self.apart(part.variables, along);
             }
-            _ => {
+            along => {
+                let graph = along.map_or(0, |along| along.building_cost() + pairs.len() as u64);
+                self.built += graph;
                 for (at, unique) in part.written {
                     self.apart(at, unique);
                 }
@@ -652,7 +667,7 @@ impl<'a> Builder<'a> {
             constants: self.constants,
             cost: 1 + (steps.len() + operands) as u64 / 16,
             steps,
-            dropped: 0,
+            dropped: self.built,
         }
     }
 }

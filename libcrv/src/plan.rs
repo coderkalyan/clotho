@@ -95,8 +95,8 @@ pub(crate) struct Plan {
     /// In the order they run.
     steps: Vec<Step>,
     cost: u64,
-    /// The work of making the plans that were made and not kept, those without
-    /// chains among them.
+    /// The work of making what was made and not kept: the graphs of steps that are
+    /// not taken, and plans, those without chains among them.
     dropped: u64,
 }
 
@@ -168,7 +168,7 @@ impl Plan {
                 }
             }
         }
-        best.dropped = dropped;
+        best.dropped += dropped;
         Some(best)
     }
 

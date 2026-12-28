@@ -12,6 +12,7 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use smallvec::SmallVec;
 
@@ -34,9 +35,22 @@ use crate::set::Set;
 #[derive(Clone)]
 pub(super) struct Unique {
     members: Vec<Member>,
-    /// The earlier members that each member differs from; `None` if every two
-    /// members differ, which are then in order of the size of their sets.
-    near: Option<Box<[SmallVec<[usize; 4]>]>>,
+    /// `None` if every two members differ, which are then in order of the size of
+    /// their sets and of their greatest members.
+    near: Option<Box<Near>>,
+}
+
+/// Ranges of the positions that [`Near`] shares.
+pub(super) type Spans = SmallVec<[Range<usize>; 2]>;
+
+/// The earlier members that each member differs from.
+#[derive(Clone)]
+struct Near {
+    /// Positions of members, which the members share.
+    earlier: Vec<usize>,
+    /// For each member, the ranges of `earlier` that have those it differs from,
+    /// some maybe in more than one.
+    spans: Vec<Spans>,
 }
 
 #[derive(Clone)]
@@ -51,7 +65,10 @@ struct Member {
 impl Unique {
     /// The step for these variables with their sets. `None`: they cannot all differ.
     pub(super) fn new(mut variables: Vec<(Expr, Parts)>) -> Option<Unique> {
-        variables.sort_by_key(|(variable, parts)| (count_of(parts), variable.index()));
+        // Of windows of one size, those that end first are drawn first, so that the
+        // sets before a window say what is taken of it.
+        variables
+            .sort_by_key(|(variable, parts)| (count_of(parts), ends(parts).1, variable.index()));
         let mut members: Vec<Member> = Vec::with_capacity(variables.len());
         for (variable, parts) in variables {
             let repeats = members.last().is_some_and(|last| last.parts == parts);
@@ -80,43 +97,49 @@ impl Unique {
     }
 
     /// The step for these members, in this order, each with its set, its number of
-    /// choices and the positions of the earlier members that it differs from.
-    pub(super) fn along(members: Vec<(Expr, Parts, u128, SmallVec<[usize; 4]>)>) -> Unique {
-        let (members, near): (Vec<_>, Vec<_>) = members
+    /// choices and the ranges of `earlier` with the positions of the earlier members
+    /// that it differs from.
+    pub(super) fn along(members: Vec<(Expr, Parts, u128, Spans)>, earlier: Vec<usize>) -> Unique {
+        let (members, spans): (Vec<_>, Vec<_>) = members
             .into_iter()
-            .map(|(variable, parts, choices, near)| {
+            .map(|(variable, parts, choices, spans)| {
                 let member = Member {
                     variable,
                     parts,
                     choices,
                     repeats: false,
                 };
-                (member, near)
+                (member, spans)
             })
             .unzip();
         Unique {
             members,
-            near: Some(near.into()),
+            near: Some(Box::new(Near { earlier, spans })),
+        }
+    }
+
+    /// The number of earlier members that the draws read, over all members.
+    fn read(&self) -> usize {
+        match &self.near {
+            None => self.members.len() * self.members.len().saturating_sub(1) / 2,
+            Some(near) => near.spans.iter().flatten().map(Range::len).sum(),
         }
     }
 
     /// The values that a try reads and writes.
     pub(super) fn operands(&self) -> usize {
-        match &self.near {
-            // Each value is written, after reading those taken before it.
-            None => self.members.len() * (self.members.len() + 1) / 2,
-            Some(near) => near.iter().map(|near| near.len() + 1).sum(),
-        }
+        self.members.len() + self.read()
     }
 
     /// What making the step takes beyond a pass over its variables, in units of work:
-    /// each variable is compared with those before it that it differs from.
+    /// each variable is compared with those before it that it differs from, and for a
+    /// step along a graph the cliques and the order are found too.
     pub(super) fn building_cost(&self) -> u64 {
-        let compared = match &self.near {
-            None => self.members.len().saturating_mul(self.members.len()),
-            Some(near) => near.iter().map(|near| near.len() * near.len()).sum(),
-        };
-        compared as u64 / 4
+        let read = self.read() as u64;
+        match self.near {
+            None => read / 2,
+            Some(_) => 2 * read,
+        }
     }
 
     /// Whether the step is worth taking; see [`narrows`].
@@ -143,8 +166,10 @@ impl Unique {
             };
             if let Some(near) = &self.near {
                 taken.clear();
-                let near = near[number].iter().map(|&other| &self.members[other]);
-                taken.extend(near.filter_map(place));
+                for span in &near.spans[number] {
+                    let members = near.earlier[span.clone()].iter();
+                    taken.extend(members.filter_map(|&other| place(&self.members[other])));
+                }
                 taken.sort_unstable();
                 // Two of them can have one value if they need not differ.
                 taken.dedup();
@@ -175,17 +200,19 @@ impl Unique {
     }
 }
 
+/// The least and the greatest member of the sets of `parts`.
+pub(super) fn ends(parts: &Parts) -> (u64, u64) {
+    let least = parts.first().and_then(|(set, _)| set.min());
+    let most = parts.last().and_then(|(set, _)| set.max());
+    (least.expect("a value"), most.expect("a value"))
+}
+
 /// A number of members of `parts` that variables with the sets `others`, all
 /// different, are certain to take between them: at least those whose sets lie inside
 /// it. If `parts` is all the numbers from `low` to `high`, also `k - (low - from)`
 /// where `k` of the sets lie between `from` and `high`, as at most `low - from` of
 /// their values are below `low`.
 pub(super) fn at_least_taken<'a>(parts: &Parts, others: impl Iterator<Item = &'a Parts>) -> u128 {
-    let ends = |parts: &Parts| {
-        let least = parts.first().and_then(|(set, _)| set.min());
-        let most = parts.last().and_then(|(set, _)| set.max());
-        (least.expect("a value"), most.expect("a value"))
-    };
     let (low, high) = ends(parts);
     let whole = count_of(parts) == u128::from(high - low) + 1;
     let mut inside = 0;
