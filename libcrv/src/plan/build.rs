@@ -14,7 +14,7 @@ use super::direct::{Chain, Cuts, Unique};
 use super::weight::Weight;
 use super::{Parts, Plan, Step, count_of, parts};
 use crate::model::{BinaryOperator, Expr, Model, Node, UnaryOperator};
-use crate::narrow::{DisjointSets, Group, Narrowed, link};
+use crate::narrow::{Group, Narrowed, link};
 use crate::set::{Range, overlaps};
 
 /// A path along comparisons among the variables of a group: each item with whether
@@ -173,17 +173,20 @@ impl<'a> Builder<'a> {
     }
 
     /// The chains among the variables that no step has claimed: disjoint paths of
-    /// links, of one order each. A link is a comparison of two of the variables that
-    /// every solution of the group has to satisfy, one way or the other. A path of two
-    /// variables is left out: within their narrowed bounds, drawing them in order
-    /// cannot halve `U`.
+    /// links, of one order each, the longest taken first, so that they depend on the
+    /// links and not on the order of the constraints. A link is a comparison of two of
+    /// the variables that every solution of the group has to satisfy, one way or the
+    /// other. A path of two variables is left out: within their narrowed bounds,
+    /// drawing them in order cannot halve `U`.
     pub(super) fn paths(&self) -> Vec<Path> {
         let item = |expr: Expr| {
             self.item(expr)
                 .filter(|&at| self.choices[at].is_some() && !self.claimed[at])
         };
-        // Collected first, as most groups have none and then nothing has to be set up.
-        let mut links = SmallVec::<[(usize, usize, bool, bool); 8]>::new();
+        // Each item is a vertex of each order: twice its number, plus 1 for the
+        // signed one. Collected first, as most groups have no links and then nothing
+        // has to be set up.
+        let mut links = SmallVec::<[(usize, usize, bool); 8]>::new();
         for &expr in &self.group.evaluated {
             let Node::Binary {
                 operator: operator @ (BinaryOperator::Less | BinaryOperator::LessSigned),
@@ -200,57 +203,67 @@ impl<'a> Builder<'a> {
             let (Some(from), Some(to)) = (item(from), item(to)) else {
                 continue;
             };
-            links.push((from, to, strict, operator == BinaryOperator::LessSigned));
+            let signed = usize::from(operator == BinaryOperator::LessSigned);
+            links.push((2 * from + signed, 2 * to + signed, strict));
         }
         if links.len() < 2 {
             return Vec::new();
         }
-        // Of two links between the same variables, the strict one says more.
-        links.sort_by_key(|&(_, _, strict, _)| !strict);
-        // The next variable of each, whether the link to it is strict, and its order.
-        let mut next: Vec<Option<(usize, bool, bool)>> = vec![None; self.items.len()];
-        // The order of the link to each variable from the one before.
-        let mut before: Vec<Option<bool>> = vec![None; self.items.len()];
-        let mut joined = DisjointSets::new(self.items.len());
-        for (from, to, strict, signed) in links {
-            // A path has one order, and no variable twice.
-            let same = |other: Option<bool>| other.is_none_or(|other| other == signed);
-            if next[from].is_some()
-                || before[to].is_some()
-                || !same(before[from])
-                || !same(next[to].map(|(.., signed)| signed))
-                || joined.find(from) == joined.find(to)
-            {
+        // Of two links between the same vertices, the strict one says more.
+        links.sort_unstable_by_key(|&(from, to, strict)| (from, to, !strict));
+        links.dedup_by_key(|&mut (from, to, _)| (from, to));
+        let count = 2 * self.items.len();
+        // Where the links from each vertex start.
+        let mut starts = vec![0; count + 1];
+        for &(from, ..) in &links {
+            starts[from + 1] += 1;
+        }
+        for at in 0..count {
+            starts[at + 1] += starts[at];
+        }
+        // A path of three takes a vertex with a link to it and one from it.
+        if !links.iter().any(|&(_, to, _)| starts[to] < starts[to + 1]) {
+            return Vec::new();
+        }
+        let lengths = lengths(&starts, &links);
+        let mut heads: Vec<usize> = (0..count).filter(|&at| lengths[at] > 2).collect();
+        heads.sort_by_key(|&at| Reverse(lengths[at]));
+        let mut taken = vec![false; self.items.len()];
+        let mut paths = Vec::new();
+        for head in heads {
+            if taken[head / 2] {
                 continue;
             }
-            joined.join(from, to);
-            next[from] = Some((to, strict, signed));
-            before[to] = Some(signed);
+            // Along the longest way on. A link to a longer one closes a circle.
+            let mut items = Vec::new();
+            let mut at = head;
+            while let Some(&(_, next, strict)) = links[starts[at]..starts[at + 1]]
+                .iter()
+                .filter(|&&(_, next, _)| lengths[next] < lengths[at] && !taken[next / 2])
+                .max_by_key(|&&(_, next, _)| (lengths[next], Reverse(next)))
+            {
+                items.push((at / 2, strict));
+                at = next;
+            }
+            items.push((at / 2, false));
+            if items.len() > 2 {
+                items.iter().for_each(|&(at, _)| taken[at] = true);
+                let signed = head % 2 == 1;
+                paths.push(Path { items, signed });
+            }
         }
-        let heads = (0..self.items.len()).filter(|&at| before[at].is_none());
-        heads
-            .filter_map(|head| {
-                let (.., signed) = next[head]?;
-                let mut items = Vec::new();
-                let mut at = head;
-                while let Some((to, strict, _)) = next[at] {
-                    items.push((at, strict));
-                    at = to;
-                }
-                items.push((at, false));
-                (items.len() > 2).then_some(Path { items, signed })
-            })
-            .collect()
+        paths
     }
 
     /// Takes the variables of each path that is left of the `paths` once the computed
-    /// ones are out, where a [`Chain`] is worth it. `None`: the variables of a path
-    /// cannot be in its order.
+    /// ones are out, where a [`Chain`] is worth it, and returns whether any is.
+    /// `None`: the variables of a path cannot be in its order.
     pub(super) fn chains(
         &mut self,
         paths: Vec<Path>,
         computations: &[Option<Computation>],
-    ) -> Option<()> {
+    ) -> Option<bool> {
+        let mut any = false;
         // What drawing apart costs for the steps that are left out.
         let mut left_out = (Weight::ONE, Weight::ONE);
         for path in paths {
@@ -272,10 +285,11 @@ impl<'a> Builder<'a> {
                     let at: Vec<usize> = at.map(|&(at, _)| at).collect();
                     at.iter().for_each(|&at| self.claimed[at] = true);
                     self.direct.push((at, Step::Chain(Box::new(chain))));
+                    any = true;
                 }
             }
         }
-        Some(())
+        Some(any)
     }
 
     /// The computation of each item that is computed.
@@ -285,7 +299,8 @@ impl<'a> Builder<'a> {
         paths: &[Path],
     ) -> Vec<Option<Computation>> {
         // Whether each item is in a `unique`, and whether it is in a path: it is then
-        // in a chain unless it is computed, so that others are computed first.
+        // in a chain unless it is computed, so that among equals others are computed
+        // first.
         let mut marks = vec![(false, false); self.items.len()];
         uniques.iter().flatten().for_each(|&at| marks[at].0 = true);
         let members = paths.iter().flat_map(|path| &path.items);
@@ -304,7 +319,7 @@ impl<'a> Builder<'a> {
         let rank = |at: usize| {
             let count = self.choices[at].as_ref().map_or(0, count_of);
             let (distinct, ordered) = marks[at];
-            (!self.claimed[at]).then_some((ordered, Reverse(count), distinct))
+            (!self.claimed[at]).then_some((Reverse(count), ordered, distinct))
         };
         computed::choose(
             self.model,
@@ -479,4 +494,38 @@ fn sum_terms(model: &Model, narrowed: &Narrowed, expr: Expr) -> Option<(Vec<Expr
     let high = u128::from(high).checked_sub(constant)?;
     let low = u128::from(low).saturating_sub(constant);
     Some((variables, low, high))
+}
+
+/// For each vertex, the number of vertices on the longest path from it along the
+/// `links`, those from a vertex at `starts`, without the links that close a circle
+/// in a search from the first vertex on.
+fn lengths(starts: &[usize], links: &[(usize, usize, bool)]) -> Vec<usize> {
+    const OPEN: usize = usize::MAX;
+    let mut lengths = vec![0; starts.len() - 1];
+    // The path of the search, each vertex with its next link.
+    let mut path = Vec::<(usize, usize)>::new();
+    for root in 0..lengths.len() {
+        if lengths[root] != 0 {
+            continue;
+        }
+        lengths[root] = OPEN;
+        path.push((root, starts[root]));
+        while let Some((vertex, link)) = path.last_mut() {
+            let vertex = *vertex;
+            if *link < starts[vertex + 1] {
+                let next = links[*link].1;
+                *link += 1;
+                if lengths[next] == 0 {
+                    lengths[next] = OPEN;
+                    path.push((next, starts[next]));
+                }
+                continue;
+            }
+            let ways = links[starts[vertex]..starts[vertex + 1]].iter();
+            let longest = ways.map(|&(_, next, _)| lengths[next]);
+            lengths[vertex] = 1 + longest.filter(|&length| length != OPEN).max().unwrap_or(0);
+            path.pop();
+        }
+    }
+    lengths
 }
