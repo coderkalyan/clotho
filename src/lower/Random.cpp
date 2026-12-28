@@ -3069,12 +3069,22 @@ struct ScopeBlockScan : slang::ast::ASTVisitor<ScopeBlockScan, VisitFlags::AllGo
     std::vector<Use>             uses;
     std::vector<BlockDecl>       decls;
 
+    // The class whose body is visited is the lexical class of every call in it: a method, a property initializer,
+    // a constraint, a default argument or a nested class (which names its own base, LRM 8.15).
+    void handle(const slang::ast::ClassType& cls) {
+        const slang::ast::ClassType* outer = method_class;
+        method_class                       = &cls;
+        visitDefault(cls);
+        method_class = outer;
+    }
+
+    // A method defined outside its class body is still in its class.
     void handle(const SubroutineSymbol& sub) {
         const slang::ast::ClassType* outer  = method_class;
         const slang::ast::Scope*     parent = sub.getParentScope();
-        method_class = parent != nullptr && parent->asSymbol().kind == slang::ast::SymbolKind::ClassType
-                         ? &parent->asSymbol().as<slang::ast::ClassType>()
-                         : nullptr;
+        if (parent != nullptr && parent->asSymbol().kind == slang::ast::SymbolKind::ClassType) {
+            method_class = &parent->asSymbol().as<slang::ast::ClassType>();
+        }
         visitDefault(sub);
         method_class = outer;
     }
@@ -3103,31 +3113,37 @@ struct ScopeBlockScan : slang::ast::ASTVisitor<ScopeBlockScan, VisitFlags::AllGo
         const slang::ast::ClassType* nearest = declaring_class(*method_class, block->name);
         if (block->flags.has(ConstraintBlockFlags::Pure) || (nearest != nullptr && nearest != &owner)) {
             const std::string name(block->name);
-            error = LowerError(
-              ErrorReason::Illegal,
-              E(420),
-              "constraint_mode() through super or a class scope names a constraint " + name +
-                " that the object does not have: the base class's " + name +
-                " is pure, or a class between the method's class and that base replaces it (LRM 8.15, 8.23, 18.5.2); "
-                "write this." +
-                name + ".constraint_mode() to act on the object's " + name,
-              to_source_span(call.sourceRange));
+            const std::string base(owner.name);
+            const std::string reason = block->flags.has(ConstraintBlockFlags::Pure)
+                                         ? "which is pure in " + base
+                                         : "which class " + std::string(nearest->name) + " replaces";
+            error = LowerError(ErrorReason::Illegal,
+                               E(420),
+                               "constraint_mode() through super or a class scope names the constraint " + name +
+                                 " of class " + base + ", " + reason +
+                                 ", so the object does not have that block (LRM 8.15, 8.23, 18.5.2); write this." +
+                                 name + ".constraint_mode() to act on the object's " + name,
+                               to_source_span(call.sourceRange));
             return;
         }
         uses.push_back({ &call, method_class, block->name });
     }
 };
 
-std::optional<LowerError> check_super_block_calls(const slang::ast::RootSymbol& root, RngClasses& out) {
+std::optional<LowerError> check_super_block_calls(const std::vector<const slang::ast::ClassType*>& classes,
+                                                  RngClasses&                                      out) {
     ScopeBlockScan scan;
-    root.visit(scan);
+    for (const slang::ast::ClassType* cls : classes) {
+        cls->visit(scan);
+    }
     if (scan.error) {
         return std::move(scan.error);
     }
     for (const ScopeBlockScan::Use& use : scan.uses) {
         std::vector<const slang::ast::ClassType*> replacers;
         for (const BlockDecl& decl : scan.decls) {
-            if (decl.name == use.name && decl.owner != use.method && derives_from(*decl.owner, *use.method)) {
+            if (decl.name == use.name && decl.owner != use.method && derives_from(*decl.owner, *use.method) &&
+                std::ranges::find(replacers, decl.owner) == replacers.end()) {
                 replacers.push_back(decl.owner);
             }
         }

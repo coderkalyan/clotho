@@ -4814,10 +4814,9 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`. Tests: `tests/lrm/co
   instances". Inferred.
 - `A::s.constraint_mode(0)` on a static block is legal and sets its one mode, with no object
   (8.23 class scope "to all static elements", "constraints"; 8.9, 8.10; A.8.2, A.8.4). Against it,
-  18.9 gives only `object[.constraint_identifier]`. Inferred. On a non-static block, `A::n.constraint_mode(0)`
-  in a non-static method of the class hierarchy is legal and acts on `this` when the object has that block
-  (see the super rule above); outside the class it is an error, as no object is given (constraint-blocks.final.md,
-  Q6). Clotho accepts the in-class form and refuses the outside one.
+  18.9 gives only `object[.constraint_identifier]`. Inferred. On a non-static block, `A::n.constraint_mode(0)` in a
+  non-static method of the class hierarchy is legal and acts on `this` when the object has that block; outside the
+  class it is an error, as no object is given.
 - A static block named through a handle is the block that the handle's object has under that name,
   as for a non-static block (18.5.2): `a.s.constraint_mode(0)` with `A a = d;` turns off `D::s`.
   The mode is one for the class, so the call affects every object that uses the selected block

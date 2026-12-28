@@ -493,6 +493,73 @@ TEST_CASE("constraint_mode through super stops the run when a subclass of the me
                        "replaces") != std::string::npos);
 }
 
+// The same run-time stop in a property initializer: each new object runs it, so a C stops at `new`.
+TEST_CASE("constraint_mode through super in a property initializer stops the run for a replacing subclass") {
+    constexpr std::string_view src = "module m;\n"
+                                     "    class A; rand int x; constraint c { x == 1; } endclass\n"
+                                     "    class B extends A; int m = super.c.constraint_mode(); endclass\n"
+                                     "    class C extends B; constraint c { x == 2; } endclass\n"
+                                     "    B b; C o;\n"
+                                     "    initial begin\n"
+                                     "        b = new; $display(\"B %0d\", b.m);\n"
+                                     "        o = new;\n"
+                                     "        $display(\"unreached\");\n"
+                                     "    end\n"
+                                     "endmodule\n";
+
+    const test::DesignRun run = test::run_design_captured(src);
+
+    CHECK(run.out == "B 1\n");
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.err.find("FATAL: ") != std::string::npos);
+}
+
+// The same run-time stop in a default argument: the argument is evaluated in the call on the replacing object.
+TEST_CASE("constraint_mode through super in a default argument stops the run for a replacing subclass") {
+    constexpr std::string_view src =
+      "module m;\n"
+      "    class A; rand int x; constraint c { x == 1; } endclass\n"
+      "    class B extends A;\n"
+      "        function int g(int a = super.c.constraint_mode()); return a; endfunction\n"
+      "    endclass\n"
+      "    class C extends B; constraint c { x == 2; } endclass\n"
+      "    B b; C o;\n"
+      "    initial begin\n"
+      "        b = new; $display(\"B %0d\", b.g());\n"
+      "        o = new;\n"
+      "        $display(\"C %0d\", o.g());\n"
+      "        $display(\"unreached\");\n"
+      "    end\n"
+      "endmodule\n";
+
+    const test::DesignRun run = test::run_design_captured(src);
+
+    CHECK(run.out == "B 1\n");
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.err.find("FATAL: ") != std::string::npos);
+}
+
+// The same run-time stop in a parameterized class: a specialization's initializer is lowered for each subclass.
+TEST_CASE("constraint_mode through super in a parameterized class stops the run for a replacing subclass") {
+    constexpr std::string_view src = "module m;\n"
+                                     "    class A; rand int x; constraint c { x == 1; } endclass\n"
+                                     "    class P #(int K = 1) extends A; int m = super.c.constraint_mode(); endclass\n"
+                                     "    class Q extends P #(1); constraint c { x == 2; } endclass\n"
+                                     "    P #(1) p; Q q;\n"
+                                     "    initial begin\n"
+                                     "        p = new; $display(\"P %0d\", p.m);\n"
+                                     "        q = new;\n"
+                                     "        $display(\"unreached\");\n"
+                                     "    end\n"
+                                     "endmodule\n";
+
+    const test::DesignRun run = test::run_design_captured(src);
+
+    CHECK(run.out == "P 1\n");
+    CHECK(test::design_exit_code(run) != 0);
+    CHECK(run.err.find("FATAL: ") != std::string::npos);
+}
+
 // A method called on a null handle passes null as `this`, so the guard fires at
 // the first property the body touches -- inside the callee, where the source
 // spells no handle at all. The report then points at the property reference.

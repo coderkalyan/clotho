@@ -807,14 +807,6 @@ LowerResult lower_design(slang::ast::Compilation&                            com
     RngReceiverScan rng_scan;
     rng_scan.out = &rng_classes;
     root.visit(rng_scan);
-    // A `super` or class-scope constraint_mode call the design makes illegal (LRM 8.15, 8.23, 18.5.2) refuses the
-    // design before anything lowers. Only a design that calls constraint_mode can make one.
-    if (rng_classes.constraint_modes) {
-        if (std::optional<LowerError> bad = check_super_block_calls(root, rng_classes)) {
-            result.diagnostics.push_back(bad->diagnostic());
-            return result;
-        }
-    }
     // Whether the design calls $dumpvars anywhere (instance, package or class), and
     // whether some call lists no scope, known before anything lowers
     // (Lowerer::set_design_dumps_vcd).
@@ -862,6 +854,14 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         for (const ClassType* cls : all_classes) {
             cls->visit(rng_scan);
             cls->visit(dumpvars_scan);
+        }
+        // A `super` or class-scope constraint_mode call the design makes illegal (LRM 8.15, 8.23, 18.5.2) refuses the
+        // design before anything lowers. Only a design that calls constraint_mode can make one.
+        if (rng_classes.constraint_modes) {
+            if (std::optional<LowerError> bad = check_super_block_calls(all_classes, rng_classes)) {
+                result.diagnostics.push_back(bad->diagnostic());
+                return result;
+            }
         }
     }
     UnitOwners unit_owners;
