@@ -4862,7 +4862,7 @@ not name it. Code: `src/lower/Random.cpp`. Tests: `tests/lrm/constraint_mode`.
   is, also where the size is refused (20.7, 7.5.2 "equivalent"). Against it, 18.5.11 makes function
   results state. Inferred; the judges did not agree.
 
-Maintainer: a size above 2^24 stops the run with an error.
+The LRM sets no limit on a size; Clotho stops the run with an error on one above 2^24.
 
 Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constraints.cpp`. Tests:
 `tests/lrm/constraint_sizes`.
