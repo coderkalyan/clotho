@@ -4858,11 +4858,11 @@ not name it. Code: `src/lower/Random.cpp`. Tests: `tests/lrm/constraint_mode`.
   each other are an error, also when each has a size constraint of its own (18.5.11). Inferred.
 - An array listed in `randomize(x)` is random for the call, size included, also when it is not
   declared `rand` (18.11; Inferred). Clotho refuses such an argument (E0223).
+- `$size`, `$high` and `$right` of a rand dynamic array or queue are uses of its size, as `size()`
+  is, also where the size is refused (20.7, 7.5.2 "equivalent"). Against it, 18.5.11 makes function
+  results state. Inferred; the judges did not agree.
 
-Maintainer: a size above 2^24 stops the run with an error. Maintainer question open: whether
-`$size(d) == 3` constrains the size (7.5.2 calls it equivalent to `d.size()`) or reads it (18.5.11:
-function results are state). Clotho reads it: `$size`, `$high` and `$right` wait for the size and do
-not constrain it.
+Maintainer: a size above 2^24 stops the run with an error.
 
 Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constraints.cpp`. Tests:
 `tests/lrm/constraint_sizes`.

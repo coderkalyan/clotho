@@ -103,6 +103,36 @@ public:
         size_t                                   source; // the block of the model it is in
     };
 
+    // A call that reads the number of elements of a dynamic array or queue: `a.size()` and
+    // `$size(a)`, or one less by `$high(a)` and `$right(a)` (LRM 7.5.2, 7.10.2, 20.7).
+    struct SizeCall {
+        const Expression* array;
+        uint32_t          less;
+    };
+    static std::optional<SizeCall> size_call(const slang::ast::CallExpression& call) {
+        if (!call.isSystemCall() || call.arguments().empty()) {
+            return std::nullopt;
+        }
+        const std::string_view name = call.getSubroutineName();
+        const bool             high = name == "$high" || name == "$right";
+        if (!high && name != "size" && name != "$size") {
+            return std::nullopt;
+        }
+        const Expression&            array = *call.arguments()[0];
+        const slang::ast::SymbolKind kind  = array.type->getCanonicalType().kind;
+        if (kind != slang::ast::SymbolKind::DynamicArrayType && kind != slang::ast::SymbolKind::QueueType) {
+            return std::nullopt;
+        }
+        // The array is the first dimension: a query of a further one reads no element count.
+        if (call.arguments().size() > 1) {
+            const slang::ConstantValue* dim = call.arguments()[1]->getConstant();
+            if (dim == nullptr || !dim->isInteger() || dim->integer().as<int32_t>() != 1) {
+                return std::nullopt;
+            }
+        }
+        return SizeCall{ &array, high ? 1u : 0u };
+    }
+
     // What a constraint does with the arrays whose size a constraint of the class uses
     // (LRM 18.4, 18.5.7.1), in a class that has such a constraint.
     struct Item {
@@ -125,14 +155,13 @@ public:
         std::vector<Edge> edges;
         std::vector<bool> set; // by property: some constraint uses its size
 
-        // Whether a constraint of `blocks` may use the size method of one of the rand dynamic
-        // arrays or queues of `props`, whose elements are not class handles.
+        // Whether a constraint of `blocks` may use the size of one of the rand dynamic arrays or
+        // queues of `props`, whose elements are not class handles.
         static bool used(const std::vector<Lowerer::RandProp>& props, const std::vector<Lowerer::RandBlock>& blocks) {
             bool found = false;
             auto scan  = slang::ast::makeVisitor([&](auto& v, const slang::ast::CallExpression& n) {
-                const std::string_view name = n.getSubroutineName();
-                if (n.isSystemCall() && !n.arguments().empty() && name == "size") {
-                    const Expression&         array  = *n.arguments()[0];
+                if (const std::optional<SizeCall> call = size_call(n)) {
+                    const Expression&         array  = *call->array;
                     const slang::ast::Symbol* symbol = nullptr;
                     if (const auto* named = array.as_if<slang::ast::NamedValueExpression>()) {
                         symbol = &named->symbol;
@@ -261,8 +290,8 @@ public:
     }
 
     // Whether `e` reads a random variable of the object. A query of a type or a declaration
-    // reads no value (LRM 20.6.2, 20.7), so its operand is not a read, save for the size of a
-    // dynamic array (size_use). The sizes of the arrays in `chosen` are not random.
+    // reads no value (LRM 20.6.2, 20.7), so its operand is not a read, save where it is the size
+    // of a dynamic array or queue (size_use). The sizes of the arrays in `chosen` are not random.
     bool reads_random(const Expression& e, std::span<const uint32_t> chosen = {}) {
         bool found = false;
         auto scan  = slang::ast::makeVisitor(
@@ -272,7 +301,7 @@ public:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::CallExpression& n) {
-              if (const std::optional<SizeUse> use = size_use(n); use && use->random) {
+              if (const std::optional<SizeUse> use = size_use(n)) {
                   found |= std::ranges::find(chosen, use->prop) == chosen.end();
               } else if (!is_query_call(n)) {
                   v.visitDefault(n);
@@ -310,8 +339,12 @@ public:
         if (!e.type->isIntegral()) {
             return std::nullopt;
         }
-        if (const std::optional<SizeUse> use = size_use(e); use && use->random) {
-            return stand_in(size_of(use->prop), l_.make_int_type(32, e.type->isFourState()), l_.loc(e));
+        if (const std::optional<SizeUse> use = size_use(e)) {
+            Term size = size_of(use->prop);
+            if (use->less != 0) {
+                size = { model_.subtract(size.expr, model_.constant(32, use->less)), 32 };
+            }
+            return stand_in(size, l_.make_int_type(32, e.type->isFourState()), l_.loc(e));
         }
         if (const std::optional<RandomRef> random = random_of(e)) {
             return scratch->load(array_stand_in(*random, *e.type, l_.loc(e)), l_.loc(e));
@@ -461,37 +494,21 @@ private:
     struct SizeUse {
         uint32_t prop;
         uint32_t less;
-        bool     random; // by the size method, which makes the size a random variable (LRM 18.4)
     };
 
-    // The size that `e` reads, if a solve may choose it: by `a.size()`, or by a query, which reads
-    // the size chosen: `$size(a)`, or one less by `$high(a)` and `$right(a)` (LRM 7.5.2, 20.7). A
-    // size of an array of handles is not (check).
+    // The size that `e` reads, if a solve may choose it (LRM 18.4): a size call (size_call) on a
+    // rand dynamic array or queue of the object whose elements are not class handles.
     std::optional<SizeUse> size_use(const Expression& e) {
-        if (sizes_ == nullptr) {
-            return std::nullopt;
-        }
         const auto* call = e.as_if<slang::ast::CallExpression>();
-        if (call == nullptr || !call->isSystemCall() || call->arguments().empty()) {
+        if (sizes_ == nullptr || call == nullptr) {
             return std::nullopt;
         }
-        const std::string_view name = call->getSubroutineName();
-        const bool             high = name == "$high" || name == "$right";
-        if (!high && name != "size" && name != "$size") {
-            return std::nullopt;
-        }
-        // The array is the first dimension.
-        if (call->arguments().size() > 1) {
-            const slang::ConstantValue dim = fold(*call->arguments()[1]);
-            if (!dim.isInteger() || dim.integer().as<int32_t>() != 1) {
-                return std::nullopt;
-            }
-        }
-        const std::optional<uint32_t> prop = property_of(*call->arguments()[0]);
+        const std::optional<SizeCall> counted = size_call(*call);
+        const std::optional<uint32_t> prop    = counted ? property_of(*counted->array) : std::nullopt;
         if (!prop || !Lowerer::rand_shape(props_[*prop].sym->getType()).dynamic()) {
             return std::nullopt;
         }
-        return SizeUse{ *prop, high ? 1u : 0u, name == "size" };
+        return SizeUse{ *prop, counted->less };
     }
 
     // The variable of the model that is the size of `prop`: 0 to the bound of a queue, else to
@@ -1153,25 +1170,23 @@ private:
               // bit-vector function, $clog2 or the size method of an array (LRM 7.5.2, 7.10.2) that reads no
               // random variable is an input. Any other function call is not supported.
               if (const std::optional<SizeUse> use = size_use(n)) {
-                  if (!use->random) {
-                      need(use->prop); // the constraint waits for the size it reads
-                      return;
-                  }
                   check_random_property(use->prop, n);
                   sets_.push_back(use->prop);
                   return;
               }
-              if (is_query_call(n)) {
+              // Another size call is a use of the array's size whichever way it is written.
+              const std::optional<SizeCall> counted = size_call(n);
+              if (is_query_call(n) && !counted) {
                   return;
               }
               const std::string_view name  = n.getSubroutineName();
               const bool             cast  = n.isSystemCall() && (name == "$signed" || name == "$unsigned");
               const bool count = n.isSystemCall() && (name == "$countones" || name == "$onehot" || name == "$onehot0");
-              const bool             size  = n.isSystemCall() && name == "size";
+              const bool             size  = n.isSystemCall() && (name == "size" || counted);
               const bool             state = n.isSystemCall() && !reads_random(n) &&
                                              (Lowerer::is_pure_bitvec_sysfn(name) || name == "$clog2" || size);
               // The size of a random array of handles is random (LRM 18.4), and nothing solves for it.
-              if (size && resizable_of(*n.arguments()[0]) != nullptr) {
+              if (counted && resizable_of(*counted->array) != nullptr) {
                   refuse(E(412),
                          n,
                          "the size of a rand dynamic array or queue of class handles in a constraint is not supported");

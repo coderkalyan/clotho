@@ -995,6 +995,7 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
             "E0409");
     refused("sd[0] == 1;", "a static rand variable in a constraint is not supported", "E0411");
     refused("sd.size() == 1;", "a static rand variable in a constraint is not supported", "E0411");
+    refused("$size(sd) == 1;", "a static rand variable in a constraint is not supported", "E0411");
     refused("foreach (sd[i]) x != i;", "a static rand variable in a constraint is not supported", "E0411");
     refused("w == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
     {
@@ -1242,8 +1243,12 @@ TEST_CASE("a use of a rand dynamic array or queue that nothing solves is refused
         { "h.d.size() == 3;", "E0409" },
         { "h.d[0] == 3;", "E0409" },
         { "foreach (h.d[i]) y != i;", "E0409" },
-        // The size of an array of handles is random too.
+        // The size of an array of handles is random too, however it is written (LRM 20.7).
         { "hd.size() == 1;", "E0412" },
+        { "$size(hd) == 1;", "E0412" },
+        { "$high(hd) == 0;", "E0412" },
+        { "$right(hd) == 0;", "E0412" },
+        { "$size(h.d) == 3;", "E0409" },
     };
     for (const auto& [item, code] : cases) {
         const LowerResult r = lower_text(std::string(R"(
@@ -1357,49 +1362,47 @@ TEST_CASE("a constraint reads state through an array of rand handles") {
     )") == "v=3 w=3 4\n");
 }
 
-// A query of a random array reads its type or its size, not a value (LRM 20.6.2, 20.7): `$size` and `$bits`
-// of an array in the object's constraint are accepted, static or not. The size is not random, so 34 here.
-TEST_CASE("queries of a random array in a constraint read no value (LRM 20.7)") {
+// A query of a fixed-size random array, or of an array that is not random, reads its type or its
+// size, not a value (LRM 20.6.2, 20.7).
+TEST_CASE("queries of an array in a constraint read no value (LRM 20.7)") {
     CHECK(run_capture(R"(
         class C;
-            rand int d[];
-            rand int x;
-            constraint k { x == $size(d) + $bits(d[0]); }
+            rand int d[2];
+            int st[];
+            rand int x, y;
+            constraint k { x == $size(d) + $bits(d[0]) + $high(d); y == $size(st) + $high(st); }
         endclass
         module top;
             C p = new;
             initial begin
-                p.d = new[2];
-                if (p.randomize()) $display("x=%0d", p.x);
+                p.st = new[3];
+                if (p.randomize()) $display("x=%0d y=%0d", p.x, p.y);
             end
         endmodule
-    )") == "x=34\n");
+    )") == "x=35 y=5\n");
+}
+
+// `$size`, `$high` and `$right` of a rand dynamic array or queue are its size, or one less (LRM 20.7):
+// they constrain it as `size()` does, and inside a foreach over the array they are state.
+TEST_CASE("the size queries of a rand dynamic array constrain its size") {
     CHECK(run_capture(R"(
         class C;
-            static rand int d[];
-            rand int x;
-            constraint k { x == $size(d) + $bits(d[0]); }
+            rand int d[], q[$], e[];
+            rand int n;
+            constraint k {
+                $size(d) == 3; $high(q) == 1; $right(e, 1) == 3; n == $size(d) * 10 + $size(q);
+                foreach (d[i]) d[i] == $size(d) + $high(d) + i;
+                q[$size(q) - 1] == 9;
+            }
         endclass
         module top;
             C p = new;
             initial begin
-                C::d = new[2];
-                if (p.randomize()) $display("x=%0d", p.x);
+                $write("%0d", p.randomize());
+                $display(" %p %0d %0d %0d %0d", p.d, p.q.size(), p.q[1], p.e.size(), p.n);
             end
         endmodule
-    )") == "x=34\n");
-    // Nor of an array of another object.
-    CHECK(run_capture(R"(
-        class D; rand int d[]; endclass
-        class C; D h = new; rand int x; constraint k { x == $size(h.d); } endclass
-        module top;
-            C p = new;
-            initial begin
-                p.h.d = new[3];
-                if (p.randomize()) $display("x=%0d", p.x);
-            end
-        endmodule
-    )") == "x=3\n");
+    )") == "1 '{5, 6, 7} 2 9 4 32\n");
 }
 
 // A rand property of a type step 1 cannot draw (LRM 18.3 / 18.4), one case per kind,
