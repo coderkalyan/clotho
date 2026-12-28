@@ -4802,7 +4802,7 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
   still has its old value. 11.4.14.4 makes no exception. Against it, 4.9.4 uses "the values in
   effect" when the update is scheduled.
 - **An empty range is legal** and changes nothing: `[0 +: n]` and `[0 : n-1]` with `n` 0. A
-  negative or unknown one is a run-time error. Against it, zero is not one of the "positive values"
+  negative or unknown one is an error. Against it, zero is not one of the "positive values"
   11.4.14.4 asks for, but its own ranges start at 0.
 - **A range partly outside a fixed-size array takes all its bits.** Those of the elements that are
   not there are dropped, the others are written, and it is a run-time error. Against it, "only the

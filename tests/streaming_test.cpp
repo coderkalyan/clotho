@@ -408,6 +408,26 @@ TEST_CASE("the values a `with` range reads early do not show (LRM 11.4.14.4, 10.
     CHECK(c.out == "before 1\nstill 1, 0 wakes\nafter 2 11 22, 1 wakes\n");
 }
 
+// Without an operand that takes what is left, `>>` needs no trial, and what the range itself writes
+// stays.
+TEST_CASE("a function in a `with` range can write to an operand (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte hdr [4], a [2], q [$];
+            int  calls = 0;
+            function automatic int count(); hdr[3]++; calls++; return hdr[0]; endfunction
+            function automatic int push(); q.push_back(7); return 1; endfunction
+            initial begin
+                {>>{hdr with [0:1], a with [0 +: count()]}} = 32'h02_05_0a_0b;
+                $display("%0d: %p %p", calls, hdr, a);
+                {>>{q with [0:0], a with [0 +: push()]}} = 16'h05_0c;
+                $display("%p %p", q, a);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "1: '{2, 5, 0, 1} '{10, 11}\n'{5, 7} '{12, 11}\n");
+}
+
 // A cast in a stream or as its source gives the bits of the type it names, and a cast of a stream
 // is sized like the variable it would be assigned to.
 TEST_CASE("casts in a stream and as the source of one (LRM 11.4.14, 6.24.3)") {
