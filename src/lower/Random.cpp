@@ -2808,6 +2808,13 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
         cur_range_ = call.sourceRange;
         illegal(E(224), "rand_mode() query only accepts singular variables (LRM 18.8)");
     }
+    // The mode of a whole property only: an element or a select of one would switch the whole
+    // property, since rand_mode is one bit per property. Refused here, whatever the target's
+    // object and whatever the array (LRM 18.8 allows the element).
+    if (target.kind != ExpressionKind::NamedValue && target.kind != ExpressionKind::MemberAccess) {
+        cur_range_ = call.sourceRange;
+        unsupported(E(225), "rand_mode is supported on a whole rand property only");
+    }
     const slang::ast::Symbol* sym    = target.getSymbolReference();
     const auto*               prop   = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;
     const bool                shared = prop != nullptr && prop->lifetime == slang::ast::VariableLifetime::Static;

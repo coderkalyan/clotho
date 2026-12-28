@@ -1260,6 +1260,50 @@ TEST_CASE("only a class used for randomization draws from the creating thread at
     CHECK(run_capture(src) == "1 0\n");
 }
 
+// LRM 18.8 allows rand_mode on an element of an array; Clotho switches only whole properties, so an element
+// is refused at the call, whether the array is dynamic, a queue or fixed, and whether the call is in its
+// class, on another object or in a module.
+TEST_CASE("rand_mode on an element of an array is refused at the call (LRM 18.8)") {
+    const char* const calls[] = {
+        "class C; rand int d[]; function void f(); d[0].rand_mode(0); endfunction endclass",
+        "class C; rand int d[]; function void f(); this.d[1].rand_mode(1); endfunction endclass",
+        "class C; rand int q[$]; function void f(); q[1].rand_mode(0); endfunction endclass",
+        "class C; rand int a[2]; function void f(); a[0].rand_mode(0); endfunction endclass",
+        "class C; rand int d[]; function int f(); return d[0].rand_mode(); endfunction endclass",
+        "class C; rand int a[2][3]; function void f(); a[1][2].rand_mode(0); endfunction endclass",
+    };
+    for (const char* call : calls) {
+        CAPTURE(call);
+        const std::string src = std::string("module m;\n  ") + call + "\n  C c = new;\n  initial c.f();\nendmodule\n";
+        const LowerResult r = lower_text(src);
+        const Diagnostic& d = clotho::test::check_error(r, ErrorReason::Unsupported, "rand_mode is supported on a whole");
+        CHECK(d.code == "E0225");
+        CHECK(d.rendered.find(":2:") != std::string::npos);
+    }
+    // Another object's element, from a method of a class that holds it.
+    const LowerResult other = lower_text(R"(
+        module m;
+            class C; rand int d[]; endclass
+            class D;
+                C c = new;
+                function void g(); c.d[0].rand_mode(0); endfunction
+            endclass
+            initial begin D e = new; e.g(); end
+        endmodule
+    )");
+    CHECK(clotho::test::check_error(other, ErrorReason::Unsupported, "rand_mode is supported on a whole").code == "E0225");
+    // In a module, the element is no longer the object-handle error (E0267).
+    const LowerResult m = lower_text(R"(
+        module m;
+            class C; rand int d[]; endclass
+            C c = new;
+            initial c.d[0].rand_mode(0);
+        endmodule
+    )");
+    const Diagnostic& d = clotho::test::check_error(m, ErrorReason::Unsupported, "rand_mode is supported on a whole");
+    CHECK(d.code == "E0225");
+}
+
 // LRM 18.8: the nonvoid query form of rand_mode() only accepts singular variables.
 TEST_CASE("rand_mode() query rejects non-singular variables (LRM 18.8)") {
     const LowerResult arr = lower_text(R"(
