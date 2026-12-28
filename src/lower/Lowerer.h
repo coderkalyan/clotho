@@ -711,10 +711,12 @@ struct RngClasses {
     ankerl::unordered_dense::map<const CallExpression*, std::vector<const ClassType*>> replaced_below;
 };
 
-// The `super` and class-scope constraint_mode calls of the classes (LRM 8.15, 8.23), in any body used or not, as
-// every class of the design is visited (specializations included). Returns the first one the design makes illegal
-// (E0420), or records in `out` the calls that a run-time check guards (RngClasses::replaced_below).
-std::optional<LowerError> check_super_block_calls(const std::vector<const slang::ast::ClassType*>& classes,
+// The `super` and class-scope constraint_mode calls of the design (LRM 8.15, 8.23): in any body used or not, and in
+// statements outside every class. Every class is visited, specializations included. Returns the first one the design
+// makes illegal (E0420), or records in `out` the calls that a run-time check guards (RngClasses::replaced_below).
+std::optional<LowerError> check_super_block_calls(const slang::ast::RootSymbol&                    root,
+                                                  const slang::ast::Compilation&                   comp,
+                                                  const std::vector<const slang::ast::ClassType*>& classes,
                                                   RngClasses&                                      out);
 
 struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::AllGood> {

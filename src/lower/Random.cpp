@@ -3098,7 +3098,7 @@ struct ScopeBlockScan : slang::ast::ASTVisitor<ScopeBlockScan, VisitFlags::AllGo
     }
 
     void handle(const CallExpression& call) {
-        if (!error && method_class != nullptr && call.getSubroutineName() == "constraint_mode") {
+        if (!error && call.getSubroutineName() == "constraint_mode") {
             classify(call);
         }
         visitDefault(call);
@@ -3106,17 +3106,23 @@ struct ScopeBlockScan : slang::ast::ASTVisitor<ScopeBlockScan, VisitFlags::AllGo
 
     void classify(const CallExpression& call) {
         const ConstraintBlockSymbol* block = named_block(call);
-        if (block == nullptr || block->flags.has(ConstraintBlockFlags::Static) || !receiver_is_class_scope(call)) {
+        if (block == nullptr || !receiver_is_class_scope(call)) {
             return;
         }
-        const auto&                  owner   = block->getParentScope()->asSymbol().as<slang::ast::ClassType>();
-        const slang::ast::ClassType* nearest = declaring_class(*method_class, block->name);
-        if (block->flags.has(ConstraintBlockFlags::Pure) || (nearest != nullptr && nearest != &owner)) {
+        const auto& owner = block->getParentScope()->asSymbol().as<slang::ast::ClassType>();
+        // A pure block has no block of its own, static or not, so the name is illegal wherever it stands, also
+        // outside a class (LRM 18.9, 18.5.10). A static block has one mode for every object, so it needs no method.
+        const bool pure = block->flags.has(ConstraintBlockFlags::Pure);
+        if (!pure && (block->flags.has(ConstraintBlockFlags::Static) || method_class == nullptr)) {
+            return;
+        }
+        const slang::ast::ClassType* nearest =
+          method_class != nullptr ? declaring_class(*method_class, block->name) : nullptr;
+        if (pure || (nearest != nullptr && nearest != &owner)) {
             const std::string name(block->name);
             const std::string base(owner.name);
-            const std::string reason = block->flags.has(ConstraintBlockFlags::Pure)
-                                         ? "which is pure in " + base
-                                         : "which class " + std::string(nearest->name) + " replaces";
+            const std::string reason =
+              pure ? "which is pure in " + base : "which class " + std::string(nearest->name) + " replaces";
             error = LowerError(ErrorReason::Illegal,
                                E(420),
                                "constraint_mode() through super or a class scope names the constraint " + name +
@@ -3130,9 +3136,17 @@ struct ScopeBlockScan : slang::ast::ASTVisitor<ScopeBlockScan, VisitFlags::AllGo
     }
 };
 
-std::optional<LowerError> check_super_block_calls(const std::vector<const slang::ast::ClassType*>& classes,
+std::optional<LowerError> check_super_block_calls(const slang::ast::RootSymbol&                    root,
+                                                  const slang::ast::Compilation&                   comp,
+                                                  const std::vector<const slang::ast::ClassType*>& classes,
                                                   RngClasses&                                      out) {
     ScopeBlockScan scan;
+    // Calls outside every class (a module's or a package's statements) are checked for the pure case; the classes
+    // are visited with their own lexical class, specializations included.
+    root.visit(scan);
+    for (const slang::ast::PackageSymbol* pkg : comp.getPackages()) {
+        pkg->visit(scan);
+    }
     for (const slang::ast::ClassType* cls : classes) {
         cls->visit(scan);
     }
