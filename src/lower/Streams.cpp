@@ -131,6 +131,17 @@ uint32_t Lowerer::stream_granule_width(const ir::Type& ct) {
     return module_.pool.layout(ct.element).width;
 }
 
+// A stream is 4-state if any operand is, at any depth of nesting (LRM 11.4.14). slang types a
+// nested stream as void, so its operands are asked.
+static bool is_four_state_stream(const StreamingConcatenationExpression& sc) {
+    return std::ranges::any_of(sc.streams(), [](const auto& stream) {
+        const Expression& e = *stream.operand;
+        return e.kind == ExpressionKind::Streaming
+                 ? is_four_state_stream(e.template as<StreamingConcatenationExpression>())
+                 : e.type->isFourState();
+    });
+}
+
 // Flatten `sc` into destination-order chunks.
 void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
                                     std::vector<StreamChunk>&               out,
@@ -143,10 +154,7 @@ void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
         }
     }
     if (sc.isFixedSize()) {
-        bool four = false;
-        for (const auto& stream : sc.streams()) {
-            four = four || stream.operand->type->isFourState();
-        }
+        const bool four = is_four_state_stream(sc);
         const auto w = static_cast<uint32_t>(sc.getBitstreamWidth());
         out.push_back({ .kind  = StreamChunk::Kind::Fixed,
                         .value = lower_streaming_concat(sc, make_int_type(w, four), b, l),
@@ -396,7 +404,8 @@ void Lowerer::stream_fill_queue(ir::Place                    dst,
 }
 
 // `d = {>>{...}}`: a dynamic array is sized then filled, so the granules are
-// counted first and stored by index (no push exists).
+// counted first and stored by index (no push exists). It is built aside and moved
+// into `dst`, which the stream may read (`d = {>>{d, x}}`).
 void Lowerer::stream_fill_dynarr(ir::Place                    dst,
                                  std::span<const StreamChunk> chunks,
                                  ir::Ref                      aty,
@@ -406,19 +415,21 @@ void Lowerer::stream_fill_dynarr(ir::Place                    dst,
     const ir::Type at = std::get<ir::Type>(module_.pool.get(aty));
     const uint32_t g  = stream_granule_width(at);
     const ir::Ref  i32 = make_int_type(32, false);
-    b.dyn_array_new(dst, stream_granule_count(chunks, g, b, l), std::nullopt, aty, l);
+    const ir::Place built = make_arg_temp(aty, b, l);
+    b.dyn_array_new(built, stream_granule_count(chunks, g, b, l), std::nullopt, aty, l);
     const TempCell  idx      = make_temp_cell(i32, "stream_o");
     const ir::Place idx_lv   = idx.lv(b, l);
     const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
     b.assign(idx_lv, idx_init, l);
     walk_stream_granules(chunks, g, at.element, b, l, [&](ir::Index v) {
         const ir::Index k = b.load(idx.lv(b, l), l);
-        b.assign(b.elem_select(dst, k, aty, l), v, l);
+        b.assign(b.elem_select(built, k, aty, l), v, l);
         const ir::Place slot = idx.lv(b, l);
         const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
         const ir::Index next = b.binary(T::Add, k, one, l);
         b.assign(slot, next, l);
     });
+    b.container_move(dst, built, l);
 }
 
 // LRM 11.4.14.2 block reversal, applied to one bit's position in a
