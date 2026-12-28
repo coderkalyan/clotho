@@ -335,6 +335,14 @@ FetchContent_Declare(
   # Constant evaluation follows the same rules, or reports that the expression is not
   # constant. Not upstream.
   #
+  # slang-stream-positions: where a stream may stand (LRM 11.4.14). It is allowed as an
+  # output or inout argument, as the target of force, release, assign and deassign when
+  # every operand is a whole singular variable, and cast to a wider type; it is an error
+  # as an arm of ?: and as a target that holds a net. A target with a constant `with`
+  # range drives only the selected elements, for which a slice of an unpacked array now
+  # covers all of its elements. The fields and widths of the built-in coverage option
+  # structures are set. Not upstream.
+  #
   # slang-const-eval-static-init: LRM 13.4.3 says a constant function call's
   # variables "are initialized as they would be for normal simulation". slang
   # skipped a static variable's initializer with a warning, so

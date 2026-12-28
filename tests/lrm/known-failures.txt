@@ -53,11 +53,8 @@ bug "set_membership_and_streaming/inside_member_width" #473 one sign and width f
 bug "set_membership_and_streaming/inside_range_mixed_sign" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_sign_per_member" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/stream_with_beyond_end_struct" #225 member initializers ignored in array elements
-bug "set_membership_and_streaming/stream_cast_operand" #383 legal code rejected
-bug "set_membership_and_streaming/stream_conditional_arm" #504 illegal code accepted
 refused "set_membership_and_streaming/stream_class_operand" #475 a class object in a stream
 refused "set_membership_and_streaming/stream_local_members_inside" #475 a class object in a stream
-bug "set_membership_and_streaming/stream_net_target" #504 illegal code accepted
 bug "set_membership_and_streaming/stream_unpack_class" #383 legal code rejected
 bug "assignment_operators/illegal_enum_increment" #504 illegal code accepted
 bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
@@ -421,10 +418,10 @@ bug "covergroups/embedded_this" #383 legal code rejected, and TODO: Functional c
 bug "coverpoint_value_bins/bins_array_in_list" #383 legal code rejected
 bug "coverpoint_value_bins/bins_function_state" #504 illegal code accepted
 bug "coverpoint_value_bins/set_name_visibility" #383 legal code rejected, and TODO: Functional coverage beyond constant integral bins sampled by one event
-bug "coverage_options/cross_option_struct_order" #383 legal code rejected
+refused "coverage_options/cross_option_struct_order" TODO: Functional coverage beyond constant integral bins sampled by one event
 bug "coverage_options/illegal_assign_weight_real" #504 illegal code accepted
 bug "coverage_options/illegal_weight_real" #504 illegal code accepted
-bug "coverage_options/option_struct_order" #383 legal code rejected, and TODO: Bit-level stream buffer, and TODO: Functional coverage beyond constant integral bins sampled by one event
+refused "coverage_options/option_struct_order" TODO: Functional coverage beyond constant integral bins sampled by one event
 bug "coverage_computation/illegal_one_count_argument" #504 illegal code accepted
 bug "coverage_computation/point_zero_denominator" #709 a type query of a coverpoint uses the declared weight
 bug "coverage_computation/stop_clocking_event" #659 a covergroup's clocking event samples in Observed, not at the event
@@ -673,7 +670,6 @@ refused "logic_operators/equality_size_and_keys" #109 `==` on associative arrays
 refused "selects_and_concatenation/function_select" #424 select of a call
 refused "selects_and_concatenation/legal_concat_inout_port" TODO: Net merging and aliasing below a whole net: `inout` / `ref` port that is a select, or connection that is a select or concatenation
 refused "set_membership_and_streaming/inside_dollar_parameter" #474 a `$` parameter as a bound
-refused "set_membership_and_streaming/stream_assignment_contexts" #503 stream in a legal position
 refused "set_membership_and_streaming/stream_packet_little_endian" #475 a class object in a stream
 refused "assignment_operators/target_dynamic_elements" #164 `$+1` as an index
 refused "assignment_operators/value_queue" #343 the inner assignment is dropped

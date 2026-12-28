@@ -1,0 +1,327 @@
+diff --git a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang/ast/expressions/OperatorExpressions.h
+index b32e3f121..74bc63d59 100644
+--- a/include/slang/ast/expressions/OperatorExpressions.h
++++ b/include/slang/ast/expressions/OperatorExpressions.h
+@@ -370,10 +370,13 @@ public:
+ 
+     template<typename TVisitor>
+     void visitExprs(TVisitor&& visitor) const {
++        // A `with` range selects from its operand, which is visited as the value of the
++        // selection: analyses then see that only the selected elements are read or written.
+         for (auto& stream : streams()) {
+-            stream.operand->visit(visitor);
+             if (stream.withExpr)
+                 stream.withExpr->visit(visitor);
++            else
++                stream.operand->visit(visitor);
+         }
+     }
+ 
+diff --git a/scripts/diagnostics.txt b/scripts/diagnostics.txt
+index 13fd4149b..8f131d86e 100644
+--- a/scripts/diagnostics.txt
++++ b/scripts/diagnostics.txt
+@@ -684,6 +684,7 @@ error BadStreamContext "streaming operator can only be used in an assignment or
+ error BadStreamSize "streaming operator target size {} does not fit source size {}"
+ error BadStreamCast "streaming concatenation cannot be converted to type {}"
+ error BadStreamWithType "stream expression type before 'with' must be a one-dimensional unpacked array"
++error BadStreamNetTarget "a net cannot be an operand of a streaming concatenation that is assigned to"
+ error BadStreamNestedTarget "a streaming concatenation that is assigned to cannot contain another streaming concatenation"
+ error NewVirtualClass "cannot create instance of virtual class '{}'"
+ error NewInterfaceClass "cannot create instance of interface class '{}'"
+@@ -858,6 +859,7 @@ error TaskInConstraint "cannot invoke tasks in constraints"
+ error OutRefFuncConstraint "cannot call a function with ref or output arguments in constraints"
+ error BadDisableSoft "target of 'disable soft' constraint must be a 'rand' variable"
+ error BadSolveBefore "target of 'solve before' constraint must be a random variable"
++error BadStreamProceduralTarget "each operand of a streaming concatenation that is forced, released, assigned or deassigned procedurally must be a whole singular variable"
+ error BadProceduralAssign "lvalue of procedural assign/deassign must be a variable or concatenation of variables -- bit-selects, part-selects, and references to nets are disallowed"
+ error BadForceNetType "force and release cannot be applied to nets with a user-defined nettype"
+ error TimingInFuncNotAllowed "statements that pass time are not allowed in this context"
+diff --git a/source/ast/Bitstream.cpp b/source/ast/Bitstream.cpp
+index 0509d4adc..b58fc74c0 100644
+--- a/source/ast/Bitstream.cpp
++++ b/source/ast/Bitstream.cpp
+@@ -904,13 +904,10 @@ bool Bitstream::canBeSource(const Type& target, const StreamingConcatenationExpr
+ }
+ 
+ bool Bitstream::isBitstreamCast(const Type& type, const StreamingConcatenationExpression& arg) {
+-    if (!type.isBitstreamType(true))
+-        return false;
+-
+-    if (type.isFixedSize() && arg.isFixedSize())
+-        return type.getBitstreamWidth() == arg.getBitstreamWidth();
+-
+-    return dynamicSizesMatch(type, arg);
++    // The stream is aligned left in the type as in an assignment ([11.4.14]): a dynamically
++    // sized type grows to hold it, and a fixed-size one must be wide enough.
++    return type.isBitstreamType(true) &&
++           (!type.isFixedSize() || type.getBitstreamWidth() >= arg.getBitstreamWidth());
+ }
+ 
+ bool Bitstream::checkClassAccess(const Type& type, const ASTContext& context,
+diff --git a/source/ast/Expression.cpp b/source/ast/Expression.cpp
+index e4f4146bc..560f9b1ab 100644
+--- a/source/ast/Expression.cpp
++++ b/source/ast/Expression.cpp
+@@ -12,6 +12,7 @@
+ #include "slang/ast/Bitstream.h"
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/EvalContext.h"
++#include "slang/ast/symbols/PortSymbols.h"
+ #include "slang/ast/symbols/SubroutineSymbols.h"
+ #include "slang/ast/symbols/VariableSymbols.h"
+ #include "slang/ast/types/Type.h"
+@@ -280,10 +281,15 @@ const Expression& Expression::bindLValue(const ExpressionSyntax& lhs, const Type
+     auto& comp = context.getCompilation();
+     auto instance = context.getInstance();
+     Expression* lhsExpr;
+-    if (lhs.kind == SyntaxKind::StreamingConcatenationExpression && !isInout &&
+-        (!instance || instance->arrayPath.empty())) {
+-        lhsExpr = &selfDetermined(comp, lhs, context,
+-                                  ASTFlags::StreamingAllowed | ASTFlags::LValue);
++    // A stream can be an output port, but not an inout port. As an output or inout argument
++    // of a subroutine it is copied ([13.5.1]), so both directions are allowed there.
++    if (lhs.kind == SyntaxKind::StreamingConcatenationExpression &&
++        (!instance || (!isInout && instance->arrayPath.empty()))) {
++        bitmask<ASTFlags> astFlags = ASTFlags::StreamingAllowed | ASTFlags::LValue;
++        if (isInout)
++            astFlags |= ASTFlags::LAndRValue;
++
++        lhsExpr = &selfDetermined(comp, lhs, context, astFlags);
+     }
+     else {
+         bitmask<ASTFlags> astFlags = ASTFlags::LValue;
+@@ -570,6 +576,46 @@ std::optional<ConstantRange> Expression::evalSelector(EvalContext& context,
+     }
+ }
+ 
++/// Checks whether a write to @a target writes a net.
++static bool writesNet(const Expression& target) {
++    SmallVector<const Expression*> worklist{&target};
++    while (!worklist.empty()) {
++        const Expression& expr = *worklist.back();
++        worklist.pop_back();
++
++        switch (expr.kind) {
++            case ExpressionKind::NamedValue:
++            case ExpressionKind::HierarchicalValue: {
++                const Symbol* symbol = &expr.as<ValueExpressionBase>().symbol;
++                if (auto port = symbol->as_if<ModportPortSymbol>())
++                    symbol = port->internalSymbol;
++                if (symbol && symbol->kind == SymbolKind::Net)
++                    return true;
++                break;
++            }
++            case ExpressionKind::ElementSelect:
++                worklist.push_back(&expr.as<ElementSelectExpression>().value());
++                break;
++            case ExpressionKind::RangeSelect:
++                worklist.push_back(&expr.as<RangeSelectExpression>().value());
++                break;
++            case ExpressionKind::MemberAccess:
++                worklist.push_back(&expr.as<MemberAccessExpression>().value());
++                break;
++            case ExpressionKind::Conversion:
++                worklist.push_back(&expr.as<ConversionExpression>().operand());
++                break;
++            case ExpressionKind::Concatenation:
++                for (auto operand : expr.as<ConcatenationExpression>().operands())
++                    worklist.push_back(operand);
++                break;
++            default:
++                break;
++        }
++    }
++    return false;
++}
++
+ bool Expression::requireLValue(const ASTContext& context, SourceLocation location,
+                                bitmask<AssignFlags> flags) const {
+     switch (kind) {
+@@ -623,6 +669,15 @@ bool Expression::requireLValue(const ASTContext& context, SourceLocation locatio
+         case ExpressionKind::Streaming: {
+             auto& stream = as<StreamingConcatenationExpression>();
+             for (auto& op : stream.streams()) {
++                // A net_lvalue has no streaming concatenation form, so no net can be
++                // unpacked into ([11.4.14.3]).
++                if (writesNet(*op.operand)) {
++                    context.addDiag(diag::BadStreamNetTarget,
++                                    location ? location : op.operand->sourceRange.start())
++                        << op.operand->sourceRange;
++                    return false;
++                }
++
+                 // A `with` range selects from the operand what is written ([11.4.14.4]).
+                 auto& target = op.withExpr ? *op.withExpr : *op.operand;
+                 if (!target.requireLValue(context, location, flags | AssignFlags::InConcat))
+diff --git a/source/ast/ValuePath.cpp b/source/ast/ValuePath.cpp
+index c2c011211..0efdd8afa 100644
+--- a/source/ast/ValuePath.cpp
++++ b/source/ast/ValuePath.cpp
+@@ -63,11 +63,12 @@ static std::optional<BitRange> computeBounds(SmallVector<const Expression*>& pat
+ 
+         if (type->kind == SymbolKind::FixedSizeUnpackedArrayType) {
+             // Unpacked arrays need their selection adjusted since they
+-            // return a simple index instead of a bit offset.
++            // return a simple index instead of a bit offset. A slice covers all of
++            // its elements, and no select can follow one.
+             type = &type->getArrayElementType()->getCanonicalType();
+             uint64_t elemWidth = type->getSelectableWidth();
+             result.first += start * elemWidth;
+-            result.second = result.first + elemWidth - 1;
++            result.second = result.first + width * elemWidth - 1;
+         }
+         else {
+             type = &elem.type->getCanonicalType();
+diff --git a/source/ast/expressions/ConversionExpression.cpp b/source/ast/expressions/ConversionExpression.cpp
+index 21f9c9358..65ef1afd7 100644
+--- a/source/ast/expressions/ConversionExpression.cpp
++++ b/source/ast/expressions/ConversionExpression.cpp
+@@ -495,7 +495,12 @@ ConstantValue ConversionExpression::evalImpl(EvalContext& context) const {
+ }
+ 
+ ConstantValue ConversionExpression::applyTo(EvalContext& context, ConstantValue&& value) const {
+-    return convert(context, *operand().type, *type, sourceRange, std::move(value), conversionKind,
++    // A cast of a stream aligns it left in a wider type, as an assignment does.
++    auto kind = conversionKind;
++    if (kind == ConversionKind::BitstreamCast && operand().kind == ExpressionKind::Streaming)
++        kind = ConversionKind::StreamingConcat;
++
++    return convert(context, *operand().type, *type, sourceRange, std::move(value), kind,
+                    &operand(), implicitOpRange);
+ }
+ 
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+index f715f2d28..6ce4536b1 100644
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -1581,12 +1581,6 @@ Expression& ConditionalExpression::fromSyntax(Compilation& comp,
+         rightFlags |= ASTFlags::AllowUnboundedLiteral;
+     }
+ 
+-    // Pass through the flag allowing streaming operators as branches.
+-    if (context.flags.has(ASTFlags::StreamingAllowed)) {
+-        leftFlags |= ASTFlags::StreamingAllowed;
+-        rightFlags |= ASTFlags::StreamingAllowed;
+-    }
+-
+     auto& left = create(comp, *syntax.left, trueContext, leftFlags, assignmentTarget);
+     auto& right = create(comp, *syntax.right, context, rightFlags, assignmentTarget);
+     bad |= left.bad() || right.bad();
+diff --git a/source/ast/statements/MiscStatements.cpp b/source/ast/statements/MiscStatements.cpp
+index cd136ee3b..ebbcb96b4 100644
+--- a/source/ast/statements/MiscStatements.cpp
++++ b/source/ast/statements/MiscStatements.cpp
+@@ -12,6 +12,12 @@
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/EvalContext.h"
+ #include "slang/ast/expressions/CallExpression.h"
++#include "slang/ast/expressions/OperatorExpressions.h"
++#include "slang/ast/expressions/AssignmentExpressions.h"
++#include "slang/ast/symbols/ClassSymbols.h"
++#include "slang/ast/symbols/PortSymbols.h"
++#include "slang/ast/symbols/VariableSymbols.h"
++#include "slang/ast/types/Type.h"
+ #include "slang/diagnostics/ConstEvalDiags.h"
+ #include "slang/diagnostics/StatementsDiags.h"
+ #include "slang/syntax/AllSyntax.h"
+@@ -579,6 +585,37 @@ static bool isValidAssignLVal(const Expression& expr) {
+     }
+ }
+ 
++static bool isValidForceLVal(const Expression& expr, const ASTContext& context, bool inSelect);
++
++/// Checks that every operand of a stream that is forced or procedurally assigned is a whole
++/// singular variable ([10.6]). A class handle is excluded, since unpacking through it writes
++/// properties of an object, as is a class property that is not static.
++static bool isValidStreamProceduralLVal(const StreamingConcatenationExpression& stream,
++                                        const ASTContext& context) {
++    for (auto& op : stream.streams()) {
++        auto& operand = *op.operand;
++        if (op.withExpr || (operand.kind != ExpressionKind::NamedValue &&
++                            operand.kind != ExpressionKind::HierarchicalValue)) {
++            return false;
++        }
++
++        const Symbol* symbol = &operand.as<ValueExpressionBase>().symbol;
++        if (auto port = symbol->as_if<ModportPortSymbol>())
++            symbol = port->internalSymbol;
++
++        if (!symbol || !VariableSymbol::isKind(symbol->kind) || !operand.type->isSingular() ||
++            operand.type->isClass()) {
++            return false;
++        }
++
++        if (symbol->kind == SymbolKind::ClassProperty &&
++            symbol->as<ClassPropertySymbol>().lifetime == VariableLifetime::Automatic) {
++            return false;
++        }
++    }
++    return true;
++}
++
+ static bool isValidForceLVal(const Expression& expr, const ASTContext& context, bool inSelect) {
+     switch (expr.kind) {
+         case ExpressionKind::NamedValue:
+@@ -627,7 +664,14 @@ Statement& ProceduralAssignStatement::fromSyntax(Compilation& compilation,
+ 
+     if (assign.kind == ExpressionKind::Assignment) {
+         auto& lval = assign.as<AssignmentExpression>().left();
+-        if (isForce) {
++        if (lval.kind == ExpressionKind::Streaming) {
++            if (!isValidStreamProceduralLVal(lval.as<StreamingConcatenationExpression>(),
++                                             context)) {
++                context.addDiag(diag::BadStreamProceduralTarget, lval.sourceRange);
++                return badStmt(compilation, result);
++            }
++        }
++        else if (isForce) {
+             if (!isValidForceLVal(lval, context, false)) {
+                 context.addDiag(diag::BadProceduralForce, lval.sourceRange);
+                 return badStmt(compilation, result);
+@@ -658,7 +702,10 @@ Statement& ProceduralDeassignStatement::fromSyntax(Compilation& compilation,
+                                                    const ProceduralDeassignStatementSyntax& syntax,
+                                                    const ASTContext& context) {
+     auto ctx = context.resetFlags(ASTFlags::NonProcedural);
+-    auto& lvalue = Expression::bind(*syntax.variable, ctx);
++    bitmask<ASTFlags> flags;
++    if (syntax.variable->kind == SyntaxKind::StreamingConcatenationExpression)
++        flags = ASTFlags::StreamingAllowed | ASTFlags::LValue;
++    auto& lvalue = Expression::bind(*syntax.variable, ctx, flags);
+ 
+     bool isRelease = syntax.keyword.kind == TokenKind::ReleaseKeyword;
+     auto result = compilation.emplace<ProceduralDeassignStatement>(lvalue, isRelease,
+@@ -666,7 +713,13 @@ Statement& ProceduralDeassignStatement::fromSyntax(Compilation& compilation,
+     if (lvalue.bad() || !lvalue.requireLValue(ctx))
+         return badStmt(compilation, result);
+ 
+-    if (isRelease) {
++    if (lvalue.kind == ExpressionKind::Streaming) {
++        if (!isValidStreamProceduralLVal(lvalue.as<StreamingConcatenationExpression>(), ctx)) {
++            ctx.addDiag(diag::BadStreamProceduralTarget, lvalue.sourceRange);
++            return badStmt(compilation, result);
++        }
++    }
++    else if (isRelease) {
+         if (!isValidForceLVal(lvalue, ctx, false)) {
+             ctx.addDiag(diag::BadProceduralForce, lvalue.sourceRange);
+             return badStmt(compilation, result);
+diff --git a/source/ast/symbols/SymbolBuilders.cpp b/source/ast/symbols/SymbolBuilders.cpp
+index 6a2f3d5f6..2821461fc 100644
+--- a/source/ast/symbols/SymbolBuilders.cpp
++++ b/source/ast/symbols/SymbolBuilders.cpp
+@@ -100,9 +100,14 @@ void StructBuilder::addField(std::string_view name, const Type& fieldType,
+     field->setType(fieldType);
+     type.addMember(*field);
+ 
++    SmallVector<const FieldSymbol*> fields(type.fields.begin(), type.fields.end());
++    fields.push_back(field);
++    type.fields = fields.copy(compilation);
++
+     currFieldIndex++;
+     currBitOffset += fieldType.getSelectableWidth();
+     type.selectableWidth = currBitOffset;
++    type.bitstreamWidth += fieldType.getBitstreamWidth();
+ }
+ 
+ } // namespace slang::ast
