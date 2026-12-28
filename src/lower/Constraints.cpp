@@ -865,6 +865,12 @@ private:
                   if (reads_random(select->selector())) {
                       refuse(E(412), *select, "a random index in a constraint is not supported");
                   }
+                  // The index of a random element is lowered as that of a statement (see name), where
+                  // an `inside` has one type for its whole set (holds_inside): it would name another
+                  // element than the constraint does.
+                  if (prop && holds_inside(select->selector())) {
+                      refuse(E(415), select->selector(), "this expression is not supported in a constraint");
+                  }
               }
               if (!prop) {
                   v.visitDefault(n);
