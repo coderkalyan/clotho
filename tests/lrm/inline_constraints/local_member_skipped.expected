@@ -1,0 +1,3 @@
+local: 1, 100
+protected: 1, 200
+inherited: 1, 300

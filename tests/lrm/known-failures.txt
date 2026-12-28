@@ -1935,3 +1935,7 @@ refused "constraint_mode/off_function_order" TODO: Constraint blocks
 refused "constraint_mode/off_randc" TODO: Random variables in constraints
 refused "constraint_mode/off_soft" TODO: Constraint blocks
 refused "constraint_mode/unnamed_member_object" TODO: Random variables in constraints
+refused "inline_constraints/caller_array" TODO: Constraint blocks: inside over an array
+refused "inline_constraints/caller_string" TODO: Constraint blocks: a string operand
+bug "inline_constraints/caller_inside_object" TODO: Random variables in constraints: a rand variable of another object of the call, read through a name of the caller's, stops the run
+bug "inline_constraints/unique_caller_variable" TODO: Constraint blocks: unique with a member that is not rand is rejected as illegal

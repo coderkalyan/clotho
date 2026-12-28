@@ -1,0 +1,4 @@
+void: 100
+condition: 200
+assert: 300
+no solution: 300
