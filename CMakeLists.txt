@@ -1665,7 +1665,7 @@ foreach(source IN LISTS CLOTHO_TEST_SOURCES)
                                   "-tce=data model matrix*")
   elseif(stem STREQUAL "gc_test")
     # The first case of each part, counted from 1 in file order.
-    set(part_starts 1 46 71 105)
+    set(part_starts 1 51 90 115)
     foreach(part RANGE 1 4)
       math(EXPR at "${part} - 1")
       list(GET part_starts ${at} first)
