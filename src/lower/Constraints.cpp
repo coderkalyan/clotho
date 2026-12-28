@@ -656,7 +656,7 @@ private:
         // What waits for an array does so while its size is not chosen, so a guard that reads
         // that size cannot say that it does not.
         for (const Sizes::Set& wait : kind.waits) {
-            const uint32_t guard = guard_of(wait.guard, waited.empty() ? root : ir::kCrvNoGuard, waited);
+            const uint32_t guard = guard_of(wait.guard, ir::kCrvNoGuard, waited);
             for (const uint32_t need : waited) {
                 table_.waits.insert(table_.waits.end(), { key(need), key(wait.prop), unit, guard });
             }

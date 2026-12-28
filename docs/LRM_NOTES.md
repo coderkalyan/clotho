@@ -4846,8 +4846,17 @@ not name it. Code: `src/lower/Random.cpp`. Tests: `tests/lrm/constraint_mode`.
 - A constraint over elements, as `a[0] == 5`, waits for the size and does not influence it: inside
   it the size of that array is state, and an index past the end is an evaluation error. Inferred.
 - A size is constrained only when a constraint in force uses it with `size()` as a random variable:
-  not a block that is off, not a use under a guard that is false, not one inside the array's own
-  `foreach` (18.4, 18.5.7.1, 18.5.12, 18.9; the guard Inferred). `a.size() > 3 -> n == 1` is a use.
+  not in a block that is off, and not inside the array's own `foreach` (18.4, 18.5.7.1, 18.9).
+- Nor where state decides without the size (18.5.12; Inferred): under a guard that is false, in a
+  predicate that is true or false whatever the size is, or in a constraint that is true whatever the
+  size is. With `g` 0, `g && a.size() > 3`, `!g || a.size() > 3` as a predicate or as a constraint,
+  and `a.size() > 3 -> !g` with `g` 1 use no size. `a.size() > 3 -> n == 1` and `a.size() >= 0` do.
+- A size waits for an array where a constraint in force reads elements of that array and uses the
+  size. A block that is off or a false guard makes nothing wait. A guard inside a `foreach` body
+  does not lift the wait of what the body uses, since its iterations are not known while the array
+  has no size. Inferred.
+- A size that shares a constraint with one that waits is chosen with it, so that the discarded value
+  of the one does not decide the other, unless another size waits for it (18.5.7.1). Inferred.
 - Resizing keeps the elements in front; new ones start at the default (18.4, 7.5.1, 7.10).
 - With the array's `rand_mode` off, or left out of `randomize(x)`, size and elements are state
   (18.8, 18.11; Inferred for `rand_mode`).

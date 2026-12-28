@@ -199,15 +199,15 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   chooses, the constraint is translated once for each set of such arrays, with the other members
   left true. A constraint whose members are alike stays whole, since the solver handles the arms
   of one long `if`-`else` chain far better than a constraint for each. A solve first asks libcrv
-  for the value of each guard from the values the call gave, without solving: a size used only
-  under false guards, or by blocks that are off, keeps its value (18.5.12). The solve leaves out
-  every block that reads an array whose size it still has to choose, and keeps a size only when
-  all blocks that use it take part. A loop over an array whose size is still to be chosen does
-  not run, since all it reads waits. The generated code then describes the parts again,
-  iterating and indexing the arrays at their chosen sizes (`rt_crv_size`), until a solve takes
-  every block. Only the sizes are kept from one solve to the next, and the arrays are resized in
-  the assign step, so a call that fails changes nothing. Sizes that wait for each other are not
-  supported (E0419).
+  what each guard, predicate and constraint is from the values the call gave, without solving: a
+  size whose every use state decides, or is in a block that is off, keeps its value (18.5.12).
+  The solve leaves out every block that reads an array whose size it still has to choose, and
+  keeps a size only when all blocks that use it take part and it shares none with a size that
+  waits. A loop over an array whose size is still to be chosen does not run, since all it reads
+  waits. The generated code then describes the parts again, iterating and indexing the arrays at
+  their chosen sizes (`rt_crv_size`), until a solve takes every block. Only the sizes are kept
+  from one solve to the next, and the arrays are resized in the assign step, so a call that
+  fails changes nothing. Sizes that wait for each other are not supported (E0419).
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
   out) is a state value in the solve (18.8, 18.11).
 - A constraint form that is not supported is a compile error at its construct
