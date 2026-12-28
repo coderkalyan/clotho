@@ -2733,11 +2733,14 @@ Ruled by the LRM judges (Inferred).
 
 Ruled by the LRM judges (Inferred).
 
-## 160. Names in an inline constraint block (8.11, 18.7)
+## 160. Names in an inline constraint block (6.20.1, 8.11, 18.7, A.8.2, G.5)
 
-- `randomize() with () { x == 3; }` is unrestricted, as `with { ... }` is. 18.7 restricts a block
-  with a "parenthesized identifier_list", and the grammar has no empty list. Against it, `(x, y)`,
-  `(x)`, `()` suggests that nothing is listed, which would make every name local.
+- `randomize() with () { x == 3; }` is restricted, and `x` is the caller's: the list is empty, so
+  no unqualified name starts in the object. Syntax 18-10 allows the empty pair, and footnote 43
+  uses "the optional parenthesized identifier_list" for the whole group, since G.5 leaves no
+  parentheses after `with` in a scope randomize. 6.20.1 likewise counts a parameter_port_list,
+  "even an empty one". Against it, an identifier_list has at least one identifier, and empty
+  parentheses after `randomize` itself mean the default.
 - `this.y` names the randomized object's `y`, in a restricted block too; `local::this.y` names the
   caller's. 8.11 makes `this` "the object that was used to invoke the subroutine", and 18.7.1 binds
   names qualified by `this` "to the class of the object handle". Against it, 18.7 starts "all other
@@ -2807,8 +2810,8 @@ Ruled by the LRM judges (Inferred).
 - A method may pass a property of its class to `std::randomize`; the class's constraints, modes and
   hooks play no part. 18.12 takes "the variables that are visible in the scope". Against it, it
   offers the function "instead of class member variables".
-- `local::` is legal in a scope randomize and names the scope of the call, where plain names already
-  resolve. Footnote 43 says what "shall be illegal" there and omits it. Against it, `local::` exists
+- `local::` is legal in a scope randomize and names the scope of the call, where plain names
+  resolve too, save one that a loop variable hides. Footnote 43 says what "shall be illegal" there and omits it. Against it, `local::` exists
   to bypass an object's class, and there is none.
 
 Ruled by the LRM judges (Inferred).
@@ -4889,3 +4892,34 @@ The LRM sets no limit on a size; Clotho stops the run with an error on one above
 
 Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constraints.cpp`. Tests:
 `tests/lrm/constraint_sizes`.
+
+## 273. Name lookup and hooks in calls with inline constraints (8.11, 8.18, 18.5.7.1, 18.6, 18.7, 18.11)
+
+- A loop variable of a `foreach` in the block hides a property of the object of the same name
+  (18.5.7.1 gives it the whole construct). Against it, 18.7 says the lookup "begins with" the
+  object's class.
+- A dotted name is the object's only if all of it resolves there; else all of it is looked up in
+  the caller (18.7, 23.7). Against it, 23.8 b) stops at the first match.
+- `this` and `super` are the randomized object, also where the call is in a module or a static
+  method, and in a restricted block whether or not the name after them is listed (8.11, 18.7,
+  18.7.1). Against it, footnote 46 wants a surrounding class.
+- A listed name that the object lacks is an error where it is used, and harmless where it is not
+  (18.7, 18.11). Against it, 18.7 lets only variables of the list "resolve into" the class, which
+  can be read as a first lookup with the usual second one.
+- A `local` or `protected` member that the code around the call may not access is skipped, and the
+  name is the caller's (8.18, 18.7, note 155). Against it, the member is declared in the class, so
+  the name can be said to resolve there, with access checked afterward.
+- The block reads the caller's variables, and follows its handles, after `pre_randomize()` has run
+  (18.6.2, 18.7, 18.5.8 c). Against it, arguments of a call are evaluated before it.
+- `local::` may qualify the array of a `foreach`, as it may other names (18.7.1, 18.5.7.1).
+  Against it, Annex A does not let `ps_or_hierarchical_array_identifier` begin with it.
+- `obj.randomize(null) with` calls both hooks around the check, and no hook of a member object,
+  which takes no part (18.6.2, 18.6.3, 18.11.1). Against it, a checker computes no new values.
+- A property that a name of the caller's reaches, as `local::x`, is a random variable of the call
+  only where its object is one that the call randomizes, and else a state variable (18.5.8,
+  18.7.1).
+
+Ruled by the LRM judges (Inferred).
+
+Code: `patches/slang-randomize-inline-lookup.patch`, `src/lower/Constraints.cpp`. Tests:
+`tests/lrm/inline_constraints`.

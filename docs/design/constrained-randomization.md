@@ -222,6 +222,36 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   each model from its first solve; a run drops it. Nothing else in the
   runtime refers to it.
 
+## Inline constraints
+
+`obj.randomize() with { ... }` (18.7) solves the block together with the constraints of the
+object's class. The class's model belongs to the object's dynamic type and is compiled in its
+`$randomize`; the block sees the static type of the handle and reads the caller's state, so it
+is compiled where the call is. One solve takes both as parts, and their variables are one
+where they name the same object, property and element.
+
+- **Names.** A slang patch makes each name that the block finds in the object a member access
+  on a variable that stands for the object, so it differs from the same name of the caller's.
+- **Who runs the call.** The call site. It begins a session, has `$rand.gather` run every
+  `pre_randomize`, and then, for each solve: describes the block's part, has the object's
+  `$randomize` describe the class's parts, describes the block's `foreach` parts, and has
+  `$randomize` solve. So the block's state is read after the hooks and again for each solve,
+  and the sizes that either side uses are known before any loop asks for a length.
+  `$rand.solve`, `$rand.finish` and the end of the session follow as in any call. The object
+  answers what only its class can: its generator, which variables are random in the call, and
+  its mode bits.
+- **Which classes take part.** Those a block's call can reach: the classes that derive from, or
+  implement, the static class of some such call. Their `$randomize` has the extra steps. A scan
+  of the design finds them, the properties that blocks name and the arrays whose size some
+  constraint uses, before anything lowers, since each `$randomize` is compiled against these.
+- **A name of the caller's that reaches a rand variable**, as `local::x` or `h.x`, can be a
+  variable of the object. Which object it is, is found in the call, among the objects that the
+  last walk took: none of them makes it state; the object called makes it that random
+  variable, linked by identity; another one stops the run, as do a size or element of a
+  dynamic array of the object and a `randc` variable of it.
+- A call without a block has no session of its own unless it needs one, and compiles as if
+  no block were in the design, save in the classes a block can reach.
+
 ## Random stability (18.14.2)
 
 - At `new` of a rand-owning class, exactly one draw of the *creating* thread
@@ -277,8 +307,8 @@ A constraint form that the solver does not support is refused at its construct b
 `solve … before`, `**`, tolerance ranges, `inside` over an array, a queue or a string, a real value in a constraint such as
 `if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
 as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
-through a handle that is not the object's own, and inline
-`with` constraints. A function call is refused too, except a cast (LRM 6.24.1)
+through a handle that is not the object's own, and the
+`with` constraints of `std::randomize`. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
 over random variables; a bit-vector or size system function, and the size method of
 an array, that reads no random variable is an input, and a user function is refused.
