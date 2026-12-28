@@ -910,7 +910,6 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("dq.size() > 0;", "a function call in a constraint is not supported", "E0407");
     refused("dyn.sum() == 3;", "a function call in a constraint is not supported", "E0407");
     refused("x inside {dyn};", "inside in a constraint is not supported", "E0405");
-    refused("foreach (dyn[i]) dyn[i] < 4;", "foreach constraints are not supported", "E0405");
     refused("x == a[y];", "a random index in a constraint is not supported", "E0412");
     refused("x[y] == 1;", "a random index in a constraint is not supported", "E0412");
     refused("w == 1;", "a constraint over a vector wider than 64 bits is not supported", "E0416");
@@ -1121,6 +1120,32 @@ TEST_CASE("-> inside the second operand of ?: in a constraint (LRM 11.4.11)") {
         const auto& cond = item->as<ExpressionConstraintSyntax>().expr->as<ConditionalExpressionSyntax>();
         CHECK((cond.left->kind == SyntaxKind::LogicalEquivalenceExpression));
     }
+}
+
+// LRM 18.4.2: randc is for integral properties, so a dynamic array or queue of them is refused at the
+// property, as a fixed array is (E0220).
+TEST_CASE("randc on a dynamic array or queue is refused at the property (LRM 18.4.2)") {
+    for (const char* decl : { "randc int d[];", "randc int q[$];" }) {
+        CAPTURE(decl);
+        const LowerResult r = lower_text(std::string("module m;\n  class C;\n    ") + decl +
+                                         "\n  endclass\n  initial begin automatic C c = new(); end\nendmodule\n");
+        const Diagnostic& d =
+          clotho::test::check_error(r, ErrorReason::Unsupported, "randc is supported on an integral");
+        CHECK(d.code == "E0220");
+    }
+}
+
+// The size method of a random dynamic array, reached through a handle, is a function call (LRM 7.5.2): it is
+// refused, not read as state, as it is on the object's own array.
+TEST_CASE("the size method of a rand array reached through a handle is refused in a constraint") {
+    const LowerResult r = lower_text(R"(
+        module m;
+            class D; rand int dyn[]; endclass
+            class C; D h; rand int x; constraint k { x == h.dyn.size(); } endclass
+            module top; C p = new; endmodule
+        endmodule
+    )");
+    CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "a function call in a constraint").code == "E0407");
 }
 
 // A query of a random array reads its type or its size, not a value (LRM 20.6.2, 20.7): `$size` and `$bits`

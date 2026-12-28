@@ -1915,5 +1915,5 @@ refused "associative_arrays/alloc_struct_member" TODO: Associative-array literal
 refused "formatted_input/plusargs_string_variable" #87 the search string has to be a literal
 refused "formatted_input/scan_format_variable" #87 the format has to be a literal
 refused "random_variables_and_randomize/rda_fail_keeps" TODO: Inline constraints
-refused "random_variables_and_randomize/rda_inline_args" TODO: randomize(x) naming a non-rand property
+refused "random_variables_and_randomize/rda_args_plain" TODO: randomize(x) naming a non-rand property
 refused "random_variables_and_randomize/rda_one_constrained" TODO: Inline constraints

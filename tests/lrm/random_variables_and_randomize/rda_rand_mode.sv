@@ -1,5 +1,6 @@
-// 18.8: rand_mode() on an array without an index affects all its elements.
-// Inactive elements keep their values, and the other variables are still drawn.
+// 18.8: rand_mode() on an array without an index affects all its elements, and
+// rand_mode() on an object affects all its variables. Inactive elements keep their
+// values, and the other variables are still drawn.
 module top;
   class C;
     rand int d[];
@@ -35,5 +36,9 @@ module top;
     draw("d on");
     p.q.rand_mode(1);
     draw("both on");
+    p.rand_mode(0);
+    draw("object off");
+    p.rand_mode(1);
+    draw("object on");
   end
 endmodule
