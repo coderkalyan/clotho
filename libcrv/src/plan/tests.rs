@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 
+use super::direct::at_least_taken;
 use super::*;
 use crate::budget::Budget;
 use crate::model::{Model, ModelBuilder};
@@ -14,7 +15,7 @@ use crate::random::{Choose, Uniform};
 use crate::reference::{Problem, group_solutions, require, settle};
 use crate::request::{Request, Value};
 use crate::rules::Domain;
-use crate::set::Set;
+use crate::set::{Range, Set};
 use crate::width::Width;
 
 /// The most leaves a tree may have to be walked.
@@ -872,6 +873,190 @@ fn values_that_differ_keep_to_their_sets() {
         all
     });
     assert_eq!(given, 1);
+}
+
+/// A `unique` of 8-bit variables with these lists, each tried in full.
+fn unique_of_lists(lists: &[Vec<u64>]) -> Vec<(u128, usize)> {
+    let width = Width::new(8).unwrap();
+    let mut m = ModelBuilder::new();
+    let x: Vec<Expr> = lists
+        .iter()
+        .map(|list| m.variable_in(width, &singles(list)).expr())
+        .collect();
+    let unique = m.unique(&x);
+    require(&mut m, unique);
+    let model = m.finish();
+    let values = vec![Value::Random; lists.len()];
+    let request = Request {
+        values: &values,
+        enabled: &[true],
+    };
+    let narrowed = narrow(&model, request).expect("there are solutions");
+    let groups = narrowed.groups(&model);
+    let checked = groups.iter().map(|group| {
+        assert!(check_group(&model, &narrowed, group, "lists").is_some());
+        let plan = Plan::new(&model, &narrowed, group).expect("values to draw");
+        (plan.bound().expect("a small group"), plan.direct())
+    });
+    checked.collect()
+}
+
+/// What the sets before a variable are certain to have taken of its set, on sets
+/// that are no ranges or reach above it, and on lists too long for one set: a count
+/// too high loses solutions, which `check_group` finds.
+#[test]
+fn a_unique_counts_only_what_is_certain_to_be_taken() {
+    // Numbers between them are not in the third set.
+    unique_of_lists(&[vec![0, 2], vec![0, 2], vec![1, 3]]);
+    // Two smaller sets, drawn first, end above the third.
+    unique_of_lists(&[vec![0, 7], vec![0, 7], vec![1, 2, 3]]);
+    // A list too long for one set has several: here the first 64 numbers of the
+    // second list are in the first list, and the rest are not.
+    let all = Set::full(Width::new(8).unwrap());
+    let listed = |numbers: Vec<u64>| {
+        let ranges: Vec<Range> = numbers.into_iter().map(Range::single).collect();
+        super::parts(&all, Some(&ranges))
+    };
+    let first: Vec<u64> = listed_bytes();
+    let mut second: Vec<u64> = (0..64).map(|half| 2 * half).collect();
+    second.extend([129, 131]);
+    let (outer, inner) = (listed(first), listed(second));
+    assert_eq!(at_least_taken(&outer, [&inner].into_iter()), 0);
+}
+
+/// A comparison is checked unless one step draws both of its variables, and no
+/// variable that is computed is drawn along the graph.
+#[test]
+fn only_a_step_that_draws_both_variables_stands_for_a_comparison() {
+    // Each `unique` has its step; the pair between them would save too little to
+    // draw all six along the graph.
+    let across = check_small(2, 6, |m, x| {
+        let mut all = vec![m.unique(&x[..3]), m.unique(&x[3..])];
+        all.extend(unequal(m, x, &[(2, 3)]));
+        all
+    });
+    assert_eq!(across, (2, 0, (4 * 3 * 2) * (4 * 3 * 2)));
+    let computed = check_small(2, 4, |m, x| {
+        let one = number(m, x[2], 1);
+        let next = m.add(x[2], one);
+        let mut all = below(m, x, 3);
+        all.push(m.equal(x[1], next));
+        all.extend(unequal(m, x, &[(0, 1), (0, 2), (0, 3)]));
+        all
+    });
+    assert_eq!(computed.1, 1, "{computed:?}");
+}
+
+/// A step along the graph is taken only if it at least halves `U`.
+#[test]
+fn the_step_along_the_graph_has_to_save_half_of_the_tries() {
+    // A path of five over 8 values has 8 * 7^4 ways, more than half of 8^5.
+    let path = check_small(3, 5, |m, x| {
+        unequal(m, x, &[(0, 1), (1, 2), (2, 3), (3, 4)])
+    });
+    assert_eq!(path, (0, 0, 8 * 8 * 8 * 8 * 8));
+}
+
+/// The plan of the one group of a model whose variables are all random.
+fn plan_of_one(mut m: ModelBuilder, constraints: Vec<Expr>) -> Plan {
+    let count = constraints.len();
+    for constraint in constraints {
+        require(&mut m, constraint);
+    }
+    let model = m.finish();
+    let values = vec![Value::Random; model.variables().len()];
+    let request = Request {
+        values: &values,
+        enabled: &vec![true; count],
+    };
+    let narrowed = narrow(&model, request).expect("there are solutions");
+    let groups = narrowed.groups(&model);
+    let [group] = groups.as_slice() else {
+        panic!("one group");
+    };
+    Plan::new(&model, &narrowed, group).expect("values to draw")
+}
+
+/// A `unique` of wide variables stays out of the graph of a small one that shares
+/// a variable with it: its own check stands for it.
+#[test]
+fn wide_sets_stay_out_of_the_graph() {
+    let mut m = ModelBuilder::new();
+    let width = Width::new(8).unwrap();
+    let wide: Vec<Expr> = (0..8).map(|_| m.variable(width).expr()).collect();
+    let small: Vec<Expr> = (0..3).map(|_| m.variable(width).expr()).collect();
+    let mut all = below(&mut m, &small, 4);
+    all.extend(below(&mut m, &wide[..1], 4));
+    all.push(m.unique(&wide));
+    all.push(m.unique(&[small[0], small[1], small[2], wide[0]]));
+    let plan = plan_of_one(m, all);
+    // The small one draws its four, and the seven others are drawn apart. No graph
+    // is built: making the plan takes no more than making that step.
+    assert_eq!(plan.direct(), 1);
+    assert_eq!(plan.bound(), Some(4 * 3 * 2 * 256u128.pow(7)));
+    assert_eq!(plan.building_cost(), 3);
+    // Nor where pairs join the small ones, which would take the wide `unique` into
+    // their step.
+    let mut m = ModelBuilder::new();
+    let wide: Vec<Expr> = (0..8).map(|_| m.variable(width).expr()).collect();
+    let small: Vec<Expr> = (0..3).map(|_| m.variable(width).expr()).collect();
+    let mut all = below(&mut m, &small, 4);
+    all.extend(below(&mut m, &wide[..1], 4));
+    all.push(m.unique(&wide));
+    all.extend(small.iter().map(|&each| m.not_equal(each, wide[0])));
+    let plan = plan_of_one(m, all);
+    assert_eq!(plan.direct(), 1);
+    assert_eq!(plan.bound(), Some(4 * 3 * 3 * 3 * 256u128.pow(7)));
+}
+
+/// The work of a try and of making the step grow with what the step reads, also
+/// where the graph is built and not used.
+#[test]
+fn the_work_of_the_graph_is_counted() {
+    let width = Width::new(8).unwrap();
+    let chain = |length: usize, values: u64| {
+        let mut m = ModelBuilder::new();
+        let x: Vec<Expr> = (0..length).map(|_| m.variable(width).expr()).collect();
+        let mut all = below(&mut m, &x, values);
+        all.extend(links(&mut m, &x, ModelBuilder::not_equal));
+        plan_of_one(m, all)
+    };
+    // 64 variables and their 63 neighbors before them.
+    let taken = chain(64, 4);
+    assert_eq!(taken.direct(), 1);
+    assert!(taken.cost() > (64 + 63) / 16, "{}", taken.cost());
+    assert!(taken.building_cost() >= 63 / 2, "{}", taken.building_cost());
+    // Five over 8 values save too little: no step, but the graph was built.
+    let left = chain(5, 8);
+    assert_eq!(left.direct(), 0);
+    assert!(left.building_cost() >= 4, "{}", left.building_cost());
+}
+
+/// Windows give one `U` in whatever order their variables are declared, and as
+/// pairs, of which narrowing settles those whose sets have no value in common.
+#[test]
+fn windows_are_drawn_alike_however_they_are_written() {
+    let windows = |descending: bool, pairs: bool| {
+        check_small(3, 8, |m, x| {
+            let mut all: Vec<Expr> = (0..8)
+                .map(|at| {
+                    let place = if descending { 7 - at } else { at } as u64;
+                    let around = place.saturating_sub(2)..=(place + 2).min(7);
+                    m.inside(x[at], std::slice::from_ref(&around))
+                })
+                .collect();
+            if pairs {
+                all.extend(unequal(m, x, &each_two(&[0, 1, 2, 3, 4, 5, 6, 7])));
+            } else {
+                all.push(m.unique(x));
+            }
+            all
+        })
+    };
+    let written = windows(false, false);
+    assert_eq!(windows(true, false), written);
+    assert_eq!(windows(false, true), written);
+    assert_eq!(windows(true, true), written);
 }
 
 #[test]
