@@ -1,0 +1,6 @@
+comb 1, star 0, function 1
+comb 7, star 7, function 7
+caller's: woke at 2, x = 7
+object's in @*: 5
+object's: woke at 4, x = 6
+method: woke at 5, x = 9

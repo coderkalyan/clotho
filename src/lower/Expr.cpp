@@ -179,6 +179,10 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
                 // argument, a concat operand) would need a by-value struct ABI.
                 unsupported(E(156), "unpacked struct as a whole-value rvalue is not supported here");
             }
+            // The object of an inline block, evaluated where a process waits.
+            if (const std::optional<const Expression*> object = inline_receiver(sym)) {
+                return *object != nullptr ? lower_expr(**object, b) : implicit_this(b, l).first;
+            }
             // `this` in a default argument value is the handle of the object the
             // subroutine is called on (LRM 8.11, 13.5.3), which the caller's frame
             // does not hold. slang binds it to a `this` it declares itself: the

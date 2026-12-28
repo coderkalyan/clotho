@@ -710,6 +710,10 @@ struct RngClasses {
     // the compiler.
     ankerl::unordered_dense::set<const slang::ast::Symbol*> inline_named;
     ankerl::unordered_dense::set<const slang::ast::Symbol*> sized;
+    // The variable that stands for the object in each inline block, with the receiver of its
+    // call, null for `this`. A process that waits on what a block reads evaluates the
+    // receiver for it, outside the call.
+    ankerl::unordered_dense::map<const slang::ast::Symbol*, const Expression*> inline_objects;
 };
 
 // Adds to `named` the rand properties that `c` names, and to `sized` those whose size() it uses.
@@ -851,6 +855,9 @@ struct SensitivityCollector : ASTVisitor<SensitivityCollector, VisitFlags::AllGo
     HandleReads handles;
     // Members of an interface that a function of it assigns by their own names.
     std::vector<VifRead> written_bare;
+    // The inline blocks walked: the variable that stands for the object in each, with the
+    // receiver of its call.
+    ankerl::unordered_dense::map<const slang::ast::Symbol*, const Expression*> inline_objects;
     // Members of interfaces written, through a handle or by name.
     ankerl::unordered_dense::set<const slang::ast::Symbol*> written_vif;
 
@@ -4509,13 +4516,16 @@ private:
     ParkReads* park_reads_ = nullptr;
 
     ParkReads plan_park_reads(const ExprWaitDeps& deps);
+    const Expression& waited_handle(const Expression& e) const;
     void      clear_park_reads(const ParkReads& park, hir::Builder& b, ir::SourceLoc l);
     void      record_park_read(const Expression& e, ir::Index value, hir::Builder& b);
-    // The value taken from `at`, or nullopt when the park has to evaluate it.
-    std::optional<ir::Index> parked_read(const ParkReads&  park,
-                                         const Expression* at,
-                                         hir::Builder&     b,
-                                         ir::SourceLoc     l);
+    // The value taken from `at`, or nullopt when the park has to evaluate it. `field` tells
+    // apart the notifiers taken from one handle: the reads of an inline block share it.
+    std::optional<ir::Index> parked_read(const ParkReads&        park,
+                                         const Expression*       at,
+                                         hir::Builder&           b,
+                                         ir::SourceLoc           l,
+                                         std::optional<uint32_t> field = std::nullopt);
 
     // The user loops around the statement being lowered, within this body.
     struct LoopState {
@@ -6870,6 +6880,16 @@ private:
     bool design_modes() const {
         return rng_classes_ != nullptr && rng_classes_->constraint_modes;
     }
+    // The receiver of the call where `sym` stands for the object in an inline block, null for
+    // `this`; nothing where `sym` is any other variable.
+    std::optional<const Expression*> inline_receiver(const slang::ast::Symbol& sym) const {
+        if (rng_classes_ == nullptr) {
+            return std::nullopt;
+        }
+        const auto it = rng_classes_->inline_objects.find(&sym);
+        return it != rng_classes_->inline_objects.end() ? std::optional(it->second) : std::nullopt;
+    }
+
     // Whether an object of `clt` can be the one a call with inline constraints is made on, so
     // that the class takes the steps of such a call.
     bool receives_inline(const slang::ast::ClassType& clt) const {

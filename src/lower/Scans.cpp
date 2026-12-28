@@ -511,6 +511,7 @@ void ClassPropReadScan::handle(const VariableDeclStatement& d) {
 }
 
 static bool names_automatic_variable(const Expression& e);
+static const Expression* inline_call_receiver(const CallExpression& call);
 
 void ClassPropReadScan::take(const Expression& e) {
     if (const auto* p = instance_class_prop(e);
@@ -1131,6 +1132,7 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         if (!scope_randomize && info != nullptr && info->inlineConstraints != nullptr) {
             inlined          = true;
             out->constraints = true;
+            out->inline_objects.emplace(info->objectVar, inline_call_receiver(call));
             if (!info->inlineConstraints->bad()) {
                 collect_constraint_props(*info->inlineConstraints, out->inline_named, out->sized);
             }
@@ -1850,14 +1852,20 @@ void SensitivityCollector::handle(const CallExpression& c) {
         arg->visit(*this);
     }
     if (c.isSystemCall()) {
-        // An array method's `with` clause (LRM 7.12) is read by the call. Its iterator is
-        // no signal, so it adds nothing.
+        // An array method's `with` clause (LRM 7.12) and the inline block of a randomize
+        // call (18.7) are read by the call. An iterator is no signal, so it adds nothing.
+        const auto& extra   = std::get<1>(c.subroutine).extraInfo;
+        const auto* info    = std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&extra);
+        const bool  outer   = in_inner_expression;
+        in_inner_expression = true;
         if (const Expression* clause = std::get<1>(c.subroutine).getIteratorInfo().first) {
-            const bool outer    = in_inner_expression;
-            in_inner_expression = true;
             clause->visit(*this);
-            in_inner_expression = outer;
         }
+        if (info != nullptr && info->inlineConstraints != nullptr) {
+            inline_objects.emplace(info->objectVar, inline_call_receiver(c));
+            info->inlineConstraints->visit(*this);
+        }
+        in_inner_expression = outer;
         return;
     }
     if (mode != SensitivityMode::Comb || object_call) {
@@ -1924,6 +1932,12 @@ void SensitivityCollector::note_call_writes(const CallExpression& c) {
             note(*c.arguments()[i]);
         }
     }
+}
+
+// The receiver of a randomize call with an inline block, null for `this` (LRM 18.7).
+static const Expression* inline_call_receiver(const CallExpression& call) {
+    const auto args = call.arguments();
+    return !args.empty() && args[0]->type->isClass() ? args[0] : nullptr;
 }
 
 static bool names_iterator(const Expression& e) {
@@ -2191,6 +2205,13 @@ void SensitivityCollector::mark_stable_handles() {
         void take(const ValueSymbol& sym) {
             if (sym.kind == SymbolKind::Parameter || sym.kind == SymbolKind::Specparam ||
                 sym.kind == SymbolKind::EnumValue) {
+                return;
+            }
+            // The object of an inline block is what the receiver of its call holds.
+            if (const auto it = c->inline_objects.find(&sym); it != c->inline_objects.end()) {
+                if (it->second != nullptr) {
+                    it->second->visit(*this);
+                }
                 return;
             }
             const std::optional<ir::Signal> sig = c->lookup(sym);

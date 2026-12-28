@@ -1984,6 +1984,18 @@ static bool is_variable(const Expression& e) {
     return e.kind == ExpressionKind::NamedValue || e.kind == ExpressionKind::HierarchicalValue;
 }
 
+// The expression a test evaluates for the handle `e` of a member that a wait reads: in an
+// inline block the object stands for the receiver of the call.
+const Expression& Lowerer::waited_handle(const Expression& e) const {
+    if (e.kind == ExpressionKind::NamedValue) {
+        if (const std::optional<const Expression*> object = inline_receiver(e.as<NamedValueExpression>().symbol);
+            object && *object != nullptr) {
+            return **object;
+        }
+    }
+    return e;
+}
+
 // Where the park of `deps` cannot evaluate a handle again: any handle but a variable. A
 // test need not have evaluated it (LRM 11.3.5), and evaluating it can fail, has effects
 // and can name another object, so lowering it in the test keeps what the park waits on.
@@ -2006,7 +2018,7 @@ Lowerer::ParkReads Lowerer::plan_park_reads(const ExprWaitDeps& deps) {
         if (pe->kind != ExpressionKind::MemberAccess) {
             continue;
         }
-        const Expression& handle = pe->as<MemberAccessExpression>().value();
+        const Expression& handle = waited_handle(pe->as<MemberAccessExpression>().value());
         if (is_variable(handle)) {
             continue;
         }
@@ -2070,12 +2082,13 @@ void Lowerer::record_park_read(const Expression& e, ir::Index value, hir::Builde
     }
 }
 
-std::optional<ir::Index> Lowerer::parked_read(const ParkReads&  park,
-                                              const Expression* at,
-                                              hir::Builder&     b,
-                                              ir::SourceLoc     l) {
+std::optional<ir::Index> Lowerer::parked_read(const ParkReads&        park,
+                                              const Expression*       at,
+                                              hir::Builder&           b,
+                                              ir::SourceLoc           l,
+                                              std::optional<uint32_t> field) {
     for (const ParkRead& r : park.reads) {
-        if (r.at == at && r.taken) {
+        if (r.at == at && r.taken && (!field || r.field == *field)) {
             return b.load(r.cell.lv(b, l), l);
         }
     }
@@ -2101,8 +2114,12 @@ void Lowerer::push_wait_edges(const ExprWaitDeps&        deps,
     };
     for (const Expression* pe : deps.props.notifiable) {
         const Expression* handle =
-          pe->kind == ExpressionKind::MemberAccess ? &pe->as<MemberAccessExpression>().value() : nullptr;
-        const std::optional<ir::Index> taken = parked_read(park, handle, b, l);
+          pe->kind == ExpressionKind::MemberAccess ? &waited_handle(pe->as<MemberAccessExpression>().value()) : nullptr;
+        const auto                     slot = prop_notify_.find(level_waited_prop(*pe));
+        const std::optional<ir::Index> taken =
+          slot != prop_notify_.end()
+            ? parked_read(park, handle, b, l, slot->second[static_cast<uint32_t>(ir::Edge::Any)])
+            : std::nullopt;
         on_object(taken ? *taken
                         : prop_notifier_handle(
                             *pe, *level_waited_prop(*pe), ir::Edge::Any, b, /*null_ok=*/handle != nullptr));

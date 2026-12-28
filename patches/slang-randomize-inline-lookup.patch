@@ -137,7 +137,7 @@ crashed on `super.x`.
                  callInfo.extraInfo = randInfo;
              }
              else {
-@@ -698,6 +701,19 @@
+@@ -698,6 +701,21 @@
  
              auto& randInfo = std::get<2>(callInfo.extraInfo);
              randomizeDetails.nameRestrictions = randInfo.constraintRestrictions;
@@ -146,8 +146,10 @@ crashed on `super.x`.
 +            // Only now, as the arguments of the call are names of properties (18.11).
 +            if (randomizeDetails.classType) {
 +                auto& type = randomizeDetails.classType->asSymbol().as<ClassType>();
++                // Static, so that whatever reads through it is not taken to be local to
++                // the process that makes the call.
 +                auto var = compilation.emplace<VariableSymbol>("this", type.location,
-+                                                               VariableLifetime::Automatic);
++                                                               VariableLifetime::Static);
 +                var->setType(type);
 +                var->flags |= VariableFlags::Const | VariableFlags::CompilerGenerated;
 +                var->setParent(*randomizeDetails.classType);
