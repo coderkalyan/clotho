@@ -1186,3 +1186,93 @@ fn sorted_arrays_of_linked_parts_are_equally_likely() {
     }
     assert_even(&counts, draws, "sorted arrays");
 }
+
+/// Chains of 32-bit variables beside equalities that compute a member, or bounds on
+/// all from one variable, are solved: a member stays computed where drawing it in
+/// order would seldom meet the equality, while the other members are drawn in order.
+#[test]
+fn chains_beside_computed_members_are_solved() {
+    type Build = fn(&mut ModelBuilder, &[Expr]) -> Vec<Expr>;
+    let cases: [(&[u32], Build); 3] = [
+        (&[32, 32, 32, 4], |m, x| {
+            let l = m.zero_extend(x[3], width(32));
+            let sum = m.add(x[0], l);
+            vec![
+                m.less(x[0], x[1]),
+                m.less_equal(x[1], x[2]),
+                m.equal(x[1], sum),
+            ]
+        }),
+        // 30 sorted elements, the last of which is the one before plus 4 bits.
+        (
+            &[
+                32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32,
+                32, 32, 32, 32, 32, 32, 32, 32, 32, 4,
+            ],
+            |m, x| {
+                let l = m.zero_extend(x[30], width(32));
+                let sum = m.add(x[28], l);
+                let mut all: Vec<Expr> = x[..30]
+                    .windows(2)
+                    .map(|two| m.less_equal(two[0], two[1]))
+                    .collect();
+                all.push(m.equal(x[29], sum));
+                all
+            },
+        ),
+        // `lo` and `hi`, then 30 sorted elements between them.
+        (&[32; 32], |m, x| {
+            let mut all = Vec::new();
+            for &each in &x[2..] {
+                all.push(m.less_equal(x[0], each));
+                all.push(m.less_equal(each, x[1]));
+            }
+            all.extend(x[2..].windows(2).map(|two| m.less(two[0], two[1])));
+            all
+        }),
+    ];
+    for (number, (widths, constrain)) in cases.into_iter().enumerate() {
+        let mut m = ModelBuilder::new();
+        let x: Vec<Expr> = widths
+            .iter()
+            .map(|&bits| m.variable(width(bits)).expr())
+            .collect();
+        for constraint in constrain(&mut m, &x) {
+            require(&mut m, constraint);
+        }
+        let model = m.finish();
+        let (values, enabled) = all_random(&model);
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let mut solver = One::new(model);
+        let mut random = seeded(1);
+        for _ in 0..3 {
+            let found = solver.solve(request, &mut random);
+            assert!(matches!(found, Ok(Some(_))), "case {number}: {found:?}");
+        }
+    }
+}
+
+/// More sorted elements than a choice keeps in a list: 65 values below 66, which
+/// leave out one of them, each equally often.
+#[test]
+fn many_sorted_elements_leave_out_each_value_equally_often() {
+    let extra: OnElement = |m, _, here| {
+        let top = m.constant(width(8), 66);
+        m.less(here, top)
+    };
+    let mut counts: BTreeMap<Vec<u64>, u32> = (0..66).map(|left| (vec![left], 0)).collect();
+    let draws = 100 * counts.len();
+    let mut random = seeded(1);
+    let mut sorted = Sorted::new(65, 8, true, false, Some(extra));
+    for _ in 0..draws {
+        let found = sorted.solve(&mut random).expect("within the limit");
+        let found = found.expect("there are solutions");
+        let left = (0..66).find(|value| !found.contains(value));
+        let left = vec![left.expect("one value left out")];
+        *counts.get_mut(&left).expect("a value") += 1;
+    }
+    assert_even(&counts, draws, "65 sorted elements");
+}

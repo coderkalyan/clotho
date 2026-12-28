@@ -536,6 +536,11 @@ impl Generator {
     ///
     /// A `unique` can come with more constraints, which are added here.
     fn constraint(&mut self) -> Expr {
+        if self.random.below(8) == 0
+            && let Some(chain) = self.chain()
+        {
+            return chain;
+        }
         if self.random.below(4) == 0 {
             if self.random.below(2) == 0
                 && let Some(unique) = self.unique()
@@ -577,6 +582,43 @@ impl Generator {
         }
         from.truncate(count as usize);
         from
+    }
+
+    /// Comparisons between the neighbors of 3 to 5 variables of one width, strict or
+    /// not and of one order, which a plan can draw as a chain. All but the last are
+    /// required here. `None` if no three variables have the width chosen.
+    fn chain(&mut self) -> Option<Expr> {
+        let number = self.random.below(self.variables.len() as u64) as usize;
+        let width = self.builder.width(self.variables[number]);
+        let builder = &self.builder;
+        let same: Vec<Expr> = self
+            .variables
+            .iter()
+            .copied()
+            .filter(|&variable| builder.width(variable) == width)
+            .collect();
+        if same.len() < 3 {
+            return None;
+        }
+        let operands = self.choose(same, 3, 5);
+        let signed = self.random.below(3) == 0;
+        let links: Vec<Expr> = operands
+            .windows(2)
+            .map(|pair| {
+                let (left, right) = (pair[0], pair[1]);
+                match (self.random.below(2) == 0, signed) {
+                    (true, false) => self.builder.less(left, right),
+                    (false, false) => self.builder.less_equal(left, right),
+                    (true, true) => self.builder.less_signed(left, right),
+                    (false, true) => self.builder.less_equal_signed(left, right),
+                }
+            })
+            .collect();
+        let (&last, before) = links.split_last().expect("two links");
+        for &link in before {
+            require(&mut self.builder, link);
+        }
+        Some(last)
     }
 
     /// `unique` over 2 to 5 variables of one width, sometimes with an expression
