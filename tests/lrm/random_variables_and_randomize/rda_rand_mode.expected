@@ -1,0 +1,4 @@
+d off: ok=1 d=0/8 q=6/6
+both off: ok=1 d=0/8 q=0/6
+d on: ok=1 d=8/8 q=0/6
+both on: ok=1 d=8/8 q=6/6

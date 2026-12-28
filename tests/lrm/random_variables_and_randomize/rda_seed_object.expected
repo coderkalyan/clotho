@@ -1,0 +1,5 @@
+first call: same=1
+next call: new values=1
+next call: same=1
+seeded again: same=1
+thread undisturbed=1
