@@ -720,18 +720,6 @@ TEST_CASE("an associative array with a class-handle value element lowers") {
     CHECK_MESSAGE(r.ok, r.diagnostic_text());
 }
 
-TEST_CASE("nonblocking whole-struct copy with a queue member fails loudly") {
-    const LowerResult r = lower_text(R"(
-        module top;
-            typedef struct { int q[$]; int x; } t;
-            t a, b;
-            initial b <= a;
-        endmodule
-    )");
-    CHECK_FALSE(r.ok);
-    CHECK(r.diagnostic_text().find("queue / dynamic array member") != std::string::npos);
-}
-
 TEST_CASE("equality of a struct with a queue member lowers (element-wise walk)") {
     // The queue member compares through the AggEq element walk (runtime behavior
     // pinned in queue_test.cpp); here just confirm it lowers.

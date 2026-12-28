@@ -31,16 +31,29 @@ ir::Index Lowerer::in_lvalue_domain(ir::Place lv, ir::Index v, hir::Builder& b, 
 // ordinary immediate / NBA assignment; non-null defers this write through its own
 // record (LRM 9.4.5).
 void Lowerer::assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when) {
-    const ir::Index      v = in_lvalue_domain(lv, value, b, l);
-    const IntraNbTiming* t = when.timing;
-    if (t == nullptr) {
+    const ir::Index v = in_lvalue_domain(lv, value, b, l);
+    if (when.timing == nullptr) {
         b.assign(lv, v, l, when.at);
         return;
     }
-    if (t->is_event) {
-        b.store_nb_event(lv, v, t->count, t->trigs, l);
+    defer_write(lv, v, *when.timing, b, l);
+}
+
+void Lowerer::defer_write(ir::Place lv, ir::Index value, const IntraNbTiming& t, hir::Builder& b, ir::SourceLoc l) {
+    if (t.is_event) {
+        b.store_nb_event(lv, value, t.count, t.trigs, l);
     } else {
-        b.store_nb_delay(lv, v, t->delay, l);
+        b.store_nb_delay(lv, value, t.delay, l);
+    }
+}
+
+void Lowerer::copy_container(ir::Place dst, ir::Place src, hir::Builder& b, ir::SourceLoc l, WriteWhen when) {
+    if (when.timing != nullptr) {
+        defer_write(dst, ir::place_as_value(src), *when.timing, b, l);
+    } else if (when.at == hir::When::Now) {
+        b.container_copy(dst, src, l);
+    } else {
+        b.handle_copy_nb(dst, src, l);
     }
 }
 
@@ -154,11 +167,10 @@ static bool same_members(const slang::ast::Type& a, const slang::ast::Type& b) {
 
 // The value of `expr` as `assign` and `make` take it (hir/HirOpcodes.def): lower_expr's for a
 // scalar, a string or a packed value, and for an unpacked struct, a fixed-size unpacked array
-// or a container a value that only they take. `when` is that of the write the value is part
-// of, which decides what a container member refuses.
-ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b, WriteWhen when) {
+// or a container a value that only they take.
+ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b) {
     if (is_queue(expr) || is_dyn_array(expr) || is_assoc(expr)) {
-        return lower_container_value(expr, b, when);
+        return lower_container_value(expr, b);
     }
     const bool array = is_unpacked_array(expr);
     if (!array && !is_aggregate(*expr.type)) {
@@ -208,7 +220,7 @@ ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b, WriteWhe
         case ExpressionKind::StructuredAssignmentPattern:
         case ExpressionKind::ReplicatedAssignmentPattern:
         case ExpressionKind::Concatenation:
-            return lower_pattern_value(e, b, when);
+            return lower_pattern_value(e, b);
         case ExpressionKind::StringLiteral: {
             if (is_aggregate(*expr.type)) {
                 refuse();
@@ -223,7 +235,7 @@ ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b, WriteWhe
             // is dropped.
             return ir::as_value(lower_assign(e.as<AssignmentExpression>(), b, /*value_used=*/true));
         case ExpressionKind::MinTypMax:
-            return lower_value(e.as<slang::ast::MinTypMaxExpression>().selected(), b, when);
+            return lower_value(e.as<slang::ast::MinTypMaxExpression>().selected(), b);
         default:
             refuse();
     }
@@ -255,7 +267,7 @@ ir::Index Lowerer::lower_byte_array(const slang::ast::StringLiteral& literal, ir
 // or fixed-size array slang types it. Each member or element expression is evaluated once,
 // and so is one that a `default:`, a type key or a replication gives to several: "the number
 // of times that expression evaluates is undefined" (LRM 10.9.1).
-ir::Index Lowerer::lower_pattern_value(const Expression& expr, hir::Builder& b, WriteWhen when) {
+ir::Index Lowerer::lower_pattern_value(const Expression& expr, hir::Builder& b) {
     const ir::SourceLoc l    = loc(expr);
     const ir::Ref       type = lower_type(*expr.type);
     // By value: lowering an element can intern types, which moves them.
@@ -268,7 +280,7 @@ ir::Index Lowerer::lower_pattern_value(const Expression& expr, hir::Builder& b, 
         if (const auto it = evaluated.find(e); it != evaluated.end()) {
             return it->second;
         }
-        const ir::Index v = lower_value(*e, b, when);
+        const ir::Index v = lower_value(*e, b);
         evaluated.emplace(e, v);
         return v;
     };
@@ -352,37 +364,8 @@ ir::Index Lowerer::lower_pattern_value(const Expression& expr, hir::Builder& b, 
 
 // A queue, dynamic array or associative array as `make` takes it, a member or element of a
 // struct or array: the load of a variable of its kind, or of a temporary that `expr` is
-// assigned to. A deferred write has no form for one.
-ir::Index Lowerer::lower_container_value(const Expression& expr, hir::Builder& b, WriteWhen when) {
-    const bool literal = as_assignment_pattern(expr) != nullptr ||
-                         (expr.kind == ExpressionKind::Concatenation && expr.type->isUnpackedArray());
-    if (when.timing != nullptr) {
-        // TODO: intra-assignment timing on a container: the deferred record has no owned
-        // handle to stage one into.
-        if (literal) {
-            unsupported(E(44),
-                        is_assoc(expr) ? "intra-assignment timing on an associative-array literal target "
-                                         "is not supported"
-                                       : "intra-assignment timing on a whole queue or dynamic-array "
-                                         "target is not supported");
-        }
-        unsupported(E(45),
-                    "intra-assignment timing on an aggregate with a queue or "
-                    "dynamic-array member is not supported");
-    }
-    if (when.at != hir::When::Now) {
-        // TODO: a nonblocking write of a queue / dynamic-array member, which needs the
-        // handle-aware NBA staging path that a whole container has.
-        if (literal) {
-            unsupported(E(46),
-                        is_assoc(expr)
-                          ? "nonblocking assignment of a literal into an associative array is not supported"
-                          : "nonblocking assignment of a literal into a queue or dynamic array is not supported");
-        }
-        unsupported(E(47),
-                    "nonblocking assignment to an aggregate with a queue / "
-                    "dynamic array member is not supported");
-    }
+// assigned to.
+ir::Index Lowerer::lower_container_value(const Expression& expr, hir::Builder& b) {
     const ir::SourceLoc l   = loc(expr);
     const Expression&   src = unwrap_conversion(expr);
     // A copy between a queue and a dynamic array is one instruction too (LRM 7.5.1, 7.10.2). A
@@ -416,17 +399,22 @@ void Lowerer::store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder
         emit_agg_copy(lhs, hold_value(v, type, b, l), type, b, l, when);
         return;
     }
-    if (when.at != hir::When::Now && ir::types::any_leaf(module_.pool, type, [&](ir::Ref leaf) {
-            return ir::types::is_container(module_.pool, leaf);
-        })) {
-        // TODO: nonblocking copy of a queue / dynamic-array member (needs a handle-aware NBA
-        // staging path). A pattern's members are refused as they are lowered
-        // (lower_container_value).
-        unsupported(E(47),
-                    "nonblocking assignment to an aggregate with a queue / "
-                    "dynamic array member is not supported");
-    }
     b.assign(lhs, v, l, when.at);
+}
+
+// A temporary holding what a blocking assignment of `rhs` to a variable of `type` stores there,
+// which the writes made from here on leave alone. A queue's bound is left to the store from the
+// temporary, which reports an overflow once.
+ir::Place Lowerer::sample_value(const Expression& rhs, ir::Ref type, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Ref held = without_bound(type);
+    if (storage_class(held) == StorageClass::Container) {
+        const ir::Place temp = make_arg_temp(held, b, l);
+        emit_container_store(temp, held, rhs, b, l);
+        return temp;
+    }
+    const ir::Place temp = is_agg_abi_ref(held) ? make_canonical_agg_temp(held, b, l) : make_arg_temp(held, b, l);
+    emit_agg_store(temp, held, rhs, b, l);
+    return temp;
 }
 
 // Assign `rhs` to `lhs`, a place of type `type` that the caller has already addressed: a
@@ -454,16 +442,12 @@ void Lowerer::emit_agg_store(ir::Place         lhs,
     // conditional, so neither has a value before the condition picks it.
     if (const ConditionalExpression* cond = as_agg_conditional(rhs, type)) {
         if (when.timing != nullptr) {
-            // TODO: nonblocking intra-assignment timing (LRM 9.4.5) on a whole
-            // unpacked aggregate whose RHS is a conditional. 11.4.11 makes the
-            // arms conditional, so they lower into Cond regions and the
-            // ambiguous arm into per-element Table 7-1 defaults; deferring
-            // those leaves means threading the timing through
-            // emit_agg_cond_ambiguous / _elementwise / emit_table7_1_default
-            // too. Every other whole-aggregate RHS shape defers today.
-            unsupported(E(48),
-                        "intra-assignment timing on a whole unpacked aggregate target "
-                        "with a conditional right-hand side is not supported");
+            // The arms are conditional (LRM 11.4.11), so the result is built apart and its
+            // copy is what is deferred (LRM 9.4.5).
+            const ir::Place built = make_canonical_agg_temp(type, b, l);
+            emit_agg_conditional(built, type, *cond, b, l, {});
+            emit_agg_copy(lhs, built, type, b, l, when);
+            return;
         }
         emit_agg_conditional(lhs, type, *cond, b, l, when);
         return;
@@ -504,7 +488,7 @@ void Lowerer::emit_agg_store(ir::Place         lhs,
     }
     if (is_leaf_ref(type)) {
         // A string leaf (a plane leaf already returned at the top).
-        b.assign(lhs, lower_expr(rhs, b), l, when.at);
+        assign_place(lhs, lower_expr(rhs, b), b, l, when);
         return;
     }
     ir::Index v;
@@ -513,7 +497,7 @@ void Lowerer::emit_agg_store(ir::Place         lhs,
         v = lower_byte_array(source.as<StringLiteral>(), type, b);
     } else {
         const Restore<slang::SourceRange> statement(cur_range_);
-        v = lower_value(rhs, b, when);
+        v = lower_value(rhs, b);
     }
     store_value(lhs, v, type, b, l, when);
 }
@@ -887,16 +871,13 @@ void Lowerer::emit_table7_1_default(ir::Place               lv,
         case ir::Type::Kind::Queue:
         case ir::Type::Kind::DynArray:
         case ir::Type::Kind::Assoc:
-            // "Array of size zero (no elements)". The reset
-            // has no deferred form, so a nonblocking merge cannot use them.
+            // "Array of size zero (no elements)". The reset has no nonblocking form, so a
+            // nonblocking merge copies from an emptied temporary.
             if (when.at != hir::When::Now) {
-                // TODO: nonblocking ambiguous merge whose Table 7-1 fill has to
-                // empty a container (needs the same handle-aware NBA staging
-                // path the sibling queue / dynamic-array NBA guards want).
-                unsupported(E(53),
-                            "nonblocking assignment of an ambiguous aggregate conditional "
-                            "over a queue, dynamic array or associative array is not "
-                            "supported");
+                const ir::Place empty = make_arg_temp(ty, b, l);
+                b.container_reset(empty, l);
+                copy_container(lv, empty, b, l, when);
+                return;
             }
             b.container_reset(lv, l);
             return;
@@ -1143,29 +1124,8 @@ void Lowerer::emit_agg_copy(ir::Place     lhs,
         return;
     }
     if (storage_class(type) == StorageClass::Container) {
-        if (when.at != hir::When::Now) {
-            // TODO: nonblocking copy of a queue / dynamic-array member
-            // (needs a handle-aware NBA staging path).
-            unsupported(E(47),
-                        "nonblocking assignment to an aggregate with a queue / "
-                        "dynamic array member is not supported");
-        }
-        b.container_copy(lhs, rhs, l);
+        copy_container(lhs, rhs, b, l, when);
         return;
-    }
-    // A string leaf's nonblocking write needs no guard: it
-    // stages an OWNED deep copy of the handle in a record of the log of updates and
-    // moves it into the leaf in the NBA region (log_string), the same
-    // machinery a whole-string `s <= t` uses — the record carries the leaf's
-    // destination pointer, so a member or a fixed-array element works the same.
-    // An INTRA-timed one does need a guard, and for the reason that machinery
-    // works: the staged copy is per SIGNAL, sound only because a signal has one
-    // pending same-instant value, while an intra site can have N in flight
-    // (docs/design/intra-assignment-timing.md, R3).
-    if (when.timing != nullptr && storage_class(type) == StorageClass::String) {
-        // TODO: a string leaf under intra-assignment timing -- needs the deferred
-        // record's owned-handle tail class.
-        unsupported(E(58), "intra-assignment timing on a string target is not supported");
     }
     assign_place(lhs, b.load(rhs, l), b, l, when);
 }
@@ -1494,37 +1454,14 @@ bool Lowerer::intra_nb_target_path(const Expression& e) {
     }
 }
 
-// Whether `x <= #d y` / `x <= @e y` can lower to this target (LRM 9.4.5).
-// One record carries one scalar value, so the target must name a single
-// integral (a packed struct or union included) or real object; a whole
-// unpacked array or struct would have to spread the sampled RHS across one
-// record per leaf.
+// Whether the target of `x <= #d y` / `x <= @e y` is one scalar (LRM 9.4.5): a single
+// integral (a packed struct or union included) or real object, which one record carries
+// whole. Every other target takes the walk a plain `<=` takes, one record per leaf.
 bool Lowerer::intra_nb_target_supported(const Expression& e) {
     if ((!e.type->isIntegral() && !e.type->isFloating()) || e.type->isUnpackedArray()) {
         return false;
     }
     return intra_nb_target_path(e);
-}
-
-// Whether a nonblocking intra-assignment target DECOMPOSES into several leaf
-// stores instead of encoding as one deferred record (LRM 9.4.5). These are
-// exactly the shapes plain NBA already scatters -- a concatenation, a streaming
-// concatenation, an assignment-pattern lvalue, and a whole unpacked struct or
-// array -- so the intra form is the same walk emitting one record per leaf
-// (docs/design/intra-assignment-timing.md, R1).
-//
-// A whole container (queue / dynamic array / associative array) is deliberately
-// NOT one of them: it is a single owned handle, not N leaves, and is refused
-// further down for want of the record's owned-handle tail class.
-bool Lowerer::intra_nb_target_decomposes(const Expression& e) {
-    if (e.kind == ExpressionKind::Concatenation || e.kind == ExpressionKind::Streaming ||
-        as_assignment_pattern(e) != nullptr) {
-        return true;
-    }
-    if (is_dyn_array(e) || is_queue(e) || is_assoc(e)) {
-        return false;
-    }
-    return is_aggregate(*e.type) || is_unpacked_array(e);
 }
 
 // Lower the EVENT half of a nonblocking intra-assignment's timing control
@@ -1749,12 +1686,13 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
     if (a.isNonBlocking()) {
         check_nba_target(a.left());
     }
-    // Nonblocking intra-assignment timing (LRM 9.4.5) on a target that
-    // DECOMPOSES -- a concatenation, a streaming concatenation, an
-    // assignment-pattern lvalue, or a whole unpacked struct / array. Plain NBA
-    // already scatters each of these into N ordinary nonblocking `assign`s over shapes the
-    // deferred record encodes, so the intra form is the same walk emitting one
-    // record per leaf; the dispatch sites below thread `when` into that walk.
+    if (a.timingControl != nullptr && !a.isNonBlocking()) {
+        return lower_blocking_intra(a, b);
+    }
+    // Nonblocking intra-assignment timing (LRM 9.4.5) on anything but one scalar: a
+    // concatenation, a streaming concatenation, an assignment-pattern lvalue, a string, a
+    // container, or a whole unpacked struct / array. The dispatch below threads `when` into the
+    // walk a plain `<=` takes, which emits one record per leaf.
     //
     // Lowered ONCE, here: 9.4.5 gives the statement one delay (or one repeat
     // count), not one per leaf, so all N records share this evaluation. The
@@ -1764,11 +1702,10 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
     //
     // The whole-SCALAR case is deliberately not routed through here: it keeps
     // lowering its RHS before its delay, the order it has always used.
-    const bool                   intra_decomposed = a.isNonBlocking() && a.timingControl != nullptr &&
-                                   intra_nb_target_decomposes(a.left());
+    const bool                   intra_scalar = a.timingControl != nullptr && intra_nb_target_supported(a.left());
     std::optional<IntraNbTiming> intra_timing;
     WriteWhen                    when{ a.isNonBlocking() ? hir::When::Nonblocking : hir::When::Now, nullptr };
-    if (intra_decomposed) {
+    if (a.timingControl != nullptr && !intra_scalar) {
         intra_timing = lower_intra_nb_timing(a, b);
         if (intra_timing) {
             when.timing = &*intra_timing;
@@ -1781,28 +1718,7 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
         // whatever aggregate/packed type slang assigned the pattern, which
         // would otherwise misroute into the ordinary whole-object paths and
         // hit lower_lvalue's default case (a pattern has no single address).
-        if (a.isCompound()) {
-            // LRM 10.8's assignment-like contexts do not include
-            // operator_assignment, so an assignment pattern cannot appear
-            // on the left of one.
-            if (!a.left().type->isIntegral()) {
-                illegal(E(67),
-                        "compound assignment to an assignment-pattern lvalue of an unpacked type is illegal: "
-                        "the arithmetic assignment operators take integral, real or shortreal operands "
-                        "(LRM Table 11-1)");
-            }
-            unsupported(E(68), "compound assignment to an assignment-pattern lvalue is not supported");
-        }
-        if (a.timingControl != nullptr && !a.isNonBlocking()) {
-            // TODO: intra-assignment timing control on a pattern lvalue, BLOCKING
-            // form. Unlike the nonblocking form below, this one has to reorder the
-            // sampled RHS across a real suspend, and the pattern walk resolves each
-            // member's lvalue as it goes -- so the addresses would have to be
-            // spilled across the suspend too (the same obstacle as `s = #5 t`).
-            unsupported(E(69),
-                        "intra-assignment timing control on an assignment-pattern "
-                        "lvalue is not supported");
-        }
+        check_pattern_assign(a);
         return lower_pattern_assign(a.left(), a.right(), b, loc(a), when);
     }
     if (is_aggregate(*a.left().type)) {
@@ -1812,108 +1728,39 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
                     "compound assignment to an unpacked struct or array is illegal: the arithmetic "
                     "assignment operators take integral, real or shortreal operands (LRM Table 11-1)");
         }
-        if (a.timingControl != nullptr && !a.isNonBlocking()) {
-            // TODO: intra-assignment timing on a whole unpacked aggregate,
-            // BLOCKING form -- `s = #5 t`. The right side would be held in a temporary
-            // across the suspend (hold_value) and the target's indexes evaluated before
-            // it, as 9.4.5 orders them. The nonblocking form is below.
-            unsupported(E(70),
-                        "intra-assignment timing on a whole unpacked struct or array target "
-                        "is not supported");
-        }
         return lower_whole_assign(a, b, when, value_used);
     }
     if (a.isCompound()) {
         return lower_compound_assign(a, b);
     }
-    // A decomposing nonblocking target (a concatenation, a streaming
-    // concatenation, or a whole unpacked array -- a pattern lvalue and a whole
-    // unpacked struct already returned above) skips this block entirely: its
-    // timing is in `when` and rides the ordinary store dispatch below. It is
-    // null there too when the timing FOLDED to a plain `<=` (a compile-time `#0`
-    // or a non-positive repeat count), which is why the flag is tested and not
-    // the pointer.
-    if (a.timingControl != nullptr && !intra_decomposed) {
-        // Intra-assignment timing (LRM 9.4.5): sample the RHS now, suspend on
-        // the delay/event, then store the sampled value. The blocking form is a
-        // pure reorder over the existing Delay/Wait suspends — the sampled RHS
-        // is an SSA value live across the suspend, which CoroSplit spills into
-        // the process frame. The nonblocking form (`<= #d`) must not block the
-        // process and instead schedules a detached future update; that needs
-        // scheduler infrastructure not present yet.
-        if (a.isNonBlocking()) {
-            // Nonblocking form: sample now, do not block, commit after the
-            // timing via a detached scheduled store. The supported target set
-            // mirrors what plain NBA can encode as an lvalue, since the
-            // deferred record reuses that encoding (a positioned value plus a
-            // write mask, and for an array element / aggregate leaf the live
-            // destination pointer resolved at statement-execution time):
-            // a whole integral or real scalar, a bit/part-select of one
-            // (constant or variable), an unpacked-array element, and a packed
-            // or unpacked struct field. A real is stored as
-            // its IEEE pattern.
-            if (!intra_nb_target_supported(a.left())) {
-                unsupported(E(71),
-                            "nonblocking intra-assignment timing is only supported for a whole "
-                            "integral or real scalar, a bit/part-select of one, an "
-                            "unpacked-array element, or a struct field");
-            }
-            const TimingControl& tc = *a.timingControl;
-            if (tc.kind == TimingControlKind::Delay) {
-                const Expression& delay_expr = tc.as<DelayControl>().expr;
-                if (intra_nb_delay_is_const_zero(delay_expr)) {
-                    const ir::Index val0 = lower_expr(a.right(), b);
-                    const ir::Place lv0  = lower_lvalue(a.left(), b, Access::Write);
-                    assign_place(lv0, val0, b, loc(a), { hir::When::Nonblocking, nullptr });
-                    return val0;
-                }
-                // RHS before delay, the order this form has always used. The event
-                // form below lowers its count first instead, and both are equally
-                // correct: the two expressions evaluate in the same instant with no
-                // suspend between them, and 9.4.5's "the right-hand expression
-                // shall be evaluated before the delay" is about the delay ELAPSING
-                // ("instead of after the delay"), not about the delay expression.
-                const ir::Index     val = lower_expr(a.right(), b);
-                const IntraNbTiming t   = lower_intra_nb_delay(delay_expr, b);
-                assign_place(lower_lvalue(a.left(), b, Access::Write), val, b, loc(a), { hir::When::Nonblocking, &t });
-                return val;
-            }
-            // Event / repeat-event form: `x <= @e y` / `x <= repeat(N) @e y`.
-            // Sample the value (and N) now; store after N occurrences of the
-            // trigger edge. The count clamp (LRM 9.4.5) and the trigger guards
-            // live in lower_intra_nb_event, shared with the decomposing targets so
-            // the two cannot drift; an empty result means the count folded to a
-            // non-positive constant and this is just a plain `<=`.
-            const std::optional<IntraNbTiming> t   = lower_intra_nb_event(a, b);
-            const ir::Index                    val = lower_expr(a.right(), b);
-            assign_place(
-              lower_lvalue(a.left(), b, Access::Write), val, b, loc(a), { hir::When::Nonblocking, t ? &*t : nullptr });
-            return val;
+    // Intra-assignment timing on a scalar (LRM 9.4.5): sample the value now and do not block;
+    // the update is a detached future one. The count clamp and the trigger guards of the event
+    // form live in lower_intra_nb_event, shared with the other targets so the two cannot drift;
+    // an empty result means the timing folded away and this is a plain `<=`.
+    if (intra_scalar) {
+        // RHS before delay, the order the delay form has always used. The event form lowers its
+        // count first instead, and both are equally correct: the two expressions evaluate in
+        // the same instant with no suspend between them, and 9.4.5's "the right-hand expression
+        // shall be evaluated before the delay" is about the delay ELAPSING ("instead of after
+        // the delay"), not about the delay expression.
+        const bool                         delay = a.timingControl->kind == TimingControlKind::Delay;
+        ir::Index                          val   = delay ? lower_expr(a.right(), b) : ir::kNoIndex;
+        const std::optional<IntraNbTiming> t     = lower_intra_nb_timing(a, b);
+        if (!delay) {
+            val = lower_expr(a.right(), b);
         }
-        const bool string_lhs = is_string_expr(a.left()) || in_string_char(a.left());
-        if (string_lhs || is_unpacked_array(a.left())) {
-            // TODO: intra-assignment timing on a string / whole-array target —
-            // the string/array store paths evaluate the LHS before the RHS, so
-            // reordering them across the suspend needs care.
-            unsupported(E(58), "intra-assignment timing on a string or array target is not supported");
-        }
-        const ir::Index rhs = lower_expr(a.right(), b);
-        lower_intra_timing(*a.timingControl, b, loc(a));
-        if (a.left().kind == ExpressionKind::Concatenation) {
-            write_target(bind_target(a.left(), b), rhs, b, loc(a));
-            return rhs;
-        }
-        assign_place(lower_lvalue(a.left(), b, Access::Write), rhs, b, loc(a));
-        return rhs;
+        assign_place(
+          lower_lvalue(a.left(), b, Access::Write), val, b, loc(a), { hir::When::Nonblocking, t ? &*t : nullptr });
+        return val;
     }
     if (is_dyn_array(a.left())) {
-        return lower_dyn_array_assign(a, b);
+        return lower_dyn_array_assign(a, b, when);
     }
     if (is_queue(a.left())) {
-        return lower_queue_assign(a, b);
+        return lower_queue_assign(a, b, when);
     }
     if (is_assoc(a.left())) {
-        return lower_assoc_assign(a, b);
+        return lower_assoc_assign(a, b, when);
     }
     if (is_unpacked_array(a.left())) {
         return lower_whole_assign(a, b, when, value_used);
@@ -1941,8 +1788,6 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
     }
     // A nonblocking `assign` gets two-phase NBA semantics: the RHS is
     // sampled here in the active region and committed in the NBA update region.
-    // Intra-assignment timing (`<= #5`) is still rejected above, so the deferred
-    // update always lands in the current instant's NBA region.
     if (a.left().kind == ExpressionKind::Streaming) {
         store_stream_target(a.left().as<StreamingConcatenationExpression>(), a.right(), b, loc(a), when);
         // A streaming target has no value for an enclosing expression to read.
@@ -1957,13 +1802,63 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
     // from moving the tag (only a whole-value `tagged` expression does that), so
     // it is an ordinary narrowing store over the member's part-select, guarded
     // against the current tag inside lower_member_lvalue.
-    //
-    // `when.timing` is always null here -- every decomposing target returned above, and a
-    // whole scalar took the timing block -- but the write still carries it so that
-    // widening intra_nb_target_decomposes can never silently drop a statement's
-    // timing.
     assign_place(lower_lvalue(a.left(), b, Access::Write), rhs, b, loc(a), when);
     return rhs;
+}
+
+void Lowerer::check_pattern_assign(const AssignmentExpression& a) {
+    if (!a.isCompound()) {
+        return;
+    }
+    // LRM 10.8's assignment-like contexts do not include operator_assignment, so an
+    // assignment pattern cannot appear on the left of one.
+    if (!a.left().type->isIntegral()) {
+        illegal(E(67),
+                "compound assignment to an assignment-pattern lvalue of an unpacked type is illegal: "
+                "the arithmetic assignment operators take integral, real or shortreal operands "
+                "(LRM Table 11-1)");
+    }
+    unsupported(E(68), "compound assignment to an assignment-pattern lvalue is not supported");
+}
+
+// `lhs = #d rhs` and `lhs = @e rhs` (LRM 9.4.5): the right side is evaluated, the process
+// waits, and then the target's index expressions are evaluated and it is written: an index "shall
+// be evaluated at the time specified by the intra-assignment timing control" (10.4.1). A scalar
+// sample is a value that lives across the suspension in the process's frame; anything else is
+// held in a temporary.
+ir::Operand Lowerer::lower_blocking_intra(const AssignmentExpression& a, hir::Builder& b) {
+    const Expression&   lhs = a.left();
+    const ir::SourceLoc l   = loc(a);
+    if (as_assignment_pattern(lhs) != nullptr) {
+        check_pattern_assign(a);
+        return lower_pattern_assign(lhs, a.right(), b, l, {}, a.timingControl);
+    }
+    if (lhs.kind == ExpressionKind::Streaming) {
+        store_stream_target(lhs.as<StreamingConcatenationExpression>(), a.right(), b, l, {}, a.timingControl);
+        return ir::kNoIndex;
+    }
+    const bool scalar = !is_aggregate(*lhs.type) && !is_unpacked_array(lhs) && !is_string_expr(lhs) &&
+                        !is_dyn_array(lhs) && !is_queue(lhs) && !is_assoc(lhs);
+    if (scalar) {
+        const ir::Index rhs = lower_expr(a.right(), b);
+        lower_intra_timing(*a.timingControl, b, l);
+        if (lhs.kind == ExpressionKind::Concatenation || in_string_char(lhs)) {
+            write_target(bind_target(lhs, b), rhs, b, l);
+        } else {
+            assign_place(lower_lvalue(lhs, b, Access::Write), rhs, b, l);
+        }
+        return rhs;
+    }
+    const ir::Place from = sample_value(a.right(), lower_type(*lhs.type), b, l);
+    lower_intra_timing(*a.timingControl, b, l);
+    if (is_positional_array_slice(lhs)) {
+        emit_indexed_slice_copy(lhs.as<RangeSelectExpression>(), from, /*into_slice=*/true, b, l);
+    } else {
+        const ir::Place dst = lower_lvalue(lhs, b, Access::Write);
+        b.assign(dst, b.load(from, l), l);
+    }
+    // No expression holds an assignment with a timing control, so nothing reads its value.
+    return ir::kNoIndex;
 }
 
 // Assign an unpacked struct or fixed-size unpacked array, or a slice of one (LRM 7.6, 10.9).
@@ -1996,7 +1891,7 @@ ir::Index Lowerer::lower_whole_assign(const AssignmentExpression& a, hir::Builde
     {
         // What the statement cannot do is reported at the statement, not at its source.
         const Restore<slang::SourceRange> statement(cur_range_);
-        v = lower_value(a.right(), b, when);
+        v = lower_value(a.right(), b);
     }
     if (positional) {
         const ir::Place from = hold_value(v, type, b, l);
@@ -2044,11 +1939,12 @@ ir::Index Lowerer::lower_compound_assign(const AssignmentExpression& a, hir::Bui
 // right-hand side is rejected outright — the pattern's positional
 // correspondence needs a statically-known element count, which those types
 // do not have.
-ir::Index Lowerer::lower_pattern_assign(const Expression& target,
-                                        const Expression& rhs_expr,
-                                        hir::Builder&     b,
-                                        ir::SourceLoc     l,
-                                        WriteWhen         when) {
+ir::Index Lowerer::lower_pattern_assign(const Expression&    target,
+                                        const Expression&    rhs_expr,
+                                        hir::Builder&        b,
+                                        ir::SourceLoc        l,
+                                        WriteWhen            when,
+                                        const TimingControl* wait) {
     if (is_queue(rhs_expr) || is_dyn_array(rhs_expr) || is_assoc(rhs_expr)) {
         unsupported(E(75),
                     "an assignment-pattern lvalue with a queue, dynamic array or associative "
@@ -2059,12 +1955,19 @@ ir::Index Lowerer::lower_pattern_assign(const Expression& target,
         // Packed struct or plain bit vector: field/element order already
         // equals concatenation order.
         const ir::Index value = lower_expr(rhs_expr, b);
+        if (wait != nullptr) {
+            lower_intra_timing(*wait, b, l);
+        }
         write_target(bind_target(target, b), value, b, l, when);
         return value;
     }
     // A target may be part of the source, so all of it is read before any is written (LRM
-    // 10.4.1).
-    const ir::Place from = hold_value(lower_value(rhs_expr, b), rty, b, l);
+    // 10.4.1). One that is written after a wait is sampled before it (9.4.5).
+    const ir::Place from =
+      wait != nullptr ? sample_value(rhs_expr, rty, b, l) : hold_value(lower_value(rhs_expr, b), rty, b, l);
+    if (wait != nullptr) {
+        lower_intra_timing(*wait, b, l);
+    }
     write_target_from(bind_target(target, b), from, *rhs_expr.type, b, l, when);
     return b.load(from, l);
 }

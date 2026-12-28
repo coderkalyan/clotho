@@ -97,9 +97,6 @@ milestones its shapes fall in:
   - [ ] **Assignment-pattern lvalue over a container, handle or non-variable source** (10.9) — a
     queue, dynamic-array or associative-array right-hand side, a `string` / handle member, or a
     call or concatenation source, is refused.
-  - [ ] **Blocking intra-assignment onto a string, a whole unpacked array or an
-    assignment-pattern lvalue** (9.4.5) — `s = #5 t`, `mem = #5 other`; the store path evaluates
-    the LHS before the RHS.
   - [ ] **`inside` set member that is a container with non-singular elements** (11.4.13) — a
     queue, dynamic array or associative array of aggregates is refused.
   - [ ] **Pattern matching over an unpacked aggregate subject** (12.6) — `case ... matches` or
@@ -133,22 +130,10 @@ milestones its shapes fall in:
 
 ### Assignment, events and processes
 
-- [~] **Deferred record with an owned payload or a target that is not a signal** (10.4.2,
-  9.4.5; M1, M2, M3) — the record of a timed update is filled for bits only
-  (`wait_bits`), a record that is dropped frees nothing, and none names a frame or an object.
-  - [ ] **String or whole-container target of a timed form** (`s <= #5 t`, `q <= #2 r`) — needs an
-    owned copy freed on every drop path.
-  - [ ] **String or container operand of a streaming target in a nonblocking form** — refused.
+- [~] **Deferred record with a target that is not a signal** (10.4.2, 9.4.5; M1, M2, M3) — a
+  record names a signal's storage and none names a frame or an object.
   - [ ] **Nonblocking assignment to a string character** (10.4.2) — `s[i] <= c` is refused; it
     needs a masked character record rather than a whole-string one.
-  - [ ] **Whole queue or dynamic array from a literal, a fixed array or another container
-    kind** (10.4.2) — `q <= '{1, 2}`, `q <= d`, `q <= f`, and `d <=` anything but a dynamic
-    array or `new[n]`.
-  - [ ] **Associative-array literal** (7.9.11) — `a <= '{k: v}` is refused; a keyed literal has
-    no upfront size to stage into a temp handle.
-  - [ ] **Aggregate target with a container member** (10.4.2) — a plain form onto one with a
-    queue or dynamic-array member, and the timed form onto one with any container member.
-  - [ ] **Conditional RHS over a whole aggregate in a timed form** (9.4.5) — refused.
   - [ ] **Indexed array-slice target in a timed form** (`a[i +: n] <= #5 x`) — refused.
   - [ ] **Class property target** — `c.x <= v` and an unqualified `x <= v` inside a method, of
     any type including `string`, are refused; staging is keyed by signal and an object body

@@ -95,52 +95,32 @@ void Lowerer::emit_fixed_array_into_container(ir::Place         dst,
 // (allocate + optional element copy) or `arr = other` (deep copy). Element
 // writes (`arr[i] = x`) are ordinary Stores over an ElemSelect and do not
 // reach here.
-ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b) {
+ir::Place Lowerer::lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);
     if (a.isNonBlocking()) {
-        // `d <= other` (LRM 7.5, 10.4.2): a container's value is a heap handle,
-        // so there is no plane-shaped shadow to stage into. The Active region
-        // deep-copies the source into a staging handle and the NBA region moves
-        // that into the live one -- HandleCopyNb, shared with queues and
-        // associative arrays.
-        if (is_dyn_array(a.right()) && is_struct_lvalue_shape(unwrap_conversion(a.right()))) {
-            b.handle_copy_nb(dst, lower_lvalue(unwrap_conversion(a.right()), b, Access::Read), l);
-            return dst;
-        }
-        if (as_assignment_pattern(a.right()) != nullptr || a.right().kind == ExpressionKind::NewArray) {
-            // `d <= '{e0, e1, ...}` / `d <= new[n]` / `d <= new[n](src)`
-            // (confirmed against a real design: uvm_id_register's
-            // `id_register_value <= '{'ha0, 'ha1, ...}` in reg_dut.sv,
-            // nonblocking-assigning a pattern literal straight into a
-            // dynamic array). Neither shape is a copyable handle -- a
-            // pattern literal fills element-by-element and `new[n]`
-            // allocates -- so, unlike the plain-variable case above,
-            // there is no existing handle to stage. Build the value into
-            // a FRESH temp handle at Active-region time (the exact
-            // blocking-assignment machinery below, redirected at the
-            // scratch handle instead of `dst`), then feed that temp
-            // through the same HandleCopyNb the plain-variable case
-            // uses: the NBA-region commit is a cheap handle move either
-            // way, whether the Active-region side built it in place or
-            // deep-copied it. Mirrors materialize_queue_rvalue's
-            // "materialize into a temp, then move" shape for a queue.
-            const ir::Place tmp = make_arg_temp(aty, b, l);
-            if (as_assignment_pattern(a.right()) != nullptr) {
-                emit_agg_store(tmp, aty, a.right(), b, l);
-            } else {
-                emit_dyn_array_new_expr(tmp, a.right().as<slang::ast::NewArrayExpression>(), aty, b, l);
-            }
-            b.handle_copy_nb(dst, tmp, l);
-            return dst;
-        }
-        unsupported(E(89),
-                    "nonblocking assignment to a dynamic array is only supported from another "
-                    "dynamic-array variable, a `'{...}` literal, or `new[n]`");
+        lower_container_nba(a.right(), dst, aty, b, l, when);
+        return dst;
     }
     emit_dyn_array_store(dst, aty, a.right(), b, l);
     return dst;
+}
+
+// `lhs <= rhs` and its timed forms onto a queue, dynamic array or associative array (LRM
+// 10.4.2), whose value is one update that owns a copy. A variable of the target's type, whatever
+// its bound, is copied from; any other source is first assigned to a temporary, as a blocking
+// assignment does it.
+void Lowerer::lower_container_nba(const Expression& rhs,
+                                  ir::Place         dst,
+                                  ir::Ref           ty,
+                                  hir::Builder&     b,
+                                  ir::SourceLoc     l,
+                                  WriteWhen         when) {
+    const Expression& src   = unwrap_conversion(rhs);
+    const bool        plain = is_plain_handle_place(src) && without_bound(lower_type(*src.type)) == without_bound(ty);
+    const ir::Place   from  = plain ? lower_lvalue(src, b, Access::Read) : sample_value(rhs, ty, b, l);
+    copy_container(dst, from, b, l, when);
 }
 
 // The BLOCKING half of a whole-container store, `dst = rhs`, split out of the
@@ -1079,33 +1059,12 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
 // (q[a:b]) is materialized element-wise into a temp and then deep-copied in.
 // Element writes (`q[i] = x`) are ordinary Stores over an ElemSelect and do
 // not reach here.
-ir::Place Lowerer::lower_queue_assign(const AssignmentExpression& a, hir::Builder& b) {
+ir::Place Lowerer::lower_queue_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       qty = lower_type(*a.left().type);
-    const Expression&   rhs = unwrap_conversion(a.right());
     if (a.isNonBlocking()) {
-        // Source-shape refusals come FIRST, as they do on the blocking path, so
-        // a nonblocking assignment from an unsupported source still names the
-        // source rather than the region.
-        if (is_dyn_array(rhs)) {
-            if (!is_plain_handle_place(rhs)) {
-                unsupported(E(96), "queue assignment from this dynamic-array expression is not supported");
-            }
-            // TODO: nonblocking q <= d whole copy from a dynamic array (needs
-            // a dynarr-source staging path in the NBA region).
-            unsupported(E(98), "nonblocking queue assignment from a dynamic array is not supported");
-        }
-        if (is_unpacked_array(rhs)) {
-            // TODO: nonblocking q <= f whole copy from a fixed array (needs
-            // a fixed-array-source staging path in the NBA region, same gap
-            // as the dynamic-array source above).
-            unsupported(E(98), "nonblocking queue assignment from a fixed-size array is not supported");
-        }
-        // Whole-queue NBA: stage a deep copy now, move it into dst in the NBA
-        // region (LRM 10.4.2). The target is a module signal (task/process
-        // NBA is module-signal-only; function NBA is rejected above).
-        b.handle_copy_nb(dst, materialize_queue_rvalue(a.right(), b), l);
+        lower_container_nba(a.right(), dst, qty, b, l, when);
         return dst;
     }
     emit_queue_store(dst, qty, a.right(), b, l);
@@ -1154,28 +1113,12 @@ void Lowerer::emit_queue_store(ir::Place         dst,
 // source map (the pattern default included — it is part of the value), and
 // `a = '{...}` rebuilds it from a literal (7.9.11). Element writes (`a[k] = x`)
 // are ordinary Stores over an AssocSelect and do not reach here.
-ir::Place Lowerer::lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b) {
+ir::Place Lowerer::lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when) {
     const ir::SourceLoc l   = loc(a);
     const ir::Place     dst = lower_lvalue(a.left(), b, Access::Write);
     const ir::Ref       aty = lower_type(*a.left().type);
     if (a.isNonBlocking()) {
-        if (as_assignment_pattern(a.right()) != nullptr) {
-            // TODO: a `'{key:value}` / `'{default:v}` literal on the right of a
-            // nonblocking assignment. The literal builds its entries in place
-            // rather than deep-copying a handle, so staging it needs a temp map
-            // first. Must be refused BEFORE the blocking path below, which would
-            // otherwise silently apply the literal as a BLOCKING assignment.
-            unsupported(E(46),
-                        "nonblocking assignment of a literal into an associative array is "
-                        "not supported");
-        }
-        if (!is_assoc_source_place(a.right())) {
-            unsupported(E(99), "associative array assignment from a non-variable value is not supported");
-        }
-        // `a <= other` (LRM 7.9, 10.4.2): staged deep copy in the Active region,
-        // moved into the live map in the NBA region -- the same HandleCopyNb a
-        // queue and a dynamic array take.
-        b.handle_copy_nb(dst, lower_lvalue(a.right(), b, Access::Read), l);
+        lower_container_nba(a.right(), dst, aty, b, l, when);
         return dst;
     }
     emit_assoc_store(dst, aty, a.right(), b, l);

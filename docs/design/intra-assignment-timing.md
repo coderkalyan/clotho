@@ -2,29 +2,45 @@
 
 The maintainer's decisions for `lhs <op> <timing> rhs`, `<op>` being `=` or `<=` and
 `<timing>` a delay (`#d`), event (`@e`) or repeat-event (`repeat(N) @e`). They are
-normative; code that disagrees is drift unless the decision changes first. The RHS (and any LHS index, class
-handle or virtual-interface reference, 10.4.2) is sampled in the active region when
-the statement executes; what differs is what happens to the process and when the store
-lands. 9.4.5 is fully specified and region ordering is 4.4.2, so iverilog 13 is the
+normative; code that disagrees is drift unless the decision changes first. The RHS is sampled
+in the active region when the statement executes, and so is any LHS index, class handle or
+virtual-interface reference of a `<=` (10.4.2); those of a `=` are evaluated when the store
+happens (10.4.1). What differs is what happens to the process and when the store lands. 9.4.5 is fully specified and region ordering is 4.4.2, so iverilog 13 is the
 oracle for every shape it can express.
 
 ## Split
 
-- **Blocking (`=`):** a statement reorder: sample the RHS now (an SSA value), suspend on
-  the existing `Delay`/`Wait`, store after; CoroSplit spills the sample into the process
-  frame (`lower_intra_timing`, `lower/Timing.cpp`). A non-positive repeat count waits zero
-  times (signed `Lt` bound).
+- **Blocking (`=`):** a statement reorder: sample the RHS now, suspend on the existing
+  `Delay`/`Wait`, then evaluate the target's indexes and store (10.4.1; `lower_blocking_intra`,
+  `lower/Assign.cpp`). A scalar sample is an SSA value that CoroSplit spills into the process
+  frame. A string, container or aggregate is held in a temporary, which the blocking-assignment
+  code fills, so every source a plain `=` takes works; a stream target copies the parts of its
+  source that it would otherwise read in place (`hold_stream_parts`). A non-positive repeat
+  count waits zero times (signed `Lt` bound).
 - **Nonblocking (`<=`):** the process does not block; the update lands as a nonblocking
   update at `t + d` or at the event, and the statement returns. Implemented as a record of
   the log of updates that waits for its release (`StoreNbDelay`, `StoreNbEvent`,
-  `wait_bits` in `ir/llvm/Stores.cpp`, `rt_nba_wait` in `runtime/Runtime.h`). Targets: whole integral/real scalar, bit/
-  part-select (constant or variable index), unpacked-array element, packed/unpacked
-  struct field (`intra_nb_target_supported`), and decomposing targets (concatenation,
-  streaming concatenation, assignment-pattern lvalue, whole unpacked struct/array: one
-  record per leaf over **one** RHS sample and **one** delay/count evaluation, 9.4.5; a
-  nullable `const IntraNbTiming*` threads the plain-NBA walkers, so ordinary
-  assignments pay a null test, not an indirect call), virtual-interface members, and
-  multi-signal triggers `@(a or b)`.
+  `wait_record` in `ir/llvm/Stores.cpp`, `rt_nba_wait` in `runtime/Runtime.h`). A whole scalar
+  (integral or real, a bit/part-select, an unpacked-array element, a struct field) is one
+  record. Every other target takes the walk a plain `<=` takes and arms one record per leaf
+  over **one** RHS sample and **one** delay/count evaluation (9.4.5); a nullable
+  `const IntraNbTiming*` threads that walk, so ordinary assignments pay a null test, not an
+  indirect call. A string or a queue, dynamic array or associative array is one leaf.
+
+## Records that own memory
+
+- A record of a string or a container owns a copy of the value, made when the statement
+  executes. It is the record a plain `<=` of one fills (`fill_owned`), and performing it moves
+  the value into the target, so supersession frees nothing twice.
+- Its kind says where the value is and which element descriptor describes it
+  (`rt_nba_kind::ops`, `offset`). The runtime destroys the value of an update that is never
+  performed: one that waits for event objects the collector finds unreachable, and, at the end
+  of the run, everything still in the log or waiting. A `disable` cancels no update (9.6.2), and
+  no `force` can hold a string or a container (10.6.2), so there is no other way to drop one.
+- A source that is not a variable of the target's type is first assigned to a temporary by the
+  blocking-assignment code (`lower_container_nba`). A string or container operand of a streaming
+  target is filled into a temporary, whose copy is deferred.
+- A container of handles in a waiting record is walked by the collector, like one in the log.
 
 ## Commit in the NBA region
 
@@ -43,7 +59,7 @@ oracle for every shape it can express.
   plain records, so waking, edges, forces and dumps have one implementation. Blocks are
   reused by size, so a steady pipeline allocates nothing.
 - An out-of-range variable index makes no record (7.4.5, 11.5.1).
-- A record that holds a class handle is a root of the collector while it waits
+- A record that holds a class or event handle is a root of the collector while it waits
   (`rt_nba_kind::roots`).
 - A zero delay is a plain `<=` (so it orders with the signal's other NBAs): a compile-time
   zero (`#0`, x/z constant, 9.4.1) is folded to one, and a record whose delay is zero at run

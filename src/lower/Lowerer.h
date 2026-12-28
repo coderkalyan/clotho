@@ -2283,6 +2283,11 @@ private:
     // Writes `value` to the single place `lv`, converted to the domain of its storage
     // (in_lvalue_domain).
     void assign_place(ir::Place lv, ir::Index value, hir::Builder& b, ir::SourceLoc l, WriteWhen when = {});
+    // The update of `lv` that `t` releases: `value` is a scalar or a string, or the place of a
+    // container, sampled now (LRM 9.4.5).
+    void defer_write(ir::Place lv, ir::Index value, const IntraNbTiming& t, hir::Builder& b, ir::SourceLoc l);
+    // Writes a copy of the queue, dynamic array or associative array at `src` to `dst`.
+    void copy_container(ir::Place dst, ir::Place src, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
 
     static bool struct_has_field_defaults(const slang::ast::Type& t);
 
@@ -2298,19 +2303,25 @@ private:
 
     void emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_value(const Expression& expr, hir::Builder& b, WriteWhen when = {});
+    ir::Index lower_value(const Expression& expr, hir::Builder& b);
 
     ir::Index lower_byte_array(const slang::ast::StringLiteral& literal, ir::Ref type, hir::Builder& b);
 
-    ir::Index lower_pattern_value(const Expression& expr, hir::Builder& b, WriteWhen when);
+    ir::Index lower_pattern_value(const Expression& expr, hir::Builder& b);
 
-    ir::Index lower_container_value(const Expression& expr, hir::Builder& b, WriteWhen when);
+    ir::Index lower_container_value(const Expression& expr, hir::Builder& b);
 
     ir::Place hold_value(ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
     void store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
 
+    ir::Place sample_value(const Expression& rhs, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
+
     ir::Index lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when, bool value_used);
+
+    ir::Operand lower_blocking_intra(const AssignmentExpression& a, hir::Builder& b);
+
+    void check_pattern_assign(const AssignmentExpression& a);
 
     void emit_agg_store(ir::Place         lhs,
                         ir::Ref           type,
@@ -5217,8 +5228,6 @@ private:
 
     static bool intra_nb_target_supported(const Expression& e);
 
-    static bool intra_nb_target_decomposes(const Expression& e);
-
     std::optional<IntraNbTiming> lower_intra_nb_event(const AssignmentExpression& a, hir::Builder& b);
 
     std::optional<IntraNbTiming> lower_intra_nb_timing(const AssignmentExpression& a, hir::Builder& b);
@@ -5260,7 +5269,7 @@ private:
                                          hir::Builder&     b,
                                          ir::SourceLoc     l);
 
-    ir::Place lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b);
+    ir::Place lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
 
     void emit_container_store(ir::Place dst, ir::Ref ty, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
 
@@ -5407,13 +5416,20 @@ private:
 
     void append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qty, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place lower_queue_assign(const AssignmentExpression& a, hir::Builder& b);
+    ir::Place lower_queue_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
+
+    void lower_container_nba(const Expression& rhs,
+                             ir::Place         dst,
+                             ir::Ref           ty,
+                             hir::Builder&     b,
+                             ir::SourceLoc     l,
+                             WriteWhen         when);
 
     static bool is_plain_handle_place(const Expression& e);
 
     void emit_queue_store(ir::Place dst, ir::Ref qty, const Expression& rhs_expr, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b);
+    ir::Place lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
 
     bool is_assoc_source_place(const Expression& e);
 
@@ -5529,11 +5545,12 @@ private:
 
     ir::Index lower_compound_rhs(const AssignmentExpression& a, const AssignTarget& target, hir::Builder& b);
 
-    ir::Index lower_pattern_assign(const Expression& target,
-                                   const Expression& rhs_expr,
-                                   hir::Builder&     b,
-                                   ir::SourceLoc     l,
-                                   WriteWhen         when = {});
+    ir::Index lower_pattern_assign(const Expression&    target,
+                                   const Expression&    rhs_expr,
+                                   hir::Builder&        b,
+                                   ir::SourceLoc        l,
+                                   WriteWhen            when = {},
+                                   const TimingControl* wait = nullptr);
 
     // -- Expressions --
 
@@ -5933,7 +5950,10 @@ private:
                              const Expression&                       rhs_expr,
                              hir::Builder&                           b,
                              ir::SourceLoc                           l,
-                             WriteWhen                               when = {});
+                             WriteWhen                               when = {},
+                             const TimingControl*                    wait = nullptr);
+
+    void hold_stream_parts(std::span<StreamPart> parts, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_converted(const Expression&       operand,
                               const slang::ast::Type& to,
