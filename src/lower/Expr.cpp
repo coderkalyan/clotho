@@ -34,27 +34,14 @@ ir::Index Lowerer::convert_lowered(ir::Index               v,
         if (operand.kind == ExpressionKind::StringLiteral) {
             return b.constant(string_value_ref(operand.as<StringLiteral>().getValue()), l);
         }
-        if (!operand.type->isIntegral()) {
-            unsupported(E(153), "unsupported conversion to string");
-        }
+        assert(operand.type->isIntegral() && "a cast from another type regroups_bits");
         return b.unary(hir::Inst::Tag::StrFromPacked, v, l);
     }
     if (from_str) {
         // string -> packed integral: characters pack MSB-first,
         // right-justified to the target width (LRM 6.16).
-        if (!to.isIntegral()) {
-            unsupported(E(153), "unsupported conversion from string");
-        }
+        assert(to.isIntegral() && "a cast to another type regroups_bits");
         return b.str_to_packed(v, lower_type(to), l);
-    }
-    if (is_handle_expr(operand) && !to.getCanonicalType().isUnpackedArray()) {
-        // TODO: bit-stream cast from a dynamic array / queue to a
-        // packed type (LRM 6.24.2) -- needs an element-wise pack of
-        // the runtime handle's heap contents, not a plain integer
-        // coerce/resize (which silently produced the wrong value
-        // for a variable operand, and crashed for a call operand's
-        // temporary return handle).
-        unsupported(E(154), "bit-stream cast from a dynamic array or queue to a packed type is not supported");
     }
     return coerce(v, *operand.type, lower_type(to), b, l, sign_extend);
 }
@@ -367,16 +354,8 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
         }
         case ExpressionKind::Conversion: {
             const ConversionExpression& cv = expr.as<ConversionExpression>();
-            // Tested first: slang wraps a streaming concatenation in a
-            // Conversion to the assignment target, and a Streaming operand has
-            // void type, so the string tests below would see "not integral" and
-            // reject `s = {>>{...}}` before ever reaching the stream path.
-            if (cv.operand().kind == ExpressionKind::Streaming) {
-                const auto& sc = cv.operand().as<StreamingConcatenationExpression>();
-                if (is_string_expr(expr)) {
-                    return stream_to_string(sc, b, l);
-                }
-                return lower_streaming_concat(sc, lower_type(*expr.type), b, l);
+            if (regroups_bits(cv)) {
+                return lower_regrouped(cv, b, l);
             }
             // A Propagated conversion is slang's record of LRM 11.8.2 step 3
             // pushing an operator's result type down onto a context-determined
@@ -2380,6 +2359,24 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
                 return lower_call_place(expr.as<CallExpression>(), b);
             }
             unsupported(E(173), "unsupported assignment target kind=Call");
+        case ExpressionKind::Conversion: {
+            // An unpacked value read through a conversion. No conversion is a write target.
+            if (access != Access::Read || !(is_handle_expr(expr) || is_agg_abi_type(*expr.type))) {
+                unsupported(E(173), "unsupported assignment target kind=Conversion");
+            }
+            const Expression& e = unwrap_conversion(expr);
+            if (const auto* cast = e.as_if<ConversionExpression>()) {
+                return regrouped_place(*cast, b);
+            }
+            const ir::Ref ty = lower_type(*expr.type);
+            if (is_agg_abi_ref(ty) || std::get<ir::Type>(module_.pool.get(ty)).kind ==
+                                        std::get<ir::Type>(module_.pool.get(lower_type(*e.type))).kind) {
+                return lower_agg_eq_operand(e, b);
+            }
+            const ir::Place temp = make_arg_temp(ty, b, l);
+            emit_container_store(temp, ty, expr, b, l);
+            return temp;
+        }
         case ExpressionKind::ConditionalOp: {
             // An aggregate `?:` in a position that structurally requires an
             // lvalue (LRM 11.4.11), for the same reason the aggregate call above

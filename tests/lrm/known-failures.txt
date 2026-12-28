@@ -472,16 +472,12 @@ bug "assignment_patterns/illegal_lhs_typed_width" #504 illegal code accepted
 bug "assignment_patterns/queue_replication_zero" #383 legal code rejected, and #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_replication" #749 assigning a replication pattern to a queue ignores the count
 bug "assignment_patterns/queue_self_reference" #749 assigning a replication pattern to a queue ignores the count
-bug "type_compatibility_and_casting/bitstream_from_class" #757 a bit-stream cast of a class handle does not read the object
-bug "type_compatibility_and_casting/bitstream_from_this" #757 a bit-stream cast of a class handle does not read the object
-bug "type_compatibility_and_casting/bitstream_dynamic_elements" #744 a bit-stream cast between two aggregate types is refused or crashes
-refused "type_compatibility_and_casting/bitstream_nested" #744 a bit-stream cast between two aggregate types is refused or crashes
-refused "type_compatibility_and_casting/bitstream_greedy" #744 a bit-stream cast between two aggregate types is refused or crashes
-bug "type_compatibility_and_casting/bitstream_from_null" #757 a bit-stream cast of a class handle does not read the object
+refused "type_compatibility_and_casting/bitstream_from_class" #757 a bit-stream cast of a class handle does not read the object
+refused "type_compatibility_and_casting/bitstream_from_this" #757 a bit-stream cast of a class handle does not read the object
+refused "type_compatibility_and_casting/bitstream_from_null" #757 a bit-stream cast of a class handle does not read the object
 bug "type_compatibility_and_casting/chandle_event" #504 illegal code accepted
 bug "type_compatibility_and_casting/chandle_not" #504 illegal code accepted
 bug "type_compatibility_and_casting/match_packed_shape" #759 `type(logic)` and `type(logic [0:0])` compare equal
-refused "type_compatibility_and_casting/bitstream_wide" #744 a bit-stream cast between two aggregate types is refused or crashes
 bug "type_compatibility_and_casting/type_dynamic_element" #504 illegal code accepted
 bug "tasks_and_arguments/ref_nonexistent_fixed" #225 member initializers ignored in array elements
 bug "dynamic_arrays/read_invalid_struct_init" #225 member initializers ignored in array elements
@@ -1679,7 +1675,6 @@ refused "deferred_assertions/static_like_always_comb" TODO: Deferred immediate a
 refused "deferred_assertions/system_task_args_captured" TODO: Deferred immediate assertion reports
 refused "deferred_assertions/value_args_by_type" TODO: Deferred immediate assertion reports
 refused "deferred_assertions/task_action_with_delay" TODO: Deferred immediate assertion reports
-refused "literal_constants/string_to_resizable_byte_array" #365 a string literal cannot be assigned to a byte queue or dynamic array
 refused "strings/illegal_character_nonblocking" TODO: Nonblocking assignment to a string character
 refused "structures/array_slice" TODO: Struct-element array slice
 refused "structures/default_type_beside_union" TODO: Unpacked union with a non-integral member
@@ -1711,26 +1706,12 @@ refused "assignment_patterns/ctx_output_port" #747 an assignment pattern target 
 refused "assignment_patterns/ctx_return" TODO: Assignment pattern as a queue or dynamic-array actual or return value
 refused "assignment_patterns/illegal_inout_port" #504 illegal code accepted
 refused "assignment_patterns/lhs_queue_source" #349 an assignment pattern cannot be assigned from a queue or dynamic array, and TODO: Assignment-pattern lvalue over a container, handle or non-variable source
-refused "type_compatibility_and_casting/bitstream_dynamic" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: Bit-stream casting
-refused "type_compatibility_and_casting/bitstream_descending" #744 a cast between a packed value and an unpacked array is refused
-refused "type_compatibility_and_casting/bitstream_assoc" TODO: Bit-stream casting
-refused "type_compatibility_and_casting/bitstream_string_source" TODO: Bit-stream casting
-refused "type_compatibility_and_casting/bitstream_string" #744 a bit-stream cast between two aggregate types is refused or crashes
-refused "type_compatibility_and_casting/bitstream_struct" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: By-value read of a whole unpacked struct or array
-refused "type_compatibility_and_casting/bitstream_xz" #744 a bit-stream cast between two aggregate types is refused or crashes, and TODO: By-value read of a whole unpacked struct or array
 refused "type_compatibility_and_casting/dyncast_aggregate" #726 $cast to a fixed-size array reports success and stores wrong values
 refused "type_compatibility_and_casting/dyncast_struct" #726 $cast to a fixed-size array reports success and stores wrong values, and #744 a bit-stream cast between two aggregate types is refused or crashes
 refused "type_compatibility_and_casting/dyncast_task_unchecked" #726 $cast to a fixed-size array reports success and stores wrong values
 refused "type_compatibility_and_casting/equiv_conditional" TODO: ?: over a queue, dynamic array or associative array, or a fixed array of them
 refused "dynamic_arrays/elem_union" #728 an unpacked union cannot be a dynamic array, queue or associative element, and TODO: Table 7-1 default of an unpacked union
-refused "dynamic_arrays/new_declaration_block" #525 `new[n](q)` with a queue as the source is refused
 refused "dynamic_arrays/new_init_concatenation" #525 `new[n](q)` with a queue as the source is refused
-refused "dynamic_arrays/new_init_descending" #525 `new[n](q)` with a queue as the source is refused
-refused "dynamic_arrays/new_init_pad_x" #525 `new[n](q)` with a queue as the source is refused
-refused "dynamic_arrays/new_init_queue" #525 `new[n](q)` with a queue as the source is refused
-refused "dynamic_arrays/new_init_size" #525 `new[n](q)` with a queue as the source is refused
-refused "dynamic_arrays/new_init_slice" #525 `new[n](q)` with a queue as the source is refused
-refused "dynamic_arrays/new_self_alias" #525 `new[n](q)` with a queue as the source is refused
 refused "dynamic_arrays/read_invalid_union" #728 an unpacked union cannot be a dynamic array, queue or associative element, and TODO: Table 7-1 default of an unpacked union
 refused "array_assignment_and_arguments/arg_fixed_formal" TODO: Dynamic array or queue bound to a fixed-size formal, and a fixed-size array bound to an output or inout container formal
 refused "array_assignment_and_arguments/arg_concat_queue" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
@@ -1741,7 +1722,6 @@ refused "array_assignment_and_arguments/arg_ref_resize" #724 a concatenation is 
 refused "array_assignment_and_arguments/assign_size_mismatch" TODO: Dynamic array or queue assigned to a fixed-size array
 refused "array_assignment_and_arguments/assign_to_fixed" TODO: Dynamic array or queue assigned to a fixed-size array
 refused "array_assignment_and_arguments/assign_wakes_dynamic" #724 a concatenation is refused as a dynamic array value, argument or return value
-refused "array_assignment_and_arguments/cast_packed_unpacked" #744 a cast between a packed value and an unpacked array is refused
 refused "array_assignment_and_arguments/concat_assoc_item" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/concat_bounded_queue" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/concat_conditional" TODO: ?: over a queue, dynamic array or associative array, or a fixed array of them
@@ -1755,7 +1735,6 @@ refused "array_assignment_and_arguments/concat_string_slices" #724 a concatenati
 refused "array_assignment_and_arguments/concat_struct_items" TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "array_assignment_and_arguments/init_kinds" #732 a queue or dynamic array cannot be initialized by a function call
 refused "array_assignment_and_arguments/return_concat" #724 a concatenation is refused as a dynamic array value, argument or return value
-refused "array_assignment_and_arguments/return_converts" #725 a return between a fixed-size array and a queue or dynamic array fails
 refused "array_assignment_and_arguments/return_method" #724 a concatenation is refused as a dynamic array value, argument or return value, and TODO: Dynamic or unpacked array spliced into a queue concatenation
 refused "associative_arrays/default_queue" TODO: Associative-array literal with an aggregate value element
 refused "associative_arrays/eq_ambiguous" #109 `==` on associative arrays of 4-state elements

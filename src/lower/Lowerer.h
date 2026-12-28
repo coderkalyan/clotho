@@ -2411,6 +2411,8 @@ private:
     void guard_agg_eq_members(ir::Ref type, ir::AggEqMode mode);
 
     static const Expression& unwrap_conversion(const Expression& e);
+    static bool              regroups_bits(const ConversionExpression& cv);
+    static bool              same_members(const slang::ast::Type& a, const slang::ast::Type& b);
 
     static bool is_struct_lvalue_shape(const Expression& e);
 
@@ -5437,6 +5439,8 @@ private:
 
     ir::Index lower_compound_assign(const AssignmentExpression& a, hir::Builder& b);
 
+    struct StreamItem;
+
     // What an assignment writes. bind_target evaluates the target expression, once, except for a
     // Slice; what follows reads and writes what it bound (AssignTarget.cpp).
     struct AssignTarget {
@@ -5465,7 +5469,12 @@ private:
             ir::Place chr;
             ir::Place bits;
         };
-        using Storage = std::variant<ir::Place, Concat, StringChar, Slice, StringBits>;
+        // The operands of a streaming concatenation (LRM 11.4.14.3).
+        struct Stream {
+            const StreamingConcatenationExpression* stream;
+            std::vector<StreamItem>                 items;
+        };
+        using Storage = std::variant<ir::Place, Concat, StringChar, Slice, StringBits, Stream>;
 
         const Expression* expr;
         Storage           storage;
@@ -5770,8 +5779,6 @@ private:
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
     }
 
-    ir::Index stream_to_string(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l);
-
     // Runs `then` where `cond` holds.
     template<typename Then>
     void emit_when(ir::Index cond, hir::Builder& b, ir::SourceLoc l, Then then, bool unlikely = false) {
@@ -5860,6 +5867,35 @@ private:
                       ir::SourceLoc                           l,
                       WriteWhen                               when = {});
 
+    void fill_from_top(ir::Place               lv,
+                       ir::Ref                 ty,
+                       const slang::ast::Type& t,
+                       ir::Index               rest,
+                       hir::Builder&           b,
+                       ir::SourceLoc           l,
+                       WriteWhen               when);
+
+    // Whether `rest` bits, which the other parts leave, are not what a part of `growth` can take.
+    ir::Index stream_misfit(ir::Index rest, const StreamGrowth& growth, hir::Builder& b, ir::SourceLoc l);
+
+    // -- Bit-stream casts (LRM 6.24.3) --
+    //
+    // A conversion that regroups_bits: its operand is put into a stream, which fills a variable of
+    // the type of the cast. Unlike a stream assigned to a variable, it has to have the exact size.
+
+    void put_cast_operand(const ConversionExpression& cv, hir::Builder& b, ir::SourceLoc l);
+
+    void store_regrouped(ir::Place                   lv,
+                         ir::Ref                     ty,
+                         const ConversionExpression& cv,
+                         hir::Builder&               b,
+                         ir::SourceLoc               l,
+                         WriteWhen                   when = {});
+
+    ir::Index lower_regrouped(const ConversionExpression& cv, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Place regrouped_place(const ConversionExpression& cv, hir::Builder& b);
+
     // -- Streaming concatenation as an assignment target: unpack (LRM 11.4.14.3) --
     //
     // slang leaves the RHS self-determined here (AssignmentExpression::fromComponents
@@ -5928,6 +5964,21 @@ private:
                             hir::Builder&                           b,
                             ir::SourceLoc                           l,
                             WriteWhen                               when);
+
+    void unpack_stream(const StreamingConcatenationExpression& sc,
+                       std::vector<StreamItem>&                items,
+                       const StreamPart&                       source,
+                       const StreamShape&                      given,
+                       hir::Builder&                           b,
+                       ir::SourceLoc                           l,
+                       WriteWhen                               when);
+
+    void unpack_stream_from(const AssignTarget::Stream& target,
+                            ir::Place                   from,
+                            const slang::ast::Type&     type,
+                            hir::Builder&               b,
+                            ir::SourceLoc               l,
+                            WriteWhen                   when);
 
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,

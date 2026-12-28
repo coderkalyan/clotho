@@ -133,7 +133,7 @@ void Lowerer::emit_field_defaults(ir::Place lv, const slang::ast::Type& sv_type,
 
 // Whether two types are made of the same members or elements in the same order, so that a cast
 // from one to the other (LRM 6.24.3) changes no member's value.
-static bool same_members(const slang::ast::Type& a, const slang::ast::Type& b) {
+bool Lowerer::same_members(const slang::ast::Type& a, const slang::ast::Type& b) {
     if (a.isEquivalent(b)) {
         return true;
     }
@@ -172,15 +172,7 @@ ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b, WriteWhe
                                                "variables, and function results are supported)"
                                              : "whole unpacked array assignment is not supported");
     };
-    if (e.kind == ExpressionKind::Streaming) {
-        const ir::Ref   ty    = lower_type(*expr.type);
-        const ir::Place built = make_canonical_agg_temp(ty, b, l);
-        store_stream(built, ty, *expr.type, e.as<StreamingConcatenationExpression>(), b, l);
-        return b.load(built, l);
-    }
-    // A source of another shape: a bit-stream cast that regroups the bits (LRM 6.24.3). A string literal is assigned
-    // element by element (LRM 5.9).
-    // TODO: #744.
+    // A string literal is assigned element by element (LRM 5.9).
     if (e.kind != ExpressionKind::StringLiteral && !same_members(*e.type, *expr.type)) {
         refuse();
     }
@@ -217,6 +209,7 @@ ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b, WriteWhe
         }
         case ExpressionKind::ConditionalOp:
             // Built in a temporary, since its arms are conditional (LRM 11.4.11).
+        case ExpressionKind::Conversion:
             return b.load(lower_lvalue(e, b, Access::Read), l);
         case ExpressionKind::Assignment:
             // LRM 11.3.6: the value assigned, which the target does not hold where the write
@@ -446,8 +439,8 @@ void Lowerer::emit_agg_store(ir::Place         lhs,
         assign_place(lhs, lower_expr(rhs, b), b, l, when);
         return;
     }
-    if (const Expression& source = unwrap_conversion(rhs); source.kind == ExpressionKind::Streaming) {
-        store_stream(lhs, type, *rhs.type, source.as<StreamingConcatenationExpression>(), b, l, when);
+    if (const auto* cast = unwrap_conversion(rhs).as_if<ConversionExpression>()) {
+        store_regrouped(lhs, type, *cast, b, l, when);
         return;
     }
     // LRM 11.4.11 over an aggregate operand: the clause's "without evaluating" makes the arms

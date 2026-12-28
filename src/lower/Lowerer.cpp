@@ -284,11 +284,21 @@ const Expression& Lowerer::unwrap_lvalue_elem(const Expression& e) {
     return e.kind == ExpressionKind::Assignment ? e.as<AssignmentExpression>().left() : e;
 }
 
-// Strip an outer identity/struct Conversion wrapper slang may insert on a
-// struct-typed rvalue, exposing the underlying lvalue-shaped expression.
+// Whether `cv` makes a value of other members than its operand has: a cast that regroups the
+// bits (LRM 6.24.3), a stream, whose type is that of what it is assigned to (11.4.14), or a string
+// literal as a queue or dynamic array of its characters (5.9).
+bool Lowerer::regroups_bits(const ConversionExpression& cv) {
+    const Expression& from = cv.operand();
+    return from.kind == ExpressionKind::Streaming ||
+           (from.kind == ExpressionKind::StringLiteral && is_handle_expr(cv)) ||
+           (cv.conversionKind == ConversionKind::BitstreamCast && !same_members(*from.type, *cv.type));
+}
+
+// Strips the conversions around an unpacked value that keep its members, exposing the variable,
+// call or pattern below. What is left is a Conversion only if it regroups_bits.
 const Expression& Lowerer::unwrap_conversion(const Expression& e) {
     const Expression* cur = &e;
-    while (cur->kind == ExpressionKind::Conversion) {
+    while (cur->kind == ExpressionKind::Conversion && !regroups_bits(cur->as<ConversionExpression>())) {
         cur = &cur->as<ConversionExpression>().operand();
     }
     return *cur;

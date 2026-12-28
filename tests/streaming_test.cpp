@@ -285,6 +285,43 @@ TEST_CASE("casts in a stream and as the source of one (LRM 11.4.14, 6.24.3)") {
     CHECK(c.out == "00 00 00 12 01 02 | ff ff ab cd | cd ab 01 | abcd\n");
 }
 
+// The sizes of a bit-stream cast have to match, unlike those of a stream (LRM 6.24.3).
+TEST_CASE("a bit-stream cast between types of any shape") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            typedef byte bytes_t [];
+            typedef shortint words_t [$];
+            typedef logic [23:0] vector_t;
+            typedef struct { byte a; byte rest [$]; } packet_t;
+            function automatic bytes_t make();
+                make = '{8'h01, 8'h02, 8'h03};
+            endfunction
+            bytes_t  b;
+            words_t  w;
+            packet_t p;
+            string   s;
+            byte     lit [$];
+            initial begin
+                b = make();
+                $display("%h %h", vector_t'(b), vector_t'(make()));
+                p = packet_t'(make());
+                $display("%h %0d %h %h", p.a, p.rest.size(), p.rest[0], p.rest[1]);
+                b = '{8'h41, 8'h42, 8'h43, 8'h44};
+                w = words_t'(b);
+                s = string'(b);
+                $display("%0d %h %h %s %0d", w.size(), w[0], w[1], s, words_t'(b) == w);
+                lit = "Hi";
+                $display("%0d %s%s", lit.size(), lit[0], lit[1]);
+                b = make();
+                w = words_t'(b);
+                $display("unreachable");
+            end
+        endmodule
+    )");
+    CHECK(c.out == "010203 010203\n01 2 02 03\n2 4142 4344 ABCD 1\n2 Hi\n");
+    CHECK(c.err.find("has a number of bits that its type cannot hold (LRM 6.24.3)") != std::string::npos);
+}
+
 // The same through another handle to the object, whose member is not named in the range.
 TEST_CASE("a `with` range reads a member that the statement writes through another handle (LRM 11.4.14.4)") {
     const Captured c = run_capture_err(R"(

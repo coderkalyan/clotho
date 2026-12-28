@@ -122,18 +122,18 @@ TEST_CASE("a poisoned module is analysable but not ok") {
 // with the offending declaration deleted.
 TEST_CASE("a failed initializer leaves the shared pre-init body untouched") {
     const LowerResult bad = lower_text(R"(
-        typedef struct { logic [3:0] a; logic [3:0] b; } S;
         module m;
+          logic x [int], y [int];
           logic [3:0] pre  = 4'h7;
-          S           s    = S'({ 4'h1, 4'h2 });
+          logic       s    = x == y;
           logic [3:0] post = 4'hA;
           initial $display("%0h %0h", pre, post);
         endmodule
     )");
 
     const LowerResult good = lower_text(R"(
-        typedef struct { logic [3:0] a; logic [3:0] b; } S;
         module m;
+          logic x [int], y [int];
           logic [3:0] pre  = 4'h7;
           logic [3:0] post = 4'hA;
           initial $display("%0h %0h", pre, post);

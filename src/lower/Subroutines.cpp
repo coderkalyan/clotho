@@ -2544,6 +2544,21 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
             continue;
         }
         const ir::Ref pty = lower_type(*formal_ty);
+        if (const auto* sc = argument_source(*actuals[i]).as_if<StreamingConcatenationExpression>()) {
+            // An output or inout: packed on the way in, and unpacked at the return.
+            const ir::Place temp =
+              is_agg_abi_ref(pty) ? make_canonical_agg_temp(pty, b, l) : make_arg_temp(without_bound(pty), b, l);
+            if (dir == slang::ast::ArgumentDirection::InOut) {
+                if (formal_ty->isIntegral()) {
+                    b.assign(temp, lower_streaming_concat(*sc, pty, b, l), l);
+                } else {
+                    store_stream(temp, pty, *formal_ty, *sc, b, l);
+                }
+            }
+            args.push_back(temp);
+            outs.push_back(CopyOutArg{ temp, sc, formal_ty, default_scope_ });
+            continue;
+        }
         if (is_agg_abi_ref(pty)) {
             // An unpacked aggregate actual passes by pointer (LRM 13.5.1 copies at
             // the boundary; the callee copies the pointee into its frame Local).
@@ -2591,8 +2606,6 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                     // enforces that upstream ("expression is not assignable"),
                     // so what reaches here is an assignable form this path
                     // cannot decompose into a copy-back home.
-                    // TODO: an aggregate-typed streaming lvalue actual
-                    // (LRM 11.4.14.3).
                     unsupported(E(271),
                                 flat ? "whole-array argument must be a variable or slice"
                                      : "aggregate argument must be a variable");
@@ -2829,9 +2842,9 @@ const Expression& Lowerer::argument_source(const Expression& actual) {
     }
     while (e->kind == ExpressionKind::Conversion) {
         const auto& conversion = e->as<ConversionExpression>();
-        if ((conversion.conversionKind == ConversionKind::Explicit ||
-             conversion.conversionKind == ConversionKind::BitstreamCast) &&
-            !conversion.type->isMatching(*conversion.operand().type)) {
+        if (regroups_bits(conversion) || ((conversion.conversionKind == ConversionKind::Explicit ||
+                                           conversion.conversionKind == ConversionKind::BitstreamCast) &&
+                                          !conversion.type->isMatching(*conversion.operand().type))) {
             break;
         }
         e = &conversion.operand();

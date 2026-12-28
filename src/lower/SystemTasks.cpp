@@ -3004,28 +3004,6 @@ Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& 
     std::string   desc;
     append_print_desc(desc, *arg.type);
     if (is_agg_abi_ref(ty) || is_handle_ref(ty)) {
-        if (src.kind == ExpressionKind::Conversion) {
-            const auto& cv = src.as<ConversionExpression>();
-            if (cv.conversionKind == ConversionKind::BitstreamCast && is_agg_abi_ref(ty) && arg.type->isFixedSize() &&
-                cv.operand().type->isFixedSize()) {
-                const ir::SourceLoc l   = loc(arg);
-                const Expression*   cur = &cv.operand();
-                while (cur->kind == ExpressionKind::Conversion &&
-                       cur->as<ConversionExpression>().conversionKind == ConversionKind::BitstreamCast &&
-                       cur->type->isFixedSize() && cur->as<ConversionExpression>().operand().type->isFixedSize()) {
-                    cur = &cur->as<ConversionExpression>().operand();
-                }
-                const ir::Index raw = is_agg_bitstream_operand(*cur)
-                                        ? serialize_place(lower_agg_eq_operand(*cur, b), *cur->type, b, l)
-                                        : lower_expr(*cur, b);
-                const ir::Place tmp = make_canonical_agg_temp(ty, b, l);
-                StreamSource    bits{ .value = raw, .pos = arg.type->getBitstreamWidth() };
-                fill_from_stream(tmp, ty, *arg.type, bits, b, l);
-                return { tmp, ty, std::move(desc) };
-            }
-        }
-        // Any other cast is dropped, which is right between arrays of one element type: they print
-        // alike. A bit-stream cast to or from a dynamically sized type prints wrongly (#744).
         // An indexed slice of an unpacked array has no storage of its own (its first
         // position is a run-time value), so lower_array_operand copies it into a temp.
         return { lower_array_operand(unwrap_conversion(arg), b), ty, std::move(desc) };

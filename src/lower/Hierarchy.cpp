@@ -1619,7 +1619,9 @@ void Lowerer::wire_ports(const InstanceSymbol& child) {
                 add_continuous_process(std::move(sens), l, b, child_is_program);
                 continue;
             }
-            if (is_aggregate(*a.left().type) || is_unpacked_array_type(*a.left().type)) {
+            if (a.left().kind == ExpressionKind::Streaming) {
+                write_target_from(bind_target(a.left(), b), port_lvalue(Access::Read), ptype, b, l);
+            } else if (is_aggregate(*a.left().type) || is_unpacked_array_type(*a.left().type)) {
                 // A whole unpacked-struct / unpacked-array / aggregate port: the
                 // copy is a whole-object copy, not a scalar store. Port types are
                 // equivalent (LRM 23.3.3).

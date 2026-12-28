@@ -503,15 +503,24 @@ TEST_CASE("a slice of a dynamic array of structures is an assignment target") {
 }
 
 // LRM 6.24.3: a cast between two arrays regroups their bits, so its operand is not its value.
-// TODO: #744.
-TEST_CASE("a bit-stream cast between unpacked arrays is refused as part of a value") {
-    for (const std::string_view statement : { "z = {X'(y), 8'd5};", "x <= X'(y);", "x = X'(Y'{y[0], y[1]});" }) {
-        CHECK(reject("module t; typedef byte X [4]; typedef byte Y [2][2];\n"
-                     "Y y = '{'{1, 2}, '{3, 4}}; X x; byte z [5];\n"
-                     "initial begin " +
-                     std::string(statement) + " end endmodule\n")
-                .find("whole unpacked array assignment is not supported") != std::string::npos);
-    }
+TEST_CASE("a bit-stream cast between unpacked arrays as part of a value") {
+    CHECK(run_capture(R"(
+        module t;
+            typedef byte X [4];
+            typedef byte Y [2][2];
+            Y    y = '{'{1, 2}, '{3, 4}};
+            X    x;
+            byte z [5];
+            initial begin
+                z = {X'(y), 8'd5};
+                $display("%0d %0d %0d %0d %0d", z[0], z[1], z[2], z[3], z[4]);
+                x <= X'(y);
+                #1 $display("%0d %0d %0d %0d", x[0], x[1], x[2], x[3]);
+                x = X'(Y'{y[1], y[0]});
+                $display("%0d %0d %0d %0d", x[0], x[1], x[2], x[3]);
+            end
+        endmodule
+    )") == "1 2 3 4 5\n1 2 3 4\n3 4 1 2\n");
 }
 
 TEST_CASE("a cast between structures with the same members is their value") {

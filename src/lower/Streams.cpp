@@ -321,32 +321,25 @@ std::vector<Lowerer::StreamPart> Lowerer::stream_parts(const StreamingConcatenat
     return parts;
 }
 
-// One operand that is no stream itself, evaluated. A cast to an unpacked type regroups the bits of
-// its operand and keeps them all (LRM 6.24.3), but one of a stream builds the variable it is
-// assigned to, whose size can be another (11.4.14).
+// One operand that is no stream itself, evaluated.
 Lowerer::StreamPart Lowerer::stream_source_part(const Expression& e, hir::Builder& b) {
-    const Expression* u = &e;
-    (void)stream_shape(*e.type); // refuses a type that is not streamed yet
-    while (u->kind == ExpressionKind::Conversion && !u->type->isIntegral() && !is_string_expr(*u)) {
-        const Expression& from = u->as<ConversionExpression>().operand();
-        if (from.kind == ExpressionKind::Streaming) {
-            const ir::SourceLoc l    = loc(*u);
-            const ir::Ref       ty   = lower_type(*u->type);
-            const ir::Place     cast = storage_class(ty) == StorageClass::Aggregate ? make_canonical_agg_temp(ty, b, l)
-                                                                                    : make_arg_temp(ty, b, l);
-            store_stream(cast, ty, *u->type, from.as<StreamingConcatenationExpression>(), b, l);
-            return { .place = cast, .type = u->type };
+    const StreamShape shape = stream_shape(*e.type); // refuses a type that is not streamed yet
+    if (e.type->isIntegral() || is_string_expr(e)) {
+        return { .value = lower_expr(e, b) };
+    }
+    const Expression& u = unwrap_conversion(e);
+    if (const auto* cast = u.as_if<ConversionExpression>()) {
+        const Expression& from = cast->operand();
+        // Between types of fixed size, a cast keeps the bits as they are.
+        if (from.kind != ExpressionKind::Streaming && shape.fixed() && stream_shape(*from.type).fixed()) {
+            return stream_source_part(from, b);
         }
-        u = &from;
+        return { .place = regrouped_place(*cast, b), .type = u.type };
     }
-    if (!is_string_expr(*u) && (is_queue(*u) || is_dyn_array(*u) || is_assoc(*u) || is_agg_bitstream_operand(*u))) {
-        return { .place = lower_array_operand(*u, b), .type = u->type };
+    if (const slang::ast::Type& ct = u.type->getCanonicalType(); ct.isUnpackedUnion()) {
+        return { .value = b.convert(lower_expr(u, b), lower_type(first_union_member(ct)), false, loc(u)) };
     }
-    const ir::Index value = lower_expr(*u, b);
-    if (const slang::ast::Type& ct = u->type->getCanonicalType(); ct.isUnpackedUnion()) {
-        return { .value = b.convert(value, lower_type(first_union_member(ct)), false, loc(*u)) };
-    }
-    return { .value = value };
+    return { .place = lower_agg_eq_operand(u, b), .type = u.type };
 }
 
 // Puts what the place, of IR type `ty`, holds into the stream (LRM 11.4.14.1): the elements of an
@@ -469,14 +462,6 @@ ir::Index Lowerer::stream_to_fixed(const StreamingConcatenationExpression& sc,
     const ir::Index v  = b.stream_get(at, make_int_type(tw, four), l);
     b.stream_end(l);
     return b.convert(v, target_ty, false, l);
-}
-
-// Build the stream into a string value (LRM 11.4.14): the stream is widened with zeros to
-// whole bytes, and a zero byte is not part of the string (LRM 6.16).
-ir::Index Lowerer::stream_to_string(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l) {
-    const TempCell out = make_temp_cell(module_.pool.string_type, "stream_str");
-    store_stream(out.lv(b, l), module_.pool.string_type, scope_->getCompilation().getStringType(), sc, b, l);
-    return b.load(out.lv(b, l), l);
 }
 
 } // namespace clotho::lower

@@ -106,7 +106,6 @@ milestones its shapes fall in:
     a structure pattern over an unpacked struct or array.
   - [ ] **Assignment pattern as a queue or dynamic-array actual or return value** (10.9) —
     `return '{1, 2, 3};` from a queue function and `'{0}` on an `int n[]` formal are refused.
-  - [ ] **Dynamic array `new[n](q)` initialized from a queue** (7.5.1) — refused.
 - [~] **Port copies of strings, containers and aggregates** (23.3.3; M3) — a port copy is a
   continuous assignment, and there is none over handle or aggregate storage.
   - [ ] **`string` ports** — a string port, including a string reached through a struct member
@@ -126,10 +125,8 @@ milestones its shapes fall in:
   - [ ] **Unpacked tagged union in `force` / `release`, DPI and container elements** (7.3.2) —
     each position is refused for the unpacked form.
 - [~] **Bit-level stream buffer** (11.4.14, 6.24.3; M3) — streams are built in a run-time
-  buffer, which does not yet reach class objects or bit-stream casts.
+  buffer, which does not yet reach class objects.
   - [ ] **Class object in a stream** (11.4.14.1, 20.6.2) — refused, also under `$bits`.
-  - [ ] **Bit-stream casting** (6.24.3) — `{<<{...}}` / `{>>{...}}` as cast operands, and a cast
-    from a queue or dynamic array to a packed type.
 
 ### Assignment, events and processes
 

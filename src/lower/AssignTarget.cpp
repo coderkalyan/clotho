@@ -19,6 +19,9 @@ Lowerer::AssignTarget Lowerer::bind_target(const Expression& target, hir::Builde
     if (is_positional_array_slice(target)) {
         return { &target, AssignTarget::Slice{ &target.as<RangeSelectExpression>() } };
     }
+    if (const auto* sc = target.as_if<StreamingConcatenationExpression>()) {
+        return { &target, AssignTarget::Stream{ sc, bind_stream_items(*sc, b) } };
+    }
     if (target.kind == ExpressionKind::Concatenation) {
         const auto&          ops = target.as<ConcatenationExpression>().operands();
         AssignTarget::Concat concat;
@@ -180,6 +183,11 @@ void Lowerer::write_target(const AssignTarget& target,
         b.str_putc(sb->str, sb->index, b.load(sb->chr, l), l);
         return;
     }
+    if (const auto* stream = std::get_if<AssignTarget::Stream>(&target.storage)) {
+        std::vector<StreamItem> items = stream->items;
+        unpack_stream(*stream->stream, items, { .value = value }, { .bits = b.type_of(value).width }, b, l, when);
+        return;
+    }
     // The last operand takes the least significant bits (LRM 11.4.12).
     const auto* concat = std::get_if<AssignTarget::Concat>(&target.storage);
     assert(concat != nullptr && "a slice of an array is not written as a value");
@@ -204,6 +212,10 @@ void Lowerer::write_target_from(const AssignTarget&     target,
                                 ir::SourceLoc           l,
                                 WriteWhen               when,
                                 bool                    last_use) {
+    if (const auto* stream = std::get_if<AssignTarget::Stream>(&target.storage)) {
+        unpack_stream_from(*stream, from, type, b, l, when);
+        return;
+    }
     const ir::Ref from_ty = lower_type(type);
     const ir::Ref to_ty   = lower_type(*target.expr->type);
     if (is_handle_ref(from_ty)) {

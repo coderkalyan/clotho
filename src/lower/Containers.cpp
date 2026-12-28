@@ -189,9 +189,9 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
         emit_dyn_array_new_expr(dst, rhs_expr.as<slang::ast::NewArrayExpression>(), aty, b, l);
         return;
     }
-    if (unwrap_conversion(rhs_expr).kind == ExpressionKind::Streaming) {
-        store_stream(
-          dst, aty, *rhs_expr.type, unwrap_conversion(rhs_expr).as<StreamingConcatenationExpression>(), b, l);
+    if (const auto* cast = unwrap_conversion(rhs_expr).as_if<ConversionExpression>();
+        cast != nullptr && is_dyn_array(*cast)) {
+        store_regrouped(dst, aty, *cast, b, l);
         return;
     }
     const Expression& rhs = unwrap_conversion(rhs_expr);
@@ -977,8 +977,8 @@ ir::Place Lowerer::materialize_queue_rvalue(const Expression& expr, hir::Builder
     // (docs/LRM_NOTES.md, note 6).
     const ir::Ref   qty = without_bound(lower_type(*expr.type));
     const ir::Place tmp = make_arg_temp(qty, b, l);
-    if (e.kind == ExpressionKind::Streaming) {
-        store_stream(tmp, qty, *expr.type, e.as<StreamingConcatenationExpression>(), b, l);
+    if (const auto* cast = e.as_if<ConversionExpression>()) {
+        store_regrouped(tmp, qty, *cast, b, l);
         return tmp;
     }
     b.container_delete(tmp, l);
@@ -1143,8 +1143,8 @@ void Lowerer::emit_queue_store(ir::Place         dst,
         emit_fixed_array_into_container(dst, qty, rhs, b, l);
         return;
     }
-    if (rhs.kind == ExpressionKind::Streaming) {
-        store_stream(dst, qty, *rhs_expr.type, rhs.as<StreamingConcatenationExpression>(), b, l);
+    if (const auto* cast = rhs.as_if<ConversionExpression>()) {
+        store_regrouped(dst, qty, *cast, b, l);
         return;
     }
     b.container_copy(dst, materialize_queue_rvalue(rhs_expr, b), l);
