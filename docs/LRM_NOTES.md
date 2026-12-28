@@ -1680,6 +1680,13 @@ Ruled by the LRM judges (Inferred).
   what a variable of the type "would hold after being assigned the expression". Against it, 11.4.14
   calls this a "bit-stream cast", and 6.24.3 makes unequal fixed sizes an error when a type is
   unpacked.
+- A stream may be the target of `force`, `release` and procedural `assign` and `deassign` where every
+  operand is a whole singular variable, which could be a target by itself. A select, an array and a
+  class handle are errors. The syntax of 10.6 takes any `variable_lvalue`, a stream included. Against
+  it, 10.6.1 and 10.6.2 name "a concatenation" and no stream.
+- `q <= {>>{x}}` and `{>>{q}} <= x` are legal for a queue that is not automatic. 10.4.2 bans
+  "elements of dynamically sized array variables", and the whole queue is none. Against it, 7.6
+  assigns an array "by assigning each element".
 - Streaming a base-class handle streams the whole object, derived members included, and unpack
   writes them. 11.4.14.1 streams "each data member of the referenced object", and 8.12 uses that
   term for the whole derived object. Against it, the first branch of 11.4.14.1 casts anything "of

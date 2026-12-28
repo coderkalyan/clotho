@@ -71,8 +71,6 @@ milestones its shapes fall in:
     `return x[0:1];` are refused.
   - [ ] **Array slice as a `ref` actual** (13.5.2) — no slice has an anchored place a pointer can
     name, so it is refused.
-  - [ ] **Streaming concatenation as an unpacked-aggregate actual** (11.4.14.3) — an lvalue on an
-    `output` / `inout` formal and an rvalue on an `input` formal are refused.
   - [ ] **Whole aggregate element of an associative array in a by-value context** (7.8) — as a
     subroutine argument or a raw rvalue; refused in the backend.
   - [ ] **Associative-array literal with an aggregate value element** (7.9.11) — refused; it
