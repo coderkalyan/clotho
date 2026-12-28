@@ -571,6 +571,10 @@ FetchContent_Declare(
   # split only a packed array, so an `int` or a packed struct was truncated in each
   # instance (28.3.6 goes by bit length). Not upstream.
   #
+  # slang-default-pattern-last-index: filling an array whose highest index is the largest
+  # `int` from the type or `default` keys of an assignment pattern overflowed slang's
+  # 32-bit loop variable, in the array itself and in one nested in it. Not upstream.
+  #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplySlangPatch.cmake"
