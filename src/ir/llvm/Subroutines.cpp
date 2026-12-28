@@ -67,13 +67,6 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
                                    actuals.size(),
                                    call.sig.formals.size()));
     }
-    // A container is written through its address, so what waits on it is woken at the return
-    // (LRM 9.4.3).
-    const auto container_written = [&](const Guarded& lv) {
-        if (lv.ref_wake_fn != nullptr || lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
-            call.written.emplace_back(lv, ServiceSnapshot{ .container = true });
-        }
-    };
     for (size_t k = 0; k < actuals.size(); ++k) {
         const Formal& formal = call.sig.formals[k];
         llvm::Value*& first  = call.argv[formal.first];
@@ -109,10 +102,8 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
             case Passing::Container: {
                 const Guarded lv = place(actuals[k], arg_access(formal.dir));
                 first            = container_ptr(lv, formal.type, HandleUse::Place);
-                if (formal.dir != ArgDir::In) {
-                    assert(lv.epoch_chain.empty() && "a container output actual is not inside a container's payload");
-                    container_written(lv);
-                }
+                assert((formal.dir == ArgDir::In || lv.epoch_chain.empty()) &&
+                       "a container output actual is a caller temp, not a place in a container's payload");
                 break;
             }
             case Passing::Ref: {
@@ -128,7 +119,11 @@ void BodyEmitter::pass_actuals(CallArgs& call, const std::string& callee, std::s
                     break;
                 }
                 if (is_handle_type(formal.type)) {
-                    container_written(lv);
+                    // A container is written through its address, so what waits on it is woken
+                    // at the return (LRM 9.4.3).
+                    if (lv.ref_wake_fn != nullptr || lv.chg != nullptr || lv.is_signal || lv.mut_sig_valid) {
+                        call.written.emplace_back(lv, ServiceSnapshot{ .container = true });
+                    }
                 } else {
                     call.written.emplace_back(lv, service_snapshot(lv));
                 }
@@ -727,6 +722,14 @@ void BodyEmitter::emit_copyin() {
             case Passing::Ref:
                 break;
             case Passing::Container:
+                // What an inout is passed is a temporary of the caller with no use until the
+                // copy-out, so its elements can move in, unless a `disable` of this subroutine
+                // skips the copy-out (LRM 9.6.2): the actual then gets what is left there.
+                if (formal.dir == ArgDir::Inout && cur_fn_->disable_target == kNoDisableTarget &&
+                    (!is_queue_type(formal.type) || queue_type_bound(formal.type) == 0)) {
+                    move_value(formal.type, frame_field(k), fn_->getArg(formal.first));
+                    break;
+                }
                 // A bounded formal truncates what the actual holds. No call site is in
                 // scope in a prologue, so the report points at the subroutine.
                 assign_value(formal.type,
@@ -768,8 +771,8 @@ void BodyEmitter::emit_copyout() {
             continue;
         }
         llvm::Value* const out = fn_->getArg(formal.first);
-        // The actual may be a class property or design state, which the caller
-        // cannot have remembered for a store that happens now.
+        // The caller's temporary may be design state, which the caller cannot have
+        // remembered for a store that happens now.
         const auto note = [&] {
             if (design_.queries_->reaches_class_handle(formal.type)) {
                 emit_gc_note_ref_store(out, nullptr, storage_.extent(formal.type).bytes);
@@ -808,13 +811,13 @@ void BodyEmitter::lower_ret_void() {
 }
 
 // Whether the string, container or aggregate of `value`, at `src`, can be moved into a
-// result of type `type`: nothing reads it once the body has returned, and it is of that
-// type, down to the bounds of its queues, so that the assignment cannot change it.
+// result of type `type`: nothing reads it once the body has returned, and the assignment
+// would leave all of it.
 bool BodyEmitter::dies_at_return(Index value, const llvm::Value* src, Ref type) const {
     // What a call, a pop or a string operator produced is in a temporary of the body's.
     for (const auto& [temp, held] : member_.temps) {
         if (temp == src) {
-            return held == type;
+            return assignment_keeps_value(type, held);
         }
     }
     // Otherwise only a whole local dies with the body. A string's value is a load of the
@@ -827,7 +830,7 @@ bool BodyEmitter::dies_at_return(Index value, const llvm::Value* src, Ref type) 
     // A ref formal is the caller's variable, and an output or inout formal is still to be
     // copied out.
     const bool copied_out = k < sig_->formals.size() && sig_->formals[k].copied_out();
-    return !frame_slots_[k].is_ref && !copied_out && cur_fn_->local_types[k] == type;
+    return !frame_slots_[k].is_ref && !copied_out && assignment_keeps_value(type, cur_fn_->local_types[k]);
 }
 
 // LRM 13.5.1. Deliver the result before copying out output and inout formals.

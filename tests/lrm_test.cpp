@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -241,13 +242,22 @@ Outcome judge(const fs::path& design, std::string_view child = {}) {
     return caught([&] { return judge_files(design, child); });
 }
 
+// The files of the suite in `dir`, sorted.
+std::vector<fs::path> files_in(const fs::path& dir) {
+    std::vector<fs::path> out;
+    for (const fs::directory_entry& file : fs::directory_iterator(dir)) {
+        out.push_back(file.path());
+    }
+    std::ranges::sort(out);
+    return out;
+}
+
 std::vector<fs::path> suite_files() {
     std::vector<fs::path> out;
     for (const fs::directory_entry& suite : fs::directory_iterator(fs::path(CLOTHO_TEST_DIR) / "lrm")) {
         if (suite.is_directory()) {
-            for (const fs::directory_entry& file : fs::directory_iterator(suite)) {
-                out.push_back(file.path());
-            }
+            const std::vector<fs::path> files = files_in(suite);
+            out.insert(out.end(), files.begin(), files.end());
         }
     }
     std::ranges::sort(out);
@@ -306,15 +316,27 @@ void check_design(const fs::path& design) {
     CHECK_MESSAGE(problem.empty(), problem);
 }
 
-TEST_CASE("lrm: every design prints or is rejected as the LRM says") {
-    if (const char* only = std::getenv("CLOTHO_LRM_DESIGN"); only != nullptr && *only != '\0') {
-        check_design(only);
-        return;
+// The designs to judge: the design or the suite directory CLOTHO_LRM_DESIGN names, or
+// every design when it is unset or empty.
+std::vector<fs::path> selected_designs() {
+    const char* const only = std::getenv("CLOTHO_LRM_DESIGN");
+    if (only != nullptr && *only != '\0' && !fs::is_directory(only)) {
+        return { only };
     }
-    for (const fs::path& file : suite_files()) {
-        if (file.extension() == ".sv") {
-            check_design(file);
-        }
+    std::vector<fs::path> files = only != nullptr && *only != '\0' ? files_in(only) : suite_files();
+    std::erase_if(files, [](const fs::path& file) { return file.extension() != ".sv"; });
+    return files;
+}
+
+TEST_CASE("lrm: every design prints or is rejected as the LRM says") {
+    const std::vector<fs::path> designs = selected_designs();
+    REQUIRE(!designs.empty());
+    for (const fs::path& design : designs) {
+        // doctest does not print the INFO of a test case that crashes, so the last of
+        // these lines says which design did.
+        std::puts(design.string().c_str());
+        std::fflush(stdout);
+        check_design(design);
     }
 }
 

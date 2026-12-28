@@ -96,6 +96,9 @@ OPCODE(ContainerDelete,       "container_delete",         Unary,       fx::none,
 // Assignment of a whole container. A queue and a dynamic array can be assigned to each other
 // (LRM 7.5.1, 7.10.2).
 OPCODE(ContainerCopy,         "container_copy",           Binary,      fx::none,    ty::none)
+// container_copy from a temporary with no further use, whose elements may move instead: it is
+// then left empty.
+OPCODE(ContainerMove,         "container_move",           Binary,      fx::none,    ty::none)
 // The ordering methods (LRM 7.12.2), of a queue or dynamic array only. A shuffle draws from the
 // calling thread's RNG, so like Urandom it blocks thunk elision. That covers a body that draws
 // itself; a process that reaches a draw through a call is excluded by the backend

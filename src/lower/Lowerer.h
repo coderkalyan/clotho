@@ -5598,7 +5598,8 @@ private:
                            const slang::ast::Type& type,
                            hir::Builder&           b,
                            ir::SourceLoc           l,
-                           WriteWhen               when = {});
+                           WriteWhen               when     = {},
+                           bool                    last_use = false);
 
     void write_pattern_from(const AssignTarget::Concat& pattern,
                             ir::Place                   from,
@@ -7277,7 +7278,7 @@ private:
 
     void emit_call_copyouts(const std::vector<CopyOutArg>& outs, hir::Builder& b, ir::SourceLoc l);
 
-    bool place_in_container_payload(const Expression& e);
+    ir::Ref without_bound(ir::Ref type);
 
     bool passes_own_storage(std::span<const FormalArgumentSymbol* const> formals,
                             std::span<const Expression* const>           actuals,
