@@ -192,15 +192,21 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   makes a size random. A query (`$size`, `$high`, `$right`, `$bits`) reads the size the call
   has, so a constraint with one waits for that size as a constraint that reads an element does,
   and `$` in the index of a queue is its last element (7.10.4). Before it translates any
-  constraint, lowering finds which arrays each one reads, which sizes it uses and under which
-  guards. Each constraint of the model is then a block of its own, and the model carries a table
-  of those findings (`rt_crv_use`, `rt_crv_guard`). Each member under an `->` or `if` is an
-  implication of its own (18.5.6); where members wait for different sizes that some constraint
-  chooses, the constraint is translated once for each set of such arrays, with the other members
-  left true. A constraint whose members are alike stays whole, since the solver handles the arms
-  of one long `if`-`else` chain far better than a constraint for each. A solve first asks libcrv
-  what each guard, predicate and constraint is from the values the call gave, without solving: a
-  size whose every use state decides, or is in a block that is off, keeps its value (18.5.12).
+  constraint, lowering finds which arrays each one reads and which sizes it uses, to know which
+  sizes can wait for which. Each constraint of the model is then a block of its own. Each member
+  under an `->` or `if` is an implication of its own (18.5.6); where members wait for different
+  sizes that some constraint chooses, the constraint is translated once for each set of such
+  arrays, with the other members left true. A constraint whose members are alike stays whole,
+  since the solver handles the arms of one long `if`-`else` chain far better than a constraint
+  for each. The generated code says what each variable has to do with the arrays (`rt_crv_dep`):
+  it is a size, an element, a value that reads a count, or the marker of a loop. A solve walks
+  each constraint in force from its root through what the values of the call leave random
+  (`Solver::reach`, 18.5.12), twice. What a constraint reads is what a solve would evaluate,
+  errors and all. The sizes it uses are those that can change it, so the second walk also takes
+  what is the same whatever the random values are as decided: a size behind a false guard, a
+  false term, an arm that is not taken or in a constraint that is true keeps its value. The walk
+  takes the sizes to be chosen as random, and is repeated while one it took for that turns out
+  unused.
   The solve leaves out every block that reads an array whose size it still has to choose, and
   keeps a size only when all blocks that use it take part and it shares none with a size that
   waits. A loop over an array whose size is still to be chosen does not run, since all it reads
@@ -251,7 +257,7 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
 - `RandQuery` and `RandCtl` are the steps of a session and of a solve
   (`RandOp`). `CrvPart` carries a `CrvModelInfo` record: the libcrv bytes of a
   model, the class name, the number of variables, the source extent and block
-  name of each constraint, and the tables of sizes above. The function that begins a session
+  name of each constraint, and, where its solves choose sizes, the names of the properties. The function that begins a session
   ends it in its epilogue, whichever way it is left.
 
 ## `std::randomize`
