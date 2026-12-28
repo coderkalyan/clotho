@@ -978,9 +978,7 @@ ir::Place Lowerer::materialize_queue_rvalue(const Expression& expr, hir::Builder
     // slang types the expression with a bounded target's type: the consumer that stores
     // it applies its own bound, once, and reports an overflow once with the full count
     // (docs/LRM_NOTES.md, note 6).
-    ir::Type temp_ty = std::get<ir::Type>(module_.pool.get(lower_type(*expr.type)));
-    temp_ty.left     = 0;
-    const ir::Ref   qty = module_.pool.put(ir::Item{ temp_ty });
+    const ir::Ref   qty = without_bound(lower_type(*expr.type));
     const ir::Place tmp = make_arg_temp(qty, b, l);
     b.container_delete(tmp, l);
     append_queue_pieces(tmp, e, qty, b, l);
@@ -1726,7 +1724,7 @@ ir::Index Lowerer::stream_to_string(std::span<const StreamChunk> chunks, hir::Bu
                 if (!c.elem_is_str) {
                     check_stream_byte_multiple(c.width);
                 }
-                emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
+                emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem, ir::Index) {
                     const ir::Index v = b.load(elem, l);
                     if (c.elem_is_str) {
                         append_str(v);
@@ -1766,7 +1764,7 @@ ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
             const ir::Place acc_lv   = acc.lv(b, l);
             const ir::Index acc_init = b.constant(module_.pool.put_int(i32, 0), l);
             b.assign(acc_lv, acc_init, l);
-            emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
+            emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem, ir::Index) {
                 const ir::Index len =
                   granules_of_chars(b.convert(b.unary(T::StrLen, b.load(elem, l), l), i32, true, l));
                 const ir::Place slot = acc.lv(b, l);

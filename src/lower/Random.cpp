@@ -175,15 +175,34 @@ Lowerer::RandPlaces Lowerer::rand_places(const RandProp&  p,
                        .mode    = static_mode(*p.sym, b, l) };
 }
 
+// The element type of a dynamic array or queue, or null.
+static const slang::ast::Type* resizable_element(const slang::ast::Type& ct) {
+    if (const auto* dynamic = ct.as_if<slang::ast::DynamicArrayType>()) {
+        return &dynamic->elementType.getCanonicalType();
+    }
+    const auto* queue = ct.as_if<slang::ast::QueueType>();
+    return queue != nullptr ? &queue->elementType.getCanonicalType() : nullptr;
+}
+
 // Why step 1 cannot draw a value for a `rand` property of this type, or null
 // when it can. Every named shape is legal SystemVerilog and a TODO, not a
 // limitation: `rand real` (LRM 1800-2023 18.3) has no uniform distribution over
-// its range to draw from; a rand dynamic array / queue / associative array /
-// unpacked struct (LRM 18.4) needs an element walk the fixed-array case does
-// statically. Both callers (a class property, `std::randomize`) refuse at
-// compile time.
+// its range to draw from; an associative array and an unpacked struct need an element
+// walk that is not written, and so does an array nested with a dynamic array or queue
+// (LRM 18.4). A dynamic array or queue is drawn element by element, and its size is kept
+// (LRM 18.4, no size constraint). Both callers (a class property, `std::randomize`)
+// refuse at compile time.
 const char* Lowerer::rand_type_unsupported(const slang::ast::Type& ty) {
-    const slang::ast::Type* ct = rand_shape(ty).leaf;
+    const RandShape shape = rand_shape(ty);
+    if (shape.dims.size() > 1) {
+        if (shape.dynamic()) {
+            return "an array inside a dynamic array or queue is not supported";
+        }
+        if (std::ranges::any_of(shape.dims, [](const RandShape::Dim& d) { return !d.range; })) {
+            return "a dynamic array or queue inside another array is not supported";
+        }
+    }
+    const slang::ast::Type* ct = shape.leaf;
     if (ct->isIntegral() || ct->isClass()) {
         return nullptr;
     }
@@ -2162,22 +2181,20 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                     continue;
                 }
                 if_followed(p, random, [&](ir::Place value, const slang::ast::Type& ty) {
-                    uint64_t element = 0;
                     for_each_rand_element(
                       value,
                       ty,
-                      [&](ir::Place elem, const slang::ast::Type&) {
+                      [&](ir::Place elem, ir::Index element, const slang::ast::Type&) {
                           const ir::Index handle = b.load(elem, l);
                           when(is_nonzero(handle), [&] {
                               const std::array<ir::Operand, 4> args{
                                   session(),
                                   handle,
                                   b.constant(module_.pool.put_int(i32, rand_key(p.ordinal, !p.fields)), l),
-                                  word(element)
+                                  element
                               };
                               b.rand_ctl(ir::RandOp::Link, args, l);
                           });
-                          ++element;
                       },
                       b,
                       l);
@@ -2199,11 +2216,12 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
                 }
                 when(b.binary(hir::Inst::Tag::Eq, asked, key(p), l), [&] {
                     if_followed(p, random, [&](ir::Place value, const slang::ast::Type& ty) {
-                        const RandShape shape = rand_shape(ty);
-                        const ir::Place elem =
-                          shape.dims.empty() ? value : rand_element(value, shape, ask(ir::RandOp::Index), b, l);
-                        const std::array<ir::Operand, 2> args{ session(), b.load(elem, l) };
-                        b.rand_ctl(ir::RandOp::Answer, args, l);
+                        const auto answer = [&](ir::Place elem) {
+                            const std::array<ir::Operand, 2> args{ session(), b.load(elem, l) };
+                            b.rand_ctl(ir::RandOp::Answer, args, l);
+                        };
+                        // Nothing is answered for an element that a hook has removed: the path breaks.
+                        emit_rand_element_if(value, rand_shape(ty), ask(ir::RandOp::Index), answer, b, l);
                     });
                     one_result();
                 });
@@ -2252,41 +2270,20 @@ void Lowerer::build_randomize_body(const slang::ast::ClassType& clt, ir::Ref cla
     // A variable that a constraint names takes, element by element, the value of the solve
     // where that had the element, and else is drawn like any other (LRM 18.4).
     const auto assign_named = [&](const RandProp& p) {
-        const ir::Place value = rand_places(p, rd, *block, class_ref, b, l).value;
-        const RandShape shape = rand_shape(p.sym->getType());
-        const ir::Ref   type  = lower_type(*shape.leaf);
-        const RandDraw  draw  = [&] { return b.obj_random(rng(), l); };
-        const auto      one   = [&](ir::Place element, ir::Index number) {
+        const RandDraw draw = [&] { return b.obj_random(rng(), l); };
+        const auto     one  = [&](ir::Place element, ir::Index number, const slang::ast::Type& type) {
             const TempCell                   cell = make_temp_cell(u64, "crv_value");
             const std::array<ir::Operand, 5> args{ session(), self, key(p), number, cell.lv(b, l) };
             const ir::Index                  found = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
             b.open_region();
-            b.assign(element, b.convert(b.load(cell.lv(b, l), l), type, false, l), l);
+            b.assign(element, b.convert(b.load(cell.lv(b, l), l), lower_type(type), false, l), l);
             const ir::ExtraSlice solved = b.close_region();
             b.open_region();
-            emit_rand_value(element, *shape.leaf, draw, b, l);
+            emit_rand_value(element, type, draw, b, l);
             const ir::ExtraSlice drawn = b.close_region();
             b.cond(is_nonzero(found), solved, drawn, l);
         };
-        if (shape.dims.empty()) {
-            one(value, word(0));
-            return;
-        }
-        // A loop, so that the code does not grow with the number of elements. It draws in
-        // the order of for_each_rand_element.
-        const TempCell next = make_temp_cell(u64, "crv_element");
-        const auto     k    = [&] { return b.load(next.lv(b, l), l); };
-        b.assign(next.lv(b, l), word(0), l);
-        b.open_region();
-        const ir::Index      more = b.binary(hir::Inst::Tag::ULt, k(), word(shape.count), l);
-        const ir::ExtraSlice cond = b.close_region();
-        b.open_region();
-        one(rand_element(value, shape, k(), b, l), k());
-        const ir::ExtraSlice body = b.close_region();
-        b.open_region();
-        b.assign(next.lv(b, l), b.binary(hir::Inst::Tag::Add, k(), word(1), l), l);
-        const ir::ExtraSlice step = b.close_region();
-        b.loop(cond, more, body, step, /*bottom_test=*/false, l);
+        for_each_rand_element(rand_places(p, rd, *block, class_ref, b, l).value, p.sym->getType(), one, b, l);
     };
 
     // Assign: the values of the active variables, from the solve or drawn.
@@ -2368,43 +2365,39 @@ void Lowerer::emit_rand_assign(const RandProp&  p,
     emit_rand_value(lv, ty, draw, b, l);
 }
 
-// The shape of a random variable of type `ty`.
+// The shape of a random variable of type `ty`: its dimensions, outermost first, and
+// the type of its elements.
 Lowerer::RandShape Lowerer::rand_shape(const slang::ast::Type& ty) {
     RandShape shape{ .leaf = &ty.getCanonicalType() };
-    while (const auto* arr = shape.leaf->as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
-        shape.dims.push_back({ .array = shape.leaf, .lower = arr->range.lower(), .width = arr->range.width() });
-        shape.count *= arr->range.width();
-        shape.leaf = &arr->elementType.getCanonicalType();
+    for (;;) {
+        if (const auto* arr = shape.leaf->as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
+            shape.dims.push_back({ .array = shape.leaf, .range = arr->range });
+            shape.leaf = &arr->elementType.getCanonicalType();
+        } else if (const slang::ast::Type* element = resizable_element(*shape.leaf)) {
+            shape.dims.push_back({ .array = shape.leaf });
+            shape.leaf = element;
+        } else {
+            return shape;
+        }
     }
-    return shape;
 }
 
-// Element `k` of `lv`, counted from each dimension's lowest index to its highest,
-// the last dimension fastest.
-ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, uint64_t k, hir::Builder& b, ir::SourceLoc l) {
-    uint64_t stride = shape.count;
-    for (const RandShape::Dim& d : shape.dims) {
-        stride /= d.width;
-        const int64_t at = d.lower + static_cast<int64_t>(k / stride);
-        k %= stride;
-        lv = b.elem_select(lv,
-                           b.constant(module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(at)), l),
-                           lower_type(*d.array),
-                           l);
-    }
-    return lv;
-}
-
-// The same for a `k` computed at run time.
+// Element `k` of `lv`, counted from each dimension's lowest index to its highest, the last dimension
+// fastest, as the draw walk counts them (emit_rand_walk). A dynamic array or queue is the only dimension,
+// and its element `k` is the one at index `k`. `k` must be below the number of elements.
 ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l) {
-    const ir::Ref u64    = make_int_type(64, false);
-    const auto    word   = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
-    uint64_t      stride = shape.count;
+    const ir::Ref u64  = make_int_type(64, false);
+    const auto    word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    if (shape.dynamic()) {
+        return b.elem_select(
+          lv, b.convert(k, make_int_type(32, false), false, l), lower_type(*shape.dims.front().array), l);
+    }
+    uint64_t stride = shape.fixed_count();
     for (const RandShape::Dim& d : shape.dims) {
-        stride /= d.width;
+        stride /= d.range->width();
         const ir::Index at = b.binary(hir::Inst::Tag::Add,
                                       b.binary(hir::Inst::Tag::UDiv, k, word(stride), l),
-                                      word(static_cast<uint64_t>(static_cast<int64_t>(d.lower))),
+                                      word(static_cast<uint64_t>(static_cast<int64_t>(d.range->lower()))),
                                       l);
         k                  = b.binary(hir::Inst::Tag::UMod, k, word(stride), l);
         lv = b.elem_select(lv, b.convert(at, make_int_type(32, false), false, l), lower_type(*d.array), l);
@@ -2412,19 +2405,67 @@ ir::Place Lowerer::rand_element(ir::Place lv, const RandShape& shape, ir::Index 
     return lv;
 }
 
-// Call `act` with the place and type of each element of `lv`, of type `ty`, in the
-// order rand_element counts them: of a fixed unpacked array, its elements; of any
-// other type, `lv` itself. The order is the draw order, which is reproducible (LRM
-// 18.14).
+void Lowerer::emit_rand_element_if(ir::Place        lv,
+                                   const RandShape& shape,
+                                   ir::Index        k,
+                                   RandLeafAction   act,
+                                   hir::Builder&    b,
+                                   ir::SourceLoc    l) {
+    const ir::Ref   u64   = make_int_type(64, false);
+    const ir::Index bound = shape.dynamic() ? b.convert(b.container_size(lv, l), u64, false, l)
+                                            : b.constant(module_.pool.put_int(u64, shape.fixed_count()), l);
+    const ir::Index cond  = b.binary(hir::Inst::Tag::ULt, k, bound, l);
+    b.open_region();
+    act(rand_element(lv, shape, k, b, l));
+    const ir::ExtraSlice then_region = b.close_region();
+    b.open_region();
+    const ir::ExtraSlice else_region = b.close_region();
+    b.cond(cond, then_region, else_region, l);
+}
+
+// Each leaf of the array `at` of type `ty`, in the order of the draw: every dimension from its
+// lowest index, the last dimension fastest (LRM 18.4), by emit_elem_loop, one level per dimension.
+// `leaf` runs on each element that is not an array, in its own loop body. A dynamic array or queue
+// has the elements it holds when its loop begins.
+void Lowerer::emit_rand_walk(ir::Place at, ir::Ref ty, RandLeafAction leaf, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
+    if (t.kind != ir::Type::Kind::UnpackedArray && t.kind != ir::Type::Kind::Queue &&
+        t.kind != ir::Type::Kind::DynArray) {
+        leaf(at);
+        return;
+    }
+    emit_elem_loop(
+      at, ty, b, l, [&](ir::Place elem, ir::Index) { emit_rand_walk(elem, t.element, leaf, b, l); }, ElemWalk::Lowest);
+}
+
+// Call `act` with the place of each element of `lv`, of type `ty`, its number and its type, in the
+// order of the draw (emit_rand_walk): the elements of an array, the last dimension fastest, and `lv`
+// itself, number 0, when `ty` is no array. The number counts the elements in that order and is what
+// a handle is linked by, so a walk and a lookup of an element agree on it (rand_element). The order
+// is reproducible (LRM 18.14).
 void Lowerer::for_each_rand_element(ir::Place               lv,
                                     const slang::ast::Type& ty,
                                     RandElementAction       act,
                                     hir::Builder&           b,
                                     ir::SourceLoc           l) {
     const RandShape shape = rand_shape(ty);
-    for (uint64_t k = 0; k < shape.count; ++k) {
-        act(rand_element(lv, shape, k, b, l), *shape.leaf);
+    const ir::Ref   u64   = make_int_type(64, false);
+    if (shape.dims.empty()) {
+        act(lv, b.constant(module_.pool.put_int(u64, 0), l), *shape.leaf);
+        return;
     }
+    const TempCell number = make_temp_cell(u64, "rand_element");
+    b.assign(number.lv(b, l), iconst(u64, 0, b, l), l);
+    emit_rand_walk(
+      lv,
+      lower_type(ty),
+      [&](ir::Place elem) {
+          act(elem, b.load(number.lv(b, l), l), *shape.leaf);
+          b.assign(
+            number.lv(b, l), b.binary(hir::Inst::Tag::Add, b.load(number.lv(b, l), l), iconst(u64, 1, b, l), l), l);
+      },
+      b,
+      l);
 }
 
 // Draw into the lvalue `lv` of type `ty`, element by element. `ty` holds no class
@@ -2434,7 +2475,7 @@ void Lowerer::emit_rand_value(ir::Place               lv,
                               const RandDraw&         draw,
                               hir::Builder&           b,
                               ir::SourceLoc           l) {
-    const auto draw_element = [&](ir::Place elem, const slang::ast::Type& et) {
+    const auto draw_element = [&](ir::Place elem, ir::Index, const slang::ast::Type& et) {
         if (const std::optional<ir::Index> value = draw_rand_value(et, draw, b, l)) {
             b.assign(elem, *value, l);
         }
@@ -2675,7 +2716,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
     const std::function<ir::Index()> drawer = draw;
     const auto assign = [&](const Expression& target, const AssignTarget& bound) {
         const slang::ast::Type& ty = target.type->getCanonicalType();
-        if (ty.isUnpackedArray()) {
+        if (!rand_shape(ty).dims.empty()) {
             emit_rand_value(std::get<ir::Place>(bound.storage), ty, drawer, b, loc(target));
         } else if (const std::optional<ir::Index> value = draw_rand_value(ty, drawer, b, loc(target))) {
             write_target(bound, *value, b, loc(target));
@@ -2690,7 +2731,7 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
     // after hooks have moved it.
     struct Roots {
         std::variant<ir::Index, ir::Place> handle; // a single one, or an array of them
-        RandShape                          shape;
+        const slang::ast::Type*            type;   // of the array, for its elements
     };
     std::vector<Roots>                                      roots;
     std::vector<std::pair<const Expression*, AssignTarget>> values;
@@ -2702,17 +2743,16 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
         if (const char* why = rand_type_unsupported(ty); why != nullptr) {
             unsupported(E(220), why);
         }
-        RandShape shape = rand_shape(ty);
+        const RandShape shape = rand_shape(ty);
         if (!shape.leaf->isClass()) {
             values.emplace_back(&target, bind_place(target, b));
             continue;
         }
         any_ref = lower_type(*shape.leaf);
         if (shape.dims.empty()) {
-            roots.push_back({ .handle = lower_expr(target, b), .shape = std::move(shape) });
+            roots.push_back({ .handle = lower_expr(target, b), .type = &ty });
         } else {
-            roots.push_back(
-              { .handle = std::get<ir::Place>(bind_place(target, b).storage), .shape = std::move(shape) });
+            roots.push_back({ .handle = std::get<ir::Place>(bind_place(target, b).storage), .type = &ty });
         }
     }
     if (roots.empty()) {
@@ -2732,22 +2772,12 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
             add(*object);
             continue;
         }
-        const ir::Place array = std::get<ir::Place>(given.handle);
-        const TempCell  at    = make_temp_cell(u64, "rand_root");
-        const ir::Place k     = at.lv(b, l);
-        b.assign(k, iconst(u64, 0, b, l), l);
-        b.open_region();
-        const ir::Index more =
-          b.binary(hir::Inst::Tag::ULt, b.load(at.lv(b, l), l), iconst(u64, given.shape.count, b, l), l);
-        const ir::ExtraSlice cond = b.close_region();
-        b.open_region();
-        add(b.load(rand_element(array, given.shape, b.load(at.lv(b, l), l), b, l), l));
-        const ir::ExtraSlice body = b.close_region();
-        b.open_region();
-        const ir::Place next = at.lv(b, l);
-        b.assign(next, b.binary(hir::Inst::Tag::Add, b.load(at.lv(b, l), l), iconst(u64, 1, b, l), l), l);
-        const ir::ExtraSlice step = b.close_region();
-        b.loop(cond, more, body, step, /*bottom_test=*/false, l);
+        for_each_rand_element(
+          std::get<ir::Place>(given.handle),
+          *given.type,
+          [&](ir::Place elem, ir::Index, const slang::ast::Type&) { add(b.load(elem, l)); },
+          b,
+          l);
     }
     // A static variable that is an argument is assigned by this call, not again as a
     // variable of one of its objects. An element of a static array is assigned as the
@@ -2809,6 +2839,13 @@ ir::Index Lowerer::lower_rand_mode_call(const CallExpression& call, hir::Builder
     if (args.size() == 1 && !target.type->isSingular()) {
         cur_range_ = call.sourceRange;
         illegal(E(224), "rand_mode() query only accepts singular variables (LRM 18.8)");
+    }
+    // The mode of a whole property only: an element or a select of one would switch the whole
+    // property, since rand_mode is one bit per property. Refused here, whatever the target's
+    // object and whatever the array (LRM 18.8 allows the element).
+    if (target.kind != ExpressionKind::NamedValue && target.kind != ExpressionKind::MemberAccess) {
+        cur_range_ = call.sourceRange;
+        unsupported(E(225), "rand_mode is supported on a whole rand property only");
     }
     const slang::ast::Symbol* sym    = target.getSymbolReference();
     const auto*               prop   = sym != nullptr ? sym->as_if<slang::ast::ClassPropertySymbol>() : nullptr;

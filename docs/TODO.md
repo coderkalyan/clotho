@@ -354,13 +354,13 @@ milestones its shapes fall in:
   - [ ] **Constraint blocks** — `unique`, `dist`, `soft`, `disable soft`,
     `solve … before`, `**`, `inside` over an array, tolerance ranges and function calls.
   - [ ] **Random variables in constraints** — array reductions, random indexes, whole `rand`
-    arrays, `randc` and `static rand` variables, variables wider than 64 bits, and reads of a
-    `rand` variable through a handle.
+    arrays, `rand` dynamic arrays and queues, `randc` and `static rand` variables, variables
+    wider than 64 bits, and reads of a `rand` variable through a handle.
   - [ ] **Inline constraints** — `randomize() with { … }`, on an object and on
     `std::randomize`.
   - [ ] **`constraint_mode()`** — enabling and disabling constraint blocks.
-  - [ ] **`rand` dynamic arrays, queues, associative arrays and unpacked structs** — not
-    accepted as random variables.
+  - [ ] **`rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or
+    queue** (`int d[][4]`, `int d[2][]`) — not accepted as random variables.
   - [ ] **`rand real`** — a real-typed random variable.
   - [ ] **`randomize(x)` naming a non-`rand` property** — in-line random variable control over
     a state variable.

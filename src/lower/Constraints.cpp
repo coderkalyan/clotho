@@ -728,8 +728,8 @@ private:
         }
     }
 
-    // The random variables of `prop`, which `e` names, may be in a model: not randc and not
-    // static.
+    // The random variables of `prop`, which `e` names, may be in a model: not randc, not
+    // static, and not of a dynamic array or queue.
     void check_random_property(uint32_t prop, const Expression& e) {
         const Lowerer::RandProp& p = props_[prop];
         if (p.cyclic) {
@@ -737,6 +737,17 @@ private:
         }
         if (!p.fields) {
             refuse(E(411), e, "a static rand variable in a constraint is not supported");
+        }
+        check_resizable(*p.sym, e);
+    }
+
+    // Refuses `symbol`, which `e` names, if it is a rand dynamic array or queue, of whatever
+    // elements: its size is random (LRM 18.4), and nothing solves for it or for its elements.
+    void check_resizable(const slang::ast::Symbol& symbol, const Expression& e) {
+        const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
+        if (prop != nullptr && prop->randMode != slang::ast::RandMode::None &&
+            Lowerer::rand_shape(prop->getType()).dynamic()) {
+            refuse(E(412), e, "a rand dynamic array or queue in a constraint is not supported");
         }
     }
 
@@ -876,9 +887,14 @@ private:
               const std::string_view name  = n.getSubroutineName();
               const bool             cast  = n.isSystemCall() && (name == "$signed" || name == "$unsigned");
               const bool count = n.isSystemCall() && (name == "$countones" || name == "$onehot" || name == "$onehot0");
-              const bool state = n.isSystemCall() && !reads_random(n) &&
-                                 (Lowerer::is_pure_bitvec_sysfn(name) || name == "$clog2" || name == "size");
+              const bool             size  = n.isSystemCall() && name == "size";
+              const bool             state = n.isSystemCall() && !reads_random(n) &&
+                                             (Lowerer::is_pure_bitvec_sysfn(name) || name == "$clog2" || size);
               if (!cast && !count && !state) {
+                  // The size of a random array is refused for what its name is, as a read of it is.
+                  if (size) {
+                      v.visitDefault(n);
+                  }
                   refuse(E(407), n, "a function call in a constraint is not supported");
               }
               v.visitDefault(n);
@@ -1705,7 +1721,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         where(runs, [&] {
             b.assign(count.lv(b, l), word(0), l);
             // With no loop variable no dimension is iterated, and the body holds once (LRM
-            // 18.5.7.1, LRM_NOTES 269).
+            // 18.5.7.1, LRM_NOTES 270).
             if (std::ranges::none_of(over.dims, [](const auto& d) { return d.loopVar != nullptr; })) {
                 over.body(b);
             } else {

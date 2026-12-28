@@ -53,18 +53,18 @@ way out of the body releases the last one.
 
 ## Passing containers to subroutines
 
-A container argument is a deep copy: the callee copies an `input` or `inout`
-actual into its frame, and at return moves an `output` or `inout` back, which
-hands over its buffer without copying the elements, spare capacity included. Three
-kinds of actual go through a temporary of the formal's type instead, assigned
-before and after the call:
+A container argument is a deep copy. An `input` is copied into the callee's
+frame. An `output` or `inout` passes a temporary in the caller, of the formal's
+type but with no bound on a queue, and the caller assigns the temporary to the
+actual after the call, like an argument of any other type. The write is then an
+ordinary store, made to whatever the actual names at the return, with the usual
+change notification.
 
-- a bounded queue (`q[$:N]`), because the callee does not know the bound;
-- a dynamic array passed to a queue formal or the reverse, because the two
-  handles differ;
-- for `output` and `inout`, a place inside another container: a task can block,
-  and the outer container can move the place while it does. Assigning back after
-  the call makes the write an ordinary store, with the usual change notification.
+Each step moves the container rather than copying it where nothing reads the
+source again: an `inout` from the temporary into the frame, the formal back to
+the temporary at return, and the temporary to the actual. A step copies instead
+where a queue bound could cut elements off, which for a `ref` destination is
+known only to the run. A moved container keeps its spare capacity.
 
 ## Associative-array keys
 
