@@ -2856,7 +2856,9 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
 // The `on_off` argument of rand_mode as a 64-bit 1 or 0. The formal is a `bit`
 // (LRM 18.8), so the actual is truncated to it first.
 ir::Index Lowerer::rand_mode_on(const Expression& on_off, hir::Builder& b, ir::SourceLoc l) {
-    const ir::Index on = b.convert(lower_expr(on_off, b), make_int_type(1, false), false, l);
+    // The argument is assigned to the bit formal (LRM 18.8, 18.9), so a real value converts as any
+    // assignment of one does.
+    const ir::Index on = coerce(lower_expr(on_off, b), *on_off.type, make_int_type(1, false), b, l, false);
     return b.convert(on, make_int_type(64, false), false, l);
 }
 
