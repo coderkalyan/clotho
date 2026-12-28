@@ -2892,8 +2892,12 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         if (call != nullptr) {
             call->describe();
         }
-        for (const ConstraintBuilder::Loop& loop : model.loops) {
-            refusable(loop.from->block, [&] { run(loop, cells, flag_of); });
+        {
+            // A loop reads how many elements its array has, and names it as its block does.
+            const Restore<ConstraintScope*> scope(constraint_scope_, call != nullptr ? &model : constraint_scope_);
+            for (const ConstraintBuilder::Loop& loop : model.loops) {
+                refusable(loop.from->block, [&] { run(loop, cells, flag_of); });
+            }
         }
         const auto run_solve = [&] {
             const ir::Place rng = b.member_select(b.handle_deref(self, class_ref, l), rd.rng_field, class_ref, l);
