@@ -1286,6 +1286,7 @@ struct rt_crv_model {
     const struct rt_crv_constraint*  constraints; // one per constraint of the model
     uint32_t                         constraint_count;
     uint32_t                         variable_count;
+    uint32_t                         block_count; // constraint blocks: one enable flag each
 };
 
 // One solve: rt_crv_begin; then the parts, each the values of its variables followed by
@@ -1296,6 +1297,10 @@ struct rt_crv_model {
 // rt_crv_ref: `object`, `key` and `element` identify the random variable, a scalar being
 // element 0; the variables that name one share it. The first one says whether it is chosen
 // (`active`) or has `value`.
+//
+// rt_crv_block: the enable flags of the blocks of the part described next, 64 to a word, with
+// bit k of word `word` for block word*64+k, the flag set when the block is in force. A block
+// without a flag is in force. Each part is given its flags by the calls before its rt_crv_part.
 //
 // rt_crv_part: `iteration` counts the parts of the current run of its `foreach`, for reports.
 //
@@ -1308,6 +1313,7 @@ struct rt_crv_model {
 // variable, else 0.
 void     rt_crv_begin(void);
 void     rt_crv_put(uint32_t variable, uint64_t value);
+void     rt_crv_block(uint32_t word, uint64_t bits);
 void rt_crv_ref(uint32_t variable, uint64_t object, uint32_t key, uint64_t element, uint32_t active, uint64_t value);
 void     rt_crv_part(const struct rt_crv_model* model, uint64_t iteration);
 uint64_t rt_crv_holds(const struct rt_crv_model* model);

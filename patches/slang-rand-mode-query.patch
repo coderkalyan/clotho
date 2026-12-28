@@ -1,0 +1,25 @@
+diff --git a/source/ast/builtins/NonConstFuncs.cpp b/source/ast/builtins/NonConstFuncs.cpp
+index e993d7cb9..1043f5319 100644
+--- a/source/ast/builtins/NonConstFuncs.cpp
++++ b/source/ast/builtins/NonConstFuncs.cpp
+@@ -208,15 +212,16 @@ public:
+     const Type& checkArguments(const ASTContext& context, const Args& args, SourceRange range,
+                                const Expression*) const final {
+         // The number of arguments required is 1 if called as a task
+-        // and 0 if called as a function.
++        // and 0 if called as a function. A void cast binds its call as a top-level
++        // statement too, so a call with no value argument is the query.
+         auto& comp = context.getCompilation();
+-        size_t numArgs = context.flags.has(ASTFlags::TopLevelStatement) ? 1 : 0;
++        size_t numArgs = context.flags.has(ASTFlags::TopLevelStatement) && args.size() > 1 ? 1 : 0;
+         if (!checkArgCount(context, true, args, range, numArgs, numArgs))
+             return comp.getErrorType();
+ 
+         if (numArgs) {
+-            // First argument is integral.
+-            if (!args[1]->type->isIntegral())
++            // First argument is numeric: a real value is converted to the bit formal (LRM 18.9).
++            if (!args[1]->type->isNumeric())
+                 return badArg(context, *args[1]);
+         }
+ 

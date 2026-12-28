@@ -1837,8 +1837,8 @@ ir::FunctionId Lowerer::build_deferred_body(std::span<const Expression* const> a
                                             ir::SourceLoc                      l,
                                             bool                               fd_arg,
                                             bool                               monitor) {
-    // `$strobe` and `$monitor` watch what their arguments read, so the sensitivity walk's
-    // refusals are theirs too.
+    // `$strobe` and `$monitor` take the reads of their arguments only to be sensitive to them; the
+    // walk's refusals of sensitivity are not theirs, since a monitor prints on any change of an argument.
     std::vector<ir::WaitEvent> unused;
     for (const Expression* arg : args) {
         collect_expr_reads(*arg, unused);

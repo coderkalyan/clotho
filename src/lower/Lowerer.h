@@ -252,6 +252,17 @@ const slang::ast::SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& 
 // callee goes through here.
 const slang::ast::SubroutineSymbol& called_subroutine(const slang::ast::CallExpression& call);
 
+// The scoped name a call is made through, as written: `a.f`, `super.f`, `A::f`. The parentheses of
+// the call are optional without arguments (LRM 13.5.5), so the call's syntax is the name itself or an
+// invocation of it, and may be wrapped in parentheses. Null when the call is not made through one.
+const slang::syntax::ScopedNameSyntax* callee_scoped_name(const slang::ast::CallExpression& call);
+
+// Whether a call uses the object of the enclosing method (`this`, LRM 8.8): the one test every scan
+// that decides whether a body needs `this` goes through. Also true for a bare built-in randomization
+// method (`randomize()`, `rand_mode(0)`, `constraint_mode(0)`), and for `constraint_mode` naming a
+// block with no receiver (LRM 18.9).
+bool uses_implicit_object(const slang::ast::CallExpression& call);
+
 const slang::ast::ClassPropertySymbol* instance_class_prop(const Expression& e);
 
 // Whether `nv` is a default argument value's read of an earlier formal (note 264). It stands
@@ -556,6 +567,9 @@ struct CalleeReads {
     // The expression calls a method on an object, at its top or in a callee. Such an
     // expression cannot be evaluated outside the process that waits on it.
     bool method_call = false;
+    // The constraint_mode() calls at its top or in a callee. Its mode is not a change
+    // event, so a process sensitive to one is refused (refuse_mode_read).
+    std::vector<const CallExpression*> mode_calls;
 };
 
 struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGood> {
@@ -582,6 +596,18 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
 };
 
 CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides);
+
+// Whether `call` reads a constraint block's mode (LRM 18.9): a query of a named block. slang binds
+// constraint_mode as a built-in method or as a system call. The set form reads no mode, and rand_mode
+// is not included (see refuse_mode_read).
+bool reads_constraint_mode(const CallExpression& call);
+
+// The first constraint_mode() call that a process sensitive to `e` (or to `s`) reads: the calls
+// `e` makes, and with `callees` set, the calls in the bodies of the functions they reach
+// (always_comb, 9.2.2.2.1; wait and @, 9.4.2). An `always @*` is sensitive to a function's
+// arguments only (9.4.2.2), so it is walked without `callees`. Null when there is none.
+const CallExpression* first_mode_read(const Expression& e, const MethodOverrides* callees);
+const CallExpression* first_mode_read(const Statement& s, const MethodOverrides* callees);
 
 // Whether an event expression reads state that no wait source of its own covers, so that a
 // process has to wait on it by sampling it (Lowerer::lower_sampled_event_wait): a class
@@ -681,6 +707,8 @@ struct RngClasses {
     ankerl::unordered_dense::set<const ClassType*> marked;
     // Some class of the design declares a constraint block.
     bool constraints = false;
+    // Some call of the design is constraint_mode (LRM 18.9).
+    bool constraint_modes = false;
 };
 
 struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::AllGood> {
@@ -2031,14 +2059,27 @@ private:
     // table of its whole inheritance chain. `present` is false for a class that
     // declares no rand property anywhere in its chain -- such a class carries no
     // block at all and its synthesized bodies are the trivial ones.
+    // The bits of one object's body words that hold a mode: one per ordinal, set for an ordinal that is
+    // off, so that zeroed storage starts on (rand_mode, LRM 18.8; constraint_mode, LRM 18.9). Only
+    // object_mode and clear_mode_words know the layout.
+    struct ModeWords {
+        uint32_t field = 0; // the body field of the words
+        uint32_t count = 0; // how many words; 0 when the class keeps none
+    };
+    // A constraint block of a class's chain, in chain order (constraint_blocks). A block's ordinal is its
+    // position in the chain, which the blocks of a derived class keep (LRM 18.5.2). A static block has no
+    // ordinal: its mode is one signal for all objects (LRM 18.5.10).
+    struct RandBlock {
+        const slang::ast::ConstraintBlockSymbol* symbol = nullptr;
+        std::optional<uint32_t>                  ordinal;
+    };
     struct ClassRand {
-        bool                  present    = false;
-        uint32_t              rng_field  = 0;
-        uint32_t              mode_field = 0;
-        uint32_t              mode_words = 0;
-        std::vector<RandProp> props;
-        // The constraint blocks of the chain (constraint_blocks).
-        std::vector<const slang::ast::ConstraintBlockSymbol*> blocks;
+        bool                   present   = false;
+        uint32_t               rng_field = 0;
+        ModeWords              vars; // the rand_mode bits of the object's variables
+        std::vector<RandProp>  props;
+        std::vector<RandBlock> blocks;      // the constraint blocks of the chain
+        ModeWords              block_modes; // the constraint_mode bits, when the design has constraint_mode calls
     };
     // A solve of a class's constraints as emitted: whether it succeeded, and for each of
     // ClassRand::props, whether a constraint names it.
@@ -2047,6 +2088,8 @@ private:
         std::vector<bool> named;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
+    // The signal of each static constraint block's mode (static_constraint_state).
+    ankerl::unordered_dense::map<const slang::ast::ConstraintBlockSymbol*, ir::Signal> constraint_off_;
     // Calls `emit` with the 2-state value of `v` in a region that runs where `v` has no x or z
     // bit (LRM 18.3, 18.5.12), or where the 64-bit flag `also` is not 0.
     void if_known(hir::Builder&                         b,
@@ -2104,13 +2147,44 @@ private:
 
     const char* static_rand_unsupported(const slang::ast::ClassPropertySymbol& prop);
 
-    ModeBit    object_mode(const ClassRand& rd,
-                           ir::Place        body,
-                           ir::Ref          class_ref,
-                           ir::Index        ordinal,
-                           hir::Builder&    b,
-                           ir::SourceLoc    l);
+    // The bit of the object's words for `ordinal`, a number known only when the call runs.
+    ModeBit object_mode(const ModeWords& words,
+                        ir::Place        body,
+                        ir::Ref          class_ref,
+                        ir::Index        ordinal,
+                        hir::Builder&    b,
+                        ir::SourceLoc    l);
+    // Sets every bit of the object's words to on, which is how a new object starts (LRM 18.8, 18.9).
+    void clear_mode_words(const ModeWords& words, ir::Place body, ir::Ref class_ref, hir::Builder& b, ir::SourceLoc l);
     ModeBit    static_mode(const slang::ast::ClassPropertySymbol& prop, hir::Builder& b, ir::SourceLoc l);
+    // The mode of block `block` of the class's chain (LRM 18.9), a static block's in its signal.
+    ModeBit constraint_mode_bit(const ClassRand& rd,
+                                size_t           block,
+                                ir::Place        body,
+                                ir::Ref          class_ref,
+                                hir::Builder&    b,
+                                ir::SourceLoc    l);
+    // The object's bit of the block at `position`, known only when the call runs; a static block has no
+    // bit in the object.
+    ModeBit    constraint_mode_at(const ClassRand& rd,
+                                  ir::Place        body,
+                                  ir::Ref          class_ref,
+                                  ir::Index        position,
+                                  hir::Builder&    b,
+                                  ir::SourceLoc    l);
+    ir::Signal static_constraint_state(const slang::ast::ConstraintBlockSymbol& block);
+    // The receiver of a built-in class method: its explicit receiver, or the implicit `this`.
+    std::pair<ir::Index, const slang::ast::ClassType*> builtin_receiver(const CallExpression& call,
+                                                                        hir::Builder&         b,
+                                                                        ir::SourceLoc         l);
+    // The signal of a static member `leaf` of the class in `scope`, named by its class's path (LRM 8.9),
+    // of type `type`. Shared by every instance.
+    ir::Signal register_static_member(const slang::ast::Scope*       scope,
+                                      std::string_view               leaf,
+                                      ir::Ref                        type,
+                                      ir::SourceLoc                  loc,
+                                      const slang::ast::ValueSymbol* described);
+    ir::Index  lower_constraint_mode_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
     ir::Index  get_modes(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
     ir::Index  get_mode(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
     void       set_mode(const ModeBit& m, ir::Index on, hir::Builder& b, ir::SourceLoc l);
@@ -3323,6 +3397,12 @@ private:
     void add_callee_wait_events(const Expression&           e,
                                 std::vector<ir::WaitEvent>& reads,
                                 std::vector<VifRead>*       vif = nullptr);
+
+    // Refuses a constraint_mode() call that a process is sensitive to (E0085): a change of the
+    // mode does not wake the process. rand_mode() is not refused; it has the same gap (#1253).
+    [[noreturn]] void refuse_mode_read(const CallExpression& call);
+    // The overrides the callee walks use: the pre-pass's, once it has run.
+    const MethodOverrides& method_overrides() const;
 
     void push_wait_edges(const ExprWaitDeps&        deps,
                          const ParkReads&           park,
@@ -6724,6 +6804,10 @@ private:
     bool design_solves() const {
         return rng_classes_ != nullptr && rng_classes_->constraints;
     }
+    // Whether some call of the design is constraint_mode, so that the classes keep modes.
+    bool design_modes() const {
+        return rng_classes_ != nullptr && rng_classes_->constraint_modes;
+    }
     ir::FunctionId rand_driver(ir::Ref any_ref);
 
     ir::FunctionId rand_gather(ir::Ref any_ref);
@@ -7664,6 +7748,11 @@ private:
     static constexpr uint64_t kRandOpModeAll   = 1;
     static constexpr uint64_t kRandOpModeOne   = 2;
     static constexpr uint64_t kRandOpModeQuery = 3;
+    // constraint_mode (LRM 18.9): ConAll takes the on bit, ConOne `position << 1 | on`, and
+    // ConQuery the position of the block in the class's chain.
+    static constexpr uint64_t kRandOpConAll   = 4;
+    static constexpr uint64_t kRandOpConOne   = 5;
+    static constexpr uint64_t kRandOpConQuery = 6;
     // The randstate pair (LRM 18.13.4, 18.13.5). The state is four 64-bit words and the
     // call returns one i64, so it crosses a word at a time: StateGet + k returns word k of
     // it, and StateSet + k stores `arg` into word k.

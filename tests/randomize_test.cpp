@@ -1022,16 +1022,6 @@ endmodule
         endmodule
     )")
             .find("inline constraints on randomize() are not supported") != std::string::npos);
-
-    CHECK(reject(R"(
-        module m;
-            class C;
-                rand bit [3:0] x;
-            endclass
-            initial begin automatic C c = new(); c.constraint_mode(0); end
-        endmodule
-    )")
-            .find("constraint_mode is not supported") != std::string::npos);
 }
 
 // LRM 18.6.1 and 18.6.3: a randomize() call assigns the variables, also when a
