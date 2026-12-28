@@ -1571,9 +1571,9 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     const ir::SourceLoc l    = to_source_loc(clt.location);
     const ir::Ref       u64  = make_int_type(64, false);
     const auto          word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
-    for (const slang::ast::ConstraintBlockSymbol* block : rd.blocks) {
-        if (block->thisVar != nullptr) {
-            fn_ctx_->localmap.emplace(block->thisVar, 0);
+    for (const Lowerer::RandBlock& rb : rd.blocks) {
+        if (rb.symbol->thisVar != nullptr) {
+            fn_ctx_->localmap.emplace(rb.symbol->thisVar, 0);
         }
     }
     b.rand_ctl(ir::RandOp::CrvBegin, {}, l);
@@ -1582,7 +1582,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     // part of the class's model enables the blocks that are on. Otherwise the model has one block,
     // which is always in force, and no flags.
     std::vector<ir::Index> flags;
-    if (rd.con_mode_words != 0) {
+    if (rd.block_modes.count != 0) {
         for (size_t k = 0; k < rd.blocks.size(); ++k) {
             flags.push_back(get_mode(constraint_mode_bit(rd, k, body, class_ref, b, l), b, l));
         }
@@ -1735,7 +1735,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     {
         const Restore<ConstraintScope*> scope(constraint_scope_, &model);
         for (size_t k = 0; k < rd.blocks.size(); ++k) {
-            const slang::ast::ConstraintBlockSymbol* block = rd.blocks[k];
+            const slang::ast::ConstraintBlockSymbol* block = rd.blocks[k].symbol;
             const DeclScope decl(*this, static_cast<const slang::ast::Scope*>(block));
             const size_t    loops = model.loops.size();
             bool            translated = false;

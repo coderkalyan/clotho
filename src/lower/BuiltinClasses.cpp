@@ -793,6 +793,17 @@ void Lowerer::emit_mbx_message_arrived(ir::Place     get_head,
     b.sync_ctl(ir::SyncOp::WakeHead, sync_site_seq_++, getq, l);
 }
 
+// The object a built-in class method is called on (LRM 18.13, 18.9): its explicit receiver, or the
+// implicit `this` when the call has none.
+std::pair<ir::Index, const slang::ast::ClassType*> Lowerer::builtin_receiver(const CallExpression& call,
+                                                                             hir::Builder&         b,
+                                                                             ir::SourceLoc         l) {
+    if (const Expression* recv = call.thisClass(); recv != nullptr) {
+        return { lower_expr(*recv, b), &recv->type->getCanonicalType().as<slang::ast::ClassType>() };
+    }
+    return implicit_this(b, l);
+}
+
 // The class built-ins slang synthesizes on EVERY class with an empty body
 // (ClassSymbols.cpp's populate): `srandom`, `get_randstate`, `set_randstate`, the
 // object-level `rand_mode` / `constraint_mode`, and the default
@@ -819,11 +830,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
         return std::nullopt;
     }
     if (sub.name == "srandom" || sub.name == "rand_mode") {
-        const auto [self, clt] = call.thisClass() != nullptr
-                                   ? std::pair<ir::Index, const slang::ast::ClassType*>{
-                                       lower_expr(*call.thisClass(), b),
-                                       &call.thisClass()->type->getCanonicalType().as<slang::ast::ClassType>() }
-                                   : implicit_this(b, l);
+        const auto [self, clt] = builtin_receiver(call, b, l);
         if (clt->isInterface && sub.name == "rand_mode") {
             // LRM 8.26.9: "Use of rand_mode and constraint_mode shall not be
             // legal as a consequence of the name resolution rules and the fact
@@ -851,13 +858,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
         }
         // constraint_mode(on_off) with no name: every block of the object (LRM 18.9). The class
         // of the handle has the blocks, and its `$randops` sets them.
-        const auto [self, clt] =
-          call.thisClass() != nullptr
-            ? std::pair<ir::Index, const slang::ast::ClassType*>{ lower_expr(*call.thisClass(), b),
-                                                                  &call.thisClass()
-                                                                     ->type->getCanonicalType()
-                                                                     .as<slang::ast::ClassType>() }
-            : implicit_this(b, l);
+        const auto [self, clt] = builtin_receiver(call, b, l);
         const ir::Index op = b.constant(module_.pool.put_int(u64, kRandOpConAll), l);
         emit_randops_dispatch(*clt, self, op, rand_mode_on(*args[0], b, l), b, l);
         return std::nullopt;
@@ -873,11 +874,7 @@ std::optional<ir::Index> Lowerer::lower_builtin_class_method(const CallExpressio
             internal_error("internal: built-in class method '" + std::string(sub.name) + "' does not take " +
                            std::to_string(args.size()) + " arguments");
         }
-        const auto [self, clt] = call.thisClass() != nullptr
-                                   ? std::pair<ir::Index, const slang::ast::ClassType*>{
-                                       lower_expr(*call.thisClass(), b),
-                                       &call.thisClass()->type->getCanonicalType().as<slang::ast::ClassType>() }
-                                   : implicit_this(b, l);
+        const auto [self, clt] = builtin_receiver(call, b, l);
         // set_randstate's string is an argument, so it is evaluated before the call
         // acts on anything.
         const ir::Index str = is_get ? ir::Index{} : lower_expr(*args[0], b);

@@ -2033,18 +2033,27 @@ private:
     // table of its whole inheritance chain. `present` is false for a class that
     // declares no rand property anywhere in its chain -- such a class carries no
     // block at all and its synthesized bodies are the trivial ones.
+    // The bits of one object's body words that hold a mode: one per ordinal, set for an ordinal that is
+    // off, so that zeroed storage starts on (rand_mode, LRM 18.8; constraint_mode, LRM 18.9). Only
+    // object_mode and clear_mode_words know the layout.
+    struct ModeWords {
+        uint32_t field = 0; // the body field of the words
+        uint32_t count = 0; // how many words; 0 when the class keeps none
+    };
+    // A constraint block of a class's chain, in chain order (constraint_blocks). A block's ordinal is its
+    // position in the chain, which the blocks of a derived class keep (LRM 18.5.2). A static block has no
+    // ordinal: its mode is one signal for all objects (LRM 18.5.10).
+    struct RandBlock {
+        const slang::ast::ConstraintBlockSymbol* symbol = nullptr;
+        std::optional<uint32_t>                  ordinal;
+    };
     struct ClassRand {
-        bool                  present    = false;
-        uint32_t              rng_field  = 0;
-        uint32_t              mode_field = 0;
-        uint32_t              mode_words = 0;
-        std::vector<RandProp> props;
-        // The constraint blocks of the chain (constraint_blocks). With constraint_mode in the
-        // design, their modes are the body words at con_mode_field, one bit per block (set
-        // for a block that is off), and there are con_mode_words of them; otherwise none.
-        std::vector<const slang::ast::ConstraintBlockSymbol*> blocks;
-        uint32_t                                              con_mode_field = 0;
-        uint32_t                                              con_mode_words = 0;
+        bool                   present   = false;
+        uint32_t               rng_field = 0;
+        ModeWords              vars; // the rand_mode bits of the object's variables
+        std::vector<RandProp>  props;
+        std::vector<RandBlock> blocks;      // the constraint blocks of the chain
+        ModeWords              block_modes; // the constraint_mode bits, when the design has constraint_mode calls
     };
     // A solve of a class's constraints as emitted: whether it succeeded, and for each of
     // ClassRand::props, the number of its variable of the model if a constraint reads it.
@@ -2112,12 +2121,15 @@ private:
 
     const char* static_rand_unsupported(const slang::ast::ClassPropertySymbol& prop);
 
-    ModeBit    object_mode(const ClassRand& rd,
-                           ir::Place        body,
-                           ir::Ref          class_ref,
-                           ir::Index        ordinal,
-                           hir::Builder&    b,
-                           ir::SourceLoc    l);
+    // The bit of the object's words for `ordinal`, a number known only when the call runs.
+    ModeBit object_mode(const ModeWords& words,
+                        ir::Place        body,
+                        ir::Ref          class_ref,
+                        ir::Index        ordinal,
+                        hir::Builder&    b,
+                        ir::SourceLoc    l);
+    // Sets every bit of the object's words to on, which is how a new object starts (LRM 18.8, 18.9).
+    void clear_mode_words(const ModeWords& words, ir::Place body, ir::Ref class_ref, hir::Builder& b, ir::SourceLoc l);
     ModeBit    static_mode(const slang::ast::ClassPropertySymbol& prop, hir::Builder& b, ir::SourceLoc l);
     // The mode of block `block` of the class's chain (LRM 18.9), a static block's in its signal.
     ModeBit constraint_mode_bit(const ClassRand& rd,
@@ -2126,8 +2138,8 @@ private:
                                 ir::Ref          class_ref,
                                 hir::Builder&    b,
                                 ir::SourceLoc    l);
-    // The object's bit of the block at `position`, which is known only when the call runs. A
-    // static block has no bit in the object: the caller tells those apart.
+    // The object's bit of the block at `position`, known only when the call runs; a static block has no
+    // bit in the object.
     ModeBit    constraint_mode_at(const ClassRand& rd,
                                   ir::Place        body,
                                   ir::Ref          class_ref,
@@ -2135,6 +2147,17 @@ private:
                                   hir::Builder&    b,
                                   ir::SourceLoc    l);
     ir::Signal static_constraint_state(const slang::ast::ConstraintBlockSymbol& block);
+    // The receiver of a built-in class method: its explicit receiver, or the implicit `this`.
+    std::pair<ir::Index, const slang::ast::ClassType*> builtin_receiver(const CallExpression& call,
+                                                                        hir::Builder&         b,
+                                                                        ir::SourceLoc         l);
+    // The signal of a static member `leaf` of the class in `scope`, named by its class's path (LRM 8.9),
+    // of type `type`. Shared by every instance.
+    ir::Signal register_static_member(const slang::ast::Scope*       scope,
+                                      std::string_view               leaf,
+                                      ir::Ref                        type,
+                                      ir::SourceLoc                  loc,
+                                      const slang::ast::ValueSymbol* described);
     ir::Index  lower_constraint_mode_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
     ir::Index  get_modes(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
     ir::Index  get_mode(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
