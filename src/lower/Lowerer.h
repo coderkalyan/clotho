@@ -5695,8 +5695,6 @@ private:
         b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
     }
 
-    void check_stream_byte_multiple(uint32_t w);
-
     ir::Index stream_to_string(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l);
 
     void stream_fill_queue(ir::Place                               dst,
@@ -5711,11 +5709,11 @@ private:
                             hir::Builder&                           b,
                             ir::SourceLoc                           l);
 
-    void check_stream_fits_fixed(ir::Index                               w,
-                                 uint32_t                                tw,
-                                 const StreamingConcatenationExpression& sc,
-                                 hir::Builder&                           b,
-                                 ir::SourceLoc                           l);
+    void fail_stream_if(ir::Index                               bad,
+                        std::string_view                        message,
+                        const StreamingConcatenationExpression& sc,
+                        hir::Builder&                           b,
+                        ir::SourceLoc                           l);
 
     ir::Index stream_to_fixed(const StreamingConcatenationExpression& sc,
                               ir::Ref                                 target_ty,
@@ -5727,19 +5725,16 @@ private:
     // slang leaves the RHS self-determined here (AssignmentExpression::fromComponents
     // returns before convertAssignment for a streaming target), so the source keeps
     // its own width: bits are consumed from its LEFT and any low bits the
-    // destinations do not cover are discarded, which is legal precisely because a
-    // streaming RHS is refused below.
+    // destinations do not cover are discarded.
     //
-    // What is unconsumed, as the walk hands bits out: `pos` is one past the highest
-    // bit not yet taken, counting from the trimmed source's LSB, so a destination of
-    // width w takes [pos-1 : pos-w].
+    // A source of fixed width into fixed-size targets is one value, shifted apart.
+    // StreamUnpack is what is unconsumed of it: `pos` is one past the highest bit not
+    // yet taken, counting from the trimmed source's LSB, so a destination of width w
+    // takes [pos-1 : pos-w]. Anything else is read from a stream buffer, `cursor`
+    // holding the position of the next bit.
     struct StreamUnpack {
         ir::Index src{};
-        uint32_t  pos       = 0;
-        // Bits reserved for the FIRST dynamically sized destination; LRM 11.4.14.3
-        // is greedy, so every later one is left empty.
-        uint32_t dyn_bits  = 0;
-        bool     dyn_taken = false;
+        uint32_t  pos = 0;
     };
 
     ir::Index take_stream_bits(StreamUnpack& u, uint32_t w, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
@@ -5763,15 +5758,23 @@ private:
                            ir::SourceLoc l,
                            WriteWhen     when = {});
 
-    void unpack_stream_dynamic_dest(const AssignTarget& target,
-                                    uint32_t            bits,
-                                    StreamUnpack&       u,
-                                    hir::Builder&       b,
-                                    ir::SourceLoc       l);
+    ir::Index read_stream(const TempCell& cursor, uint32_t width, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
+
+    void read_stream_place(ir::Place       lv,
+                           ir::Ref         ty,
+                           const TempCell& cursor,
+                           hir::Builder&   b,
+                           ir::SourceLoc   l,
+                           WriteWhen       when);
+
+    void read_stream_dynamic(const AssignTarget& target,
+                             ir::Index           count,
+                             const TempCell&     cursor,
+                             hir::Builder&       b,
+                             ir::SourceLoc       l);
 
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,
-                             ir::Index                               rhs,
                              hir::Builder&                           b,
                              ir::SourceLoc                           l,
                              WriteWhen                               when = {});

@@ -241,19 +241,6 @@ ir::Index Lowerer::stream_piece(ir::Index index, uint32_t g, ir::Ref ty, hir::Bu
     return b.stream_get(at, ty, l);
 }
 
-// A string destination takes whole bytes only.
-void Lowerer::check_stream_byte_multiple(uint32_t w) {
-    if (w % 8 != 0) {
-        // TODO: LRM 11.4.14 rounds a string destination up to whole bytes
-        // (slang: width = ceil(bits / 8)), so the leftover bits need their pad
-        // side pinned down against the LRM text before this can be more than a
-        // guess.
-        unsupported(E(107),
-                    "streaming a " + std::to_string(w) +
-                      "-bit operand into a string is not supported (not a whole number of bytes)");
-    }
-}
-
 // Build the stream into a string value (LRM 11.4.14): the stream is widened with zeros to
 // whole bytes, and a zero byte is not part of the string (LRM 6.16).
 ir::Index Lowerer::stream_to_string(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l) {
@@ -307,30 +294,20 @@ void Lowerer::stream_fill_dynarr(ir::Place                               dst,
     b.container_move(dst, built, l);
 }
 
-// LRM 11.4.14: "If the target represents a fixed-size variable that is
-// narrower [...] than the stream, an error shall be generated." `w` is a
-// run-time value here (the stream is dynamically sized), so the check --
-// and the report -- happen at run time, the same shape as `mailbox`'s
-// negative-bound check elsewhere in this file. Verilator 5.050
-// instead truncates silently here (low bits kept, both directions, no
-// diagnostic); the LRM's own worked example is unambiguous (`int j =
-// {>>{a,b,c}};` with a,b,c a 32-bit `int` each, "error: j is 32 bits < 96
-// bits"), so Clotho reports rather than matching Verilator.
-void Lowerer::check_stream_fits_fixed(ir::Index                               w,
-                                      uint32_t                                tw,
-                                      const StreamingConcatenationExpression& sc,
-                                      hir::Builder&                           b,
-                                      ir::SourceLoc                           l) {
-    using T             = hir::Inst::Tag;
-    const ir::Ref   u64 = make_int_type(64, false);
-    const ir::Index bad = b.binary(T::UGt, w, b.constant(module_.pool.put_int(u64, tw), l), l);
+// Ends the simulation where `bad` holds: an error in the sizes of a stream that only the run
+// can find (LRM 11.4.14, 11.4.14.3). Nothing is assigned.
+void Lowerer::fail_stream_if(ir::Index                               bad,
+                             std::string_view                        message,
+                             const StreamingConcatenationExpression& sc,
+                             hir::Builder&                           b,
+                             ir::SourceLoc                           l) {
     b.open_region();
     {
         const std::string banner = banner_at(sc.sourceRange.start());
         emit_report(b,
                     static_cast<uint32_t>(ir::Severity::Fatal),
                     banner_at(sc.sourceRange.start()),
-                    "streaming concatenation source is wider than its fixed-size target (LRM 11.4.14)",
+                    message,
                     {},
                     l,
                     /*defer=*/0,
@@ -353,7 +330,14 @@ ir::Index Lowerer::stream_to_fixed(const StreamingConcatenationExpression& sc,
     const bool     four = module_.pool.layout(target_ty).domain == ir::Domain::Four;
     build_stream(sc, b, l);
     if (!sc.isFixedSize()) {
-        check_stream_fits_fixed(b.stream_length(l), tw, sc, b, l);
+        // Verilator truncates here. The LRM calls a fixed-size target narrower than the
+        // stream an error (11.4.14).
+        const ir::Index limit = b.constant(module_.pool.put_int(make_int_type(64, false), tw), l);
+        fail_stream_if(b.binary(hir::Inst::Tag::UGt, b.stream_length(l), limit, l),
+                       "streaming concatenation source is wider than its fixed-size target (LRM 11.4.14)",
+                       sc,
+                       b,
+                       l);
     }
     // Read as unsigned: the bits are not a number until the conversion to `target_ty`.
     const ir::Index at = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l);
@@ -424,23 +408,6 @@ void Lowerer::unpack_stream_dest(const AssignTarget& target,
                                  ir::SourceLoc       l,
                                  WriteWhen           when) {
     const Expression& d = *target.expr;
-    if (is_string_expr(d) || is_queue(d) || is_dyn_array(d)) {
-        if (when.at == hir::When::Nonblocking) {
-            // TODO: a string / queue / dynamic-array operand of a nonblocking streaming
-            // target. The greedy destination is rebuilt in place from the trimmed stream
-            // (unpack_stream_dynamic_dest: it resizes a container, writes it, then fills
-            // it), which is not one deferrable leaf store; a timed update needs the
-            // deferred record's owned-handle tail class
-            // (docs/design/intra-assignment-timing.md, R3).
-            unsupported(E(109),
-                        "a nonblocking assignment to a streaming target with a string, queue or "
-                        "dynamic-array operand is not supported");
-        }
-        const uint32_t bits = u.dyn_taken ? 0 : u.dyn_bits;
-        u.dyn_taken         = true;
-        unpack_stream_dynamic_dest(target, bits, u, b, l);
-        return;
-    }
     if (is_agg_bitstream_operand(d)) {
         unpack_stream_agg(std::get<ir::Place>(target.storage), lower_type(*d.type), u, b, l, when);
         return;
@@ -485,103 +452,207 @@ void Lowerer::unpack_stream_agg(ir::Place     lv,
     assign_place(lv, take_stream_bits(u, module_.pool.layout(ty).width, ty, b, l), b, l, when);
 }
 
-// The greedy destination: it takes every bit the fixed-size destinations left
-// over (LRM 11.4.14.3), and a second one takes none.
-void Lowerer::unpack_stream_dynamic_dest(const AssignTarget& target,
-                                         uint32_t            bits,
-                                         StreamUnpack&       u,
-                                         hir::Builder&       b,
-                                         ir::SourceLoc       l) {
-    const ir::Place dst = std::get<ir::Place>(target.storage);
-    if (is_string_expr(*target.expr)) {
-        b.assign(dst, b.constant(string_value_ref(""), l), l);
-        if (bits == 0) {
-            return;
-        }
-        check_stream_byte_multiple(bits);
-        // One call: the whole run of bytes is contiguous in the source.
-        b.str_write(
-          hir::Inst::Tag::StrAppendPacked, dst, take_stream_bits(u, bits, make_int_type(bits, false), b, l), l);
+// The next `width` bits of the stream on top, as a value of type `ty`, moving `cursor` past
+// them.
+ir::Index Lowerer::read_stream(const TempCell& cursor, uint32_t width, ir::Ref ty, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Ref   u64   = make_int_type(64, false);
+    const bool      four  = module_.pool.layout(ty).domain == ir::Domain::Four;
+    const ir::Index bits  = b.stream_get(b.load(cursor.lv(b, l), l), make_int_type(width, four), l);
+    const ir::Index value = b.convert(bits, ty, false, l);
+    const ir::Place slot  = cursor.lv(b, l);
+    const ir::Index at    = b.load(cursor.lv(b, l), l);
+    const ir::Index step  = b.constant(module_.pool.put_int(u64, width), l);
+    b.assign(slot, b.binary(hir::Inst::Tag::Add, at, step, l), l);
+    return value;
+}
+
+// Fills a fixed-size unpacked array or struct from the stream on top, the elements of an array
+// from its left bound and the members of a struct in declaration order.
+void Lowerer::read_stream_place(ir::Place       lv,
+                                ir::Ref         ty,
+                                const TempCell& cursor,
+                                hir::Builder&   b,
+                                ir::SourceLoc   l,
+                                WriteWhen       when) {
+    const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
+    if (t.kind == ir::Type::Kind::UnpackedArray) {
+        emit_elem_loop(lv, ty, b, l, [&](ir::Place elem) { read_stream_place(elem, t.element, cursor, b, l, when); });
         return;
     }
-    const ir::Ref   cty = lower_type(*target.expr->type);
-    const ir::Type  ct  = std::get<ir::Type>(module_.pool.get(cty));
-    const uint32_t  g   = stream_granule_width(ct);
-    const uint32_t  n   = bits / g;
+    if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
+        const auto fields = module_.pool.struct_fields(t.fields_id);
+        for (uint32_t i = 0; i < fields.size(); ++i) {
+            read_stream_place(b.member_select(lv, i, ty, l), fields[i].type, cursor, b, l, when);
+        }
+        return;
+    }
+    if (storage_class(ty) != StorageClass::Plane || module_.pool.is_float(ty)) {
+        // TODO: a string / real / handle leaf inside an unpacked destination,
+        // the mirror of serialize_agg_lvalue's own guard.
+        unsupported(E(103), "unpacking a stream into a non-integral aggregate leaf is not supported");
+    }
+    assign_place(lv, read_stream(cursor, module_.pool.layout(ty).width, ty, b, l), b, l, when);
+}
+
+// Resizes a string, queue or dynamic array to `count` elements of `g` bits and fills it from
+// the stream on top.
+void Lowerer::read_stream_dynamic(const AssignTarget& target,
+                                  ir::Index           count,
+                                  const TempCell&     cursor,
+                                  hir::Builder&       b,
+                                  ir::SourceLoc       l) {
+    const ir::Place dst = std::get<ir::Place>(target.storage);
+    if (is_string_expr(*target.expr)) {
+        const ir::Index empty = b.constant(string_value_ref(""), l);
+        b.assign(dst, empty, l);
+        emit_count_loop(count, b, l, [&](ir::Index) {
+            const ir::Index byte = read_stream(cursor, 8, make_int_type(8, false), b, l);
+            b.str_write(hir::Inst::Tag::StrAppendPacked, dst, byte, l);
+        });
+        return;
+    }
+    const ir::Ref  cty = lower_type(*target.expr->type);
+    const ir::Type ct  = std::get<ir::Type>(module_.pool.get(cty));
+    const uint32_t g   = stream_granule_width(ct);
     if (ct.kind == ir::Type::Kind::Queue) {
         b.container_reset(dst, l);
-        for (uint32_t k = 0; k < n; ++k) {
-            b.queue_push(dst, take_stream_bits(u, g, ct.element, b, l), /*front=*/false, cty, l);
-        }
+        emit_count_loop(count, b, l, [&](ir::Index) {
+            b.queue_push(dst, read_stream(cursor, g, ct.element, b, l), /*front=*/false, cty, l);
+        });
         return;
     }
     const ir::Ref i32 = make_int_type(32, false);
-    b.dyn_array_new(dst, b.constant(module_.pool.put_int(i32, n), l), std::nullopt, cty, l);
-    for (uint32_t k = 0; k < n; ++k) {
-        const ir::Index idx   = b.constant(module_.pool.put_int(i32, k), l);
-        const ir::Place slot  = b.elem_select(dst, idx, cty, l);
-        const ir::Index chunk = take_stream_bits(u, g, ct.element, b, l);
-        b.assign(slot, chunk, l);
-    }
+    b.dyn_array_new(dst, b.convert(count, i32, false, l), std::nullopt, cty, l);
+    emit_count_loop(count, b, l, [&](ir::Index k) {
+        const ir::Place slot  = b.elem_select(dst, b.convert(k, i32, false, l), cty, l);
+        const ir::Index value = read_stream(cursor, g, ct.element, b, l);
+        b.assign(slot, value, l);
+    });
 }
 
 // `{>>{...}} = rhs` / `{<<S{...}} = rhs`.
 void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
                                   const Expression&                       rhs_expr,
-                                  ir::Index                               rhs,
                                   hir::Builder&                           b,
                                   ir::SourceLoc                           l,
                                   WriteWhen                               when) {
+    using T = hir::Inst::Tag;
     for (const auto& stream : sc.streams()) {
         if (stream.withExpr) {
             unsupported(E(104), "streaming concatenation `with` clause is not supported");
         }
     }
-    if (rhs_expr.kind == ExpressionKind::Streaming || !rhs_expr.type->isFixedSize() ||
-        !rhs_expr.type->isBitstreamType()) {
-        // TODO: a dynamically sized source (a queue / string / another stream on
-        // the right). The bit count is then a runtime value, so the destination
-        // widths cannot be resolved at lower time the way they are below.
-        unsupported(E(110), "streaming assignment from a dynamically-sized source is not supported");
-    }
-    const auto src_w = static_cast<uint32_t>(rhs_expr.type->getBitstreamWidth());
+    const Expression& src = unwrap_conversion(rhs_expr);
+    const auto* nested = src.kind == ExpressionKind::Streaming ? &src.as<StreamingConcatenationExpression>() : nullptr;
+    const bool  fixed =
+      nested != nullptr ? nested->isFixedSize() : rhs_expr.type->isFixedSize() && rhs_expr.type->isBitstreamType();
+    const auto src_w = static_cast<uint32_t>(!fixed              ? 0
+                                             : nested != nullptr ? nested->getBitstreamWidth()
+                                                                 : rhs_expr.type->getBitstreamWidth());
     const auto tgt_w = static_cast<uint32_t>(sc.getBitstreamWidth());
-    uint32_t   dyn   = 0;
-    if (const auto g = first_dynamic_dest_granule(sc)) {
-        // Round down: the leftover must divide into whole elements, and the
-        // remainder stays unconsumed (slang does the same, `do not exceed
-        // srcSize`).
-        dyn = src_w > tgt_w ? ((src_w - tgt_w) / *g) * *g : 0;
-    }
-    const uint32_t used = tgt_w + dyn;
-    if (used > src_w) {
-        // 11.4.14.3: "if more bits are needed than are provided by the source
-        // expression, an error shall be generated." slang rejects this when both
-        // sides are fixed; a target with a dynamically sized operand reaches here.
+    const auto slice = static_cast<uint32_t>(sc.getSliceSize());
+    // The element width of the dynamically sized target that takes what the others leave
+    // (LRM 11.4.14.4), which must be whole elements of it.
+    const std::optional<uint32_t> greedy = first_dynamic_dest_granule(sc);
+    if (fixed && (src_w < tgt_w || (greedy && (src_w - tgt_w) % *greedy != 0))) {
         illegal(E(111), "streaming assignment source is narrower than its target (LRM 11.4.14.3)");
     }
-    // Take the leftmost `used` bits: the low src_w - used are discarded.
-    StreamUnpack u{ .src = rhs, .pos = used, .dyn_bits = dyn };
-    if (src_w > used) {
-        const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), src_w - used), l);
-        u.src              = b.binary(hir::Inst::Tag::Srl, rhs, sh, l);
-    }
-    u.src = b.convert(u.src, make_int_type(used, rhs_expr.type->isFourState()), false, l);
-    if (const uint64_t s = sc.getSliceSize(); s > 0) {
-        if (used % s != 0) {
-            // TODO: `{<<S{...}}` where S does not divide the stream. slang's
-            // unpack reorder puts the partial block FIRST (Bitstream::reOrder
-            // with a non-zero unpackWidth), the opposite end from
-            // Tag::StreamReverse's pack-direction slicing.
-            unsupported(E(112), "slice size that does not divide a streaming assignment target is not supported");
-        }
-        u.src = b.stream_reverse(u.src, static_cast<uint32_t>(s), l);
-    }
     std::vector<AssignTarget> targets;
-    bind_stream_targets(sc, targets, b);
-    for (const AssignTarget& target : targets) {
-        unpack_stream_dest(target, u, b, l, when);
+    if (fixed && !greedy && src_w <= kMaxInlineStreamBits && (slice == 0 || tgt_w % slice == 0)) {
+        // Every size is known and the source is one value: shift each target out of it.
+        const bool      four = nested != nullptr ? is_four_state_stream(*nested) : rhs_expr.type->isFourState();
+        const ir::Index rhs  = nested != nullptr ? lower_streaming_concat(*nested, make_int_type(src_w, four), b, l)
+                                                 : lower_expr(rhs_expr, b);
+        // Take the leftmost tgt_w bits (LRM 11.4.14.3).
+        StreamUnpack u{ .src = rhs, .pos = tgt_w };
+        if (src_w > tgt_w) {
+            const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), src_w - tgt_w), l);
+            u.src              = b.binary(T::Srl, rhs, sh, l);
+        }
+        u.src = b.convert(u.src, make_int_type(tgt_w, four), false, l);
+        if (slice > 0) {
+            u.src = b.stream_reverse(u.src, slice, l);
+        }
+        bind_stream_targets(sc, targets, b);
+        for (const AssignTarget& target : targets) {
+            unpack_stream_dest(target, u, b, l, when);
+        }
+        return;
     }
+
+    // The source is evaluated, then the targets are bound, then the source is put into a
+    // buffer, all before any target is written.
+    std::vector<StreamPart> parts;
+    uint32_t                inner_slice = 0;
+    if (nested != nullptr) {
+        parts       = stream_parts(*nested, b, l);
+        inner_slice = static_cast<uint32_t>(nested->getSliceSize());
+    } else if (!is_string_expr(src) && (is_queue(src) || is_dyn_array(src) || is_agg_bitstream_operand(src))) {
+        parts.push_back({ .place = lower_lvalue(src, b, Access::Read), .ty = lower_type(*src.type) });
+    } else {
+        parts.push_back({ .value = lower_expr(rhs_expr, b) });
+    }
+    bind_stream_targets(sc, targets, b);
+    b.stream_begin(l);
+    put_stream_parts(parts, inner_slice, b, l);
+
+    const ir::Ref u64    = make_int_type(64, false);
+    const auto    number = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    if (!fixed) {
+        fail_stream_if(b.binary(T::ULt, b.stream_length(l), number(tgt_w), l),
+                       "streaming assignment source is narrower than its target (LRM 11.4.14.3)",
+                       sc,
+                       b,
+                       l);
+        if (greedy) {
+            const ir::Index rest = b.binary(T::Sub, b.stream_length(l), number(tgt_w), l);
+            fail_stream_if(b.binary(T::Ne, b.binary(T::UMod, rest, number(*greedy), l), number(0), l),
+                           "the bits left for a dynamically sized streaming target do not fill whole "
+                           "elements (LRM 11.4.14.4)",
+                           sc,
+                           b,
+                           l);
+        }
+    }
+    // Without a greedy target the leftmost tgt_w bits are the stream (LRM 11.4.14.3).
+    if (!greedy) {
+        b.stream_trim(tgt_w, l);
+    }
+    if (slice > 0) {
+        b.stream_unreorder(slice, l);
+    }
+
+    const TempCell  cursor    = make_temp_cell(u64, "stream_at");
+    const ir::Place cursor_lv = cursor.lv(b, l);
+    b.assign(cursor_lv, number(0), l);
+    bool taken = false;
+    for (const AssignTarget& target : targets) {
+        const Expression& d = *target.expr;
+        if (is_string_expr(d) || is_queue(d) || is_dyn_array(d)) {
+            if (when.at == hir::When::Nonblocking) {
+                // TODO: a string / queue / dynamic-array operand of a nonblocking streaming
+                // target. The destination is resized and then filled, which is not one
+                // deferrable leaf store; a timed update needs the deferred record's
+                // owned-handle tail class (docs/design/intra-assignment-timing.md, R3).
+                unsupported(E(109),
+                            "a nonblocking assignment to a streaming target with a string, queue or "
+                            "dynamic-array operand is not supported");
+            }
+            const uint32_t g =
+              is_string_expr(d) ? 8 : stream_granule_width(std::get<ir::Type>(module_.pool.get(lower_type(*d.type))));
+            const ir::Index count =
+              taken ? number(0)
+                    : b.binary(T::UDiv, b.binary(T::Sub, b.stream_length(l), number(tgt_w), l), number(g), l);
+            taken = true;
+            read_stream_dynamic(target, count, cursor, b, l);
+        } else if (is_agg_bitstream_operand(d)) {
+            read_stream_place(std::get<ir::Place>(target.storage), lower_type(*d.type), cursor, b, l, when);
+        } else {
+            const ir::Ref ty = lower_type(*d.type);
+            write_target(target, read_stream(cursor, module_.pool.layout(ty).width, ty, b, l), b, l, when);
+        }
+    }
+    b.stream_end(l);
 }
 
 } // namespace clotho::lower

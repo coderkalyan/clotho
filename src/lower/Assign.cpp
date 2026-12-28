@@ -1933,11 +1933,12 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
     // sampled here in the active region and committed in the NBA update region.
     // Intra-assignment timing (`<= #5`) is still rejected above, so the deferred
     // update always lands in the current instant's NBA region.
-    const ir::Index     rhs = lower_expr(a.right(), b);
     if (a.left().kind == ExpressionKind::Streaming) {
-        store_stream_target(a.left().as<StreamingConcatenationExpression>(), a.right(), rhs, b, loc(a), when);
-        return rhs;
+        store_stream_target(a.left().as<StreamingConcatenationExpression>(), a.right(), b, loc(a), when);
+        // A streaming target has no value for an enclosing expression to read.
+        return ir::kNoIndex;
     }
+    const ir::Index rhs = lower_expr(a.right(), b);
     if (a.left().kind == ExpressionKind::Concatenation) {
         write_target(bind_target(a.left(), b), rhs, b, loc(a), when);
         return rhs;

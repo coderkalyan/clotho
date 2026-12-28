@@ -125,17 +125,15 @@ milestones its shapes fall in:
     is not produced, so an ambiguous `?:` over an aggregate holding an unpacked union is refused.
   - [ ] **Unpacked tagged union in `force` / `release`, DPI and container elements** (7.3.2) —
     each position is refused for the unpacked form.
-- [~] **Bit-level stream buffer** (11.4.14, 6.24.3; M3) — a stream is packed in a run-time
-  buffer, but unpacked only from a value of fixed width into operands of fixed layout.
+- [~] **Bit-level stream buffer** (11.4.14, 6.24.3; M3) — streams are built in a run-time
+  buffer, which does not yet reach every operand type or bit-stream casts.
   - [ ] **`with` clause on a stream operand** — refused.
-  - [ ] **Unpack from a dynamically sized source** (11.4.14.3) — `{>>{q}} = s` is refused.
   - [ ] **Associative-array operand or member** (11.4.14.1) — streamed in index-sorted order;
     refused.
   - [ ] **Non-integral leaf or element in a streamed aggregate or container** (11.4.14.1,
     20.6.2) — refused: a class handle (also under `$bits`), and unpacking into a string leaf
     or into a container of strings, aggregates or containers.
-  - [ ] **Unpack into a nested `{<<S{...}}` or with a slice size that does not divide the
-    target** (11.4.14.3) — refused.
+  - [ ] **Unpack into a nested `{<<S{...}}`** (11.4.14.3) — refused.
   - [ ] **Bit-stream casting** (6.24.3) — `{<<{...}}` / `{>>{...}}` as cast operands, and a cast
     from a queue or dynamic array to a packed type.
 

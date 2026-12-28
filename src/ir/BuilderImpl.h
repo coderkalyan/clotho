@@ -301,7 +301,25 @@ Index BasicBuilder<I>::stream_put(Index value, SourceLoc loc) {
 template<class I>
 Index BasicBuilder<I>::stream_reorder(uint32_t slice, SourceLoc loc) {
     assert(slice > 0);
-    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::reorder + slice - 1 } }, loc);
+    return emit({ Tag::StreamOp,
+                  InstPayload{ .imm = stream_step::reorder |
+                                      (std::min(slice, stream_step::max_value) << stream_step::kind_bits) } },
+                loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_unreorder(uint32_t slice, SourceLoc loc) {
+    assert(slice > 0);
+    return emit({ Tag::StreamOp,
+                  InstPayload{ .imm = stream_step::unreorder |
+                                      (std::min(slice, stream_step::max_value) << stream_step::kind_bits) } },
+                loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_trim(uint32_t bits, SourceLoc loc) {
+    assert(bits <= stream_step::max_value);
+    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::trim | (bits << stream_step::kind_bits) } }, loc);
 }
 
 template<class I>

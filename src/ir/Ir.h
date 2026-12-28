@@ -2086,13 +2086,17 @@ struct TagInfo {
 };
 
 // The effect combinations the opcodes have.
-// What a stream_op does to the buffers. A value of `reorder` or more reverses the order of the
-// top buffer's blocks of (value - reorder + 1) bits (LRM 11.4.14.2).
+// What a stream_op does to the buffers. The immediate is `kind | value << 3`, the value being
+// the slice size of a reorder or an unreorder and the bit count of a trim.
 namespace stream_step {
-inline constexpr uint32_t begin   = 0;
-inline constexpr uint32_t end     = 1;
-inline constexpr uint32_t join    = 2;
-inline constexpr uint32_t reorder = 3;
+inline constexpr uint32_t begin     = 0;
+inline constexpr uint32_t end       = 1;
+inline constexpr uint32_t join      = 2;
+inline constexpr uint32_t reorder   = 3; // reverse blocks cut from the last bit (LRM 11.4.14.2)
+inline constexpr uint32_t unreorder = 4; // the same from the first bit, which undoes it (11.4.14.3)
+inline constexpr uint32_t trim      = 5; // keep the first bits
+inline constexpr uint32_t kind_bits = 3;
+inline constexpr uint32_t max_value = (1u << (32 - kind_bits)) - 1;
 } // namespace stream_step
 
 namespace fx {

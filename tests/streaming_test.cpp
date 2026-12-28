@@ -180,6 +180,38 @@ TEST_CASE("a string wider than a fixed stream target is a fatal error (LRM 11.4.
     CHECK(c.out.find("unreachable") == std::string::npos);
 }
 
+TEST_CASE("an unpack of a dynamic stream that is too short is a fatal error (LRM 11.4.14.3)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte q [$] = '{8'h01, 8'h02};
+            int x;
+            byte y;
+            initial begin
+                {>>{x, y}} = q;
+                $display("unreachable: %h", x);
+            end
+        endmodule
+    )");
+    CHECK(c.err.find("narrower than its target (LRM 11.4.14.3)") != std::string::npos);
+    CHECK(c.out.find("unreachable") == std::string::npos);
+}
+
+TEST_CASE("bits left over that do not fill an element are a fatal error at run time (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte q [$] = '{8'h01, 8'h02, 8'h03, 8'h04};
+            byte h;
+            shortint p [$];
+            initial begin
+                {>>{h, p}} = q;
+                $display("unreachable: %h", h);
+            end
+        endmodule
+    )");
+    CHECK(c.err.find("do not fill whole elements (LRM 11.4.14.4)") != std::string::npos);
+    CHECK(c.out.find("unreachable") == std::string::npos);
+}
+
 TEST_CASE("stream reversal code shapes: bitreverse, bswap, and terms for other slice sizes") {
     const auto src = [](std::string_view type, std::string_view slice) {
         return "module m(input " + std::string(type) + " [63:0] a, output " + std::string(type) + " [63:0] y);\n  assign y = {<<" +

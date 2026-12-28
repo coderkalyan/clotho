@@ -239,6 +239,8 @@ public:
     Index stream_join(SourceLoc loc);
     Index stream_put(Index value, SourceLoc loc);
     Index stream_reorder(uint32_t slice, SourceLoc loc);
+    Index stream_unreorder(uint32_t slice, SourceLoc loc);
+    Index stream_trim(uint32_t bits, SourceLoc loc);
     Index stream_length(SourceLoc loc);
     Index stream_get(Index pos, Ref type, SourceLoc loc);
     // Resistive pull of a resolved tri0/tri1 net value: a still-Z bit becomes

@@ -171,20 +171,58 @@ extern "C" void rt_stream_put_string(const rt_string* str, const rt_alloc_site* 
     }
 }
 
+namespace {
+
+// Puts the buffer built in `spare` on top, and keeps the old one's storage as the next spare.
+void take_spare() {
+    BitStream&      s         = top();
+    const BitStream unordered = s;
+    s                         = spare;
+    spare                     = unordered;
+}
+
+} // namespace
+
 // Reverses the order of the stream's `slice`-bit blocks, cut from its last bit, so that a
 // short block is its first (LRM 11.4.14.2).
 extern "C" void rt_stream_reorder(uint32_t slice, const rt_alloc_site* site) {
-    BitStream& s = top();
-    spare.bits = 0;
+    const BitStream& s = top();
+    spare.bits         = 0;
     reserve(spare, s.bits, site);
     for (uint64_t end = s.bits; end != 0;) {
         const uint64_t start = end > slice ? end - slice : 0;
         append_range(spare, s, start, end);
         end = start;
     }
-    const BitStream unordered = s;
-    s                      = spare;
-    spare                  = unordered;
+    take_spare();
+}
+
+// Undoes rt_stream_reorder: the blocks are cut from the first bit, so that a short one is
+// the last, and their order is reversed (LRM 11.4.14.3).
+extern "C" void rt_stream_unreorder(uint32_t slice, const rt_alloc_site* site) {
+    const BitStream& s = top();
+    spare.bits         = 0;
+    reserve(spare, s.bits, site);
+    for (uint64_t block = (s.bits + slice - 1) / slice; block-- != 0;) {
+        const uint64_t start = block * slice;
+        append_range(spare, s, start, start + slice < s.bits ? start + slice : s.bits);
+    }
+    take_spare();
+}
+
+// Keeps the first `bits` bits of the stream.
+extern "C" void rt_stream_trim(uint32_t bits) {
+    BitStream& s = top();
+    if (bits >= s.bits) {
+        return;
+    }
+    s.bits = bits;
+    // read_word takes the bits of the last word past the end to be zero.
+    if (bits % 64 != 0) {
+        for (uint32_t p = 0; p < planes; ++p) {
+            s.words[p][bits / 64] &= ~uint64_t{ 0 } << (64 - bits % 64);
+        }
+    }
 }
 
 extern "C" void rt_stream_join(const rt_alloc_site* site) {
