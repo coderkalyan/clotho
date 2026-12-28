@@ -232,6 +232,12 @@ void Lowerer::store_stream(ir::Place                               lv,
     const ir::Ref     u64   = make_int_type(64, false);
     const StreamShape shape = stream_shape(t);
     const auto        k     = [&](uint64_t v) { return int_const(v, 64, b, l); };
+    if (const StreamShape given = stream_shape(sc);
+        given.fixed() && shape.fixed() && inline_stream(shape.bits, given.terms + shape.terms)) {
+        const ir::Ref bits = make_int_type(static_cast<uint32_t>(shape.bits), is_four_state_stream(sc));
+        fill_from_value(lv, ty, t, lower_streaming_concat(sc, bits, b, l), b, l, when);
+        return;
+    }
     build_stream(sc, b, l);
     ir::Index rest = k(0);
     if (shape.grows) {
@@ -250,6 +256,18 @@ void Lowerer::store_stream(ir::Place                               lv,
         check_stream_width(sc, shape.bits, b, l);
     }
     fill_from_top(lv, ty, t, rest, b, l, when);
+}
+
+// Fills `lv`, of a type of the fixed size of `bits`.
+void Lowerer::fill_from_value(ir::Place               lv,
+                              ir::Ref                 ty,
+                              const slang::ast::Type& t,
+                              ir::Index               bits,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l,
+                              WriteWhen               when) {
+    StreamSource src{ .from = StreamValue{ .value = bits, .pos = b.type_of(bits).width } };
+    fill_from_stream(lv, ty, t, src, b, l, when);
 }
 
 // Fills `lv` from the stream on top, `rest` bits of it going to what grows, and pops it.
@@ -319,8 +337,14 @@ void Lowerer::store_regrouped(ir::Place                   lv,
         store_stream(lv, ty, *cv.type, cv.operand().as<StreamingConcatenationExpression>(), b, l, when);
         return;
     }
+    const StreamShape from = stream_shape(*cv.operand().type);
+    const StreamShape to   = stream_shape(*cv.type);
+    if (from.fixed() && to.fixed() && inline_stream(to.bits, from.terms + to.terms)) {
+        fill_from_value(lv, ty, *cv.type, stream_operand_bits(stream_operand(cv.operand(), b), b, l), b, l, when);
+        return;
+    }
     put_cast_operand(cv, b, l);
-    const ir::Index fixed = int_const(stream_shape(*cv.type).bits, 64, b, l);
+    const ir::Index fixed = int_const(to.bits, 64, b, l);
     fill_from_top(lv, ty, *cv.type, b.binary(hir::Inst::Tag::Sub, b.stream_length(l), fixed, l), b, l, when);
 }
 
@@ -789,14 +813,21 @@ void Lowerer::store_stream_range(StreamItem&   item,
 }
 
 // Takes the stream on top off the buffers, which it cannot stay on while other processes run, and
-// returns its bits in an array of bits.
-ir::Place Lowerer::hold_stream(bool four_state, hir::Builder& b, ir::SourceLoc l) {
-    const ir::Ref   bit   = make_int_type(1, four_state);
-    const ir::Ref   ty    = dyn_array_type(bit, false);
-    const ir::Place held  = make_arg_temp(ty, b, l);
-    const ir::Index count = b.convert(b.stream_length(l), make_int_type(32, false), false, l);
-    b.dyn_array_new(held, count, std::nullopt, ty, l);
-    b.stream_fill(held, int_const(0, 64, b, l), l);
+// returns its bits in arrays: whole words, and then single bits.
+std::array<ir::Place, 2> Lowerer::hold_stream(bool four_state, hir::Builder& b, ir::SourceLoc l) {
+    using T               = hir::Inst::Tag;
+    const ir::Index len   = b.stream_length(l);
+    const ir::Index words = b.binary(T::Srl, len, int_const(6, 64, b, l), l);
+    const ir::Index whole = b.binary(T::Mul, words, int_const(64, 64, b, l), l);
+    const auto      take  = [&](uint32_t width, ir::Index at, ir::Index count) {
+        const ir::Ref   ty   = dyn_array_type(make_int_type(width, four_state), false);
+        const ir::Place held = make_arg_temp(ty, b, l);
+        b.dyn_array_new(held, b.convert(count, make_int_type(32, false), false, l), std::nullopt, ty, l);
+        b.stream_fill(held, at, l);
+        return held;
+    };
+    const std::array<ir::Place, 2> held{ take(64, int_const(0, 64, b, l), words),
+                                         take(1, whole, b.binary(T::Sub, len, whole, l)) };
     b.stream_end(l);
     return held;
 }
@@ -846,11 +877,13 @@ void Lowerer::unpack_expression(const Expression&                       rhs_expr
         put_stream_operand(source, b, l);
     }
     if (wait != nullptr) {
-        const ir::Place held =
+        const std::array<ir::Place, 2> held =
           hold_stream(nested != nullptr ? is_four_state_stream(*nested) : rhs_expr.type->isFourState(), b, l);
         lower_intra_timing(*wait, b, l);
         b.stream_begin(l);
-        b.stream_put_place(held, l);
+        for (const ir::Place part : held) {
+            b.stream_put_place(part, l);
+        }
     }
     bind_stream_items(items, b);
     unpack_buffer(items, sc, given, b, l, when);

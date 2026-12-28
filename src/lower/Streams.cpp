@@ -302,6 +302,19 @@ bool Lowerer::is_four_state_stream(const StreamingConcatenationExpression& sc) {
     });
 }
 
+// Whether a value of type `t`, of a fixed size, has a member that cannot be x or z.
+static bool holds_two_state(const slang::ast::Type& t) {
+    const slang::ast::Type& ct = t.getCanonicalType();
+    if (ct.isUnpackedArray()) {
+        return holds_two_state(*ct.getArrayElementType());
+    }
+    if (ct.isUnpackedStruct()) {
+        return std::ranges::any_of(ct.as<slang::ast::UnpackedStructType>().fields,
+                                   [](const FieldSymbol* f) { return holds_two_state(f->getType()); });
+    }
+    return !ct.isFourState();
+}
+
 // One operand that is no stream itself, evaluated.
 Lowerer::StreamOperand Lowerer::stream_operand(const Expression& e, hir::Builder& b) {
     const StreamShape shape = stream_shape(*e.type); // refuses a type that is not streamed yet
@@ -313,7 +326,7 @@ Lowerer::StreamOperand Lowerer::stream_operand(const Expression& e, hir::Builder
         const Expression& from = cast->operand();
         // Between types of fixed size, a cast keeps the bits as they are unless it drops x and z.
         if (from.kind != ExpressionKind::Streaming && shape.fixed() && stream_shape(*from.type).fixed() &&
-            (u.type->isFourState() || !from.type->isFourState())) {
+            (!from.type->isFourState() || !holds_two_state(*u.type))) {
             return stream_operand(from, b);
         }
         return { .bits = regrouped_place(*cast, b), .type = u.type };

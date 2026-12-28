@@ -286,9 +286,14 @@ const Expression& Lowerer::unwrap_lvalue_elem(const Expression& e) {
 
 // Whether `cv` makes a value of other members than its operand has: a cast that regroups the
 // bits (LRM 6.24.3), a stream, whose type is that of what it is assigned to (11.4.14), or a string
-// literal as a queue or dynamic array of its characters (5.9).
+// literal as a queue or dynamic array of its characters (5.9). A cast of a queue or dynamic array to
+// a fixed-size array counts as one, because the sizes have to be compared.
 bool Lowerer::regroups_bits(const ConversionExpression& cv) {
     const Expression& from = cv.operand();
+    if (!cv.isImplicit() && cv.type->isUnpackedArray() && cv.type->hasFixedRange() && from.type->isUnpackedArray() &&
+        !from.type->hasFixedRange() && from.type->isBitstreamType()) {
+        return true;
+    }
     return from.kind == ExpressionKind::Streaming ||
            (from.kind == ExpressionKind::StringLiteral && is_handle_expr(cv)) ||
            (cv.conversionKind == ConversionKind::BitstreamCast && !same_members(*from.type, *cv.type));

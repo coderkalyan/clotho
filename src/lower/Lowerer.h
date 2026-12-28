@@ -5999,6 +5999,14 @@ private:
                       ir::SourceLoc                           l,
                       WriteWhen                               when = {});
 
+    void fill_from_value(ir::Place               lv,
+                         ir::Ref                 ty,
+                         const slang::ast::Type& t,
+                         ir::Index               bits,
+                         hir::Builder&           b,
+                         ir::SourceLoc           l,
+                         WriteWhen               when);
+
     void fill_from_top(ir::Place               lv,
                        ir::Ref                 ty,
                        const slang::ast::Type& t,
@@ -6152,7 +6160,7 @@ private:
                              WriteWhen                               when = {},
                              const TimingControl*                    wait = nullptr);
 
-    ir::Place hold_stream(bool four_state, hir::Builder& b, ir::SourceLoc l);
+    std::array<ir::Place, 2> hold_stream(bool four_state, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_converted(const Expression&       operand,
                               const slang::ast::Type& to,
