@@ -1310,3 +1310,74 @@ fn sorted_regions_of_one_size_are_solved() {
         assert!(matches!(found, Ok(Some(_))), "{found:?}");
     }
 }
+
+/// A 4 x 4 square of values from 1 to 4, rows and columns and, with `boxed`, boxes
+/// all different, as the simulator describes a `foreach` over the pairs: a model of
+/// the class with the elements, then one part per pair, whose model has a guard that
+/// is true and the two elements, each linked to the class's. Every call is solved,
+/// which plain draws almost never do.
+#[test]
+fn grids_of_linked_pairs_are_solved() {
+    for boxed in [false, true] {
+        let cell = |at: usize| (at / 4, at % 4, (at / 8, at % 4 / 2));
+        let pairs: Vec<(usize, usize)> = (0..16)
+            .flat_map(|first| (first + 1..16).map(move |next| (first, next)))
+            .filter(|&(first, next)| {
+                let (a, b) = (cell(first), cell(next));
+                a.0 == b.0 || a.1 == b.1 || boxed && a.2 == b.2
+            })
+            .collect();
+        let mut solver = Solver::new();
+        let mut class = ModelBuilder::new();
+        for _ in 0..16 {
+            let element = class.variable(width(32)).expr();
+            let listed = class.inside(element, std::slice::from_ref(&(1..=4)));
+            let block = class.block();
+            class.constraint(block, listed);
+        }
+        let class = solver.add(class.finish());
+        let mut m = ModelBuilder::new();
+        let guard = m.variable(width(1)).expr();
+        let [a, b] = [(); 2].map(|()| m.variable(width(32)).expr());
+        let apart = m.not_equal(a, b);
+        let apart = m.implies(guard, apart);
+        let block = m.block();
+        m.constraint(block, apart);
+        let pair = solver.add(m.finish());
+        let links: Vec<[Link; 2]> = pairs
+            .iter()
+            .map(|&(first, next)| {
+                [(1, first), (2, next)].map(|(variable, other)| Link {
+                    variable,
+                    part: 0,
+                    other,
+                })
+            })
+            .collect();
+        let values = [Value::Random; 16];
+        let enabled = [true; 16];
+        let of_pair = [Value::Known(1), Value::Random, Value::Random];
+        let mut parts = vec![Part {
+            model: class,
+            values: &values,
+            enabled: &enabled,
+            links: &[],
+        }];
+        parts.extend(links.iter().map(|links| Part {
+            model: pair,
+            values: &of_pair,
+            enabled: &[true],
+            links,
+        }));
+        let mut random = seeded(1);
+        for _ in 0..50 {
+            let found = solver.solve(&parts, &mut random).expect("within the limit");
+            let found = found.expect("there are solutions");
+            let square = &found[..16];
+            assert!(square.iter().all(|value| (1..=4).contains(value)));
+            for &(first, next) in &pairs {
+                assert_ne!(square[first], square[next], "{square:?}");
+            }
+        }
+    }
+}

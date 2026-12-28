@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: MIT
 
 //! Steps that write several variables at once, for the constraints that values
-//! drawn independently almost never satisfy: `unique` (18.5.4), a sum with few
-//! totals, which is drawn by cutting its total into parts ([`Cuts`]), and a chain of
-//! `<` and `<=` ([`Chain`]).
+//! drawn independently almost never satisfy: `unique` (18.5.4) and `!=`, a sum with
+//! few totals, which is drawn by cutting its total into parts ([`Cuts`]), and a
+//! chain of `<` and `<=` ([`Chain`]).
 //!
 //! Each step has its own `U`: every combination of values that satisfies its
 //! operator comes out with probability `1 / U`, and otherwise the step misses or
 //! gives one that fails a later check. A step takes the place of the draws of its
 //! variables, so the `U` of a plan stays the product over its steps.
 
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use smallvec::SmallVec;
 
@@ -20,18 +22,35 @@ use crate::plan::weight::Weight;
 use crate::random::Choose;
 use crate::set::Set;
 
-/// Distinct values for several variables, taken one after the other from what is
-/// left of each variable's set.
+/// Values for several variables that differ where `unique` or `!=` says so, taken
+/// one after the other from what is left of each variable's set: all of them from
+/// each other, or with [`along`](Self::along) each from those of the earlier
+/// variables that it has to differ from.
 ///
-/// The variables are taken in order of the size of their sets. The `i`-th has `c_i`
-/// choices: the size of its set less the number of earlier variables whose sets lie
-/// inside it. Those have each taken a value of this set, so at most `c_i` values are
-/// left. A choice beyond the values that are left misses. So every tuple of distinct
-/// values comes out with probability `1 / (c_1 c_2 ...)`, without any fraction to
-/// compute.
+/// The `i`-th variable has `c_i` choices: the size of its set less a number of values
+/// of it that the earlier variables are certain to have taken, so at most `c_i`
+/// values are left. A choice beyond the values that are left misses. So every tuple
+/// of values that differ as required comes out with probability `1 / (c_1 c_2 ...)`,
+/// without any fraction to compute.
 #[derive(Clone)]
 pub(super) struct Unique {
     members: Vec<Member>,
+    /// `None` if every two members differ, which are then in order of the size of
+    /// their sets and of their greatest members.
+    near: Option<Box<Near>>,
+}
+
+/// Ranges of the positions that [`Near`] shares.
+pub(super) type Spans = SmallVec<[Range<usize>; 2]>;
+
+/// The earlier members that each member differs from.
+#[derive(Clone)]
+struct Near {
+    /// Positions of members, which the members share.
+    earlier: Vec<usize>,
+    /// For each member, the ranges of `earlier` that have those it differs from,
+    /// some maybe in more than one.
+    spans: Vec<Spans>,
 }
 
 #[derive(Clone)]
@@ -46,12 +65,21 @@ struct Member {
 impl Unique {
     /// The step for these variables with their sets. `None`: they cannot all differ.
     pub(super) fn new(mut variables: Vec<(Expr, Parts)>) -> Option<Unique> {
-        variables.sort_by_key(|(variable, parts)| (count_of(parts), variable.index()));
+        // Of windows of one size, those that end first are drawn first, so that the
+        // sets before a window say what is taken of it.
+        variables
+            .sort_by_key(|(variable, parts)| (count_of(parts), ends(parts).1, variable.index()));
         let mut members: Vec<Member> = Vec::with_capacity(variables.len());
         for (variable, parts) in variables {
             let repeats = members.last().is_some_and(|last| last.parts == parts);
-            let inside = members.iter().filter(|other| lies_in(&other.parts, &parts));
-            let choices = count_of(&parts).checked_sub(inside.count() as u128)?;
+            let choices = match members.last() {
+                // One more has taken a value of the same set.
+                Some(last) if repeats => last.choices - 1,
+                _ => {
+                    let others = members.iter().map(|other| &other.parts);
+                    count_of(&parts).checked_sub(at_least_taken(&parts, others))?
+                }
+            };
             if choices == 0 {
                 return None;
             }
@@ -62,7 +90,56 @@ impl Unique {
                 repeats,
             });
         }
-        Some(Unique { members })
+        Some(Unique {
+            members,
+            near: None,
+        })
+    }
+
+    /// The step for these members, in this order, each with its set, its number of
+    /// choices and the ranges of `earlier` with the positions of the earlier members
+    /// that it differs from.
+    pub(super) fn along(members: Vec<(Expr, Parts, u128, Spans)>, earlier: Vec<usize>) -> Unique {
+        let (members, spans): (Vec<_>, Vec<_>) = members
+            .into_iter()
+            .map(|(variable, parts, choices, spans)| {
+                let member = Member {
+                    variable,
+                    parts,
+                    choices,
+                    repeats: false,
+                };
+                (member, spans)
+            })
+            .unzip();
+        Unique {
+            members,
+            near: Some(Box::new(Near { earlier, spans })),
+        }
+    }
+
+    /// The number of earlier members that the draws read, over all members.
+    fn read(&self) -> usize {
+        match &self.near {
+            None => self.members.len() * self.members.len().saturating_sub(1) / 2,
+            Some(near) => near.spans.iter().flatten().map(Range::len).sum(),
+        }
+    }
+
+    /// The values that a try reads and writes.
+    pub(super) fn operands(&self) -> usize {
+        self.members.len() + self.read()
+    }
+
+    /// What making the step takes beyond a pass over its variables, in units of work:
+    /// each variable is compared with those before it that it differs from, and for a
+    /// step along a graph the cliques and the order are found too.
+    pub(super) fn building_cost(&self) -> u64 {
+        let read = self.read() as u64;
+        match self.near {
+            None => read / 2,
+            Some(_) => 2 * read,
+        }
     }
 
     /// Whether the step is worth taking; see [`narrows`].
@@ -77,7 +154,7 @@ impl Unique {
         self.members.iter().map(|member| member.choices)
     }
 
-    /// Writes distinct values into `buffer`; `false` is a miss.
+    /// Writes values that differ as required into `buffer`; `false` is a miss.
     pub(super) fn attempt(&self, buffer: &mut [Option<u64>], choose: &mut impl Choose) -> bool {
         // Where the values taken so far are in the set of the current member.
         let mut taken: SmallVec<[u64; 64]> = SmallVec::new();
@@ -87,7 +164,16 @@ impl Unique {
                 let value = buffer[other.variable.index()].expect("taken before");
                 index_of(parts, value)
             };
-            if current.repeats {
+            if let Some(near) = &self.near {
+                taken.clear();
+                for span in &near.spans[number] {
+                    let members = near.earlier[span.clone()].iter();
+                    taken.extend(members.filter_map(|&other| place(&self.members[other])));
+                }
+                taken.sort_unstable();
+                // Two of them can have one value if they need not differ.
+                taken.dedup();
+            } else if current.repeats {
                 if let Some(place) = place(&self.members[number - 1]) {
                     let at = taken.partition_point(|&each| each < place);
                     taken.insert(at, place);
@@ -112,6 +198,43 @@ impl Unique {
         }
         true
     }
+}
+
+/// The least and the greatest member of the sets of `parts`.
+pub(super) fn ends(parts: &Parts) -> (u64, u64) {
+    let least = parts.first().and_then(|(set, _)| set.min());
+    let most = parts.last().and_then(|(set, _)| set.max());
+    (least.expect("a value"), most.expect("a value"))
+}
+
+/// A number of members of `parts` that variables with the sets `others`, all
+/// different, are certain to take between them: at least those whose sets lie inside
+/// it. If `parts` is all the numbers from `low` to `high`, also `k - (low - from)`
+/// where `k` of the sets lie between `from` and `high`, as at most `low - from` of
+/// their values are below `low`.
+pub(super) fn at_least_taken<'a>(parts: &Parts, others: impl Iterator<Item = &'a Parts>) -> u128 {
+    let (low, high) = ends(parts);
+    let whole = count_of(parts) == u128::from(high - low) + 1;
+    let mut inside = 0;
+    // The least members of the sets that reach below `low` and end by `high`.
+    let mut below = SmallVec::<[u64; 16]>::new();
+    for other in others {
+        if lies_in(other, parts) {
+            inside += 1;
+        } else if whole {
+            let (least, most) = ends(other);
+            if least < low && most <= high {
+                below.push(least);
+            }
+        }
+    }
+    below.sort_unstable_by_key(|&least| Reverse(least));
+    let mut taken = inside;
+    for (more, &from) in below.iter().enumerate() {
+        let between = inside + more as u128 + 1;
+        taken = taken.max(between.saturating_sub(u128::from(low - from)));
+    }
+    taken
 }
 
 /// Whether every value of `inner` is one of `outer`. `false` may be wrong, which

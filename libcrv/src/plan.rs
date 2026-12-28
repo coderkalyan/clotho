@@ -28,6 +28,7 @@
 mod build;
 mod computed;
 mod direct;
+mod graph;
 pub(crate) mod split;
 mod weight;
 
@@ -94,8 +95,8 @@ pub(crate) struct Plan {
     /// In the order they run.
     steps: Vec<Step>,
     cost: u64,
-    /// The work of making the plans that were made and not kept, those without
-    /// chains among them.
+    /// The work of making what was made and not kept: the graphs of steps that are
+    /// not taken, and plans, those without chains among them.
     dropped: u64,
 }
 
@@ -114,26 +115,28 @@ impl Plan {
         // or what `unique` draws.
         let finish = |mut builder: Builder, taken: &[usize], chains: bool| {
             // Sums claim their variables first, then computations, then chains, and
-            // then `unique`, which takes what is left of its operands: an equality
-            // gives a value for certain, where distinct values give it only by
-            // chance.
+            // then `unique` and `!=`, which take what is left: an equality gives a
+            // value for certain, where distinct values give it only by chance.
             for &number in taken {
                 let (at, cuts) = &sums[number];
                 builder.cut(at, cuts);
             }
             let uniques = builder.unique_operands();
+            let pairs = builder.unequal_pairs(&uniques);
             let paths = if chains { builder.paths() } else { Vec::new() };
             let (computations, reordered) = builder.computations(&uniques, &paths);
-            let others = !uniques.is_empty() || computations.iter().any(Option::is_some);
+            let others = !uniques.is_empty()
+                || !pairs.is_empty()
+                || computations.iter().any(Option::is_some);
             let chained = builder.chains(paths, &computations)?;
-            builder.uniques(uniques, &computations)?;
+            builder.uniques(uniques, pairs, &computations)?;
             Some((
                 builder.order(computations),
                 others && (chained || reordered),
             ))
         };
-        // A chain takes variables that a `unique` would draw, a computed variable
-        // cuts it in pieces, and a path can change which variables are computed. So
+        // A chain takes variables that a `unique` or `!=` would draw, a computed
+        // variable cuts it in pieces, and a path can change which variables are computed. So
         // beside those, the plan without chains is made too, and the plan with them
         // is kept only if its `U` is smaller.
         let mut dropped = 0;
@@ -165,7 +168,7 @@ impl Plan {
                 }
             }
         }
-        best.dropped = dropped;
+        best.dropped += dropped;
         Some(best)
     }
 
@@ -292,6 +295,13 @@ impl Plan {
         self.steps.iter().filter(direct).count()
     }
 
+    /// The number of expressions that a try computes only to check them.
+    #[cfg(test)]
+    pub(crate) fn checks(&self) -> usize {
+        let check = |step: &&Step| matches!(step, Step::Evaluate { check: Some(_), .. });
+        self.steps.iter().filter(check).count()
+    }
+
     /// The number of chains of comparisons that the plan draws.
     #[cfg(test)]
     pub(crate) fn chains(&self) -> usize {
@@ -316,15 +326,12 @@ impl Plan {
     }
 
     /// What making the plan takes beyond a pass over its group, in units of work:
-    /// [`Unique::new`] compares each of its variables with those before it, and a
+    /// a [`Unique`] step compares each of its variables with those before it, and a
     /// second plan may have been made and dropped.
     fn building_cost(&self) -> u64 {
-        let unique = self.steps.iter().map(|step| {
-            let length = match step {
-                Step::Unique(unique) => unique.bounds().count() as u64,
-                _ => 0,
-            };
-            length.saturating_mul(length) / 4
+        let unique = self.steps.iter().map(|step| match step {
+            Step::Unique(unique) => unique.building_cost(),
+            _ => 0,
         });
         self.dropped + unique.sum::<u64>()
     }
