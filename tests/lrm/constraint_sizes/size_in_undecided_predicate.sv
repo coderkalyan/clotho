@@ -9,7 +9,7 @@ module top;
   endclass
 
   C c;
-  bit [2:0] as, bs;
+  bit [3:0] as, bs;
   int fails, wrong;
 
   initial begin
