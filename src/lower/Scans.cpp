@@ -2938,19 +2938,13 @@ void ValueRefScan::handle(const VariableDeclStatement& d) {
 // method failed with "class method call without an object handle" -- which is
 // exactly what uvm_task_phase::execute does.
 //
-// The condition mirrors resolve_method_this: no explicit receiver, and a callee
-// that is an instance method. A pure virtual has a null thisVar in slang's
-// degenerate representation yet is still one, hence the virtualness test; the
-// BuiltIn exclusion keeps slang's synthesized `randomize` out, as is_user_virtual
-// does.
+// The condition is uses_implicit_object, the one test for a call that needs `this`:
+// no explicit receiver, and an instance callee (a pure virtual has a null thisVar in
+// slang's degenerate representation, so virtualness counts too), or a bare built-in
+// randomization method.
 void ValueRefScan::handle(const CallExpression& call) {
-    if (implicit_this != nullptr && call.thisClass() == nullptr && call.subroutine.index() == 0) {
-        const auto& sub = called_subroutine(call);
-        const bool  virt =
-          sub.isVirtual() && !sub.flags.has(slang::ast::MethodFlags::BuiltIn);
-        if (sub.thisVar != nullptr || virt) {
-            *implicit_this = true;
-        }
+    if (implicit_this != nullptr && uses_implicit_object(call)) {
+        *implicit_this = true;
     }
     visitDefault(call);
 }
@@ -3052,16 +3046,10 @@ void ForkCaptureDetector::handle(const VariableDeclStatement& d) {
 // ("class method call without an object handle") -- which is what
 // uvm_task_phase::execute does with `exec_task(comp, phase)`.
 //
-// Same condition as resolve_method_this: no explicit receiver and an instance
-// callee. A pure virtual has a null thisVar in slang's degenerate representation
-// yet is still one, hence the virtualness test.
+// Same condition as ValueRefScan (uses_implicit_object).
 void ForkCaptureDetector::handle(const CallExpression& call) {
-    if (this_var != nullptr && call.thisClass() == nullptr && call.subroutine.index() == 0) {
-        const auto& sub  = called_subroutine(call);
-        const bool  virt = sub.isVirtual() && !sub.flags.has(slang::ast::MethodFlags::BuiltIn);
-        if (sub.thisVar != nullptr || virt) {
-            check(*this_var);
-        }
+    if (this_var != nullptr && uses_implicit_object(call)) {
+        check(*this_var);
     }
     visitDefault(call);
 }

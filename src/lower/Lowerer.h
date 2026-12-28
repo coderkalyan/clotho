@@ -252,6 +252,12 @@ const slang::ast::SubroutineSymbol* find_rand_hook(const slang::ast::ClassType& 
 // callee goes through here.
 const slang::ast::SubroutineSymbol& called_subroutine(const slang::ast::CallExpression& call);
 
+// Whether a call uses the object of the enclosing method (`this`, LRM 8.8): the one test every scan
+// that decides whether a body needs `this` goes through. Also true for a bare built-in randomization
+// method (`randomize()`, `rand_mode(0)`, `constraint_mode(0)`), and for `constraint_mode` naming a
+// block with no receiver (LRM 18.9).
+bool uses_implicit_object(const slang::ast::CallExpression& call);
+
 const slang::ast::ClassPropertySymbol* instance_class_prop(const Expression& e);
 
 // Whether `nv` is a default argument value's read of an earlier formal (note 264). It stands

@@ -2628,6 +2628,34 @@ bool is_scope_randomize(const slang::ast::CallExpression& call) {
     return sci.subroutine == sci.scope->getCompilation().getSystemSubroutine("randomize");
 }
 
+// Whether a call uses the object of the enclosing method (`this`, LRM 8.8): the one test every scan
+// that decides whether a body needs `this` goes through. A receiver is the call's thisClass(), or for
+// constraint_mode and a class randomize() its first argument, so a bare call has none. A bare
+// built-in randomization method acts on `this` (LRM 18.9, 18.13).
+bool uses_implicit_object(const slang::ast::CallExpression& call) {
+    if (call.thisClass() != nullptr) {
+        return false;
+    }
+    const auto args = call.arguments();
+    if (call.subroutine.index() == 0) {
+        const SubroutineSymbol& sub = called_subroutine(call);
+        if (!sub.flags.has(slang::ast::MethodFlags::BuiltIn)) {
+            return sub.thisVar != nullptr || sub.isVirtual();
+        }
+    }
+    // slang binds the built-in randomization methods of a class as system calls, so the name is the
+    // method's. A receiver is the first argument: a member access for constraint_mode (its block),
+    // an object for randomize. A bare block name reads the object when there is one (LRM 18.5.2).
+    const std::string_view name = call.getSubroutineName();
+    if (name == "randomize") {
+        return !is_scope_randomize(call) && (args.empty() || !args[0]->type->isClass());
+    }
+    if (name == "constraint_mode") {
+        return args.empty() || args[0]->kind != ExpressionKind::MemberAccess;
+    }
+    return name == "rand_mode" || name == "srandom" || name == "get_randstate" || name == "set_randstate";
+}
+
 // `obj.randomize()`, a bare `randomize()` in a class method, and
 // `std::randomize(...)` (LRM 18.4 / 18.12).
 ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
