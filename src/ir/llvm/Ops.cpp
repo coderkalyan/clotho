@@ -1759,6 +1759,16 @@ void BodyEmitter::lower_stream_fill(Index i) {
     const StreamInfo info = ir_->extra_data<StreamInfo>(p.extra);
     const bool       run  = info.first != kNoIndex;
     const Guarded    g    = place(p.op, Access::Create);
+    if (std::get<Type>(mod_.pool.get(g.type)).kind == Type::Kind::String) {
+        llvm::Value* snap = str_chg_snapshot(g);
+        b_.CreateCall(RUNTIME_FN(rt_stream_fill_string),
+                      { lv_string_ptr(g, StringUse::Write),
+                        must_of(info.pos),
+                        must_of(info.count),
+                        alloc_site_global(loc_text(i), "string") });
+        str_chg_after(g, snap);
+        return;
+    }
     // A whole array is filled only in a temporary, where nothing is woken or marked changed.
     if (!run && (g.valid() != nullptr || g.ref_wake_fn != nullptr || g.chg != nullptr ||
                  (g.is_signal && design_.signal_has_waiters(g.sig)))) {
@@ -1786,7 +1796,7 @@ void BodyEmitter::lower_stream_fill(Index i) {
     }
     // The value sweep keeps the z word of what a stream fills (mark_never_z).
     const Layout element = mod_.pool.layout(t.element);
-    if (element.domain == Domain::Four && !element.may_z) {
+    if (info.two_state == 0 && element.domain == Domain::Four && !element.may_z) {
         internal_error("internal: stream_fill into 4-state elements without a z word");
     }
     llvm::Value* first = b_.getInt64(0);
@@ -1795,7 +1805,18 @@ void BodyEmitter::lower_stream_fill(Index i) {
         std::tie(first, count) = stream_run(info, g.type);
     }
     b_.CreateCall(RUNTIME_FN(rt_stream_fill),
-                  { must_of(info.pos), data, head, cap, size, first, count, e.stride, e.width, e.z_off, e.four_state });
+                  { must_of(info.pos),
+                    data,
+                    head,
+                    cap,
+                    size,
+                    first,
+                    count,
+                    e.stride,
+                    e.width,
+                    e.z_off,
+                    // A 4-state element filled from a 2-state stream (Runtime.h).
+                    element.domain == Domain::Four && info.two_state != 0 ? b_.getInt32(2) : e.four_state });
 }
 
 // A packed value reaches a stream buffer as its planes in memory, one after another.

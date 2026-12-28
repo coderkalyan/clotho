@@ -388,6 +388,9 @@ OPCODE(StreamView,            "stream_view",              OpImm,       fx::none,
 // with consecutive bits from the position, zero past the end; the array is a temporary that nothing
 // waits on. With one, the array is a queue or dynamic array, which keeps its size: the run's
 // elements take the bits in turn, and those the array does not have drop theirs.
+//
+// op can also be the place of a string, with a count and no first index: it appends that many bytes
+// from the position, without the zero ones (LRM 6.16).
 OPCODE(StreamFill,            "stream_fill",              OpExtra,     fx::none,    ty::none,      StreamInfo)
 // l is the string lvalue, r the packed value. A string streaming-concatenation target (LRM
 // 11.4.14), by the same byte rule as StrFromPacked (LRM 6.16), so it agrees with a constant-folded

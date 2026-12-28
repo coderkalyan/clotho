@@ -48,7 +48,7 @@ ir::Index Lowerer::next_stream_bits(StreamSource& src, uint32_t width, ir::Ref t
           bits->pos == 0 ? bits->value : b.binary(T::Srl, bits->value, int_const(bits->pos, 32, b, l), l);
         return b.convert(v, ty, false, l);
     }
-    const bool      four  = module_.pool.layout(ty).domain == ir::Domain::Four;
+    const bool      four  = src.four && module_.pool.layout(ty).domain == ir::Domain::Four;
     const ir::Index at    = b.load(src.cursor().at.lv(b, l), l);
     const ir::Index bits  = b.stream_get(at, make_int_type(width, four), l);
     const ir::Index value = b.convert(bits, ty, false, l);
@@ -73,7 +73,7 @@ void Lowerer::fill_elements(ir::Place     array,
     const ir::Index at     = b.load(src.cursor().at.lv(b, l), l);
     const ir::Index width  = int_const(module_.pool.layout(element).width, 64, b, l);
     const ir::Place cursor = src.cursor().at.lv(b, l);
-    b.stream_fill(array, at, l);
+    b.stream_fill(array, at, !src.four, l);
     b.assign(cursor, b.binary(T::Add, at, b.binary(T::Mul, count, width, l), l), l);
 }
 
@@ -163,11 +163,10 @@ void Lowerer::fill_growing(ir::Place               lv,
     if (text) {
         const ir::Index empty = b.constant(string_value_ref(""), l);
         b.assign(lv, empty, l);
-        emit_count_loop(count, b, l, [&](ir::Index) {
-            // A zero byte is not part of a string (LRM 6.16).
-            const ir::Index byte = next_stream_bits(src, 8, make_int_type(8, false), b, l);
-            b.str_write(T::StrAppendPacked, lv, byte, l);
-        });
+        const ir::Index at     = b.load(src.cursor().at.lv(b, l), l);
+        const ir::Place cursor = src.cursor().at.lv(b, l);
+        b.stream_fill_string(lv, at, count, l);
+        b.assign(cursor, b.binary(T::Add, at, b.binary(T::Mul, count, int_const(8, 64, b, l), l), l), l);
         return;
     }
     const slang::ast::Type& et  = *t.getCanonicalType().getArrayElementType();
@@ -222,7 +221,6 @@ void Lowerer::store_stream(ir::Place                               lv,
                            ir::SourceLoc                           l,
                            WriteWhen                               when) {
     using T                 = hir::Inst::Tag;
-    const ir::Ref     u64   = make_int_type(64, false);
     const StreamShape shape = stream_shape(t);
     const auto        k     = [&](uint64_t v) { return int_const(v, 64, b, l); };
     build_stream(sc, b, l);
@@ -242,7 +240,7 @@ void Lowerer::store_stream(ir::Place                               lv,
     } else {
         check_stream_width(sc, shape.bits, b, l);
     }
-    StreamSource    src{ .from = make_stream_cursor() };
+    StreamSource    src{ .from = make_stream_cursor(), .four = is_four_state_stream(sc) };
     const ir::Place cursor = src.cursor().at.lv(b, l);
     b.assign(cursor, k(0), l);
     const ir::Place slot = src.cursor().rest.lv(b, l);
@@ -534,7 +532,7 @@ void Lowerer::try_stream_items(std::span<StreamItem> items,
         layout.grown.set(int_const(0, 1, b, l), b, l);
         layout.late.set(int_const(0, 1, b, l), b, l);
     }
-    StreamSource src{ .from = make_stream_cursor(), .trial = true };
+    StreamSource src{ .from = make_stream_cursor(), .trial = true, .four = layout.four };
     place_stream_items(items, 0, layout, src, b, l);
     if (saved.empty()) {
         return;
@@ -652,7 +650,7 @@ void Lowerer::store_stream_range(StreamItem&   item,
                 const ir::Index at     = b.load(src.cursor().at.lv(b, l), l);
                 const ir::Index width  = int_const(module_.pool.layout(it.element).width, 64, b, l);
                 const ir::Place cursor = src.cursor().at.lv(b, l);
-                b.stream_fill_run(lv, at, first(), count, l);
+                b.stream_fill_run(lv, at, first(), count, !src.four, l);
                 b.assign(cursor, b.binary(T::Add, at, b.binary(T::Mul, count, width, l), l), l);
             });
             return;
@@ -709,7 +707,8 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
         put_stream_operand(source, b, l);
     }
     bind_stream_items(items, b);
-    unpack_buffer(items, sc, given, b, l, when);
+    const bool four = nested != nullptr ? is_four_state_stream(*nested) : rhs_expr.type->isFourState();
+    unpack_buffer(items, sc, given, four, b, l, when);
 }
 
 // Refuses a source of the shape `given` whose size cannot be right for `sc`, and returns whether
@@ -774,6 +773,7 @@ void Lowerer::unpack_value(ir::Index                               all,
 void Lowerer::unpack_buffer(std::span<StreamItem>                   items,
                             const StreamingConcatenationExpression& sc,
                             const StreamShape&                      given,
+                            bool                                    four,
                             hir::Builder&                           b,
                             ir::SourceLoc                           l,
                             WriteWhen                               when) {
@@ -799,6 +799,7 @@ void Lowerer::unpack_buffer(std::span<StreamItem>                   items,
     StreamLayout layout{ .need          = make_temp_cell(u64, "stream_need"),
                          .share         = make_temp_cell(u64, "stream_share"),
                          .legal         = make_temp_cell(bit1, "stream_legal"),
+                         .four          = four,
                          .first_growing = static_cast<size_t>(growing - items.begin()) };
     if (may_grow) {
         layout.grown = make_temp_cell(bit1, "stream_grown");
@@ -845,7 +846,7 @@ void Lowerer::unpack_buffer(std::span<StreamItem>                   items,
         b.stream_view(used, slice, l);
         b.stream_settle(l);
     }
-    StreamSource src{ .from = make_stream_cursor() };
+    StreamSource src{ .from = make_stream_cursor(), .four = four };
     src.cursor().at.set(k(0), b, l);
     src.cursor().rest.set(layout.share.get(b, l), b, l);
     for (StreamItem& item : items) {

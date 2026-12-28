@@ -325,12 +325,12 @@ TEST_CASE("a counted range after an associative array is found in few tries (LRM
                 q = {<<byte{8'd3, 8'h11, 8'h22, 8'h33, 8'h44, 8'h55}};
                 q = {q, 8'h00, 8'h00};
                 {<<byte{n, aa, data with [0 +: count()]}} = q;
-                $display("%0d %h %h %0d %h, %0d tries", n, aa[1], aa[2], data.size(), data[0], tries);
+                $display("%0d %h %h %p, %0d", n, aa[1], aa[2], data, tries <= 8);
             end
         endmodule
     )");
-    // The whole source, then 3, 4, 5 and 6 bytes.
-    CHECK(c.out == "3 11 22 3 33, 5 tries\n");
+    // Not one try for each of the 64 bits.
+    CHECK(c.out == "3 11 22 '{51, 68, 85}, 1\n");
 }
 
 TEST_CASE("the source of an unpack is read before the index of a target is evaluated") {

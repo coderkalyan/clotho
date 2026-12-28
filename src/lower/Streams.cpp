@@ -466,9 +466,10 @@ ir::Index Lowerer::stream_to_fixed(const StreamingConcatenationExpression& sc,
     const bool     four = module_.pool.layout(target_ty).domain == ir::Domain::Four;
     build_stream(sc, b, l);
     check_stream_width(sc, tw, b, l);
-    // Read as unsigned: the bits are not a number until the conversion to `target_ty`.
+    // Read as unsigned: the bits are not a number until the conversion to `target_ty`. A stream of
+    // 2-state sources is read as one, which tells the analyses that it holds no x or z.
     const ir::Index at = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l);
-    const ir::Index v  = b.stream_get(at, make_int_type(tw, four), l);
+    const ir::Index v  = b.stream_get(at, make_int_type(tw, four && is_four_state_stream(sc)), l);
     b.stream_end(l);
     return b.convert(v, target_ty, false, l);
 }
