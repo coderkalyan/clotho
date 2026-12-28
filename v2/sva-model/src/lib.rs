@@ -109,10 +109,19 @@ impl Spans {
     }
 
     fn none(len: usize) -> Self {
+        let side = len.saturating_add(1);
+        let size = side
+            .checked_mul(side)
+            .expect("a table for every subword of the word is larger than the address space");
         Self {
             len,
-            set: vec![false; (len + 1) * (len + 1)],
+            set: vec![false; size],
         }
+    }
+
+    /// Whether some `w[0..k]` with `k >= from` tightly satisfies the sequence.
+    fn has_prefix_from(&self, from: usize) -> bool {
+        (from..=self.len).any(|k| self.holds(0, k))
     }
 
     fn insert(&mut self, i: usize, j: usize) {
@@ -136,6 +145,9 @@ impl Spans {
 
 /// Tight satisfaction (F.5.2), decided for every subword of `w` at once:
 /// `tight(w, r).holds(i, j)` iff `w[i..j]` tightly satisfies `r`.
+///
+/// A word with a ⊥ in it tightly satisfies no sequence: every letter of a
+/// match is read by a Boolean, and ⊥ satisfies none.
 #[must_use]
 pub fn tight<Z: Valuation + Clone>(w: &[Letter<Z>], r: &Seq) -> Spans {
     let n = w.len();
@@ -196,6 +208,115 @@ pub fn tight<Z: Valuation + Clone>(w: &[Letter<Z>], r: &Seq) -> Spans {
     }
 }
 
+/// How far into a tail of ⊤ a match can need to reach: if u⊤^k ⊨ R tightly
+/// for some k ≥ 1, then for some 1 ≤ k ≤ `horizon(r)`.
+///
+/// Label every letter of a match with the Boolean that reads it. In `b` that
+/// is `b`. A letter of an operand's match keeps the label it has there, tagged
+/// with which operand that is; the letter `##0` shares takes its label in R2.
+/// Under `intersect` a letter has the pair of its two labels. `horizon`
+/// counts the labels R has.
+///
+/// Take two matches of R and a letter of each, with the same label, the first
+/// letter a ⊤. Then the first match up to and including its letter, followed
+/// by the second match after its letter, is a match of R. This is by
+/// induction on R: equal labels put both letters in matches of the same
+/// operand, or under `intersect` of both, and those are spliced. For
+/// `first_match` the spliced word has no shorter match either. A prefix of it
+/// that stops before the ⊤ is a proper prefix of the first match. One that
+/// includes the ⊤ has a ⊥ in the dual word, and so is no match of anything
+/// (see [`tight`]).
+///
+/// In a match u⊤^k with k > `horizon(r)`, two of the ⊤ have the same label.
+/// Splicing the match with itself at those two removes the letters from the
+/// first to just before the second, and leaves a match u⊤^j with 1 ≤ j < k.
+///
+/// A count too large for `usize` is given as `usize::MAX`. A search takes time
+/// cubic in its length, so one that has no match and no smaller bound than
+/// that does not finish.
+fn horizon(r: &Seq) -> usize {
+    match r {
+        Seq::Bool(_) => 1,
+        Seq::Empty => 0,
+        Seq::Concat(r1, r2) | Seq::Fusion(r1, r2) | Seq::Or(r1, r2) => {
+            horizon(r1).saturating_add(horizon(r2))
+        }
+        Seq::Intersect(r1, r2) => horizon(r1).saturating_mul(horizon(r2)),
+        Seq::FirstMatch(r) | Seq::Repeat(r) => horizon(r),
+    }
+}
+
+/// No match of `r` has more letters than this. `usize::MAX` for no limit.
+fn longest(r: &Seq) -> usize {
+    match r {
+        Seq::Bool(_) => 1,
+        Seq::Empty => 0,
+        Seq::Concat(r1, r2) | Seq::Fusion(r1, r2) => longest(r1).saturating_add(longest(r2)),
+        Seq::Or(r1, r2) => longest(r1).max(longest(r2)),
+        Seq::Intersect(r1, r2) => longest(r1).min(longest(r2)),
+        Seq::FirstMatch(r) => longest(r),
+        Seq::Repeat(_) => usize::MAX,
+    }
+}
+
+/// Tight satisfaction over a prefix of u⊤^ω that has all of `u`, and enough of
+/// the tail to hold a match of `from` letters or more if u⊤^ω has one.
+///
+/// The part of the tail doubles on each try, which keeps the cost near that of
+/// the last table.
+fn tight_before_top<Z: Valuation + Clone>(u: &[Letter<Z>], r: &Seq, from: usize) -> Spans {
+    // A longer `from` asks for one of the matches that end in the tail, which
+    // `horizon` does not promise to keep.
+    assert!(from <= u.len() + 1);
+    // A match that ends in the tail can be had with at most `horizon(r)` letters
+    // of it, and no match has more than `longest(r)` letters in all. None gets
+    // past a ⊥.
+    let reach = if u.iter().any(|l| matches!(l, Letter::Bottom)) {
+        0
+    } else {
+        horizon(r)
+    };
+    let most = u.len().saturating_add(reach).min(longest(r)).max(u.len());
+    let mut w = u.to_vec();
+    let mut tail: usize = 1;
+    loop {
+        w.resize(u.len().saturating_add(tail).min(most), Letter::Top);
+        let spans = tight(&w, r);
+        if w.len() == most || spans.has_prefix_from(from) {
+            return spans;
+        }
+        tail = tail.saturating_mul(2);
+    }
+}
+
+/// 2^**P** for no propositions that matter: the letters of a word of ⊤ alone.
+#[derive(Clone)]
+enum Never {}
+
+impl Valuation for Never {
+    fn holds(&self, _: Prop) -> bool {
+        match *self {}
+    }
+}
+
+/// Whether the empty word tightly satisfies `r`.
+#[must_use]
+pub fn admits_empty(r: &Seq) -> bool {
+    tight::<Never>(&[], r).holds(0, 0)
+}
+
+/// Whether `r` is nondegenerate (F.5.2): some nonempty finite word tightly
+/// satisfies it.
+///
+/// If a word w does, so does ⊤^|w|, by induction on R. ⊤ satisfies every
+/// Boolean. For `first_match`, a nonempty proper prefix of ⊤^|w| is all ⊥ in
+/// the dual word, and the empty prefix is no match of the operand because it
+/// is a prefix of w as well. So it is enough to look for a match in ⊤^ω.
+#[must_use]
+pub fn nondegenerate(r: &Seq) -> bool {
+    tight_before_top::<Never>(&[], r, 1).has_prefix_from(1)
+}
+
 /// Whether a letter satisfies `b` (F.5). ⊤ ⊨ b and ⊥ ⊭ b for every `b`,
 /// constants included.
 fn satisfies<Z: Valuation>(letter: &Letter<Z>, b: &Bool) -> bool {
@@ -214,5 +335,93 @@ fn holds<Z: Valuation>(b: &Bool, valuation: &Z) -> bool {
         Bool::Not(b) => !holds(b, valuation),
         Bool::And(b1, b2) => holds(b1, valuation) && holds(b2, valuation),
         Bool::Or(b1, b2) => holds(b1, valuation) || holds(b2, valuation),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn prop(i: u32) -> Seq {
+        Seq::Bool(Bool::Prop(Prop(i)))
+    }
+
+    fn concat(r1: Seq, r2: Seq) -> Seq {
+        Seq::Concat(Box::new(r1), Box::new(r2))
+    }
+
+    fn or(r1: Seq, r2: Seq) -> Seq {
+        Seq::Or(Box::new(r1), Box::new(r2))
+    }
+
+    fn intersect(r1: Seq, r2: Seq) -> Seq {
+        Seq::Intersect(Box::new(r1), Box::new(r2))
+    }
+
+    fn repeat(r: Seq) -> Seq {
+        Seq::Repeat(Box::new(r))
+    }
+
+    /// `r [*n]`
+    fn times(r: &Seq, n: usize) -> Seq {
+        (1..n).fold(r.clone(), |all, _| concat(all, r.clone()))
+    }
+
+    /// `1[*0:$]`
+    fn any() -> Seq {
+        or(Seq::Empty, repeat(Seq::Bool(Bool::Const(true))))
+    }
+
+    /// The letters in the longest table built to find a match in u⊤^ω.
+    fn searched(u: &[Letter<Never>], r: &Seq) -> usize {
+        tight_before_top(u, r, 1).len
+    }
+
+    /// The length of a table is the cost of a search. These sequences have a
+    /// [`horizon`] far beyond it.
+    #[test]
+    fn a_search_ends_at_the_first_match_or_at_the_longest_one() {
+        let both = intersect(times(&prop(0), 32), times(&prop(1), 32));
+        // a[*32] intersect b[*33]
+        let never = intersect(times(&prop(0), 32), times(&prop(1), 33));
+        // `and` (F.3.4.2.4) of five operands `a ##1 b`
+        let and = (1..5).fold(concat(prop(0), prop(1)), |x, _| {
+            let y = concat(prop(0), prop(1));
+            or(
+                intersect(concat(x.clone(), any()), y.clone()),
+                intersect(x, concat(y, any())),
+            )
+        });
+        // a[*20] within (b ##40 c)
+        let within = intersect(
+            concat(any(), concat(times(&prop(0), 20), any())),
+            concat(
+                concat(prop(1), times(&Seq::Bool(Bool::Const(true)), 39)),
+                prop(2),
+            ),
+        );
+        let ors = (1..14).fold(or(prop(0), prop(1)), |x, _| {
+            intersect(x, or(prop(0), prop(1)))
+        });
+        for (r, letters) in [(both, 32), (never, 32), (and, 2), (within, 41), (ors, 1)] {
+            assert_eq!(searched(&[], &r), letters, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn a_search_without_a_longest_match_stops_at_the_first_table_that_has_one() {
+        // Sixty-four operands (a or b)[*1:$], intersected: horizon is 2^64,
+        // and a match has one letter.
+        let operand = || repeat(or(prop(0), prop(1)));
+        let r = (1..64).fold(operand(), |x, _| intersect(x, operand()));
+        assert_eq!(horizon(&r), usize::MAX);
+        assert_eq!(searched(&[], &r), 1);
+        // No match gets past a ⊥, so the tail after one is not searched.
+        assert_eq!(searched(&[Letter::Bottom], &r), 1);
+
+        // (a[*8])[*1:$] intersect (b[*8])[*1:$]
+        let eights = intersect(repeat(times(&prop(0), 8)), repeat(times(&prop(1), 8)));
+        assert_eq!(horizon(&eights), 64);
+        assert_eq!(searched(&[], &eights), 8);
     }
 }
