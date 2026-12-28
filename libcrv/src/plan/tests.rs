@@ -1071,8 +1071,8 @@ fn the_exact_check_finds_faults() {
     let width = Width::new(3).unwrap();
     let mut m = ModelBuilder::new();
     let [a, b, c] = [(); 3].map(|()| m.variable(width).expr());
-    let first = m.less(a, b);
-    let second = m.less(b, c);
+    let first = m.not_equal(a, b);
+    let second = m.not_equal(b, c);
     require(&mut m, first);
     require(&mut m, second);
     let model = m.finish();
@@ -1116,4 +1116,212 @@ fn the_exact_check_finds_faults() {
     })
     .expect("a small tree");
     assert!(check_tree(&tree, &solutions, bound).is_err());
+}
+
+/// Constraints over variables of 3 bits.
+type Ordered = fn(&mut ModelBuilder, &[Expr]) -> Vec<Expr>;
+
+/// Walks every try of every group of `constrain` over `count` variables, of which the
+/// third has the value `given` if there is one. Returns the number of steps that write
+/// several variables, over all groups.
+fn check_ordered(count: usize, given: Option<u64>, constrain: Ordered) -> usize {
+    let mut m = ModelBuilder::new();
+    let width = Width::new(3).unwrap();
+    let variables: Vec<Expr> = (0..count).map(|_| m.variable(width).expr()).collect();
+    for constraint in constrain(&mut m, &variables) {
+        require(&mut m, constraint);
+    }
+    let model = m.finish();
+    let mut values = vec![Value::Random; count];
+    if let Some(given) = given {
+        values[2] = Value::Known(given);
+    }
+    let request = Request {
+        values: &values,
+        enabled: &vec![true; model.blocks()],
+    };
+    let narrowed = narrow(&model, request).expect("there are solutions");
+    let mut direct = 0;
+    for group in narrowed.groups(&model) {
+        check_group(&model, &narrowed, &group, "ordered").expect("a small tree");
+        let plan = Plan::new(&model, &narrowed, &group).expect("there are solutions");
+        direct += plan.direct();
+    }
+    direct
+}
+
+/// Each two neighbors of `of` with `relate`.
+fn links(
+    m: &mut ModelBuilder,
+    of: &[Expr],
+    relate: fn(&mut ModelBuilder, Expr, Expr) -> Expr,
+) -> Vec<Expr> {
+    of.windows(2)
+        .map(|pair| relate(m, pair[0], pair[1]))
+        .collect()
+}
+
+/// The links of a sorted array and one more constraint: `x[at] < 3`, or `x[at] > 4`.
+fn sorted_and_bounded(m: &mut ModelBuilder, x: &[Expr], at: usize, below: bool) -> Vec<Expr> {
+    let mut all = links(m, x, ModelBuilder::less_equal);
+    let width = m.width(x[at]);
+    let bound = m.constant(width, if below { 3 } else { 4 });
+    all.push(if below {
+        m.less(x[at], bound)
+    } else {
+        m.less(bound, x[at])
+    });
+    all
+}
+
+/// Every try of a plan with chains gives each solution with the probability `1 / U`,
+/// and nothing else: whole chains, chains cut where an element has a bound of its own,
+/// sets with holes, a given value in between, a comparison made twice, comparisons
+/// that are no chain, and other constraints on the members.
+#[test]
+fn chains_of_comparisons_are_equally_likely() {
+    let cases: [(usize, Option<u64>, Ordered, usize); 17] = [
+        (4, None, |m, x| links(m, x, ModelBuilder::less), 1),
+        (4, None, |m, x| links(m, x, ModelBuilder::less_equal), 1),
+        (4, None, |m, x| links(m, x, ModelBuilder::less_signed), 1),
+        (
+            4,
+            None,
+            |m, x| links(m, x, ModelBuilder::less_equal_signed),
+            1,
+        ),
+        // Strict and not, mixed.
+        (
+            4,
+            None,
+            |m, x| {
+                vec![
+                    m.less(x[0], x[1]),
+                    m.less_equal(x[1], x[2]),
+                    m.less(x[2], x[3]),
+                ]
+            },
+            1,
+        ),
+        // A bound on the first element, on the middle one and on the last.
+        (5, None, |m, x| sorted_and_bounded(m, x, 0, true), 1),
+        (6, None, |m, x| sorted_and_bounded(m, x, 2, true), 2),
+        (6, None, |m, x| sorted_and_bounded(m, x, 3, false), 2),
+        (5, None, |m, x| sorted_and_bounded(m, x, 4, false), 1),
+        // One set with holes for all.
+        (
+            4,
+            None,
+            |m, x| {
+                let mut all = links(m, x, ModelBuilder::less);
+                for &each in x {
+                    all.push(m.inside(each, &[0..=1, 3..=3, 6..=7]));
+                }
+                all
+            },
+            1,
+        ),
+        // Sets with holes that differ.
+        (
+            4,
+            None,
+            |m, x| {
+                let mut all = links(m, x, ModelBuilder::less_equal_signed);
+                all.push(m.inside(x[1], &[0..=2, 5..=7]));
+                all.push(m.inside(x[2], &[0..=1, 3..=3, 6..=7]));
+                all
+            },
+            1,
+        ),
+        // A given value in between leaves two chains.
+        (6, Some(3), |m, x| links(m, x, ModelBuilder::less_equal), 1),
+        // The same two variables compared twice.
+        (
+            3,
+            None,
+            |m, x| {
+                let mut all = links(m, x, ModelBuilder::less_equal);
+                all.extend(links(m, x, ModelBuilder::less));
+                all
+            },
+            1,
+        ),
+        // A tree and a diamond: one path is a chain, the other links are checked.
+        (
+            3,
+            None,
+            |m, x| vec![m.less(x[0], x[1]), m.less(x[0], x[2])],
+            0,
+        ),
+        (
+            4,
+            None,
+            |m, x| {
+                vec![
+                    m.less(x[0], x[1]),
+                    m.less(x[1], x[3]),
+                    m.less(x[0], x[2]),
+                    m.less(x[2], x[3]),
+                ]
+            },
+            1,
+        ),
+        // Other constraints on the members.
+        (
+            4,
+            None,
+            |m, x| {
+                let mut all = links(m, x, ModelBuilder::less);
+                let five = m.constant(Width::new(3).unwrap(), 5);
+                let sum = m.add(x[0], x[3]);
+                all.push(m.not_equal(sum, five));
+                all.push(m.not_equal(x[1], five));
+                all
+            },
+            1,
+        ),
+        // An equality with an outside variable computes that one.
+        (
+            4,
+            None,
+            |m, x| {
+                let mut all = links(m, &x[..3], ModelBuilder::less);
+                all.push(m.equal(x[1], x[3]));
+                all
+            },
+            1,
+        ),
+    ];
+    for (number, (count, given, constrain, steps)) in cases.into_iter().enumerate() {
+        let direct = check_ordered(count, given, constrain);
+        assert_eq!(direct, steps, "case {number}");
+    }
+}
+
+/// The links of a chain move the bounds of its members, which finds that there are no
+/// values in order where narrowing stopped before it did.
+#[test]
+fn a_chain_without_values_has_no_plan() {
+    let width = Width::new(3).unwrap();
+    let mut m = ModelBuilder::new();
+    let x: Vec<Expr> = (0..9).map(|_| m.variable(width).expr()).collect();
+    for constraint in links(&mut m, &x, ModelBuilder::less) {
+        require(&mut m, constraint);
+    }
+    let model = m.finish();
+    let request = Request {
+        values: &[Value::Random; 9],
+        enabled: &[true; 8],
+    };
+    let Ok(Some((values, open))) = settle(&model, request) else {
+        panic!("open");
+    };
+    // Too little work to narrow: the links are decided, the bounds stay as they were.
+    let narrowed = Narrowed::new(&model, &values, &open.constraints, &mut Budget::new(1))
+        .expect("not narrowed far enough to tell");
+    let groups = narrowed.groups(&model);
+    let [group] = groups.as_slice() else {
+        panic!("one group, not {groups:?}");
+    };
+    assert!(Plan::new(&model, &narrowed, group).is_none());
 }

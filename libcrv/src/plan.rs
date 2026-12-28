@@ -35,7 +35,7 @@ use smallvec::{SmallVec, smallvec};
 
 use self::build::Builder;
 use self::computed::Computation;
-use self::direct::{Cuts, Unique};
+use self::direct::{Chain, Cuts, Unique};
 use self::weight::Weight;
 use crate::evaluate::evaluate;
 use crate::model::{Expr, Model, Node};
@@ -64,6 +64,8 @@ enum Step {
     Draw { variable: Expr, parts: Parts },
     /// Writes distinct values for several variables.
     Unique(Unique),
+    /// Writes values in order for the variables of a chain of comparisons.
+    Chain(Chain),
     /// Values for the variables of a sum.
     Cuts(Cuts),
     /// Writes a variable: the one value with which the computation's path gives its
@@ -109,7 +111,9 @@ impl Plan {
                 builder.cut(at, cuts);
             }
             let uniques = builder.unique_operands();
-            let computations = builder.computations(&uniques);
+            let chains = builder.paths();
+            let computations = builder.computations(&uniques, &chains);
+            builder.chains(chains, &computations)?;
             builder.uniques(uniques, &computations)?;
             Some(builder.order(computations))
         };
@@ -144,6 +148,7 @@ impl Plan {
                     let (ways, orders) = cuts.ways();
                     (over, under) = (over.and(ways), under.and(orders));
                 }
+                Step::Chain(chain) => over = over.and(chain.weight()),
                 Step::Compute { .. } | Step::Evaluate { .. } => {}
             }
         }
@@ -181,6 +186,11 @@ impl Plan {
                 }
                 Step::Cuts(cuts) => {
                     if !cuts.attempt(buffer, choose) {
+                        return false;
+                    }
+                }
+                Step::Chain(chain) => {
+                    if !chain.attempt(buffer, choose) {
                         return false;
                     }
                 }
@@ -242,7 +252,8 @@ impl Plan {
     /// The number of steps that write several variables.
     #[cfg(test)]
     pub(crate) fn direct(&self) -> usize {
-        let direct = |step: &&Step| matches!(step, Step::Unique(_) | Step::Cuts(_));
+        let direct =
+            |step: &&Step| matches!(step, Step::Unique(_) | Step::Cuts(_) | Step::Chain(_));
         self.steps.iter().filter(direct).count()
     }
 
@@ -285,6 +296,7 @@ impl Plan {
                 Step::Draw { parts, .. } => product.checked_mul(count_of(parts)),
                 Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
                 Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
+                Step::Chain(chain) => product.checked_mul(chain.count()?),
                 Step::Compute { .. } | Step::Evaluate { .. } => Some(product),
             })
     }

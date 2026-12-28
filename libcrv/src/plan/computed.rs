@@ -24,7 +24,7 @@ pub(super) type Needs = SmallVec<[usize; 3]>;
 /// factor by which computing one raises the chance that a try succeeds, and among
 /// equal ones those outside every `unique`, whose value would have to differ from the
 /// others by chance.
-pub(super) type Rank = (Reverse<u128>, bool);
+pub(super) type Rank = (bool, Reverse<u128>, bool);
 
 /// How to get from the value of a node to that of a variable below it.
 #[derive(Clone)]

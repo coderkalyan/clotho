@@ -10,12 +10,19 @@ use std::collections::{BTreeMap, VecDeque};
 use smallvec::SmallVec;
 
 use super::computed::{self, Computation, Needs};
-use super::direct::{Cuts, Unique};
+use super::direct::{Chain, Cuts, Unique};
 use super::weight::Weight;
 use super::{Parts, Plan, Step, count_of, parts};
-use crate::model::{Expr, Model, Node, UnaryOperator};
-use crate::narrow::{Group, Narrowed};
+use crate::model::{BinaryOperator, Expr, Model, Node, UnaryOperator};
+use crate::narrow::{DisjointSets, Group, Narrowed, link};
 use crate::set::{Range, overlaps};
+
+/// A path along comparisons among the variables of a group: each item with whether
+/// the link to the next one is strict, and whether they compare signed numbers.
+pub(super) struct Path {
+    items: Vec<(usize, bool)>,
+    signed: bool,
+}
 
 /// A plan being built.
 pub(super) struct Builder<'a> {
@@ -165,10 +172,123 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
+    /// The chains among the variables that no step has claimed: disjoint paths of
+    /// links, of one order each. A link is a comparison of two of the variables that
+    /// every solution of the group has to satisfy, one way or the other.
+    pub(super) fn paths(&self) -> Vec<Path> {
+        let item = |expr: Expr| {
+            self.item(expr)
+                .filter(|&at| self.choices[at].is_some() && !self.claimed[at])
+        };
+        // Collected first, as most groups have none and then nothing has to be set up.
+        let mut links = SmallVec::<[(usize, usize, bool, bool); 8]>::new();
+        for &expr in &self.group.evaluated {
+            let Node::Binary {
+                operator: operator @ (BinaryOperator::Less | BinaryOperator::LessSigned),
+                left,
+                right,
+            } = *self.model.node(expr)
+            else {
+                continue;
+            };
+            let Some(Some(value)) = self.narrowed.decided(expr) else {
+                continue;
+            };
+            let (from, to, strict) = link(left, right, value);
+            let (Some(from), Some(to)) = (item(from), item(to)) else {
+                continue;
+            };
+            links.push((from, to, strict, operator == BinaryOperator::LessSigned));
+        }
+        if links.is_empty() {
+            return Vec::new();
+        }
+        // Of two links between the same variables, the strict one says more.
+        links.sort_by_key(|&(_, _, strict, _)| !strict);
+        // The next variable of each, whether the link to it is strict, and its order.
+        let mut next: Vec<Option<(usize, bool, bool)>> = vec![None; self.items.len()];
+        // The order of the link to each variable from the one before.
+        let mut before: Vec<Option<bool>> = vec![None; self.items.len()];
+        let mut joined = DisjointSets::new(self.items.len());
+        for (from, to, strict, signed) in links {
+            // A path has one order, and no variable twice.
+            let same = |other: Option<bool>| other.is_none_or(|other| other == signed);
+            if next[from].is_some()
+                || before[to].is_some()
+                || !same(before[from])
+                || !same(next[to].map(|(.., signed)| signed))
+                || joined.find(from) == joined.find(to)
+            {
+                continue;
+            }
+            joined.join(from, to);
+            next[from] = Some((to, strict, signed));
+            before[to] = Some(signed);
+        }
+        let heads = (0..self.items.len()).filter(|&at| before[at].is_none());
+        heads
+            .filter_map(|head| {
+                let (.., signed) = next[head]?;
+                let mut items = Vec::new();
+                let mut at = head;
+                while let Some((to, strict, _)) = next[at] {
+                    items.push((at, strict));
+                    at = to;
+                }
+                items.push((at, false));
+                Some(Path { items, signed })
+            })
+            .collect()
+    }
+
+    /// Takes the variables of each path that is left of the `paths` once the computed
+    /// ones are out, where a [`Chain`] is worth it. `None`: the variables of a path
+    /// cannot be in its order.
+    pub(super) fn chains(
+        &mut self,
+        paths: Vec<Path>,
+        computations: &[Option<Computation>],
+    ) -> Option<()> {
+        // What drawing apart costs for the steps that are left out.
+        let mut left_out = (Weight::ONE, Weight::ONE);
+        for path in paths {
+            // A computed variable stays computed: an equality that determines it
+            // holds by chance only if both its sides are drawn.
+            let pieces = path.items.split(|&(at, _)| computations[at].is_some());
+            for piece in pieces.filter(|piece| piece.len() > 1) {
+                let members = piece.iter().map(|&(at, strict)| {
+                    let parts = self.choices[at].clone().expect("a variable");
+                    (self.items[at], parts, strict)
+                });
+                for (start, chain) in Chain::pieces(members, path.signed)? {
+                    if !chain.narrows(&mut left_out) {
+                        continue;
+                    }
+                    // A number is chosen and a value written for each.
+                    self.operands += 2 * chain.len();
+                    let at = piece[start..start + chain.len()].iter();
+                    let at: Vec<usize> = at.map(|&(at, _)| at).collect();
+                    at.iter().for_each(|&at| self.claimed[at] = true);
+                    self.direct.push((at, Step::Chain(chain)));
+                }
+            }
+        }
+        Some(())
+    }
+
     /// The computation of each item that is computed.
-    pub(super) fn computations(&mut self, uniques: &[Vec<usize>]) -> Vec<Option<Computation>> {
+    pub(super) fn computations(
+        &mut self,
+        uniques: &[Vec<usize>],
+        paths: &[Path],
+    ) -> Vec<Option<Computation>> {
         let mut distinct = vec![false; self.items.len()];
         uniques.iter().flatten().for_each(|&at| distinct[at] = true);
+        // A variable of a path is in a chain if it is not computed, so that others
+        // are computed first.
+        let mut ordered = vec![false; self.items.len()];
+        let members = paths.iter().flat_map(|path| &path.items);
+        members.for_each(|&(at, _)| ordered[at] = true);
 
         let starts: Vec<Expr> = self
             .group
@@ -182,7 +302,7 @@ impl<'a> Builder<'a> {
             .collect();
         let rank = |at: usize| {
             let count = self.choices[at].as_ref().map_or(0, count_of);
-            (!self.claimed[at]).then_some((Reverse(count), distinct[at]))
+            (!self.claimed[at]).then_some((ordered[at], Reverse(count), distinct[at]))
         };
         computed::choose(
             self.model,

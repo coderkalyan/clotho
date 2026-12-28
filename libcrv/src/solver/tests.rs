@@ -12,7 +12,7 @@ use crate::plan::split::tests::values_below;
 use crate::prepare::GroupPlan;
 use crate::random::{Choose, Uniform};
 use crate::reference::{Answer, One, Problem, SplitMix64, answer, require};
-use crate::request::{Request, Value};
+use crate::request::{Link, Part, Request, Value};
 use crate::width::Width;
 
 /// A random source with a fixed seed.
@@ -119,7 +119,12 @@ fn assert_uniform(model: Model, name: &str) {
         let count = counts.get_mut(drawn);
         *count.unwrap_or_else(|| panic!("{name}: {drawn:?} is no solution")) += 1;
     }
-    let expected = draws as f64 / solutions.len() as f64;
+    assert_even(&counts, draws, name);
+}
+
+/// Tests with Pearson's chi-square that the `draws` counted are spread evenly.
+fn assert_even(counts: &BTreeMap<Vec<u64>, u32>, draws: usize, name: &str) {
+    let expected = draws as f64 / counts.len() as f64;
     let statistic: f64 = counts
         .values()
         .map(|&count| (f64::from(count) - expected).powi(2) / expected)
@@ -127,7 +132,7 @@ fn assert_uniform(model: Model, name: &str) {
     // The Wilson-Hilferty approximation of the value that a chi-square variable
     // exceeds with probability 1e-6, which is 4.753 standard deviations of a normal
     // one.
-    let freedom = (solutions.len() - 1) as f64;
+    let freedom = (counts.len() - 1) as f64;
     let spread = 2.0 / (9.0 * freedom);
     let limit = freedom * (1.0 - spread + 4.753 * spread.sqrt()).powi(3);
     assert!(statistic < limit, "{name}: {statistic} exceeds {limit}");
@@ -1003,4 +1008,181 @@ fn circles_in_the_parts_of_a_split_leave_no_solution() {
     let mut solver = One::new(m.finish());
     let found = solver.solve(request, &mut seeded(1));
     assert!(matches!(found, Ok(None)), "{found:?}");
+}
+
+/// A further constraint on each element, from its index and its value.
+type OnElement = fn(&mut ModelBuilder, Expr, Expr) -> Expr;
+
+/// `foreach (a[i]) g -> (i > 0 -> a[i] > a[i-1])` over `n` elements of `bits` bits,
+/// with `>=` if not `strict`, as the simulator describes it: a model of the class,
+/// then one part of the body's model for each iteration, in which `a[i-1]` is linked
+/// to the iteration before, and is an error in the first.
+struct Sorted {
+    solver: Solver,
+    class: ModelId,
+    body: ModelId,
+    values: Vec<[Value; 4]>,
+    links: Vec<[Link; 1]>,
+}
+
+impl Sorted {
+    fn new(n: usize, bits: u32, strict: bool, signed: bool, extra: Option<OnElement>) -> Sorted {
+        let mut solver = Solver::new();
+        let class = solver.add(ModelBuilder::new().finish());
+        let mut m = ModelBuilder::new();
+        let guard = m.variable(width(1)).expr();
+        let i = m.variable(width(32)).expr();
+        let here = m.variable(width(bits)).expr();
+        let before = m.variable(width(bits)).expr();
+        let zero = m.constant(width(32), 0);
+        let later = m.less_signed(zero, i);
+        let order = match (strict, signed) {
+            (true, false) => m.less(before, here),
+            (false, false) => m.less_equal(before, here),
+            (true, true) => m.less_signed(before, here),
+            (false, true) => m.less_equal_signed(before, here),
+        };
+        let order = m.implies(later, order);
+        let guarded = m.implies(guard, order);
+        let block = m.block();
+        m.constraint(block, guarded);
+        if let Some(extra) = extra {
+            let extra = extra(&mut m, i, here);
+            m.constraint(block, extra);
+        }
+        let body = solver.add(m.finish());
+        let values = (0..n).map(|k| {
+            let before = if k == 0 { Value::Error } else { Value::Random };
+            let k = Value::Known(k as u64);
+            [Value::Known(1), k, Value::Random, before]
+        });
+        // Part 0 is the class, so iteration `k` is part `k + 1`.
+        let links = (0..n).map(|part| {
+            [Link {
+                variable: 3,
+                part,
+                other: 2,
+            }]
+        });
+        Sorted {
+            solver,
+            class,
+            body,
+            values: values.collect(),
+            links: links.collect(),
+        }
+    }
+
+    /// The elements of one call.
+    fn solve(&mut self, random: &mut impl RandomSource) -> Result<Option<Vec<u64>>, SolveError> {
+        let mut parts = vec![Part {
+            model: self.class,
+            values: &[],
+            enabled: &[],
+            links: &[],
+        }];
+        let iterations = self.values.iter().zip(&self.links).enumerate();
+        parts.extend(iterations.map(|(k, (values, links))| Part {
+            model: self.body,
+            values,
+            enabled: &[true],
+            links: if k == 0 { &[] } else { links },
+        }));
+        let found = self.solver.solve(&parts, random)?;
+        Ok(found.map(|values| values.chunks(4).map(|part| part[2]).collect()))
+    }
+}
+
+/// Sorted arrays that arrive one element per part are solved, at any width and in
+/// either order of the numbers, also where one element has a bound of its own.
+#[test]
+fn sorted_arrays_of_linked_parts_are_solved() {
+    let mut random = seeded(1);
+    let bounded: OnElement = |m, i, here| {
+        let middle = m.constant(width(32), 8);
+        let middle = m.equal(i, middle);
+        let thousand = m.constant(width(32), 1000);
+        let below = m.less(here, thousand);
+        m.implies(middle, below)
+    };
+    for (n, bits, strict, signed, extra) in [
+        (100, 8, true, false, None),
+        (100, 16, false, true, None),
+        (100, 32, true, false, None),
+        (100, 32, true, true, None),
+        (1000, 32, true, false, None),
+        (16, 32, true, false, Some(bounded)),
+        (100, 32, false, false, Some(bounded)),
+    ] {
+        let mut sorted = Sorted::new(n, bits, strict, signed, extra);
+        let sign = if signed { 1u64 << (bits - 1) } else { 0 };
+        for _ in 0..3 {
+            let found = sorted.solve(&mut random).expect("within the limit");
+            let found = found.expect("there are solutions");
+            let ordered = found.windows(2).all(|two| {
+                let (before, here) = (two[0] ^ sign, two[1] ^ sign);
+                before < here || !strict && before == here
+            });
+            assert!(ordered, "{n} of {bits} bits: {found:?}");
+            assert!(extra.is_none() || found[8] < 1000, "{found:?}");
+        }
+    }
+}
+
+/// 256 values of 8 bits can be in strict order in one way, and 257 in none.
+#[test]
+fn a_sorted_array_fills_its_width_or_has_no_solution() {
+    let mut random = seeded(1);
+    let all = Sorted::new(256, 8, true, false, None).solve(&mut random);
+    assert_eq!(all, Ok(Some((0..256).collect())));
+    let more = Sorted::new(257, 8, true, false, None).solve(&mut random);
+    assert_eq!(more, Ok(None));
+}
+
+/// A guard that the call gives as false leaves the elements free.
+#[test]
+fn a_false_guard_makes_no_chain() {
+    let mut random = seeded(1);
+    let mut sorted = Sorted::new(16, 32, true, false, None);
+    for values in &mut sorted.values {
+        values[0] = Value::Known(0);
+    }
+    let found = sorted.solve(&mut random).expect("within the limit");
+    let found = found.expect("there are solutions");
+    assert!(!found.is_sorted(), "{found:?}");
+}
+
+/// Sorted arrays of 4 elements below 12, of which the third is not 5, all equally
+/// likely.
+#[test]
+fn sorted_arrays_of_linked_parts_are_equally_likely() {
+    let extra: OnElement = |m, i, here| {
+        let two = m.constant(width(32), 2);
+        let third = m.equal(i, two);
+        let five = m.constant(width(8), 5);
+        let other = m.not_equal(here, five);
+        let other = m.implies(third, other);
+        let twelve = m.constant(width(8), 12);
+        let below = m.less(here, twelve);
+        m.logical_and(below, other)
+    };
+    let mut counts = BTreeMap::new();
+    for a in 0..12 {
+        for b in a + 1..12 {
+            for c in (b + 1..12).filter(|&c| c != 5) {
+                for d in c + 1..12 {
+                    counts.insert(vec![a, b, c, d], 0);
+                }
+            }
+        }
+    }
+    let draws = 100 * counts.len();
+    let mut random = seeded(1);
+    let mut sorted = Sorted::new(4, 8, true, false, Some(extra));
+    for _ in 0..draws {
+        let found = sorted.solve(&mut random).expect("within the limit");
+        let found = found.expect("there are solutions");
+        *counts.get_mut(&found).expect("a solution") += 1;
+    }
+    assert_even(&counts, draws, "sorted arrays");
 }
