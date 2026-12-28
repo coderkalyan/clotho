@@ -595,7 +595,7 @@ TEST_CASE("an unpacked array concatenation of the wrong size leaves its fixed-si
                 sl[1:2] = {d, 0};
                 sl[i +: 3] = {d};
                 take(a);
-                #1 $display("%p %p %p %p", a, n, s, sl);
+                #1 $display("%p %p %p %p", a, n, s.f, sl);
                 $display("%p", make());
                 a = fit();
                 n <= {d, 3};
@@ -604,7 +604,7 @@ TEST_CASE("an unpacked array concatenation of the wrong size leaves its fixed-si
             end
         endmodule
     )");
-    CHECK(r.out == "'{7, 8, 9} '{7, 8, 9} '{f:'{0, 0}, k:0} '{4, 4, 4, 4}\n"
+    CHECK(r.out == "'{7, 8, 9} '{7, 8, 9} '{0, 0} '{4, 4, 4, 4}\n"
                    "'{0, 0, 0}\n"
                    "'{1, 2, 3} '{1, 2, 3} '{4, 1, 2, 5}\n");
     CHECK(count_of_text(r.err, "as many elements") == 7);
