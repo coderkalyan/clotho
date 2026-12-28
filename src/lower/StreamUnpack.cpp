@@ -616,7 +616,7 @@ void Lowerer::write_stream_range(StreamItem&   item,
                                  hir::Builder& b,
                                  ir::SourceLoc l,
                                  WriteWhen     when) {
-    using T = hir::Inst::Tag;
+    using T                            = hir::Inst::Tag;
     const ir::Type          it         = std::get<ir::Type>(module_.pool.get(ty));
     const slang::ast::Type& ct         = item.operand->type->getCanonicalType();
     const slang::ast::Type& et         = *ct.getArrayElementType();

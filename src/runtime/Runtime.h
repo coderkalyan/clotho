@@ -2243,8 +2243,8 @@ void     rt_stream_fill(uint64_t pos,
                         uint32_t four_state,
                         uint32_t two_state);
 void     rt_stream_reorder(uint32_t slice, const rt_alloc_site* site);
-// What rt_stream_fill and rt_stream_fill_string read from then on: the first `bits` bits, with the reversal of `slice`-bit
-// blocks undone unless it is 0. rt_stream_settle makes that the contents.
+// What rt_stream_fill and rt_stream_fill_string read from then on: the first `bits` bits, with the reversal of
+// `slice`-bit blocks undone unless it is 0. rt_stream_settle makes that the contents.
 void rt_stream_view(uint64_t bits, uint32_t slice);
 void rt_stream_settle(const rt_alloc_site* site);
 // Appends the top buffer to the one below it, and pops it.

@@ -1868,9 +1868,9 @@ void BodyEmitter::lower_stream_put(Index i) {
 
 void BodyEmitter::put_stream_elements(llvm::Value* data, const StreamElements& e, llvm::Value* site) {
     llvm::Value* one = b_.getInt64(1);
-    b_.CreateCall(RUNTIME_FN(rt_stream_put_array),
-                  { data, b_.getInt64(0), one, one, b_.getInt64(0), one, e.stride, e.width, e.z_off, e.four_state,
-                    site });
+    b_.CreateCall(
+      RUNTIME_FN(rt_stream_put_array),
+      { data, b_.getInt64(0), one, one, b_.getInt64(0), one, e.stride, e.width, e.z_off, e.four_state, site });
 }
 
 void BodyEmitter::lower_stream_get(Index i) {
@@ -1880,8 +1880,18 @@ void BodyEmitter::lower_stream_get(Index i) {
     llvm::Value*         one  = b_.getInt64(1);
     const auto&          e    = cell.layout;
     b_.CreateCall(RUNTIME_FN(rt_stream_fill),
-                  { must_of(p.op_type.op), cell.data, b_.getInt64(0), one, one, b_.getInt64(0), one, e.stride, e.width,
-                    e.z_off, e.four_state, b_.getInt32(0) });
+                  { must_of(p.op_type.op),
+                    cell.data,
+                    b_.getInt64(0),
+                    one,
+                    one,
+                    b_.getInt64(0),
+                    one,
+                    e.stride,
+                    e.width,
+                    e.z_off,
+                    e.four_state,
+                    b_.getInt32(0) });
     const auto load = [&](llvm::Value* at, uint32_t bits) {
         return b_.CreateAlignedLoad(int_ty(bits), at, llvm::Align(1));
     };
