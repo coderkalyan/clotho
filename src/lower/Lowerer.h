@@ -4331,6 +4331,15 @@ private:
         ir::Place lv(Builder& b, ir::SourceLoc l) const {
             return is_local ? b.local(local, type, l) : b.signal(sig, l);
         }
+
+        ir::Index get(hir::Builder& b, ir::SourceLoc l) const {
+            return b.load(lv(b, l), l);
+        }
+
+        void set(ir::Index value, hir::Builder& b, ir::SourceLoc l) const {
+            const ir::Place slot = lv(b, l);
+            b.assign(slot, value, l);
+        }
     };
 
     TempCell make_temp_cell(ir::Ref type, std::string_view role, bool force_agg = false);
@@ -5556,15 +5565,16 @@ private:
     // 11.4.14.1), and what adds to them when it runs.
     struct StreamShape {
         uint64_t bits    = 0;
-        bool     grows   = false; // holds a string, queue or dynamic array
-        bool     entries = false; // holds an associative array
-        bool     counted = false; // has a `with` range whose size is computed
+        bool     grows    = false; // holds a string, queue or dynamic array
+        bool     may_grow = false; // or can hold one, in an entry or a range
+        bool     entries  = false; // holds an associative array
+        bool     counted  = false; // has a `with` range whose size is computed
         // What building the bits as one value emits: a term per operand, element or member,
         // and those of each re-ordering (stream_reversal_terms).
         uint64_t terms = 0;
 
         bool fixed() const {
-            return !grows && !entries && !counted;
+            return !grows && !may_grow && !entries && !counted;
         }
     };
 
@@ -5617,23 +5627,51 @@ private:
                                 hir::Builder& b,
                                 ir::SourceLoc l);
 
-    // One operand, evaluated: a packed or string value, the place of an unpacked aggregate or
-    // container or of an array and the range of it, or the parts of a nested stream with its
-    // slice size.
-    struct StreamPart {
-        ir::Index                  value = ir::kNoIndex;
-        std::optional<ir::Place>   place{};
-        const slang::ast::Type*    type = nullptr;
-        std::optional<StreamRange> range{};
-        std::vector<StreamPart>    nested{};
-        uint32_t                   slice = 0;
+    static constexpr std::string_view kBadStreamRange =
+      "the range of a streaming `with` is negative or unknown (LRM 11.4.14.4)";
+
+    StreamRange lower_legal_range(const Expression& range, ir::Place array, hir::Builder& b);
+
+    bool is_const_stream_range(const Expression& range);
+
+    // One operand, evaluated: a packed or string value, or the place of what has no value of its
+    // own.
+    struct StreamOperand {
+        std::variant<ir::Index, ir::Place> bits;
+        const slang::ast::Type*            type;
+
+        ir::Place place() const {
+            return std::get<ir::Place>(bits);
+        }
     };
 
-    std::vector<StreamPart> stream_parts(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l);
+    StreamOperand stream_operand(const Expression& e, hir::Builder& b);
 
-    StreamPart stream_source_part(const Expression& e, hir::Builder& b);
+    ir::Index stream_operand_bits(const StreamOperand& operand, hir::Builder& b, ir::SourceLoc l);
 
-    void put_stream_parts(std::span<const StreamPart> parts, uint32_t slice, hir::Builder& b, ir::SourceLoc l);
+    // Evaluates the operands of `sc` that have bits, from left to right, and passes each on before
+    // the next is evaluated: `nested(sc)` gets a stream, `whole(operand)` a whole operand, and
+    // `range(operand, range, bounds)` an array with its `with`, `bounds`.
+    template<typename Nested, typename Whole, typename Range>
+    void each_stream_operand(const StreamingConcatenationExpression& sc,
+                             hir::Builder&                           b,
+                             Nested                                  nested,
+                             Whole                                   whole,
+                             Range                                   range) {
+        for (const auto& stream : sc.streams()) {
+            const Expression& e = *stream.operand;
+            if (e.kind == ExpressionKind::Streaming) {
+                nested(e.as<StreamingConcatenationExpression>());
+            } else if (stream.withExpr != nullptr) {
+                const StreamOperand array = stream_operand(e, b);
+                range(array, lower_legal_range(*stream.withExpr, array.place(), b), *stream.withExpr);
+            } else if (const StreamShape shape = stream_shape(*e.type); !shape.fixed() || shape.bits != 0) {
+                whole(stream_operand(e, b));
+            }
+        }
+    }
+
+    void put_stream_operand(const StreamOperand& operand, hir::Builder& b, ir::SourceLoc l);
 
     void put_stream_place(ir::Place lv, ir::Ref ty, const slang::ast::Type& t, hir::Builder& b, ir::SourceLoc l);
 
@@ -5817,21 +5855,34 @@ private:
 
     // -- Taking the bits of a stream (StreamUnpack.cpp) --
 
-    // Where the bits of a stream are taken from, first to last. A stream of fixed width into
-    // targets of fixed size can be one value, `value`, with the bits below `pos` left. Any other
-    // is on top of the buffers: `cursor` holds the position of the next bit, and `rest` how many
-    // bits the next string, queue or dynamic array takes, which are all that nothing else takes
-    // (LRM 11.4.14.4).
+    // One value, with the bits below `pos` left to take.
+    struct StreamValue {
+        ir::Index value;
+        uint64_t  pos;
+    };
+
+    // The stream on top of the buffers: `at` holds the position of the next bit, and `rest` how
+    // many bits the next string, queue or dynamic array takes, which are all that nothing else
+    // takes (LRM 11.4.14.4).
+    struct StreamCursor {
+        TempCell at;
+        TempCell rest;
+    };
+
+    StreamCursor make_stream_cursor();
+
+    // Where the bits of a stream are taken from, first to last.
     struct StreamSource {
-        ir::Index value = ir::kNoIndex;
-        uint64_t  pos   = 0;
-        TempCell  cursor{};
-        TempCell  rest{};
+        std::variant<StreamValue, StreamCursor> from;
         // The bits are written to be read back, and taken away again (try_stream_items).
         bool trial = false;
 
         bool in_buffer() const {
-            return value == ir::kNoIndex;
+            return std::holds_alternative<StreamCursor>(from);
+        }
+
+        const StreamCursor& cursor() const {
+            return std::get<StreamCursor>(from);
         }
     };
 
@@ -5883,44 +5934,54 @@ private:
     // its own width: bits are consumed from its LEFT and any low bits the
     // destinations do not cover are discarded.
 
-    // One operand of the target, bound. `range` names the elements it takes of the array
-    // `target` is, by a `with` or as a slice with a computed position.
+    // One operand of the target. `range` names the elements it takes of the array `operand`, by a
+    // `with` or as a slice with a computed position.
     struct StreamItem {
-        AssignTarget            target;
-        const slang::ast::Type* type  = nullptr;
-        const Expression*       range = nullptr;
+        const Expression* operand;
+        const Expression* range;
         // An element outside the array is an error (LRM 11.4.14.4), as it is not for a slice.
-        bool        checked = false;
-        StreamShape shape{}; // of one element of a range
+        bool                    checked;
+        StreamShape             shape{}; // of one element of a range
+        std::optional<uint64_t> const_count{};
+        bool                    down = false;
         // The range of a later operand may read it (LRM 11.4.14.4).
         bool read_early = false;
-        // What the statement computes: the bits of associative arrays, and the range.
-        std::optional<ir::Index> entry_bits{};
-        TempCell                 first{};
-        TempCell                 count{};
-        std::optional<uint64_t>  const_count{};
-        bool                     down = false;
+        // What the statement computes (bind_stream_items, lower_item_range).
+        std::optional<AssignTarget> target{};
+        TempCell                    first{};
+        TempCell                    count{};
     };
 
-    // The result of placing the operands of a target one after another: how many bits they take
-    // without `share`, those of the first that grows, and whether every range is a legal one.
+    // The result of placing the operands of a target one after another.
     struct StreamLayout {
-        TempCell need;
-        TempCell share;
-        TempCell legal;
-        size_t   grower; // the first operand that grows, or how many operands there are
+        TempCell need;  // how many bits they take without `share`
+        TempCell share; // those of the first part that grows, which takes what the others leave
+        TempCell legal; // whether every range is
+        // Whether a part that grows is met, and its StreamGrowth. An associative array or a range
+        // can hold one or not, so `first_growing` is the first operand that may.
+        TempCell grown{};
+        TempCell extra{};
+        TempCell unit{};
+        TempCell late{}; // whether a range may read an operand that `share` moves
+        size_t   first_growing;
     };
 
-    std::vector<StreamItem> bind_stream_items(const StreamingConcatenationExpression& sc, hir::Builder& b);
+    std::vector<StreamItem> stream_items(const StreamingConcatenationExpression& sc);
+
+    void bind_stream_items(std::span<StreamItem> items, hir::Builder& b);
 
     bool range_may_read(const Expression& range, const Expression& operand);
 
-    void add_entry_bits(ir::Place               lv,
-                        ir::Ref                 ty,
-                        const slang::ast::Type& t,
-                        const TempCell&         sum,
-                        hir::Builder&           b,
-                        ir::SourceLoc           l);
+    void measure_stream_place(ir::Place               lv,
+                              ir::Ref                 ty,
+                              const slang::ast::Type& t,
+                              const StreamLayout&     layout,
+                              hir::Builder&           b,
+                              ir::SourceLoc           l);
+
+    void measure_stream_item(const StreamItem& item, const StreamLayout& layout, hir::Builder& b, ir::SourceLoc l);
+
+    void note_stream_growth(const StreamGrowth& growth, const StreamLayout& layout, hir::Builder& b, ir::SourceLoc l);
 
     ir::Index lower_item_range(StreamItem& item, hir::Builder& b, ir::SourceLoc l);
 
@@ -5933,17 +5994,39 @@ private:
 
     void try_stream_items(std::span<StreamItem> items, const StreamLayout& layout, hir::Builder& b, ir::SourceLoc l);
 
+    void find_stream_layout(std::span<StreamItem>                   items,
+                            const StreamLayout&                     layout,
+                            const StreamingConcatenationExpression& sc,
+                            hir::Builder&                           b,
+                            ir::SourceLoc                           l);
+
     void store_stream_item(StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
 
-    void store_stream_range(StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
+    void store_stream_range(StreamItem&   item,
+                            ir::Place     lv,
+                            ir::Ref       ty,
+                            StreamSource& src,
+                            hir::Builder& b,
+                            ir::SourceLoc l,
+                            WriteWhen     when);
 
-    void store_stream_items(std::vector<StreamItem>&                items,
-                            const StreamingConcatenationExpression& sc,
-                            const StreamShape&                      given,
-                            const std::optional<StreamGrowth>&      growth,
-                            hir::Builder&                           b,
-                            ir::SourceLoc                           l,
-                            WriteWhen                               when);
+    bool check_stream_target(const StreamingConcatenationExpression& sc,
+                             std::span<const StreamItem>             items,
+                             const StreamShape&                      given);
+
+    void unpack_value(ir::Index                               all,
+                      std::span<StreamItem>                   items,
+                      const StreamingConcatenationExpression& sc,
+                      hir::Builder&                           b,
+                      ir::SourceLoc                           l,
+                      WriteWhen                               when);
+
+    void unpack_buffer(std::span<StreamItem>                   items,
+                       const StreamingConcatenationExpression& sc,
+                       const StreamShape&                      given,
+                       hir::Builder&                           b,
+                       ir::SourceLoc                           l,
+                       WriteWhen                               when);
 
     void store_stream_target(const StreamingConcatenationExpression& sc,
                              const Expression&                       rhs_expr,
@@ -6047,7 +6130,11 @@ private:
 
     static bool selects_property(const Expression& e);
 
+    static bool may_be_one_variable(const ValueSymbol& a, const ValueSymbol& b);
+
     bool may_share_storage(const Expression& a, const Expression& b);
+
+    bool may_read_storage(const CalleeReads& reads, const Expression& e);
 
     ir::Place lower_packed_element_lvalue(const ElementSelectExpression& es,
                                           ir::Place                      base,

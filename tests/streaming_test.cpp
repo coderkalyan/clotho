@@ -189,22 +189,66 @@ TEST_CASE("a `with` range that is negative or unknown is a fatal error (LRM 11.4
     for (const std::string_view statement : {
            "{>>{a with [0 +: n]}} = 16'h1234;",
            "x = {>>{a with [0 +: n]}};",
-           "{>>{a with [n : 1]}} = 16'h1234;",
+           "x = {>>{fixed with [n +: 2]}};",
+           "{>>{a with [n : 1]}} = 24'h123456;",
+           "{>>{a with [n]}} = 24'h123456;",
          }) {
         for (const std::string_view n : { "-1", "'x" }) {
-            if (n == "-1" && statement.starts_with("{>>{a with [n")) {
-                continue; // an element before the first, and a legal range
+            if (n == "-1" && statement.contains("fixed")) {
+                continue; // reads an element that is not there
             }
             CAPTURE(statement);
             CAPTURE(n);
-            const Captured c =
-              run_capture_err("module t; byte a[]; logic [15:0] x; integer n = " + std::string(n) + "; initial begin " +
-                              std::string(statement) + " $display(\"unreachable\"); end endmodule");
+            const Captured c = run_capture_err(
+              "module t; byte a[], fixed[4]; logic [15:0] x; integer n = " + std::string(n) + "; initial begin " +
+              std::string(statement) + " $display(\"unreachable\"); end endmodule");
             CHECK(c.err.find("range of a streaming `with` is negative or unknown (LRM 11.4.14.4)") !=
                   std::string::npos);
             CHECK(c.out.find("unreachable") == std::string::npos);
         }
     }
+}
+
+// An unknown range names no elements of a fixed-size array either.
+TEST_CASE("an unknown `with` range leaves a fixed-size array alone (LRM 11.4.14.4)") {
+    for (const std::string_view assign : { "=", "<=" }) {
+        CAPTURE(assign);
+        const Captured c = run_capture_err(
+          "module t; byte a[2]; int i; logic [3:0] n; initial begin {>>{a with [n +: 2]}} " + std::string(assign) +
+          " 16'hAABB; #1 $display(\"unreachable\"); end "
+          "final $display(\"%h %h\", a[0], a[1]); endmodule");
+        CHECK(c.err.find("negative or unknown (LRM 11.4.14.4)") != std::string::npos);
+        CHECK(c.out == "00 00\n");
+    }
+}
+
+TEST_CASE("a `with` range that no dynamic array can have is a fatal error (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte d [] = '{1, 2, 3};
+            longint i = 64'h1_0000_0000;
+            initial {>>{d with [i +: 1]}} = 8'hAA;
+            final $display("%0d", d.size());
+        endmodule
+    )");
+    CHECK(c.err.find("negative or unknown (LRM 11.4.14.4)") != std::string::npos);
+    CHECK(c.out == "3\n");
+}
+
+// The bound applies to the whole result, once.
+TEST_CASE("a `with` range past the bound of a queue warns once (LRM 7.10.5, 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte q [$:2], z;
+            initial begin
+                {>>{q with [0 +: 5], z}} = 48'h010203040506;
+                $display("%0d: %h %h %h %h", q.size(), q[0], q[1], q[2], z);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "3: 01 02 03 06\n");
+    CHECK(c.err.find("bound") != std::string::npos);
+    CHECK(c.err.find("bound") == c.err.rfind("bound"));
 }
 
 // The elements inside the array are written, the bits of the others are used up, and the run
@@ -239,6 +283,80 @@ TEST_CASE("a source with no length its `with` range asks for is a fatal error (L
     CHECK(c.err.find("no number of bits of the streaming assignment source") != std::string::npos);
     CHECK(c.out.find("unreachable") == std::string::npos);
     CHECK(c.out.find("len 9, 0 bytes") != std::string::npos);
+}
+
+// A shorter prefix can fit by chance, so a source that fits as a whole is one packed value.
+TEST_CASE("a reversed source that its operands fill is unpacked as a whole (LRM 11.4.14.3)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte q [$], len, crc, data [$];
+            initial begin
+                q = {<<byte{8'd2, 8'h01, 8'h22, 8'hC1}};
+                {<<byte{len, data with [0 +: len], crc}} = q;
+                $display("%0d %0d %h", len, data.size(), crc);
+                q = {<<byte{8'd2, 8'h33, 8'h22, 8'hC1}};
+                q = {q, 8'hEE};
+                {<<byte{len, data with [0 +: len], crc}} = q;
+                $display("%0d %0d %h", len, data.size(), crc);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "2 2 c1\n2 2 c1\n");
+}
+
+TEST_CASE("the source of an unpack is read before the index of a target is evaluated") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            byte q [$], s [2], a [4];
+            function int change(); q = '{7, 7}; s = '{7, 7}; return 0; endfunction
+            initial begin
+                q = '{1, 2};
+                {>>{a[change()], a[1]}} = q;
+                $display("%0d %0d", a[0], a[1]);
+                s = '{3, 4};
+                {>>{a[change()], a[1]}} = s;
+                $display("%0d %0d", a[0], a[1]);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "1 2\n3 4\n");
+}
+
+// An associative array gets no entry, so what is in an entry can take the rest and the array cannot.
+TEST_CASE("an associative array of strings takes what is left only where it has an entry (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            string aa [int];
+            byte n, q [$], a [4];
+            initial begin
+                {>>{aa, n, q, a with [0 +: n]}} = 40'h02_0A_0B_0C_0D;
+                $display("%0d %0d %0d %h %h", aa.size(), n, q.size(), a[0], a[1]);
+                aa[3] = "x";
+                {>>{aa, n, q, a with [0 +: n]}} = 32'h41_42_01_0A;
+                $display("%s %0d %0d %h", aa[3], n, q.size(), a[0]);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "0 2 2 0c 0d\nAB 1 0 0a\n");
+}
+
+TEST_CASE("a `with` range reads through a function what a virtual interface operand is given (LRM 11.4.14.4)") {
+    const Captured c = run_capture_err(R"(
+        interface ifc; int n; endinterface
+        module t;
+            ifc i ();
+            virtual ifc vi;
+            byte a [4];
+            function automatic int count(); return i.n; endfunction
+            initial begin
+                vi = i;
+                i.n = 1;
+                {>>{vi.n, a with [0 +: count()]}} = 48'h00000002_0A0B;
+                $display("%0d %0d %0d", i.n, a[0], a[1]);
+            end
+        endmodule
+    )");
+    CHECK(c.out == "2 10 11\n");
 }
 
 // The range is evaluated on trial values of the operands before it, which wake nothing and are

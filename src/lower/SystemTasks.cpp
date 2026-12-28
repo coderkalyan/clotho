@@ -3019,7 +3019,7 @@ Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& 
                                         ? serialize_place(lower_agg_eq_operand(*cur, b), *cur->type, b, l)
                                         : lower_expr(*cur, b);
                 const ir::Place tmp = make_canonical_agg_temp(ty, b, l);
-                StreamSource    bits{ .value = raw, .pos = arg.type->getBitstreamWidth() };
+                StreamSource    bits{ .from = StreamValue{ .value = raw, .pos = arg.type->getBitstreamWidth() } };
                 fill_from_stream(tmp, ty, *arg.type, bits, b, l);
                 return { tmp, ty, std::move(desc) };
             }

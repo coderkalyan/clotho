@@ -9,8 +9,9 @@
 //
 // The buffers form a stack: rt_stream_begin pushes an empty one and every other
 // function works on the top one, so a nested stream is re-ordered on its own and
-// then appended to the one below (rt_stream_join). No design code runs between a
-// begin and its end, which therefore always pair up.
+// then appended to the one below (rt_stream_join). A function of the design that runs
+// between a begin and its end leaves the stack as it found it: it cannot suspend, and
+// ends every stream it begins.
 //
 // A stream's bit 0 is its first, the most significant. A buffer keeps bit `p` in bit
 // 63 - p%64 of word p/64 of each plane, so appending is a shift of whole words. The
