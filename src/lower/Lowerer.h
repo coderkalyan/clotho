@@ -601,6 +601,9 @@ CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides);
 // built-in method or as a system call. The set form reads no mode, and rand_mode is not a block's
 // (see refuse_mode_read). Null for any other call.
 const ConstraintBlockSymbol* queried_block(const CallExpression& call);
+// The block a constraint_mode call names (LRM 18.9) as arguments()[0], for a query and a set alike; null
+// for any other call.
+const ConstraintBlockSymbol* named_block(const CallExpression& call);
 
 // Whether an event expression reads state that no wait source of its own covers, so that a
 // process has to wait on it by sampling it (Lowerer::lower_sampled_event_wait): a class
@@ -702,7 +705,19 @@ struct RngClasses {
     bool constraints = false;
     // Some call of the design is constraint_mode (LRM 18.9).
     bool constraint_modes = false;
+    // A constraint_mode call through `super` or a class scope, in a method of a class that a class below it
+    // replaces the name in (LRM 8.15, 18.5.2): those classes. The call is a run-time error in an object of one
+    // of them, so only such a call is checked at run time (lower_constraint_mode_call).
+    ankerl::unordered_dense::map<const CallExpression*, std::vector<const ClassType*>> replaced_below;
 };
+
+// The `super` and class-scope constraint_mode calls of the design (LRM 8.15, 8.23): in any body used or not, and in
+// statements outside every class. Every class is visited, specializations included. Returns the first one the design
+// makes illegal (E0420), or records in `out` the calls that a run-time check guards (RngClasses::replaced_below).
+std::optional<LowerError> check_super_block_calls(const slang::ast::RootSymbol&                    root,
+                                                  const slang::ast::Compilation&                   comp,
+                                                  const std::vector<const slang::ast::ClassType*>& classes,
+                                                  RngClasses&                                      out);
 
 struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::AllGood> {
     RngClasses*                   out = nullptr;
@@ -2195,6 +2210,13 @@ private:
                                       ir::SourceLoc                  loc,
                                       const slang::ast::ValueSymbol* described);
     ir::Index  lower_constraint_mode_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
+    // The run-time error of a `super` or class-scope constraint_mode call in an object of one of `replacers`: a
+    // report and a stop, taken only when the object's class is one of them or derived from one (LRM 8.15, 18.5.2).
+    void       emit_replaced_fatal(ir::Index                                        object,
+                                   const std::vector<const slang::ast::ClassType*>& replacers,
+                                   const CallExpression&                            call,
+                                   hir::Builder&                                    b,
+                                   ir::SourceLoc                                    l);
     ir::Index  get_modes(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
     ir::Index  get_mode(const ModeBit& m, hir::Builder& b, ir::SourceLoc l);
     void       set_mode(const ModeBit& m, ir::Index on, hir::Builder& b, ir::SourceLoc l);
