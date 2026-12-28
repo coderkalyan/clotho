@@ -359,8 +359,8 @@ milestones its shapes fall in:
   - [ ] **Inline constraints** — `randomize() with { … }`, on an object and on
     `std::randomize`.
   - [ ] **`constraint_mode()`** — enabling and disabling constraint blocks.
-  - [ ] **`rand` associative arrays, unpacked structs, and dynamic arrays or queues inside
-    another array** — not accepted as random variables.
+  - [ ] **`rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or
+    queue** (`int d[][4]`, `int d[2][]`) — not accepted as random variables.
   - [ ] **`rand real`** — a real-typed random variable.
   - [ ] **`randomize(x)` naming a non-`rand` property** — in-line random variable control over
     a state variable.

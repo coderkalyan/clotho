@@ -1167,15 +1167,22 @@ TEST_CASE("queries of a random array in a constraint read no value (LRM 20.7)") 
 // A rand property of a type step 1 cannot draw (LRM 18.3 / 18.4), one case per kind,
 // is refused at the property, naming the property and its type.
 TEST_CASE("rand properties of an undrawable type are refused at the property") {
-    const char* const decls[] = {
-        "rand real r;", "rand real q[];", "rand int q[$][2];", "rand int q[string];", "rand struct { int a; } s;",
+    // Each refusal names its reason: the element type, or the nesting of arrays.
+    const std::pair<const char*, const char*> decls[] = {
+        { "rand real r;", "rand real properties are not supported" },
+        { "rand real q[];", "rand real properties are not supported" },
+        { "rand int q[$][2];", "an array inside a dynamic array or queue is not supported" },
+        { "rand int d[][4];", "an array inside a dynamic array or queue is not supported" },
+        { "rand int d[2][];", "a dynamic array or queue inside another array is not supported" },
+        { "rand int q[string];", "rand properties of this type are not supported" },
+        { "rand struct { int a; } s;", "rand properties of this type are not supported" },
     };
-    for (const char* decl : decls) {
+    for (const auto& [decl, reason] : decls) {
         CAPTURE(decl);
         const std::string err = reject(std::string("module m;\n  class C;\n    ") + decl +
                                        "\n  endclass\n  initial begin automatic C c = new(); end\nendmodule\n");
         CHECK(err.find("rand property") != std::string::npos);
-        CHECK(err.find("is not supported") != std::string::npos);
+        CHECK(err.find(reason) != std::string::npos);
         CHECK(err.find(":3:") != std::string::npos);
     }
 }

@@ -6729,27 +6729,46 @@ private:
 
     void record_glue_function(ir::FunctionId id, std::string name);
 
-    // What a random variable is made of: the type of its singular elements, how many
-    // there are and, for an array, its dimensions, outermost first.
+    // Called with each element of a random array that is not an array itself.
+    using RandLeafAction = slang::function_ref<void(ir::Place)>;
+
+    // The dimensions of a random variable, outermost first, and the type of its elements. A dimension is
+    // a fixed range, or no range for a dynamic array or queue, whose size is read at run time. A dynamic
+    // one is the only dimension a random variable has (rand_type_unsupported refuses the rest).
     struct RandShape {
         struct Dim {
-            const slang::ast::Type* array = nullptr;
-            int32_t                 lower = 0;
-            uint32_t                width = 0;
-            // A dynamic array or queue: its size is read when a call reaches it.
-            bool dynamic = false;
+            const slang::ast::Type*             array = nullptr;
+            std::optional<slang::ConstantRange> range; // empty for a dynamic array or queue
         };
-        const slang::ast::Type* leaf  = nullptr;
-        uint64_t                count = 1; // the elements of the fixed dimensions
+        const slang::ast::Type* leaf = nullptr;
         std::vector<Dim>        dims;
-        bool                    dynamic() const {
-            return std::ranges::any_of(dims, &Dim::dynamic);
+
+        bool dynamic() const { return !dims.empty() && !dims.front().range; }
+        // The elements of the fixed dimensions: 1 when there are none.
+        uint64_t fixed_count() const {
+            uint64_t n = 1;
+            for (const Dim& d : dims) {
+                if (d.range) {
+                    n *= d.range->width();
+                }
+            }
+            return n;
         }
     };
 
     static RandShape rand_shape(const slang::ast::Type& ty);
 
     ir::Place rand_element(ir::Place lv, const RandShape& shape, ir::Index k, hir::Builder& b, ir::SourceLoc l);
+
+    // Call `act` with element `k` of `lv` if it is an element of the variable: each one of a fixed array, and
+    // of a dynamic array or queue those it holds now. A hook may remove the element a handle path leads to
+    // (LRM 18.6.2): then `act` is not called and that path is not reached.
+    void emit_rand_element_if(ir::Place       lv,
+                              const RandShape& shape,
+                              ir::Index        k,
+                              RandLeafAction   act,
+                              hir::Builder&    b,
+                              ir::SourceLoc    l);
 
     static uint32_t rand_key(uint32_t ordinal, bool shared);
 
@@ -6765,9 +6784,6 @@ private:
                           ir::SourceLoc    l);
 
     using RandElementAction = slang::function_ref<void(ir::Place, ir::Index, const slang::ast::Type&)>;
-
-    // Called with each element of a random array that is not an array itself.
-    using RandLeafAction = slang::function_ref<void(ir::Place)>;
 
     void emit_rand_walk(ir::Place at, ir::Ref ty, RandLeafAction leaf, hir::Builder& b, ir::SourceLoc l);
 
