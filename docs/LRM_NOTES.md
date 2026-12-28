@@ -4788,7 +4788,9 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`. Tests: `tests/lrm/co
   The mode is one for the class, so the call affects every object that uses the selected block
   (18.5.10). Against it, 18.5.10 "that particular class" can be read as the class of the handle.
 - `super.s.constraint_mode(0)` names the base block `A::s`, for every object that has it, and not
-  the object's own block (8.15, 18.5.10).
+  the object's own block (8.15, 18.5.10). For a non-static block, `super.c` names the block the object
+  has under `c`, so a derived `c` that replaces the base one is the block both the set and the query
+  reach: the replaced block is not in the object (18.5.2).
 - A static block named through a null handle is an error, for the set and the query form, as a
   null handle is in any other use (8.4). The run ends with "dereference of a null class handle".
   Against it, 18.9 does not state the error.
