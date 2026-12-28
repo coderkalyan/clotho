@@ -978,9 +978,7 @@ ir::Place Lowerer::materialize_queue_rvalue(const Expression& expr, hir::Builder
     // slang types the expression with a bounded target's type: the consumer that stores
     // it applies its own bound, once, and reports an overflow once with the full count
     // (docs/LRM_NOTES.md, note 6).
-    ir::Type temp_ty = std::get<ir::Type>(module_.pool.get(lower_type(*expr.type)));
-    temp_ty.left     = 0;
-    const ir::Ref   qty = module_.pool.put(ir::Item{ temp_ty });
+    const ir::Ref   qty = without_bound(lower_type(*expr.type));
     const ir::Place tmp = make_arg_temp(qty, b, l);
     b.container_delete(tmp, l);
     append_queue_pieces(tmp, e, qty, b, l);

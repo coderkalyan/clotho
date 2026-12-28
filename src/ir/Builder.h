@@ -330,6 +330,8 @@ public:
     // dst = src: deep copy (value semantics). A queue and a dynamic array can be copied to
     // each other (LRM 7.5.1, 7.10.2).
     Index container_copy(Place dst, Place src, SourceLoc loc);
+    // The same from a temporary with no further use, whose elements may move.
+    Index container_move(Place dst, Place src, SourceLoc loc);
     // Reverse the elements of a queue or dynamic array (LRM 7.12.2).
     Index container_reverse(Place box, SourceLoc loc);
     // Shuffle them with the thread's RNG.

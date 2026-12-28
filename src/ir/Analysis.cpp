@@ -1225,6 +1225,7 @@ struct ValueSweep {
                     val_x[raw] = 0;
                     break;
                 case Inst::Tag::ContainerCopy:
+                case Inst::Tag::ContainerMove:
                 case Inst::Tag::HandleCopyNb:
                     copy_elements_z(ir, fn, p.binary.l, p.binary.r);
                     val_z[raw] = 0;

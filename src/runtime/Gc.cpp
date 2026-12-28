@@ -3523,18 +3523,16 @@ void verify_block(BlockRef b, VerifyTally* t) {
     const uint8_t* const meta = b.meta();
     const BlockInfo&     info = b.info();
     uint32_t             used    = 0;
-    uint32_t             run     = 0;
     uint32_t             longest = 0;
     uint32_t             i       = 0;
     while (i < kGranulesPerBlock) {
         const uint8_t m = meta[i];
         if (m == 0) {
-            ++i;
-            ++run;
-            longest = run > longest ? run : longest;
+            const uint32_t next = skip_free(meta, i);
+            longest             = std::max(longest, next - i);
+            i                   = next;
             continue;
         }
-        run = 0;
         assert((m & RT_GC_META_START) != 0 && "a later granule of an object with no first");
         uint32_t n = 1;
         while (i + n < kGranulesPerBlock && meta[i + n] != 0 && (meta[i + n] & RT_GC_META_START) == 0) {
