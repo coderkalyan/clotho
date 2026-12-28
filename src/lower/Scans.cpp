@@ -775,7 +775,7 @@ void CalleeReadScan::enter(const SubroutineSymbol& sub, const CalleeScope& calle
 void CalleeReadScan::handle(const CallExpression& call) {
     // The receiver and the arguments belong to the expression the call sits in.
     visitDefault(call);
-    if (is_constraint_mode_call(call)) {
+    if (reads_constraint_mode(call)) {
         out->mode_calls.push_back(&call);
     }
     if (call.isSystemCall() || call.subroutine.index() != 0) {
@@ -842,11 +842,26 @@ CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides) 
     return reads;
 }
 
-bool is_constraint_mode_call(const CallExpression& call) {
+bool reads_constraint_mode(const CallExpression& call) {
     if (call.getSubroutineName() != "constraint_mode") {
         return false;
     }
-    return call.isSystemCall() || called_subroutine(call).flags.has(slang::ast::MethodFlags::BuiltIn);
+    if (!call.isSystemCall() && !called_subroutine(call).flags.has(slang::ast::MethodFlags::BuiltIn)) {
+        return false;
+    }
+    // The block is arguments()[0] of a named call, and a named query has no further argument. The
+    // set form, `obj.c.constraint_mode(on)`, reads no mode: its argument is the value written. The
+    // unnamed form is only a set, since an unnamed query is illegal (LRM 18.9).
+    const auto args = call.arguments();
+    if (args.size() != 1) {
+        return false;
+    }
+    const Expression& target = *args[0];
+    const slang::ast::Symbol* symbol = target.getSymbolReference();
+    if (const auto* any = target.as_if<slang::ast::ArbitrarySymbolExpression>()) {
+        symbol = any->symbol;
+    }
+    return symbol != nullptr && symbol->as_if<slang::ast::ConstraintBlockSymbol>() != nullptr;
 }
 
 // Finds the first constraint_mode() call of a sensitivity walk (first_mode_read).
@@ -866,7 +881,7 @@ struct ModeReadScan : slang::ast::ASTVisitor<ModeReadScan, VisitFlags::AllGood> 
             }
             return;
         }
-        if (is_constraint_mode_call(call)) {
+        if (reads_constraint_mode(call)) {
             found = &call;
             return;
         }

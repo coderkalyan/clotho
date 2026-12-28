@@ -597,10 +597,10 @@ struct CalleeReadScan : slang::ast::ASTVisitor<CalleeReadScan, VisitFlags::AllGo
 
 CalleeReads callee_reads(const Expression& e, const MethodOverrides& overrides);
 
-// Whether `call` is constraint_mode (LRM 18.9). slang binds it as a built-in method or as a
-// system call. rand_mode is a call of the same kind and is not one of these (see
-// refuse_mode_read).
-bool is_constraint_mode_call(const CallExpression& call);
+// Whether `call` reads a constraint block's mode (LRM 18.9): a query of a named block. slang binds
+// constraint_mode as a built-in method or as a system call. The set form reads no mode, and rand_mode
+// is not included (see refuse_mode_read).
+bool reads_constraint_mode(const CallExpression& call);
 
 // The first constraint_mode() call that a process sensitive to `e` (or to `s`) reads: the calls
 // `e` makes, and with `callees` set, the calls in the bodies of the functions they reach

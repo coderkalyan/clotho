@@ -563,6 +563,8 @@ static std::string with_mode_read(std::string_view body) {
           bit y;
           function automatic bit on(); return o.c.constraint_mode(); endfunction
           function automatic bit on2(); return on(); endfunction
+          function automatic void off(); o.c.constraint_mode(0); endfunction
+          function automatic bit setf(); o.c.constraint_mode(0); return 1; endfunction
     )") + std::string(body) +
            "\n        endmodule\n";
 }
@@ -615,6 +617,21 @@ TEST_CASE("constraint_mode of a static block read by a continuous assignment or 
 // The reads that no process is made sensitive to, and rand_mode() (refused by no one: it has the same
 // gap, #1253). A function's reads are not sensitive for always @* (LRM 9.4.2.2) or a continuous
 // assignment (LRM 10.3.2), so the call in such a function is not refused either.
+// A set of a mode reads none, so a process sensitive to it may make it: the set form is not refused
+// in any of these contexts, and the mode it sets is the one a later query reads (LRM 18.9).
+TEST_CASE("constraint_mode set in a sensitivity is not refused: a set reads no mode") {
+    for (const std::string_view body : {
+           "always @* if (y) o.c.constraint_mode(0);",
+           "always_comb if (y) o.c.constraint_mode(0);",
+           "always_comb off();",
+           "initial wait (setf()) y = 1;",
+       }) {
+        INFO(body);
+        const LowerResult r = lower_text(with_mode_read(body));
+        CHECK(r.ok);
+    }
+}
+
 TEST_CASE("constraint_mode read where no process waits on it, and rand_mode, are not refused") {
     for (const std::string_view body : {
            "initial y = o.c.constraint_mode();",
