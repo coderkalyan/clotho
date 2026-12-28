@@ -132,6 +132,22 @@ extern "C" uint64_t rt_rand_begin(const uint64_t* names, uint64_t object, uint64
     return g_depth;
 }
 
+extern "C" void rt_rand_use_names(uint64_t token, const uint64_t* names) {
+    session(token).names = names;
+}
+
+extern "C" void rt_rand_use_rng(uint64_t token, uint64_t* rng) {
+    session(token).rng = rng;
+}
+
+extern "C" uint64_t rt_rand_member(uint64_t token, uint64_t object) {
+    const Session& s = session(token);
+    if (!s.visited.contains(object)) {
+        return 0;
+    }
+    return object == s.links[0].object ? 1 : 2;
+}
+
 // The session of a std::randomize call, on the objects then given by rt_rand_root. No
 // object is called, so the values come from a generator seeded by the calling thread
 // (LRM 18.14.2).

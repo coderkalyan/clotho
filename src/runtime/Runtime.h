@@ -1288,6 +1288,9 @@ enum rt_crv_dep_kind {
 // rt_crv_dep's `variable` for what every block of a part depends on.
 #define RT_CRV_PART (~(uint32_t)0)
 
+// rt_crv_part's `iteration` for a part that is not one of a foreach, as ir::kCrvRootPart.
+#define RT_CRV_ROOT (~(uint64_t)0)
+
 // A model, emitted by the backend as a constant global whose address identifies it: that
 // of the constraints of one class, or of the body of one `foreach` of them.
 struct rt_crv_model {
@@ -1304,8 +1307,9 @@ struct rt_crv_model {
 };
 
 // One solve: rt_crv_begin; then the parts, each the values of its variables followed by
-// rt_crv_part, the class's model first and one for each iteration of a `foreach`; then
-// rt_crv_solve and rt_crv_result. A variable of a part has a value (rt_crv_put), stands
+// rt_crv_part; then rt_crv_solve and rt_crv_result. The parts are the root ones first, that of
+// an inline constraint block (LRM 18.7), if the call has one, and that of the class, and then one
+// for each iteration of a `foreach`. A variable of a part has a value (rt_crv_put), stands
 // for a random variable (rt_crv_ref) or, with neither, is an evaluation error.
 //
 // rt_crv_ref: `object`, `key` and `element` identify the random variable, a scalar being
@@ -1316,7 +1320,8 @@ struct rt_crv_model {
 // bit k of word `word` for block word*64+k, the flag set when the block is in force. A block
 // without a flag is in force. Each part is given its flags by the calls before its rt_crv_part.
 //
-// rt_crv_part: `iteration` counts the parts of the current run of its `foreach`, for reports.
+// rt_crv_part: `iteration` counts the parts of the current run of its `foreach`, for reports,
+// or is RT_CRV_ROOT.
 //
 // rt_crv_holds: whether `model`, one without random variables, is satisfied by the values given
 // since the last part, which it drops. It reports nothing.
@@ -1354,6 +1359,8 @@ uint64_t rt_crv_solve(uint64_t session, uint64_t* rng);
 uint64_t rt_crv_result(uint64_t session, uint64_t object, uint32_t key, uint64_t element, uint32_t size);
 uint64_t rt_crv_value(uint64_t found);
 uint64_t rt_crv_size(uint32_t key, uint64_t current, uint32_t loop);
+// Drops the results of the object in turn, which has no solve in this call.
+void rt_crv_forget(uint64_t session);
 
 // -- randomize() sessions (LRM 18.5.8, Randomize.cpp) --
 //
@@ -1361,6 +1368,13 @@ uint64_t rt_crv_size(uint32_t key, uint64_t current, uint32_t loop);
 // per std::randomize of class handles; the token is its depth among the calls in
 // progress. `key` identifies a random variable of an object: twice its ordinal, plus 1
 // for a static one. The code that begins a session ends it.
+// A call with inline constraints (LRM 18.7) begins its session at the call site, with
+// rt_rand_begin_scope and rt_rand_root, and then gives it what rt_rand_begin does:
+// rt_rand_use_names and rt_rand_use_rng. rt_rand_member: 0 if `object` is not among the
+// objects the call takes, as the last walk found them, 1 if it is the one called, else 2.
+void     rt_rand_use_names(uint64_t session, const uint64_t* names);
+void     rt_rand_use_rng(uint64_t session, uint64_t* rng);
+uint64_t rt_rand_member(uint64_t session, uint64_t object);
 uint64_t rt_rand_begin(const uint64_t* names, uint64_t object, uint64_t* rng);
 uint64_t rt_rand_begin_scope(uint64_t seed);
 void     rt_rand_root(uint64_t session, uint64_t object);

@@ -1066,8 +1066,42 @@ void RngReceiverScan::handle(const ClassType& cls) {
     in_class.pop_back();
 }
 
-void RngReceiverScan::handle(const slang::ast::ConstraintBlockSymbol& /*block*/) {
-    out->constraints = true;
+void RngReceiverScan::handle(const slang::ast::ConstraintBlockSymbol& block) {
+    out->constraints                   = true;
+    const slang::ast::Constraint& body = block.getConstraints();
+    if (!body.bad()) {
+        ankerl::unordered_dense::set<const slang::ast::Symbol*> named; // a class's own need no record
+        collect_constraint_props(body, named, out->sized);
+    }
+}
+
+void collect_constraint_props(const slang::ast::Constraint&                            c,
+                              ankerl::unordered_dense::set<const slang::ast::Symbol*>& named,
+                              ankerl::unordered_dense::set<const slang::ast::Symbol*>& sized) {
+    const auto rand = [](const slang::ast::Symbol& symbol) {
+        const auto* prop = symbol.as_if<slang::ast::ClassPropertySymbol>();
+        return prop != nullptr && prop->randMode != slang::ast::RandMode::None;
+    };
+    const auto take = [&](const slang::ast::Symbol& symbol) {
+        if (rand(symbol)) {
+            named.insert(&symbol);
+        }
+    };
+    auto scan = slang::ast::makeVisitor([&](auto&, const slang::ast::NamedValueExpression& n) { take(n.symbol); },
+                                        [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+                                            take(n.member);
+                                            v.visitDefault(n);
+                                        },
+                                        [&](auto& v, const slang::ast::CallExpression& n) {
+                                            if (const auto read = Lowerer::element_count_of(n); read && read->method) {
+                                                const slang::ast::Symbol* array = read->array->getSymbolReference();
+                                                if (array != nullptr && rand(*array)) {
+                                                    sized.insert(array);
+                                                }
+                                            }
+                                            v.visitDefault(n);
+                                        });
+    c.visit(scan);
 }
 
 void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
@@ -1091,6 +1125,15 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         return;
     } else {
         scope_randomize = is_scope_randomize(call);
+        const auto* info =
+          std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&std::get<1>(call.subroutine).extraInfo);
+        if (!scope_randomize && info != nullptr && info->inlineConstraints != nullptr) {
+            out->constraints        = true;
+            out->inline_constraints = true;
+            if (!info->inlineConstraints->bad()) {
+                collect_constraint_props(*info->inlineConstraints, out->inline_named, out->sized);
+            }
+        }
     }
     if (!scope_randomize) {
         const ClassType* cls = nullptr;

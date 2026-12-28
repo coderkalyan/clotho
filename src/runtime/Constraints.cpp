@@ -11,7 +11,8 @@
 // capacity across calls, so the runtime's own vectors grow only to a larger size.
 //
 // A solve takes one or more parts, each one use of a model with its own values: the
-// model of the class first, then one for each iteration of a `foreach`. The variables that
+// root ones first, that of an inline block of the call and that of the class, then one for
+// each iteration of a `foreach`. The variables that
 // name one random variable, in one part or in several, are one.
 //
 // Where constraints use the size of a rand dynamic array or queue, an object takes several
@@ -250,10 +251,34 @@ const uint32_t* chosen(uint32_t key) {
     return nullptr;
 }
 
-// The name of the property of `key`, in a class whose constraints use sizes.
+// The number of root parts, which come first.
+size_t root_parts() {
+    size_t k = 0;
+    while (k < g_parts.size() && g_parts[k].iteration == RT_CRV_ROOT) {
+        ++k;
+    }
+    return k;
+}
+
+// The last root part: that of the class of the object, where the call has one.
+const rt_crv_model* class_model() {
+    return g_parts[root_parts() - 1].model;
+}
+
+bool chooses_sizes() {
+    return std::ranges::any_of(g_parts, [](const Part& p) { return p.model->chooses_sizes != 0; });
+}
+
+// The name of the property of `key`, in a solve that chooses sizes.
 const char* array_name(uint32_t key) {
-    assert(key < g_parts.front().model->name_count);
-    return g_parts.front().model->names[key];
+    for (size_t k = root_parts(); k-- > 0;) {
+        const rt_crv_model* const model = g_parts[k].model;
+        if (key < model->name_count && model->names[key] != nullptr && *model->names[key] != '\0') {
+            return model->names[key];
+        }
+    }
+    assert(false && "a named property");
+    return "?";
 }
 
 // The sizes a solve was given, for the report of its failure.
@@ -272,8 +297,9 @@ void report_invalid(uint32_t part, size_t constraint) {
     const rt_crv_constraint& c = model->constraints[constraint];
     // A part after the first is one iteration of a `foreach`.
     const std::string where =
-      part == 0 ? std::string()
-                : fmt::format(" in iteration {} of its foreach, counting from 0", g_parts[part].iteration);
+      g_parts[part].iteration == RT_CRV_ROOT
+        ? std::string()
+        : fmt::format(" in iteration {} of its foreach, counting from 0", g_parts[part].iteration);
     std::vector<std::string> notes{ "a null handle, an invalid index, a division by zero or an x or z value "
                                     "(LRM 18.5.12, 18.3); randomize() returns 0" };
     if (!g_chosen.empty()) {
@@ -326,7 +352,7 @@ crv::SolveResult solve_parts(std::span<const uint8_t> flags, uint64_t* rng) {
 
 // Returns for a solve that did not succeed: 0, after its report, or a fatal one.
 uint64_t failed(const crv::SolveResult& result) {
-    const rt_crv_model* const model = g_parts.front().model;
+    const rt_crv_model* const model = class_model();
     switch (result.status) {
         case crv::Status::NoSolution:
             // The choice of sizes can leave the constraints without one (LRM 18.5.7.1).
@@ -507,7 +533,7 @@ void report_cycle(const std::vector<uint32_t>& blocked) {
                    .headline = fmt::format("randomize() of class {}: array sizes that wait for each other are not "
                                            "supported: a constraint on elements of '{}' sets the size of '{}', which "
                                            "they depend on in turn",
-                                           g_parts.front().model->class_name,
+                                           class_model()->class_name,
                                            array_name(path.front()->needs),
                                            array_name(path.front()->sets)),
                    .loc      = at(*path.front()),
@@ -563,7 +589,7 @@ uint64_t solve_sized(uint64_t session, uint64_t* rng) {
     }
     // What waits for a size that is not chosen waits too, though no iteration of a loop over
     // that array, which is what uses it, was given.
-    const rt_crv_model* const model   = g_parts.front().model;
+    const rt_crv_model* const model   = class_model();
     std::vector<uint32_t>     blocked = unfixed;
     std::vector<uint32_t>     waiting;
     for (size_t k = 0; k < blocked.size(); ++k) {
@@ -757,12 +783,12 @@ extern "C" uint64_t rt_crv_size(uint32_t key, uint64_t current, uint32_t loop) {
     if (const uint32_t* const size = chosen(key)) {
         return *size;
     }
-    // A size that this solve has yet to choose, as far as the class's part says: what a loop
+    // A size that this solve has yet to choose, as far as the root parts say: what a loop
     // over the array reads waits for it, and so does every size it uses, so its iterations
     // would add nothing.
     if (loop != 0) {
         if (!g_walked) {
-            walk(1);
+            walk(root_parts());
             g_walked = true;
         }
         const Home* const home = g_names.find_size(key);
@@ -773,8 +799,12 @@ extern "C" uint64_t rt_crv_size(uint32_t key, uint64_t current, uint32_t loop) {
     return current;
 }
 
+extern "C" void rt_crv_forget(uint64_t session) {
+    results_of(session).clear();
+}
+
 extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
-    if (g_parts.front().model->chooses_sizes != 0) {
+    if (chooses_sizes()) {
         return solve_sized(session, rng);
     }
     const crv::SolveResult result = solve_parts({}, rng);

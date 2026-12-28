@@ -705,6 +705,18 @@ void BodyEmitter::lower_rand(Index i) {
         case RandOp::CrvValue:
             call(RUNTIME_FN(rt_crv_value), { word(0) });
             return;
+        case RandOp::UseNames:
+            call(RUNTIME_FN(rt_rand_use_names), { word(0), b_.CreateIntToPtr(word(1), raw_ptr_ty()) });
+            return;
+        case RandOp::UseRng:
+            call(RUNTIME_FN(rt_rand_use_rng), { word(0), addr(1) });
+            return;
+        case RandOp::CrvForget:
+            call(RUNTIME_FN(rt_crv_forget), { word(0) });
+            return;
+        case RandOp::Member:
+            call(RUNTIME_FN(rt_rand_member), { word(0), word(1) });
+            return;
     }
 }
 

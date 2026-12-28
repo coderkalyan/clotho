@@ -56,6 +56,14 @@ uint64_t mask(uint32_t width) {
 
 } // namespace
 
+// The constraints of one constraint block of a class, or of the inline block of a call.
+struct ConstraintSource {
+    std::string_view                         name;
+    const slang::ast::Constraint*            body;
+    const slang::ast::Symbol*                object; // what `this` names in them
+    const slang::ast::ConstraintBlockSymbol* block;  // null for an inline block
+};
+
 // The blocks of the chain of `clt`, the base's first: one for each name, the declaration of
 // the most derived class that has the name (LRM 18.5.2). A name keeps the position that its
 // first declaration gave it, so the positions of a base hold in every class derived from it.
@@ -114,10 +122,10 @@ public:
         // A constraint reads elements of `needs` and uses the size of `sets`, so that `sets`
         // is chosen after the size of `needs`.
         struct Edge {
-            uint32_t                                 needs;
-            uint32_t                                 sets;
-            const slang::ast::ConstraintBlockSymbol* block;
-            slang::SourceRange                       range;
+            uint32_t                needs;
+            uint32_t                sets;
+            const ConstraintSource* from;
+            slang::SourceRange      range;
         };
         // Each constraint of a block or of a `foreach` body, by the kinds of its parts.
         ankerl::unordered_dense::map<const slang::ast::Constraint*, std::vector<Kind>> items;
@@ -163,7 +171,7 @@ public:
 
     // A guard of this model, around a foreach of it, that reads no random variable.
     struct Condition {
-        const slang::ast::ConstraintBlockSymbol* block;
+        const ConstraintSource*                  from;
         Guard                                    guard;
         std::optional<size_t>                    outer;  // the condition around it
         size_t                                   source; // the block of the model it is in
@@ -173,7 +181,7 @@ public:
     // A `foreach` of this model, whose body is another (LRM 18.5.7.1).
     struct Loop {
         const slang::ast::ForeachConstraint*     node;
-        const slang::ast::ConstraintBlockSymbol* block;
+        const ConstraintSource*                  from;
         std::vector<Guard>                       guards;    // around the body, that read a random variable
         std::optional<size_t>                    condition; // the innermost around it
         // The fault of the attempt that reaches the array: the loop runs only without one.
@@ -208,8 +216,10 @@ public:
                       const std::vector<Lowerer::RandProp>& props,
                       hir::Builder&                         out,
                       const Naming&                         naming,
-                      const Sizes*                          sizes = nullptr)
+                      const Sizes*                          sizes = nullptr,
+                      const Lowerer::InlineCall*            call  = nullptr)
       : l_(lowerer)
+      , call_(call)
       , props_(props)
       , out_(out)
       , naming_(naming)
@@ -232,20 +242,19 @@ public:
     // block has one.
     std::vector<size_t> units;
 
-    // The constraints of `block`, for the model of the class.
-    void block(const slang::ast::ConstraintBlockSymbol& block) {
-        enter(block);
-        const slang::ast::Constraint& body = block.getConstraints();
+    // The constraints of `from`, for the model of the class or of an inline block.
+    void block(const ConstraintSource& from) {
+        enter(from);
         // A block without a body, a `pure` one or an unfinished prototype, is empty
         // (LRM 18.5.1).
-        if (!body.bad()) {
-            top(body);
+        if (!from.body->bad()) {
+            top(*from.body);
         }
     }
 
     // The constraints of the body of `loop`, for a model of its own.
     void body(const Loop& loop) {
-        enter(*loop.block);
+        enter(*loop.from);
         guards_ = loop.guards;
         source_ = loop.source;
         kind_   = loop.kind;
@@ -263,7 +272,7 @@ public:
     // A model that is solved where `condition` holds. A condition reads no random variable, so
     // a size in it is that of the solve.
     void only(const Condition& condition) {
-        enter(*condition.block);
+        enter(*condition.from);
         kind_         = condition.kind;
         (void)model_.constraint(blocks_[unit()], node(condition.guard));
         constraints_.push_back({ to_source_span(condition.guard.predicate->sourceRange), symbol_->name });
@@ -277,12 +286,11 @@ public:
         on_     = on;
     }
 
-    // Records in `found` what the constraints of `block` do with sizes.
-    void analyze(const slang::ast::ConstraintBlockSymbol& block, Sizes& found) {
-        enter(block);
-        const slang::ast::Constraint& body = block.getConstraints();
-        if (!body.bad()) {
-            analyze_items(body, {}, found);
+    // Records in `found` what the constraints of `from` do with sizes.
+    void analyze(const ConstraintSource& from, Sizes& found) {
+        enter(from);
+        if (!from.body->bad()) {
+            analyze_items(*from.body, {}, found);
         }
     }
 
@@ -293,14 +301,22 @@ public:
     // elements the constraint reads is state: that array is sized first (18.5.7.1).
     bool reads_random(const Expression& e) {
         bool found = false;
-        auto scan  = slang::ast::makeVisitor(
-          [&](auto&, const slang::ast::NamedValueExpression& n) { found |= property_of(n).has_value(); },
+        // A rand value of the caller's may be one of the object's, save where only state
+        // can stand: there the call checks that it is not (check_caller_state).
+        const auto maybe = [&](const Expression& n) {
+            return property_of(n).has_value() || (!in_state_ && caller_ref(n).has_value());
+        };
+        auto scan = slang::ast::makeVisitor(
+          [&](auto&, const slang::ast::NamedValueExpression& n) { found |= maybe(n); },
           [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-              found |= property_of(n).has_value();
+              found |= maybe(n);
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::CallExpression& n) {
-              if (const std::optional<uint32_t> prop = size_use(n)) {
+              if (caller_count(n)) {
+                  const Lowerer::Restore<bool> state(in_state_, true);
+                  v.visitDefault(n);
+              } else if (const std::optional<uint32_t> prop = size_use(n)) {
                   found |= !in_state_ || !std::ranges::binary_search(kind_->needs, *prop);
               } else if (!is_query_call(n) && !counted_array(n)) {
                   const std::string_view name        = n.getSubroutineName();
@@ -388,6 +404,9 @@ public:
         if (const std::optional<RandomRef> random = random_of(e)) {
             return scratch->load(array_stand_in(*random, *e.type, l_.loc(e)), l_.loc(e));
         }
+        if (const std::optional<CallerRef> caller = caller_ref(e)) {
+            return scratch->load(array_stand_in(*caller, *e.type, l_.loc(e)), l_.loc(e));
+        }
         // An input is a largest state expression without a connective: the connectives
         // are nodes of the model wherever they stand, since they decide which
         // evaluation errors a constraint hides (LRM 18.5.12).
@@ -446,8 +465,13 @@ public:
     }
 
     std::optional<ir::Place> variable_place(const slang::ast::ValueSymbol& vs, hir::Builder& b) override {
+        if (call_ != nullptr && &vs == call_->object) {
+            return call_->self->lv(b, to_source_loc(vs.location));
+        }
         const auto it = prop_index_.find(&vs);
-        if (&b != scratch || it == prop_index_.end()) {
+        // In an inline block a bare name of a property is the caller's, save a static one,
+        // which is one variable for all.
+        if (&b != scratch || it == prop_index_.end() || (call_ != nullptr && props_[it->second].fields)) {
             return std::nullopt;
         }
         return array_stand_in(RandomRef{ .prop = it->second }, vs.getType(), to_source_loc(vs.location));
@@ -459,6 +483,9 @@ public:
         }
         if (const std::optional<RandomRef> random = random_of(e)) {
             return array_stand_in(*random, *e.type, l_.loc(e));
+        }
+        if (const std::optional<CallerRef> caller = caller_ref(e)) {
+            return array_stand_in(*caller, *e.type, l_.loc(e));
         }
         return std::nullopt;
     }
@@ -472,8 +499,17 @@ private:
         uint32_t prop;
         Selects  selects{};
     };
+    // A rand value that a name of the caller's reaches in an inline block: `whole` reads it,
+    // through the object that `holder` gives, or the caller's own if null. Which object that
+    // is, and so whether the value is random, is known only in the call.
+    struct CallerRef {
+        const Expression*                      whole;
+        const Expression*                      holder = nullptr;
+        const slang::ast::ClassPropertySymbol* prop   = nullptr;
+        Selects                                selects{};
+    };
     // What a local of the scratch builder stands for.
-    using StandIn = std::variant<Term, RandomRef>;
+    using StandIn = std::variant<Term, RandomRef, CallerRef>;
     // One step of a select from a stand-in to what is read.
     struct Step {
         ir::Index      instruction;
@@ -552,7 +588,12 @@ private:
         const uint32_t      number = variables_ - 1;
         const ir::SourceLoc l      = l_.loc(e);
         counted_.clear();
-        when_on(l, [&] { attempt(l, [&] { l_.give_value(out_, word(number, l), l_.lower_expr(e, out_), l); }); });
+        when_on(l, [&] {
+            attempt(l, [&] {
+                check_caller_state(e);
+                l_.give_value(out_, word(number, l), l_.lower_expr(e, out_), l);
+            });
+        });
         depends_on_counted(number);
         return t;
     }
@@ -809,6 +850,7 @@ private:
         }
         const auto read = [&] {
             return attempt(l, [&] {
+                check_caller_state(array);
                 read_array(array, l);
                 const ir::Index one = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
                 l_.give_value(out_, word(number, l), one, l);
@@ -833,9 +875,9 @@ private:
         return out_.constant(l_.module_.pool.put_int(l_.make_int_type(32, false), none), l);
     }
 
-    void enter(const slang::ast::ConstraintBlockSymbol& block) {
-        symbol_ = &block;
-        this_   = block.thisVar;
+    void enter(const ConstraintSource& from) {
+        symbol_ = &from;
+        this_   = from.object;
         guards_.clear();
         condition_.reset();
     }
@@ -952,7 +994,205 @@ private:
             symbol = &member->member;
         }
         const auto it = symbol != nullptr ? prop_index_.find(symbol) : prop_index_.end();
-        return it == prop_index_.end() ? std::nullopt : std::optional(it->second);
+        // In an inline block a bare name of a property is the caller's, save a static one.
+        const bool callers = call_ != nullptr && e.kind == ExpressionKind::NamedValue;
+        return it == prop_index_.end() || (callers && props_[it->second].fields) ? std::nullopt
+                                                                                 : std::optional(it->second);
+    }
+
+    // Whether `e` is the object of an inline block, or is reached through it.
+    bool from_object(const Expression& e) const {
+        if (const auto* member = e.as_if<slang::ast::MemberAccessExpression>()) {
+            return from_object(member->value());
+        }
+        if (const auto* select = e.as_if<slang::ast::ElementSelectExpression>()) {
+            return from_object(select->value());
+        }
+        return is_own_object(e);
+    }
+
+    // The rand value that `e` reaches by a name of the caller's, if it does (see CallerRef).
+    std::optional<CallerRef> caller_ref(const Expression& e) {
+        if (call_ == nullptr) {
+            return std::nullopt;
+        }
+        CallerRef         ref{ .whole = &e };
+        const Expression* at = &e;
+        while (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
+            if (!select->value().type->isUnpackedArray()) {
+                break;
+            }
+            ref.selects.push_back(select);
+            at = &select->value();
+        }
+        std::ranges::reverse(ref.selects);
+        if (const auto* named = at->as_if<slang::ast::NamedValueExpression>()) {
+            ref.prop = named->symbol.as_if<slang::ast::ClassPropertySymbol>();
+        } else if (const auto* member = at->as_if<slang::ast::MemberAccessExpression>();
+                   member != nullptr && !from_object(member->value())) {
+            ref.holder = &member->value();
+            ref.prop   = member->member.as_if<slang::ast::ClassPropertySymbol>();
+        }
+        if (ref.prop == nullptr || ref.prop->lifetime == slang::ast::VariableLifetime::Static ||
+            classify(*ref.prop, false) == Property::State) {
+            return std::nullopt;
+        }
+        return ref;
+    }
+
+    // Whether `call` reads how many elements a rand array of the caller's has.
+    bool caller_count(const slang::ast::CallExpression& call) {
+        const auto read = Lowerer::element_count_of(call);
+        return read && caller_ref(*read->array).has_value();
+    }
+
+    ir::Index holder_of(const CallerRef& ref, ir::SourceLoc l) {
+        return ref.holder != nullptr ? l_.lower_expr(*ref.holder, out_) : l_.implicit_this(out_, l).first;
+    }
+
+    // Which object of the call `held` is: 0 none, 1 the object randomized, 2 another one.
+    ir::Index member_of_call(ir::Index held, ir::SourceLoc l) {
+        const std::array<ir::Operand, 2> args{ call_->session, held };
+        return out_.rand_query(ir::RandOp::Member, args, l_.make_int_type(64, false), l);
+    }
+
+    // Stops the run where `bad` holds: the call cannot take the value `ref` reads.
+    void stop_if(ir::Index bad, const CallerRef& ref, std::string_view why) {
+        const ir::SourceLoc l      = l_.loc(*ref.whole);
+        const std::string   banner = l_.banner_at(ref.whole->sourceRange.start());
+        out_.open_region();
+        l_.emit_report(out_,
+                       static_cast<uint32_t>(ir::Severity::Fatal),
+                       banner,
+                       fmt::format("randomize() with: '{}' {}", ref.prop->name, why),
+                       {},
+                       l);
+        out_.finish(banner + "randomize", 1, l);
+        const ir::ExtraSlice stop = out_.close_region();
+        out_.open_region();
+        const ir::ExtraSlice go_on = out_.close_region();
+        out_.cond(bad, stop, go_on, l, /*unlikely=*/true);
+    }
+
+    static constexpr std::string_view kOtherObject =
+      "is a rand variable of another object that this call randomizes, which is not supported";
+
+    // Emits, for each rand value of the caller's that `e` reads where only state can stand,
+    // the check that it is state: its object is not one the call randomizes, or it is the
+    // object randomized and the variable is not random in the call.
+    void check_caller_state(const Expression& e) {
+        if (call_ == nullptr) {
+            return;
+        }
+        const auto require_state = [&](const CallerRef& ref) {
+            // A fixed-size array has its number of elements in every call.
+            if (ref.selects.empty() && ref.whole->type->isUnpackedArray() &&
+                !Lowerer::rand_shape(ref.prop->getType()).dynamic()) {
+                return;
+            }
+            const ir::SourceLoc l    = l_.loc(*ref.whole);
+            const ir::Index     kind = member_of_call(holder_of(ref, l), l);
+            stop_if(out_.binary(hir::Inst::Tag::Eq, kind, word(2, l), l), ref, kOtherObject);
+            const ir::Index own = out_.binary(hir::Inst::Tag::Eq, kind, word(1, l), l);
+            const ir::Index on  = out_.binary(hir::Inst::Tag::Ne, call_->active(*ref.prop), word(0, l), l);
+            stop_if(out_.binary(hir::Inst::Tag::Band, own, on, l),
+                    ref,
+                    "is a rand variable of the object randomized, and a name of the caller's reads it "
+                    "where only a state value or its size would be read, which is not supported; name it "
+                    "as a member of the object");
+        };
+        auto scan = slang::ast::makeVisitor(
+          [&](auto&, const slang::ast::NamedValueExpression& n) {
+              if (const std::optional<CallerRef> ref = caller_ref(n)) {
+                  require_state(*ref);
+              }
+          },
+          [&](auto& v, const slang::ast::MemberAccessExpression& n) {
+              if (const std::optional<CallerRef> ref = caller_ref(n)) {
+                  require_state(*ref);
+              }
+              v.visitDefault(n);
+          },
+          [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              const std::optional<CallerRef> ref = caller_ref(n);
+              if (!ref) {
+                  v.visitDefault(n);
+                  return;
+              }
+              require_state(*ref);
+              if (ref->holder != nullptr) {
+                  ref->holder->visit(v);
+              }
+              for (const slang::ast::ElementSelectExpression* select : ref->selects) {
+                  select->selector().visit(v);
+              }
+          });
+        e.visit(scan);
+    }
+
+    // A variable of the model for a rand value of the caller's: in this call it is the
+    // random variable of the object randomized that it reaches, or else state.
+    Term caller_variable(const CallerRef& ref, const Expression& at) {
+        const slang::ast::Type& ty  = *ref.whole->type;
+        const crv::Variable     var = new_random(ty, at);
+        const ir::SourceLoc     l   = l_.loc(*ref.whole);
+        attempt(l, [&] {
+            const ir::Index held = holder_of(ref, l);
+            const ir::Index kind = member_of_call(held, l);
+            stop_if(out_.binary(hir::Inst::Tag::Eq, kind, word(2, l), l), ref, kOtherObject);
+            out_.open_region();
+            name_own(ref, var.index, l);
+            const ir::ExtraSlice own = out_.close_region();
+            out_.open_region();
+            l_.give_value(out_, word(var.index, l), l_.lower_expr(*ref.whole, out_), l);
+            const ir::ExtraSlice state = out_.close_region();
+            out_.cond(out_.binary(hir::Inst::Tag::Eq, kind, word(1, l), l), own, state, l);
+        });
+        return { var.expr, static_cast<uint32_t>(ty.getBitWidth()) };
+    }
+
+    // Says that `variable` stands for the random variable of the object randomized that
+    // `ref` reaches: a scalar, or an element of a fixed-size array. The sizes and elements of
+    // a dynamic array or queue are reached by the object's own names only.
+    void name_own(const CallerRef& ref, uint32_t variable, ir::SourceLoc l) {
+        const ir::Index          yes   = out_.constant(l_.module_.pool.put_int(l_.make_int_type(1, false), 1), l);
+        const Lowerer::RandShape shape = Lowerer::rand_shape(ref.prop->getType());
+        if (ref.prop->randMode == slang::ast::RandMode::RandC) {
+            stop_if(yes, ref, "is a randc variable of the object randomized, which a constraint cannot use (E0410)");
+        }
+        if (!ref.selects.empty() && shape.dynamic()) {
+            stop_if(yes,
+                    ref,
+                    "is a rand array of the object randomized, whose elements a name of the caller's cannot reach; "
+                    "name it as a member of the object");
+        }
+        ir::Index element = word(0, l);
+        if (!ref.selects.empty()) {
+            const Expression*      base  = &ref.selects.front()->value();
+            const ir::Place        place = l_.lower_lvalue(*base, out_, Access::Read);
+            std::vector<ir::Index> indexes;
+            indexes.reserve(ref.selects.size());
+            for (const slang::ast::ElementSelectExpression* s : ref.selects) {
+                check_caller_state(s->selector());
+                indexes.push_back(l_.lower_index(s->selector(), out_));
+            }
+            const Lowerer::RandElement at = l_.rand_element_at(place, shape, indexes, std::nullopt, out_, l);
+            require(out_, out_.unary(hir::Inst::Tag::Lnot, at.valid, l), ref.selects.front()->selector());
+            element = at.number;
+        }
+        const ir::Index on  = call_->active(*ref.prop);
+        const ir::Ref   u64 = l_.make_int_type(64, false);
+        l_.if_known(out_, l_.lower_expr(*ref.whole, out_), on, l, [&](ir::Index value) {
+            const uint32_t                   key = Lowerer::rand_key(l_.rand_ordinal_.at(ref.prop), false);
+            const std::array<ir::Operand, 7> args{ word(variable, l),
+                                                   out_.load(call_->self->lv(out_, l), l),
+                                                   word(key, l),
+                                                   element,
+                                                   word(0, l),
+                                                   on,
+                                                   out_.convert(value, u64, false, l) };
+            out_.rand_ctl(ir::RandOp::CrvRef, args, l);
+        });
     }
 
     static const slang::ast::Type& leaf_of(const slang::ast::ClassPropertySymbol& prop) {
@@ -1383,6 +1623,21 @@ private:
           },
           [&](auto&, const slang::ast::DistExpression& n) { refuse(E(405), n, "dist constraints are not supported"); },
           [&](auto& v, const slang::ast::ElementSelectExpression& n) {
+              if (const std::optional<CallerRef> ref = caller_ref(n)) {
+                  for (const slang::ast::ElementSelectExpression* select : ref->selects) {
+                      if (index_reads_random(select->selector())) {
+                          refuse(E(412), *select, "a random index in a constraint is not supported");
+                      }
+                      if (holds_inside(select->selector())) {
+                          refuse(E(415), select->selector(), "this expression is not supported in a constraint");
+                      }
+                      select->selector().visit(v);
+                  }
+                  if (ref->holder != nullptr) {
+                      ref->holder->visit(v);
+                  }
+                  return;
+              }
               // An element of a random array reads its indexes, not the array as a whole.
               Selects                       selects;
               const std::optional<uint32_t> prop = element_of(n, selects);
@@ -1416,11 +1671,17 @@ private:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::NamedValueExpression& n) {
-              check_own_variable(n, n.symbol);
+              if (caller_ref(n)) {
+                  check_caller_whole(n);
+              } else {
+                  check_own_variable(n, n.symbol);
+              }
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-              if (is_own_object(n.value())) {
+              if (caller_ref(n)) {
+                  check_caller_whole(n);
+              } else if (is_own_object(n.value())) {
                   check_own_variable(n, n.member);
               } else if (classify(n.member, false) == Property::Other) {
                   refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
@@ -1428,6 +1689,14 @@ private:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::CallExpression& n) {
+              // The number of elements of an array of the caller's is state (see
+              // check_caller_state), and reads the array for that alone.
+              if (const auto read = Lowerer::element_count_of(n); read && caller_count(n)) {
+                  if (const std::optional<CallerRef> ref = caller_ref(*read->array); ref->holder != nullptr) {
+                      ref->holder->visit(v);
+                  }
+                  return;
+              }
               // The number of elements of a rand array of another object may be chosen in
               // the same call, which every handle may reach (LRM 18.5.8): by the size method or
               // a query.
@@ -1469,6 +1738,13 @@ private:
               v.visitDefault(n);
           });
         e.visit(scan);
+    }
+
+    // A rand array of the caller's is read by element or for its size, not as a whole.
+    void check_caller_whole(const Expression& e) {
+        if (e.type->isUnpackedArray()) {
+            refuse(E(412), e, "a whole random array in a constraint is not supported");
+        }
     }
 
     // Whether `e` is a connective of a constraint, a node of the model (LRM 18.5.12). An `inside` is one: its
@@ -1777,8 +2053,9 @@ private:
         }
         // A copy: translating an index makes further stand-ins.
         const StandIn what = standins_[local - kStandIn];
-        const Term*   node = std::get_if<Term>(&what);
-        Term          value = node != nullptr ? *node : variable(std::get<RandomRef>(what), at);
+        Term value         = std::holds_alternative<Term>(what)        ? std::get<Term>(what)
+                             : std::holds_alternative<RandomRef>(what) ? variable(std::get<RandomRef>(what), at)
+                                                                       : caller_variable(std::get<CallerRef>(what), at);
         for (const Step& step : steps) {
             value = packed_select(value, step, at);
         }
@@ -1863,6 +2140,7 @@ private:
             std::vector<ir::Index> indexes;
             indexes.reserve(ref.selects.size());
             for (const slang::ast::ElementSelectExpression* s : ref.selects) {
+                check_caller_state(s->selector());
                 indexes.push_back(l_.lower_index(s->selector(), out_));
             }
             const Lowerer::RandElement element = l_.rand_element_at(place, shape, indexes, count, out_, l);
@@ -2207,6 +2485,10 @@ private:
                 const std::optional<uint32_t> prop = property_of(item.arrayRef);
                 if (prop) {
                     check_random_property(*prop, item.arrayRef);
+                } else if (const std::optional<CallerRef> ref = caller_ref(item.arrayRef)) {
+                    if (ref->holder != nullptr) {
+                        check(*ref->holder);
+                    }
                 } else {
                     check(item.arrayRef);
                 }
@@ -2243,6 +2525,8 @@ private:
     }
 
     Lowerer&                                                          l_;
+    // The call whose inline block is translated, or null for the constraints of a class.
+    const Lowerer::InlineCall*                                        call_;
     const std::vector<Lowerer::RandProp>&                             props_;
     hir::Builder&                                                     out_;
     const Naming&                                                     naming_;
@@ -2275,8 +2559,8 @@ private:
     std::vector<crv::BlockId> blocks_;
     size_t                    source_ = 0;
     std::optional<ir::Index>  on_{};
-    // The constraint block being translated.
-    const slang::ast::ConstraintBlockSymbol* symbol_ = nullptr;
+    // The constraints being translated.
+    const ConstraintSource* symbol_ = nullptr;
     // Around the constraint being translated: the guards that read a random variable, and the
     // innermost condition. Those guards around the whole body of a foreach are also nodes,
     // which wrap each of its constraints.
@@ -2290,29 +2574,55 @@ private:
     ankerl::unordered_dense::map<std::pair<const Expression*, size_t>, Term> inputs_;
 };
 
-// One solve of the constraints of `clt` for the object in `body`: describe the parts of this
-// call to the runtime and solve. `active` says whether a random variable is random in this
-// call (LRM 18.8, 18.11).
+// One solve of the constraints of the object `self` of class `clt`: describe the parts of
+// this call to the runtime and solve. `active` says whether a random variable is random in
+// this call (LRM 18.8, 18.11). The constraints are those of the class's blocks, or, at a call
+// with inline constraints (`site.call`), those of its inline block: the object's $randomize
+// then describes the class's parts between the two halves of the block's, and solves.
 Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassType&                     clt,
                                                         const ClassRand&                                 rd,
-                                                        ir::Place                                        body,
+                                                        ir::Index                                        self,
                                                         ir::Ref                                          class_ref,
                                                         ir::Index                                        session,
                                                         const std::function<ir::Index(const RandProp&)>& active,
-                                                        hir::Builder&                                    b) {
-    const ir::SourceLoc l    = to_source_loc(clt.location);
-    const ir::Ref       u64  = make_int_type(64, false);
-    const auto          word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
-    for (const Lowerer::RandBlock& rb : rd.blocks) {
-        if (rb.symbol->thisVar != nullptr) {
-            fn_ctx_->localmap.emplace(rb.symbol->thisVar, 0);
+                                                        hir::Builder&                                    b,
+                                                        const ConstraintSite&                            site) {
+    const InlineCall* const       call = site.call;
+    const ir::SourceLoc           l    = to_source_loc(clt.location);
+    const ir::Ref                 u64  = make_int_type(64, false);
+    const auto                    word = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    std::vector<ConstraintSource> sources;
+    if (call != nullptr) {
+        sources.push_back({ "with", call->constraints, call->object, nullptr });
+    } else {
+        for (const Lowerer::RandBlock& rb : rd.blocks) {
+            const slang::ast::ConstraintBlockSymbol& block = *rb.symbol;
+            sources.push_back({ block.name, &block.getConstraints(), block.thisVar, &block });
+            if (block.thisVar != nullptr) {
+                fn_ctx_->localmap.emplace(block.thisVar, 0);
+            }
         }
     }
-    const ir::Index self = b.load(b.local(0, class_ref, l), l);
+    // Where the names in `from` are declared: its block, or, inline, where the call is.
+    const auto scope_of = [&](const ConstraintSource& from) {
+        return from.block != nullptr ? static_cast<const slang::ast::Scope*>(from.block) : scope_;
+    };
+    const auto where = [&](ir::Index cond, auto&& emit) {
+        b.open_region();
+        emit();
+        const ir::ExtraSlice then = b.close_region();
+        b.open_region();
+        const ir::ExtraSlice other = b.close_region();
+        b.cond(cond, then, other, l);
+    };
     // A refused block is one error at its declaration, whichever class inherits the block and
     // whichever top lowers it (recover). The other blocks still lower, so each refusal of the
     // class is reported; the body is poisoned all the same.
     const auto refusable = [&](const slang::ast::ConstraintBlockSymbol* block, auto&& emit) {
+        if (block == nullptr) {
+            emit();
+            return;
+        }
         const hir::Builder::Mark at = b.mark();
         recover([&] {
             try {
@@ -2339,7 +2649,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                     visit(e.sets);
                     continue;
                 }
-                refusable(e.block, [&] {
+                refusable(e.from->block, [&] {
                     cur_range_ = e.range;
                     unsupported(E(419),
                                 fmt::format("array sizes that wait for each other are not supported: a constraint on "
@@ -2363,14 +2673,17 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     // part of the class's model enables the blocks that are on. Otherwise the model has one block,
     // which is always in force, and no flags.
     std::vector<ir::Index> flags;
-    if (rd.block_modes.count != 0) {
+    if (call == nullptr && rd.block_modes.count != 0) {
+        const ir::Place body = b.handle_deref(self, class_ref, l);
         for (size_t k = 0; k < rd.blocks.size(); ++k) {
             flags.push_back(get_mode(constraint_mode_bit(rd, k, body, class_ref, b, l), b, l));
         }
     }
     const std::vector<ir::Index>* const flag_of = flags.empty() ? nullptr : &flags;
     ConstraintBuilder::Naming naming;
-    naming.place = [&](uint32_t prop) { return rand_places(rd.props[prop], rd, body, class_ref, b, l).value; };
+    naming.place = [&](uint32_t prop) {
+        return rand_places(rd.props[prop], rd, b.handle_deref(self, class_ref, l), class_ref, b, l).value;
+    };
     naming.name  = [&](uint32_t prop, uint32_t variable, ir::Index element, bool size, ir::Index held) {
         const RandProp& p  = rd.props[prop];
         const ir::Index on = active(p);
@@ -2401,9 +2714,20 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     if (std::ranges::any_of(rd.props, [](const RandProp& p) { return rand_shape(p.sym->getType()).dynamic(); })) {
         sizes.emplace();
         sizes->set.resize(rd.props.size());
-        ConstraintBuilder found(*this, rd.props, b, naming);
-        for (const Lowerer::RandBlock& rb : rd.blocks) {
-            found.analyze(*rb.symbol, *sizes);
+        ConstraintBuilder found(*this, rd.props, b, naming, nullptr, call);
+        for (const ConstraintSource& from : sources) {
+            found.analyze(from, *sizes);
+        }
+        // A call with inline constraints solves them with those of the class of the object,
+        // which either side's size() can make choose a size.
+        if (design_inlines()) {
+            for (size_t k = 0; k < rd.props.size(); ++k) {
+                const bool some = rng_classes_->sized.contains(rd.props[k].sym);
+                if (sizes->set[k] && !some) {
+                    internal_error("internal: a size() that the scan of the design did not find");
+                }
+                sizes->set[k] = sizes->set[k] || (some && rand_shape(rd.props[k].sym->getType()).dynamic());
+            }
         }
         if (std::ranges::find(sizes->set, true) == sizes->set.end()) {
             sizes.reset();
@@ -2432,14 +2756,6 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         const std::array<ir::Operand, 1> args{ iteration };
         b.rand_model(ir::RandOp::CrvPart, args, sheet.finish(clt.name), ir::Ref::Invalid, l);
     };
-    const auto where = [&](ir::Index cond, auto&& emit) {
-        b.open_region();
-        emit();
-        const ir::ExtraSlice then = b.close_region();
-        b.open_region();
-        const ir::ExtraSlice other = b.close_region();
-        b.cond(cond, then, other, l);
-    };
     // Whether the condition of `cell` and those around it hold.
     const auto holding = [&](const TempCell& cell) {
         return b.binary(hir::Inst::Tag::Ne, b.load(cell.lv(b, l), l), word(0), l);
@@ -2463,8 +2779,8 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
             const TempCell                      cell      = make_temp_cell(u64, "foreach_condition");
             b.assign(cell.lv(b, l), word(0), l);
             const auto ask = [&] {
-                const DeclScope                 decl(*this, static_cast<const slang::ast::Scope*>(condition.block));
-                ConstraintBuilder               guard(*this, rd.props, b, naming);
+                const DeclScope                 decl(*this, scope_of(*condition.from));
+                ConstraintBuilder               guard(*this, rd.props, b, naming, nullptr, call);
                 const Restore<ConstraintScope*> scope(constraint_scope_, &guard);
                 guard.only(condition);
                 b.assign(cell.lv(b, l), b.rand_model(ir::RandOp::CrvHolds, {}, guard.finish(clt.name), u64, l), l);
@@ -2485,7 +2801,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     using Cells = std::vector<std::optional<TempCell>>;
     const std::function<void(const ConstraintBuilder::Loop&, const Cells&, const std::vector<ir::Index>*)> run =
       [&](const ConstraintBuilder::Loop& loop, const Cells& cells, const std::vector<ir::Index>* block_flags) {
-          const DeclScope decl(*this, static_cast<const slang::ast::Scope*>(loop.block));
+          const DeclScope decl(*this, scope_of(*loop.from));
           // The iterations of this run of the loop.
           const TempCell count = make_temp_cell(u64, "foreach_iteration");
           Foreach        over{ .array = loop.node->arrayRef,
@@ -2493,7 +2809,7 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                                .range = loop.node->arrayRef.sourceRange,
                                .loc   = this->loc(loop.node->arrayRef),
                                .body  = [&](hir::Builder&) {
-                            ConstraintBuilder               sheet(*this, rd.props, b, naming, size_uses);
+                            ConstraintBuilder               sheet(*this, rd.props, b, naming, size_uses, call);
                             const Restore<ConstraintScope*> scope(constraint_scope_, &sheet);
                             sheet.body(loop);
                             const ir::Index at = b.load(count.lv(b, l), l);
@@ -2529,21 +2845,29 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
               }
           });
       };
+    // Describes the parts of one solve, and solves them unless only the class's parts are
+    // wanted. `first` is 1 for the first solve of the call.
     const auto describe = [&](ir::Index first) {
-        const std::array<ir::Operand, 1> begin{ first };
-        b.rand_ctl(ir::RandOp::CrvBegin, begin, l);
-        ConstraintBuilder model(*this, rd.props, b, naming, size_uses);
+        const auto begin = [&] {
+            const std::array<ir::Operand, 1> args{ first };
+            b.rand_ctl(ir::RandOp::CrvBegin, args, l);
+        };
+        if (site.describe_only) {
+            where(b.unary(hir::Inst::Tag::Lnot, *site.describe_only, l), begin);
+        } else {
+            begin();
+        }
+        ConstraintBuilder model(*this, rd.props, b, naming, size_uses, call);
         {
             const Restore<ConstraintScope*> scope(constraint_scope_, &model);
-            for (size_t k = 0; k < rd.blocks.size(); ++k) {
-                const slang::ast::ConstraintBlockSymbol* block = rd.blocks[k].symbol;
-                const DeclScope                          decl(*this, static_cast<const slang::ast::Scope*>(block));
-                const size_t                             loops      = model.loops.size();
-                bool                                     translated = false;
+            for (size_t k = 0; k < sources.size(); ++k) {
+                const DeclScope decl(*this, scope_of(sources[k]));
+                const size_t    loops      = model.loops.size();
+                bool            translated = false;
                 model.select_block(flag_of != nullptr ? k : 0,
                                    flag_of != nullptr ? std::optional(flags[k]) : std::nullopt);
-                refusable(block, [&] {
-                    model.block(*block);
+                refusable(sources[k].block, [&] {
+                    model.block(sources[k]);
                     translated = true;
                 });
                 // The loops of a refused block do not run: their fault values are rolled back.
@@ -2562,15 +2886,35 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
         if (size_uses != nullptr) {
             model.describe_class();
         }
-        part(model, word(0), flag_of);
+        part(model, word(ir::kCrvRootPart), flag_of);
         const Cells cells = evaluate(model, flag_of);
-        for (const ConstraintBuilder::Loop& loop : model.loops) {
-            refusable(loop.block, [&] { run(loop, cells, flag_of); });
+        if (call != nullptr) {
+            call->describe();
         }
-        const std::array<ir::Operand, 2> args{ session, b.member_select(body, rd.rng_field, class_ref, l) };
-        solve.ok = b.rand_query(ir::RandOp::CrvSolve, args, u64, l);
+        for (const ConstraintBuilder::Loop& loop : model.loops) {
+            refusable(loop.from->block, [&] { run(loop, cells, flag_of); });
+        }
+        const auto run_solve = [&] {
+            const ir::Place rng = b.member_select(b.handle_deref(self, class_ref, l), rd.rng_field, class_ref, l);
+            const std::array<ir::Operand, 2> args{ session, rng };
+            return b.rand_query(ir::RandOp::CrvSolve, args, u64, l);
+        };
+        if (call != nullptr) {
+            solve.ok = call->solve();
+        } else if (!site.describe_only) {
+            solve.ok = run_solve();
+        } else {
+            b.open_region();
+            const ir::Index      solved = run_solve();
+            const ir::ExtraSlice then   = b.close_region();
+            b.open_region();
+            const ir::ExtraSlice other = b.close_region();
+            solve.ok =
+              b.select_lazy(b.unary(hir::Inst::Tag::Lnot, *site.describe_only, l), then, solved, other, word(1), l);
+        }
     };
-    if (!sizes) {
+    // A call with inline constraints may choose sizes that only the class of the object has.
+    if (!sizes && call == nullptr) {
         describe(word(1));
         return solve;
     }
@@ -2590,8 +2934,10 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
     b.open_region();
     const ir::ExtraSlice step = b.close_region();
     b.loop(cond, again, each, step, /*bottom_test*/ true, l);
-    solve.ok    = b.load(status.lv(b, l), l);
-    solve.sized = std::move(sizes->set);
+    solve.ok = b.load(status.lv(b, l), l);
+    if (sizes) {
+        solve.sized = std::move(sizes->set);
+    }
     return solve;
 }
 
