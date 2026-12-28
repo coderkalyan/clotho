@@ -1330,8 +1330,9 @@ TEST_CASE("a long if-else chain over sizes solves") {
     )") == "0\n");
 }
 
-// A size cannot be chosen after the elements of an array whose own size waits for it (LRM 18.5.11).
-TEST_CASE("array sizes that depend on each other are an error") {
+// Clotho does not choose sizes that wait for each other, each for elements of the other's array, also
+// where each size has constraints of its own.
+TEST_CASE("array sizes that wait for each other are not supported") {
     const char* const cases[] = {
         "a.size() == b[0]; b.size() == a[0];",
         "a.size() == 2; b.size() == 2; foreach (a[i]) a[i] < b.size(); foreach (b[i]) b[i] < a.size();",
@@ -1346,7 +1347,7 @@ TEST_CASE("array sizes that depend on each other are an error") {
             endmodule
         )");
         CAPTURE(items);
-        CHECK(clotho::test::check_error(r, ErrorReason::Illegal, "circular dependency").code == "E0419");
+        CHECK(clotho::test::check_error(r, ErrorReason::Unsupported, "wait for each other").code == "E0419");
     }
 }
 

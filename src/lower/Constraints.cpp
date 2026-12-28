@@ -2160,12 +2160,11 @@ Lowerer::ConstraintSolve Lowerer::emit_constraint_solve(const slang::ast::ClassT
                 }
                 refusable(e.block, [&] {
                     cur_range_ = e.range;
-                    illegal(E(419),
-                            fmt::format("circular dependency between the sizes of rand arrays: a constraint on "
-                                        "elements of '{}' sets the size of '{}', which they depend on in turn "
-                                        "(LRM 18.5.11)",
-                                        rd.props[e.needs].sym->name,
-                                        rd.props[e.sets].sym->name));
+                    unsupported(E(419),
+                                fmt::format("array sizes that wait for each other are not supported: a constraint on "
+                                            "elements of '{}' sets the size of '{}', which they depend on in turn",
+                                            rd.props[e.needs].sym->name,
+                                            rd.props[e.sets].sym->name));
                 });
             }
             state[needs] = 2;
