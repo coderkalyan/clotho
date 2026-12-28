@@ -1395,3 +1395,88 @@ index 88d471989..f715f2d28 100644
                  return false;
          }
      }
+diff --git a/source/ast/expressions/SelectExpressions.cpp b/source/ast/expressions/SelectExpressions.cpp
+index 1376ae521..fb147ca76 100644
+--- a/source/ast/expressions/SelectExpressions.cpp
++++ b/source/ast/expressions/SelectExpressions.cpp
+@@ -137,9 +137,9 @@ Expression& ElementSelectExpression::fromSyntax(Compilation& compilation, Expres
+                                             value.sourceRange, false);
+ 
+     // The selector expression is never an lvalue, even if we are otherwise
+-    // in an lvalue context.
++    // in an lvalue context, and a select inside it is not itself a `with` range.
+     ASTContext selectorCtx = context;
+-    selectorCtx.flags &= ~ASTFlags::LValue;
++    selectorCtx.flags &= ~(ASTFlags::LValue | ASTFlags::StreamingWithRange);
+ 
+     // If this is an associative array with a specific index target, we need to bind
+     // as an rvalue to get the right conversion applied.
+@@ -412,6 +412,30 @@ static bool checkRangeOverflow(ConstantRange range, TContext& context, SourceRan
+     return false;
+ }
+ 
++/// Checks whether the constant bounds of a `with` range select nothing: an indexed range
++/// of width zero, or `[a:b]` with b one element before a in the direction of the array.
++static bool isEmptyWithRange(const ASTContext& context, const Type& arrayType,
++                             RangeSelectionKind kind, const Expression& left,
++                             const Expression& right) {
++    auto evalBound = [&](const Expression& expr) -> std::optional<int32_t> {
++        ConstantValue cv = context.tryEval(expr);
++        if (!cv.isInteger())
++            return std::nullopt;
++        return cv.integer().as<int32_t>();
++    };
++
++    auto r = evalBound(right);
++    if (!r)
++        return false;
++
++    if (kind != RangeSelectionKind::Simple)
++        return *r == 0;
++
++    auto l = evalBound(left);
++    const bool descending = arrayType.hasFixedRange() && arrayType.getFixedRange().isDescending();
++    return l && int64_t(*r) == int64_t(*l) + (descending ? 1 : -1);
++}
++
+ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& value,
+                                               const RangeSelectSyntax& syntax,
+                                               SourceRange fullRange, const ASTContext& context) {
+@@ -445,9 +469,9 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
+         extraFlags = ASTFlags::AllowUnboundedLiteral | ASTFlags::AllowUnboundedLiteralArithmetic;
+ 
+     // The selector expressions are never lvalues, even if we are otherwise
+-    // in an lvalue context.
++    // in an lvalue context, and a select inside them is not itself a `with` range.
+     ASTContext selectorCtx = context;
+-    selectorCtx.flags &= ~ASTFlags::LValue;
++    selectorCtx.flags &= ~(ASTFlags::LValue | ASTFlags::StreamingWithRange);
+ 
+     auto& left = bind(*syntax.left, selectorCtx, extraFlags);
+     auto& right = bind(*syntax.right, selectorCtx, extraFlags);
+@@ -492,6 +516,13 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
+             result->type = comp.emplace<QueueType>(elementType, 0u);
+             return *result;
+         }
++
++        // A range of no elements is legal ([11.4.14.4]), and there is no fixed-size array
++        // type to give it.
++        if (isEmptyWithRange(context, valueType, selectionKind, left, right)) {
++            result->type = comp.emplace<QueueType>(elementType, 0u);
++            return *result;
++        }
+     }
+ 
+     std::optional<int32_t> rv = context.evalInteger(right);
+@@ -674,7 +705,10 @@ Expression& RangeSelectExpression::fromConstant(const TypeProvider& typeProvider
+ }
+ 
+ bool RangeSelectExpression::isConstantSelect(EvalContext& context) const {
+-    return value().type->hasFixedRange() && left().eval(context) && right().eval(context);
++    // A `with` range that is empty or not constant has a queue type: analyses take it to
++    // select from the whole array rather than rebuild it from its bounds.
++    return value().type->hasFixedRange() && !type->isQueue() && left().eval(context) &&
++           right().eval(context);
+ }
+ 
+ ConstantValue RangeSelectExpression::evalImpl(EvalContext& context) const {

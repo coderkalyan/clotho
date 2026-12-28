@@ -1406,8 +1406,7 @@ ir::Index Lowerer::bitstream_width(ir::Place lv, const slang::ast::Type& t, hir:
         }
         const TempCell acc = make_temp_cell(u64, "bits_acc");
         zeroed(acc);
-        emit_entry_loop(
-          lv, aty, b, l, [&](ir::Place elem) { add_into(acc, bitstream_width(elem, et, b, l)); });
+        emit_entry_loop(lv, aty, b, l, [&](ir::Place elem) { add_into(acc, bitstream_width(elem, et, b, l)); });
         return b.load(acc.lv(b, l), l);
     }
 
@@ -3016,10 +3015,9 @@ Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& 
                        cur->type->isFixedSize() && cur->as<ConversionExpression>().operand().type->isFixedSize()) {
                     cur = &cur->as<ConversionExpression>().operand();
                 }
-                const ir::Index raw =
-                  is_agg_bitstream_operand(*cur)
-                    ? serialize_place(lower_agg_eq_operand(*cur, b), *cur->type, b, l)
-                    : lower_expr(*cur, b);
+                const ir::Index raw = is_agg_bitstream_operand(*cur)
+                                        ? serialize_place(lower_agg_eq_operand(*cur, b), *cur->type, b, l)
+                                        : lower_expr(*cur, b);
                 const ir::Place tmp = make_canonical_agg_temp(ty, b, l);
                 StreamSource    bits{ .value = raw, .pos = arg.type->getBitstreamWidth() };
                 fill_from_stream(tmp, ty, *arg.type, bits, b, l);

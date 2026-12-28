@@ -5563,7 +5563,9 @@ private:
         bool     entries = false; // holds an associative array
         bool     counted = false; // has a `with` range whose size is computed
 
-        bool fixed() const { return !grows && !entries && !counted; }
+        bool fixed() const {
+            return !grows && !entries && !counted;
+        }
     };
 
     StreamShape stream_shape(const slang::ast::Type& t);
@@ -5703,13 +5705,13 @@ private:
     // `body(elem_lvalue)` in the body region, which keeps the entries there are.
     template<typename Body>
     void emit_entry_loop(ir::Place arr, ir::Ref ty, hir::Builder& b, ir::SourceLoc l, Body body) {
-        using Step             = hir::Builder::AssocStep;
-        const ir::Type  t      = std::get<ir::Type>(module_.pool.get(ty));
-        const ir::Ref   bit1   = make_int_type(1, false);
-        const ir::Ref   key_ty = t.right != 0 ? make_int_type(64, false) : static_cast<ir::Ref>(t.fields_id);
-        const TempCell  key    = make_temp_cell(key_ty, "entry_key");
-        const TempCell  more   = make_temp_cell(bit1, "entry_more");
-        const auto      step   = [&](Step which) {
+        using Step            = hir::Builder::AssocStep;
+        const ir::Type t      = std::get<ir::Type>(module_.pool.get(ty));
+        const ir::Ref  bit1   = make_int_type(1, false);
+        const ir::Ref  key_ty = t.right != 0 ? make_int_type(64, false) : static_cast<ir::Ref>(t.fields_id);
+        const TempCell key    = make_temp_cell(key_ty, "entry_key");
+        const TempCell more   = make_temp_cell(bit1, "entry_more");
+        const auto     step   = [&](Step which) {
             const ir::Place slot = more.lv(b, l);
             b.assign(slot, b.convert(b.assoc_traverse(arr, key.lv(b, l), which, ty, l), bit1, false, l), l);
         };
@@ -5729,7 +5731,6 @@ private:
 
         b.loop(cond, pred, body_r, step_r, /*bottom_test=*/false, l);
     }
-
 
     // Loop over the bytes of a string value, calling `body(byte)` with an 8-bit
     // value inside the body region (LRM 11.4.14: a string contributes 8*len bits,
@@ -5813,7 +5814,9 @@ private:
         // The bits are written to be read back, and taken away again (try_stream_items).
         bool trial = false;
 
-        bool in_buffer() const { return value == ir::kNoIndex; }
+        bool in_buffer() const {
+            return value == ir::kNoIndex;
+        }
     };
 
     // The numbers of bits a type that grows can take beyond the fixed ones: none, or `extra` and
@@ -5905,22 +5908,11 @@ private:
                             hir::Builder&         b,
                             ir::SourceLoc         l);
 
-    void try_stream_items(std::span<StreamItem> items,
-                          const StreamLayout&   layout,
-                          hir::Builder&         b,
-                          ir::SourceLoc         l);
+    void try_stream_items(std::span<StreamItem> items, const StreamLayout& layout, hir::Builder& b, ir::SourceLoc l);
 
-    void store_stream_item(StreamItem&   item,
-                           StreamSource& src,
-                           hir::Builder& b,
-                           ir::SourceLoc l,
-                           WriteWhen     when);
+    void store_stream_item(StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
 
-    void store_stream_range(StreamItem&   item,
-                            StreamSource& src,
-                            hir::Builder& b,
-                            ir::SourceLoc l,
-                            WriteWhen     when);
+    void store_stream_range(StreamItem& item, StreamSource& src, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
 
     void store_stream_items(std::vector<StreamItem>&                items,
                             const StreamingConcatenationExpression& sc,

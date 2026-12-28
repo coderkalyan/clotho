@@ -52,6 +52,7 @@ bug "selects_and_concatenation/string_repl_constant" #383 legal code rejected
 bug "set_membership_and_streaming/inside_member_width" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_range_mixed_sign" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_sign_per_member" #473 one sign and width for the whole set
+bug "set_membership_and_streaming/stream_with_beyond_end_struct" #225 member initializers ignored in array elements
 bug "set_membership_and_streaming/stream_cast_operand" #383 legal code rejected
 bug "set_membership_and_streaming/stream_conditional_arm" #504 illegal code accepted
 refused "set_membership_and_streaming/stream_class_operand" #475 a class object in a stream
@@ -678,7 +679,6 @@ refused "selects_and_concatenation/legal_concat_inout_port" TODO: Net merging an
 refused "set_membership_and_streaming/inside_dollar_parameter" #474 a `$` parameter as a bound
 refused "set_membership_and_streaming/stream_assignment_contexts" #503 stream in a legal position
 refused "set_membership_and_streaming/stream_packet_little_endian" #475 a class object in a stream
-refused "set_membership_and_streaming/stream_unpack_array_source" TODO: By-value aggregate and container values: By-value read of a whole unpacked struct or array
 refused "assignment_operators/target_dynamic_elements" #164 `$+1` as an index
 refused "assignment_operators/value_queue" #343 the inner assignment is dropped
 refused "set_membership_and_streaming/inside_queue_of_arrays" TODO: By-value aggregate and container values: `inside` set member that is a container with non-singular elements

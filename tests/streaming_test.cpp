@@ -197,9 +197,9 @@ TEST_CASE("a `with` range that is negative or unknown is a fatal error (LRM 11.4
             }
             CAPTURE(statement);
             CAPTURE(n);
-            const Captured c = run_capture_err("module t; byte a[]; logic [15:0] x; integer n = " + std::string(n) +
-                                               "; initial begin " + std::string(statement) +
-                                               " $display(\"unreachable\"); end endmodule");
+            const Captured c =
+              run_capture_err("module t; byte a[]; logic [15:0] x; integer n = " + std::string(n) + "; initial begin " +
+                              std::string(statement) + " $display(\"unreachable\"); end endmodule");
             CHECK(c.err.find("range of a streaming `with` is negative or unknown (LRM 11.4.14.4)") !=
                   std::string::npos);
             CHECK(c.out.find("unreachable") == std::string::npos);
@@ -259,6 +259,30 @@ TEST_CASE("the values a `with` range reads early do not show (LRM 11.4.14.4, 10.
         endmodule
     )");
     CHECK(c.out == "before 1\nstill 1, 0 wakes\nafter 2 11 22, 1 wakes\n");
+}
+
+// A cast in a stream or as its source gives the bits of the type it names, and a cast of a stream
+// is sized like the variable it would be assigned to.
+TEST_CASE("casts in a stream and as the source of one (LRM 11.4.14, 6.24.3)") {
+    const Captured c = run_capture_err(R"(
+        module t;
+            typedef byte bytes_t [$];
+            byte b = 8'h12, a [];
+            shortint s = 16'hABCD;
+            bytes_t q;
+            initial begin
+                a = '{8'h01, 8'h02};
+                q = {>>{int'(b), a}};
+                foreach (q[i]) $write("%h ", q[i]);
+                {>>{b, a}} = int'(s);
+                $write("| %h %h %h %h | ", b, a[0], a[1], a[2]);
+                q = {>>{bytes_t'({<<8{s}}), 8'h01}};
+                foreach (q[i]) $write("%h ", q[i]);
+                $display("| %h", shortint'({>>{s}}));
+            end
+        endmodule
+    )");
+    CHECK(c.out == "00 00 00 12 01 02 | ff ff ab cd | cd ab 01 | abcd\n");
 }
 
 // The same through another handle to the object, whose member is not named in the range.

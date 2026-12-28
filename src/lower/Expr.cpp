@@ -371,7 +371,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             // Conversion to the assignment target, and a Streaming operand has
             // void type, so the string tests below would see "not integral" and
             // reject `s = {>>{...}}` before ever reaching the stream path.
-            if (cv.conversionKind == ConversionKind::StreamingConcat) {
+            if (cv.operand().kind == ExpressionKind::Streaming) {
                 const auto& sc = cv.operand().as<StreamingConcatenationExpression>();
                 if (is_string_expr(expr)) {
                     return stream_to_string(sc, b, l);

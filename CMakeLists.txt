@@ -328,9 +328,10 @@ FetchContent_Declare(
   #
   # slang-stream-operands: LRM 11.4.14 streaming concatenations. A `with` operand may
   # follow a dynamically sized one; it is a one-dimensional array, whose elements need
-  # not have a fixed size; an untagged union contributes its first member; an unpack can
-  # write an associative array's entries, but not nonblocking; a source stream may be
-  # wider than an unpack takes; and a target holds no nested stream (A.10 item 52).
+  # not have a fixed size, and its range may be empty; an untagged union contributes its
+  # first member; an unpack can write an associative array's entries, but not
+  # nonblocking; a source stream may be wider than an unpack takes; and a target holds
+  # no nested stream (A.10 item 52).
   # Constant evaluation follows the same rules, or reports that the expression is not
   # constant. Not upstream.
   #

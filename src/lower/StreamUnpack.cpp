@@ -586,10 +586,10 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
                                   hir::Builder&                           b,
                                   ir::SourceLoc                           l,
                                   WriteWhen                               when) {
-    using T                    = hir::Inst::Tag;
-    const Expression& src_expr = unwrap_conversion(rhs_expr);
-    const auto*       nested =
-      src_expr.kind == ExpressionKind::Streaming ? &src_expr.as<StreamingConcatenationExpression>() : nullptr;
+    using T = hir::Inst::Tag;
+    // A cast of a stream is a source of the size of its type.
+    const auto* nested =
+      rhs_expr.kind == ExpressionKind::Streaming ? &rhs_expr.as<StreamingConcatenationExpression>() : nullptr;
     const StreamShape given = nested != nullptr ? stream_shape(*nested) : stream_shape(*rhs_expr.type);
     const StreamShape taken = stream_shape(sc);
     const auto        slice = static_cast<uint32_t>(sc.getSliceSize());
@@ -619,11 +619,16 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
     if (given.fixed() && taken.fixed() && given.bits <= kMaxInlineStreamBits && taken.bits != 0 &&
         (slice == 0 || taken.bits % slice == 0)) {
         // Every size is known and the source is one value: shift each target out of it.
-        const auto      src_w = static_cast<uint32_t>(given.bits);
-        const auto      tgt_w = static_cast<uint32_t>(taken.bits);
-        const bool      four  = nested != nullptr ? is_four_state_stream(*nested) : rhs_expr.type->isFourState();
-        const ir::Index rhs   = nested != nullptr ? lower_streaming_concat(*nested, make_int_type(src_w, four), b, l)
-                                                  : lower_expr(rhs_expr, b);
+        const auto src_w = static_cast<uint32_t>(given.bits);
+        const auto tgt_w = static_cast<uint32_t>(taken.bits);
+        const bool four  = nested != nullptr ? is_four_state_stream(*nested) : rhs_expr.type->isFourState();
+        ir::Index  rhs;
+        if (nested != nullptr) {
+            rhs = lower_streaming_concat(*nested, make_int_type(src_w, four), b, l);
+        } else {
+            const StreamPart part = stream_source_part(rhs_expr, b);
+            rhs                   = part.place ? serialize_place(*part.place, *part.type, b, l) : part.value;
+        }
         std::vector<StreamItem> items = bind_stream_items(sc, b);
         if (std::ranges::none_of(items, reads_early)) {
             // Take the leftmost tgt_w bits (LRM 11.4.14.3).

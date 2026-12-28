@@ -178,7 +178,8 @@ ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b, WriteWhe
         store_stream(built, ty, *expr.type, e.as<StreamingConcatenationExpression>(), b, l);
         return b.load(built, l);
     }
-    // A source of another shape: a bit-stream cast that regroups the bits (LRM 6.24.3). A string literal is assigned element by element (LRM 5.9).
+    // A source of another shape: a bit-stream cast that regroups the bits (LRM 6.24.3). A string literal is assigned
+    // element by element (LRM 5.9).
     // TODO: #744.
     if (e.kind != ExpressionKind::StringLiteral && !same_members(*e.type, *expr.type)) {
         refuse();

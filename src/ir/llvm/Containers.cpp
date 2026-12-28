@@ -334,8 +334,7 @@ bool BodyEmitter::str_signal_waited(const LValueInfo& lv) const {
 // LRM 9.4.2, 6.16. Copy content before the write so rt_string_cmp compares characters,
 // not handles. Entry-block alloca so loops reuse one slot.
 llvm::Value* BodyEmitter::str_chg_snapshot(const Guarded& lv) {
-    if (silent_stores_ || lv.in_entry ||
-        (lv.chg == nullptr && lv.ref_wake_fn == nullptr && !str_signal_waited(lv))) {
+    if (silent_stores_ || lv.in_entry || (lv.chg == nullptr && lv.ref_wake_fn == nullptr && !str_signal_waited(lv))) {
         return nullptr;
     }
     if (lv.chg != nullptr && !lv.chg->wants(Edge::Any)) {

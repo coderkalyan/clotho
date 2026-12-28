@@ -35,8 +35,8 @@ struct BitStream {
     uint64_t  bits;
     // With a `slice`, what is read is the first `shown` bits with the reversal of `slice`-bit
     // blocks undone; without one it is the contents (rt_stream_view).
-    uint64_t  shown;
-    uint32_t  slice;
+    uint64_t shown;
+    uint32_t slice;
 };
 
 struct Stack {
