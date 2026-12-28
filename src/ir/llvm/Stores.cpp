@@ -1038,12 +1038,12 @@ std::pair<Guarded, BodyEmitter::DeferredValue> BodyEmitter::deferred_store(Index
         emit_gc_container_barrier(lv);
     }
     if (container || lv.is_string) {
-        return { lv, { .owned = value, .last_use = last_use, .at = i } };
+        return { lv, OwnedValue{ .value = value, .last_use = last_use, .at = i } };
     }
     emit_gc_barrier_for(lv, design_.gc_store_bytes(lv));
     const Plane rhs = value_of(value);
     emit_encoding_check(rhs, type_of(value).four_state, i);
-    return { lv, { .planes = rhs, .at = i } };
+    return { lv, rhs };
 }
 
 // A record of the update that waits for up to `events` events.
@@ -1051,10 +1051,11 @@ llvm::Value* BodyEmitter::wait_record(const LValue&        lv,
                                       const DeferredValue& value,
                                       uint32_t             events,
                                       const NbaHold&       hold) {
-    if (value.owned == kNoIndex) {
-        return wait_bits(lv, value.planes, events, hold);
+    if (const Plane* planes = std::get_if<Plane>(&value)) {
+        return wait_bits(lv, *planes, events, hold);
     }
-    return fill_owned(lv, value.owned, value.last_use, value.at, [&](const LogLeaf& leaf) {
+    const OwnedValue& owned = std::get<OwnedValue>(value);
+    return fill_owned(lv, owned.value, owned.last_use, owned.at, [&](const LogLeaf& leaf) {
         return b_.CreateCall(RUNTIME_FN(rt_nba_wait), { b_.getInt32(log_rec_size(leaf)), b_.getInt32(events) });
     });
 }
@@ -1066,8 +1067,8 @@ void BodyEmitter::store_nb_after(const LValue&        lv,
                                  llvm::Value*         ticks,
                                  const NbaHold&       hold) {
     llvm::Value* rec = wait_record(lv, value, 0, hold);
-    if (value.owned == kNoIndex) {
-        emit_trace_nba(rec, trace_nba_of(lv, value.planes, hold.force != NbaHold::no_hold), RT_TRACE_NBA_TIMER, ticks);
+    if (const Plane* planes = std::get_if<Plane>(&value)) {
+        emit_trace_nba(rec, trace_nba_of(lv, *planes, hold.force != NbaHold::no_hold), RT_TRACE_NBA_TIMER, ticks);
     }
     b_.CreateCall(RUNTIME_FN(rt_nba_after), { wheel_, rec, ticks });
 }
@@ -1081,8 +1082,8 @@ void BodyEmitter::store_nb_on(const LValue&                lv,
                               const NbaHold&               hold) {
     const auto   n   = static_cast<uint32_t>(trig_ids.size());
     llvm::Value* rec = wait_record(lv, value, n, hold);
-    if (value.owned == kNoIndex) {
-        emit_trace_nba(rec, trace_nba_of(lv, value.planes, hold.force != NbaHold::no_hold), RT_TRACE_NBA_EVENT);
+    if (const Plane* planes = std::get_if<Plane>(&value)) {
+        emit_trace_nba(rec, trace_nba_of(lv, *planes, hold.force != NbaHold::no_hold), RT_TRACE_NBA_EVENT);
         emit_trace_nba_events(rec, count, traced);
     }
     if (n == 1) {
