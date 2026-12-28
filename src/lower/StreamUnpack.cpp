@@ -767,8 +767,9 @@ bool Lowerer::check_stream_target(const StreamingConcatenationExpression& sc,
             illegal(E(111), std::string(kStreamUneven));
         }
     }
-    return taken.fixed() && inline_stream(given.bits, given.terms + taken.terms) && taken.bits != 0 &&
-           (slice == 0 || taken.bits % slice == 0) &&
+    return taken.fixed() &&
+           inline_stream(given.bits, given.terms + taken.terms, given.splits_bytes || taken.splits_bytes) &&
+           taken.bits != 0 && (slice == 0 || taken.bits % slice == 0) &&
            std::ranges::none_of(items, [](const StreamItem& item) { return item.read_early; });
 }
 

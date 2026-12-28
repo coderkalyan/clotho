@@ -87,8 +87,10 @@ Lowerer::StreamShape Lowerer::stream_shape(const StreamingConcatenationExpressio
         shape.may_grow |= part.may_grow;
         shape.entries |= part.entries;
         shape.counted |= part.counted;
+        shape.splits_bytes |= part.splits_bytes;
     }
     shape.terms += stream_reversal_terms(shape.bits, sc.getSliceSize());
+    shape.splits_bytes |= sc.getSliceSize() % 8 != 0;
     return shape;
 }
 
@@ -234,7 +236,7 @@ ir::Index Lowerer::lower_streaming_concat(const StreamingConcatenationExpression
                                           hir::Builder&                           b,
                                           ir::SourceLoc                           l) {
     const StreamShape shape = stream_shape(sc);
-    if (!shape.fixed() || !inline_stream(shape.bits, shape.terms)) {
+    if (!shape.fixed() || !inline_stream(shape.bits, shape.terms, shape.splits_bytes)) {
         return stream_to_fixed(sc, target_ty, b, l);
     }
     check_stream_width(sc, module_.pool.layout(target_ty).width, b, l);
@@ -389,7 +391,7 @@ void Lowerer::build_stream(const StreamingConcatenationExpression& sc, hir::Buil
       b,
       [&](const StreamingConcatenationExpression& inner) {
           const StreamShape shape = stream_shape(inner);
-          if (shape.fixed() && inline_stream(shape.bits, shape.terms)) {
+          if (shape.fixed() && inline_stream(shape.bits, shape.terms, shape.splits_bytes)) {
               const ir::Ref ty = make_int_type(static_cast<uint32_t>(shape.bits), is_four_state_stream(inner));
               b.stream_put(lower_streaming_concat(inner, ty, b, l), l);
           } else {
