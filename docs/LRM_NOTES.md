@@ -4872,16 +4872,18 @@ not name it. Code: `src/lower/Random.cpp`. Tests: `tests/lrm/constraint_mode`.
 - A constraint over the elements of one array that uses the size of another leaves that size random
   until the first array's size is fixed, then chooses it with that constraint. Inferred. Clotho does
   not support sizes that wait for each other (E0419), also where each has constraints of its own.
+  Where only the values of a call make them wait, that call fails with an error.
 - An array listed in `randomize(x)` is random for the call, size included, also when it is not
   declared `rand` (18.11; Inferred). Clotho refuses such an argument (E0223).
 - The query functions `$size`, `$high`, `$right` and `$bits` are state: they constrain no size and
   make none random (18.4 constrains a size "using the size method"; 18.5.11 makes function results
   state). They read the size the call has chosen, so a constraint with one waits for that size.
   Against it, 7.5.2 and 20.7 call `$size` equivalent to `size()`. Inferred; the judges did not agree,
-  and the question is with the maintainer.
+  and the question is with the maintainer. Clotho refuses a query of part of such an array, or of
+  a value that holds one, such as `$size(q[1:$])` (E0412).
 - The number of elements of a `rand` dynamic array or queue of another object is not state to a
   call, which may choose it (18.5.8), through a handle that is not `rand` too. Clotho refuses it
-  (E0409).
+  (E0409). Of an array of class handles it is state: Clotho chooses no such count (E0412).
 
 The LRM sets no limit on a size; Clotho stops the run with an error on one above 2^24.
 
