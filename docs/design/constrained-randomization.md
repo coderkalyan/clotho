@@ -135,8 +135,9 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   the blocks of its whole chain; a later declaration of a name replaces an
   earlier one (18.5.2). Expressions are translated from the HIR that ordinary
   lowering gives them, so widths and signs are decided in one place.
-- A model's variables are the scalar `rand` variables and the elements of fixed-size `rand`
-  arrays that its constraints read, named directly or as `this.x` (the object's own). Every largest
+- A model's variables are the scalar `rand` variables, the elements of `rand` arrays that its
+  constraints read, and the sizes of `rand` dynamic arrays and queues that they use, named
+  directly or as `this.x` (the object's own). Every largest
   subexpression without a random variable or a connective is an
   input, computed by the generated code of each solve in an `attempt` region: a
   fault or an x or z bit there leaves it without a value, which the solver treats
@@ -186,6 +187,17 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   guard removes the `foreach`.
 - A `foreach` makes the size of a solve depend on the data: a few hundred to a few thousand
   elements can reach the solver's work limit, which stops the run with an error (#1190).
+- Where a constraint uses the size method of a `rand` dynamic array or queue (18.4), the sizes
+  are chosen before the elements (18.5.7.1), so an object takes several solves. Each constraint,
+  and each member of a braced set under `->` or `if`, is then a block of its own, and each part
+  says which arrays its blocks read elements of and which sizes they use (`rt_crv_use`). A solve
+  leaves out every block that reads elements of an array whose size it still has to choose, and
+  keeps a size only when all blocks in force that use it take part. The generated code then
+  describes the parts again, iterating and indexing the arrays at their chosen sizes
+  (`rt_crv_size`), until a solve takes every block. Only the sizes are kept from one solve to the
+  next, and the arrays are resized in the assign step, so a call that fails changes nothing. A
+  size that no block in force uses, its guards considered, is the size the array has. Sizes that
+  wait for each other are an error (18.5.11).
 - A variable that is not active in a call (rand_mode, or `randomize(x)` leaves it
   out) is a state value in the solve (18.8, 18.11).
 - A constraint form that is not supported is a compile error at its construct
@@ -228,8 +240,8 @@ The `process` class owns the *thread*-side `srandom`/randstate trio;
   (`pre_`/`post_randomize` are functions and lower as atomic calls).
 - `RandQuery` and `RandCtl` are the steps of a session and of a solve
   (`RandOp`). `CrvPart` carries a `CrvModelInfo` record: the libcrv bytes of a
-  model, the class name, the number of variables, and the source extent and block
-  name of each constraint. The function that begins a session ends it in its
+  model, the class name, the number of variables, and the source extent, block
+  name and sized arrays of each constraint. The function that begins a session ends it in its
   epilogue, whichever way it is left.
 
 ## `std::randomize`
@@ -248,8 +260,7 @@ A constraint form that the solver does not support is refused at its construct b
 `unsupported`: `unique`, `dist`, `soft`, `disable soft`,
 `solve … before`, `**`, tolerance ranges, `inside` over an array, a queue or a string, a real value in a constraint such as
 `if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
-as a whole, a `rand` dynamic array or queue named outside a query (its size or elements,
-E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
+as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
 through a handle that is not the object's own, and inline
 `with` constraints. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
