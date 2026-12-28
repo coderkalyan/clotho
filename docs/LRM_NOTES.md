@@ -3668,7 +3668,7 @@ illegal, and so is `$bits` of either. 11.2.2 lists only structures and arrays as
 aggregates, an untagged union has "no required representation", and 20.6.2 sends `$bits` to 6.24.3
 "for a definition of legal types", which has no union. A tagged union is compared with `matches`.
 Against it, 6.24.1 prints `$bits` and a cast of a structure with a union member. Deviation: Clotho
-accepts both (#504).
+accepts `==` (#504).
 
 Ruled by the LRM judges (Inferred).
 
@@ -4366,10 +4366,10 @@ Ruled by the LRM judges (Inferred).
 
 `$bits` gives the width that a bit-stream cast of its operand would have; note 59 has classes.
 
-- `$bits` of a `real`, a `shortreal` or an unpacked union is an error: 20.6.2 refers to 6.24.3
-"for a definition of legal types", which has none of them. A packed or `soft` union gives its
-largest member, plus its tag. Against it, the example of 6.24.1 takes `$bits` of a structure with
-such members. Deviation: accepted (#504).
+- `$bits` of a `real`, a `shortreal`, an `event`, a `chandle` or an unpacked union, or of an array
+or structure that holds one, is an error: 20.6.2 refers to 6.24.3 "for a definition of legal
+types", which has none of them. A packed or `soft` union gives its largest member, plus its tag.
+Against it, the example of 6.24.1 takes `$bits` of a structure with such members.
 - For `$bits` (note 981 has the array queries), strings, resizable arrays, class handles and
 anything that contains one are dynamically sized:
 `$bits` of such a type name is an error and of a variable is legal. Annex P includes "data types

@@ -451,7 +451,6 @@ bug "structures/default_array_member" #272 the default value of a type is comput
 bug "structures/packed_dimension_signed" #480 treated as signed
 bug "structures/default_of_structure_member" #272 the default value of a type is computed in eight places that disagree
 bug "unions_and_pattern_matching/binding_is_writable" #383 legal code rejected
-bug "unions_and_pattern_matching/bits_of_unpacked_union" #504 illegal code accepted
 bug "unions_and_pattern_matching/compare_unpacked_unions" #504 illegal code accepted
 bug "unions_and_pattern_matching/default_in_union" #504 illegal code accepted
 bug "unions_and_pattern_matching/if_z_is_no_wildcard" #383 legal code rejected
@@ -605,8 +604,6 @@ bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Clas
 bug "query_functions/bits_class_name_illegal" #814 `$bits` of a class name is accepted
 bug "query_functions/bits_constant_string_illegal" #504 illegal code accepted
 bug "query_functions/bits_containers" #164 `$+1` as an index
-bug "query_functions/bits_real_illegal" #504 illegal code accepted
-bug "query_functions/bits_unpacked_union_illegal" #504 illegal code accepted
 bug "query_functions/bounds_part_select" #815 a part-select or slice keeps the selected indices as its range
 bug "query_functions/bounds_slice" #815 a part-select or slice keeps the selected indices as its range
 bug "query_functions/dimensions_element_nonarray" #816 array queries count a dimension for enum, packed struct or string elements
