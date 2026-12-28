@@ -1480,44 +1480,56 @@ void Lowerer::add_delayed_assign(const Expression&       rhs,
         return;
     }
 
-    // Any other value has no deferred record. The delay is then of a count of the changes of
-    // the value, which restarts with every change, and the value held when the count was
-    // scheduled is written when it arrives.
-    const ir::Ref    ty      = lower_type(type);
-    const ir::Ref    i32     = make_int_type(32, false);
-    const ir::Signal source  = hidden("$rhs", ty);
-    const ir::Signal changes = hidden("$changes", i32);
-    const ir::Signal held    = hidden("$held", ty);
-    const ir::Signal counted = hidden("$counted", i32);
-    const ir::Signal due     = hidden("$due", i32);
-    const ir::Signal done    = hidden("$done", i32);
+    // Any other value has no deferred record. What goes through the delay is a number that
+    // stands for the value scheduled last, and the value is kept beside it, so that values are
+    // compared here (LRM 10.3.3 b to d).
+    const ir::Ref    ty        = lower_type(type);
+    const ir::Ref    i32       = make_int_type(32, false);
+    const ir::Signal next      = hidden("$next", ty);       // the value of the last evaluation
+    const ir::Signal evals     = hidden("$evals", i32);     // evaluations that gave a value
+    const ir::Signal latest    = hidden("$latest", ty);     // the pending value, or the one arrived
+    const ir::Signal driven    = hidden("$driven", ty);     // the value the target was given
+    const ir::Signal scheduled = hidden("$scheduled", i32); // updates scheduled so far
+    const ir::Signal due       = hidden("$due", i32);       // the number of the update that arrived
+    const ir::Signal done      = hidden("$done", i32);      // the number of the update written
 
     hir::Builder sb(module_, this);
-    emit_agg_store(sb.signal(source, l), ty, rhs, sb, l);
+    // A right-hand side that gives no value, a concatenation of the wrong size, schedules
+    // nothing (LRM 7.6).
+    const Fits fits = emit_agg_store(sb.signal(next, l), ty, rhs, sb, l);
+    emit_where_fits(fits, sb, l, [&] {
+        const ir::Index count = sb.load(sb.signal(evals, l), l);
+        const ir::Index more  = sb.binary(T::Add, count, iconst(i32, 1, sb, l), l);
+        sb.assign(sb.signal(evals, l), more, l);
+    });
     add_continuous_process(continuous_events(rhs), l, sb);
 
-    hir::Builder    cb(module_, this);
-    const ir::Index count = cb.load(cb.signal(changes, l), l);
-    const ir::Index next  = cb.binary(T::Add, count, iconst(i32, 1, cb, l), l);
-    cb.assign(cb.signal(changes, l), next, l);
-    add_continuous_process({ on(source) }, l, cb);
-
     hir::Builder ob(module_, this);
-    // What has arrived is written before a later value takes its place in `held`.
-    const ir::Index arrived = ob.load(ob.signal(due, l), l);
-    emit_when(ob.binary(T::Ne, arrived, ob.load(ob.signal(done, l), l), l), ob, l, [&] {
-        ob.assign(ob.signal(done, l), ob.load(ob.signal(due, l), l), l);
+    const auto   load = [&](ir::Signal s) { return ob.load(ob.signal(s, l), l); };
+    const auto   same = [&](ir::Signal x, ir::Signal y) {
+        return ob.agg_eq(ob.signal(x, l), ob.signal(y, l), ty, ir::AggEqMode::Case, l);
+    };
+    // What has arrived is written before a later value takes its place in `latest`.
+    emit_when(ob.binary(T::Ne, load(due), load(done), l), ob, l, [&] {
+        ob.assign(ob.signal(done, l), load(due), l);
         const AssignTarget target = bind(ob);
-        write_target_from(target, ob.signal(held, l), type, ob, l);
+        write_target_from(target, ob.signal(latest, l), type, ob, l);
+        emit_agg_copy(ob.signal(driven, l), ob.signal(latest, l), ty, ob, l);
     });
-    const ir::Index latest = ob.load(ob.signal(changes, l), l);
-    emit_when(ob.binary(T::Ne, latest, ob.load(ob.signal(counted, l), l), l), ob, l, [&] {
-        ob.assign(ob.signal(counted, l), ob.load(ob.signal(changes, l), l), l);
-        emit_agg_copy(ob.signal(held, l), ob.signal(source, l), ty, ob, l);
+    const ir::Index zero      = iconst(i32, 0, ob, l);
+    const ir::Index evaluated = ob.binary(T::Ne, load(evals), zero, l);
+    const ir::Index pending   = ob.binary(T::Land, ob.binary(T::Ne, load(scheduled), zero, l), same(next, latest), l);
+    emit_when(ob.binary(T::Land, evaluated, ob.unary(T::Lnot, pending, l), l), ob, l, [&] {
+        emit_agg_copy(ob.signal(latest, l), ob.signal(next, l), ty, ob, l);
+        ob.assign(ob.signal(scheduled, l), ob.binary(T::Add, load(scheduled), iconst(i32, 1, ob, l), l), l);
+        // A value the target already has deschedules the pending update and schedules
+        // nothing: storing the number that has arrived does that.
+        const ir::Index back  = ob.binary(T::Land, ob.binary(T::Ne, load(done), zero, l), same(next, driven), l);
+        const ir::Index value = ob.select(back, load(done), load(scheduled), l);
         const ir::Index ticks = scaled_delay(delay, ob);
-        ob.store_inertial_delay(ob.signal(due, l), ob.load(ob.signal(changes, l), l), ticks, l);
+        ob.store_inertial_delay(ob.signal(due, l), value, ticks, l);
     });
-    add_continuous_process({ on(changes), on(due) }, l, ob);
+    add_continuous_process({ on(evals), on(due) }, l, ob);
 }
 
 void Lowerer::lower_continuous_assign(const ContinuousAssignSymbol& sym) {
