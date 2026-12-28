@@ -2303,30 +2303,23 @@ private:
 
     void emit_string_array_store(ir::Place lhs, ir::Ref type, ir::Index str, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Index lower_value(const Expression& expr, hir::Builder& b);
+    // The condition under which a value is written: every unpacked array concatenation that
+    // went into it has as many elements as its fixed-size array (fill_from_concat). Empty where
+    // none can have another number.
+    using Fits = std::optional<ir::Index>;
 
-    ir::Index lower_byte_array(const slang::ast::StringLiteral& literal, ir::Ref type, hir::Builder& b);
+    // A value, or the place that holds one, and the condition under which it is written.
+    template<typename T>
+    struct Checked {
+        T    value;
+        Fits fits;
+    };
 
-    ir::Index lower_pattern_value(const Expression& expr, hir::Builder& b);
-
-    ir::Index lower_container_value(const Expression& expr, hir::Builder& b);
-
-    ir::Place hold_value(ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
-
-    void store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
-
-    ir::Place sample_value(const Expression& rhs, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
-
-    ir::Index lower_whole_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when, bool value_used);
-
-    // Where lower_value records, for the write it is lowering a value for, whether every
-    // concatenation in the value has as many elements as its fixed-size array
-    // (fill_from_concat). Empty where no concatenation can have another number.
-    std::optional<ir::Index>* sizes_fit_ = nullptr;
+    Fits both_fit(Fits a, Fits c, hir::Builder& b, ir::SourceLoc l);
 
     // Runs `write` where `fits` holds, or always if it is empty.
     template<typename Write>
-    void emit_where_sizes_fit(std::optional<ir::Index> fits, hir::Builder& b, ir::SourceLoc l, Write write) {
+    void emit_where_fits(Fits fits, hir::Builder& b, ir::SourceLoc l, Write write) {
         if (fits) {
             emit_when(*fits, b, l, write);
         } else {
@@ -2334,11 +2327,35 @@ private:
         }
     }
 
+    // Whether `expr` holds a concatenation that is_looped_concat accepts.
+    bool holds_looped_concat(const Expression& expr);
+
+    Checked<ir::Index> lower_value(const Expression& expr, hir::Builder& b);
+
+    ir::Index lower_byte_array(const slang::ast::StringLiteral& literal, ir::Ref type, hir::Builder& b);
+
+    Checked<ir::Index> lower_pattern_value(const Expression& expr, hir::Builder& b);
+
+    ir::Index lower_container_value(const Expression& expr, hir::Builder& b);
+
+    ir::Place hold_value(ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
+
+    void store_value(ir::Place lhs, ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l, WriteWhen when);
+
+    Checked<ir::Place> sample_value(const Expression& rhs, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
+
+    Checked<ir::Index> lower_whole_assign(const AssignmentExpression& a,
+                                          hir::Builder&               b,
+                                          WriteWhen                   when,
+                                          bool                        value_used);
+
     ir::Operand lower_blocking_intra(const AssignmentExpression& a, hir::Builder& b);
 
     void check_pattern_assign(const AssignmentExpression& a);
 
-    void emit_agg_store(ir::Place         lhs,
+    // Returns the condition under which `lhs` took the value of `rhs`, which a caller that goes
+    // on to read `lhs`, a temporary, tests.
+    Fits emit_agg_store(ir::Place         lhs,
                         ir::Ref           type,
                         const Expression& rhs,
                         hir::Builder&     b,
@@ -2349,14 +2366,14 @@ private:
 
     bool conditions_may_be_ambiguous(std::span<const ConditionalExpression::Condition> conds);
 
-    void emit_agg_conditional(ir::Place                    lhs,
+    Fits emit_agg_conditional(ir::Place                    lhs,
                               ir::Ref                      type,
                               const ConditionalExpression& c,
                               hir::Builder&                b,
                               ir::SourceLoc                l,
                               WriteWhen                    when);
 
-    void emit_agg_cond_ambiguous(ir::Place                    lhs,
+    Fits emit_agg_cond_ambiguous(ir::Place                    lhs,
                                  ir::Ref                      type,
                                  const slang::ast::Type&      sv_type,
                                  const ConditionalExpression& c,

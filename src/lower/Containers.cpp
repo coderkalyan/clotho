@@ -119,7 +119,7 @@ void Lowerer::lower_container_nba(const Expression& rhs,
                                   WriteWhen         when) {
     const Expression& src   = unwrap_conversion(rhs);
     const bool        plain = is_plain_handle_place(src) && without_bound(lower_type(*src.type)) == without_bound(ty);
-    const ir::Place   from  = plain ? lower_lvalue(src, b, Access::Read) : sample_value(rhs, ty, b, l);
+    const ir::Place   from  = plain ? lower_lvalue(src, b, Access::Read) : sample_value(rhs, ty, b, l).value;
     copy_container(dst, from, b, l, when);
 }
 
