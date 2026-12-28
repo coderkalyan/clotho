@@ -26,7 +26,7 @@ ir::Place Lowerer::union_stream_bits(ir::Place lv, const slang::ast::Type& ct, h
 Lowerer::StreamShape Lowerer::stream_shape(const slang::ast::Type& t) {
     const slang::ast::Type& ct = t.getCanonicalType();
     if (ct.isIntegral()) {
-        return { .bits = ct.getBitWidth() };
+        return { .bits = ct.getBitWidth(), .terms = 1 };
     }
     if (ct.isString() || ct.isQueue() || ct.kind == SymbolKind::DynamicArrayType) {
         return { .grows = true };
@@ -37,6 +37,7 @@ Lowerer::StreamShape Lowerer::stream_shape(const slang::ast::Type& t) {
     if (ct.isUnpackedArray()) {
         StreamShape shape = stream_shape(*ct.getArrayElementType());
         shape.bits *= ct.getFixedRange().width();
+        shape.terms *= ct.getFixedRange().width();
         return shape;
     }
     if (ct.isUnpackedUnion()) {
@@ -47,6 +48,7 @@ Lowerer::StreamShape Lowerer::stream_shape(const slang::ast::Type& t) {
         for (const FieldSymbol* f : ct.as<slang::ast::UnpackedStructType>().fields) {
             const StreamShape member = stream_shape(f->getType());
             shape.bits += member.bits;
+            shape.terms += member.terms;
             shape.grows |= member.grows;
             shape.entries |= member.entries;
         }
@@ -68,15 +70,18 @@ Lowerer::StreamShape Lowerer::stream_shape(const StreamingConcatenationExpressio
             part                                = stream_shape(*e.type->getCanonicalType().getArrayElementType());
             const std::optional<uint64_t> count = const_stream_range(*stream.withExpr);
             part.bits *= count.value_or(0);
+            part.terms *= count.value_or(0);
             part.counted = !count;
         } else {
             part = stream_shape(*e.type);
         }
         shape.bits += part.bits;
+        shape.terms += part.terms;
         shape.grows |= part.grows;
         shape.entries |= part.entries;
         shape.counted |= part.counted;
     }
+    shape.terms += stream_reversal_terms(shape.bits, sc.getSliceSize());
     return shape;
 }
 
@@ -204,7 +209,7 @@ ir::Index Lowerer::lower_streaming_concat(const StreamingConcatenationExpression
                                           hir::Builder&                           b,
                                           ir::SourceLoc                           l) {
     const StreamShape shape = stream_shape(sc);
-    if (!shape.fixed() || shape.bits == 0 || shape.bits > kMaxInlineStreamBits) {
+    if (!shape.fixed() || !inline_stream(shape.bits, shape.terms)) {
         return stream_to_fixed(sc, target_ty, b, l);
     }
     check_stream_width(sc, module_.pool.layout(target_ty).width, b, l);
@@ -297,7 +302,7 @@ std::vector<Lowerer::StreamPart> Lowerer::stream_parts(const StreamingConcatenat
         if (e.kind == ExpressionKind::Streaming) {
             const auto&       inner = e.as<StreamingConcatenationExpression>();
             const StreamShape shape = stream_shape(inner);
-            if (shape.fixed() && shape.bits != 0 && shape.bits <= kMaxInlineStreamBits) {
+            if (shape.fixed() && inline_stream(shape.bits, shape.terms)) {
                 const ir::Ref ty = make_int_type(static_cast<uint32_t>(shape.bits), is_four_state_stream(inner));
                 parts.push_back({ .value = lower_streaming_concat(inner, ty, b, l) });
             } else {

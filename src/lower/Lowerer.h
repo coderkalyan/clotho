@@ -5552,9 +5552,6 @@ private:
     // and one that fills a string, queue or dynamic array is put into a buffer operand by
     // operand, re-ordered there, and read out by its destination.
 
-    // A stream up to this wide is built with integer operations instead.
-    static constexpr uint64_t kMaxInlineStreamBits = 1024;
-
     // The bits a type or a stream takes in a stream that do not depend on the run (LRM
     // 11.4.14.1), and what adds to them when it runs.
     struct StreamShape {
@@ -5562,11 +5559,30 @@ private:
         bool     grows   = false; // holds a string, queue or dynamic array
         bool     entries = false; // holds an associative array
         bool     counted = false; // has a `with` range whose size is computed
+        // What building the bits as one value emits: a term per operand, element or member,
+        // and those of each re-ordering (stream_reversal_terms).
+        uint64_t terms = 0;
 
         bool fixed() const {
             return !grows && !entries && !counted;
         }
     };
+
+    // Whether a stream of a fixed size is built with integer operations, and not in a buffer.
+    // Each term is an operation on the whole value, so the code grows with their product: up to
+    // 1024 bits any stream is, and up to 8192 one of few terms.
+    static bool inline_stream(uint64_t bits, uint64_t terms) {
+        return bits != 0 && (bits <= 1024 || (bits <= 8192 && terms <= 16));
+    }
+
+    // The terms of re-ordering `bits` bits in blocks of `slice`: bits and whole bytes are
+    // reversed as a whole, and other blocks are moved one by one.
+    static uint64_t stream_reversal_terms(uint64_t bits, uint64_t slice) {
+        if (slice == 0 || slice >= bits) {
+            return 0;
+        }
+        return slice == 1 || slice % 8 == 0 ? 1 : (bits + slice - 1) / slice;
+    }
 
     StreamShape stream_shape(const slang::ast::Type& t);
     StreamShape stream_shape(const StreamingConcatenationExpression& sc);

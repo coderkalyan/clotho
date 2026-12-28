@@ -679,7 +679,7 @@ void Lowerer::store_stream_target(const StreamingConcatenationExpression& sc,
     }
     const auto reads_early = [](const StreamItem& item) { return item.read_early; };
 
-    if (given.fixed() && taken.fixed() && given.bits <= kMaxInlineStreamBits && taken.bits != 0 &&
+    if (given.fixed() && taken.fixed() && inline_stream(given.bits, given.terms + taken.terms) && taken.bits != 0 &&
         (slice == 0 || taken.bits % slice == 0)) {
         // Every size is known and the source is one value: shift each target out of it.
         const auto src_w = static_cast<uint32_t>(given.bits);
