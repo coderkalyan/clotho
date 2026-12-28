@@ -2017,6 +2017,9 @@ private:
     llvm::Value* reverse_blocks(llvm::Value* v, uint32_t w, uint32_t slice);
 
     Plane lower_stream_reverse(Plane v, bool four, uint32_t slice);
+    void  lower_stream_op(Index i);
+    void  lower_stream_put(Index i);
+    void  lower_stream_get(Index i);
 
     // `count` copies of the `part_width`-bit value `v`, side by side, as one iW value.
     llvm::Value* replicate(llvm::Value* v, uint32_t part_width, uint32_t count);

@@ -2193,6 +2193,25 @@ uint32_t rt_string_getc(const rt_string* s, int32_t i);
 // an allocation-failure report.
 void rt_string_from_packed(rt_string* dst, const uint8_t* val, uint32_t width_bits, const rt_alloc_site* site);
 
+// -- Stream buffers (LRM 11.4.14, Stream.cpp) --
+//
+// A stack of bit buffers. rt_stream_begin pushes an empty one, rt_stream_end pops it, and the
+// others work on the top one. A value is its little-endian planes of plane_bytes(width); a
+// 2-state one passes null for `may` and `z`.
+void     rt_stream_begin(const rt_alloc_site* site);
+void     rt_stream_end(void);
+uint64_t rt_stream_length(void);
+void     rt_stream_put(const uint8_t*       must,
+                       const uint8_t*       may,
+                       const uint8_t*       z,
+                       uint32_t             width,
+                       const rt_alloc_site* site);
+void     rt_stream_put_string(const rt_string* str, const rt_alloc_site* site);
+void     rt_stream_reorder(uint32_t slice, const rt_alloc_site* site);
+// Appends the top buffer to the one below it, and pops it.
+void rt_stream_join(const rt_alloc_site* site);
+void rt_stream_get(uint64_t pos, uint32_t width, uint32_t bytes, uint8_t* must, uint8_t* may, uint8_t* z);
+
 // Append `val`'s bytes to `dst`, most significant byte first: one operand of a
 // streaming concatenation whose destination is a string (LRM §11.4.14). Byte
 // handling is rt_string_from_packed's, dropped 0x00 chunk included (LRM §6.16):

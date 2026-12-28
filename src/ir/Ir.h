@@ -2086,6 +2086,15 @@ struct TagInfo {
 };
 
 // The effect combinations the opcodes have.
+// What a stream_op does to the buffers. A value of `reorder` or more reverses the order of the
+// top buffer's blocks of (value - reorder + 1) bits (LRM 11.4.14.2).
+namespace stream_step {
+inline constexpr uint32_t begin   = 0;
+inline constexpr uint32_t end     = 1;
+inline constexpr uint32_t join    = 2;
+inline constexpr uint32_t reorder = 3;
+} // namespace stream_step
+
 namespace fx {
 inline constexpr TagInfo none{};
 // Comb-fusible dataflow with no hardware form.

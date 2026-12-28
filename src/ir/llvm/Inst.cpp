@@ -984,6 +984,18 @@ void BodyEmitter::lower_inst(Index i) {
             str_chg_after(alv, snap);
             return;
         }
+        case Inst::Tag::StreamOp:
+            lower_stream_op(i);
+            return;
+        case Inst::Tag::StreamLength:
+            set_value(i, known_plane(b_.CreateCall(RUNTIME_FN(rt_stream_length), {}), false));
+            return;
+        case Inst::Tag::StreamPut:
+            lower_stream_put(i);
+            return;
+        case Inst::Tag::StreamGet:
+            lower_stream_get(i);
+            return;
         case Inst::Tag::StrAppendPacked: {
             // The runtime keeps 0x00 bytes because a stream has a known bit count.
             const ValueType t   = type_of(p.binary.r);

@@ -192,9 +192,7 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
     if (unwrap_conversion(rhs_expr).kind == ExpressionKind::Streaming) {
         // `d = {>>{...}}` (LRM 11.4.14): sized to the stream's element count,
         // then filled in stream order.
-        std::vector<StreamChunk> chunks;
-        collect_stream_chunks(unwrap_conversion(rhs_expr).as<StreamingConcatenationExpression>(), chunks, b, l);
-        stream_fill_dynarr(dst, chunks, aty, b, l);
+        stream_fill_dynarr(dst, unwrap_conversion(rhs_expr).as<StreamingConcatenationExpression>(), aty, b, l);
         return;
     }
     const Expression& rhs = unwrap_conversion(rhs_expr);
@@ -1026,9 +1024,7 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
     if (e.kind == ExpressionKind::Streaming) {
         // `q = {>>{...}}` (LRM 11.4.14): the stream's bits divide into whole
         // elements, pushed back in stream order.
-        std::vector<StreamChunk> chunks;
-        collect_stream_chunks(e.as<StreamingConcatenationExpression>(), chunks, b, l);
-        stream_fill_queue(dst, chunks, qty, b, l);
+        stream_fill_queue(dst, e.as<StreamingConcatenationExpression>(), qty, b, l);
         return;
     }
     const auto* pat = as_assignment_pattern(e);

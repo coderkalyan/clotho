@@ -365,6 +365,14 @@ OPCODE(StrToPacked,           "str_to_packed",            OpType,      fx::none,
 // l is the string lvalue, r the packed value. A string streaming-concatenation target (LRM
 // 11.4.14), by the same byte rule as StrFromPacked (LRM 6.16), so it agrees with a constant-folded
 // stream.
+// The bit buffers of streaming concatenations (LRM 11.4.14, runtime/Stream.cpp), a stack that
+// these work on the top of. stream_op's immediate is a StreamStep (Ir.h): push an empty buffer,
+// pop it, append it to the one below and pop it, or reverse the order of its blocks. Put appends a
+// packed or string value, and get reads the bits from a position, zero past the end.
+OPCODE(StreamOp,              "stream_op",                Imm,         fx::none,    ty::none)
+OPCODE(StreamPut,             "stream_put",               Unary,       fx::none,    ty::none)
+OPCODE(StreamLength,          "stream_length",            None,        fx::none,    ty::word)
+OPCODE(StreamGet,             "stream_get",               OpType,      fx::none,    ty::declared)
 OPCODE(StrAppendPacked,       "str_append_packed",        Binary,      fx::none,    ty::none)
 // l is the string lvalue, r a byte, appended even when zero.
 OPCODE(StrAppendByte,         "str_append_byte",          Binary,      fx::none,    ty::none)

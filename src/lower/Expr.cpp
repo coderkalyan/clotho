@@ -374,9 +374,7 @@ ir::Index Lowerer::lower_expr_value(const Expression& expr, hir::Builder& b) {
             if (cv.conversionKind == ConversionKind::StreamingConcat) {
                 const auto& sc = cv.operand().as<StreamingConcatenationExpression>();
                 if (is_string_expr(expr)) {
-                    std::vector<StreamChunk> chunks;
-                    collect_stream_chunks(sc, chunks, b, l);
-                    return stream_to_string(chunks, b, l);
+                    return stream_to_string(sc, b, l);
                 }
                 return lower_streaming_concat(sc, lower_type(*expr.type), b, l);
             }

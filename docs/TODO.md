@@ -125,19 +125,15 @@ milestones its shapes fall in:
     is not produced, so an ambiguous `?:` over an aggregate holding an unpacked union is refused.
   - [ ] **Unpacked tagged union in `force` / `release`, DPI and container elements** (7.3.2) —
     each position is refused for the unpacked form.
-- [~] **Bit-level stream buffer** (11.4.14, 6.24.3; M3) — streaming handles only what packs at
-  a width and granule known at compile time.
+- [~] **Bit-level stream buffer** (11.4.14, 6.24.3; M3) — a stream is packed in a run-time
+  buffer, but unpacked only from a value of fixed width into operands of fixed layout.
   - [ ] **`with` clause on a stream operand** — refused.
-  - [ ] **Width not a multiple of the destination granule** — e.g. `bit [5:0] q[$]` into a
-    string, or a 12-bit value into a byte queue, is refused.
-  - [ ] **Block reversal of a dynamically sized stream** (11.4.14.2) — `{<<S{...}}` into a
-    string, queue or dynamic array is refused; block placement needs the total width.
   - [ ] **Unpack from a dynamically sized source** (11.4.14.3) — `{>>{q}} = s` is refused.
   - [ ] **Associative-array operand or member** (11.4.14.1) — streamed in index-sorted order;
     refused.
   - [ ] **Non-integral leaf or element in a streamed aggregate or container** (11.4.14.1,
-    20.6.2) — a string leaf, a class handle (also under `$bits`) and a container of aggregates
-    or containers are refused, packing and unpacking.
+    20.6.2) — refused: a class handle (also under `$bits`), and unpacking into a string leaf
+    or into a container of strings, aggregates or containers.
   - [ ] **Unpack into a nested `{<<S{...}}` or with a slice size that does not divide the
     target** (11.4.14.3) — refused.
   - [ ] **Bit-stream casting** (6.24.3) — `{<<{...}}` / `{>>{...}}` as cast operands, and a cast

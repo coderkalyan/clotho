@@ -51,18 +51,8 @@ ir::Index Lowerer::lower_streaming_concat(const StreamingConcatenationExpression
                                           ir::Ref                                 target_ty,
                                           hir::Builder&                           b,
                                           ir::SourceLoc                           l) {
-    if (!sc.isFixedSize()) {
-        // The operand width(s) are runtime values (a queue / dynamic array /
-        // string operand somewhere in the stream), so the generic stream
-        // cannot be built as one compile-time-width concat + resize the way
-        // the fixed-size path below does. Share the runtime walk the
-        // string/queue/dynamic-array destinations already use below
-        // (collect_stream_chunks / walk_stream_granules) and assemble a
-        // fixed-width value from it (stream_to_fixed); `with` clauses stay
-        // refused inside collect_stream_chunks.
-        std::vector<StreamChunk> chunks;
-        collect_stream_chunks(sc, chunks, b, l, /*dyn_slice_ok=*/true);
-        return stream_to_fixed(chunks, sc, target_ty, b, l);
+    if (!sc.isFixedSize() || sc.getBitstreamWidth() > kMaxInlineStreamBits) {
+        return stream_to_fixed(sc, target_ty, b, l);
     }
     for (const auto& stream : sc.streams()) {
         if (stream.withExpr) {
@@ -142,41 +132,27 @@ static bool is_four_state_stream(const StreamingConcatenationExpression& sc) {
     });
 }
 
-// Flatten `sc` into destination-order chunks.
-void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
-                                    std::vector<StreamChunk>&               out,
-                                    hir::Builder&                           b,
-                                    ir::SourceLoc                           l,
-                                    bool                                    dyn_slice_ok) {
+// The operands of `sc`, evaluated, in stream order. A nested stream that is re-ordered
+// on its own and has no width to build a value at keeps its operands.
+std::vector<Lowerer::StreamPart> Lowerer::stream_parts(const StreamingConcatenationExpression& sc,
+                                                       hir::Builder&                           b,
+                                                       ir::SourceLoc                           l) {
+    std::vector<StreamPart> parts;
     for (const auto& stream : sc.streams()) {
         if (stream.withExpr) {
             unsupported(E(104), "streaming concatenation `with` clause is not supported");
         }
-    }
-    if (sc.isFixedSize()) {
-        const bool four = is_four_state_stream(sc);
-        const auto w = static_cast<uint32_t>(sc.getBitstreamWidth());
-        out.push_back({ .kind  = StreamChunk::Kind::Fixed,
-                        .value = lower_streaming_concat(sc, make_int_type(w, four), b, l),
-                        .width = w });
-        return;
-    }
-    if (sc.getSliceSize() > 0 && !dyn_slice_ok) {
-        // TODO: `{<<S{...}}` over a dynamically sized stream fed to a
-        // string / queue / dynamic-array destination (LRM 11.4.14.2): which
-        // block a bit lands in depends on the total width, so the reversal
-        // needs the whole stream materialized first, and each of those three
-        // destinations below only ever consumes one granule at a time, never
-        // holding the whole stream. A fixed-size destination does not have
-        // this problem (stream_to_fixed computes each bit's final position
-        // directly, with no intermediate buffer) and passes
-        // dyn_slice_ok=true, so this guard no longer applies there.
-        unsupported(E(105), "slice size on a dynamically-sized streaming concatenation is not supported");
-    }
-    for (const auto& stream : sc.streams()) {
         const Expression& e = *stream.operand;
         if (e.kind == ExpressionKind::Streaming) {
-            collect_stream_chunks(e.as<StreamingConcatenationExpression>(), out, b, l);
+            const auto& inner = e.as<StreamingConcatenationExpression>();
+            if (inner.isFixedSize() && inner.getBitstreamWidth() <= kMaxInlineStreamBits) {
+                const ir::Ref ty =
+                  make_int_type(static_cast<uint32_t>(inner.getBitstreamWidth()), is_four_state_stream(inner));
+                parts.push_back({ .value = lower_streaming_concat(inner, ty, b, l) });
+            } else {
+                parts.push_back(
+                  { .nested = stream_parts(inner, b, l), .slice = static_cast<uint32_t>(inner.getSliceSize()) });
+            }
             continue;
         }
         const Expression& u = unwrap_conversion(e);
@@ -185,101 +161,84 @@ void Lowerer::collect_stream_chunks(const StreamingConcatenationExpression& sc,
             // element by element in index-sorted order (11.4.14.1).
             unsupported(E(106), "streaming an associative-array operand is not supported (LRM 11.4.14.1)");
         }
-        if (is_string_expr(u)) {
-            out.push_back({ .kind = StreamChunk::Kind::Str, .value = lower_expr(u, b) });
-            continue;
+        if (!is_string_expr(u) && (is_queue(u) || is_dyn_array(u) || is_agg_bitstream_operand(u))) {
+            parts.push_back({ .place = lower_lvalue(u, b, Access::Read), .ty = lower_type(*u.type) });
+        } else {
+            parts.push_back({ .value = lower_expr(u, b) });
         }
-        if (is_queue(u) || is_dyn_array(u)) {
-            const ir::Ref  cty = lower_type(*u.type);
-            const ir::Type ct  = std::get<ir::Type>(module_.pool.get(cty));
-            StreamChunk    c{ .kind = StreamChunk::Kind::Elems, .elems = lower_lvalue(u, b, Access::Read), .ty = cty };
-            if (storage_class(ct.element) == StorageClass::String) {
-                c.elem_is_str = true;
-            } else {
-                c.width = stream_granule_width(ct);
-            }
-            out.push_back(c);
-            continue;
-        }
-        if (is_agg_bitstream_operand(u)) {
-            if (u.type->isFixedSize()) {
-                // A fixed unpacked aggregate still has one packed serialization.
-                out.push_back(
-                  { .kind  = StreamChunk::Kind::Fixed,
-                    .value = serialize_agg_lvalue(lower_lvalue(u, b, Access::Read), lower_type(*u.type), b, l),
-                    .width = static_cast<uint32_t>(u.type->getBitstreamWidth()) });
-            } else {
-                // A dynamic array / queue / string member somewhere inside:
-                // no one packed width, so flatten the aggregate's own leaves
-                // into chunks the same way the loop above flattens sc's
-                // operands (collect_agg_stream_chunks).
-                collect_agg_stream_chunks(lower_lvalue(u, b, Access::Read), lower_type(*u.type), out, b, l);
-            }
-            continue;
-        }
-        out.push_back({ .kind  = StreamChunk::Kind::Fixed,
-                        .value = lower_expr(u, b),
-                        .width = static_cast<uint32_t>(u.type->getBitstreamWidth()) });
     }
+    return parts;
 }
 
-// The aggregate analogue of collect_stream_chunks's per-operand loop above:
-// flatten a dynamically-sized unpacked aggregate lvalue (a struct or fixed
-// array with a queue / dynamic array / string member somewhere inside) into
-// destination-order chunks, recursing through fixed-size UnpackedArray /
-// Struct layers (the only ones that can still contain a dynamic member) and
-// pushing one chunk per leaf. Only reached once collect_stream_chunks has
-// already established the aggregate is not fixed size, so a leaf's own
-// sub-aggregate is never itself dynamic without eventually bottoming out at
-// a queue / dynamic array / string leaf.
-void Lowerer::collect_agg_stream_chunks(ir::Place                 lv,
-                                        ir::Ref                   ty,
-                                        std::vector<StreamChunk>& out,
-                                        hir::Builder&             b,
-                                        ir::SourceLoc             l) {
+// Puts what the place holds into the stream (LRM 11.4.14.1): the elements of an array from
+// its left bound, the members of a struct in declaration order.
+void Lowerer::put_stream_place(ir::Place lv, ir::Ref ty, hir::Builder& b, ir::SourceLoc l) {
     const ir::Type t = std::get<ir::Type>(module_.pool.get(ty));
-    if (t.kind == ir::Type::Kind::UnpackedArray) {
-        const uint32_t n = (t.left >= t.right ? t.left - t.right : t.right - t.left) + 1;
-        for (uint32_t k = 0; k < n; ++k) {
-            const int32_t coord =
-              t.left <= t.right ? static_cast<int32_t>(t.left + k) : static_cast<int32_t>(t.left - k);
-            const ir::Index idx = b.constant(
-              module_.pool.put_int(make_int_type(32, false), static_cast<uint64_t>(static_cast<int64_t>(coord))), l);
-            collect_agg_stream_chunks(b.elem_select(lv, idx, ty, l), t.element, out, b, l);
-        }
-        return;
+    switch (t.kind) {
+        case ir::Type::Kind::UnpackedArray:
+        case ir::Type::Kind::Queue:
+        case ir::Type::Kind::DynArray:
+            emit_elem_loop(lv, ty, b, l, [&](ir::Place elem) { put_stream_place(elem, t.element, b, l); });
+            return;
+        case ir::Type::Kind::Assoc:
+            // TODO: stream an associative-array member or element (LRM 6.24.3,
+            // 11.4.14.1), as for an associative-array operand (stream_parts).
+            unsupported(E(106), "streaming an associative-array aggregate member is not supported (LRM 11.4.14.1)");
+        default:
+            break;
     }
     if (t.kind == ir::Type::Kind::Struct && !t.is_packed) {
         const auto fields = module_.pool.struct_fields(t.fields_id);
         for (uint32_t i = 0; i < fields.size(); ++i) {
-            collect_agg_stream_chunks(b.member_select(lv, i, ty, l), fields[i].type, out, b, l);
+            put_stream_place(b.member_select(lv, i, ty, l), fields[i].type, b, l);
         }
         return;
     }
-    if (t.kind == ir::Type::Kind::Assoc) {
-        // TODO: stream an associative-array member (LRM 6.24.3, 11.4.14.1), as for
-        // an associative-array operand (collect_stream_chunks).
-        unsupported(E(106), "streaming an associative-array aggregate member is not supported (LRM 11.4.14.1)");
-    }
-    if (t.kind == ir::Type::Kind::Queue || t.kind == ir::Type::Kind::DynArray) {
-        StreamChunk c{ .kind = StreamChunk::Kind::Elems, .elems = lv, .ty = ty };
-        if (storage_class(t.element) == StorageClass::String) {
-            c.elem_is_str = true;
-        } else {
-            c.width = stream_granule_width(t);
-        }
-        out.push_back(c);
-        return;
-    }
-    if (storage_class(ty) == StorageClass::String) {
-        out.push_back({ .kind = StreamChunk::Kind::Str, .value = b.load(lv, l) });
-        return;
-    }
-    if (storage_class(ty) != StorageClass::Plane || module_.pool.is_float(ty)) {
-        // Mirrors serialize_agg_lvalue's own guard for the fixed-size case.
+    const StorageClass cls = storage_class(ty);
+    if (cls != StorageClass::String && (cls != StorageClass::Plane || module_.pool.is_float(ty))) {
+        // Mirrors serialize_agg_lvalue's own guard.
         unsupported(E(103), "streaming a non-integral aggregate leaf is not supported");
     }
-    out.push_back({ .kind = StreamChunk::Kind::Fixed, .value = b.load(lv, l), .width = module_.pool.layout(ty).width });
+    b.stream_put(b.load(lv, l), l);
+}
+
+void Lowerer::put_stream_parts(std::span<const StreamPart> parts, uint32_t slice, hir::Builder& b, ir::SourceLoc l) {
+    for (const StreamPart& part : parts) {
+        if (part.place) {
+            put_stream_place(*part.place, part.ty, b, l);
+        } else if (part.value != ir::kNoIndex) {
+            b.stream_put(part.value, l);
+        } else {
+            b.stream_begin(l);
+            put_stream_parts(part.nested, part.slice, b, l);
+            b.stream_join(l);
+        }
+    }
+    if (slice > 0) {
+        b.stream_reorder(slice, l);
+    }
+}
+
+void Lowerer::build_stream(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l) {
+    const std::vector<StreamPart> parts = stream_parts(sc, b, l);
+    b.stream_begin(l);
+    put_stream_parts(parts, static_cast<uint32_t>(sc.getSliceSize()), b, l);
+}
+
+// How many `g`-bit pieces the stream on top holds, the last one filled out with zeros
+// (LRM 11.4.14).
+ir::Index Lowerer::stream_count(uint32_t g, hir::Builder& b, ir::SourceLoc l) {
+    using T           = hir::Inst::Tag;
+    const ir::Ref u64 = make_int_type(64, false);
+    const auto    k   = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    return b.binary(T::UDiv, b.binary(T::Add, b.stream_length(l), k(g - 1), l), k(g), l);
+}
+
+// The bits of the `index`-th `g`-bit piece of the stream on top, as a value of type `ty`.
+ir::Index Lowerer::stream_piece(ir::Index index, uint32_t g, ir::Ref ty, hir::Builder& b, ir::SourceLoc l) {
+    const ir::Ref   u64 = make_int_type(64, false);
+    const ir::Index at  = b.binary(hir::Inst::Tag::Mul, index, b.constant(module_.pool.put_int(u64, g), l), l);
+    return b.stream_get(at, ty, l);
 }
 
 // A string destination takes whole bytes only.
@@ -295,176 +254,57 @@ void Lowerer::check_stream_byte_multiple(uint32_t w) {
     }
 }
 
-// Build the stream into a string value (LRM 11.4.14): a string destination is
-// byte-granular, so each chunk appends a whole number of bytes, most
-// significant first. A whole string operand appends in one concat -- which is
-// what makes `s = {>>{string_q}}` the join it looks like, at one runtime call
-// per element instead of per byte.
-ir::Index Lowerer::stream_to_string(std::span<const StreamChunk> chunks, hir::Builder& b, ir::SourceLoc l) {
+// Build the stream into a string value (LRM 11.4.14): the stream is widened with zeros to
+// whole bytes, and a zero byte is not part of the string (LRM 6.16).
+ir::Index Lowerer::stream_to_string(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l) {
+    build_stream(sc, b, l);
     const TempCell  out    = make_temp_cell(module_.pool.string_type, "stream_str");
     const ir::Place out_lv = out.lv(b, l);
     const ir::Index empty  = b.constant(string_value_ref(""), l);
     b.assign(out_lv, empty, l);
-    const auto append_str = [&](ir::Index sv) {
-        const std::array<ir::Index, 2> parts{ b.load(out.lv(b, l), l), sv };
-        const ir::Place                dst    = out.lv(b, l);
-        const ir::Index                joined = b.concat(parts, l);
-        b.assign(dst, joined, l);
-    };
-    const auto append_packed = [&](ir::Index v, uint32_t w) {
-        check_stream_byte_multiple(w);
-        b.str_write(hir::Inst::Tag::StrAppendPacked, out.lv(b, l), v, l);
-    };
-    for (const StreamChunk& c : chunks) {
-        switch (c.kind) {
-            case StreamChunk::Kind::Fixed:
-                append_packed(c.value, c.width);
-                break;
-            case StreamChunk::Kind::Str:
-                append_str(c.value);
-                break;
-            case StreamChunk::Kind::Elems:
-                // Checked before the loop is emitted, so the diagnostic names
-                // the element width rather than appearing mid-body.
-                if (!c.elem_is_str) {
-                    check_stream_byte_multiple(c.width);
-                }
-                emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
-                    const ir::Index v = b.load(elem, l);
-                    if (c.elem_is_str) {
-                        append_str(v);
-                    } else {
-                        append_packed(v, c.width);
-                    }
-                });
-                break;
-        }
-    }
+    emit_count_loop(stream_count(8, b, l), b, l, [&](ir::Index k) {
+        const ir::Index byte = stream_piece(k, 8, make_int_type(8, false), b, l);
+        b.str_write(hir::Inst::Tag::StrAppendPacked, out.lv(b, l), byte, l);
+    });
+    b.stream_end(l);
     return b.load(out.lv(b, l), l);
 }
 
-// How many `g`-bit granules the stream yields, as a runtime value. Only a
-// dynamic array needs it (it is allocated to size, not pushed onto).
-ir::Index Lowerer::stream_granule_count(std::span<const StreamChunk> chunks,
-                                        uint32_t                     g,
-                                        hir::Builder&                b,
-                                        ir::SourceLoc                l) {
-    using T           = hir::Inst::Tag;
-    const ir::Ref i32 = make_int_type(32, false);
-    ir::Index     total{};
-    // A character is 8 bits (LRM 11.4.14), so n characters are 8n bits: 8n / g granules of g bits.
-    const auto granules_of_chars = [&](ir::Index chars) {
-        const ir::Index bits = b.binary(T::Mul, chars, b.constant(module_.pool.put_int(i32, 8), l), l);
-        return b.binary(T::UDiv, bits, b.constant(module_.pool.put_int(i32, g), l), l);
-    };
-    for (const StreamChunk& c : chunks) {
-        ir::Index add{};
-        if (c.kind == StreamChunk::Kind::Str) {
-            add = granules_of_chars(b.convert(b.unary(T::StrLen, c.value, l), i32, true, l));
-        } else if (c.kind == StreamChunk::Kind::Fixed) {
-            add = b.constant(module_.pool.put_int(i32, c.width / g), l);
-        } else if (c.elem_is_str) {
-            // A string per element: only the run can add the lengths up.
-            const TempCell  acc      = make_temp_cell(i32, "stream_cnt");
-            const ir::Place acc_lv   = acc.lv(b, l);
-            const ir::Index acc_init = b.constant(module_.pool.put_int(i32, 0), l);
-            b.assign(acc_lv, acc_init, l);
-            emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
-                const ir::Index len =
-                  granules_of_chars(b.convert(b.unary(T::StrLen, b.load(elem, l), l), i32, true, l));
-                const ir::Place slot = acc.lv(b, l);
-                const ir::Index cur  = b.load(acc.lv(b, l), l);
-                const ir::Index next = b.binary(T::Add, cur, len, l);
-                b.assign(slot, next, l);
-            });
-            add = b.load(acc.lv(b, l), l);
-        } else {
-            const ir::Index size  = b.container_size(*c.elems, l);
-            const ir::Index count = b.convert(size, i32, true, l);
-            const ir::Index per   = b.constant(module_.pool.put_int(i32, c.width / g), l);
-            add                   = b.binary(T::Mul, count, per, l);
-        }
-        total = total == ir::Index{} ? add : b.binary(T::Add, total, add, l);
-    }
-    return total == ir::Index{} ? b.constant(module_.pool.put_int(i32, 0), l) : total;
-}
-
-// `q = {>>{...}}`: push the stream's granules onto an already-cleared queue
+// `q = {>>{...}}`: push the stream's elements onto an already-cleared queue
 // handle (materialize_queue_rvalue owns the clear, as it does for `{q, e}`).
-void Lowerer::stream_fill_queue(ir::Place                    dst,
-                                std::span<const StreamChunk> chunks,
-                                ir::Ref                      qty,
-                                hir::Builder&                b,
-                                ir::SourceLoc                l) {
+void Lowerer::stream_fill_queue(ir::Place                               dst,
+                                const StreamingConcatenationExpression& sc,
+                                ir::Ref                                 qty,
+                                hir::Builder&                           b,
+                                ir::SourceLoc                           l) {
     const ir::Type qt = std::get<ir::Type>(module_.pool.get(qty));
     const uint32_t g  = stream_granule_width(qt);
-    walk_stream_granules(chunks, g, qt.element, b, l, [&](ir::Index v) {
-        b.queue_push(dst, v, /*front=*/false, qty, l);
+    build_stream(sc, b, l);
+    emit_count_loop(stream_count(g, b, l), b, l, [&](ir::Index k) {
+        b.queue_push(dst, stream_piece(k, g, qt.element, b, l), /*front=*/false, qty, l);
     });
+    b.stream_end(l);
 }
 
-// `d = {>>{...}}`: a dynamic array is sized then filled, so the granules are
-// counted first and stored by index (no push exists). It is built aside and moved
-// into `dst`, which the stream may read (`d = {>>{d, x}}`).
-void Lowerer::stream_fill_dynarr(ir::Place                    dst,
-                                 std::span<const StreamChunk> chunks,
-                                 ir::Ref                      aty,
-                                 hir::Builder&                b,
-                                 ir::SourceLoc                l) {
-    using T            = hir::Inst::Tag;
+// `d = {>>{...}}`: a dynamic array is sized to the stream, then filled. It is built aside
+// and moved into `dst`, which the stream may read (`d = {>>{d, x}}`).
+void Lowerer::stream_fill_dynarr(ir::Place                               dst,
+                                 const StreamingConcatenationExpression& sc,
+                                 ir::Ref                                 aty,
+                                 hir::Builder&                           b,
+                                 ir::SourceLoc                           l) {
     const ir::Type at = std::get<ir::Type>(module_.pool.get(aty));
     const uint32_t g  = stream_granule_width(at);
-    const ir::Ref  i32 = make_int_type(32, false);
+    build_stream(sc, b, l);
     const ir::Place built = make_arg_temp(aty, b, l);
-    b.dyn_array_new(built, stream_granule_count(chunks, g, b, l), std::nullopt, aty, l);
-    const TempCell  idx      = make_temp_cell(i32, "stream_o");
-    const ir::Place idx_lv   = idx.lv(b, l);
-    const ir::Index idx_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.assign(idx_lv, idx_init, l);
-    walk_stream_granules(chunks, g, at.element, b, l, [&](ir::Index v) {
-        const ir::Index k = b.load(idx.lv(b, l), l);
-        b.assign(b.elem_select(built, k, aty, l), v, l);
-        const ir::Place slot = idx.lv(b, l);
-        const ir::Index one  = b.constant(module_.pool.put_int(i32, 1), l);
-        const ir::Index next = b.binary(T::Add, k, one, l);
-        b.assign(slot, next, l);
+    const ir::Index size  = b.convert(stream_count(g, b, l), make_int_type(32, false), false, l);
+    b.dyn_array_new(built, size, std::nullopt, aty, l);
+    emit_count_loop(stream_count(g, b, l), b, l, [&](ir::Index k) {
+        const ir::Index idx = b.convert(k, make_int_type(32, false), false, l);
+        b.assign(b.elem_select(built, idx, aty, l), stream_piece(k, g, at.element, b, l), l);
     });
+    b.stream_end(l);
     b.container_move(dst, built, l);
-}
-
-// LRM 11.4.14.2 block reversal, applied to one bit's position in a
-// dynamically-sized stream: `p` (the bit's 0-based index in the
-// un-reordered `>>`-order generic stream, 0 = MSB) maps to its index after
-// reversing `slice`-bit blocks, counted from the stream's right (LSB) end,
-// with a possibly-smaller final (leftmost) block (11.4.14.1's "no padding
-// or truncation"). Identity when `slice == 0` (`>>`: no reordering).
-// `nfull`/`leftover` are `w / slice` / `w % slice`, hoisted by the caller
-// since neither depends on `p`.
-ir::Index Lowerer::stream_reorder_pos(ir::Index     p,
-                                      ir::Index     w,
-                                      ir::Index     nfull,
-                                      ir::Index     leftover,
-                                      uint32_t      slice,
-                                      hir::Builder& b,
-                                      ir::SourceLoc l) {
-    if (slice == 0) {
-        return p;
-    }
-    using T             = hir::Inst::Tag;
-    const ir::Ref   i32 = make_int_type(32, false);
-    const ir::Index s   = b.constant(module_.pool.put_int(i32, slice), l);
-    const ir::Index one = b.constant(module_.pool.put_int(i32, 1), l);
-    // Distance from the stream's right (LSB) end -- blocks are formed
-    // starting there (LRM 11.4.14.2) -- then which block `p` falls in and
-    // its offset within that block.
-    const ir::Index d   = b.binary(T::Sub, b.binary(T::Sub, w, one, l), p, l);
-    const ir::Index blk      = b.binary(T::SDiv, d, s, l);
-    const ir::Index r        = b.binary(T::SMod, d, s, l);
-    const ir::Index blk_size = b.select(b.binary(T::Eq, blk, nfull, l), leftover, s, l);
-    const ir::Index offset  = b.binary(T::Sub, b.binary(T::Sub, blk_size, one, l), r, l);
-    // Preceding (lower-index) blocks are always full-size `s`, partial or
-    // not, since only the highest-index block can be partial.
-    return b.binary(T::Add, b.binary(T::Mul, blk, s, l), offset, l);
 }
 
 // LRM 11.4.14: "If the target represents a fixed-size variable that is
@@ -482,8 +322,8 @@ void Lowerer::check_stream_fits_fixed(ir::Index                               w,
                                       hir::Builder&                           b,
                                       ir::SourceLoc                           l) {
     using T             = hir::Inst::Tag;
-    const ir::Ref   i32 = make_int_type(32, false);
-    const ir::Index bad = b.binary(T::SGt, w, b.constant(module_.pool.put_int(i32, tw), l), l);
+    const ir::Ref   u64 = make_int_type(64, false);
+    const ir::Index bad = b.binary(T::UGt, w, b.constant(module_.pool.put_int(u64, tw), l), l);
     b.open_region();
     {
         const std::string banner = banner_at(sc.sourceRange.start());
@@ -503,63 +343,23 @@ void Lowerer::check_stream_fits_fixed(ir::Index                               w,
     b.cond(bad, then_r, else_r, l, /*unlikely=*/true);
 }
 
-// Build a fixed-width value from a dynamically-sized stream (LRM 11.4.14,
-// 11.4.14.3): the operand widths are runtime values, so the generic stream
-// is walked bit by bit (walk_stream_granules at granule size 1, shared with
-// the string/queue/dynamic-array destinations above) rather than
-// concatenated at compile time the way the fixed-size lower_streaming_concat
-// above does. Each bit's final position folds in both the `<<` block
-// reversal (stream_reorder_pos) and the left-align-into-target placement
-// (LRM 11.4.14: narrower than a fixed target is padded with zero on the
-// right, i.e. the stream occupies the target's MSBs) into one runtime shift
-// amount, so no intermediate stream buffer is needed.
-ir::Index Lowerer::stream_to_fixed(std::span<const StreamChunk>            chunks,
-                                   const StreamingConcatenationExpression& sc,
+// A fixed-width value from a stream whose width is known only when it runs, or which is
+// too wide to build as one value on the way (LRM 11.4.14).
+ir::Index Lowerer::stream_to_fixed(const StreamingConcatenationExpression& sc,
                                    ir::Ref                                 target_ty,
                                    hir::Builder&                           b,
                                    ir::SourceLoc                           l) {
-    using T              = hir::Inst::Tag;
-    const ir::Ref  i32   = make_int_type(32, false);
-    const uint32_t slice = static_cast<uint32_t>(sc.getSliceSize());
-    const uint32_t tw    = module_.pool.layout(target_ty).width;
-    const bool     four  = module_.pool.layout(target_ty).domain == ir::Domain::Four;
-
-    const ir::Index w = stream_granule_count(chunks, /*g=*/1, b, l);
-    check_stream_fits_fixed(w, tw, sc, b, l);
-    ir::Index nfull{};
-    ir::Index leftover{};
-    if (slice > 0) {
-        const ir::Index s = b.constant(module_.pool.put_int(i32, slice), l);
-        nfull             = b.binary(T::SDiv, w, s, l);
-        leftover          = b.binary(T::SMod, w, s, l);
+    const uint32_t tw   = module_.pool.layout(target_ty).width;
+    const bool     four = module_.pool.layout(target_ty).domain == ir::Domain::Four;
+    build_stream(sc, b, l);
+    if (!sc.isFixedSize()) {
+        check_stream_fits_fixed(b.stream_length(l), tw, sc, b, l);
     }
-
-    // Accumulate in an unsigned width-`tw` type, as the fixed-size
-    // lower_streaming_concat does: the bits are not a signed number until the
-    // final conversion to `target_ty`.
-    const ir::Ref   acc_ty   = make_int_type(tw, four);
-    const TempCell  acc      = make_temp_cell(acc_ty, "stream_acc");
-    const ir::Place acc_lv   = acc.lv(b, l);
-    const ir::Index acc_init = b.constant(module_.pool.put_int(acc_ty, 0), l);
-    b.assign(acc_lv, acc_init, l);
-    const TempCell  pos      = make_temp_cell(i32, "stream_p");
-    const ir::Place pos_lv   = pos.lv(b, l);
-    const ir::Index pos_init = b.constant(module_.pool.put_int(i32, 0), l);
-    b.assign(pos_lv, pos_init, l);
-
-    const ir::Ref bit_ty = make_int_type(1, four);
-    walk_stream_granules(chunks, /*g=*/1, bit_ty, b, l, [&](ir::Index bit_v) {
-        const ir::Index p       = b.load(pos.lv(b, l), l);
-        const ir::Index new_pos = stream_reorder_pos(p, w, nfull, leftover, slice, b, l);
-        const ir::Index at      = b.binary(T::Sub, b.constant(module_.pool.put_int(i32, tw - 1), l), new_pos, l);
-        // Written as a bit, which keeps a z (LRM 11.4.14 only moves bits).
-        b.assign(b.bit_select(acc.lv(b, l), at, l), bit_v, l);
-        const ir::Place pos_dst  = pos.lv(b, l);
-        const ir::Index one      = b.constant(module_.pool.put_int(i32, 1), l);
-        const ir::Index pos_next = b.binary(T::Add, p, one, l);
-        b.assign(pos_dst, pos_next, l);
-    });
-    return b.convert(b.load(acc.lv(b, l), l), target_ty, false, l);
+    // Read as unsigned: the bits are not a number until the conversion to `target_ty`.
+    const ir::Index at = b.constant(module_.pool.put_int(make_int_type(64, false), 0), l);
+    const ir::Index v  = b.stream_get(at, make_int_type(tw, four), l);
+    b.stream_end(l);
+    return b.convert(v, target_ty, false, l);
 }
 
 ir::Index Lowerer::take_stream_bits(StreamUnpack& u, uint32_t w, ir::Ref ty, hir::Builder& b, ir::SourceLoc l) {

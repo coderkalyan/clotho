@@ -1156,6 +1156,12 @@ struct ValueSweep {
                     val_z[raw] = 0;
                     val_x[raw] = 0;
                     break;
+                case Inst::Tag::StreamGet: {
+                    const ValueType to = value_type_of(m.pool, p.op_type.type);
+                    val_z[raw]         = to.four_state ? 1 : 0;
+                    val_x[raw]         = to.four_state ? 1 : 0;
+                    break;
+                }
                 case Inst::Tag::IfaceRef:
                     // The instance address is a 2-state 64-bit word; never x/z.
                     val_z[raw] = 0;
@@ -1696,6 +1702,9 @@ struct ValueSweep {
                 case Inst::Tag::StrFromPacked:
                 case Inst::Tag::StrToPacked:
                 case Inst::Tag::StrAppendPacked:
+                case Inst::Tag::StreamOp:
+                case Inst::Tag::StreamPut:
+                case Inst::Tag::StreamLength:
                 case Inst::Tag::StrAppendByte:
                 case Inst::Tag::StrAtoi:
                 case Inst::Tag::StrAtohex:

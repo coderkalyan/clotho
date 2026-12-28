@@ -743,6 +743,7 @@ add_library(clotho_runtime STATIC
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
   src/runtime/Sort.cpp
+  src/runtime/Stream.cpp
   src/runtime/Strings.cpp
   src/runtime/Values.cpp
   src/runtime/Vcd.cpp
@@ -1187,6 +1188,7 @@ add_library(clotho_runtime_exe STATIC
   src/runtime/Reports.cpp
   src/runtime/Scheduler.cpp
   src/runtime/Sort.cpp
+  src/runtime/Stream.cpp
   src/runtime/Strings.cpp
   src/runtime/Values.cpp
   src/runtime/Vcd.cpp

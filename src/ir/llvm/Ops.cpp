@@ -1664,6 +1664,58 @@ llvm::Value* BodyEmitter::reverse_blocks(llvm::Value* v, uint32_t w, uint32_t sl
     return peepholes::reverse_blocks(b_, v, w, slice);
 }
 
+void BodyEmitter::lower_stream_op(Index i) {
+    const uint32_t step = ir_->payload(i).imm;
+    if (step == stream_step::end) {
+        b_.CreateCall(RUNTIME_FN(rt_stream_end), {});
+        return;
+    }
+    llvm::Value* site = alloc_site_global(loc_text(i), "stream");
+    if (step == stream_step::begin) {
+        b_.CreateCall(RUNTIME_FN(rt_stream_begin), { site });
+    } else if (step == stream_step::join) {
+        b_.CreateCall(RUNTIME_FN(rt_stream_join), { site });
+    } else {
+        b_.CreateCall(RUNTIME_FN(rt_stream_reorder), { b_.getInt32(step - stream_step::reorder + 1), site });
+    }
+}
+
+// A packed value reaches a stream buffer as its planes in memory, one after another.
+void BodyEmitter::lower_stream_put(Index i) {
+    const Index     op   = ir_->payload(i).unary;
+    const ValueType t    = type_of(op);
+    llvm::Value*    site = alloc_site_global(loc_text(i), "stream");
+    if (t.is_string) {
+        b_.CreateCall(RUNTIME_FN(rt_stream_put_string), { str_of(op), site });
+        return;
+    }
+    const uint32_t pb    = plane_bytes(t.width);
+    const auto     spill = [&](llvm::Value* plane) {
+        llvm::Value* buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "stream.put");
+        b_.CreateAlignedStore(plane, buf, llvm::Align(1));
+        return buf;
+    };
+    llvm::Value* null = llvm::ConstantPointerNull::get(b_.getPtrTy());
+    llvm::Value* must = spill(must_of(op));
+    llvm::Value* may  = t.four_state ? spill(may_of(value_of(op), true)) : null;
+    llvm::Value* z    = t.four_state ? spill(z_of(value_of(op), true)) : null;
+    b_.CreateCall(RUNTIME_FN(rt_stream_put), { must, may, z, b_.getInt32(t.width), site });
+}
+
+void BodyEmitter::lower_stream_get(Index i) {
+    const Inst::Payload& p    = ir_->payload(i);
+    const ValueType      to   = value_type_of(mod_.pool, p.op_type.type);
+    const uint32_t       pb   = plane_bytes(to.width);
+    const auto           buf  = [&] { return entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "stream.get"); };
+    llvm::Value*         must = buf();
+    llvm::Value*         may  = buf();
+    llvm::Value*         z    = buf();
+    b_.CreateCall(RUNTIME_FN(rt_stream_get),
+                  { must_of(p.op_type.op), b_.getInt32(to.width), b_.getInt32(pb), must, may, z });
+    const auto load = [&](llvm::Value* at) { return b_.CreateAlignedLoad(int_ty(to.width), at, llvm::Align(1)); };
+    set_value(i, to.four_state ? packed(load(must), load(may), load(z)) : known_plane(load(must), false));
+}
+
 Plane BodyEmitter::lower_stream_reverse(Plane v, bool four, uint32_t slice) {
     const uint32_t w = width_of(v, four);
     if (!four) {

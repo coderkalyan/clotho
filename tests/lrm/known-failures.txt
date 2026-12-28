@@ -681,8 +681,7 @@ refused "set_membership_and_streaming/stream_aggregate_target" TODO: By-value ag
 refused "set_membership_and_streaming/stream_assignment_contexts" #503 stream in a legal position
 refused "set_membership_and_streaming/stream_assoc_operand_order" TODO: Bit-level stream buffer: Associative-array operand or member
 refused "set_membership_and_streaming/stream_left_aligned" TODO: By-value aggregate and container values: Whole-array or slice assignment from a concatenation or streaming result
-refused "set_membership_and_streaming/stream_packet_little_endian" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
-refused "set_membership_and_streaming/stream_string_reversed" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
+refused "set_membership_and_streaming/stream_packet_little_endian" TODO: Bit-level stream buffer: Unpack from a dynamically sized source
 refused "set_membership_and_streaming/stream_target_in_stream" TODO: Bit-level stream buffer: Unpack into a nested `{<<S{...}}` or with a slice size that does not divide the target
 refused "set_membership_and_streaming/stream_to_stream_swap" #503 stream in a legal position
 refused "set_membership_and_streaming/stream_unpack_array_source" TODO: By-value aggregate and container values: By-value read of a whole unpacked struct or array
@@ -699,8 +698,6 @@ refused "set_membership_and_streaming/stream_with_unpack_resizes" TODO: Bit-leve
 refused "assignment_operators/target_dynamic_elements" #164 `$+1` as an index
 refused "assignment_operators/value_queue" #343 the inner assignment is dropped
 refused "set_membership_and_streaming/inside_queue_of_arrays" TODO: By-value aggregate and container values: `inside` set member that is a container with non-singular elements
-refused "set_membership_and_streaming/stream_dynamic_target_partial" TODO: Bit-level stream buffer: Width not a multiple of the destination granule
-refused "set_membership_and_streaming/stream_queue_from_itself_reversed" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
 refused "set_membership_and_streaming/stream_unpack_from_itself" TODO: Bit-level stream buffer: Unpack from a dynamically sized source
 refused "delays_and_wait/delay_1step" #454 `#1step` as a delay
 refused "delays_and_wait/wait_object_property_union" TODO: Unpacked union storage

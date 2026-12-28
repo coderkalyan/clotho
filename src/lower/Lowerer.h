@@ -5546,45 +5546,73 @@ private:
                                      hir::Builder&                           b,
                                      ir::SourceLoc                           l);
 
-    // -- Streaming concatenation with a dynamically sized operand, or into a
-    // string / queue / dynamic-array destination (LRM 11.4.14) --
+    // -- Streams built in a runtime buffer (LRM 11.4.14, runtime/Stream.cpp) --
     //
-    // A fixed-size stream is one packed value, so lower_streaming_concat above
-    // builds it (block reversal included) and it arrives below as a single Fixed
-    // chunk. An operand that is a queue, dynamic array or string has no lower-time
-    // width at all -- neither does the stream then -- so those operands stay
-    // separate and the destination consumes them in order: bytes for a string,
-    // elements for a container. Every chunk contributes a whole number of
-    // destination granules; a stream that would split one is refused rather than
-    // silently misaligned.
-    struct StreamChunk {
-        enum class Kind : uint8_t { Fixed, Elems, Str };
-        Kind kind = Kind::Fixed;
-        // Fixed: the packed value. Str: the string value.
-        ir::Index value = ir::kNoIndex;
-        // Elems: the container's handle place.
-        std::optional<ir::Place> elems{};
-        // Elems: the interned queue / dynamic-array type of `elems`.
-        ir::Ref ty = ir::Ref::Invalid;
-        // Fixed: the value's bit width. Elems: one element's bit width, 0 when the
-        // element is itself a string.
-        uint32_t width       = 0;
-        bool     elem_is_str = false;
+    // A stream whose width is known only when it runs, one too wide to build as a value,
+    // and one that fills a string, queue or dynamic array is put into a buffer operand by
+    // operand, re-ordered there, and read out by its destination.
+
+    // A stream up to this wide is built with integer operations instead.
+    static constexpr uint64_t kMaxInlineStreamBits = 1024;
+
+    // One operand, evaluated: a packed or string value, the place of an unpacked
+    // aggregate or container, or the parts of a nested stream with its slice size.
+    struct StreamPart {
+        ir::Index                value = ir::kNoIndex;
+        std::optional<ir::Place> place{};
+        ir::Ref                  ty = ir::Ref::Invalid;
+        std::vector<StreamPart>  nested{};
+        uint32_t                 slice = 0;
     };
 
     uint32_t stream_granule_width(const ir::Type& ct);
 
-    void collect_stream_chunks(const StreamingConcatenationExpression& sc,
-                               std::vector<StreamChunk>&               out,
-                               hir::Builder&                           b,
-                               ir::SourceLoc                           l,
-                               bool                                    dyn_slice_ok = false);
+    std::vector<StreamPart> stream_parts(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l);
 
-    void collect_agg_stream_chunks(ir::Place                 lv,
-                                   ir::Ref                   ty,
-                                   std::vector<StreamChunk>& out,
-                                   hir::Builder&             b,
-                                   ir::SourceLoc             l);
+    void put_stream_parts(std::span<const StreamPart> parts, uint32_t slice, hir::Builder& b, ir::SourceLoc l);
+
+    void put_stream_place(ir::Place lv, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
+
+    // Leaves the stream of `sc` on top of the buffers; the caller ends it.
+    void build_stream(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Index stream_count(uint32_t g, hir::Builder& b, ir::SourceLoc l);
+
+    ir::Index stream_piece(ir::Index index, uint32_t g, ir::Ref ty, hir::Builder& b, ir::SourceLoc l);
+
+    // Loop over 0 to `count` - 1, a 64-bit value, calling `body(index)` in the body region.
+    template<typename Body>
+    void emit_count_loop(ir::Index count, hir::Builder& b, ir::SourceLoc l, Body body) {
+        using T                  = hir::Inst::Tag;
+        const ir::Ref   u64      = make_int_type(64, false);
+        const TempCell  idx      = make_temp_cell(u64, "count_i");
+        const TempCell  bound    = make_temp_cell(u64, "count_n");
+        const ir::Place bound_lv = bound.lv(b, l);
+        b.assign(bound_lv, count, l);
+        const ir::Place idx_lv   = idx.lv(b, l);
+        const ir::Index idx_init = b.constant(module_.pool.put_int(u64, 0), l);
+        b.assign(idx_lv, idx_init, l);
+
+        b.open_region();
+        const ir::Index      cur  = b.load(idx.lv(b, l), l);
+        const ir::Index      lim  = b.load(bound.lv(b, l), l);
+        const ir::Index      pred = b.binary(T::ULt, cur, lim, l);
+        const ir::ExtraSlice cond = b.close_region();
+
+        b.open_region();
+        body(b.load(idx.lv(b, l), l));
+        const ir::ExtraSlice body_r = b.close_region();
+
+        b.open_region();
+        const ir::Place slot = idx.lv(b, l);
+        const ir::Index at   = b.load(idx.lv(b, l), l);
+        const ir::Index one  = b.constant(module_.pool.put_int(u64, 1), l);
+        const ir::Index next = b.binary(T::Add, at, one, l);
+        b.assign(slot, next, l);
+        const ir::ExtraSlice step = b.close_region();
+
+        b.loop(cond, pred, body_r, step, /*bottom_test*/ false, l);
+    }
 
     // Loop over the elements of a fixed array, queue or dynamic array from the left,
     // calling `body(elem_lvalue)` inside the loop's body region. The bound is
@@ -5669,86 +5697,19 @@ private:
 
     void check_stream_byte_multiple(uint32_t w);
 
-    ir::Index stream_to_string(std::span<const StreamChunk> chunks, hir::Builder& b, ir::SourceLoc l);
+    ir::Index stream_to_string(const StreamingConcatenationExpression& sc, hir::Builder& b, ir::SourceLoc l);
 
-    // Feed the stream to a destination that takes `g`-bit granules, calling
-    // `emit(value)` with each one in stream order (most significant first within
-    // a chunk).
-    template<typename Emit>
-    void walk_stream_granules(std::span<const StreamChunk> chunks,
-                              uint32_t                     g,
-                              ir::Ref                      gty,
-                              hir::Builder&                b,
-                              ir::SourceLoc                l,
-                              Emit                         emit) {
-        using T          = hir::Inst::Tag;
-        const auto split = [&](ir::Index v, uint32_t w) {
-            if (w % g != 0) {
-                // TODO: a stream whose operand does not divide into whole
-                // destination elements. Realigning across a granule boundary needs
-                // a bit-level buffer, not this shift-and-resize walk.
-                unsupported(E(192),
-                            "streaming a " + std::to_string(w) + "-bit operand into " + std::to_string(g) +
-                              "-bit elements is not supported (not a whole number of elements)");
-            }
-            for (uint32_t k = 0; k < w / g; ++k) {
-                const uint32_t lsb  = w - (k + 1) * g;
-                ir::Index      part = v;
-                if (lsb != 0) {
-                    const ir::Index sh = b.constant(module_.pool.put_int(make_int_type(32, false), lsb), l);
-                    part = b.binary(T::Srl, v, sh, l);
-                }
-                emit(b.convert(part, gty, false, l));
-            }
-        };
-        for (const StreamChunk& c : chunks) {
-            switch (c.kind) {
-                case StreamChunk::Kind::Fixed:
-                    split(c.value, c.width);
-                    break;
-                case StreamChunk::Kind::Str:
-                    // A string is 8 bits/char (LRM 11.4.14); split() generalizes
-                    // this correctly for any g dividing 8 evenly (1/2/4/8 -- the
-                    // g==8 case reduces to exactly the old single emit, since
-                    // split's own loop then runs once with no shift) and refuses
-                    // g that does not (e.g. 3), with the same message every other
-                    // granule mismatch in this function uses.
-                    emit_stream_byte_loop(c.value, b, l, [&](ir::Index byte) { split(byte, 8); });
-                    break;
-                case StreamChunk::Kind::Elems:
-                    if (c.elem_is_str) {
-                        emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) {
-                            emit_stream_byte_loop(b.load(elem, l), b, l, [&](ir::Index byte) { split(byte, 8); });
-                        });
-                    } else {
-                        emit_elem_loop(*c.elems, c.ty, b, l, [&](ir::Place elem) { split(b.load(elem, l), c.width); });
-                    }
-                    break;
-            }
-        }
-    }
+    void stream_fill_queue(ir::Place                               dst,
+                           const StreamingConcatenationExpression& sc,
+                           ir::Ref                                 qty,
+                           hir::Builder&                           b,
+                           ir::SourceLoc                           l);
 
-    ir::Index stream_granule_count(std::span<const StreamChunk> chunks, uint32_t g, hir::Builder& b, ir::SourceLoc l);
-
-    void stream_fill_queue(ir::Place                    dst,
-                           std::span<const StreamChunk> chunks,
-                           ir::Ref                      qty,
-                           hir::Builder&                b,
-                           ir::SourceLoc                l);
-
-    void stream_fill_dynarr(ir::Place                    dst,
-                            std::span<const StreamChunk> chunks,
-                            ir::Ref                      aty,
-                            hir::Builder&                b,
-                            ir::SourceLoc                l);
-
-    ir::Index stream_reorder_pos(ir::Index     p,
-                                 ir::Index     w,
-                                 ir::Index     nfull,
-                                 ir::Index     leftover,
-                                 uint32_t      slice,
-                                 hir::Builder& b,
-                                 ir::SourceLoc l);
+    void stream_fill_dynarr(ir::Place                               dst,
+                            const StreamingConcatenationExpression& sc,
+                            ir::Ref                                 aty,
+                            hir::Builder&                           b,
+                            ir::SourceLoc                           l);
 
     void check_stream_fits_fixed(ir::Index                               w,
                                  uint32_t                                tw,
@@ -5756,8 +5717,7 @@ private:
                                  hir::Builder&                           b,
                                  ir::SourceLoc                           l);
 
-    ir::Index stream_to_fixed(std::span<const StreamChunk>            chunks,
-                              const StreamingConcatenationExpression& sc,
+    ir::Index stream_to_fixed(const StreamingConcatenationExpression& sc,
                               ir::Ref                                 target_ty,
                               hir::Builder&                           b,
                               ir::SourceLoc                           l);

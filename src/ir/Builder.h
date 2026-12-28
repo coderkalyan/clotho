@@ -233,6 +233,14 @@ public:
     // {<<slice{...}} block reversal of the built stream value `op` (LRM
     // 11.4.14.2). The result keeps op's width.
     Index stream_reverse(Index op, uint32_t slice, SourceLoc loc);
+    // The stream buffer operations; see Opcodes.def.
+    Index stream_begin(SourceLoc loc);
+    Index stream_end(SourceLoc loc);
+    Index stream_join(SourceLoc loc);
+    Index stream_put(Index value, SourceLoc loc);
+    Index stream_reorder(uint32_t slice, SourceLoc loc);
+    Index stream_length(SourceLoc loc);
+    Index stream_get(Index pos, Ref type, SourceLoc loc);
     // Resistive pull of a resolved tri0/tri1 net value: a still-Z bit becomes
     // `pull` (0 or 1), everything else is unchanged (LRM 6.6.4). Keeps op's width.
     Index net_pull(Index op, uint32_t pull, SourceLoc loc);

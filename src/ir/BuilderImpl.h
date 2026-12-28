@@ -279,6 +279,42 @@ Index BasicBuilder<I>::stream_reverse(Index op, uint32_t slice, SourceLoc loc) {
 }
 
 template<class I>
+Index BasicBuilder<I>::stream_begin(SourceLoc loc) {
+    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::begin } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_end(SourceLoc loc) {
+    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::end } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_join(SourceLoc loc) {
+    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::join } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_put(Index value, SourceLoc loc) {
+    return emit({ Tag::StreamPut, builder_detail::pay(&InstPayload::unary, value) }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_reorder(uint32_t slice, SourceLoc loc) {
+    assert(slice > 0);
+    return emit({ Tag::StreamOp, InstPayload{ .imm = stream_step::reorder + slice - 1 } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_length(SourceLoc loc) {
+    return emit({ Tag::StreamLength, InstPayload{ .none = 0 } }, loc);
+}
+
+template<class I>
+Index BasicBuilder<I>::stream_get(Index pos, Ref type, SourceLoc loc) {
+    return emit({ Tag::StreamGet, InstPayload{ .op_type = { pos, type } } }, loc);
+}
+
+template<class I>
 Index BasicBuilder<I>::net_pull(Index op, uint32_t pull, SourceLoc loc) {
     return emit({ Tag::NetPull, InstPayload{ .op_imm = { op, pull } } }, loc);
 }
