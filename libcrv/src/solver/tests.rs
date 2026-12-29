@@ -1759,3 +1759,47 @@ fn an_undefined_node_with_few_values_is_not_drawn() {
     }
     assert!((1400..1800).contains(&zero), "{zero} of 4000 with y == 0");
 }
+
+/// `c || (v + u) * (x / y) < 9` with the same ranges: the product has few values and
+/// is not required to be defined, so no factor of it is computed from it.
+#[test]
+fn an_undefined_product_is_not_factored() {
+    let mut m = ModelBuilder::new();
+    let width = Width::new(8).unwrap();
+    let [v, u, x, y] = [(); 4].map(|()| m.variable(width).expr());
+    let c = m.variable(Width::BOOLEAN).expr();
+    let sum = m.add(v, u);
+    let quotient = m.divide_unsigned(x, y);
+    let product = m.multiply(sum, quotient);
+    let nine = m.constant(width, 9);
+    let small = m.less(product, nine);
+    let either = m.logical_or(c, small);
+    let mut constraints = vec![either];
+    for (expr, range) in [(sum, 1..=3), (x, 2..=3), (y, 0..=1)] {
+        constraints.push(m.inside(expr, std::slice::from_ref(&range)));
+    }
+    for constraint in constraints {
+        require(&mut m, constraint);
+    }
+    let mut solver = One::new(m.finish());
+    let values = [Value::Random; 5];
+    let request = Request {
+        values: &values,
+        enabled: &[true; 4],
+    };
+    let mut random = seeded(1);
+    let mut zero = 0;
+    for _ in 0..4000 {
+        let solved = solver.solve(request, &mut random);
+        let values = solved.expect("no limit").expect("a solution");
+        zero += u32::from(values[3] == 0);
+    }
+    // `y == 0` needs `c`: 3 * 256 * 2 solutions of them. With `y == 1`, as many have
+    // `c`, and 5 * 256 more have a small product.
+    let share = 1536.0 / (3072.0 + 5.0 * 256.0);
+    let expected = 4000.0 * share;
+    assert!(
+        (f64::from(zero) - expected).abs() < 160.0,
+        "{zero} of 4000 with y == 0, expected {expected}"
+    );
+}
