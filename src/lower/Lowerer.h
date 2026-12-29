@@ -6219,6 +6219,8 @@ private:
 
     bool range_may_read(const Expression& range, const Expression& operand);
 
+    static bool may_be_one_place(const Expression& a, const Expression& b);
+
     void measure_stream_place(ir::Place               lv,
                               ir::Ref                 ty,
                               const slang::ast::Type& t,

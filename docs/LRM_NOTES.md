@@ -4802,12 +4802,14 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
   11.4.14.3, which lets a source have "more bits than are needed" and takes them "from its left (most
   significant) end", and from the receiver in the example of 11.4.14.4, which works here only while
   the queue holds one packet. Where no range reads its number of elements from the stream, the size
-  is known and the leftmost bits are taken, also if a range reads its position. A count from an
-  imported C function is taken to come from the stream.
+  is known and the leftmost bits are taken, also if a range reads its position. A count is taken to
+  come from the stream if that cannot be ruled out: from an imported C function, through a `ref`
+  argument, or from the same property through another handle.
 - **An operand with a range is not greedy**, before or after one without a range, since 11.4.14.4
   has the range "explicitly specify the extent". Where a range after the greedy operand depends on
-  its size, the largest size that fits is taken. Against it, the array is still the first
-  dynamically sized item.
+  its size, the largest size that fits is taken. The range is then evaluated for each size tried,
+  although 11.4.14.4 speaks of one evaluation "immediately before" the array is unpacked. Against
+  it, the array is still the first dynamically sized item.
 - **A range sees what the statement has unpacked before it**, also under `<=`, where the variable
   still has its old value. 11.4.14.4 makes no exception. Against it, 4.9.4 uses "the values in
   effect" when the update is scheduled.
