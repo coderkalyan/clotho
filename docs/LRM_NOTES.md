@@ -4838,17 +4838,28 @@ Ruled by the LRM judges, two independent rulings agreeing. Maintainer question o
 scoped form `A::s.constraint_mode(0)` is accepted (accepted here), since 18.9's syntax line does
 not name it. Code: `src/lower/Random.cpp`. Tests: `tests/lrm/constraint_mode`.
 
-## 272. Sizes of rand dynamic arrays and queues in constraints (18.4, 18.5.7.1, 18.5.11, 18.5.12, 18.3)
+## 272. Sizes of rand dynamic arrays and queues in constraints (18.4, 18.5.3, 18.5.7.1, 18.5.9, 18.5.11, 18.5.12, 18.3)
 
 - The sizes are chosen by the constraints that do not depend on the elements of an array without a
   size. A constraint depends on the elements when it iterates the array or names one of them, and an
   `if` or `->` over a braced set is one constraint for each member (18.5.6). Inferred.
 - Only the sizes are kept. The other variables of that solve are chosen again with the elements,
-  under all constraints (18.3; 18.5.7.1 makes only the size state). Inferred.
+  under all constraints (18.3; 18.5.7.1 makes only the size state). At the chosen size, the items of
+  a `dist` keep the odds that the solve of the sizes gave them, among those still possible, and so
+  do the values of a variable that `solve ... before` orders first (18.5.3, 18.5.9). Clotho applies
+  the weights of a `dist` a second time instead (#1315). Inferred.
 - A chosen size that leaves no solution fails `randomize()`, without another size being tried, and
   the arrays keep their sizes and elements (18.5.7.1, 18.6.3). Inferred.
-- A size has the probability of its share of the solutions of the solve that chooses it; the number
-  of element values does not count. Inferred.
+- A size has the probability it has in the solve that chooses it, where `dist`s and orders count
+  (18.5.3, 18.5.9); the number of element values does not (18.4). Inferred.
+- Where the elements exclude some of the values of a `dist` at the chosen size, the call takes the
+  others, and their odds at other sizes are not raised to make up for it: with `ack dist {0 := 1, 1
+  := 1}`, sizes 1 to 3 and elements that are 0 and equal `ack` at size 1, `ack` is 1 in a third of
+  the calls. Against it, 18.5.3 describes the results, and these weights can be met over all sizes
+  (ruled Open).
+- With `solve n before ack`, a `dist` on `ack` and `n == ack`, `n` is chosen first from its values,
+  and weights that this leaves impossible to meet are released (18.5.3, 18.5.9). Against it, a
+  `dist` overrides the uniform choice of 18.5.9 where every solution can be kept (ruled Open).
 - A constraint over elements, as `a[0] == 5`, waits for the size and does not influence it: inside
   it the size of that array is state, and an index past the end is an evaluation error. Inferred.
 - A size is constrained where a constraint in force uses it with `size()` as a random variable.
@@ -4902,7 +4913,8 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constra
   Then it chooses among the solutions that match the item, all equally likely (18.5.9). So a `dist`
   sets the probability of each item only: with `x < y; x dist {[0:99] := 1}` every pair (x, y) is
   equally likely, and small values of x, which have more values of y above them, are more frequent.
-  A value that two items match has the shares of both.
+  A value that two items match has the shares of both. The choice is made once, in the solve that
+  first chooses the variable, also where a later solve chooses the variable again (note 272).
 - `:=` on a range gives the weight to each value between the bounds as written, also to the values
   that other constraints exclude. A range with its bounds reversed matches nothing.
 - A weight is read as unsigned. When the expression depends on no random variable, a `dist` only
