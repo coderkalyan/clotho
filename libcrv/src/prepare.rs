@@ -308,14 +308,27 @@ impl Ready {
                     if request.values[number] == Value::Random)
             })
             .collect();
-        let (own, rest) = match dist::separate(model, &dists, &narrowed, states, variables) {
-            Ok(separated) => separated,
-            Err(second) => return Prepared::Failed(Unsettled::Unsupported(second)),
-        };
-        let dists = dists
-            .iter()
-            .zip(own)
-            .map(|(&(id, _), own)| Pending::new(model, id, narrowed.clone(), own, scratch));
+        let (clusters, rest) = dist::separate(model, &dists, &narrowed, states, variables);
+        let hard: Vec<Expr> = (component.constraints.iter())
+            .filter(|&&(id, _)| model.dist(id).is_none())
+            .map(|&(_, expr)| expr)
+            .collect();
+        let staged: Vec<_> = (clusters.into_iter())
+            .map(|(ids, own)| {
+                // Distributions that read each other have no order to draw them
+                // in, only a table.
+                let stages = dist::stages(model, &ids, &hard, states).unwrap_or_default();
+                let independent = dist::independent(model, &ids, &hard, states);
+                (ids, own, stages, independent)
+            })
+            .collect();
+        let dists = staged.into_iter().map(|(ids, own, stages, independent)| {
+            let pending = Pending::new(model, (&ids, stages), narrowed.clone(), own, scratch);
+            pending.map(|pending| Pending {
+                independent,
+                ..pending
+            })
+        });
         let Some(dists) = dists.collect::<Option<Vec<Pending>>>() else {
             return Prepared::Unsatisfiable;
         };

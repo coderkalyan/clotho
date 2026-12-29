@@ -86,9 +86,11 @@
 
 mod budget;
 mod bytes;
+mod count;
 mod dist;
 mod evaluate;
 mod join;
+mod linked;
 mod model;
 mod narrow;
 mod plan;

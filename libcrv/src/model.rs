@@ -6,7 +6,10 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::ops::RangeInclusive;
 
+use smallvec::SmallVec;
+
 use crate::evaluate::evaluate;
+use crate::request::Value;
 use crate::set::Range;
 use crate::width::Width;
 
@@ -308,6 +311,98 @@ impl Node {
     }
 }
 
+impl Model {
+    /// Whether `a` computes of the variable `of.0` what `b` computes of `of.1`:
+    /// they are the same operators on the same constants and states, `values`
+    /// saying which expressions are states.
+    pub(crate) fn same_of(&self, a: Expr, b: Expr, of: (Expr, Expr), values: &[Value]) -> bool {
+        if a == of.0 || b == of.1 {
+            return a == of.0 && b == of.1;
+        }
+        if a == b && values[a.index()] != Value::Random {
+            return true;
+        }
+        let ((left, width), (right, other)) = (&self.nodes[a.index()], &self.nodes[b.index()]);
+        // Variables other than those of `of` are not the same.
+        if matches!(left, Node::Variable(_)) || width != other {
+            return false;
+        }
+        let pairs: SmallVec<[(Expr, Expr); 3]> = left.operands().zip(right.operands()).collect();
+        let replaced = left.map_operands(|operand| {
+            let pair = pairs.iter().find(|pair| pair.0 == operand);
+            pair.map_or(operand, |pair| pair.1)
+        });
+        let all = left.operands().count() == right.operands().count()
+            && (pairs.iter()).all(|&(a, b)| self.same_of(a, b, of, values));
+        all && replaced == *right
+    }
+}
+
+impl Distribution {
+    /// Whether this is `other` with its expression's variable in place of the
+    /// other's: the same condition, and in the same order the same items with the
+    /// same weights, bounds and values. `values` says which expressions are states;
+    /// anything else that is random makes two distributions differ.
+    pub(crate) fn alike(&self, model: &Model, other: &Distribution, values: &[Value]) -> bool {
+        // Every part is named here, so that one added has to be compared too.
+        let Distribution {
+            guard,
+            expr,
+            items,
+            matches,
+        } = self;
+        let of = (*expr, other.expr);
+        let same = |a: Expr, b: Expr| model.same_of(a, b, of, values);
+        let state = |a: Expr, b: Expr| {
+            let value = values[a.index()];
+            value != Value::Random && value == values[b.index()]
+        };
+        let item = |(a, b): (&DistItem, &DistItem)| match (*a, *b) {
+            (
+                DistItem::Matching {
+                    matches,
+                    weight,
+                    bounds: (low, high),
+                    each,
+                },
+                DistItem::Matching {
+                    matches: theirs,
+                    weight: other,
+                    bounds: (first, last),
+                    each: per,
+                },
+            ) => {
+                same(matches, theirs)
+                    && state(weight, other)
+                    && state(low, first)
+                    && state(high, last)
+                    && each == per
+            }
+            (
+                DistItem::Default { weight, within },
+                DistItem::Default {
+                    weight: other,
+                    within: theirs,
+                },
+            ) => state(weight, other) && same(within, theirs),
+            _ => false,
+        };
+        let guards = match (*guard, other.guard) {
+            (Some(a), Some(b)) => same(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        guards
+            && model.width(of.0) == model.width(of.1)
+            && items.len() == other.items.len()
+            && items.iter().zip(&other.items).all(item)
+            && matches.len() == other.matches.len()
+            && matches
+                .iter()
+                .zip(&other.matches)
+                .all(|(&a, &b)| same(a, b))
+    }
+}
+
 /// One item of a distribution (18.5.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DistItem {
@@ -326,10 +421,14 @@ pub enum DistItem {
         /// empty if `matches` never holds.
         each: bool,
     },
-    /// `default :/ weight`: the values that no other item matches.
+    /// `default :/ weight`: the values that no other item matches and that
+    /// `within` holds for.
     Default {
         /// The weight of all these values together, read as unsigned.
         weight: Expr,
+        /// A Boolean: whether the default may stand for the value of the
+        /// expression.
+        within: Expr,
     },
 }
 
@@ -351,7 +450,12 @@ impl Distribution {
     pub(crate) fn parts(&self) -> impl Iterator<Item = Expr> {
         let own = self.guard.into_iter().chain([self.expr]);
         let numbers = self.items.iter().flat_map(DistItem::numbers);
-        own.chain(self.matches.iter().copied()).chain(numbers)
+        let within = self.items.iter().filter_map(|item| match *item {
+            DistItem::Default { within, .. } => Some(within),
+            DistItem::Matching { .. } => None,
+        });
+        let matches = self.matches.iter().copied();
+        own.chain(matches).chain(numbers).chain(within)
     }
 
     /// What a call has to have a value for before the distribution can weigh: the
@@ -367,7 +471,7 @@ impl DistItem {
     fn numbers(&self) -> impl Iterator<Item = Expr> + use<> {
         let (weight, bounds) = match *self {
             DistItem::Matching { weight, bounds, .. } => (weight, Some(bounds)),
-            DistItem::Default { weight } => (weight, None),
+            DistItem::Default { weight, .. } => (weight, None),
         };
         let bounds = bounds.into_iter().flat_map(|(low, high)| [low, high]);
         std::iter::once(weight).chain(bounds)
@@ -387,8 +491,9 @@ impl DistItem {
                 bounds: (map(low), map(high)),
                 each,
             },
-            DistItem::Default { weight } => DistItem::Default {
+            DistItem::Default { weight, within } => DistItem::Default {
                 weight: map(weight),
+                within: map(within),
             },
         }
     }
@@ -691,14 +796,19 @@ impl ModelBuilder {
     /// matches it, all equally likely. The `matches` of each item have to be about
     /// `expr`.
     ///
-    /// The guard, weights and bounds may depend on random variables. A call then
-    /// draws a solution of the constraints without weighing anything, and the
-    /// distribution weighs with the values that these have in it. No two
-    /// distributions of a call may share a random variable, directly or through
-    /// other constraints: such a call fails.
+    /// The guard, weights and bounds may depend on random variables. Among the
+    /// solutions in which these have given values and the guard is 1, the items then
+    /// occur in the ratio of their weights. Distributions that share random
+    /// variables, directly or through other constraints, are all met so where every
+    /// solution keeps a probability above 0; those in a smallest set that cannot be
+    /// choose their items by weight alone; otherwise solutions are as close to
+    /// uniform as that allows. A call reaches its limit where the items of those
+    /// that share variables have more than 256 combinations, or where their
+    /// probabilities depend on how many solutions each has and counting these takes
+    /// more than 65,536 combinations of values.
     ///
     /// Panics if the builder does not have the block, there is no item or more than
-    /// one default, the guard or a `matches` is not a Boolean, or two bounds differ
+    /// one default, the guard, a `matches` or a `within` is not a Boolean, or two bounds differ
     /// in width.
     #[track_caller]
     pub fn dist(
@@ -727,13 +837,19 @@ impl ModelBuilder {
                 self.require("dist", position, high, width);
                 listed = self.logical_or(listed, matches);
             }
+            if let DistItem::Default { within, .. } = *item {
+                self.require("dist", position, within, Width::BOOLEAN);
+            }
         }
         let unlisted = self.logical_not(listed);
         let matched: Box<[Expr]> = items
             .iter()
             .map(|item| match *item {
                 DistItem::Matching { matches, .. } => matches,
-                DistItem::Default { .. } => unlisted,
+                DistItem::Default { within, .. } => match *self.model.node(within) {
+                    Node::Constant(1) => unlisted,
+                    _ => self.logical_and(unlisted, within),
+                },
             })
             .collect();
         // Only what narrowing cannot do without, as it goes through the constraint
@@ -741,7 +857,7 @@ impl ModelBuilder {
         // variable is defined.
         let mut member = None;
         for (item, &matches) in items.iter().zip(&matched) {
-            let (DistItem::Matching { weight, .. } | DistItem::Default { weight }) = *item;
+            let (DistItem::Matching { weight, .. } | DistItem::Default { weight, .. }) = *item;
             let part = match *self.model.node(weight) {
                 Node::Constant(0) => continue,
                 Node::Constant(_) => matches,

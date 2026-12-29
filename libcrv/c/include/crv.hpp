@@ -50,8 +50,8 @@ constexpr DistItem matching(Expr matches, Expr weight, Expr low, Expr high) {
 constexpr DistItem each_of(Expr matches, Expr weight, Expr low, Expr high) {
   return {CRV_DIST_KIND_EACH_OF, matches, weight, low, high};
 }
-constexpr DistItem default_item(Expr weight) {
-  return {CRV_DIST_KIND_DEFAULT, {}, weight, {}, {}};
+constexpr DistItem default_item(Expr within, Expr weight) {
+  return {CRV_DIST_KIND_DEFAULT, within, weight, {}, {}};
 }
 
 // What a call says about one variable.
@@ -66,7 +66,6 @@ enum class Status : std::uint32_t {
   InvalidConstraint = CRV_STATUS_INVALID_CONSTRAINT,
   LimitReached = CRV_STATUS_LIMIT_REACHED,
   InternalError = CRV_STATUS_INTERNAL_ERROR,
-  Unsupported = CRV_STATUS_UNSUPPORTED,
 };
 
 // A model that a Solver has been given.
@@ -91,9 +90,11 @@ inline Part part(ModelId model, std::span<const Value> values,
 
 struct SolveResult {
   Status status;
-  // The part with the invalid constraint, for that status.
+  // The part with the invalid constraint for InvalidConstraint, and for
+  // LimitReached that of the distribution whose draw ran out of work, or
+  // UINT32_MAX if none did.
   std::uint32_t part;
-  // The invalid constraint of that part, for that status.
+  // That constraint of the part, its index UINT32_MAX if none did.
   ConstraintId constraint;
   // If solved, one value per variable of each part, those of the first part first,
   // valid until the next call on the solver.
@@ -124,8 +125,6 @@ inline Status status(crv_status status) {
     return Status::InvalidConstraint;
   case CRV_STATUS_LIMIT_REACHED:
     return Status::LimitReached;
-  case CRV_STATUS_UNSUPPORTED:
-    return Status::Unsupported;
   case CRV_STATUS_INTERNAL_ERROR:
     break;
   }

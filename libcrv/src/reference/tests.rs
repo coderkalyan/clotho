@@ -401,7 +401,13 @@ fn a_distribution_on_a_state_changes_no_shares() {
         let block = m.block();
         m.dist(block, None, x, &items);
         let weight = m.constant(width(32), 1);
-        let items = [item_of(m, s, y, weight), DistItem::Default { weight }];
+        let items = [
+            item_of(m, s, y, weight),
+            DistItem::Default {
+                weight,
+                within: m.constant(width(1), 1),
+            },
+        ];
         let block = m.block();
         m.dist(block, None, s, &items);
     });
@@ -512,5 +518,26 @@ fn a_random_condition_and_random_weights_alone() {
         solutions(&same)
             .iter()
             .all(|&(_, p)| (p - 0.25).abs() < 1e-9)
+    );
+}
+
+/// Large weights in a small ratio count as that ratio.
+#[test]
+fn only_the_ratio_of_large_weights_counts() {
+    let model = model([1], |m, [x]| {
+        let large = 1 << 30;
+        let items = [item(m, x, 0, large), item(m, x, 1, 3 * large)];
+        let block = m.block();
+        m.dist(block, None, x, &items);
+    });
+    let values = [Value::Random];
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    assert_eq!(
+        weighted(&model, request),
+        [(vec![0], 0.25), (vec![1], 0.75)]
     );
 }

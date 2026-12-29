@@ -4788,15 +4788,26 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
 - A weight is read as unsigned. When the expression depends on no random variable, a `dist` only
   tests membership, where a value of total weight 0 fails.
 - A condition, weight, range bound or value of an item that depends on random variables is not
-  solved first. A call draws a solution without weighing, keeps what these come to in it, and
-  weighs with that. So weights change neither how often a condition holds, how likely a weight is
-  nor how likely an item's value is: with 2-bit `x` and `y`, `x dist {y := 3, 0 := 1}` gives y == 0
-  with probability 1/7, as one of the seven pairs has it (ruled Open).
+  solved first. Among the solutions in which a `dist` applies and these have given values, its items
+  occur in the ratio of its weights. So one `dist` leaves them as likely as their solutions are:
+  with 2-bit `x` and `y`, `x dist {y := 3, 0 := 1}` gives y == 0 with probability 1/7, as one of the
+  seven pairs has it (ruled Open).
+- Several `dist`s are all met so wherever every solution keeps a probability above 0. Those in a
+  smallest set that cannot be are released, their items chosen independently by their weights.
+  Otherwise solutions are as close to uniform as that allows. `dist`s may read each other.
 - An x or z bit in the condition, the expression or any item is an error of the call, also where
   another item matches; random values that would give one are no solution. A `dist` under a
   condition that is false is not read.
 
-Ruled by the LRM judges: Inferred, but for what happens within an item (Open).
+Ruled by the LRM judges: Inferred for the choice of an item; Open for what happens within one and
+for how several `dist`s combine. The choice within a released set is this implementation's.
 
-Code: `libcrv/src/dist.rs`, `libcrv/src/settle.rs` (`weighs`), `libcrv/src/steps.rs` (`distributed`).
-Tests: `libcrv/src/dist/tests.rs`.
+A call ends at its limit of work where a table of `dist`s would have more than 256 rows, where the
+ratios do not fix it and counting its solutions takes more than 65,536 combinations of values, or
+where rounding cannot tell whether weights can be met. Random conditions, weights and bounds with
+more than 64 combinations of values are drawn before the table, the `dist`s that others read
+weighing; `dist`s that read each other, or that then conflict, end at the limit.
+
+Code: `libcrv/src/dist.rs`, `libcrv/src/linked.rs`, `libcrv/src/settle.rs` (`weighs`),
+`libcrv/src/steps.rs` (`distributed`, `linked`).
+Tests: `libcrv/src/dist/tests.rs`, `libcrv/src/linked/tests.rs`.

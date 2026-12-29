@@ -38,11 +38,6 @@ enum crv_status
    * only be freed; crv_solver_error says what happened.
    */
   CRV_STATUS_INTERNAL_ERROR,
-  /**
-   * The call needs a distribution that this version does not draw; see
-   * crv_builder_dist.
-   */
-  CRV_STATUS_UNSUPPORTED,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -239,7 +234,9 @@ enum crv_dist_kind
    */
   CRV_DIST_KIND_EACH_OF,
   /**
-   * `default :/ weight`; only `weight` is read.
+   * `default :/ weight`: the values that no other item matches and for which
+   * `matches` holds, so that it says which values the default may stand for.
+   * `low` and `high` are not read.
    */
   CRV_DIST_KIND_DEFAULT,
 };
@@ -358,7 +355,8 @@ struct crv_dist_item {
    */
   uint32_t kind;
   /**
-   * Whether the expression matches the item, a Boolean.
+   * Whether the expression matches the item, a Boolean; for the default, whether
+   * it may stand for the value of the expression.
    */
   struct crv_expr matches;
   /**
@@ -474,11 +472,13 @@ struct crv_result {
    */
   crv_status status;
   /**
-   * The number of the part with the invalid constraint, for that status.
+   * The number of the part with the invalid constraint for that status, and for
+   * LimitReached that of the distribution whose draw ran out of work, or
+   * UINT32_MAX if none did.
    */
   uint32_t part;
   /**
-   * The number of the invalid constraint in that part's model, for that status.
+   * The number of that constraint in the part's model, or UINT32_MAX.
    */
   uint32_t constraint;
   /**
@@ -590,8 +590,7 @@ uint32_t crv_builder_constraint(struct crv_builder *builder,
  * Requires, while `block` is enabled and `guard`, unless null, is 1, that `value`
  * matches one of the items with a weight that is not 0, and weighs its values as
  * `value dist { items }` does. Returns the number of the constraint. The guard,
- * weights and bounds may depend on random variables; a call fails if two
- * distributions share random variables.
+ * weights and bounds may depend on random variables.
  *
  * # Safety
  *

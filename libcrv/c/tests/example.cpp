@@ -428,7 +428,7 @@ void distributions() {
     };
     CHECK(m.dist(m.block(), on, x, items).index == 0);
     // The same with a default, and a weight that connects it to the first.
-    const crv::DistItem weighted[] = { crv::matching(m.equal(w, one), x, one), crv::default_item(one) };
+    const crv::DistItem weighted[] = { crv::matching(m.equal(w, one), x, one), crv::default_item(m.constant(1, 1), one) };
     CHECK(m.dist(m.block(), std::nullopt, w, weighted).index == 1);
     CHECK(m.error() == nullptr);
     One                               solver = solver_for(m);
@@ -444,9 +444,26 @@ void distributions() {
     // 1/4, 1/4 and 1/4 for 1, 4 and 5; 1/16 for each of 8 to 11.
     CHECK(counts[1] > 60 && counts[4] > 60 && counts[5] > 60 && counts[8] < 60);
     CHECK(counts[1] + counts[4] + counts[5] + counts[8] + counts[9] + counts[10] + counts[11] == 400);
+    // The second is connected to the first by its weight.
     const std::array<std::uint8_t, 2> both{ 1, 1 };
-    const crv::SolveResult            refused = solver.solve(values, both, random);
-    CHECK(refused.status == Status::Unsupported && refused.constraint.index == 1);
+    CHECK(solver.solve(values, both, random).status == Status::Solved);
+
+    // `p dist {0 := q, 1 := 1}; q dist {0 := p, 1 := 2}` read each other.
+    Builder             cycle;
+    const Expr          p = cycle.variable(1).expr;
+    const Expr          q = cycle.variable(1).expr;
+    const Expr          zero = cycle.constant(1, 0);
+    const Expr          unit = cycle.constant(1, 1);
+    const Expr          two  = cycle.constant(2, 2);
+    const crv::DistItem items_p[] = { crv::matching(cycle.equal(p, zero), q, zero),
+                                     crv::matching(cycle.equal(p, unit), unit, unit) };
+    const crv::DistItem items_q[] = { crv::matching(cycle.equal(q, zero), p, zero),
+                                     crv::matching(cycle.equal(q, unit), two, unit) };
+    CHECK(cycle.dist(cycle.block(), std::nullopt, p, items_p).index == 0);
+    CHECK(cycle.dist(cycle.block(), std::nullopt, q, items_q).index == 1);
+    One                             each = solver_for(cycle);
+    const std::array<crv::Value, 2> both_random{ crv::random_value, crv::random_value };
+    CHECK(each.solve(both_random, both, random).status == Status::Solved);
 
     Builder             wrong;
     const Expr          y = wrong.variable(4).expr;
