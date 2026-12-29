@@ -392,7 +392,14 @@ pub(crate) fn fit(rows: &[Row], counts: Option<&[f64]>) -> Table {
             }
         }
         if moved <= TOLERANCE {
-            return Table::Fitted(mass, any);
+            // Rows that all got nothing, or a part that is no number, are no
+            // table; the maximum above passes over such a factor.
+            let total: f64 = mass.iter().sum();
+            return if total.is_finite() && total > 0.0 {
+                Table::Fitted(mass, any)
+            } else {
+                Table::NotFound
+            };
         }
     }
     Table::NotFound
