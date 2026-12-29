@@ -443,8 +443,7 @@ pub unsafe extern "C" fn crv_builder_constraint(
 /// Requires, while `block` is enabled and `guard`, unless null, is 1, that `value`
 /// matches one of the items with a weight that is not 0, and weighs its values as
 /// `value dist { items }` does. Returns the number of the constraint. The guard,
-/// weights and bounds may depend on random variables; a call fails if two
-/// distributions share random variables.
+/// weights and bounds may depend on random variables.
 ///
 /// # Safety
 ///

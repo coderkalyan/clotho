@@ -27,14 +27,6 @@ pub enum SolveError {
     },
     /// No solution was found within the limit of work, and none was ruled out.
     LimitReached,
-    /// The call needs a distribution that this version does not draw: one that
-    /// shares random variables with another.
-    Unsupported {
-        /// The number of the part in the call, from 0.
-        part: usize,
-        /// The constraint of that part's model.
-        constraint: ConstraintId,
-    },
 }
 
 impl fmt::Display for SolveError {
@@ -49,12 +41,6 @@ impl fmt::Display for SolveError {
             SolveError::LimitReached => {
                 f.write_str("no solution was found within the limit of work")
             }
-            SolveError::Unsupported { part, constraint } => write!(
-                f,
-                "constraint {} of part {part} is a distribution that is not supported: it \
-                 shares random variables with another",
-                constraint.index()
-            ),
         }
     }
 }
@@ -209,33 +195,24 @@ fn check_part(number: usize, model: &Model, part: &Part) {
 
 /// The error of the joined model in the numbers of the parts.
 fn in_parts(error: SolveError, models: &[Model], parts: &[Part]) -> SolveError {
-    // Each part has its constraints in the joined model after those before it.
-    let find = |constraint: ConstraintId| {
-        let mut number = constraint.index();
-        for (part, each) in parts.iter().enumerate() {
-            let count = models[each.model.0].constraints().count();
-            if number < count {
-                return (part, ConstraintId(number));
-            }
-            number -= count;
-        }
-        unreachable!("the joined model has what the parts have")
-    };
     match error {
         SolveError::InvalidConstraint { constraint, .. } => {
-            let (part, constraint) = find(constraint);
-            SolveError::InvalidConstraint { part, constraint }
-        }
-        SolveError::Unsupported { constraint, .. } => {
-            let (part, constraint) = find(constraint);
-            SolveError::Unsupported { part, constraint }
+            // Each part has its constraints in the joined model after those before it.
+            let mut number = constraint.index();
+            for (part, each) in parts.iter().enumerate() {
+                let count = models[each.model.0].constraints().count();
+                if number < count {
+                    let constraint = ConstraintId(number);
+                    return SolveError::InvalidConstraint { part, constraint };
+                }
+                number -= count;
+            }
+            unreachable!("the joined model has what the parts have")
         }
         SolveError::LimitReached => error,
     }
 }
 
-/// Writes into `solution` a value for every variable of `model`. `false`: there is no
-/// solution. The part that an error names is 0.
 fn solve_model(
     model: &Model,
     request: Request,

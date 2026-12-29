@@ -15,6 +15,8 @@
 
 use std::collections::BTreeSet;
 
+use smallvec::SmallVec;
+
 use crate::budget::{Budget, SPLIT_LIMIT};
 use crate::evaluate::evaluate;
 use crate::model::{ConstraintId, DistItem, Distribution, Expr, Model, Node};
@@ -23,16 +25,24 @@ use crate::plan::weight::Weight;
 use crate::prepare::{Ready, Scratch};
 use crate::request::Value;
 
-/// A component with a distribution, narrowed, and nothing of it drawn.
-pub(crate) struct Pending {
+/// What weighs the value of an expression: for each item with a weight above 0, what
+/// says that the expression matches it, and what it weighs.
+pub(crate) struct Weighing {
     pub(crate) constraint: ConstraintId,
-    pub(crate) narrowed: Narrowed,
-    /// The random variables of the component, ascending.
-    pub(crate) variables: Vec<Expr>,
-    /// What [`weighted`] gives, unless that takes drawing `first`.
     pub(crate) items: Vec<(Expr, Weight)>,
-    /// What to draw before the distribution can weigh: set if its condition, a
-    /// weight or a bound depends on random variables.
+}
+
+/// Variables of a component that distributions are on, which constraints connect,
+/// narrowed, and nothing of them drawn.
+pub(crate) struct Pending {
+    pub(crate) narrowed: Narrowed,
+    /// The random variables, ascending.
+    pub(crate) variables: Vec<Expr>,
+    /// The distributions on them, in the order of their constraints. The items are
+    /// there unless it takes drawing `first` to have them.
+    pub(crate) dists: SmallVec<[Weighing; 1]>,
+    /// What to draw before the distributions can weigh: set if a condition, a weight
+    /// or a bound depends on random variables.
     pub(crate) first: Option<Box<First>>,
 }
 
@@ -60,37 +70,49 @@ pub(crate) struct First {
 }
 
 impl Pending {
-    /// The distribution of `constraint`, which weighs on `variables` in `narrowed`.
-    /// `None`: there is no solution.
+    /// The distributions of `constraints` on `variables` in `narrowed`. `None`: there
+    /// is no solution.
     pub(crate) fn new(
         model: &Model,
-        constraint: ConstraintId,
+        constraints: &[ConstraintId],
         narrowed: Narrowed,
         variables: Vec<Expr>,
         scratch: &mut Scratch,
     ) -> Option<Pending> {
-        let dist = model.dist(constraint).expect("a distribution");
-        let states = &scratch.states;
-        let mut pending = Pending {
-            constraint,
-            narrowed,
-            variables,
-            items: Vec::new(),
-            first: None,
+        let dists = || {
+            let each = constraints.iter().map(|&id| model.dist(id));
+            each.map(|dist| dist.expect("a distribution"))
         };
-        if dist.inputs().any(|e| states[e.index()] == Value::Random) {
-            let cone = random_below(model, dist.inputs(), states);
-            let mut splitting = Budget::new(SPLIT_LIMIT);
-            let (narrowed, variables) = (&pending.narrowed, &pending.variables);
-            let ready = Ready::of(model, narrowed, variables, &mut splitting, scratch)?;
-            pending.first = Some(Box::new(First { ready, cone }));
-        } else {
-            pending.items = weighted(model, dist, |expr| {
+        let states = &scratch.states;
+        let random = dists().flat_map(|dist| dist.inputs());
+        let drawn = { random }.any(|e| states[e.index()] == Value::Random);
+        let weighing = constraints.iter().zip(dists());
+        let weighing = weighing.map(|(&constraint, dist)| {
+            let known = |expr: Expr| {
                 let Value::Known(value) = states[expr.index()] else {
                     unreachable!("a state value, without an error")
                 };
                 value
-            });
+            };
+            let items = if drawn {
+                Vec::new()
+            } else {
+                weighted(model, dist, known)
+            };
+            Weighing { constraint, items }
+        });
+        let mut pending = Pending {
+            narrowed,
+            variables,
+            dists: weighing.collect(),
+            first: None,
+        };
+        if drawn {
+            let cone = random_below(model, dists().flat_map(|dist| dist.inputs()), states);
+            let mut splitting = Budget::new(SPLIT_LIMIT);
+            let (narrowed, variables) = (&pending.narrowed, &pending.variables);
+            let ready = Ready::of(model, narrowed, variables, &mut splitting, scratch)?;
+            pending.first = Some(Box::new(First { ready, cone }));
         }
         Some(pending)
     }
@@ -157,19 +179,22 @@ pub(crate) fn weighted(
     weighed.collect()
 }
 
-/// The variables that each of the distributions is drawn with, and the others, of
-/// the `variables` of their component: those that narrowing leaves connected to what
-/// a distribution reads. `Err`: the second of two distributions that share some.
+/// Distributions whose variables constraints connect, in the order of their
+/// constraints, with those variables.
+pub(crate) type Cluster = (SmallVec<[ConstraintId; 1]>, Vec<Expr>);
+
+/// The clusters of the distributions, and the other variables of the `variables` of
+/// their component. Connected is what narrowing leaves connected.
 pub(crate) fn separate(
     model: &Model,
     dists: &[(ConstraintId, &Distribution)],
     narrowed: &Narrowed,
     states: &[Value],
     variables: Vec<Expr>,
-) -> Result<(Vec<Vec<Expr>>, Vec<Expr>), ConstraintId> {
+) -> (Vec<Cluster>, Vec<Expr>) {
     match dists {
-        [] => return Ok((Vec::new(), variables)),
-        [_] => return Ok((vec![variables], Vec::new())),
+        [] => return (Vec::new(), variables),
+        &[(id, _)] => return (vec![(SmallVec::from_slice(&[id]), variables)], Vec::new()),
         _ => {}
     }
     let mut sets = DisjointSets::new(model.nodes().len());
@@ -190,24 +215,27 @@ pub(crate) fn separate(
         first.expect("a distribution that weighs reads a random variable")
     });
     let read: Vec<usize> = read.collect();
-    let mut roots = Vec::with_capacity(read.len());
+    let mut clusters: Vec<Cluster> = Vec::new();
+    let mut roots = Vec::new();
     for (&(id, _), first) in dists.iter().zip(read) {
         let root = sets.find(first);
-        if roots.contains(&root) {
-            return Err(id);
+        match roots.iter().position(|&each| each == root) {
+            Some(at) => clusters[at].0.push(id),
+            None => {
+                roots.push(root);
+                clusters.push((SmallVec::from_slice(&[id]), Vec::new()));
+            }
         }
-        roots.push(root);
     }
-    let mut own = vec![Vec::new(); dists.len()];
     let mut rest = Vec::new();
     for variable in variables {
         let root = sets.find(variable.index());
         match roots.iter().position(|&each| each == root) {
-            Some(at) => own[at].push(variable),
+            Some(at) => clusters[at].1.push(variable),
             None => rest.push(variable),
         }
     }
-    Ok((own, rest))
+    (clusters, rest)
 }
 
 /// The most combinations of values that [`refuted`] tries.

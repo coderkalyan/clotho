@@ -444,9 +444,9 @@ void distributions() {
     // 1/4, 1/4 and 1/4 for 1, 4 and 5; 1/16 for each of 8 to 11.
     CHECK(counts[1] > 60 && counts[4] > 60 && counts[5] > 60 && counts[8] < 60);
     CHECK(counts[1] + counts[4] + counts[5] + counts[8] + counts[9] + counts[10] + counts[11] == 400);
+    // The second is connected to the first by its weight.
     const std::array<std::uint8_t, 2> both{ 1, 1 };
-    const crv::SolveResult            refused = solver.solve(values, both, random);
-    CHECK(refused.status == Status::Unsupported && refused.constraint.index == 1);
+    CHECK(solver.solve(values, both, random).status == Status::Solved);
 
     Builder             wrong;
     const Expr          y = wrong.variable(4).expr;

@@ -693,9 +693,12 @@ impl ModelBuilder {
     ///
     /// The guard, weights and bounds may depend on random variables. A call then
     /// draws a solution of the constraints without weighing anything, and the
-    /// distribution weighs with the values that these have in it. No two
-    /// distributions of a call may share a random variable, directly or through
-    /// other constraints: such a call fails.
+    /// distribution weighs with the values that these have in it. Distributions
+    /// that share random variables, directly or through other constraints, weigh
+    /// together: every one has its weights if some way of drawing gives them all,
+    /// and else they are taken one after the other in the order of their
+    /// constraints. A call reaches its limit if their expressions have more than
+    /// 256 combinations of values with a solution.
     ///
     /// Panics if the builder does not have the block, there is no item or more than
     /// one default, the guard or a `matches` is not a Boolean, or two bounds differ

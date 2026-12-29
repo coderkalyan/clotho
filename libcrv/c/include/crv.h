@@ -38,11 +38,6 @@ enum crv_status
    * only be freed; crv_solver_error says what happened.
    */
   CRV_STATUS_INTERNAL_ERROR,
-  /**
-   * The call needs a distribution that this version does not draw; see
-   * crv_builder_dist.
-   */
-  CRV_STATUS_UNSUPPORTED,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -590,8 +585,7 @@ uint32_t crv_builder_constraint(struct crv_builder *builder,
  * Requires, while `block` is enabled and `guard`, unless null, is 1, that `value`
  * matches one of the items with a weight that is not 0, and weighs its values as
  * `value dist { items }` does. Returns the number of the constraint. The guard,
- * weights and bounds may depend on random variables; a call fails if two
- * distributions share random variables.
+ * weights and bounds may depend on random variables.
  *
  * # Safety
  *

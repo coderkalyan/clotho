@@ -21,6 +21,11 @@ impl Weight {
         mantissa: 1,
     };
 
+    /// The number as a floating point one, rounded.
+    pub(crate) fn value(self) -> f64 {
+        self.mantissa as f64 * f64::from(2u32).powi(self.exponent as i32)
+    }
+
     /// The product with `count`, which is above 0, rounded up.
     pub(crate) fn times(self, count: u128) -> Weight {
         self.and(round(count, 0))

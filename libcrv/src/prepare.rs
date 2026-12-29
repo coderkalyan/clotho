@@ -308,14 +308,10 @@ impl Ready {
                     if request.values[number] == Value::Random)
             })
             .collect();
-        let (own, rest) = match dist::separate(model, &dists, &narrowed, states, variables) {
-            Ok(separated) => separated,
-            Err(second) => return Prepared::Failed(Unsettled::Unsupported(second)),
-        };
-        let dists = dists
-            .iter()
-            .zip(own)
-            .map(|(&(id, _), own)| Pending::new(model, id, narrowed.clone(), own, scratch));
+        let (clusters, rest) = dist::separate(model, &dists, &narrowed, states, variables);
+        let dists = clusters
+            .into_iter()
+            .map(|(ids, own)| Pending::new(model, &ids, narrowed.clone(), own, scratch));
         let Some(dists) = dists.collect::<Option<Vec<Pending>>>() else {
             return Prepared::Unsatisfiable;
         };
