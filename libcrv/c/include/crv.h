@@ -38,11 +38,6 @@ enum crv_status
    * only be freed; crv_solver_error says what happened.
    */
   CRV_STATUS_INTERNAL_ERROR,
-  /**
-   * The call needs distributions that this version does not draw: ones that read
-   * each other; see crv_builder_dist.
-   */
-  CRV_STATUS_UNSUPPORTED,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -474,11 +469,13 @@ struct crv_result {
    */
   crv_status status;
   /**
-   * The number of the part with the invalid constraint, for that status.
+   * The number of the part with the invalid constraint for that status, and for
+   * LimitReached that of the distribution whose draw ran out of work, or
+   * UINT32_MAX if none did.
    */
   uint32_t part;
   /**
-   * The number of the invalid constraint in that part's model, for that status.
+   * The number of that constraint in the part's model, or UINT32_MAX.
    */
   uint32_t constraint;
   /**
@@ -812,7 +809,8 @@ const char *crv_solver_error(const struct crv_solver *solver);
 
 /**
  * Draws values that satisfy the enabled constraints of all parts together, all
- * solutions equally likely. The parts and their arrays are read before the first call
+ * solutions equally likely but for what a
+ * `dist` weighs. The parts and their arrays are read before the first call
  * of `next_random`, which returns 64 uniform random bits. It must not unwind or use
  * the solver.
  *
