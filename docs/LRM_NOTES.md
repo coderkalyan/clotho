@@ -2822,8 +2822,8 @@ Ruled by the LRM judges (Inferred).
 - An argument whose index is invalid makes the call return 0 and assign nothing: 18.12
   returns 1 only where every random variable is set, and a write to an invalid index does
   nothing (7.4.5). Not taken: the write is dropped and the call returns 1 where the
-  constraints hold. A new key of an associative array, and `q[$+1]`, are valid: a write
-  stores them. Not taken: the element does not exist at the call, so it fails. Clotho loses
+  constraints hold. A new key of an associative array, and `q[$+1]` up to a bounded queue's
+  limit (7.10.5), are valid: a write stores them. Not taken: the element does not exist at the call, so it fails. Clotho loses
   the write to `q[$+1]` (#164). Both apply to a call with a `with` block.
 - A repeated or overlapping argument, `(a, a)` or `(b, b[1])`, is one random variable: the
   arguments are the set of random variables (18.11). Against it, 10.11 bans a repeated alias.

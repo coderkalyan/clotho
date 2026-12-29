@@ -2180,10 +2180,15 @@ private:
         if (ref->own() == nullptr && shares_argument(e, [](const Lowerer::ScopeArgument& argument) {
                 return Lowerer::is_associative_element(*argument.expr);
             })) {
+            // Where two arguments may be parts of one variable, every name is looked up by
+            // address, its own too.
             refuse(E(222),
                    e,
-                   "a block of std::randomize() that reads the array of an associative array element argument other "
-                   "than as that element, by its own name, is not supported");
+                   scope()->by_address
+                     ? "a block of std::randomize() that reads the associative array of an element argument is not "
+                       "supported where two arguments may be parts of one variable"
+                     : "a block of std::randomize() that reads the array of an associative array element argument "
+                       "other than as that element, by its own name, is not supported");
         }
         check_indexes(v, ref->selects);
         return true;

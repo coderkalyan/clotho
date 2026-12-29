@@ -357,7 +357,8 @@ milestones its shapes fall in:
     sizes of handle arrays or sizes that wait for each other, `randc`, `static` or over-64-bit
     variables, and reads of a `rand` variable through a handle.
   - [ ] **Inline constraints of `std::randomize`** — a `with` block on a call with a class
-    handle argument, and `size()` of an array argument in a block.
+    handle argument, `size()` of an array argument in a block, and an argument selected by a
+    computed associative array key.
   - [ ] **`rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or
     queue** (`int d[][4]`, `int d[2][]`) — not accepted as random variables.
   - [ ] **`rand real`** — a real-typed random variable.

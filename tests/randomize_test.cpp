@@ -419,6 +419,7 @@ TEST_CASE("std::randomize with a block and an invalid argument index") {
     const test::DesignRun run = test::run_design_captured(R"(
         module m;
             int a[4], d[] = new[2], q[$], aa[int], k = 9, w = 7;
+            int full[$:1] = '{1, 2};
             integer x = 'x;
             bit ok;
             initial begin
@@ -426,11 +427,13 @@ TEST_CASE("std::randomize with a block and an invalid argument index") {
                 ok = std::randomize(a[x]) with { w == 7; }; $display("%0d", ok);
                 ok = std::randomize(d[2]) with { w == 7; }; $display("%0d", ok);
                 ok = std::randomize(q[1]) with { w == 7; }; $display("%0d", ok);
+                ok = std::randomize(full[2]) with { w == 7; }; $display("%0d", ok); // no room to append
+                ok = std::randomize(full[1]) with { full[1] == 4; }; $display("%0d %0d", ok, full[1]);
                 ok = std::randomize(aa[3]) with { aa[3] == 5; }; $display("%0d %0d %0d", ok, aa.size(), aa[3]);
             end
         endmodule
     )");
-    CHECK(run.out == "0 7\n0\n0\n0\n1 1 5\n");
+    CHECK(run.out == "0 7\n0\n0\n0\n0\n1 4\n1 1 5\n");
     CHECK_MESSAGE(run.err.find("the index of an argument is invalid") != std::string::npos, run.err);
 }
 
@@ -1438,14 +1441,18 @@ endmodule
     has(scope("randomize(d) with { $size(d) == 3; }"), "size() of an array argument");
     has(scope("randomize(v[3]) with { v > 4; }"), "with a part of a packed value as argument");
     const auto block = [](std::string_view body) {
-        return reject(fmt::format("module m;\n  int a[2], b[2], aa[int]; int k; struct {{ int f; int g; }} s, t;\n"
-                                  "  initial void'(std::{});\nendmodule\n",
-                                  body));
+        return reject(fmt::format(
+          "module m;\n  int a[2], b[2], aa[int], n[int][2]; int k; struct {{ int f; int g; }} s, t, r[int];\n"
+          "  initial void'(std::{});\nendmodule\n",
+          body));
     };
     has(block("randomize(s.f) with { s == t; }"), "reads a whole array or struct that may hold an argument");
     has(block("randomize(a[1]) with { a == b; }"), "reads a whole array or struct that may hold an argument");
     has(block("randomize(aa[1]) with { aa[k] == 0; }"), "other than as that element, by its own name");
     has(block("randomize(aa[k]) with { aa[k] == 0; }"), "whose key is not an integer constant");
+    has(block("randomize(n[k][1]) with { k == 0; }"), "whose key is not an integer constant");
+    has(block("randomize(r[k].f) with { k == 0; }"), "whose key is not an integer constant");
+    has(block("randomize(aa[1], aa[2]) with { aa[1] == 1; }"), "where two arguments may be parts of one variable");
 }
 
 // LRM 18.6.1 and 18.6.3: a randomize() call assigns the variables, also when a

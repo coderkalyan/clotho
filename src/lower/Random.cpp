@@ -3369,6 +3369,10 @@ ir::Index Lowerer::emit_writable(ir::Place place, hir::Builder& b, ir::SourceLoc
                                         : b.convert(b.container_size(b.base_of(at), l), u64, false, l);
             if (array.kind == ir::Type::Kind::Queue) {
                 bound = b.binary(hir::Inst::Tag::Add, bound, word(1), l); // q[$+1] appends
+                if (array.left != 0) {                                    // up to N+1 elements of [$:N]
+                    const ir::Index most = word(static_cast<uint64_t>(array.left) + 1);
+                    bound                = b.select(b.binary(hir::Inst::Tag::ULt, bound, most, l), bound, most, l);
+                }
             }
             const ir::Index offset = b.binary(hir::Inst::Tag::Sub,
                                               b.convert(index, wide, true, l),
@@ -3622,11 +3626,20 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
               "inline constraints on std::randomize() with a part of a packed value as argument are not supported");
         }
         // TODO: inline constraints of std::randomize (LRM 18.12.1): a key computed in the
-        // call names no one element of an associative array.
+        // call names no one element of an associative array, nor anything below one.
         const auto computed_key = [&](const auto& value) {
-            const auto* select = value.first->template as_if<slang::ast::ElementSelectExpression>();
-            return select != nullptr && select->value().type->isAssociativeArray() &&
-                   !try_const_int(select->selector());
+            for (const Expression* at = value.first;;) {
+                if (const auto* member = at->template as_if<slang::ast::MemberAccessExpression>()) {
+                    at = &member->value();
+                } else if (const auto* select = at->template as_if<slang::ast::ElementSelectExpression>()) {
+                    if (select->value().type->isAssociativeArray() && !try_const_int(select->selector())) {
+                        return true;
+                    }
+                    at = &select->value();
+                } else {
+                    return false;
+                }
+            }
         };
         if (std::ranges::any_of(values, computed_key)) {
             unsupported(E(222),
