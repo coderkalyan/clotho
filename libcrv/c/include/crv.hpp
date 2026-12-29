@@ -89,6 +89,9 @@ inline Part part(ModelId model, std::span<const Value> values,
           enabled.size(), links.data(),   links.size()};
 }
 
+// A constraint of a part of a call.
+using ConstraintRef = crv_constraint_ref;
+
 struct SolveResult {
   Status status;
   // The part with the invalid constraint, for that status.
@@ -98,6 +101,9 @@ struct SolveResult {
   // If solved, one value per variable of each part, those of the first part first,
   // valid until the next call on the solver.
   std::span<const std::uint64_t> values;
+  // If solved, the soft constraints that the call left out (18.5.13), by part and number;
+  // valid until the next call on the solver.
+  std::span<const ConstraintRef> left_out;
 };
 
 // The bytes of a model, or why the builder cannot be used.
@@ -310,7 +316,11 @@ public:
     if (result.values != nullptr) {
       solution = {result.values, result.value_count};
     }
-    return {detail::status(result.status), result.part, {result.constraint}, solution};
+    std::span<const ConstraintRef> left_out;
+    if (result.left_out != nullptr) {
+      left_out = {result.left_out, result.left_out_count};
+    }
+    return {detail::status(result.status), result.part, {result.constraint}, solution, left_out};
   }
 
   // Why the solver cannot be used, or null if it can.

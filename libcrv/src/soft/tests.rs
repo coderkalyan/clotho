@@ -2,7 +2,7 @@
 
 use crate::model::{DistItem, Expr, Model, ModelBuilder};
 use crate::random::SplitMix64;
-use crate::reference::{One, assert_distribution, require, weighted};
+use crate::reference::{One, assert_distribution, require, soft_left_out, weighted};
 use crate::request::{Link, Part, Request, Value};
 use crate::solver::{SolveError, Solver};
 use crate::width::Width;
@@ -892,4 +892,84 @@ fn products_under_distributions_and_soft_constraints() {
         assert_distribution(&format!("product {seed}"), model, &values, &expected, draws);
     }
     assert!(unsolvable < 100, "{unsolvable} without a solution");
+}
+
+/// Each call says which soft constraints it left out, as the reference finds them.
+#[test]
+fn random_problems_leave_out_what_the_reference_does() {
+    let mut some = 0;
+    for seed in 0..400 {
+        let (model, values) = if seed % 2 == 0 {
+            random_problem(seed)
+        } else {
+            product_problem(seed)
+        };
+        let enabled = vec![true; model.blocks()];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let mut solver = One::new(model.clone());
+        let mut random = SplitMix64(seed);
+        for _ in 0..4 {
+            let solved = solver.solve(request, &mut random).expect("no limit");
+            let Some(solution) = solved.map(<[u64]>::to_vec) else {
+                assert_eq!(solver.left_out(), [], "problem {seed}");
+                break;
+            };
+            let expected = soft_left_out(&model, request, &solution);
+            some += u32::from(!expected.is_empty());
+            assert_eq!(solver.left_out(), expected, "problem {seed}: {solution:?}");
+        }
+    }
+    assert!(some > 200, "{some} calls left anything out");
+}
+
+/// What a call of several parts left out is numbered by part, and a disabled block has
+/// nothing in the list.
+#[test]
+fn what_is_left_out_is_numbered_by_part() {
+    let mut solver = Solver::new();
+    let part = |value: u64| {
+        let mut m = ModelBuilder::new();
+        let [x, s] = [(); 2].map(|()| m.variable(width(8)).expr());
+        let one = is(&mut m, x, value);
+        soft(&mut m, one);
+        // False on the state value.
+        let state = is(&mut m, s, 5);
+        soft(&mut m, state);
+        m.finish()
+    };
+    let ids = [solver.add(part(1)), solver.add(part(2))];
+    let links = [Link {
+        variable: 0,
+        part: 0,
+        other: 0,
+    }];
+    let values = [Value::Random, Value::Known(0)];
+    for (enabled, expected) in [
+        ([true, true], vec![(0, 0), (0, 1), (1, 1)]),
+        ([true, false], vec![(0, 0), (1, 1)]),
+    ] {
+        let parts = [
+            Part {
+                model: ids[0],
+                values: &values,
+                enabled: &enabled,
+                links: &[],
+            },
+            Part {
+                model: ids[1],
+                values: &values,
+                enabled: &[true, true],
+                links: &links,
+            },
+        ];
+        let solved = solver.solve(&parts, &mut SplitMix64(1));
+        assert_eq!(solved.expect("no limit").expect("a solution")[0], 2);
+        let left_out: Vec<(usize, usize)> = (solver.left_out().iter())
+            .map(|&(part, constraint)| (part, constraint.index()))
+            .collect();
+        assert_eq!(left_out, expected, "{enabled:?}");
+    }
 }

@@ -251,6 +251,8 @@ pub(crate) struct Ready {
     /// The distributions of the component, each on variables of its own, which the
     /// values and groups leave out.
     pub(crate) dists: Vec<Pending>,
+    /// The soft constraints of the component that the call leaves out.
+    pub(crate) left_out: Vec<ConstraintId>,
 }
 
 /// How a group is drawn.
@@ -345,6 +347,7 @@ impl Ready {
             Some(mut ready) => {
                 ready.work = work.used();
                 ready.dists = dists;
+                ready.left_out = open.left_out;
                 Prepared::Ready(Box::new(ready))
             }
             None => Prepared::Unsatisfiable,
@@ -385,6 +388,7 @@ impl Ready {
             decided,
             groups: plans.collect::<Option<_>>()?,
             dists: Vec::new(),
+            left_out: Vec::new(),
         })
     }
 }

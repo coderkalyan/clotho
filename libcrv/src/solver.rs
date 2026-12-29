@@ -73,6 +73,10 @@ pub struct Solver {
     /// What [`solve`](Self::solve) returns, kept to reuse its allocation, as are the
     /// following.
     solution: Vec<u64>,
+    /// What [`left_out`](Self::left_out) returns.
+    left_out: Vec<(usize, ConstraintId)>,
+    /// The same in the numbers of the model that is solved.
+    joint_left_out: Vec<ConstraintId>,
     /// The values and flags of a joined model, and its solution.
     values: Vec<Value>,
     enabled: Vec<bool>,
@@ -102,6 +106,17 @@ impl Solver {
         (number < self.models.len()).then_some(ModelId(number))
     }
 
+    /// The soft constraints that the last call of [`solve`](Self::solve) left out, if
+    /// it returned a solution, else none: each as the number of its part and its
+    /// number in that part's model, in that order. These are the ones that the call
+    /// treats as replaced by 1 (18.5.13): those that cannot be kept, those that are
+    /// false on state values, and those that a `disable soft` covers, with a random
+    /// condition where the solution has it 1. One of a disabled block is not among
+    /// them.
+    pub fn left_out(&self) -> &[(usize, ConstraintId)] {
+        &self.left_out
+    }
+
     /// Values for every variable of the parts that satisfy the enabled constraints of
     /// all of them, all solutions equally likely (18.5.9); `None` if there is no
     /// solution. Of the soft constraints, those that are kept count (18.5.13).
@@ -126,6 +141,7 @@ impl Solver {
         for (number, part) in parts.iter().enumerate() {
             check_part(number, &self.models[part.model.0], part);
         }
+        self.left_out.clear();
         // One part without links is its model as it is.
         if let [part] = parts
             && part.links.is_empty()
@@ -140,8 +156,12 @@ impl Solver {
                 request,
                 random,
                 &mut self.scratch,
-                &mut self.solution,
+                (&mut self.solution, &mut self.joint_left_out),
             )?;
+            if found {
+                let left_out = self.joint_left_out.iter().map(|&id| (0, id));
+                self.left_out.extend(left_out);
+            }
             return Ok(found.then_some(self.solution.as_slice()));
         }
         let models = &self.models;
@@ -156,13 +176,16 @@ impl Solver {
             request,
             random,
             &mut self.scratch,
-            &mut self.joint,
+            (&mut self.joint, &mut self.joint_left_out),
         )
         .map_err(|error| in_parts(error, models, parts))?;
         self.solution.clear();
         if found {
             let joint = joined.variables.iter().map(|&number| self.joint[number]);
             self.solution.extend(joint);
+            let left_out = self.joint_left_out.iter();
+            self.left_out
+                .extend(left_out.map(|&id| in_part(id, models, parts)));
         }
         Ok(found.then_some(self.solution.as_slice()))
     }
@@ -210,20 +233,23 @@ fn check_part(number: usize, model: &Model, part: &Part) {
     }
 }
 
+/// The part of a constraint of the joined model, and its number there.
+fn in_part(constraint: ConstraintId, models: &[Model], parts: &[Part]) -> (usize, ConstraintId) {
+    // Each part has its constraints in the joined model after those before it.
+    let mut number = constraint.index();
+    for (part, each) in parts.iter().enumerate() {
+        let count = models[each.model.0].constraints().count();
+        if number < count {
+            return (part, ConstraintId(number));
+        }
+        number -= count;
+    }
+    unreachable!("the joined model has what the parts have")
+}
+
 /// The error of the joined model in the numbers of the parts.
 fn in_parts(error: SolveError, models: &[Model], parts: &[Part]) -> SolveError {
-    // Each part has its constraints in the joined model after those before it.
-    let find = |constraint: ConstraintId| {
-        let mut number = constraint.index();
-        for (part, each) in parts.iter().enumerate() {
-            let count = models[each.model.0].constraints().count();
-            if number < count {
-                return (part, ConstraintId(number));
-            }
-            number -= count;
-        }
-        unreachable!("the joined model has what the parts have")
-    };
+    let find = |constraint| in_part(constraint, models, parts);
     match error {
         SolveError::InvalidConstraint { constraint, .. } => {
             let (part, constraint) = find(constraint);
@@ -242,15 +268,37 @@ fn solve_model(
     request: Request,
     random: &mut impl RandomSource,
     scratch: &mut Scratch,
-    solution: &mut Vec<u64>,
+    (solution, left_out): (&mut Vec<u64>, &mut Vec<ConstraintId>),
 ) -> Result<bool, SolveError> {
     let disabled = Disabled::new(model, request, &mut scratch.states);
+    let original = model;
     let model = disabled.relaxed.as_deref().unwrap_or(model);
     let layout = Layout::new(model, request, &disabled.out);
     let prepared: Vec<Prepared> = (layout.components.iter())
         .map(|component| prepare(model, request, component, scratch))
         .collect();
-    draw(model, &prepared, request, random, scratch, solution)
+    if !draw(model, &prepared, request, random, scratch, solution)? {
+        return Ok(false);
+    }
+    left_out.clear();
+    let covered = original.constraints().map(|(id, _)| id);
+    let covered =
+        covered.filter(|&id| disabled.out.get(id.index()) == Some(&true) && original.is_soft(id));
+    left_out.extend(covered);
+    for prepared in &prepared {
+        if let Prepared::Ready(ready) = prepared {
+            left_out.extend(&ready.left_out);
+        }
+    }
+    if !disabled.lifted.is_empty() {
+        let results = original.results(solution);
+        let lifted = disabled.lifted.iter();
+        let off = lifted.filter(|&&(_, condition)| results[condition.index()] == Some(1));
+        left_out.extend(off.map(|&(id, _)| id));
+    }
+    left_out.sort_unstable_by_key(|id| id.index());
+    left_out.dedup();
+    Ok(true)
 }
 
 /// Writes a solution of a prepared call into `solution`. `false`: there is no

@@ -36,6 +36,9 @@ pub(crate) struct Disabled {
     /// The model in which the soft constraints that a random condition covers hold
     /// where it is 1, if there are any.
     pub(crate) relaxed: Option<Box<Model>>,
+    /// The soft constraints that `relaxed` has so, each with a condition: a solution
+    /// in which that is 1 leaves the constraint out.
+    pub(crate) lifted: Vec<(ConstraintId, Expr)>,
 }
 
 impl Disabled {
@@ -84,7 +87,11 @@ impl Disabled {
         }
         lifted.retain(|&(id, _)| enabled(id) && !out[id.index()]);
         let relaxed = (!lifted.is_empty()).then(|| Box::new(model.relaxed(&lifted)));
-        Disabled { out, relaxed }
+        Disabled {
+            out,
+            relaxed,
+            lifted,
+        }
     }
 }
 
@@ -113,7 +120,7 @@ pub(crate) fn prepare(
     // the call draws.
     let all = selection.test(&candidates);
     match all {
-        Test::Holds(ready) => return Prepared::Ready(ready),
+        Test::Holds(ready) => return selection.finish(ready, &candidates),
         // An error of the call. No set of the soft constraints has one that all of
         // them together do not have.
         Test::Refused(error) => return Prepared::Failed(error),
@@ -126,7 +133,11 @@ pub(crate) fn prepare(
         Test::Undecided => return Prepared::OutOfWork,
     }
     match selection.halve(&candidates, all) {
-        Some(()) => Prepared::Ready(selection.ready.expect("set with the hard ones alone")),
+        Some(()) => {
+            let ready = selection.ready.take();
+            let ready = ready.expect("set with the hard ones alone");
+            selection.finish(ready, &selection.kept)
+        }
         None => Prepared::OutOfWork,
     }
 }
@@ -158,6 +169,18 @@ struct Selection<'a> {
 }
 
 impl Selection<'_> {
+    /// The component as `ready` has it, prepared with the soft constraints `taken`,
+    /// and with what the call leaves out of it: what settling did and the others.
+    fn finish(&self, mut ready: Box<Ready>, taken: &[(ConstraintId, Expr)]) -> Prepared {
+        let mut taken: Vec<usize> = taken.iter().map(|&(id, _)| id.index()).collect();
+        taken.sort_unstable();
+        let soft = self.open.soft.iter().map(|&(id, _)| id);
+        let others = soft.filter(|id| taken.binary_search(&id.index()).is_err());
+        ready.left_out.clone_from(&self.open.left_out);
+        ready.left_out.extend(others);
+        Prepared::Ready(ready)
+    }
+
     /// Takes of `candidates`, in descending priority, each that holds with what is
     /// taken before it. Those that hold together take one test. `None`: whether one
     /// holds is not decided.
@@ -197,6 +220,7 @@ impl Selection<'_> {
         let open = Open {
             constraints,
             soft: Vec::new(),
+            left_out: Vec::new(),
             dists: dists.filter(|&id| !left_out(id)).collect(),
         };
         let prepared = Ready::narrow(self.model, self.request, self.component, open, self.scratch);

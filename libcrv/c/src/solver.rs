@@ -90,6 +90,16 @@ pub enum CrvStatus {
     Unsupported,
 }
 
+/// A constraint of a part of a call.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CrvConstraintRef {
+    /// The number of the part, from 0.
+    pub part: u32,
+    /// The number of the constraint in that part's model.
+    pub constraint: u32,
+}
+
 /// The result of crv_solver_solve.
 #[repr(C)]
 pub struct CrvResult {
@@ -106,6 +116,13 @@ pub struct CrvResult {
     pub values: *const u64,
     /// The number of elements of `values`.
     pub value_count: usize,
+    /// If solved, the soft constraints that the call left out (18.5.13), by part and
+    /// number: those that cannot be kept, that are false on known values, and that a
+    /// `disable soft` covers, under a random condition where the values have it 1.
+    /// Valid until the next call on the solver; null if there are none.
+    pub left_out: *const CrvConstraintRef,
+    /// The number of elements of `left_out`.
+    pub left_out_count: usize,
 }
 
 impl CrvResult {
@@ -117,6 +134,8 @@ impl CrvResult {
             constraint: 0,
             values: ptr::null(),
             value_count: 0,
+            left_out: ptr::null(),
+            left_out_count: 0,
         }
     }
 }
@@ -131,6 +150,8 @@ pub struct CrvSolver {
     links: Vec<Link>,
     /// The model and the number of values, flags and links of each part.
     shapes: Vec<Shape>,
+    /// What [`CrvResult::left_out`] points to.
+    left_out: Vec<CrvConstraintRef>,
     /// The message of a panic, after which the solver is not used.
     panic: Option<CString>,
 }
@@ -158,6 +179,7 @@ pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
         enabled: Vec::new(),
         links: Vec::new(),
         shapes: Vec::new(),
+        left_out: Vec::new(),
         panic: None,
     })
 }
@@ -305,7 +327,20 @@ impl CrvSolver {
             &self.enabled,
             &self.links,
         );
-        CrvResult::from(self.solver.solve(&parts, random))
+        let mut result = CrvResult::from(self.solver.solve(&parts, random));
+        self.left_out.clear();
+        // As the part and constraint of an error are, these fit.
+        let left_out = self.solver.left_out().iter();
+        self.left_out
+            .extend(left_out.map(|&(part, constraint)| CrvConstraintRef {
+                part: part as u32,
+                constraint: constraint.index() as u32,
+            }));
+        if !self.left_out.is_empty() {
+            result.left_out = self.left_out.as_ptr();
+            result.left_out_count = self.left_out.len();
+        }
+        result
     }
 }
 

@@ -60,6 +60,9 @@ pub(crate) struct Open {
     /// The distributions that weigh values of random variables, those of soft
     /// constraints included.
     pub(crate) dists: Vec<ConstraintId>,
+    /// The enabled soft constraints that are false whatever the random variables are,
+    /// and so left out.
+    pub(crate) left_out: Vec<ConstraintId>,
 }
 
 /// The expressions and constraints of a part of a model.
@@ -86,6 +89,7 @@ pub(crate) fn settle_within(
     evaluate_states(model, variables, expressions, values);
     let mut constraints = Vec::new();
     let mut soft = Vec::new();
+    let mut left_out = Vec::new();
     let mut is_false = false;
     let mut dists = Vec::new();
     for &(id, expr) in within.constraints {
@@ -99,7 +103,8 @@ pub(crate) fn settle_within(
         match values[expr.index()] {
             Value::Error => return Err(Unsettled::Constraint(id)),
             // A soft constraint that no choice can make hold is left out (18.5.13).
-            Value::Known(0) => is_false |= !model.is_soft(id),
+            Value::Known(0) if model.is_soft(id) => left_out.push(id),
+            Value::Known(0) => is_false = true,
             Value::Known(_) => {}
             Value::Random if model.is_soft(id) => soft.push((id, expr)),
             Value::Random => constraints.push(expr),
@@ -110,6 +115,7 @@ pub(crate) fn settle_within(
         constraints,
         soft,
         dists,
+        left_out,
     }))
 }
 

@@ -495,7 +495,11 @@ void soft_constraints() {
     const std::array<std::uint8_t, 3> all{ 1, 1, 1 };
     const std::array<std::uint8_t, 3> without_last{ 1, 1, 0 };
     // The last has priority and leaves the others out.
-    CHECK(solver.solve(values, all, random).values[0] == 9);
+    const crv::SolveResult nine = solver.solve(values, all, random);
+    CHECK(nine.values[0] == 9);
+    CHECK(nine.left_out.size() == 2);
+    CHECK(nine.left_out[0].part == 0 && nine.left_out[0].constraint == 0);
+    CHECK(nine.left_out[1].constraint == 1);
     CHECK(solver.solve(values, without_last, random).values[0] == 2);
 }
 

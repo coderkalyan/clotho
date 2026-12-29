@@ -326,9 +326,21 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
             .all(|&(id, expr)| model.is_soft(id) || results[expr.index()] == Some(1))
     };
     let mut solutions: Vec<Vec<u64>> = combinations(model, request.values).filter(holds).collect();
-    // From the highest priority down, each soft constraint is kept if one of the
-    // solutions left has it (18.5.13.1), where a `disable soft` over it has a
-    // condition that is 1 as well (18.5.13.2).
+    keep_soft(model, request, &in_force, &mut solutions);
+    Answer::Solutions(solutions)
+}
+
+/// From the highest priority down, keeps each soft constraint of `in_force` that one
+/// of the `solutions` left has (18.5.13.1), where a `disable soft` over it has a
+/// condition that is 1 as well (18.5.13.2), and leaves only those. Returns the soft
+/// constraints that none has.
+fn keep_soft(
+    model: &Model,
+    request: Request,
+    in_force: &[(ConstraintId, Expr)],
+    solutions: &mut Vec<Vec<u64>>,
+) -> Vec<ConstraintId> {
+    let mut dropped = Vec::new();
     for &(id, expr) in in_force.iter().rev() {
         if !model.is_soft(id) {
             continue;
@@ -340,11 +352,53 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
                 || lifts.iter().any(|lift| results[lift.index()] == Some(1))
         };
         let with: Vec<Vec<u64>> = solutions.iter().filter(has).cloned().collect();
-        if !with.is_empty() {
-            solutions = with;
+        if with.is_empty() {
+            dropped.push(id);
+        } else {
+            *solutions = with;
         }
     }
-    Answer::Solutions(solutions)
+    dropped
+}
+
+/// The soft constraints that a call leaves out whose solution is `solution`, in the
+/// order they were made: those that cannot be kept, those that a `disable soft`
+/// covers, and under a random condition of one those where the solution has it 1.
+pub(crate) fn soft_left_out(
+    model: &Model,
+    request: Request,
+    solution: &[u64],
+) -> Vec<ConstraintId> {
+    let in_force: Vec<(ConstraintId, Expr)> = model
+        .constraints()
+        .filter(|&(id, _)| request.enabled[model.block(id).index()])
+        .collect();
+    let (covered, in_force): (Vec<_>, Vec<_>) = in_force
+        .into_iter()
+        .partition(|&(id, _)| left_out(model, request, id));
+    let holds = |combination: &Vec<u64>| {
+        let results = evaluate_all(model, combination);
+        in_force
+            .iter()
+            .all(|&(id, expr)| model.is_soft(id) || results[expr.index()] == Some(1))
+    };
+    let mut solutions: Vec<Vec<u64>> = combinations(model, request.values).filter(holds).collect();
+    let mut out = keep_soft(model, request, &in_force, &mut solutions);
+    let results = evaluate_all(model, solution);
+    out.extend(in_force.iter().map(|&(id, _)| id).filter(|&id| {
+        lifting(model, request, id)
+            .iter()
+            .any(|lift| results[lift.index()] == Some(1))
+    }));
+    out.extend(
+        covered
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|&id| model.is_soft(id)),
+    );
+    out.sort_unstable_by_key(|id| id.index());
+    out.dedup();
+    out
 }
 
 /// The probability of each solution of a call, by enumeration (18.5.3). The
@@ -772,6 +826,12 @@ impl One {
             links: &[],
         };
         self.solver.solve(&[part], random)
+    }
+
+    /// [`Solver::left_out`], all of the one part.
+    pub(crate) fn left_out(&self) -> Vec<ConstraintId> {
+        let left_out = self.solver.left_out().iter();
+        left_out.map(|&(_, constraint)| constraint).collect()
     }
 }
 

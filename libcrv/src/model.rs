@@ -519,16 +519,23 @@ impl Model {
             let fits = value <= self.width(expr).max_value();
             assert!(fits, "value {value} of variable {number} does not fit");
         }
+        let results = self.results(values);
+        self.constraints
+            .iter()
+            .filter(|constraint| !matches!(constraint.kind, Kind::Soft { .. }))
+            .all(|constraint| results[constraint.expr.index()] == Some(1))
+    }
+
+    /// The value of each expression for these values of the variables, given in the
+    /// order they were made, `None` where it is undefined.
+    pub(crate) fn results(&self, values: &[u64]) -> Vec<Option<u64>> {
         let mut results: Vec<Option<u64>> = Vec::with_capacity(self.nodes.len());
         for (node, width) in &self.nodes {
             let operand = |expr: Expr| (self.width(expr), results[expr.index()]);
             let result = evaluate(node, *width, values, operand);
             results.push(result);
         }
-        self.constraints
-            .iter()
-            .filter(|constraint| !matches!(constraint.kind, Kind::Soft { .. }))
-            .all(|constraint| results[constraint.expr.index()] == Some(1))
+        results
     }
 }
 

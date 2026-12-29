@@ -466,6 +466,20 @@ struct crv_part {
 };
 
 /**
+ * A constraint of a part of a call.
+ */
+struct crv_constraint_ref {
+  /**
+   * The number of the part, from 0.
+   */
+  uint32_t part;
+  /**
+   * The number of the constraint in that part's model.
+   */
+  uint32_t constraint;
+};
+
+/**
  * The result of crv_solver_solve.
  */
 struct crv_result {
@@ -492,6 +506,17 @@ struct crv_result {
    * The number of elements of `values`.
    */
   size_t value_count;
+  /**
+   * If solved, the soft constraints that the call left out (18.5.13), by part and
+   * number: those that cannot be kept, that are false on known values, and that a
+   * `disable soft` covers, under a random condition where the values have it 1.
+   * Valid until the next call on the solver; null if there are none.
+   */
+  const struct crv_constraint_ref *left_out;
+  /**
+   * The number of elements of `left_out`.
+   */
+  size_t left_out_count;
 };
 
 #ifdef __cplusplus
