@@ -38,7 +38,7 @@ use std::rc::Rc;
 
 use smallvec::SmallVec;
 
-use super::weight::{Weight, product, round};
+use super::weight::{Branch, Weight, branches, draw, product};
 use super::{Plan, number};
 use crate::budget::{Budget, SPLIT_LIMIT};
 use crate::model::{Expr, Model};
@@ -73,15 +73,6 @@ pub(crate) enum Outcome {
     Split(Split),
     /// Proved: the group has no solution.
     NoSolution,
-}
-
-/// A child of an or node with a weight above 0.
-#[derive(Clone, Copy, Debug)]
-struct Branch {
-    node: usize,
-    /// The sum of the units of this child and those before it, of which the child has
-    /// its weight divided by the largest exponent among the children, rounded up.
-    end: u128,
 }
 
 enum Kind {
@@ -221,14 +212,9 @@ impl Split {
                     }
                     plan.write(model, buffer, solution);
                 }
-                Kind::Or { branches, .. } => {
-                    // A child without solutions has no branch, and a root without
-                    // any is not tried.
-                    let last = branches.last().expect("a node with a solution");
-                    let unit = choose.below_wide(last.end);
-                    let branch = branches[branches.partition_point(|branch| branch.end <= unit)];
-                    pending.push(branch.node);
-                }
+                // A child without solutions has no branch, and a root without any
+                // is not tried.
+                Kind::Or { branches } => pending.push(draw(branches, choose)),
                 Kind::And { fixed, children } => {
                     for &(number, value) in fixed {
                         solution[number] = value;
@@ -286,28 +272,12 @@ impl<'a> Splitter<'a> {
             Kind::And { children, .. } => {
                 product(children.iter().map(|&child| parts[child].weight))
             }
-            Kind::Or { branches } => {
-                let live = |&child: &usize| parts[child].weight != Weight::default();
-                let live = branches.iter().map(|branch| branch.node).filter(live);
-                let exponents = live.clone().map(|child| parts[child].weight.exponent);
-                let top = exponents.max().unwrap_or(0);
-                let mut end = 0;
-                for node in live {
-                    let Weight { exponent, mantissa } = parts[node].weight;
-                    let shift = top - exponent;
-                    let units = if shift < 64 {
-                        (mantissa >> shift) + u64::from(mantissa & ((1 << shift) - 1) != 0)
-                    } else {
-                        1
-                    };
-                    end += u128::from(units);
-                    new_branches.push(Branch { node, end });
-                }
-                if end == 0 {
-                    Weight::default()
-                } else {
-                    round(end, top)
-                }
+            Kind::Or { branches: children } => {
+                let children = children.iter().map(|child| child.node);
+                let total;
+                (new_branches, total) =
+                    branches(children.map(|child| (child, parts[child].weight)));
+                total
             }
         };
         let part = &mut self.split.parts[at];
