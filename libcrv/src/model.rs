@@ -7,7 +7,9 @@ use std::collections::hash_map::Entry;
 use std::ops::RangeInclusive;
 
 use crate::evaluate::evaluate;
+use crate::request::{Request, Value};
 use crate::set::Range;
+use crate::soft::Disabled;
 use crate::width::Width;
 
 /// An expression of the [`ModelBuilder`] that returned it, and of the [`Model`] that
@@ -504,7 +506,8 @@ impl Model {
         self.blocks
     }
 
-    /// Whether every constraint that is not soft holds, that is, is defined and 1, for
+    /// Whether every constraint that is not soft holds, that is, is defined and 1,
+    /// and every soft one that no `disable soft` leaves out is defined (18.3), for
     /// these values of the variables, given in the order they were made.
     ///
     /// This is the answer of a call in which no variable is random, such as
@@ -520,10 +523,21 @@ impl Model {
             assert!(fits, "value {value} of variable {number} does not fit");
         }
         let results = self.results(values);
-        self.constraints
-            .iter()
-            .filter(|constraint| !matches!(constraint.kind, Kind::Soft { .. }))
-            .all(|constraint| results[constraint.expr.index()] == Some(1))
+        let known: Vec<Value> = values.iter().map(|&value| Value::Known(value)).collect();
+        let request = Request {
+            values: &known,
+            enabled: &vec![true; self.blocks],
+        };
+        let disabled = Disabled::new(self, request, &mut Vec::new());
+        let mut constraints = self.constraints.iter().enumerate();
+        constraints.all(|(number, constraint)| {
+            let result = results[constraint.expr.index()];
+            if matches!(constraint.kind, Kind::Soft { .. }) {
+                result.is_some() || disabled.out.get(number) == Some(&true)
+            } else {
+                result == Some(1)
+            }
+        })
     }
 
     /// The value of each expression for these values of the variables, given in the
