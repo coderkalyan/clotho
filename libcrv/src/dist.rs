@@ -261,21 +261,26 @@ pub(crate) fn stages(
             cone,
         });
     }
-    let exact = stages_are_exact(model, &dists, &stages, &hard, &read, &written);
+    // With the value of an input fixed, the variables that it reads are no longer
+    // independent of each other.
+    let inputs = dists.iter().flat_map(|dist| dist.inputs());
+    let inputs = inputs.map(|input| numbers(&mut std::iter::once(input)));
+    let tied: Vec<Vec<usize>> = hard.iter().cloned().chain(inputs).collect();
+    let exact = stages_are_exact(model, &dists, &stages, &tied, &read, &written);
     Some((stages, exact))
 }
 
 /// Whether drawing stage by stage gives the distributions their ratios: each draw
 /// weighs some of them with the others left out, and keeps what is drawn. That is
-/// right where no constraint ties one of them to one of another draw, and none to
-/// an input of one that is fixed by then and is not its own. `hard` has the
-/// variables of each constraint, `read` and `written` those of each distribution's
+/// right where nothing ties one of them to one of another draw, and nothing to an
+/// input of one that is fixed by then and is not its own. `tied` has the variables
+/// of each constraint and input, `read` and `written` those of each distribution's
 /// inputs and expression.
 fn stages_are_exact(
     model: &Model,
     dists: &[&Distribution],
     stages: &[Stage],
-    hard: &[Vec<usize>],
+    tied: &[Vec<usize>],
     read: &[Vec<usize>],
     written: &[Vec<usize>],
 ) -> bool {
@@ -289,7 +294,7 @@ fn stages_are_exact(
         })
         .collect();
     let mut sets = DisjointSets::new(model.variables().len());
-    for variables in hard {
+    for variables in tied {
         let mut free = variables.iter().filter(|&v| !fixed.contains(v));
         if let Some(&first) = free.next() {
             free.for_each(|&other| sets.join(first, other));
@@ -302,10 +307,11 @@ fn stages_are_exact(
         .collect();
     let touched: Vec<BTreeSet<usize>> = (own.iter())
         .map(|own| {
-            let tied = hard.iter().filter(|variables| {
+            let reached = tied.iter().filter(|variables| {
                 (variables.iter()).any(|&v| !fixed.contains(&v) && own.contains(&sets.find(v)))
             });
-            tied.flatten()
+            reached
+                .flatten()
                 .copied()
                 .filter(|v| fixed.contains(v))
                 .collect()

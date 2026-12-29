@@ -2142,3 +2142,34 @@ fn a_large_ratio_of_weights_releases_nothing() {
         matches_reference(&format!("K {k}"), m.finish(), 40_000);
     }
 }
+
+/// A bound computed from the variable it limits and another, which an earlier stage
+/// would fix: past the values of the inputs that a table is made over, no stages
+/// keep the ratios.
+#[test]
+fn an_input_of_several_variables_ties_them() {
+    let mut m = ModelBuilder::new();
+    let [a, b, c] = [(); 3].map(|()| m.variable(width(4)).expr());
+    let same = m.equal(b, c);
+    require(&mut m, same);
+    let one = m.constant(width(32), 1);
+    let block = m.block();
+    let items = [weighing(&mut m, b, c, one)];
+    m.dist(block, None, b, &items);
+    let product = m.multiply(a, b);
+    let zero = m.constant(width(4), 0);
+    let below = m.less_equal(a, product);
+    let items = [DistItem::Matching {
+        matches: below,
+        weight: one,
+        bounds: (zero, product),
+        each: false,
+    }];
+    let block = m.block();
+    m.dist(block, None, a, &items);
+    let solved = call(m.finish(), &[Value::Random; 3]);
+    assert!(
+        matches!(solved, Err(SolveError::LimitReached { .. })),
+        "{solved:?}"
+    );
+}
