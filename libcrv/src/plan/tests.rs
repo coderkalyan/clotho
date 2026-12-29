@@ -605,6 +605,28 @@ fn a_variable_is_computed_from_a_drawn_product() {
         vec![m.less(first, hundred), m.less(second, hundred)]
     });
     assert_eq!(two, (1, 100));
+    // Drawn values that no `v` gives: of the 100 below the bound, `sext(v) * 3` is
+    // each third one.
+    let not_all_given = check_computed(8, 1, |m, x| {
+        let wide = m.sign_extend(x[0], Width::new(16).unwrap());
+        let value = scaled(m, wide, 3, 0);
+        let hundred = number(m, wide, 100);
+        vec![m.less(value, hundred)]
+    });
+    assert_eq!(not_all_given, (1, 100));
+    // A draw that the other computations leave no room for: `u` comes from `v`, so
+    // `v` cannot come from `u` and a drawn `(u + v) * 3`. The product is then
+    // evaluated after all, and only its check holds the bound.
+    let refused = check_computed(8, 2, |m, x| {
+        let five = scaled(m, x[1], 5, 0);
+        let one = number(m, x[0], 1);
+        let from = m.add(five, one);
+        let sum = m.add(x[0], x[1]);
+        let value = scaled(m, sum, 3, 0);
+        let hundred = number(m, x[0], 100);
+        vec![m.equal(x[0], from), m.less(value, hundred)]
+    });
+    assert_eq!(refused, (1, 256));
     // Beside an equality that needs the drawn product, `w == v * 12 + u`: `w` is
     // computed from it, and `v` from its draw.
     let beside_an_equality = check_computed(7, 3, |m, x| {
