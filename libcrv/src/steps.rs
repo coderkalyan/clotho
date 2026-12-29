@@ -82,18 +82,28 @@ impl<C: Choose> Drawing<'_, C> {
             if let Some(matched) = self.fix(&pending.narrowed, matches, &holds) {
                 let width = self.model.width(pending.expr);
                 let mut left = matched.domain(pending.expr).values.clone();
+                let mut whole = false;
                 while !left.is_empty() {
                     if self.work.is_spent() {
                         return Drawn::OutOfWork;
                     }
                     let value = left.nth(self.choose.below(left.count()));
                     let only = Domain::only(width, Some(value));
-                    let ready = self.fix(&matched, pending.expr, &only).and_then(|fixed| {
+                    if let Some(fixed) = self.fix(&matched, pending.expr, &only) {
                         let (model, variables) = (self.model, &pending.variables);
-                        Ready::of(model, &fixed, variables, &mut splitting, self.scratch)
-                    });
-                    if let Some(ready) = ready {
-                        return self.component(&ready);
+                        let ready =
+                            Ready::of(model, &fixed, variables, &mut splitting, self.scratch);
+                        if let Some(ready) = ready {
+                            return self.component(&ready);
+                        }
+                        // Where the item has no solution at all, one proof says so
+                        // for all of its values.
+                        if !std::mem::replace(&mut whole, true)
+                            && Ready::of(model, &matched, variables, &mut splitting, self.scratch)
+                                .is_none()
+                        {
+                            break;
+                        }
                     }
                     // The set stays as it is if it would have too many ranges
                     // without the value; the limit of work ends that.

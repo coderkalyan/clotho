@@ -733,3 +733,37 @@ fn random_problems_have_the_probabilities_of_the_reference() {
         "{unsolvable} without a solution"
     );
 }
+
+/// No value from 1 to 200 has a solution, which narrowing does not show: one proof
+/// for the item takes it out, where one for each value would take more work than
+/// there is.
+#[test]
+fn an_item_without_a_solution_is_given_up_at_once() {
+    let mut m = ModelBuilder::new();
+    let [x, a, b] = [(); 3].map(|()| m.variable(width(8)).expr());
+    let items = dist(&mut m, x).value(0, 1).range(1, 200, 1, false).items;
+    let block = m.block();
+    m.dist(block, None, x, &items);
+    let zero = m.constant(width(8), 0);
+    let positive = m.not_equal(x, zero);
+    let [hundred, one] = [100, 1].map(|v| m.constant(width(8), v));
+    let sum = m.add(a, b);
+    let difference = m.subtract(a, b);
+    let is_sum = m.equal(sum, hundred);
+    let is_difference = m.equal(difference, one);
+    for constraint in [is_sum, is_difference] {
+        let implied = m.implies(positive, constraint);
+        require(&mut m, implied);
+    }
+    let mut solver = One::new(m.finish());
+    let request = Request {
+        values: &[Value::Random; 3],
+        enabled: &[true; 3],
+    };
+    let mut source = SplitMix64(5);
+    let mut random = move || source.next();
+    for _ in 0..100 {
+        let drawn = solver.solve(request, &mut random);
+        assert_eq!(drawn.expect("no limit").expect("x == 0")[0], 0);
+    }
+}
