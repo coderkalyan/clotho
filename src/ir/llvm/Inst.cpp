@@ -75,7 +75,8 @@ void BodyEmitter::set_str(Index i, llvm::Value* handle) {
 
 // A waited-on string write must sit inside a str_chg_snapshot/str_chg_after bracket to avoid a missed notify.
 llvm::Value* BodyEmitter::lv_string_ptr(const Guarded& g, StringUse use) {
-    if (use == StringUse::Write && !g.in_entry && (g.chg != nullptr || str_signal_waited(g)) && str_chg_open_.empty()) {
+    if (use == StringUse::Write && !silent_stores_ && !g.in_entry && (g.chg != nullptr || str_signal_waited(g)) &&
+        str_chg_open_.empty()) {
         internal_error("internal: write to a waited-on string outside a change-notify "
                        "bracket (LRM 9.4.2)");
     }
@@ -984,21 +985,25 @@ void BodyEmitter::lower_inst(Index i) {
             str_chg_after(alv, snap);
             return;
         }
-        case Inst::Tag::StrAppendPacked: {
-            // The runtime keeps 0x00 bytes because a stream has a known bit count.
-            const ValueType t   = type_of(p.binary.r);
-            const uint32_t pb  = plane_bytes(t.width);
-            llvm::Value*    buf = entry_alloca(llvm::ArrayType::get(b_.getInt8Ty(), pb), "str.append");
-            b_.CreateAlignedStore(must_of(p.binary.r), buf, llvm::Align(1));
-            const Guarded alv  = place(p.binary.l, Access::Create);
-            llvm::Value*  snap = str_chg_snapshot(alv);
-            b_.CreateCall(RUNTIME_FN(rt_string_append_packed),
-                          { lv_string_ptr(alv, StringUse::Write), buf, b_.getInt32(t.width),
-                            alloc_site_global(loc_text(i), "string") });
-            str_chg_after(alv, snap);
+        case Inst::Tag::StreamOp:
+            lower_stream_op(i);
             return;
-        }
-
+        case Inst::Tag::StreamLength:
+            set_value(i, known_plane(b_.CreateCall(RUNTIME_FN(rt_stream_length), {}), false));
+            return;
+        case Inst::Tag::StreamPut:
+            lower_stream_put(i);
+            return;
+        case Inst::Tag::StreamGet:
+            lower_stream_get(i);
+            return;
+        case Inst::Tag::StreamUndo:
+            b_.CreateCall(RUNTIME_FN(rt_stream_undo),
+                          { must_of(p.op_imm.op), b_.getInt32(p.op_imm.imm), alloc_site_global(loc_text(i), "stream") });
+            return;
+        case Inst::Tag::StreamFill:
+            lower_stream_fill(i);
+            return;
         case Inst::Tag::Cond:
             lower_cond(i);
             return;

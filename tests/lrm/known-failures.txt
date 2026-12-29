@@ -52,13 +52,13 @@ bug "selects_and_concatenation/string_repl_constant" #383 legal code rejected
 bug "set_membership_and_streaming/inside_member_width" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_range_mixed_sign" #473 one sign and width for the whole set
 bug "set_membership_and_streaming/inside_sign_per_member" #473 one sign and width for the whole set
+bug "set_membership_and_streaming/stream_with_beyond_end_struct" #225 member initializers ignored in array elements
 bug "set_membership_and_streaming/stream_cast_operand" #383 legal code rejected
 bug "set_membership_and_streaming/stream_conditional_arm" #504 illegal code accepted
-bug "set_membership_and_streaming/stream_class_operand" #475 the handle is streamed
-bug "set_membership_and_streaming/stream_local_members_inside" #475 the handle is streamed
+refused "set_membership_and_streaming/stream_class_operand" #475 a class object in a stream
+refused "set_membership_and_streaming/stream_local_members_inside" #475 a class object in a stream
 bug "set_membership_and_streaming/stream_net_target" #504 illegal code accepted
 bug "set_membership_and_streaming/stream_unpack_class" #383 legal code rejected
-bug "set_membership_and_streaming/stream_unpack_excess" #383 legal code rejected
 bug "assignment_operators/illegal_enum_increment" #504 illegal code accepted
 bug "assignment_operators/illegal_module_initializer" #504 illegal code accepted
 bug "assignment_operators/target_assoc" #225 member initializers ignored in array elements
@@ -601,7 +601,7 @@ bug "vcd_files/event_merge" #832 VCD: a dumped event keeps the object it named a
 bug "vcd_files/undone_change" #839 VCD: a variable that changes and returns in a step is not written
 bug "time_and_simulation_control/finish_out_of_range" #826 `$finish(3)` is accepted with a warning, not refused
 bug "time_and_simulation_control/timeformat_out_of_range" #576 `$timeformat` accepts units and precision numbers outside the legal range
-bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Non-integral leaf or element in a streamed aggregate or container
+bug "query_functions/bits_class_nested" #383 legal code rejected, and TODO: Class object in a stream
 bug "query_functions/bits_class_name_illegal" #814 `$bits` of a class name is accepted
 bug "query_functions/bits_constant_string_illegal" #504 illegal code accepted
 bug "query_functions/bits_containers" #164 `$+1` as an index
@@ -677,31 +677,11 @@ refused "logic_operators/equality_size_and_keys" #109 `==` on associative arrays
 refused "selects_and_concatenation/function_select" #424 select of a call
 refused "selects_and_concatenation/legal_concat_inout_port" TODO: Net merging and aliasing below a whole net: `inout` / `ref` port that is a select, or connection that is a select or concatenation
 refused "set_membership_and_streaming/inside_dollar_parameter" #474 a `$` parameter as a bound
-refused "set_membership_and_streaming/stream_aggregate_target" TODO: By-value aggregate and container values: Whole-array or slice assignment from a concatenation or streaming result
 refused "set_membership_and_streaming/stream_assignment_contexts" #503 stream in a legal position
-refused "set_membership_and_streaming/stream_assoc_operand_order" TODO: Bit-level stream buffer: Associative-array operand or member
-refused "set_membership_and_streaming/stream_left_aligned" TODO: By-value aggregate and container values: Whole-array or slice assignment from a concatenation or streaming result
-refused "set_membership_and_streaming/stream_packet_little_endian" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
-refused "set_membership_and_streaming/stream_string_reversed" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
-refused "set_membership_and_streaming/stream_target_in_stream" TODO: Bit-level stream buffer: Unpack into a nested `{<<S{...}}` or with a slice size that does not divide the target
-refused "set_membership_and_streaming/stream_to_stream_swap" #503 stream in a legal position
-refused "set_membership_and_streaming/stream_unpack_array_source" TODO: By-value aggregate and container values: By-value read of a whole unpacked struct or array
-refused "set_membership_and_streaming/stream_unpack_greedy_reversed" TODO: Bit-level stream buffer: Unpack from a dynamically sized source
-refused "set_membership_and_streaming/stream_unpack_greedy_struct" #503 stream in a legal position
-refused "set_membership_and_streaming/stream_unpack_reversed" TODO: Bit-level stream buffer: Unpack into a nested `{<<S{...}}` or with a slice size that does not divide the target
-refused "set_membership_and_streaming/stream_with_later_length" TODO: Bit-level stream buffer: `with` clause on a stream operand
-refused "set_membership_and_streaming/stream_with_earlier_length" TODO: Bit-level stream buffer: `with` clause on a stream operand
-refused "set_membership_and_streaming/stream_with_multidimensional" TODO: Bit-level stream buffer: `with` clause on a stream operand
-refused "set_membership_and_streaming/stream_with_pack_beyond_end" TODO: Bit-level stream buffer: `with` clause on a stream operand
-refused "set_membership_and_streaming/stream_with_pack_forms" TODO: Bit-level stream buffer: `with` clause on a stream operand
-refused "set_membership_and_streaming/stream_with_unpack_partial" TODO: Bit-level stream buffer: `with` clause on a stream operand
-refused "set_membership_and_streaming/stream_with_unpack_resizes" TODO: Bit-level stream buffer: `with` clause on a stream operand
+refused "set_membership_and_streaming/stream_packet_little_endian" #475 a class object in a stream
 refused "assignment_operators/target_dynamic_elements" #164 `$+1` as an index
 refused "assignment_operators/value_queue" #343 the inner assignment is dropped
 refused "set_membership_and_streaming/inside_queue_of_arrays" TODO: By-value aggregate and container values: `inside` set member that is a container with non-singular elements
-refused "set_membership_and_streaming/stream_dynamic_target_partial" TODO: Bit-level stream buffer: Width not a multiple of the destination granule
-refused "set_membership_and_streaming/stream_queue_from_itself_reversed" TODO: Bit-level stream buffer: Block reversal of a dynamically sized stream
-refused "set_membership_and_streaming/stream_unpack_from_itself" TODO: Bit-level stream buffer: Unpack from a dynamically sized source
 refused "delays_and_wait/delay_1step" #454 `#1step` as a delay
 refused "delays_and_wait/wait_object_property_union" TODO: Unpacked union storage
 refused "event_control/iff_precedence" TODO: Event control that knows which term woke it and waits on storage that is not a static signal
@@ -1781,7 +1761,6 @@ refused "associative_arrays/default_queue" TODO: Associative-array literal with 
 refused "associative_arrays/eq_ambiguous" #109 `==` on associative arrays of 4-state elements
 refused "associative_arrays/literal_nested" TODO: Associative-array literal with an aggregate value element
 refused "associative_arrays/literal_typed" #723 a typed associative-array literal is refused as an operand
-refused "associative_arrays/wildcard_order" TODO: Associative-array operand or member
 refused "associative_arrays/wildcard_wide" #57 Associative-array wildcard `[*]` index wider than 64 bits is refused
 refused "associative_arrays/wildcard_wide_zeros" #57 Associative-array wildcard `[*]` index wider than 64 bits is refused
 refused "queues/append_compound" #164 `$+1` as an index
@@ -1889,12 +1868,12 @@ refused "vcd_files/net_trireg" #62 `$dumpvars` dumps only the whole design, and 
 refused "vcd_files/no_unmapped" TODO: Waveform dump of signals that are not packed vectors
 refused "vcd_files/several_calls" #62 `$dumpvars` dumps only the whole design
 refused "time_and_simulation_control/delay_step" #454 `#1step` as a delay
-refused "query_functions/bits_class_declared" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/bits_class" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/bits_implementing_class" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/bits_local_property_illegal" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/bits_null_handle" TODO: Non-integral leaf or element in a streamed aggregate or container
-refused "query_functions/bits_this" TODO: Non-integral leaf or element in a streamed aggregate or container
+refused "query_functions/bits_class_declared" TODO: Class object in a stream
+refused "query_functions/bits_class" TODO: Class object in a stream
+refused "query_functions/bits_implementing_class" TODO: Class object in a stream
+refused "query_functions/bits_local_property_illegal" TODO: Class object in a stream
+refused "query_functions/bits_null_handle" TODO: Class object in a stream
+refused "query_functions/bits_this" TODO: Class object in a stream
 refused "compiler_directives/default_nettype_trireg" TODO: trireg nets
 refused "compiler_directives/keywords_current" TODO: Constraint blocks
 refused "compiler_directives/unconnected_drive_port_types" #75 an undriven input of another kind

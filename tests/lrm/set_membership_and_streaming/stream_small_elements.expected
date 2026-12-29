@@ -1,0 +1,7 @@
+flags 2 b2 c0
+pairs 1zx001
+pairs 01 x1 z0
+nibbles 4 1 x 2 z
+many 100 bbbbbbbbbbbbbbbbbbbbbbbbb
+bounded 3 01 0a 0b
+bounded 4 01 0a 0b 0c

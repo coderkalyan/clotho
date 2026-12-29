@@ -190,11 +190,8 @@ void Lowerer::emit_dyn_array_store(ir::Place         dst,
         return;
     }
     if (unwrap_conversion(rhs_expr).kind == ExpressionKind::Streaming) {
-        // `d = {>>{...}}` (LRM 11.4.14): sized to the stream's element count,
-        // then filled in stream order.
-        std::vector<StreamChunk> chunks;
-        collect_stream_chunks(unwrap_conversion(rhs_expr).as<StreamingConcatenationExpression>(), chunks, b, l);
-        stream_fill_dynarr(dst, chunks, aty, b, l);
+        store_stream(
+          dst, aty, *rhs_expr.type, unwrap_conversion(rhs_expr).as<StreamingConcatenationExpression>(), b, l);
         return;
     }
     const Expression& rhs = unwrap_conversion(rhs_expr);
@@ -980,6 +977,10 @@ ir::Place Lowerer::materialize_queue_rvalue(const Expression& expr, hir::Builder
     // (docs/LRM_NOTES.md, note 6).
     const ir::Ref   qty = without_bound(lower_type(*expr.type));
     const ir::Place tmp = make_arg_temp(qty, b, l);
+    if (e.kind == ExpressionKind::Streaming) {
+        store_stream(tmp, qty, *expr.type, e.as<StreamingConcatenationExpression>(), b, l);
+        return tmp;
+    }
     b.container_delete(tmp, l);
     append_queue_pieces(tmp, e, qty, b, l);
     return tmp;
@@ -1021,14 +1022,6 @@ void Lowerer::append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qt
         // `q[i : i+n-1]`, well defined for any `n`, and rejecting it would break designs that run.
         const auto [lo, hi] = lower_queue_bounds(rs, b);
         b.queue_append_range(dst, src, lo, hi, qty, l);
-        return;
-    }
-    if (e.kind == ExpressionKind::Streaming) {
-        // `q = {>>{...}}` (LRM 11.4.14): the stream's bits divide into whole
-        // elements, pushed back in stream order.
-        std::vector<StreamChunk> chunks;
-        collect_stream_chunks(e.as<StreamingConcatenationExpression>(), chunks, b, l);
-        stream_fill_queue(dst, chunks, qty, b, l);
         return;
     }
     const auto* pat = as_assignment_pattern(e);
@@ -1148,6 +1141,10 @@ void Lowerer::emit_queue_store(ir::Place         dst,
     if (is_unpacked_array(rhs)) {
         // q = f: whole fixed-array-into-queue copy (LRM 7.10.2).
         emit_fixed_array_into_container(dst, qty, rhs, b, l);
+        return;
+    }
+    if (rhs.kind == ExpressionKind::Streaming) {
+        store_stream(dst, qty, *rhs_expr.type, rhs.as<StreamingConcatenationExpression>(), b, l);
         return;
     }
     b.container_copy(dst, materialize_queue_rvalue(rhs_expr, b), l);

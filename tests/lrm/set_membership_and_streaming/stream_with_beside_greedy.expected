@@ -1,0 +1,4 @@
+range before: range 1: 01
+range before: greedy 3: 02 03 04
+range after: greedy 3: 01 02 03
+range after: range 1: 04

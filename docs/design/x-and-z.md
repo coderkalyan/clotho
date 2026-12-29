@@ -186,6 +186,7 @@ The fact starts at *seeds*, the constructs that can introduce z:
 - an undriven net (LRM 6.6), and net resolution, where every driver may be
   high-impedance;
 - a constant with z bits;
+- the bits read back from a streaming concatenation's run-time buffer;
 - inputs Clotho cannot see into: `$readmem`, the numbers `$fscanf`, `$sscanf` and
   `$value$plusargs` read, DPI imports, and the arguments native code passes to an
   exported subroutine.

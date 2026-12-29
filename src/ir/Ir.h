@@ -500,6 +500,26 @@ struct DynArrayNewInitInfo {
       std::tuple{ &DynArrayNewInitInfo::size, &DynArrayNewInitInfo::src, &DynArrayNewInitInfo::array_type };
 };
 
+// Extra payload for `stream_put` and `stream_fill`. The value or array is the instruction's op.
+struct StreamInfo {
+    // What the op is: a packed or string value of a put; a place used whole, which is every
+    // element of an array or a packed value where it is stored; a run of an array's elements; or
+    // the string that a fill appends to.
+    enum class Kind : uint32_t { Value, Whole, Run, String };
+    Kind kind;
+    // Where in the stream a fill reads from; kNoIndex for a put.
+    Index pos;
+    // The index of the first element of a run and the number of elements, a 64-bit value. A
+    // string's fill has `count` alone, of bytes.
+    Index first;
+    Index count;
+    // A fill of a stream that no x or z bit can be in. A u32 because the record has no padding.
+    uint32_t two_state;
+
+    static constexpr auto fields =
+      std::tuple{ &StreamInfo::kind, &StreamInfo::pos, &StreamInfo::first, &StreamInfo::count, &StreamInfo::two_state };
+};
+
 // Extra payload for the one-operand queue tags (QueuePushBack / QueuePushFront
 // / QueueDeleteIdx): the tag's single non-handle operand plus the
 // interned Queue type of the target (element stride / slot / bound),
@@ -2026,6 +2046,19 @@ struct TagInfo {
     // `break` or `continue` leaves only a loop.
     bool leaves_body = false;
 };
+
+// What a stream_op does to the buffers. The immediate is `kind | value << 3`, the value being
+// the slice size of a reorder.
+namespace stream_step {
+inline constexpr uint32_t begin     = 0;
+inline constexpr uint32_t end       = 1;
+inline constexpr uint32_t join      = 2;
+inline constexpr uint32_t reorder   = 3; // reverse blocks cut from the last bit (LRM 11.4.14.2)
+inline constexpr uint32_t trial_begin = 4; // stores until trial_end tell no waiter
+inline constexpr uint32_t trial_end   = 5;
+inline constexpr uint32_t kind_bits = 3;
+inline constexpr uint32_t max_value = (1u << (32 - kind_bits)) - 1;
+} // namespace stream_step
 
 // The effect combinations the opcodes have.
 namespace fx {
