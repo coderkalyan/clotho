@@ -1243,7 +1243,7 @@ ir::Index Lowerer::bits_of_expr(const Expression& e, hir::Builder& b, ir::Source
     const ir::Ref   ty  = lower_type(t);
     const ir::Place tmp = make_arg_temp(ty, b, l);
     if (ct.isUnpackedArray() && !ct.as_if<slang::ast::FixedSizeUnpackedArrayType>()) {
-        emit_container_store(tmp, ty, e, b, l);
+        static_cast<void>(emit_container_store(Dest::New, tmp, ty, e, b, l));
     } else {
         emit_agg_store(Dest::New, tmp, ty, e, b, l);
     }
@@ -2919,7 +2919,7 @@ Lowerer::PrintArg Lowerer::lower_print_arg(const Expression& arg, hir::Builder& 
     if (is_agg_abi_ref(ty) || is_handle_ref(ty)) {
         // An indexed slice of an unpacked array has no storage of its own (its first
         // position is a run-time value), so lower_array_operand copies it into a temp.
-        return { lower_array_operand(unwrap_conversion(arg), b), ty, std::move(desc) };
+        return { lower_array_operand(unwrap_conversion(arg), b).value, ty, std::move(desc) };
     }
     return { lower_expr(arg, b), ty, std::move(desc) };
 }
@@ -3269,7 +3269,7 @@ std::string_view Lowerer::value_type_noun(const slang::ast::Type& t) {
 ir::Index Lowerer::byte_array_string(const Expression& e, hir::Builder& b) {
     const ir::SourceLoc l    = loc(e);
     const ir::Ref       ty   = lower_type(*e.type);
-    const ir::Place     from = lower_agg_eq_operand(e, b);
+    const ir::Place     from = lower_agg_eq_operand(e, b).value;
     const TempCell      out  = make_temp_cell(module_.pool.string_type, "byte_text");
     const ir::Place     text = out.lv(b, l);
     b.assign(text, b.constant(string_value_ref(""), l), l);

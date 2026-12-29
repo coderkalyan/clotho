@@ -3272,7 +3272,7 @@ void Lowerer::lower_return(const ReturnStatement& r, hir::Builder& b) {
                 // A queue / dynamic array / associative array result: the same
                 // deep-copy rules a whole-container assignment applies, reached
                 // without an AssignmentExpression.
-                emit_container_store(slot, fn_ctx_->randseq_result_ty, *r.expr, b, l);
+                static_cast<void>(emit_container_store(Dest::New, slot, fn_ctx_->randseq_result_ty, *r.expr, b, l));
             } else if (is_agg_abi_ref(fn_ctx_->randseq_result_ty)) {
                 emit_agg_store(Dest::New, slot, fn_ctx_->randseq_result_ty, unwrap_conversion(*r.expr), b, l);
             } else if (is_string_ref(fn_ctx_->randseq_result_ty)) {

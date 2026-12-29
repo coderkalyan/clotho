@@ -298,11 +298,13 @@ ir::Index Lowerer::stream_misfit(ir::Index rest, ir::Index extra, ir::Index unit
 
 // Leaves the bits of the operand of `cv` on top of the buffers, after a check that a value of the
 // type of the cast has as many (LRM 6.24.3). slang checks sizes that are both fixed.
-void Lowerer::put_cast_operand(const ConversionExpression& cv, hir::Builder& b, ir::SourceLoc l) {
-    using T                    = hir::Inst::Tag;
-    const StreamOperand source = stream_operand(cv.operand(), b);
-    const StreamShape   from   = stream_shape(*cv.operand().type);
-    const StreamShape   to     = stream_shape(*cv.type);
+void Lowerer::put_cast_operand(const ConversionExpression& cv,
+                               const StreamOperand&        source,
+                               hir::Builder&               b,
+                               ir::SourceLoc               l) {
+    using T                = hir::Inst::Tag;
+    const StreamShape from = stream_shape(*cv.operand().type);
+    const StreamShape to   = stream_shape(*cv.type);
     b.stream_begin(l);
     put_stream_operand(source, b, l);
     if (from.fixed() && to.fixed()) {
@@ -326,42 +328,45 @@ void Lowerer::put_cast_operand(const ConversionExpression& cv, hir::Builder& b, 
                    l);
 }
 
-// Assigns the value of `cv`, a conversion that regroups_bits, to a variable of its type.
-void Lowerer::store_regrouped(ir::Place                   lv,
-                              ir::Ref                     ty,
-                              const ConversionExpression& cv,
-                              hir::Builder&               b,
-                              ir::SourceLoc               l,
-                              WriteWhen                   when) {
+// Assigns the value of `cv`, a conversion that regroups_bits, to a variable of its type. Returns
+// the condition under which the operand has a value to convert, and nothing is written elsewhere.
+Lowerer::Fits Lowerer::store_regrouped(ir::Place                   lv,
+                                       ir::Ref                     ty,
+                                       const ConversionExpression& cv,
+                                       hir::Builder&               b,
+                                       ir::SourceLoc               l,
+                                       WriteWhen                   when) {
     if (cv.operand().kind == ExpressionKind::Streaming) {
         store_stream(lv, ty, *cv.type, cv.operand().as<StreamingConcatenationExpression>(), b, l, when);
-        return;
+        return {};
     }
-    const StreamShape from = stream_shape(*cv.operand().type);
-    const StreamShape to   = stream_shape(*cv.type);
-    if (from.fixed() && to.fixed() && inline_stream(to.bits, from.terms + to.terms)) {
-        fill_from_value(lv, ty, *cv.type, stream_operand_bits(stream_operand(cv.operand(), b), b, l), b, l, when);
-        return;
-    }
-    put_cast_operand(cv, b, l);
-    const ir::Index fixed = int_const(to.bits, 64, b, l);
-    fill_from_top(lv,
-                  ty,
-                  *cv.type,
-                  b.binary(hir::Inst::Tag::Sub, b.stream_length(l), fixed, l),
-                  cv.operand().type->isFourState(),
-                  b,
-                  l,
-                  when);
+    const StreamShape   from   = stream_shape(*cv.operand().type);
+    const StreamShape   to     = stream_shape(*cv.type);
+    const StreamOperand source = stream_operand(cv.operand(), b);
+    emit_where_fits(source.fits, b, l, [&] {
+        if (from.fixed() && to.fixed() && inline_stream(to.bits, from.terms + to.terms)) {
+            fill_from_value(lv, ty, *cv.type, stream_operand_bits(source, b, l), b, l, when);
+            return;
+        }
+        put_cast_operand(cv, source, b, l);
+        const ir::Index fixed = int_const(to.bits, 64, b, l);
+        fill_from_top(lv,
+                      ty,
+                      *cv.type,
+                      b.binary(hir::Inst::Tag::Sub, b.stream_length(l), fixed, l),
+                      cv.operand().type->isFourState(),
+                      b,
+                      l,
+                      when);
+    });
+    return source.fits;
 }
 
 // The value of `cv`, a conversion that regroups_bits, for a packed or string type.
 ir::Index Lowerer::lower_regrouped(const ConversionExpression& cv, hir::Builder& b, ir::SourceLoc l) {
     const ir::Ref ty = lower_type(*cv.type);
     if (is_string_ref(ty)) {
-        const ir::Place text = make_arg_temp(ty, b, l);
-        store_regrouped(text, ty, cv, b, l);
-        return b.load(text, l);
+        return b.load(regrouped_place(cv, b).value, l);
     }
     if (const auto* sc = cv.operand().as_if<StreamingConcatenationExpression>()) {
         return lower_streaming_concat(*sc, ty, b, l);
@@ -370,7 +375,7 @@ ir::Index Lowerer::lower_regrouped(const ConversionExpression& cv, hir::Builder&
     if (from.fixed() && inline_stream(from.bits, from.terms)) {
         return b.convert(stream_operand_bits(stream_operand(cv.operand(), b), b, l), ty, false, l);
     }
-    put_cast_operand(cv, b, l);
+    put_cast_operand(cv, stream_operand(cv.operand(), b), b, l);
     const auto      layout = module_.pool.layout(ty);
     const ir::Ref   raw    = make_int_type(layout.width, layout.domain == ir::Domain::Four);
     const ir::Index bits   = b.stream_get(int_const(0, 64, b, l), raw, l);
@@ -378,14 +383,18 @@ ir::Index Lowerer::lower_regrouped(const ConversionExpression& cv, hir::Builder&
     return b.convert(bits, ty, false, l);
 }
 
-// A temporary holding the value of `cv`, a conversion that regroups_bits, of an unpacked type.
-ir::Place Lowerer::regrouped_place(const ConversionExpression& cv, hir::Builder& b) {
+// A temporary holding the value of `cv`, a conversion that regroups_bits, of a string or unpacked
+// type, or the type's default where the operand has no value.
+Lowerer::Checked<ir::Place> Lowerer::regrouped_place(const ConversionExpression& cv, hir::Builder& b) {
     const ir::SourceLoc l  = loc(cv);
     const ir::Ref       ty = lower_type(*cv.type);
     const ir::Place     temp =
       storage_class(ty) == StorageClass::Aggregate ? make_canonical_agg_temp(ty, b, l) : make_arg_temp(ty, b, l);
-    store_regrouped(temp, ty, cv, b, l);
-    return temp;
+    const Fits fits = store_regrouped(temp, ty, cv, b, l);
+    if (fits) {
+        emit_unless(*fits, b, l, [&] { emit_default_init(temp, ty, b, l); });
+    }
+    return { temp, fits };
 }
 
 // Whether evaluating the bounds of `range` can read what `operand` names.

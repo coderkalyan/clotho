@@ -2378,7 +2378,7 @@ private:
 
     Checked<ir::Index> lower_pattern_value(const Expression& expr, hir::Builder& b);
 
-    ir::Index lower_container_value(const Expression& expr, hir::Builder& b);
+    Checked<ir::Index> lower_container_value(const Expression& expr, hir::Builder& b);
 
     ir::Place hold_value(ir::Index v, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
 
@@ -2456,13 +2456,13 @@ private:
                                ir::SourceLoc           l,
                                WriteWhen               when);
 
-    void emit_handle_literal_init(ir::Place                          lhs,
-                                  ir::Ref                            type,
-                                  const ir::Type&                    t,
-                                  std::span<const Expression* const> elems,
-                                  uint32_t                           reps,
-                                  hir::Builder&                      b,
-                                  ir::SourceLoc                      l);
+    [[nodiscard]] Fits emit_handle_literal_init(ir::Place                          lhs,
+                                                ir::Ref                            type,
+                                                const ir::Type&                    t,
+                                                std::span<const Expression* const> elems,
+                                                uint32_t                           reps,
+                                                hir::Builder&                      b,
+                                                ir::SourceLoc                      l);
 
     void emit_assoc_literal_init(ir::Place lhs, ir::Ref type, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
 
@@ -2477,7 +2477,11 @@ private:
                        ir::SourceLoc l,
                        WriteWhen     when = {});
 
-    void emit_handle_member_copy(ir::Place lhs, const Expression& rhs, ir::Ref type, hir::Builder& b, ir::SourceLoc l);
+    [[nodiscard]] Fits emit_handle_member_copy(ir::Place         lhs,
+                                               const Expression& rhs,
+                                               ir::Ref           type,
+                                               hir::Builder&     b,
+                                               ir::SourceLoc     l);
 
     static bool is_whole_array_lvalue(const Expression& e);
 
@@ -2500,7 +2504,7 @@ private:
 
     ir::Index lower_packed_pattern(const Expression& expr, hir::Builder& b);
 
-    ir::Place lower_agg_eq_operand(const Expression& e, hir::Builder& b);
+    Checked<ir::Place> lower_agg_eq_operand(const Expression& e, hir::Builder& b);
 
     ir::Index lower_struct_eq(const Expression& lhs,
                               const Expression& rhs,
@@ -5299,11 +5303,11 @@ private:
     // assignment.
     ir::Operand lower_assign(const AssignmentExpression& a, hir::Builder& b, bool value_used = false);
 
-    void emit_dyn_array_new_expr(ir::Place                             dst,
-                                 const slang::ast::NewArrayExpression& na,
-                                 ir::Ref                               aty,
-                                 hir::Builder&                         b,
-                                 ir::SourceLoc                         l);
+    [[nodiscard]] Fits emit_dyn_array_new_expr(ir::Place                             dst,
+                                               const slang::ast::NewArrayExpression& na,
+                                               ir::Ref                               aty,
+                                               hir::Builder&                         b,
+                                               ir::SourceLoc                         l);
 
     void emit_fixed_place_into_dynarr(ir::Place     dst,
                                       ir::Place     src_lv,
@@ -5320,23 +5324,34 @@ private:
                                          hir::Builder& b,
                                          ir::SourceLoc l);
 
-    void emit_fixed_array_into_container(ir::Place         dst,
-                                         ir::Ref           dst_ty,
-                                         const Expression& src,
-                                         hir::Builder&     b,
-                                         ir::SourceLoc     l);
+    [[nodiscard]] Fits emit_fixed_array_into_container(ir::Place         dst,
+                                                       ir::Ref           dst_ty,
+                                                       const Expression& src,
+                                                       hir::Builder&     b,
+                                                       ir::SourceLoc     l);
 
     ir::Place lower_dyn_array_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
 
-    void emit_container_store(ir::Place dst, ir::Ref ty, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
+    // Assigns `rhs` to the queue, dynamic array or associative array `dst`, and returns the
+    // condition under which it is written.
+    [[nodiscard]] Fits emit_container_store(Dest              dest,
+                                            ir::Place         dst,
+                                            ir::Ref           ty,
+                                            const Expression& rhs,
+                                            hir::Builder&     b,
+                                            ir::SourceLoc     l);
 
-    void emit_dyn_array_store(ir::Place dst, ir::Ref aty, const Expression& rhs_expr, hir::Builder& b, ir::SourceLoc l);
+    [[nodiscard]] Fits emit_dyn_array_store(ir::Place         dst,
+                                            ir::Ref           aty,
+                                            const Expression& rhs_expr,
+                                            hir::Builder&     b,
+                                            ir::SourceLoc     l);
 
-    void emit_dyn_pattern_fill(ir::Place                                          dst,
-                               ir::Ref                                            aty,
-                               const slang::ast::AssignmentPatternExpressionBase& pat,
-                               hir::Builder&                                      b,
-                               ir::SourceLoc                                      l);
+    [[nodiscard]] Fits emit_dyn_pattern_fill(ir::Place                                          dst,
+                                             ir::Ref                                            aty,
+                                             const slang::ast::AssignmentPatternExpressionBase& pat,
+                                             hir::Builder&                                      b,
+                                             ir::SourceLoc                                      l);
 
     ir::Operand lower_dyn_array_method(std::string_view      name,
                                        const CallExpression& call,
@@ -5469,19 +5484,19 @@ private:
 
     ir::Place var_assoc_select(const ElementSelectExpression& es, ir::Place base, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place materialize_queue_rvalue(const Expression& expr, hir::Builder& b);
+    Checked<ir::Place> materialize_queue_rvalue(const Expression& expr, hir::Builder& b);
 
-    void store_queue_rvalue(ir::Place dst, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
+    [[nodiscard]] Fits store_queue_rvalue(ir::Place dst, const Expression& rhs, hir::Builder& b, ir::SourceLoc l);
 
     static bool is_array_concat(const Expression& expr);
 
     static bool splices_elements(const Expression& item, const slang::ast::Type& element);
 
-    void append_array_elements(ir::Place               dst,
-                               ir::Ref                 qty,
-                               const Expression&       item,
-                               const slang::ast::Type& element,
-                               hir::Builder&           b);
+    [[nodiscard]] Fits append_array_elements(ir::Place               dst,
+                                             ir::Ref                 qty,
+                                             const Expression&       item,
+                                             const slang::ast::Type& element,
+                                             hir::Builder&           b);
 
     ir::Ref element_queue_type(const slang::ast::Type& array);
 
@@ -5489,7 +5504,20 @@ private:
 
     ir::Index fill_from_concat(ir::Place dst, ir::Ref type, const Expression& expr, hir::Builder& b);
 
-    void append_queue_pieces(ir::Place dst, const Expression& e, ir::Ref qty, hir::Builder& b, ir::SourceLoc l);
+    ir::Index holds_elements(ir::Place from, uint32_t n, hir::Builder& b, ir::SourceLoc l);
+
+    void copy_elements_to_array(ir::Place     dst,
+                                ir::Ref       type,
+                                ir::Place     from,
+                                ir::Ref       from_ty,
+                                hir::Builder& b,
+                                ir::SourceLoc l);
+
+    [[nodiscard]] Fits append_queue_pieces(ir::Place         dst,
+                                           const Expression& e,
+                                           ir::Ref           qty,
+                                           hir::Builder&     b,
+                                           ir::SourceLoc     l);
 
     ir::Place lower_queue_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
 
@@ -5502,7 +5530,11 @@ private:
 
     static bool is_plain_handle_place(const Expression& e);
 
-    void emit_queue_store(ir::Place dst, ir::Ref qty, const Expression& rhs_expr, hir::Builder& b, ir::SourceLoc l);
+    [[nodiscard]] Fits emit_queue_store(ir::Place         dst,
+                                        ir::Ref           qty,
+                                        const Expression& rhs_expr,
+                                        hir::Builder&     b,
+                                        ir::SourceLoc     l);
 
     ir::Place lower_assoc_assign(const AssignmentExpression& a, hir::Builder& b, WriteWhen when);
 
@@ -5510,10 +5542,10 @@ private:
 
     void emit_assoc_store(ir::Place dst, ir::Ref aty, const Expression& rhs_expr, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Operand lower_container_element_value(const Expression& val,
-                                              ir::Ref           container_ty,
-                                              hir::Builder&     b,
-                                              ir::SourceLoc     l);
+    Checked<ir::Operand> lower_container_element_value(const Expression& val,
+                                                       ir::Ref           container_ty,
+                                                       hir::Builder&     b,
+                                                       ir::SourceLoc     l);
 
     ir::Operand lower_queue_method(std::string_view name, const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 
@@ -5739,6 +5771,7 @@ private:
     struct StreamOperand {
         std::variant<ir::Index, ir::Place> bits;
         const slang::ast::Type*            type;
+        Fits                               fits{}; // under which it is the operand's value
 
         ir::Place place() const {
             return std::get<ir::Place>(bits);
@@ -6087,18 +6120,21 @@ private:
     // A conversion that regroups_bits: its operand is put into a stream, which fills a variable of
     // the type of the cast. Unlike a stream assigned to a variable, it has to have the exact size.
 
-    void put_cast_operand(const ConversionExpression& cv, hir::Builder& b, ir::SourceLoc l);
+    void put_cast_operand(const ConversionExpression& cv,
+                          const StreamOperand&        source,
+                          hir::Builder&               b,
+                          ir::SourceLoc               l);
 
-    void store_regrouped(ir::Place                   lv,
-                         ir::Ref                     ty,
-                         const ConversionExpression& cv,
-                         hir::Builder&               b,
-                         ir::SourceLoc               l,
-                         WriteWhen                   when = {});
+    [[nodiscard]] Fits store_regrouped(ir::Place                   lv,
+                                       ir::Ref                     ty,
+                                       const ConversionExpression& cv,
+                                       hir::Builder&               b,
+                                       ir::SourceLoc               l,
+                                       WriteWhen                   when = {});
 
     ir::Index lower_regrouped(const ConversionExpression& cv, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place regrouped_place(const ConversionExpression& cv, hir::Builder& b);
+    Checked<ir::Place> regrouped_place(const ConversionExpression& cv, hir::Builder& b);
 
     // -- Streaming concatenation as an assignment target: unpack (LRM 11.4.14.3) --
     //
@@ -6325,7 +6361,9 @@ private:
 
     ir::Place materialize_indexed_slice(const RangeSelectExpression& rs, hir::Builder& b, ir::SourceLoc l);
 
-    ir::Place lower_array_operand(const Expression& e, hir::Builder& b);
+    Checked<ir::Place> lower_array_operand(const Expression& e, hir::Builder& b);
+
+    Checked<ir::Place> lower_conversion_place(const Expression& expr, hir::Builder& b);
 
     static bool selects_property(const Expression& e);
 
@@ -7591,7 +7629,7 @@ private:
                                          EarlierArgs&                                 bound);
     const ir::Operand* earlier_arg(const ValueSymbol& vs) const;
 
-    ir::Place agg_input_actual(const Expression& src, ir::Ref pty, hir::Builder& b, ir::SourceLoc l);
+    Checked<ir::Place> agg_input_actual(const Expression& src, ir::Ref pty, hir::Builder& b, ir::SourceLoc l);
 
     void emit_call_copyouts(const std::vector<CopyOutArg>& outs, hir::Builder& b, ir::SourceLoc l);
 

@@ -284,7 +284,7 @@ const Expression& Lowerer::unwrap_lvalue_elem(const Expression& e) {
     return e.kind == ExpressionKind::Assignment ? e.as<AssignmentExpression>().left() : e;
 }
 
-// Whether `cv` makes a value of other members than its operand has: a cast that regroups the
+// Whether `cv` makes a value that its operand does not have as it stands: a cast that regroups the
 // bits (LRM 6.24.3), a stream, whose type is that of what it is assigned to (11.4.14), or a string
 // literal as a queue or dynamic array of its characters (5.9). A cast of a queue or dynamic array to
 // a fixed-size array counts as one, because the sizes have to be compared.

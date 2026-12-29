@@ -1469,7 +1469,7 @@ ir::Place Lowerer::lower_range_select(const RangeSelectExpression& rs,
         // A queue slice `q[a:b]` (LRM 7.10.4) yields a new queue: materialize
         // the source range into a fresh temp handle (usable in any rvalue
         // position — assignment RHS, method receiver, argument).
-        return materialize_queue_rvalue(rs, b);
+        return materialize_queue_rvalue(rs, b).value;
     }
     if (is_dyn_array(rs.value())) {
         // A dynamic-array slice (LRM 7.4.5/7.5.1 -- `da[a:b]`, `da[i +: n]`,
@@ -1750,11 +1750,51 @@ ir::Place Lowerer::materialize_indexed_slice(const RangeSelectExpression& rs, hi
 // slice (a fixed array's indexed part-select, or any slice of a dynamic
 // array) is materialized into a temp first. Read contexts only — a write
 // target must go through emit_indexed_slice_copy, or it would land in the temp.
-ir::Place Lowerer::lower_array_operand(const Expression& e, hir::Builder& b) {
+Lowerer::Checked<ir::Place> Lowerer::lower_array_operand(const Expression& e, hir::Builder& b) {
     if (is_positional_array_slice(e)) {
-        return materialize_indexed_slice(e.as<RangeSelectExpression>(), b, loc(e));
+        return { materialize_indexed_slice(e.as<RangeSelectExpression>(), b, loc(e)), {} };
     }
-    return lower_lvalue(e, b, Access::Read);
+    if (e.kind == ExpressionKind::ConditionalOp && is_agg_abi_type(*e.type)) {
+        const ir::SourceLoc l    = loc(e);
+        const ir::Ref       ty   = lower_type(*e.type);
+        const ir::Place     temp = make_canonical_agg_temp(ty, b, l);
+        const Fits          fits = emit_checked_store(Dest::New, temp, ty, e, b, l);
+        return { temp, fits };
+    }
+    if (e.kind == ExpressionKind::Conversion) {
+        return lower_conversion_place(e, b);
+    }
+    return { lower_lvalue(e, b, Access::Read), {} };
+}
+
+// The place of an unpacked value read through a conversion.
+Lowerer::Checked<ir::Place> Lowerer::lower_conversion_place(const Expression& expr, hir::Builder& b) {
+    const ir::SourceLoc l       = loc(expr);
+    const Expression&   e       = unwrap_conversion(expr);
+    const ir::Ref       ty      = lower_type(*expr.type);
+    const auto          kind_of = [&](ir::Ref t) { return std::get<ir::Type>(module_.pool.get(t)).kind; };
+    if (const auto* cast = e.as_if<ConversionExpression>()) {
+        const Checked<ir::Place> built   = regrouped_place(*cast, b);
+        const ir::Ref            cast_ty = lower_type(*cast->type);
+        if (is_agg_abi_ref(ty) || kind_of(ty) == kind_of(cast_ty)) {
+            return built;
+        }
+        // The cast gives another kind of array, whose elements are assigned to the kind
+        // asked for (LRM 7.5.1, 7.10.2).
+        const ir::Place temp = make_arg_temp(ty, b, l);
+        if (is_handle_ref(cast_ty)) {
+            b.container_copy(temp, built.value, l);
+        } else {
+            emit_fixed_place_into_container(temp, ty, built.value, cast_ty, b, l);
+        }
+        return { temp, built.fits };
+    }
+    if (is_agg_abi_ref(ty) || kind_of(ty) == kind_of(lower_type(*e.type))) {
+        return lower_agg_eq_operand(e, b);
+    }
+    const ir::Place temp = make_arg_temp(ty, b, l);
+    const Fits      fits = emit_container_store(Dest::New, temp, ty, expr, b, l);
+    return { temp, fits };
 }
 
 // Whether `e` selects a class property, which two different handles can both reach.
@@ -2349,31 +2389,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             if (access != Access::Read || !(is_handle_expr(expr) || is_agg_abi_type(*expr.type))) {
                 unsupported(E(173), "unsupported assignment target kind=Conversion");
             }
-            const Expression& e       = unwrap_conversion(expr);
-            const ir::Ref     ty      = lower_type(*expr.type);
-            const auto        kind_of = [&](ir::Ref t) { return std::get<ir::Type>(module_.pool.get(t)).kind; };
-            if (const auto* cast = e.as_if<ConversionExpression>()) {
-                const ir::Place built   = regrouped_place(*cast, b);
-                const ir::Ref   cast_ty = lower_type(*cast->type);
-                if (is_agg_abi_ref(ty) || kind_of(ty) == kind_of(cast_ty)) {
-                    return built;
-                }
-                // The cast gives another kind of array, whose elements are assigned to the kind
-                // asked for (LRM 7.5.1, 7.10.2).
-                const ir::Place temp = make_arg_temp(ty, b, l);
-                if (is_handle_ref(cast_ty)) {
-                    b.container_copy(temp, built, l);
-                } else {
-                    emit_fixed_place_into_container(temp, ty, built, cast_ty, b, l);
-                }
-                return temp;
-            }
-            if (is_agg_abi_ref(ty) || kind_of(ty) == kind_of(lower_type(*e.type))) {
-                return lower_agg_eq_operand(e, b);
-            }
-            const ir::Place temp = make_arg_temp(ty, b, l);
-            emit_container_store(temp, ty, expr, b, l);
-            return temp;
+            return lower_conversion_place(expr, b).value;
         }
         case ExpressionKind::Concatenation: {
             // An unpacked array concatenation read as a whole queue or dynamic array, as an
@@ -2383,7 +2399,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
             }
             const ir::Ref   cty  = without_bound(lower_type(*expr.type));
             const ir::Place temp = make_arg_temp(cty, b, l);
-            emit_container_store(temp, cty, expr, b, l);
+            static_cast<void>(emit_container_store(Dest::New, temp, cty, expr, b, l));
             return temp;
         }
         case ExpressionKind::ConditionalOp: {
@@ -2411,10 +2427,7 @@ ir::Place Lowerer::lower_lvalue(const Expression& expr, hir::Builder& b, Access 
                 // not assignable"), so none arrives.
                 internal_error("internal: a conditional operator as a write target");
             }
-            const ir::Ref   cty  = lower_type(*expr.type);
-            const ir::Place temp = make_canonical_agg_temp(cty, b, l);
-            emit_agg_store(Dest::New, temp, cty, expr, b, l);
-            return temp;
+            return lower_array_operand(expr, b).value;
         }
         default:
             unsupported(E(173), "unsupported assignment target kind=" + std::string(slang::ast::toString(expr.kind)));

@@ -182,7 +182,7 @@ bool Lowerer::same_members(const slang::ast::Type& a, const slang::ast::Type& b)
 // or a container a value that only they take.
 Lowerer::Checked<ir::Index> Lowerer::lower_value(const Expression& expr, hir::Builder& b) {
     if (is_queue(expr) || is_dyn_array(expr) || is_assoc(expr)) {
-        return { lower_container_value(expr, b), {} };
+        return lower_container_value(expr, b);
     }
     const bool array = is_unpacked_array(expr);
     if (!array && !is_aggregate(*expr.type)) {
@@ -207,7 +207,7 @@ Lowerer::Checked<ir::Index> Lowerer::lower_value(const Expression& expr, hir::Bu
         case ExpressionKind::ElementSelect:
             return { b.load(lower_lvalue(e, b, Access::Read), l), {} };
         case ExpressionKind::RangeSelect:
-            return { b.load(lower_array_operand(e, b), l), {} };
+            return { b.load(lower_array_operand(e, b).value, l), {} };
         case ExpressionKind::Call: {
             const CallExpression& call = e.as<CallExpression>();
             if (call.isSystemCall()) {
@@ -238,8 +238,10 @@ Lowerer::Checked<ir::Index> Lowerer::lower_value(const Expression& expr, hir::Bu
             const Fits      fits  = emit_checked_store(Dest::New, built, ty, e, b, l);
             return { b.load(built, l), fits };
         }
-        case ExpressionKind::Conversion:
-            return { b.load(lower_lvalue(e, b, Access::Read), l), {} };
+        case ExpressionKind::Conversion: {
+            const Checked<ir::Place> converted = lower_conversion_place(e, b);
+            return { b.load(converted.value, l), converted.fits };
+        }
         case ExpressionKind::Assignment: {
             // LRM 11.3.6: the value assigned, which the target does not hold where the write
             // is dropped.
@@ -388,18 +390,18 @@ Lowerer::Checked<ir::Index> Lowerer::lower_pattern_value(const Expression& expr,
 // A queue, dynamic array or associative array as `make` takes it, a member or element of a
 // struct or array: the load of a variable of its kind, or of a temporary that `expr` is
 // assigned to.
-ir::Index Lowerer::lower_container_value(const Expression& expr, hir::Builder& b) {
+Lowerer::Checked<ir::Index> Lowerer::lower_container_value(const Expression& expr, hir::Builder& b) {
     const ir::SourceLoc l   = loc(expr);
     const Expression&   src = unwrap_conversion(expr);
     // A copy between a queue and a dynamic array is one instruction too (LRM 7.5.1, 7.10.2). A
     // fixed-size array has no handle to copy from.
     if (is_struct_lvalue_shape(src) && !is_unpacked_array(src)) {
-        return b.load(lower_lvalue(src, b, Access::Read), l);
+        return { b.load(lower_lvalue(src, b, Access::Read), l), {} };
     }
     const ir::Ref   ty   = lower_type(*expr.type);
     const ir::Place temp = make_arg_temp(ty, b, l);
-    emit_agg_store(Dest::New, temp, ty, expr, b, l);
-    return b.load(temp, l);
+    const Fits      fits = emit_checked_store(Dest::New, temp, ty, expr, b, l);
+    return { b.load(temp, l), fits };
 }
 
 // A place holding the struct or array value `v`, of `type`, that the writes the statement
@@ -442,8 +444,8 @@ Lowerer::Checked<ir::Place> Lowerer::sample_value(const Expression& rhs,
     const ir::Ref held = without_bound(type);
     if (storage_class(held) == StorageClass::Container) {
         const ir::Place temp = make_arg_temp(held, b, l);
-        emit_container_store(temp, held, rhs, b, l);
-        return { temp, {} };
+        const Fits      fits = emit_container_store(Dest::New, temp, held, rhs, b, l);
+        return { temp, fits };
     }
     const ir::Place temp = is_agg_abi_ref(held) ? make_canonical_agg_temp(held, b, l) : make_arg_temp(held, b, l);
     const Fits      fits = emit_checked_store(Dest::New, temp, held, rhs, b, l);
@@ -487,8 +489,7 @@ Lowerer::Fits Lowerer::emit_checked_store(Dest              dest,
         return {};
     }
     if (const auto* cast = unwrap_conversion(rhs).as_if<ConversionExpression>()) {
-        store_regrouped(lhs, type, *cast, b, l, when);
-        return {};
+        return checked(store_regrouped(lhs, type, *cast, b, l, when));
     }
     // LRM 11.4.11 over an aggregate operand: the clause's "without evaluating" makes the arms
     // conditional, so neither has a value before the condition picks it.
@@ -513,12 +514,10 @@ Lowerer::Fits Lowerer::emit_checked_store(Dest              dest,
                         "an unpacked array concatenation cannot target an associative array: \"A target of "
                         "any other type (including associative array) shall be illegal\" (LRM 10.10)");
             }
-            emit_container_store(lhs, type, rhs, b, l);
-            return {};
+            return checked(emit_container_store(Dest::Existing, lhs, type, rhs, b, l));
         }
         if (pat == nullptr) {
-            emit_handle_member_copy(lhs, rhs, type, b, l);
-            return {};
+            return checked(emit_handle_member_copy(lhs, rhs, type, b, l));
         }
         if (t.kind == ir::Type::Kind::Assoc) {
             // An associative-array literal is keyed, never positional, so it has no element
@@ -532,8 +531,7 @@ Lowerer::Fits Lowerer::emit_checked_store(Dest              dest,
             ? static_cast<uint32_t>(const_uint(rhs.as<ReplicatedAssignmentPatternExpression>().count(),
                                                "an assignment-pattern replication count (LRM 10.9.1)"))
             : 1;
-        emit_handle_literal_init(lhs, type, t, pat->elements(), reps, b, l);
-        return {};
+        return checked(emit_handle_literal_init(lhs, type, t, pat->elements(), reps, b, l));
     }
     if (is_leaf_ref(type)) {
         // A string leaf (a plane leaf already returned at the top).
@@ -1033,49 +1031,49 @@ void Lowerer::emit_table7_1_default(ir::Place               lv,
 // (whole-handle assignment replaces, not appends) then rebuilt with
 // push_back. `reps` is the `'{N{...}}` replicated-pattern multiplier (1 for
 // a positional or keyed pattern).
-void Lowerer::emit_handle_literal_init(ir::Place                          lhs,
-                                       ir::Ref                            type,
-                                       const ir::Type&                    t,
-                                       std::span<const Expression* const> elems,
-                                       uint32_t                           reps,
-                                       hir::Builder&                      b,
-                                       ir::SourceLoc                      l) {
+Lowerer::Fits Lowerer::emit_handle_literal_init(ir::Place                          lhs,
+                                                ir::Ref                            type,
+                                                const ir::Type&                    t,
+                                                std::span<const Expression* const> elems,
+                                                uint32_t                           reps,
+                                                hir::Builder&                      b,
+                                                ir::SourceLoc                      l) {
     const uint32_t n     = static_cast<uint32_t>(elems.size());
     const uint32_t count = n * reps;
-    if (t.kind == ir::Type::Kind::DynArray) {
+    // Built apart: an element can read `lhs`, and where one does not fit, nothing is assigned. A
+    // queue is built without its bound, so it reports one overflow with its full count
+    // (docs/LRM_NOTES.md, note 6).
+    const bool      dynamic  = t.kind == ir::Type::Kind::DynArray;
+    const ir::Ref   build_ty = dynamic ? type : without_bound(type);
+    const ir::Place build    = make_arg_temp(build_ty, b, l);
+    Fits            fits;
+    if (dynamic) {
         const ir::Index size = b.constant(module_.pool.put_int(make_int_type(32, false), count), l);
-        b.dyn_array_new(lhs, size, std::nullopt, type, l);
+        b.dyn_array_new(build, size, std::nullopt, type, l);
         for (uint32_t k = 0; k < count; ++k) {
             const ir::Index idx = b.constant(module_.pool.put_int(make_int_type(32, false), k), l);
             if (is_agg_abi_ref(t.element)) {
                 // An aggregate element is copied into the slot, not stored as a
                 // value: the slot IS its storage image.
-                emit_agg_store(Dest::New, b.elem_select(lhs, idx, type, l), t.element, *elems[k % n], b, l);
+                const Fits element =
+                  emit_checked_store(Dest::New, b.elem_select(build, idx, type, l), t.element, *elems[k % n], b, l);
+                fits = both_fit(fits, element, b, l);
                 continue;
             }
-            const ir::Place slot = b.elem_select(lhs, idx, type, l);
+            const ir::Place slot = b.elem_select(build, idx, type, l);
             const ir::Index val  = lower_expr(*elems[k % n], b);
             b.assign(slot, val, l);
         }
-        return;
+    } else {
+        b.container_delete(build, l);
+        for (uint32_t k = 0; k < count; ++k) {
+            const Checked<ir::Operand> element = lower_container_element_value(*elems[k % n], build_ty, b, l);
+            b.queue_push(build, element.value, /*front*/ false, build_ty, l);
+            fits = both_fit(fits, element.fits, b, l);
+        }
     }
-    // A literal longer than a bounded queue holds is built whole in an unbounded temp and
-    // assigned once, so it reports one overflow with its full count (docs/LRM_NOTES.md,
-    // note 6) rather than one per element past the bound.
-    const bool overflows = t.left != 0 && count > static_cast<uint32_t>(t.left) + 1;
-    ir::Ref    build_ty  = type;
-    ir::Place  build     = lhs;
-    if (overflows) {
-        build_ty = without_bound(type);
-        build    = make_arg_temp(build_ty, b, l);
-    }
-    b.container_delete(build, l);
-    for (uint32_t k = 0; k < count; ++k) {
-        b.queue_push(build, lower_container_element_value(*elems[k % n], build_ty, b, l), /*front*/ false, build_ty, l);
-    }
-    if (overflows) {
-        b.container_copy(lhs, build, l);
-    }
+    emit_where_fits(fits, b, l, [&] { b.container_move(lhs, build, l); });
+    return fits;
 }
 
 // Build an associative array from a `'{...}` literal (LRM 7.9.11): an optional
@@ -1205,11 +1203,11 @@ void Lowerer::emit_agg_copy(ir::Place     lhs,
 // Deep-copy into a queue / dynamic-array member of an aggregate from an
 // aggregate-store RHS element: the member's slot in the RHS lvalue. Only a
 // handle-shaped source is supported (variable / member / element).
-void Lowerer::emit_handle_member_copy(ir::Place         lhs,
-                                      const Expression& rhs,
-                                      ir::Ref           type,
-                                      hir::Builder&     b,
-                                      ir::SourceLoc     l) {
+Lowerer::Fits Lowerer::emit_handle_member_copy(ir::Place         lhs,
+                                               const Expression& rhs,
+                                               ir::Ref           type,
+                                               hir::Builder&     b,
+                                               ir::SourceLoc     l) {
     const ir::Type    t   = std::get<ir::Type>(module_.pool.get(type));
     const Expression& src = unwrap_conversion(rhs);
     const bool        src_is_handle_lvalue =
@@ -1242,8 +1240,7 @@ void Lowerer::emit_handle_member_copy(ir::Place         lhs,
         // Shares emit_dyn_array_new_expr with the statement form
         // `arr = new[N]` (lower_dyn_array_assign), so sizing / truncate /
         // default-fill semantics live in exactly one place.
-        emit_dyn_array_new_expr(lhs, src.as<slang::ast::NewArrayExpression>(), type, b, l);
-        return;
+        return emit_dyn_array_new_expr(lhs, src.as<slang::ast::NewArrayExpression>(), type, b, l);
     }
     if (!src_is_handle_lvalue) {
         // TODO: queue / dynamic-array member init from a '{...} pattern or
@@ -1255,11 +1252,11 @@ void Lowerer::emit_handle_member_copy(ir::Place         lhs,
     }
     if (!is_unpacked_array(src)) {
         b.container_copy(lhs, lower_lvalue(src, b, Access::Read), l);
-        return;
+        return {};
     }
     // LRM 7.5.1, 7.10.2: a dynamic array or a queue can be assigned from an array of fixed size,
     // which is flat storage and has no handle.
-    emit_fixed_array_into_container(lhs, type, src, b, l);
+    return emit_fixed_array_into_container(lhs, type, src, b, l);
 }
 
 // Downcast to an assignment pattern (`'{...}`) base if the expression is one
@@ -1321,7 +1318,7 @@ ir::Index Lowerer::lower_packed_pattern(const Expression& expr, hir::Builder& b)
 // (lower_array_operand / lower_lvalue); a queue rvalue materializes through
 // materialize_queue_rvalue; anything else (a `T'{...}` cast pattern) is built into
 // a temp. The one helper every aggregate equality and ambiguous `?:` goes through.
-ir::Place Lowerer::lower_agg_eq_operand(const Expression& e, hir::Builder& b) {
+Lowerer::Checked<ir::Place> Lowerer::lower_agg_eq_operand(const Expression& e, hir::Builder& b) {
     if (is_queue(e)) {
         return materialize_queue_rvalue(e, b);
     }
@@ -1332,8 +1329,8 @@ ir::Place Lowerer::lower_agg_eq_operand(const Expression& e, hir::Builder& b) {
     const ir::SourceLoc l   = loc(e);
     const ir::Ref       ty  = lower_type(*e.type);
     const ir::Place     tmp = is_dyn_array(e) ? make_arg_temp(ty, b, l) : make_canonical_agg_temp(ty, b, l);
-    emit_agg_store(Dest::New, tmp, ty, e, b, l);
-    return tmp;
+    const Fits          fits = emit_checked_store(Dest::New, tmp, ty, e, b, l);
+    return { tmp, fits };
 }
 
 // Equality of two whole unpacked aggregates or containers: one AggEq node the
@@ -1345,8 +1342,8 @@ ir::Index Lowerer::lower_struct_eq(const Expression& lhs,
                                    ir::SourceLoc     l) {
     const ir::Ref sty = lower_type(*lhs.type);
     guard_agg_eq_members(sty, mode);
-    const ir::Place lhs_agg = lower_agg_eq_operand(unwrap_conversion(lhs), b);
-    const ir::Place rhs_agg = lower_agg_eq_operand(unwrap_conversion(rhs), b);
+    const ir::Place lhs_agg = lower_agg_eq_operand(unwrap_conversion(lhs), b).value;
+    const ir::Place rhs_agg = lower_agg_eq_operand(unwrap_conversion(rhs), b).value;
     return b.agg_eq(lhs_agg, rhs_agg, sty, mode, l);
 }
 

@@ -2610,7 +2610,8 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                                 flat ? "whole-array argument must be a variable or slice"
                                      : "aggregate argument must be a variable");
                 }
-                args.push_back(agg_input_actual(src, pty, b, l));
+                // A formal takes the type's default where the value does not fit.
+                args.push_back(agg_input_actual(src, pty, b, l).value);
                 continue;
             }
             // A DPI open-array actual is copied to the heap by Dpi.cpp when needed,
@@ -2672,7 +2673,10 @@ std::vector<ir::Operand> Lowerer::build_call_args(std::span<const FormalArgument
                                       to_source_span(src.sourceRange) };
                 }
                 const ir::Place temp = make_arg_temp(pty, b, l);
-                emit_fixed_array_into_container(temp, pty, src, b, l);
+                const Fits      fits = emit_fixed_array_into_container(temp, pty, src, b, l);
+                if (fits) {
+                    emit_unless(*fits, b, l, [&] { b.container_delete(temp, l); });
+                }
                 args.push_back(temp);
                 continue;
             }
@@ -2812,9 +2816,12 @@ const ir::Operand* Lowerer::earlier_arg(const ValueSymbol& vs) const {
 // frame, so recursion and two actuals in one expression cannot alias; or a
 // module signal in a process, safe to reuse across calls because the callee
 // copies the pointee into its own frame before the caller can refill it.
-ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Builder& b, ir::SourceLoc l) {
+Lowerer::Checked<ir::Place> Lowerer::agg_input_actual(const Expression& src,
+                                                      ir::Ref           pty,
+                                                      hir::Builder&     b,
+                                                      ir::SourceLoc     l) {
     if (src.kind == ExpressionKind::Call) {
-        return lower_lvalue(src, b, Access::Read);
+        return { lower_lvalue(src, b, Access::Read), {} };
     }
     if (src.kind == ExpressionKind::RangeSelect) {
         // TODO: a slice of a struct-bearing array as a whole-array actual
@@ -2825,8 +2832,8 @@ ir::Place Lowerer::agg_input_actual(const Expression& src, ir::Ref pty, hir::Bui
         unsupported(E(273), "a slice of a struct-bearing array argument is not supported");
     }
     const ir::Place temp = make_canonical_agg_temp(pty, b, l);
-    emit_agg_store(Dest::New, temp, pty, src, b, l);
-    return temp;
+    const Fits      fits = emit_checked_store(Dest::New, temp, pty, src, b, l);
+    return { temp, fits };
 }
 
 // The expression that names an argument's storage: slang wraps an output / inout actual in

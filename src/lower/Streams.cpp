@@ -329,13 +329,15 @@ Lowerer::StreamOperand Lowerer::stream_operand(const Expression& e, hir::Builder
             (!from.type->isFourState() || !holds_two_state(*u.type))) {
             return stream_operand(from, b);
         }
-        return { .bits = regrouped_place(*cast, b), .type = u.type };
+        const Checked<ir::Place> built = regrouped_place(*cast, b);
+        return { .bits = built.value, .type = u.type, .fits = built.fits };
     }
     if (const slang::ast::Type& ct = u.type->getCanonicalType(); ct.isUnpackedUnion()) {
         const slang::ast::Type& member = first_union_member(ct);
         return { .bits = b.convert(lower_expr(u, b), lower_type(member), false, loc(u)), .type = &member };
     }
-    return { .bits = lower_agg_eq_operand(u, b), .type = u.type };
+    const Checked<ir::Place> place = lower_agg_eq_operand(u, b);
+    return { .bits = place.value, .type = u.type, .fits = place.fits };
 }
 
 // The bits of an operand whose type has a fixed size.

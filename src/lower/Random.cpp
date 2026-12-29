@@ -1198,7 +1198,7 @@ ir::Place Lowerer::bind_rand_join_formal(const FormalArgumentSymbol& fa,
             emit_agg_store(Dest::New, cell, pty, src, b, l);
         }
     } else if (is_handle_ref(pty)) {
-        emit_container_store(cell, pty, *actual, b, l);
+        static_cast<void>(emit_container_store(Dest::New, cell, pty, *actual, b, l));
     } else if (is_string_ref(pty)) {
         b.assign(cell, lower_expr(*actual, b), l);
     } else {
