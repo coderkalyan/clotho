@@ -4957,6 +4957,14 @@ Tests: `libcrv/src/dist/tests.rs`, `libcrv/src/linked/tests.rs`.
   that only involves soft constraints can never fail. A guard outside the soft expression still
   fails the call. Against it, 18.5.12 makes `randomize()` fail on an evaluation error (ruled Open).
   Clotho fails the call instead (#1316).
+- Where a call solves array sizes, a soft constraint that no solution allows is absent from the
+  start and chooses no size (18.5.13, 18.4). With `a.size() == n`, `b == a[0]`, `a[0] == 1` and
+  `soft n == 5; soft n == 2 && b == 0;`, `n` is 5. Against it, each solve could judge the soft
+  constraints against its own constraints, giving 2 (ruled Open).
+- Such a call judges a soft constraint on elements at a given size, so it does not displace one that
+  chooses the size: beside `soft n == 1`, a later `soft a[0] == 4 && n == 3` leaves `n` 1. Against
+  it, the later one wins by 18.5.13.1 (ruled Open). Clotho refuses soft constraints in a class whose
+  solves choose sizes.
 - Whether a soft constraint that names a missing element or goes through a null handle is discarded
   (18.5.13) or is an error (18.5.12) is open. Clotho stops the run, so that no such constraint is
   dropped without a report.

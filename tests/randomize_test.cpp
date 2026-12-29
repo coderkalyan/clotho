@@ -960,7 +960,9 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     };
     refused("foreach (a[i]) soft a[i] == 1;", "a soft constraint in a foreach constraint is not supported", "E0405");
     refused("x dist {[5 +/- 1] := 1};", "a tolerance range in a constraint is not supported", "E0405");
-    refused("soft dyn.size() == 2;", "a soft constraint over the size of an array is not supported", "E0405");
+    refused("dyn.size() == x; soft y == 1;",
+            "a soft constraint in a class whose array sizes are solved is not supported",
+            "E0405");
     refused("solve x before y; x < y;", "solve ... before is not supported", "E0405");
     refused("disable soft x;", "disable soft is not supported", "E0405");
     refused("x inside {st};", "inside over an array, queue or string is not supported in a constraint", "E0405");
@@ -973,8 +975,9 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
     refused("(kk ? 4'd5 : 4'd9) inside {[4'd8 +/- 4'd1]};", "a tolerance range in a constraint is not supported", "E0405");
     refused(
       "(kk ? 5 : 9) inside {st};", "inside over an array, queue or string is not supported in a constraint", "E0405");
-    refused(
-      "if (dyn.size() > 2) soft y == 2;", "a soft constraint over the size of an array is not supported", "E0405");
+    refused("if (dyn.size() > 2) soft y == 2;",
+            "a soft constraint in a class whose array sizes are solved is not supported",
+            "E0405");
     refused("if (x == 1) { unique {x, y}; }", "unique constraints are not supported", "E0405");
     refused("if (x == 1) y == 2; else x inside {st};",
             "inside over an array, queue or string is not supported in a constraint",

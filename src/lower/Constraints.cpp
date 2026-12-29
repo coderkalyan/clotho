@@ -2279,62 +2279,36 @@ private:
             kind_ = &kind;
             constrain(c);
         }
-        add_softs(c);
     }
 
-    // A soft constraint as translated, to add to the model.
-    struct Soft {
-        const slang::ast::Constraint* leaf;
-        std::optional<crv::Expr>      guard;
-        crv::Expr                     value;
-        std::vector<crv::DistItem>    items; // of a `soft dist`
-        slang::SourceRange            range;
-        std::vector<uint32_t>         reads; // the variables its expression reads
-    };
-
-    // Translates the soft constraint `item` (LRM 18.5.13), at `range`. It is added to the model
-    // here, or, in a class that uses a size, once every kind of its item is translated (add_softs).
+    // Adds the soft constraint `item` (LRM 18.5.13), at `range`, under the guards around it. The model
+    // gives a later one the higher priority, so constraints are translated in ascending priority
+    // (18.5.13.1).
     void soft(const slang::ast::ExpressionConstraint& item, slang::SourceRange range) {
-        check_soft(item.expr, range);
-        Soft s{ &item, guard(), {}, {}, range, {} };
+        // A `foreach` body is a part of its own, above every block. Where sizes are solved first, a soft
+        // constraint that no solution allows would still choose a size (LRM_NOTES 276).
+        if (in_body_) {
+            refuse_range(E(405), range, "a soft constraint in a foreach constraint is not supported");
+        }
+        if (sizes_ != nullptr) {
+            refuse_range(E(405), range, "a soft constraint in a class whose array sizes are solved is not supported");
+        }
+        const std::optional<crv::Expr> under = guard();
+        std::vector<uint32_t>          reads; // the variables its expression reads
         {
-            const Lowerer::Restore<std::vector<uint32_t>*> reads(reads_, &s.reads);
+            const Lowerer::Restore<std::vector<uint32_t>*> record(reads_, &reads);
             if (const auto* d = item.expr.as_if<slang::ast::DistExpression>()) {
-                std::tie(s.value, s.items) = dist(*d);
+                const auto [value, items] = dist(*d);
+                (void)model_.soft_dist(blocks_[unit()], under, value, items);
             } else {
-                s.value = predicate(item.expr);
+                const crv::Expr wanted = predicate(item.expr);
+                (void)model_.soft(blocks_[unit()], under, wanted);
             }
         }
-        if (sizes_ == nullptr) {
-            add(s);
-        } else {
-            softs_.push_back(std::move(s));
-        }
-    }
-
-    // Adds the soft constraints of `item`, translated kind by kind, in the order of the source: the
-    // order in which the model gets them is their priority (LRM 18.5.13.1).
-    void add_softs(const slang::ast::Constraint& item) {
-        if (softs_.empty()) {
-            return;
-        }
-        ankerl::unordered_dense::map<const slang::ast::Constraint*, size_t> at;
-        for_each_leaf(item, [&](const slang::ast::ExpressionConstraint& leaf) { at.emplace(&leaf, at.size()); });
-        std::ranges::stable_sort(softs_, {}, [&](const Soft& s) { return at.at(s.leaf); });
-        for (const Soft& s : softs_) {
-            add(s);
-        }
-        softs_.clear();
-    }
-
-    void add(const Soft& s) {
-        const crv::BlockId block = blocks_[unit()];
-        (void)(s.items.empty() ? model_.soft(block, s.guard, s.value)
-                               : model_.soft_dist(block, s.guard, s.value, s.items));
         const auto          number = static_cast<uint32_t>(constraints_.size());
-        const ir::SourceLoc l      = to_source_loc(s.range.start());
-        constraints_.push_back({ to_source_span(s.range), symbol_->name });
-        for (const uint32_t variable : s.reads) {
+        const ir::SourceLoc l      = to_source_loc(range.start());
+        constraints_.push_back({ to_source_span(range), symbol_->name });
+        for (const uint32_t variable : reads) {
             const std::array<ir::Operand, 2> args{ word(number, l), word(variable, l) };
             out_.rand_ctl(ir::RandOp::CrvSoftRead, args, l);
         }
@@ -2401,18 +2375,6 @@ private:
             all = g.all;
         }
         return all;
-    }
-
-    // Refuses a `soft` of `e` where the solver does not keep its priority or its sizes: in the body of a
-    // `foreach`, whose constraints are in parts of their own, above those of every block, and where
-    // it or a guard around it reads the size of an array that a solve chooses.
-    void check_soft(const Expression& e, slang::SourceRange range) {
-        if (in_body_) {
-            refuse_range(E(405), range, "a soft constraint in a foreach constraint is not supported");
-        }
-        if (reads_count(e) || std::ranges::any_of(guards_, [&](const Guard& g) { return reads_count(*g.predicate); })) {
-            refuse_range(E(405), range, "a soft constraint over the size of an array is not supported");
-        }
     }
 
     // A weight of a `dist`, read as unsigned at its own width (LRM 18.5.3).
@@ -2596,10 +2558,8 @@ private:
     const Sizes*                                                      sizes_;
     // Whether the class has a soft constraint.
     bool soft_;
-    // The reads of the soft constraint being translated (note_read), and those translated kind by kind
-    // that are still to be added.
+    // The reads of the soft constraint being translated (note_read).
     std::vector<uint32_t>* reads_ = nullptr;
-    std::vector<Soft>      softs_;
     // Whether the constraints translated are the body of a `foreach`.
     bool in_body_ = false;
     // The variables of the model that are sizes, by property.
