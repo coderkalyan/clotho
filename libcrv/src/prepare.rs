@@ -331,11 +331,16 @@ impl Ready {
                 // Distributions that read each other have no order to draw them
                 // in, only a table.
                 let stages = dist::stages(model, &ids, &hard, states).unwrap_or_default();
-                (ids, own, stages)
+                let independent = dist::independent(model, &ids, &hard, states);
+                (ids, own, stages, independent)
             })
             .collect();
-        let dists = staged.into_iter().map(|(ids, own, stages)| {
-            Pending::new(model, (&ids, stages), narrowed.clone(), own, scratch)
+        let dists = staged.into_iter().map(|(ids, own, stages, independent)| {
+            let pending = Pending::new(model, (&ids, stages), narrowed.clone(), own, scratch);
+            pending.map(|pending| Pending {
+                independent,
+                ..pending
+            })
         });
         let Some(dists) = dists.collect::<Option<Vec<Pending>>>() else {
             return Prepared::Unsatisfiable;

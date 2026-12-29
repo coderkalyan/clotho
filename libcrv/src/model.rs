@@ -339,6 +339,71 @@ impl Model {
     }
 }
 
+impl Distribution {
+    /// Whether this is `other` with its expression's variable in place of the
+    /// other's: the same condition, and in the same order the same items with the
+    /// same weights, bounds and values. `values` says which expressions are states;
+    /// anything else that is random makes two distributions differ.
+    pub(crate) fn alike(&self, model: &Model, other: &Distribution, values: &[Value]) -> bool {
+        // Every part is named here, so that one added has to be compared too.
+        let Distribution {
+            guard,
+            expr,
+            items,
+            matches,
+        } = self;
+        let of = (*expr, other.expr);
+        let same = |a: Expr, b: Expr| model.same_of(a, b, of, values);
+        let state = |a: Expr, b: Expr| {
+            let value = values[a.index()];
+            value != Value::Random && value == values[b.index()]
+        };
+        let item = |(a, b): (&DistItem, &DistItem)| match (*a, *b) {
+            (
+                DistItem::Matching {
+                    matches,
+                    weight,
+                    bounds: (low, high),
+                    each,
+                },
+                DistItem::Matching {
+                    matches: theirs,
+                    weight: other,
+                    bounds: (first, last),
+                    each: per,
+                },
+            ) => {
+                same(matches, theirs)
+                    && state(weight, other)
+                    && state(low, first)
+                    && state(high, last)
+                    && each == per
+            }
+            (
+                DistItem::Default { weight, within },
+                DistItem::Default {
+                    weight: other,
+                    within: theirs,
+                },
+            ) => state(weight, other) && same(within, theirs),
+            _ => false,
+        };
+        let guards = match (*guard, other.guard) {
+            (Some(a), Some(b)) => same(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        guards
+            && model.width(of.0) == model.width(of.1)
+            && items.len() == other.items.len()
+            && items.iter().zip(&other.items).all(item)
+            && matches.len() == other.matches.len()
+            && matches
+                .iter()
+                .zip(&other.matches)
+                .all(|(&a, &b)| same(a, b))
+    }
+}
+
 /// One item of a distribution (18.5.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DistItem {

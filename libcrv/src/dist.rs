@@ -13,13 +13,15 @@
 //! drawn without it, and it weighs with those. Several that share variables are
 //! drawn from a table ([`linked`](crate::linked)).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use smallvec::SmallVec;
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
 use crate::evaluate::evaluate;
-use crate::model::{ConstraintId, DistItem, Distribution, Expr, Model, Node};
+use crate::model::{
+    BinaryOperator, ConstraintId, DistItem, Distribution, Expr, Model, Node, UnaryOperator,
+};
 use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::weight::Weight;
 use crate::prepare::{Ready, Scratch};
@@ -48,6 +50,8 @@ pub(crate) struct Pending {
     /// What to draw before the distributions can weigh: set if a condition, a weight
     /// or a bound depends on random variables.
     pub(crate) first: Option<Box<First>>,
+    /// The groups that [`independent`] gives for `dists`.
+    pub(crate) independent: Vec<SmallVec<[usize; 2]>>,
 }
 
 /// The random expressions that `roots` are computed from, those of them that are
@@ -70,6 +74,8 @@ fn random_below(model: &Model, roots: impl Iterator<Item = Expr>, states: &[Valu
 /// of a distribution change neither how often its own condition holds nor how likely
 /// its own weights are.
 pub(crate) struct First {
+    /// Whether drawing by the stages gives the distributions their ratios.
+    pub(crate) exact: bool,
     /// The draw without any distribution, for where none can weigh the first stage.
     pub(crate) ready: Ready,
     pub(crate) stages: Vec<Stage>,
@@ -92,7 +98,7 @@ impl Pending {
     /// `stages` that [`stages`] gives for them. `None`: there is no solution.
     pub(crate) fn new(
         model: &Model,
-        (constraints, stages): (&[ConstraintId], Vec<Stage>),
+        (constraints, (stages, exact)): (&[ConstraintId], (Vec<Stage>, bool)),
         narrowed: Narrowed,
         variables: Vec<Expr>,
         scratch: &mut Scratch,
@@ -127,6 +133,7 @@ impl Pending {
             variables,
             dists: weighing.collect(),
             first: None,
+            independent: Vec::new(),
         };
         // Narrowing does not turn what the items allow into a set of values, which
         // the first draw and the values that distributions try together need.
@@ -146,7 +153,11 @@ impl Pending {
             let mut splitting = Budget::new(SPLIT_LIMIT);
             let (narrowed, variables) = (&pending.narrowed, &pending.variables);
             let ready = Ready::of(model, narrowed, variables, &mut splitting, scratch)?;
-            pending.first = Some(Box::new(First { ready, stages }));
+            pending.first = Some(Box::new(First {
+                exact,
+                ready,
+                stages,
+            }));
         }
         Some(pending)
     }
@@ -163,7 +174,7 @@ pub(crate) fn stages(
     constraints: &[ConstraintId],
     hard: &[Expr],
     states: &[Value],
-) -> Option<Vec<Stage>> {
+) -> Option<(Vec<Stage>, bool)> {
     let dists: SmallVec<[&Distribution; 2]> = constraints
         .iter()
         .map(|&id| model.dist(id).expect("a distribution"))
@@ -173,7 +184,7 @@ pub(crate) fn stages(
         inputs.any(|e| states[e.index()] == Value::Random)
     };
     if !dists.iter().any(waits) {
-        return Some(Vec::new());
+        return Some((Vec::new(), true));
     }
     let numbers = |roots: &mut dyn Iterator<Item = Expr>| {
         let below = random_below(model, roots, states).into_iter();
@@ -250,7 +261,99 @@ pub(crate) fn stages(
             cone,
         });
     }
-    Some(stages)
+    // With the value of an input fixed, the variables that it reads are no longer
+    // independent of each other.
+    let inputs: BTreeMap<usize, Vec<usize>> = (dists.iter())
+        .flat_map(|dist| dist.inputs())
+        .map(|input| (input.index(), numbers(&mut std::iter::once(input))))
+        .collect();
+    let tied: Vec<Vec<usize>> = hard.iter().chain(inputs.values()).cloned().collect();
+    let exact = stages_are_exact(model, &dists, &stages, &tied, &inputs, &written);
+    Some((stages, exact))
+}
+
+/// Whether drawing stage by stage gives the distributions their ratios: each draw
+/// weighs some of them with the others left out, and keeps what is drawn. That is
+/// right where nothing ties one of them to one of another draw, and nothing to an
+/// input fixed by then that is not its own. `tied` has the variables of each
+/// constraint and input, `inputs` those of each input by its expression, `written`
+/// those of each distribution's expression.
+fn stages_are_exact(
+    model: &Model,
+    dists: &[&Distribution],
+    stages: &[Stage],
+    tied: &[Vec<usize>],
+    inputs: &BTreeMap<usize, Vec<usize>>,
+    written: &[Vec<usize>],
+) -> bool {
+    let variable = |input: Expr| match *model.node(input) {
+        Node::Variable(number) => Some(number),
+        _ => None,
+    };
+    // A variable that is an input as it is has its value before what reads it is
+    // drawn, so it ties nothing.
+    let fixed: BTreeSet<usize> = (dists.iter())
+        .flat_map(|dist| dist.inputs())
+        .filter_map(variable)
+        .collect();
+    let mut sets = DisjointSets::new(model.variables().len());
+    for variables in tied {
+        let mut free = variables.iter().filter(|&v| !fixed.contains(v));
+        if let Some(&first) = free.next() {
+            free.for_each(|&other| sets.join(first, other));
+        }
+    }
+    // For each distribution, the sets of its expression, and the fixed variables
+    // that are tied to them.
+    let own: Vec<BTreeSet<usize>> = (written.iter())
+        .map(|variables| variables.iter().map(|&v| sets.find(v)).collect())
+        .collect();
+    let touched: Vec<BTreeSet<usize>> = (own.iter())
+        .map(|own| {
+            let reached = tied.iter().filter(|variables| {
+                (variables.iter()).any(|&v| !fixed.contains(&v) && own.contains(&sets.find(v)))
+            });
+            reached
+                .flatten()
+                .copied()
+                .filter(|v| fixed.contains(v))
+                .collect()
+        })
+        .collect();
+    let owns: Vec<BTreeSet<usize>> = (dists.iter())
+        .map(|dist| dist.inputs().map(Expr::index).collect())
+        .collect();
+    // The draw that first weighs each.
+    let step: Vec<usize> = (0..dists.len())
+        .map(|at| {
+            let first = stages.iter().position(|stage| stage.read.contains(&at));
+            first.unwrap_or(stages.len())
+        })
+        .collect();
+    (0..dists.len()).all(|at| {
+        // Whether a variable bears on the solutions of its expression.
+        let mut bears = |v: usize| {
+            touched[at].contains(&v) || (!fixed.contains(&v) && own[at].contains(&sets.find(v)))
+        };
+        let apart = (0..dists.len())
+            .filter(|&other| step[other] != step[at])
+            .all(|other| {
+                let shared = own[at].intersection(&own[other]).next().is_some();
+                // A constraint may tie it to an input of its own that was drawn
+                // before.
+                let reached = written[other].iter().any(|&v| {
+                    let own_input = (dists[at].inputs()).any(|input| variable(input) == Some(v));
+                    touched[at].contains(&v) && !(step[other] < step[at] && own_input)
+                });
+                !shared && !reached
+            });
+        let before = stages[..step[at]].iter().flat_map(|stage| &stage.dists);
+        let foreign = before
+            .flat_map(|&other| dists[other].inputs())
+            .filter(|input| !owns[at].contains(&input.index()))
+            .any(|input| inputs[&input.index()].iter().any(|&v| bears(v)));
+        apart && !foreign
+    })
 }
 
 /// Requires the expression of `dist` to have a value that some item allows, for
@@ -394,6 +497,135 @@ pub(crate) fn separate(
         }
     }
     (clusters, rest)
+}
+
+/// The bits of each variable that `roots` read, by the variable's expression.
+fn bits_read(
+    model: &Model,
+    roots: impl Iterator<Item = Expr>,
+    states: &[Value],
+) -> Vec<(usize, u64)> {
+    let random = |expr: Expr| states[expr.index()] == Value::Random;
+    let number = |expr: Expr| match states[expr.index()] {
+        Value::Known(value) => Some(value),
+        _ => None,
+    };
+    let all = |expr: Expr| model.width(expr).max_value();
+    // The bits wanted of each expression. Operands come before what reads them, so
+    // taking the last first visits each expression once.
+    let mut wanted: BTreeMap<usize, u64> = roots
+        .filter(|&root| random(root))
+        .map(|root| (root.index(), all(root)))
+        .collect();
+    let mut read = Vec::new();
+    while let Some((at, bits)) = wanted.pop_last() {
+        let expr = model.expression(at);
+        let mut want = |operand: Expr, bits: u64| {
+            if random(operand) && bits & all(operand) != 0 {
+                *wanted.entry(operand.index()).or_default() |= bits & all(operand);
+            }
+        };
+        match *model.node(expr) {
+            Node::Variable(_) => read.push((at, bits)),
+            Node::Unary {
+                operator: UnaryOperator::ZeroExtend | UnaryOperator::Truncate,
+                operand,
+            } => want(operand, bits),
+            Node::Unary {
+                operator: UnaryOperator::SignExtend,
+                operand,
+            } => {
+                let beyond = bits & !all(operand) != 0;
+                let sign = all(operand) ^ (all(operand) >> 1);
+                want(operand, bits | if beyond { sign } else { 0 });
+            }
+            Node::Binary {
+                operator: BinaryOperator::ShiftRight,
+                left,
+                right,
+            } if number(right).is_some() => {
+                let by = number(right).and_then(|by| u32::try_from(by).ok());
+                want(left, by.and_then(|by| bits.checked_shl(by)).unwrap_or(0));
+            }
+            Node::Binary {
+                operator: BinaryOperator::And,
+                left,
+                right,
+            } if number(left).or(number(right)).is_some() => {
+                let mask = number(left).or(number(right)).expect("one is a number");
+                want(left, bits & mask);
+                want(right, bits & mask);
+            }
+            Node::Binary {
+                operator: BinaryOperator::Concat,
+                left,
+                right,
+            } => {
+                want(right, bits);
+                want(
+                    left,
+                    bits.checked_shr(model.width(right).bits()).unwrap_or(0),
+                );
+            }
+            ref node => node
+                .operands()
+                .for_each(|operand| want(operand, all(operand))),
+        }
+    }
+    read
+}
+
+/// The groups of the distributions `ids` whose items are chosen independently of
+/// those of the others: no constraint of `hard` and no other distribution reads a
+/// bit of a variable that one of the group reads, directly or through others.
+/// Distributions on separate bits or fields of one variable are such. Each group
+/// holds positions in `ids`, ascending; empty if there is only one.
+pub(crate) fn independent(
+    model: &Model,
+    ids: &[ConstraintId],
+    hard: &[Expr],
+    states: &[Value],
+) -> Vec<SmallVec<[usize; 2]>> {
+    if ids.len() < 2 {
+        return Vec::new();
+    }
+    let mut sets = DisjointSets::new(ids.len() + hard.len());
+    // The first that reads each bit of each variable.
+    let mut first: BTreeMap<usize, [Option<usize>; 64]> = BTreeMap::new();
+    let mut read = |number: usize, bits: Vec<(usize, u64)>| {
+        for (variable, mut bits) in bits {
+            let readers = first.entry(variable).or_insert([None; 64]);
+            while bits != 0 {
+                let bit = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                sets.join(number, *readers[bit].get_or_insert(number));
+            }
+        }
+    };
+    for (number, &id) in ids.iter().enumerate() {
+        let dist = model.dist(id).expect("a distribution");
+        read(number, bits_read(model, dist.parts(), states));
+    }
+    for (number, &constraint) in hard.iter().enumerate() {
+        let root = std::iter::once(constraint);
+        read(ids.len() + number, bits_read(model, root, states));
+    }
+    let mut groups: Vec<SmallVec<[usize; 2]>> = Vec::new();
+    let mut roots = Vec::new();
+    for number in 0..ids.len() {
+        let root = sets.find(number);
+        match roots.iter().position(|&each| each == root) {
+            Some(at) => groups[at].push(number),
+            None => {
+                roots.push(root);
+                groups.push(SmallVec::from_slice(&[number]));
+            }
+        }
+    }
+    if groups.len() < 2 {
+        groups.clear();
+    }
+    groups
 }
 
 /// The most combinations of values that [`refuted`] tries.
