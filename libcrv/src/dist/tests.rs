@@ -1764,3 +1764,64 @@ fn distributions_under_one_random_condition_are_drawn_together() {
         assert_distribution("one condition", model, &values, &expected, 20_000);
     }
 }
+
+/// Alike distributions on variables under `unique` or a bound on their sum, which
+/// are drawn by how many have each item.
+#[test]
+fn alike_distributions_have_the_probabilities_of_the_reference() {
+    let mut random = SplitMix64(11);
+    let mut below = move |n: u64| random.below(n);
+    for problem in 0..150 {
+        let unique = problem % 2 == 0;
+        let mut m = ModelBuilder::new();
+        let count = 2 + below(2) as usize;
+        let word = width(3);
+        let variables: Vec<Expr> = (0..count).map(|_| m.variable(word).expr()).collect();
+        if unique {
+            let c = m.unique(&variables);
+            require(&mut m, c);
+        } else {
+            let wide: Vec<Expr> = (variables.iter())
+                .map(|&x| m.zero_extend(x, width(8)))
+                .collect();
+            let total = m.sum(width(8), &wide);
+            let bound = m.constant(width(8), 1 + below(20));
+            let c = if below(2) == 0 {
+                m.less(total, bound)
+            } else {
+                m.less(bound, total)
+            };
+            require(&mut m, c);
+        }
+        // Two or three ranges that share no value, with the same weights for all.
+        let first = below(5);
+        let second = first + 1 + below(6 - first);
+        let ends = [(0, first), (first + 1, second), (second + 1, 7)];
+        let items = 2 + below(2) as usize;
+        let weights: Vec<u64> = (0..items).map(|_| 1 + below(8)).collect();
+        for &x in &variables {
+            let mut builder = dist(&mut m, x);
+            for (&(low, high), &weight) in ends.iter().zip(&weights) {
+                builder = builder.range(low, high, weight, true);
+            }
+            builder.require();
+        }
+        let model = m.finish();
+        let values = vec![Value::Random; count];
+        let enabled = vec![true; model.blocks()];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let expected = weighted(&model, request);
+        // The bound on the statistic holds only where every outcome is expected a
+        // few times.
+        let least = expected.iter().map(|e| e.1).fold(1.0, f64::min);
+        if least * 6000.0 < 2.0 {
+            continue;
+        }
+        let draws = ((2.0 / least).ceil() as u32).max(1000);
+        let text = format!("problem {problem}: {count}, unique {unique}, {weights:?}, {ends:?}");
+        assert_distribution(&text, model, &values, &expected, draws);
+    }
+}
