@@ -442,9 +442,8 @@ fn anything(rng: &mut Rng) -> Design {
     let kills = b.rng.pick(&[0, 10, 30]);
     let spawns = b.rng.pick(&[0, 25, 50, 80]);
     let writes = b.rng.pick(&[20, 50]);
-    // How likely a segment goes back, or on to any region.
+    // How likely a segment goes back.
     let back = b.rng.pick(&[0, 10, 40]);
-    let astray = b.rng.pick(&[0, 0, 20]);
     let process = |n: NodeId| templates.iter().position(|t| t.contains(&n));
     for n in (0..b.design.nodes.len() as u32).map(NodeId) {
         for _ in 0..2 {
@@ -528,11 +527,7 @@ fn anything(rng: &mut Rng) -> Design {
                     } else {
                         ReInactive
                     };
-                    let into = if b.rng.percent(astray) {
-                        b.rng.pick(&[PostNba, Observed, PrePostponed, Postponed])
-                    } else {
-                        b.rng.pick(&[region, region, inactive])
-                    };
+                    let into = b.rng.pick(&[region, region, inactive]);
                     b.schedule(n, next, into);
                 }
                 _ => b.facts(n).may_end = true,
@@ -584,15 +579,10 @@ fn a_sure_fork_beside_what_may_stop_it(rng: &mut Rng) -> Design {
     }
     let [spawner, crew, others, forker, child] = segments;
     let forks = ids[3];
-    let astray = b.rng.pick(&[0, 0, 35]);
     let one = Delay::Const(NonZeroU64::MIN);
     // On to `m`, in the same slot or, from the first segment, at 1.
     let go = |b: &mut Build, n: NodeId, m: NodeId, at_1: bool| {
-        let region = if b.rng.percent(astray) {
-            PostNba
-        } else {
-            b.rng.pick(&[Active, Active, Active, Active, Inactive])
-        };
+        let region = b.rng.pick(&[Active, Active, Active, Active, Inactive]);
         let delay = match b.delay(region) {
             Delay::Zero if at_1 => one,
             delay => delay,
@@ -683,7 +673,8 @@ fn a_sure_fork_beside_what_may_stop_it(rng: &mut Rng) -> Design {
             });
         }
     }
-    b.facts(child[0]).may_schedule.push((child[1], Active, one));
+    let region = b.design.process_regions[ids[4].0 as usize];
+    b.facts(child[0]).may_schedule.push((child[1], region, one));
     b.facts(child[1]).may_end = true;
     b.design
 }

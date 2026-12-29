@@ -132,7 +132,9 @@ fn declare_more(
         }
         2 => {
             let delay = NonZeroU64::new(1 + rng.below(3)).expect("positive");
-            let site = (next, Region::Active, Delay::Const(delay));
+            let p = tb.design.nodes[at].process.expect("a process segment");
+            let region = tb.design.process_regions[p.0 as usize];
+            let site = (next, region, Delay::Const(delay));
             tb.design.nodes[at].may_schedule.push(site);
         }
         3 => {

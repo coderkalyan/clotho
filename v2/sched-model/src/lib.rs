@@ -270,7 +270,9 @@ pub struct Node {
     /// Events a run may report, each with every kind it may have.
     pub may_events: Few<(EventId, EdgeSet)>,
     /// Nodes a run may schedule, into which region, with which delays. A node of
-    /// a process may schedule only its own template's nodes: its continuation.
+    /// a process may schedule only its own template's nodes: its continuation,
+    /// in the template's region or, for `#0`, the inactive region of its set
+    /// (4.4.2.3, 4.4.2.7).
     pub may_schedule: Few<(NodeId, Region, Delay)>,
     /// Event controls a run may end waiting at.
     pub may_wait: Few<ControlId>,
@@ -319,13 +321,13 @@ impl Design {
     /// On an identifier out of range, a process region other than Active or
     /// Reactive, a template with more than one initial node, an event a node may
     /// report without `ANY` (every report has it), a node scheduling another
-    /// template's node, a process segment scheduled into a nonblocking assignment
-    /// region (4.4.2.4: no process runs there), a spawn or interrupt target of no
-    /// template, a spawn target listed twice, a control resuming another template,
-    /// a Preponed or Pre-Active schedule in the current slot, or a final procedure
-    /// that is a process segment or may spawn (9.2.3: its statements are those
-    /// allowed in a function, and 13.4.4 makes `fork ... join_none` there an
-    /// error).
+    /// template's node, a process segment scheduled outside its template's
+    /// region and the inactive region of that set (4.4.2.3, 4.4.2.7), a spawn or
+    /// interrupt target of no template, a spawn target listed twice, a control
+    /// resuming another template, a Preponed or Pre-Active schedule in the
+    /// current slot, or a final procedure that is a process segment or may spawn
+    /// (9.2.3: its statements are those allowed in a function, and 13.4.4 makes
+    /// `fork ... join_none` there an error).
     pub fn validate(&self) {
         let node = |n: NodeId| {
             self.nodes
@@ -367,10 +369,17 @@ impl Design {
                     t.process.is_none() || t.process == n.process,
                     "node {i} schedules {target:?} of another process"
                 );
-                assert!(
-                    t.process.is_none() || !region.is_nba(),
-                    "node {i} continues its process at {target:?} in {region:?}"
-                );
+                if let Some(p) = t.process {
+                    let home = self.process_regions[p.0 as usize];
+                    let inactive = match home {
+                        Region::Active => Region::Inactive,
+                        _ => Region::ReInactive,
+                    };
+                    assert!(
+                        region == home || region == inactive,
+                        "node {i} continues a process of {home:?} at {target:?} in {region:?}"
+                    );
+                }
                 assert!(
                     !matches!(region, Region::Preponed | Region::PreActive) || !delay.may_be_zero(),
                     "node {i} may schedule {target:?} into the current slot's {region:?}"
