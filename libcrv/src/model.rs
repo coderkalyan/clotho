@@ -687,9 +687,9 @@ impl ModelBuilder {
     /// Requires, while `block` is enabled and `guard`, if there is one, is 1, that
     /// `expr` matches one of the `items` with a weight that is not 0, and weighs its
     /// values as `expr dist { items }` does (18.5.3): an item is chosen in proportion
-    /// to its weight among those that some solution matches, then one of the values
-    /// of `expr` in it, all equally likely. The `matches` of each item have to be
-    /// about `expr`.
+    /// to its weight among those that some solution matches, then a solution that
+    /// matches it, all equally likely. The `matches` of each item have to be about
+    /// `expr`.
     ///
     /// The guard, weights and bounds may depend on random variables. A call then
     /// draws a solution of the constraints without weighing anything, and the

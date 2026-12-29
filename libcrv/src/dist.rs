@@ -4,10 +4,9 @@
 //! the other variables.
 //!
 //! An item is chosen with a probability proportional to its weight, among the items
-//! that some solution matches, then a value of the expression among those of the
-//! item, all equally likely, then the rest uniformly. So an item keeps its whole
-//! weight while one of its values is possible, and a value that two items match has
-//! the shares of both.
+//! that some solution matches, then a solution that matches it, all equally likely
+//! (18.5.9). So an item keeps its whole weight however few solutions it has, and a
+//! value that two items match has the shares of both.
 //!
 //! A condition, weight or bound that depends on random variables puts no order on
 //! them: they get the values that they have in a solution drawn without the
