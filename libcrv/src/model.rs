@@ -479,8 +479,9 @@ impl Model {
         self.blocks
     }
 
-    /// Whether every constraint that is not soft holds, that is, is defined and 1, for
-    /// these values of the variables, given in the order they were made.
+    /// Whether every constraint that is not soft holds, that is, is defined and 1,
+    /// and every soft one is defined (18.3), for these values of the variables, given
+    /// in the order they were made.
     ///
     /// This is the answer of a call in which no variable is random, such as
     /// `randomize(null)` (18.11.1), so the values declared with
@@ -500,10 +501,14 @@ impl Model {
             let result = evaluate(node, *width, values, operand);
             results.push(result);
         }
-        self.constraints
-            .iter()
-            .filter(|constraint| !constraint.soft)
-            .all(|constraint| results[constraint.expr.index()] == Some(1))
+        self.constraints.iter().all(|constraint| {
+            let result = results[constraint.expr.index()];
+            if constraint.soft {
+                result.is_some()
+            } else {
+                result == Some(1)
+            }
+        })
     }
 }
 

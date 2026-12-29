@@ -13,17 +13,25 @@
 //! proves there is none is what proves it for a call without soft constraints. Where
 //! neither comes within the work of a call, the call ends at its limit: no constraint
 //! is left out without proof.
+//!
+//! A test is costly beside one narrowing, so where the soft constraints do not all
+//! hold, they are first taken one after another by narrowing alone. What it rules
+//! out has no solution with those taken before it. If the rest hold together, which
+//! one test says, they are the ones to keep.
 
 #[cfg(test)]
 mod tests;
 
 use crate::budget::{Budget, DRAW_LIMIT};
 use crate::model::{ConstraintId, Expr, Model};
+use crate::narrow::Narrowed;
 use crate::prepare::{Component, Prepared, Ready, Scratch};
 use crate::random::{SplitMix64, Uniform};
 use crate::request::Request;
+use crate::rules::Domain;
 use crate::settle::{Open, Unsettled};
 use crate::steps::{Drawing, Drawn};
+use crate::width::Width;
 
 /// What a component with soft constraints comes to: as prepared with those of them
 /// that are kept.
@@ -55,6 +63,12 @@ pub(crate) fn prepare(
         // them together do not have.
         Test::Refused(error) => return Prepared::Failed(error),
         _ => {}
+    }
+    if let Some(passed) = selection.not_ruled_out(&candidates)
+        && passed.len() < candidates.len()
+        && let Test::Holds(ready) = selection.test(&passed)
+    {
+        return Prepared::Ready(ready);
     }
     match selection.test(&[]) {
         Test::Holds(ready) => selection.ready = Some(ready),
@@ -95,6 +109,36 @@ struct Selection<'a> {
 }
 
 impl Selection<'_> {
+    /// The `candidates`, in descending priority, that narrowing does not rule out
+    /// when it takes them one after another. `None`: it rules out the hard
+    /// constraints alone.
+    fn not_ruled_out(
+        &mut self,
+        candidates: &[(ConstraintId, Expr)],
+    ) -> Option<Vec<(ConstraintId, Expr)>> {
+        let soft: Vec<Expr> = candidates.iter().map(|&(_, expr)| expr).collect();
+        let mut work = Budget::new(DRAW_LIMIT);
+        let mut taken = Narrowed::within(
+            self.model,
+            &self.scratch.states,
+            &self.open.constraints,
+            &soft,
+            &self.component.within,
+            &mut work,
+        )?;
+        let holds = Domain::only(Width::BOOLEAN, Some(1));
+        let mut passed = Vec::new();
+        for &(id, expr) in candidates {
+            let mut with = taken.clone();
+            let mut work = Budget::new(DRAW_LIMIT);
+            if with.require(self.model, expr, &holds, &mut work).is_some() {
+                taken = with;
+                passed.push((id, expr));
+            }
+        }
+        Some(passed)
+    }
+
     /// Takes of `candidates`, in descending priority, each that holds with what is
     /// taken before it. Those that hold together take one test. `None`: whether one
     /// holds is not decided.
