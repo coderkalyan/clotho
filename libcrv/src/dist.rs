@@ -9,8 +9,9 @@
 //! value that two items match has the shares of both.
 //!
 //! A condition, weight or bound that depends on random variables puts no order on
-//! them: they get the values that they have in a solution drawn without the
-//! distribution, and it weighs with those.
+//! them. With one distribution, they get the values that they have in a solution
+//! drawn without it, and it weighs with those. Several that share variables are
+//! drawn from a table ([`linked`](crate::linked)).
 
 use std::collections::BTreeSet;
 
@@ -19,7 +20,7 @@ use smallvec::SmallVec;
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
 use crate::evaluate::evaluate;
 use crate::model::{ConstraintId, DistItem, Distribution, Expr, Model, Node};
-use crate::narrow::{DisjointSets, Narrowed};
+use crate::narrow::{DisjointSets, Group, Narrowed};
 use crate::plan::weight::Weight;
 use crate::prepare::{Ready, Scratch};
 use crate::request::Value;
@@ -155,14 +156,14 @@ impl Pending {
 /// variables are drawn, for the distributions of `constraints`: those of one after
 /// those of every other that it reads. It reads another whose expression has a part
 /// in them: a variable of it is one of theirs, or is connected to one by the `hard`
-/// constraints and not through its own expression. `Err`: distributions read each
-/// other, and this is one of them.
+/// constraints and not through its own expression. `None`: distributions read each
+/// other.
 pub(crate) fn stages(
     model: &Model,
     constraints: &[ConstraintId],
     hard: &[Expr],
     states: &[Value],
-) -> Result<Vec<Stage>, ConstraintId> {
+) -> Option<Vec<Stage>> {
     let dists: SmallVec<[&Distribution; 2]> = constraints
         .iter()
         .map(|&id| model.dist(id).expect("a distribution"))
@@ -172,7 +173,7 @@ pub(crate) fn stages(
         inputs.any(|e| states[e.index()] == Value::Random)
     };
     if !dists.iter().any(waits) {
-        return Ok(Vec::new());
+        return Some(Vec::new());
     }
     let numbers = |roots: &mut dyn Iterator<Item = Expr>| {
         let below = random_below(model, roots, states).into_iter();
@@ -224,11 +225,9 @@ pub(crate) fn stages(
         let free = |&at: &usize| !left.iter().any(|&other| reads(at, other));
         let next: SmallVec<[usize; 1]> = left.iter().copied().filter(free).collect();
         if next.is_empty() {
-            return Err(constraints[in_cycle(&left, reads)]);
+            return None;
         }
         left.retain(|at| !next.contains(at));
-        let inputs = next.iter().flat_map(|&at| dists[at].inputs());
-        let cone = random_below(model, inputs, states);
         let mut before: SmallVec<[usize; 1]> = SmallVec::new();
         let mut pending: Vec<usize> = next.to_vec();
         while let Some(at) = pending.pop() {
@@ -239,28 +238,19 @@ pub(crate) fn stages(
                 }
             }
         }
+        // Also what those that weigh are on, whose values the draw keeps: weighed
+        // again among what is left of their items, they would not have the weights
+        // that they had.
+        let inputs = next.iter().flat_map(|&at| dists[at].inputs());
+        let exprs = before.iter().map(|&at| dists[at].expr);
+        let cone = random_below(model, inputs.chain(exprs), states);
         stages.push(Stage {
             dists: next,
             read: before,
             cone,
         });
     }
-    Ok(stages)
-}
-
-/// The first of the places in a cycle of `reads` among those of `left`, each of
-/// which reads another of them.
-fn in_cycle(left: &[usize], reads: impl Fn(usize, usize) -> bool) -> usize {
-    let mut path = vec![left[0]];
-    loop {
-        let at = path[path.len() - 1];
-        let next = left.iter().copied().find(|&other| reads(at, other));
-        let next = next.expect("each of them reads another");
-        if let Some(start) = path.iter().position(|&each| each == next) {
-            return path[start..].iter().copied().min().expect("a cycle");
-        }
-        path.push(next);
-    }
+    Some(stages)
 }
 
 /// Requires the expression of `dist` to have a value that some item allows, for
@@ -409,6 +399,66 @@ pub(crate) fn separate(
 /// The most combinations of values that [`refuted`] tries.
 const ENUMERATED: u64 = 1 << 10;
 
+/// The number of combinations of values of the variables of `group`, if it is at most
+/// `most`.
+pub(crate) fn combinations(narrowed: &Narrowed, group: &Group, most: u64) -> Option<u64> {
+    group.variables.iter().try_fold(1u64, |size, &variable| {
+        let count = u64::try_from(narrowed.domain(variable).values.count()).ok()?;
+        size.checked_mul(count).filter(|&size| size <= most)
+    })
+}
+
+/// The number of solutions of `group` in `narrowed`, up to `enough`, by trying its
+/// combinations of values, of which there are `size`.
+pub(crate) fn solutions(
+    model: &Model,
+    narrowed: &Narrowed,
+    group: &Group,
+    (size, enough): (u64, u64),
+    buffer: &mut Vec<Option<u64>>,
+    work: &mut Budget,
+) -> u64 {
+    if buffer.len() < model.nodes().len() {
+        buffer.resize(model.nodes().len(), None);
+    }
+    for &expr in &group.evaluated {
+        let node = model.node(expr);
+        let value_of = |operand: Expr| narrowed.decided(operand).flatten();
+        for operand in node.relevant_operands(value_of) {
+            if let Some(value) = narrowed.decided(operand) {
+                buffer[operand.index()] = value;
+            }
+        }
+    }
+    let mut found = 0;
+    for number in 0..size {
+        work.spend(1 + group.evaluated.len() as u64 / 16);
+        let mut number = number;
+        for &variable in &group.variables {
+            let values = &narrowed.domain(variable).values;
+            // At most `size`, as the product of all of them is.
+            let count = values.count() as u64;
+            buffer[variable.index()] = Some(values.nth(number % count));
+            number /= count;
+        }
+        // Ascending, so that each operand is there before what reads it.
+        let holds = group.evaluated.iter().all(|&expr| {
+            let operand = |operand: Expr| (model.width(operand), buffer[operand.index()]);
+            let result = evaluate(model.node(expr), model.width(expr), &[], operand);
+            buffer[expr.index()] = result;
+            let checked = group
+                .unsettled
+                .binary_search_by_key(&expr.index(), |e| e.index());
+            checked.is_err() || narrowed.domain(expr).contains(result)
+        });
+        found += u64::from(holds);
+        if found == enough {
+            break;
+        }
+    }
+    found
+}
+
 /// Whether some group of `variables` in `narrowed` has no solution, which is shown by
 /// trying every combination of values of one with at most [`ENUMERATED`] of them.
 /// Splitting can show it too, but takes more work to.
@@ -419,50 +469,11 @@ pub(crate) fn refuted(
     buffer: &mut Vec<Option<u64>>,
     work: &mut Budget,
 ) -> bool {
-    if buffer.len() < model.nodes().len() {
-        buffer.resize(model.nodes().len(), None);
-    }
     let (_, groups) = narrowed.remaining(model, variables);
     let unsettled = groups.iter().filter(|group| !group.unsettled.is_empty());
     unsettled.into_iter().any(|group| {
-        let values = |variable: Expr| &narrowed.domain(variable).values;
-        let size = group.variables.iter().try_fold(1u64, |size, &variable| {
-            let count = u64::try_from(values(variable).count()).ok()?;
-            size.checked_mul(count).filter(|&size| size <= ENUMERATED)
-        });
-        let Some(size) = size else {
-            return false;
-        };
-        for &expr in &group.evaluated {
-            let node = model.node(expr);
-            let value_of = |operand: Expr| narrowed.decided(operand).flatten();
-            for operand in node.relevant_operands(value_of) {
-                if let Some(value) = narrowed.decided(operand) {
-                    buffer[operand.index()] = value;
-                }
-            }
-        }
-        (0..size).all(|number| {
-            work.spend(1 + group.evaluated.len() as u64 / 16);
-            let mut number = number;
-            for &variable in &group.variables {
-                let values = values(variable);
-                // At most `ENUMERATED`, as the product of all of them is.
-                let count = values.count() as u64;
-                buffer[variable.index()] = Some(values.nth(number % count));
-                number /= count;
-            }
-            // Ascending, so that each operand is there before what reads it.
-            !group.evaluated.iter().all(|&expr| {
-                let operand = |operand: Expr| (model.width(operand), buffer[operand.index()]);
-                let result = evaluate(model.node(expr), model.width(expr), &[], operand);
-                buffer[expr.index()] = result;
-                let checked = group
-                    .unsettled
-                    .binary_search_by_key(&expr.index(), |e| e.index());
-                checked.is_err() || narrowed.domain(expr).contains(result)
-            })
-        })
+        combinations(narrowed, group, ENUMERATED)
+            .is_some_and(|size| solutions(model, narrowed, group, (size, 1), buffer, work) == 0)
     })
 }
 
