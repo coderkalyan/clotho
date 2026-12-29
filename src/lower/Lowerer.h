@@ -2206,6 +2206,8 @@ private:
     // Where `path` is certainly `whole` or an element of it, the number of its selects
     // below `whole`.
     std::optional<size_t> element_below(const Expression& whole, const VariablePath& path);
+    // Whether `e` is an element of an associative array, or a member of one.
+    static bool is_associative_element(const Expression& e);
     // A call with constraints of its own: one with inline constraints (LRM 18.7), which the
     // site solves with those of the object's class, or std::randomize with a block
     // (LRM 18.12.1), which has `scope` and no object.

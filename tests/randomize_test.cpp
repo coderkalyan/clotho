@@ -1259,6 +1259,8 @@ endmodule
     };
     has(block("randomize(s.f) with { s == t; }"), "reads a whole array or struct that may hold an argument");
     has(block("randomize(a[1]) with { a == b; }"), "reads a whole array or struct that may hold an argument");
+    has(block("randomize(aa[1]) with { aa[k] == 0; }"), "other than as that element, by its own name");
+    has(block("randomize(aa[k]) with { aa[k] == 0; }"), "whose key is not an integer constant");
 }
 
 // LRM 18.6.1 and 18.6.3: a randomize() call assigns the variables, also when a

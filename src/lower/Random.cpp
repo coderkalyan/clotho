@@ -3416,11 +3416,12 @@ ir::Index Lowerer::emit_scope_block(std::span<const std::pair<const Expression*,
     const std::array<ir::Operand, 1> seed{ b.convert(b.urandom(l), u64, false, l) };
     const ir::Index                  session = b.rand_query(ir::RandOp::BeginScope, seed, u64, l);
     // Offers the arguments to the lookups of the call, as their state and, above it, their
-    // type: 1 a constraint can take, 3 is wider than it takes.
+    // type: 1 a constraint can take, 3 is wider than it takes. An element of an associative
+    // array has no address yet, and only its own name reaches it.
     for (uint32_t k = 0; k < scope.arguments.size(); ++k) {
         const Expression&       target = *scope.arguments[k].expr;
         const slang::ast::Type& type   = target.type->getCanonicalType();
-        if (!rand_shape(type).leaf->isIntegral()) {
+        if (is_associative_element(target) || !rand_shape(type).leaf->isIntegral()) {
             continue;
         }
         const uint64_t how   = (linkable(type) ? 1 : 3) | scope.type_code(*scope.types[k]) << 8;
@@ -3619,6 +3620,18 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
             unsupported(
               E(222),
               "inline constraints on std::randomize() with a part of a packed value as argument are not supported");
+        }
+        // TODO: inline constraints of std::randomize (LRM 18.12.1): a key computed in the
+        // call names no one element of an associative array.
+        const auto computed_key = [&](const auto& value) {
+            const auto* select = value.first->template as_if<slang::ast::ElementSelectExpression>();
+            return select != nullptr && select->value().type->isAssociativeArray() &&
+                   !try_const_int(select->selector());
+        };
+        if (std::ranges::any_of(values, computed_key)) {
+            unsupported(E(222),
+                        "inline constraints on std::randomize() with an associative array element argument whose key "
+                        "is not an integer constant are not supported");
         }
         return b.convert(
           emit_scope_block(values, *block, assign, b, l), lower_type(*call.type), call.type->isSigned(), l);

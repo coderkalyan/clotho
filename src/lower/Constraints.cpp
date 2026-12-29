@@ -2167,6 +2167,16 @@ private:
         if (!ref) {
             return false;
         }
+        // An element of an associative array has no address before it is written, so only its
+        // own name reaches it.
+        if (ref->own() == nullptr && shares_argument(e, [](const Lowerer::ScopeArgument& argument) {
+                return Lowerer::is_associative_element(*argument.expr);
+            })) {
+            refuse(E(222),
+                   e,
+                   "a block of std::randomize() that reads the array of an associative array element argument other "
+                   "than as that element, by its own name, is not supported");
+        }
         check_indexes(v, ref->selects);
         return true;
     }
@@ -3169,6 +3179,14 @@ ir::Index Lowerer::solve_until_done(bool                             may_repeat,
     const ir::ExtraSlice step = b.close_region();
     b.loop(cond, again, each, step, /*bottom_test*/ true, l);
     return b.load(status.lv(b, l), l);
+}
+
+bool Lowerer::is_associative_element(const Expression& e) {
+    if (const auto* select = e.as_if<slang::ast::ElementSelectExpression>()) {
+        return select->value().type->isAssociativeArray() || is_associative_element(select->value());
+    }
+    const auto* member = e.as_if<slang::ast::MemberAccessExpression>();
+    return member != nullptr && is_associative_element(member->value());
 }
 
 std::optional<Lowerer::VariablePath> Lowerer::variable_path(const Expression& e) {
