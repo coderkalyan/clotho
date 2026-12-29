@@ -15,7 +15,7 @@ statically:
 - a delay whose value is not known statically;
 - a number of live instances that the analysis cannot bound;
 - a wait list known only at run time;
-- a cap being reached, such as the settle count or state count;
+- a cap being reached, such as the state count;
 - a value-dependent fact that compute does not declare.
 
 A proposal for a planner or scheduler change lists the machinery it keeps, with

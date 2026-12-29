@@ -5,6 +5,7 @@
 #include "Lower.h"
 #include "SourceContext.h"
 #include "SourceMap.h"
+#include "ir/Module.h"
 
 using namespace clotho;
 

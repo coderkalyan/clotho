@@ -124,6 +124,12 @@ T read_op(int32_t fd, T none, Read read) {
     if (s == nullptr) {
         return none;
     }
+    // Recorded here because a C library need not set errno for a read of a write-only
+    // stream: the Windows one sets only the stream's error indicator.
+    if (!s->readable) {
+        s->record(EBADF);
+        return none;
+    }
     // Drop the indicator an earlier operation left, but not the end of file $feof
     // reports; a stream at its end reads nothing and leaves errno 0.
     if (s->stale && std::feof(s->file) == 0) {
