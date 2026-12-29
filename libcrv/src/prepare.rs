@@ -222,7 +222,7 @@ struct Own {
 pub(crate) struct Component {
     /// The expressions of the constraints and variables, ascending, the operands of
     /// each among them.
-    within: Vec<Expr>,
+    pub(crate) within: Vec<Expr>,
     /// The enabled constraints, in the order they were made.
     constraints: Vec<(ConstraintId, Expr)>,
     /// [`Model::declared`] of the random variables.

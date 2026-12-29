@@ -313,6 +313,41 @@ fn only_what_conflicts_is_left_out() {
     }
 }
 
+/// Three variables of one bit cannot all differ, which narrowing does not show.
+#[test]
+fn what_narrowing_lets_through_may_still_not_hold() {
+    let mut m = ModelBuilder::new();
+    let a: Vec<Expr> = (0..4).map(|_| m.variable(width(1)).expr()).collect();
+    for (x, y) in [(0, 1), (1, 2), (0, 2)] {
+        let differ = m.not_equal(a[x], a[y]);
+        soft(&mut m, differ);
+    }
+    // One that narrowing rules out, at the lowest priority.
+    let zero = is(&mut m, a[3], 0);
+    let block = m.block();
+    m.constraint(block, zero);
+    let one = is(&mut m, a[3], 1);
+    soft(&mut m, one);
+    // The last two soft constraints of the three have the higher priority.
+    for values in drawn(m.finish(), 200) {
+        assert!(values[1] != values[2] && values[0] != values[2] && values[3] == 0);
+    }
+}
+
+#[test]
+fn a_soft_constraint_that_is_an_error_is_not_accepted() {
+    let mut m = ModelBuilder::new();
+    let n = m.variable(width(4)).expr();
+    let ten = constant(&mut m, n, 10);
+    let quotient = m.divide_unsigned(ten, n);
+    let five = is(&mut m, quotient, 5);
+    soft(&mut m, five);
+    let model = m.finish();
+    assert!(model.accepts(&[2]));
+    assert!(model.accepts(&[3]));
+    assert!(!model.accepts(&[0]));
+}
+
 /// Selection reads no random words: a call with soft constraints draws as one with the
 /// kept ones hard and the others absent.
 #[test]
@@ -526,6 +561,19 @@ fn disable_soft_before_a_soft_distribution() {
     dist(&mut m, x, &[(5, 1), (8, 1)], true);
     let expected = [(vec![5], 0.5), (vec![8], 0.5)];
     assert_distribution("clause", m.finish(), &[Value::Random], &expected, 2000);
+}
+
+/// A call does not look at a soft constraint that a `disable soft` covers.
+#[test]
+fn an_error_in_a_disabled_soft_constraint_is_accepted() {
+    let mut m = ModelBuilder::new();
+    let n = m.variable(width(4)).expr();
+    let ten = constant(&mut m, n, 10);
+    let quotient = m.divide_unsigned(ten, n);
+    let five = is(&mut m, quotient, 5);
+    soft(&mut m, five);
+    disable(&mut m, &[n]);
+    assert!(m.finish().accepts(&[0]));
 }
 
 /// The third example of 18.5.13.2: only a soft constraint in which the variable
