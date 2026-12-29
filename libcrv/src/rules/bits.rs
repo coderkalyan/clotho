@@ -365,7 +365,7 @@ fn shift(operator: BinaryOperator, value: &Set, amount: u64) -> Set {
 }
 
 /// Keeps the values that, shifted by `amount`, can be in `result`.
-fn shift_backward(operator: BinaryOperator, result: &Set, value: &mut Set, amount: u64) {
+pub(super) fn shift_backward(operator: BinaryOperator, result: &Set, value: &mut Set, amount: u64) {
     let width = value.width();
     let Some((distance, kept)) = shift_distance(operator, width, amount) else {
         if !result.contains(0) {

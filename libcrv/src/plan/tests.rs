@@ -169,6 +169,10 @@ fn check_group(
     };
     assert_eq!(plan.variables(), group.variables, "{description}");
     let bound = plan.bound().filter(|&bound| bound <= MAX_LEAVES as u128)?;
+    let (over, under) = plan.weight();
+    if under == Weight::ONE {
+        assert_eq!(over, Weight::ONE.times(bound), "{description}");
+    }
     let solutions = group_solutions(model, narrowed, group);
     let tree = walk(|decisions| {
         plan.attempt(model, &mut buffer, decisions)
@@ -547,6 +551,69 @@ fn a_chain_of_equalities_computes_each_link() {
         vec![first, m.equal(x[3], flipped)]
     });
     assert_eq!((computed, bound), (2, 64));
+}
+
+/// `(x * factor) << shift`.
+fn scaled(m: &mut ModelBuilder, x: Expr, factor: u64, shift: u64) -> Expr {
+    let factor = number(m, x, factor);
+    let product = m.multiply(x, factor);
+    let shift = number(m, x, shift);
+    m.shift_left(product, shift)
+}
+
+/// A product by `odd * 2^k` and a shift by `k` lose the top `k` bits of the operand,
+/// which a try draws. `U` is the number of solutions in each case.
+#[test]
+fn a_variable_behind_an_even_factor_is_computed_up_to_its_top_bits() {
+    // `w == v * 12; w < 8`: `w` is 0 or 4, each with four `v`.
+    let product = check_computed(4, 2, |m, x| {
+        let value = scaled(m, x[0], 12, 0);
+        let eight = number(m, x[0], 8);
+        vec![m.equal(x[1], value), m.less(x[1], eight)]
+    });
+    assert_eq!(product, (1, 2 * 4));
+    // `w == (v * 3) << 1; w < 6`: three `w`, each with two `v`.
+    let shifted = check_computed(4, 2, |m, x| {
+        let value = scaled(m, x[0], 3, 1);
+        let six = number(m, x[0], 6);
+        vec![m.equal(x[1], value), m.less(x[1], six)]
+    });
+    assert_eq!(shifted, (1, 3 * 2));
+    // Narrowing alone leaves the two values of one that is a constant, 6 and 14.
+    let constant = check_computed(4, 1, |m, x| {
+        let value = scaled(m, x[0], 6, 0);
+        let four = number(m, x[0], 4);
+        vec![m.equal(value, four)]
+    });
+    assert_eq!(constant, (0, 2));
+    // With a sum on the way.
+    let added = check_computed(4, 2, |m, x| {
+        let value = scaled(m, x[0], 4, 0);
+        let five = number(m, x[0], 5);
+        let sum = m.add(value, five);
+        let eight = number(m, x[0], 8);
+        vec![m.equal(x[1], sum), m.less(x[1], eight)]
+    });
+    assert_eq!(added, (1, 2 * 4));
+    // `x * y == sext(z) * 2`: of the two values that the lost bit gives, only one is
+    // an extension.
+    let extended = check_computed(3, 3, |m, x| {
+        let wide = Width::new(6).unwrap();
+        let [a, b] = [x[0], x[1]].map(|x| m.zero_extend(x, wide));
+        let c = m.sign_extend(x[2], wide);
+        let value = scaled(m, c, 2, 0);
+        let product = m.multiply(a, b);
+        vec![m.equal(product, value)]
+    });
+    assert_eq!(extended, (1, 8 * 8 * 2));
+    // Computing `v` of `w == v << 2; v < 80` would take `w`'s 64 values and a draw of
+    // two bits. Computing `w`, which loses nothing, leaves the 80 values of `v`.
+    let other = check_computed(8, 2, |m, x| {
+        let value = scaled(m, x[1], 1, 2);
+        let eighty = number(m, x[1], 80);
+        vec![m.equal(x[0], value), m.less(x[1], eighty)]
+    });
+    assert_eq!(other, (1, 80));
 }
 
 #[test]

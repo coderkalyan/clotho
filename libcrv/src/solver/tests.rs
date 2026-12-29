@@ -1381,3 +1381,144 @@ fn grids_of_linked_pairs_are_solved() {
         }
     }
 }
+
+/// Products by an even factor, constant or state, at the widths that testbenches use.
+/// `addr == index * factor; addr < 256` has 256 solutions, as with the shift that the
+/// factor contains: the multiples of `2^k` below 256, each with `2^k` indices. Every
+/// call is solved and they are equally likely.
+#[test]
+fn even_factors_are_solved_evenly_at_32_and_64_bits() {
+    for bits in [32, 64] {
+        let top = width(bits).max_value();
+        for (factor, state) in [(4, false), (12, false), (top - 7, false), (40, true)] {
+            let mut m = ModelBuilder::new();
+            let [addr, index, scale] = [(); 3].map(|()| m.variable(width(bits)).expr());
+            let by = if state {
+                scale
+            } else {
+                m.constant(width(bits), factor)
+            };
+            let product = m.multiply(index, by);
+            let equal = m.equal(addr, product);
+            require(&mut m, equal);
+            let bound = m.constant(width(bits), 256);
+            let below = m.less(addr, bound);
+            require(&mut m, below);
+            let model = m.finish();
+            let values = [Value::Random, Value::Random, Value::Known(factor)];
+            let request = Request {
+                values: &values,
+                enabled: &[true, true],
+            };
+            let mut solver = One::new(model);
+            let mut random = seeded(1);
+            let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
+            let draws = 100 * 256;
+            for _ in 0..draws {
+                let drawn = solver
+                    .solve(request, &mut random)
+                    .expect("within the limit");
+                let drawn = drawn.expect("there are solutions");
+                assert_eq!(drawn[0], drawn[1].wrapping_mul(factor) & top, "{drawn:?}");
+                assert!(drawn[0] < 256, "{drawn:?}");
+                *counts.entry(drawn[..2].to_vec()).or_default() += 1;
+            }
+            assert_eq!(counts.len(), 256, "{bits} bits by {factor}");
+            assert_even(&counts, draws, &format!("{bits} bits by {factor}"));
+        }
+    }
+}
+
+/// Constraints with a product by an even number, over `v` or over `v` and `w`, at
+/// `bits` bits. A constant that does not fit is the largest that does.
+fn even_factor_form(form: usize, bits: u32) -> Model {
+    let mut m = ModelBuilder::new();
+    let word = width(bits);
+    let v = m.variable(word).expr();
+    let number = |m: &mut ModelBuilder, value: u64| m.constant(word, value.min(word.max_value()));
+    let times = |m: &mut ModelBuilder, x: Expr, factor: u64| {
+        let factor = number(m, factor);
+        m.multiply(x, factor)
+    };
+    let is = |m: &mut ModelBuilder, x: Expr, value: u64| {
+        let value = number(m, value);
+        m.equal(x, value)
+    };
+    let below = |m: &mut ModelBuilder, x: Expr, value: u64| {
+        let value = number(m, value);
+        m.less(x, value)
+    };
+    let constraints = match form {
+        0..=5 => {
+            let product = times(&mut m, v, [2, 2, 2, 6, 3, 4][form]);
+            vec![match form {
+                0 => is(&mut m, product, 14),
+                1 => below(&mut m, product, 14),
+                2 => {
+                    let one = number(&mut m, 1);
+                    let sum = m.add(product, one);
+                    is(&mut m, sum, 15)
+                }
+                3 => is(&mut m, product, 42),
+                4 => {
+                    let one = number(&mut m, 1);
+                    let shifted = m.shift_left(product, one);
+                    is(&mut m, shifted, 42)
+                }
+                _ => {
+                    let max = word.max_value();
+                    let range = 100.min(max)..=200.min(max);
+                    m.inside(product, std::slice::from_ref(&range))
+                }
+            }]
+        }
+        _ => {
+            let w = m.variable(word).expr();
+            let product = times(&mut m, v, 12);
+            vec![m.equal(w, product), below(&mut m, w, 1200)]
+        }
+    };
+    for constraint in constraints {
+        require(&mut m, constraint);
+    }
+    m.finish()
+}
+
+/// At every width: up to 6 bits each solution of the reference is as likely as each
+/// other, and above that every call is solved.
+#[test]
+fn products_by_even_constants_are_solved_at_every_width() {
+    for bits in 1..=64 {
+        for form in 0..7 {
+            let model = even_factor_form(form, bits);
+            let values = vec![Value::Random; model.variables().len()];
+            let enabled = vec![true; model.blocks()];
+            let request = Request {
+                values: &values,
+                enabled: &enabled,
+            };
+            let name = format!("form {form} at {bits} bits");
+            if bits <= 6 {
+                let Answer::Solutions(solutions) = answer(&model, request) else {
+                    panic!("{name}: no constraint is invalid");
+                };
+                if solutions.len() > 1 {
+                    assert_uniform(model, &name);
+                    continue;
+                }
+                let mut solver = One::new(model);
+                let drawn = solver.solve(request, &mut seeded(1)).unwrap();
+                assert_eq!(drawn, solutions.first().map(Vec::as_slice), "{name}");
+                continue;
+            }
+            let mut solver = One::new(model);
+            let mut random = seeded(1);
+            let checked = even_factor_form(form, bits);
+            for _ in 0..50 {
+                let drawn = solver.solve(request, &mut random).expect(&name);
+                let drawn = drawn.expect(&name);
+                assert!(checked.accepts(drawn), "{name}: {drawn:?}");
+            }
+        }
+    }
+}

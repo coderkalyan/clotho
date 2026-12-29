@@ -4,6 +4,7 @@
 //! direct steps and computations take them, and the order of the steps.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -353,11 +354,23 @@ impl<'a> Builder<'a> {
                 *lengths |= 1 << length(count_of(parts));
             }
         }
-        let rank = |at: usize| {
+        // A path that loses bits takes a variable's draw for a draw of those, which
+        // the lengths above do not tell.
+        let lossy = Cell::new(false);
+        let rank = |at: usize, lost: u32| {
             let count = self.choices[at].as_ref().map_or(0, count_of);
+            let gain = count.checked_shr(lost).unwrap_or(0);
+            lossy.set(lossy.get() || lost > 0);
             let (distinct, ordered) = marks[at];
-            let rank = (Reverse(length(count)), ordered, Reverse(count), distinct);
-            (!self.claimed[at]).then_some(rank)
+            let rank = (
+                Reverse(length(gain)),
+                ordered,
+                Reverse(gain),
+                distinct,
+                lost,
+            );
+            // With as many lost bits as the variable has values, drawing it is better.
+            (!self.claimed[at] && (lost == 0 || gain > 1)).then_some(rank)
         };
         let computations = computed::choose(
             self.model,
@@ -367,7 +380,8 @@ impl<'a> Builder<'a> {
             rank,
             &mut self.needs,
         );
-        (computations, inside & outside != 0)
+        let reordered = inside & outside != 0 || lossy.get() && !paths.is_empty();
+        (computations, reordered)
     }
 
     /// The pairs of variables that a comparison says differ in every solution, each

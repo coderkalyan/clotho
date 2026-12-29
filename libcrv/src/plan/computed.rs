@@ -14,26 +14,29 @@ use smallvec::SmallVec;
 
 use crate::model::{Expr, Model, Node};
 use crate::narrow::Narrowed;
-use crate::rules::is_invertible;
+use crate::rules::{is_invertible, lost_bits};
 
 /// What has to have a value before an item of a plan can get its own, as positions of
 /// items.
 pub(super) type Needs = SmallVec<[usize; 3]>;
 
-/// Which variables to compute first. The ones with the most values, since that is the
-/// factor by which computing one raises the chance that a try succeeds. Numbers of
+/// Which variables to compute first. The ones with the most values for each draw of
+/// the bits that the path loses, since that is the factor by which computing one raises
+/// the chance that a try succeeds. Numbers of
 /// values of one bit length count as equal at first, as narrowing can leave sets that
 /// differ by a few values, and among those the variables outside every chain of
 /// comparisons come first, which draws its variables in order. Then the exact number
 /// decides, and then being outside every `unique`, whose value would have to differ
-/// from the others by chance.
-pub(super) type Rank = (Reverse<u32>, bool, Reverse<u128>, bool);
+/// from the others by chance. Last, a path that loses fewer bits.
+pub(super) type Rank = (Reverse<u32>, bool, Reverse<u128>, bool, u32);
 
 /// How to get from the value of a node to that of a variable below it.
 #[derive(Clone)]
 pub(super) struct Computation {
     /// The value of the first node of the path.
     pub(super) value: u64,
+    /// The [`lost_bits`] of the whole path, which a try draws.
+    pub(super) lost: u32,
     /// Each node with the position of the operand to follow, from the node that has to
     /// be `value` down to the one that the variable is an operand of.
     pub(super) path: SmallVec<[(Expr, usize); 2]>,
@@ -44,6 +47,8 @@ struct Link {
     previous: Option<usize>,
     expr: Expr,
     position: usize,
+    /// The [`lost_bits`] down to here.
+    lost: u32,
 }
 
 /// Chooses the variables to compute. `items` are the variables and the evaluated nodes
@@ -51,14 +56,14 @@ struct Link {
 /// value.
 ///
 /// Gives the computation of each item, and puts into `needs` what a computed variable
-/// has to wait for. A variable that `rank` gives no rank is drawn by another step.
-/// The others are chosen in order of their ranks.
+/// has to wait for. A variable that `rank` gives no rank, for the bits that its path
+/// loses, is drawn. The others are chosen in order of their ranks.
 pub(super) fn choose(
     model: &Model,
     narrowed: &Narrowed,
     items: &[Expr],
     starts: &[Expr],
-    rank: impl Fn(usize) -> Option<Rank>,
+    rank: impl Fn(usize, u32) -> Option<Rank>,
     needs: &mut [Needs],
 ) -> Vec<Option<Computation>> {
     let item = |expr: Expr| {
@@ -89,14 +94,17 @@ pub(super) fn choose(
                 if std::mem::replace(&mut seen[at], number) == number {
                     continue;
                 }
+                let above = previous.map_or(0, |link: usize| links[link].lost);
+                let lost = above + lost_bits(node, position, operand);
                 links.push(Link {
                     previous,
                     expr,
                     position,
+                    lost,
                 });
                 let link = links.len() - 1;
                 if let Node::Variable(_) = model.node(followed) {
-                    candidates.extend(rank(at).map(|rank| (rank, at, number, link)));
+                    candidates.extend(rank(at, lost).map(|rank| (rank, at, number, link)));
                 } else {
                     pending.push((followed, Some(link)));
                 }
@@ -137,7 +145,8 @@ pub(super) fn choose(
         }
         used[start] = true;
         let value = value_of(starts[start]).expect("a start has one value");
-        computations[variable] = Some(Computation { value, path });
+        let lost = links[last].lost;
+        computations[variable] = Some(Computation { value, lost, path });
     }
     computations
 }

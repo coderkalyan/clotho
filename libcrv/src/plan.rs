@@ -42,7 +42,7 @@ use crate::evaluate::evaluate;
 use crate::model::{Expr, Model, Node};
 use crate::narrow::{Group, Narrowed};
 use crate::random::Choose;
-use crate::rules::{Domain, inverse};
+use crate::rules::{Domain, inverse, lost_bits};
 use crate::set::{Range, Set};
 
 /// The most sums of a group that are tried as cut, which bounds the work of
@@ -70,7 +70,7 @@ enum Step {
     /// Values for the variables of a sum.
     Cuts(Cuts),
     /// Writes a variable: the one value with which the computation's path gives its
-    /// value. The try misses if the variable cannot have it.
+    /// value, or one of them, drawn, where the path loses bits of the variable. The try misses if the variable cannot have it.
     Compute {
         variable: Expr,
         parts: Parts,
@@ -187,7 +187,8 @@ impl Plan {
                     (over, under) = (over.and(ways), under.and(orders));
                 }
                 Step::Chain(chain) => over = over.and(chain.weight()),
-                Step::Compute { .. } | Step::Evaluate { .. } => {}
+                Step::Compute { computation, .. } => over = over.times(1 << computation.lost),
+                Step::Evaluate { .. } => {}
             }
         }
         (over, under)
@@ -242,9 +243,26 @@ impl Plan {
                         let operand =
                             |operand: Expr| (model.width(operand), buffer[operand.index()]);
                         let node = model.node(expr);
-                        let Some(found) = inverse(node, position, value, operand) else {
+                        let lost = match lost_bits(node, position, operand) {
+                            0 => 0,
+                            bits => choose.below(1 << bits),
+                        };
+                        let Some(found) = inverse(node, position, value, operand, lost) else {
                             return false;
                         };
+                        // With drawn bits, each step has to give its value back.
+                        // A later one can drop the bits in which two draws differ,
+                        // as into an extension, and both would then succeed.
+                        if computation.lost > 0 {
+                            let followed = node.operands().nth(position).expect("an operand");
+                            let with = |other: Expr| match other == followed {
+                                true => (model.width(other), Some(found)),
+                                false => operand(other),
+                            };
+                            if evaluate(node, model.width(expr), &[], with) != Some(value) {
+                                return false;
+                            }
+                        }
                         value = found;
                     }
                     if !holds(parts, value) {
@@ -347,7 +365,8 @@ impl Plan {
                 Step::Unique(unique) => unique.bounds().try_fold(product, u128::checked_mul),
                 Step::Cuts(cuts) => product.checked_mul(cuts.count()?),
                 Step::Chain(chain) => product.checked_mul(chain.count()?),
-                Step::Compute { .. } | Step::Evaluate { .. } => Some(product),
+                Step::Compute { computation, .. } => product.checked_mul(1 << computation.lost),
+                Step::Evaluate { .. } => Some(product),
             })
     }
 }

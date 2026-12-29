@@ -5,6 +5,10 @@
 //! An operator is *invertible* in an operand if, whatever values the other operands
 //! have, no two values of that operand give the same result. Where the operand is
 //! looked for, it can then be computed instead of chosen.
+//!
+//! A product by `odd * 2^k` is a product by `odd` and a left shift by `k`, and both it
+//! and a left shift by `k` lose the top `k` bits of what is shifted. They count as
+//! invertible up to those [bits](lost_bits), which are then chosen.
 
 use crate::model::{BinaryOperator, Expr, Node, UnaryOperator};
 use crate::width::Width;
@@ -15,7 +19,8 @@ use crate::width::Width;
 /// `result` is the value of the node if it has only one possibility, and `operand`
 /// gives the width of an operand and likewise its value. A comparison of operands
 /// wider than one bit is invertible only if it has to be 1, a product only by a known
-/// odd factor, and a `?:` only in the arm that a known condition selects.
+/// factor other than 0, a left shift only by a known amount below the width, and a
+/// `?:` only in the arm that a known condition selects.
 pub(crate) fn is_invertible(
     node: &Node,
     position: usize,
@@ -33,15 +38,11 @@ pub(crate) fn is_invertible(
             left,
             right,
         } => {
-            let (followed, other) = if position == 0 {
-                (*left, *right)
-            } else {
-                (*right, *left)
-            };
+            let followed = if position == 0 { *left } else { *right };
             match operator {
                 Subtract | Xor | Concat => true,
                 Equal => result == Some(1) || operand(followed).0 == Width::BOOLEAN,
-                Multiply => operand(other).1.is_some_and(|factor| factor & 1 == 1),
+                Multiply | ShiftLeft => odd_and_shift(node, position, operand).is_some(),
                 _ => false,
             }
         }
@@ -53,17 +54,64 @@ pub(crate) fn is_invertible(
     }
 }
 
+/// The odd factor and the shift that `node` applies to its operand at `position`, if
+/// it is a product by a known factor other than 0 or a left shift by a known amount
+/// below the width.
+fn odd_and_shift(
+    node: &Node,
+    position: usize,
+    operand: impl Fn(Expr) -> (Width, Option<u64>),
+) -> Option<(u64, u32)> {
+    let Node::Binary {
+        operator,
+        left,
+        right,
+    } = *node
+    else {
+        return None;
+    };
+    let other = if position == 0 { right } else { left };
+    let (_, other) = operand(other);
+    match operator {
+        BinaryOperator::Multiply => {
+            let factor = other.filter(|&factor| factor != 0)?;
+            let shift = factor.trailing_zeros();
+            Some((factor >> shift, shift))
+        }
+        // The amount has a width of its own, the shifted operand that of the result.
+        BinaryOperator::ShiftLeft if position == 0 => {
+            let amount = other.filter(|&amount| amount < u64::from(operand(left).0.bits()))?;
+            Some((1, amount as u32))
+        }
+        _ => None,
+    }
+}
+
+/// The number of top bits of the operand at `position` that the result of `node` and
+/// its other operands say nothing of, for a position in which it
+/// [is invertible](is_invertible).
+pub(crate) fn lost_bits(
+    node: &Node,
+    position: usize,
+    operand: impl Fn(Expr) -> (Width, Option<u64>),
+) -> u32 {
+    odd_and_shift(node, position, operand).map_or(0, |(_, shift)| shift)
+}
+
 /// The value of the operand at `position` with which `node` is `result`, for a
 /// position in which it [is invertible](is_invertible). `operand` gives the width and
-/// value of the other operands; `None` if one of them is undefined.
+/// value of the other operands; `None` if one of them is undefined. `lost` has the
+/// [`lost_bits`]: each of its values gives another of the operand's.
 ///
-/// If some value of the operand gives `result`, this returns it. Otherwise it returns
-/// some value of the operand's width, so the caller has to check the outcome.
+/// If some value of the operand gives `result`, this returns one for every `lost`.
+/// Otherwise it returns some value of the operand's width, so the caller has to check
+/// the outcome.
 pub(crate) fn inverse(
     node: &Node,
     position: usize,
     result: u64,
     operand: impl Fn(Expr) -> (Width, Option<u64>),
+    lost: u64,
 ) -> Option<u64> {
     use BinaryOperator::*;
     let followed = node.operands().nth(position).expect("an operand");
@@ -88,7 +136,16 @@ pub(crate) fn inverse(
                 Xor => result ^ other,
                 // 1 keeps the other value; 0, of one bit, takes the opposite one.
                 Equal => other ^ result ^ 1,
-                Multiply => result.wrapping_mul(odd_inverse(other)),
+                Multiply | ShiftLeft => {
+                    let (odd, shift) = odd_and_shift(node, position, &operand)?;
+                    // The bits that the shift dropped go back on top, then the odd
+                    // factor comes off.
+                    let top = match shift {
+                        0 => 0,
+                        _ => lost << (width.bits() - shift),
+                    };
+                    (result >> shift | top).wrapping_mul(odd_inverse(odd))
+                }
                 // The high part is above the low one, which is `right`.
                 Concat if position == 0 => result >> other_width.bits(),
                 Concat => result,
@@ -111,7 +168,7 @@ pub(crate) fn inverse(
 
 /// The number that the odd `factor` times is 1 modulo 2^64, and so modulo every
 /// smaller power of two.
-fn odd_inverse(factor: u64) -> u64 {
+pub(super) fn odd_inverse(factor: u64) -> u64 {
     // An odd number is its own inverse modulo 8, and each step of Newton's method
     // doubles the number of correct low bits.
     (0..5).fold(factor, |guess, _| {
