@@ -54,8 +54,8 @@ pub(crate) struct Open {
     /// The enabled constraints that depend on random variables, in the order they were
     /// made, then the declarations in force.
     pub(crate) constraints: Vec<Expr>,
-    /// The distribution that weighs values of random variables, if there is one.
-    pub(crate) dist: Option<ConstraintId>,
+    /// The distributions that weigh values of random variables.
+    pub(crate) dists: Vec<ConstraintId>,
 }
 
 /// The expressions and constraints of a part of a model.
@@ -82,13 +82,12 @@ pub(crate) fn settle_within(
     evaluate_states(model, variables, expressions, values);
     let mut constraints = Vec::new();
     let mut is_false = false;
-    let mut distribution = None;
+    let mut dists = Vec::new();
     for &(id, expr) in within.constraints {
         if let Some(dist) = model.dist(id)
             && weighs(dist, values).map_err(|error| error(id))?
-            && distribution.replace(id).is_some()
         {
-            return Err(Unsettled::Unsupported(id));
+            dists.push(id);
         }
         match values[expr.index()] {
             Value::Error => return Err(Unsettled::Constraint(id)),
@@ -98,10 +97,7 @@ pub(crate) fn settle_within(
         }
     }
     constraints.extend_from_slice(within.declared);
-    Ok((!is_false).then_some(Open {
-        constraints,
-        dist: distribution,
-    }))
+    Ok((!is_false).then_some(Open { constraints, dists }))
 }
 
 /// Whether a distribution weighs the values of random variables in this call, given
@@ -117,15 +113,13 @@ fn weighs(dist: &Distribution, values: &[Value]) -> Result<bool, fn(ConstraintId
     if dist.parts().any(|part| value(part) == Value::Error) {
         return Err(Unsettled::Constraint);
     }
-    // Without a random variable the distribution is only the membership test.
+    // Without a random variable in its expression the distribution is only the
+    // membership test.
     let random = |part: Expr| value(part) == Value::Random;
-    if !random(dist.expr) && !dist.matches.iter().any(|&matches| random(matches)) {
+    if !random(dist.expr) {
         return Ok(false);
     }
-    let weights = dist
-        .parts()
-        .skip(usize::from(dist.guard.is_some()) + 1 + dist.matches.len());
-    if guard == Some(Value::Random) || { weights }.any(random) {
+    if dist.inputs().any(random) {
         return Err(Unsettled::Unsupported);
     }
     Ok(true)

@@ -422,13 +422,13 @@ void distributions() {
     };
     const Expr          one     = number(1);
     const crv::DistItem items[] = {
-        crv::matching(m.equal(x, one), one),
+        crv::matching(m.equal(x, one), one, one),
         crv::each_of(between(4, 5), one, number(4), number(5)),
-        crv::matching(between(8, 11), one),
+        crv::matching(between(8, 11), one, number(8), number(11)),
     };
     CHECK(m.dist(m.block(), on, x, items).index == 0);
     // The same with a default, and a weight that is random.
-    const crv::DistItem weighted[] = { crv::matching(m.equal(w, one), x), crv::default_item(one) };
+    const crv::DistItem weighted[] = { crv::matching(m.equal(w, one), x, one), crv::default_item(one) };
     CHECK(m.dist(m.block(), std::nullopt, w, weighted).index == 1);
     CHECK(m.error() == nullptr);
     One                               solver = solver_for(m);

@@ -4,8 +4,8 @@
 
 use smallvec::SmallVec;
 
-use crate::budget::{Budget, SPLIT_LIMIT};
-use crate::dist::Pending;
+use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
+use crate::dist::{self, Pending};
 use crate::model::{Expr, Model};
 use crate::narrow::Narrowed;
 use crate::plan::Plan;
@@ -39,9 +39,6 @@ pub(crate) struct Drawing<'a, C> {
 impl<C: Choose> Drawing<'_, C> {
     /// Writes into the solution values for the variables of a prepared component.
     pub(crate) fn component(&mut self, open: &Ready) -> Drawn {
-        if let Some(pending) = &open.dist {
-            return self.distributed(pending);
-        }
         for &(number, value) in &open.decided {
             self.solution[number] = value;
         }
@@ -56,10 +53,16 @@ impl<C: Choose> Drawing<'_, C> {
                 return drawn;
             }
         }
+        for pending in &open.dists {
+            let drawn = self.distributed(pending);
+            if drawn != Drawn::Done {
+                return drawn;
+            }
+        }
         Drawn::Done
     }
 
-    /// The draw of a component with a distribution: an item, then a value of the
+    /// The draw of the variables of a distribution: an item, then a value of the
     /// expression in it, then the rest. A value is given up only where there is
     /// proof that no solution has it, and an item when it has none left.
     fn distributed(&mut self, pending: &Pending) -> Drawn {
@@ -69,9 +72,12 @@ impl<C: Choose> Drawing<'_, C> {
             .map(|&(_, weight)| weight)
             .enumerate()
             .collect();
-        // One share of splitting for all the values that are tried.
+        // One share of splitting for all that is tried.
         let mut splitting = Budget::new(SPLIT_LIMIT);
         let holds = Domain::only(Width::BOOLEAN, Some(1));
+        // Whether a value or an item turned out to have no solution. Until then the
+        // limit of work stops nothing, as it does not stop a first try.
+        let mut failed = false;
         loop {
             let (branches, _) = branches(items.iter().copied());
             if branches.is_empty() {
@@ -79,52 +85,90 @@ impl<C: Choose> Drawing<'_, C> {
             }
             let item = draw(&branches, &mut self.choose);
             let matches = pending.items[item].0;
-            if let Some(matched) = self.fix(&pending.narrowed, matches, &holds) {
-                let width = self.model.width(pending.expr);
-                let mut left = matched.domain(pending.expr).values.clone();
-                let mut whole = false;
-                while !left.is_empty() {
-                    if self.work.is_spent() {
-                        return Drawn::OutOfWork;
+            let matched = self.fix(&pending.narrowed, matches, &holds, failed);
+            if let Some(matched) = matched {
+                let (model, variables) = (self.model, &pending.variables);
+                // Alone in its group, each value of the expression is one solution
+                // of the group, which the plan of the group draws uniformly.
+                let (_, groups) = matched.remaining(model, variables);
+                if groups.iter().any(|group| group.variables == [pending.expr]) {
+                    let ready = Ready::of(model, &matched, variables, &mut splitting, self.scratch);
+                    if let Some(ready) = ready {
+                        return self.component(&ready);
                     }
-                    let value = left.nth(self.choose.below(left.count()));
-                    let only = Domain::only(width, Some(value));
-                    if let Some(fixed) = self.fix(&matched, pending.expr, &only) {
-                        let (model, variables) = (self.model, &pending.variables);
-                        let ready =
-                            Ready::of(model, &fixed, variables, &mut splitting, self.scratch);
-                        if let Some(ready) = ready {
-                            return self.component(&ready);
+                } else {
+                    let width = model.width(pending.expr);
+                    let mut left = matched.domain(pending.expr).values.clone();
+                    let mut whole = false;
+                    while !left.is_empty() {
+                        if failed && self.work.is_spent() {
+                            return Drawn::OutOfWork;
                         }
-                        // Where the item has no solution at all, one proof says so
-                        // for all of its values.
-                        if !std::mem::replace(&mut whole, true)
-                            && Ready::of(model, &matched, variables, &mut splitting, self.scratch)
-                                .is_none()
-                        {
-                            break;
+                        let value = left.nth(self.choose.below(left.count()));
+                        let only = Domain::only(width, Some(value));
+                        if let Some(fixed) = self.fix(&matched, pending.expr, &only, failed) {
+                            if let Some(ready) = self.proved(&fixed, variables, &mut splitting) {
+                                return self.component(&ready);
+                            }
+                            // Where the item has no solution at all, one proof says
+                            // so for all of its values.
+                            if !std::mem::replace(&mut whole, true)
+                                && self.proved(&matched, variables, &mut splitting).is_none()
+                            {
+                                break;
+                            }
                         }
+                        failed = true;
+                        // The set stays as it is if it would have too many ranges
+                        // without the value; the limit of work ends that.
+                        left = left.without(value);
                     }
-                    // The set stays as it is if it would have too many ranges
-                    // without the value; the limit of work ends that.
-                    left = left.without(value);
                 }
             }
-            // A narrowing that the limit stopped has proved nothing.
-            if self.work.is_spent() {
+            if failed && self.work.is_spent() {
                 return Drawn::OutOfWork;
             }
+            failed = true;
             items.retain(|&mut (other, _)| other != item);
         }
     }
 
+    /// The plans for `variables` in `narrowed`; `None` if there is proof that it has
+    /// no solution.
+    fn proved(
+        &mut self,
+        narrowed: &Narrowed,
+        variables: &[Expr],
+        splitting: &mut Budget,
+    ) -> Option<Ready> {
+        let buffer = &mut self.scratch.buffer;
+        if dist::refuted(self.model, narrowed, variables, buffer, &mut self.work) {
+            return None;
+        }
+        Ready::of(self.model, narrowed, variables, splitting, self.scratch)
+    }
+
     /// `narrowed` with `expr` required to be in `allowed`; `None` if that has no
-    /// solution.
-    fn fix(&mut self, narrowed: &Narrowed, expr: Expr, allowed: &Domain) -> Option<Narrowed> {
-        // Copying the domains takes time in proportion to them.
-        self.work.spend(narrowed.len() as u64);
+    /// solution. The work counts against the component's limit if `counted`; until
+    /// something has failed, narrowing has a limit of its own, as that of preparing
+    /// the component has.
+    fn fix(
+        &mut self,
+        narrowed: &Narrowed,
+        expr: Expr,
+        allowed: &Domain,
+        counted: bool,
+    ) -> Option<Narrowed> {
+        let mut own = Budget::new(DRAW_LIMIT);
+        let work = if counted {
+            // Copying the domains takes time in proportion to them.
+            self.work.spend(narrowed.len() as u64);
+            &mut self.work
+        } else {
+            &mut own
+        };
         let mut next = narrowed.clone();
-        next.require(self.model, expr, allowed, &mut self.work)?;
+        next.require(self.model, expr, allowed, work)?;
         Some(next)
     }
 

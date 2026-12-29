@@ -72,7 +72,7 @@ pub struct CrvSignedRange {
 #[derive(Clone, Copy)]
 pub enum CrvDistKind {
     /// The values for which `matches` holds weigh `weight` together: a value, or a
-    /// range with `:/`.
+    /// range with `:/`. `low` and `high` are what `matches` compares with.
     Matching,
     /// A range with `:=`: each value from `low` to `high` weighs `weight`, and
     /// `matches` holds for them.
@@ -90,9 +90,9 @@ pub struct CrvDistItem {
     pub matches: CrvExpr,
     /// The weight, read as unsigned.
     pub weight: CrvExpr,
-    /// The lower bound of a range with `:=`.
+    /// The lower bound of a range, or the value of the item.
     pub low: CrvExpr,
-    /// The upper bound of a range with `:=`.
+    /// The upper bound of a range, or the value of the item.
     pub high: CrvExpr,
 }
 
@@ -288,11 +288,12 @@ fn dist_item(model: &ModelBuilder, position: usize, item: &CrvDistItem) -> DistI
     let matching = |each| DistItem::Matching {
         matches: read(item.matches),
         weight,
+        bounds: (read(item.low), read(item.high)),
         each,
     };
     match item.kind {
-        MATCHING => matching(None),
-        EACH_OF => matching(Some((read(item.low), read(item.high)))),
+        MATCHING => matching(false),
+        EACH_OF => matching(true),
         DEFAULT => DistItem::Default { weight },
         other => panic!("`dist`: no item has the kind {other}"),
     }

@@ -41,7 +41,8 @@ impl Items<'_> {
         self.items.push(DistItem::Matching {
             matches,
             weight,
-            each: None,
+            bounds: (value, value),
+            each: false,
         });
         self
     }
@@ -52,11 +53,12 @@ impl Items<'_> {
             .m
             .inside(self.expr, std::slice::from_ref(&(low..=high)));
         let weight = self.weight(weight);
-        let each = (!divided).then(|| (self.number(low), self.number(high)));
+        let bounds = (self.number(low), self.number(high));
         self.items.push(DistItem::Matching {
             matches,
             weight,
-            each,
+            bounds,
+            each: !divided,
         });
         self
     }
@@ -336,7 +338,8 @@ fn bounded(m: &mut ModelBuilder, x: Expr, low: Expr, high: Expr, signed: bool) -
     DistItem::Matching {
         matches,
         weight,
-        each: Some((low, high)),
+        bounds: (low, high),
+        each: true,
     }
 }
 
@@ -355,7 +358,8 @@ fn signed_ranges_and_state_bounds() {
         DistItem::Matching {
             matches,
             weight,
-            each: None,
+            bounds: (five, five),
+            each: false,
         },
     ];
     m.dist(block, None, x, &items);
@@ -375,7 +379,8 @@ fn signed_ranges_and_state_bounds() {
         DistItem::Matching {
             matches,
             weight,
-            each: None,
+            bounds: (nine, nine),
+            each: false,
         },
     ];
     m.dist(block, None, x, &items);
@@ -403,7 +408,8 @@ fn weights_come_from_the_values_of_the_call() {
             DistItem::Matching {
                 matches: m.equal(x, value),
                 weight: weights[v as usize],
-                each: None,
+                bounds: (value, value),
+                each: false,
             }
         })
         .collect();
@@ -538,30 +544,37 @@ fn what_is_not_drawn_is_refused() {
     // Two distributions that share a variable, through a constraint.
     let mut m = ModelBuilder::new();
     let [x, y] = [(); 2].map(|()| m.variable(width(8)).expr());
-    dist(&mut m, x).value(1, 1).require();
-    dist(&mut m, y).value(2, 1).require();
+    dist(&mut m, x).value(1, 1).value(2, 1).require();
+    dist(&mut m, y).value(1, 1).value(2, 1).require();
     let differ = m.not_equal(x, y);
     require(&mut m, differ);
     refused(call(m.finish(), &[Value::Random; 2]), 1);
-    // A random weight, bound or condition.
+    // A random weight or condition, and a random value or bound of an item, with a
+    // weight of its own or for each value.
     let mut m = ModelBuilder::new();
     let [x, w] = [(); 2].map(|()| m.variable(width(8)).expr());
     let one = m.constant(width(8), 1);
     let item = DistItem::Matching {
         matches: m.equal(x, one),
         weight: w,
-        each: None,
+        bounds: (one, one),
+        each: false,
     };
     let block = m.block();
     m.dist(block, None, x, &[item]);
     refused(call(m.finish(), &[Value::Random; 2]), 0);
-    let mut m = ModelBuilder::new();
-    let [x, low] = [(); 2].map(|()| m.variable(width(8)).expr());
-    let high = m.constant(width(8), 9);
-    let range = bounded(&mut m, x, low, high, false);
-    let block = m.block();
-    m.dist(block, None, x, &[range]);
-    refused(call(m.finish(), &[Value::Random; 2]), 0);
+    for each in [false, true] {
+        let mut m = ModelBuilder::new();
+        let [x, low] = [(); 2].map(|()| m.variable(width(8)).expr());
+        let high = m.constant(width(8), 9);
+        let mut range = bounded(&mut m, x, low, high, false);
+        if let DistItem::Matching { each: of, .. } = &mut range {
+            *of = each;
+        }
+        let block = m.block();
+        m.dist(block, None, x, &[range]);
+        refused(call(m.finish(), &[Value::Random; 2]), 0);
+    }
     let mut m = ModelBuilder::new();
     let x = m.variable(width(8)).expr();
     let c = m.variable(width(1)).expr();
@@ -569,6 +582,31 @@ fn what_is_not_drawn_is_refused() {
     let block = m.block();
     m.dist(block, Some(c), x, &items);
     refused(call(m.finish(), &[Value::Random; 2]), 0);
+}
+
+/// An expression that is not random is only tested for membership, which also a
+/// random bound takes part in.
+#[test]
+fn a_distribution_on_a_state_only_tests_membership() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(3)).expr();
+    let y = m.variable(width(3)).expr();
+    let five = m.constant(width(3), 5);
+    let single = DistItem::Matching {
+        matches: m.equal(x, y),
+        weight: m.constant(width(32), 9),
+        bounds: (y, y),
+        each: false,
+    };
+    let mut range = bounded(&mut m, x, y, five, false);
+    if let DistItem::Matching { each, .. } = &mut range {
+        *each = false;
+    }
+    let block = m.block();
+    m.dist(block, None, x, &[single, range]);
+    let expected: Vec<_> = (0..6).map(|y| (vec![5, y], 1. / 6.)).collect();
+    let values = [Value::Known(5), Value::Random];
+    assert_distribution("state", m.finish(), &values, &expected, 6000);
 }
 
 /// An error in a weight fails the call also where another item matches, so that
@@ -583,7 +621,8 @@ fn an_error_in_any_item_is_one_of_the_constraint() {
     items.push(DistItem::Matching {
         matches: m.equal(x, eight),
         weight: w,
-        each: None,
+        bounds: (eight, eight),
+        each: false,
     });
     let block = m.block();
     m.dist(block, Some(c), x, &items);
@@ -766,4 +805,198 @@ fn an_item_without_a_solution_is_given_up_at_once() {
         let drawn = solver.solve(request, &mut random);
         assert_eq!(drawn.expect("no limit").expect("x == 0")[0], 0);
     }
+}
+
+/// How many of `calls` calls give a solution, and how many end at the limit.
+fn solved(model: Model, values: &[Value], calls: u32) -> (u32, u32) {
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut source = SplitMix64(7);
+    let mut random = move || source.next();
+    let (mut ok, mut limit) = (0, 0);
+    for _ in 0..calls {
+        match solver.solve(request, &mut random) {
+            Ok(Some(_)) => ok += 1,
+            Err(SolveError::LimitReached) => limit += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    (ok, limit)
+}
+
+/// `dist {[0:max] := 1}` on `expr`: every value of it that has a solution is as
+/// likely.
+fn any_value(m: &mut ModelBuilder, expr: Expr) {
+    let max = m.width(expr).max_value();
+    dist(m, expr).range(0, max, 1, false).require();
+}
+
+/// Expressions of which few values have a solution, and narrowing does not show which:
+/// a value without one is refuted by trying every combination of the variables.
+#[test]
+fn values_without_a_solution_are_refuted_by_enumeration() {
+    type Make = fn(&mut ModelBuilder, Expr) -> Expr;
+    let problems: [(u32, u32, Make); 2] = [
+        (6, 12, |m, v| {
+            let v = m.zero_extend(v, width(12));
+            m.multiply(v, v)
+        }),
+        (4, 8, |m, v| {
+            let low = m.zero_extend(v, width(8));
+            let signed = m.sign_extend(v, width(8));
+            m.multiply(low, signed)
+        }),
+    ];
+    for (bits, wide, make) in problems {
+        let mut m = ModelBuilder::new();
+        let v = m.variable(width(bits)).expr();
+        let expr = make(&mut m, v);
+        assert_eq!(m.width(expr), width(wide));
+        any_value(&mut m, expr);
+        assert_eq!(solved(m.finish(), &[Value::Random], 100), (100, 0));
+    }
+}
+
+/// A variable that nothing connects to another once an item is chosen is drawn like
+/// any other: one try after the next, and not one value after the next.
+#[test]
+fn a_variable_alone_is_drawn_by_its_plan() {
+    type Make = fn(&mut ModelBuilder, Expr);
+    let sparse: [(u32, Make, u32); 3] = [
+        (
+            32,
+            |m, x| {
+                let one = m.constant(width(32), 1);
+                let zero = m.constant(width(32), 0);
+                let lower = m.subtract(x, one);
+                let shared = m.and(x, lower);
+                let is = m.equal(shared, zero);
+                require(m, is);
+            },
+            100,
+        ),
+        (
+            32,
+            |m, x| {
+                let ones = m.count_ones(x, width(8));
+                let one = m.constant(width(8), 1);
+                let is = m.equal(ones, one);
+                require(m, is);
+            },
+            100,
+        ),
+        (
+            32,
+            |m, x| {
+                let divisor = m.constant(width(32), 100_000);
+                let seven = m.constant(width(32), 7);
+                let rest = m.remainder_unsigned(x, divisor);
+                let is = m.equal(rest, seven);
+                require(m, is);
+            },
+            75,
+        ),
+    ];
+    for (bits, make, most) in sparse {
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(bits)).expr();
+        make(&mut m, x);
+        any_value(&mut m, x);
+        // As many as with `inside` in place of the distribution.
+        let (ok, _) = solved(m.finish(), &[Value::Random], 100);
+        assert!(ok >= most - 5, "{ok} of 100");
+    }
+}
+
+/// Narrowing a large component takes all of the work, and the first value is still
+/// tried.
+#[test]
+fn a_large_component_is_solved() {
+    type Order = fn(&mut ModelBuilder, Expr, Expr) -> Expr;
+    let chain: Order = |m, a, b| m.less_equal(a, b);
+    let differ: Order = |m, a, b| m.not_equal(a, b);
+    for (length, order) in [(9000, chain), (30_000, differ)] {
+        let mut m = ModelBuilder::new();
+        let a: Vec<Expr> = (0..length).map(|_| m.variable(width(32)).expr()).collect();
+        for pair in a.windows(2) {
+            let ordered = order(&mut m, pair[0], pair[1]);
+            require(&mut m, ordered);
+        }
+        dist(&mut m, a[0])
+            .value(1, 1)
+            .range(2, 9, 3, false)
+            .require();
+        let values = vec![Value::Random; a.len()];
+        assert_eq!(solved(m.finish(), &values, 2), (2, 0));
+    }
+}
+
+/// A constraint that a state switches off connects nothing.
+#[test]
+fn distributions_that_a_call_does_not_connect_are_drawn() {
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(width(4)).expr());
+    let mode = m.variable(width(1)).expr();
+    dist(&mut m, x).value(1, 1).value(2, 3).require();
+    dist(&mut m, y).value(5, 1).value(6, 3).require();
+    let ordered = m.less(x, y);
+    let implied = m.implies(mode, ordered);
+    require(&mut m, implied);
+    let model = m.finish();
+    let values = |mode| [Value::Random, Value::Random, Value::Known(mode)];
+    let expected: Vec<_> = [(1, 5, 1.), (1, 6, 3.), (2, 5, 3.), (2, 6, 9.)]
+        .iter()
+        .map(|&(x, y, parts)| (vec![x, y, 0], parts / 16.))
+        .collect();
+    assert_distribution("off", model.clone(), &values(0), &expected, 20_000);
+    match call(model, &values(1)) {
+        Err(SolveError::Unsupported { .. }) => {}
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Once a component without a distribution reaches the limit, the ones after it are
+/// not drawn: they take no random words.
+#[test]
+fn the_limit_stops_a_call_without_distributions() {
+    let words = |components: usize| {
+        let mut m = ModelBuilder::new();
+        let mut variables = 0;
+        for _ in 0..components {
+            let [y, z] = [(); 2].map(|()| m.variable(width(32)).expr());
+            let [wide_y, wide_z] = [y, z].map(|e| m.zero_extend(e, width(64)));
+            let product = m.multiply(wide_y, wide_z);
+            let prime = m.constant(width(64), 4_294_967_291);
+            let is = m.equal(product, prime);
+            require(&mut m, is);
+            let two = m.constant(width(32), 2);
+            for factor in [y, z] {
+                let above = m.less(two, factor);
+                require(&mut m, above);
+            }
+            variables += 2;
+        }
+        let model = m.finish();
+        let enabled = vec![true; model.blocks()];
+        let values = vec![Value::Random; variables];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let mut source = SplitMix64(7);
+        let mut taken = 0u64;
+        let mut random = || {
+            taken += 1;
+            source.next()
+        };
+        let mut solver = One::new(model);
+        let drawn = solver.solve(request, &mut random).map(|_| ());
+        assert_eq!(drawn, Err(SolveError::LimitReached));
+        taken
+    };
+    assert_eq!(words(4), words(1));
 }

@@ -302,8 +302,13 @@ pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> 
     let mut probabilities = vec![0.0; solutions.len()];
     let mut total = 0.0;
     for (item, &matches) in dist.items.iter().zip(&dist.matches) {
-        let (weight, each) = match *item {
-            DistItem::Matching { weight, each, .. } => (weight, each),
+        let (weight, range) = match *item {
+            DistItem::Matching {
+                weight,
+                bounds,
+                each,
+                ..
+            } => (weight, each.then_some(bounds)),
             DistItem::Default { weight } => (weight, None),
         };
         // The solutions that match, by the value of the expression.
@@ -319,7 +324,7 @@ pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> 
         };
         let results = &evaluated[first[0]];
         let value = |expr: Expr| results[expr.index()].expect("a state value");
-        let size = each.map_or(1.0, |(low, high)| {
+        let size = range.map_or(1.0, |(low, high)| {
             let mask = model.width(low).max_value();
             (value(high).wrapping_sub(value(low)) & mask) as f64 + 1.0
         });

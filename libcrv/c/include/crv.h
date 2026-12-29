@@ -230,7 +230,7 @@ enum crv_dist_kind
  {
   /**
    * The values for which `matches` holds weigh `weight` together: a value, or a
-   * range with `:/`.
+   * range with `:/`. `low` and `high` are what `matches` compares with.
    */
   CRV_DIST_KIND_MATCHING,
   /**
@@ -366,11 +366,11 @@ struct crv_dist_item {
    */
   struct crv_expr weight;
   /**
-   * The lower bound of a range with `:=`.
+   * The lower bound of a range, or the value of the item.
    */
   struct crv_expr low;
   /**
-   * The upper bound of a range with `:=`.
+   * The upper bound of a range, or the value of the item.
    */
   struct crv_expr high;
 };

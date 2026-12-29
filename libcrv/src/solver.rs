@@ -292,7 +292,7 @@ fn draw(
         solution,
     };
     // A proof that there is no solution counts before a component that the work ran
-    // out for, so every component is drawn.
+    // out for. Only drawing one with a distribution can still find such a proof.
     let mut out_of_work = false;
     for prepared in prepared {
         let Prepared::Ready(open) = prepared else {
@@ -301,6 +301,9 @@ fn draw(
         // Each component has the whole limit, so that a call does not run out of work
         // for having many of them. What narrowing it took is part of it; splitting has
         // a limit of its own.
+        if out_of_work && open.dists.is_empty() {
+            continue;
+        }
         drawing.work = Budget::new(DRAW_LIMIT);
         drawing.work.spend(open.work);
         match drawing.component(open) {

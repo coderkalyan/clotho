@@ -319,10 +319,12 @@ pub enum DistItem {
         /// The weight, of any width, read as unsigned. All items with one weight for
         /// all their values have it here.
         weight: Expr,
-        /// The bounds of a range whose `weight` is that of each value (`:=`), both of
-        /// one width and as written; the range is empty if `matches` then never
-        /// holds.
-        each: Option<(Expr, Expr)>,
+        /// What `matches` compares with, as written: the bounds of a range, or the
+        /// value of the item twice. Both of one width.
+        bounds: (Expr, Expr),
+        /// Whether `weight` is that of each value of the range (`:=`); the range is
+        /// empty if `matches` never holds.
+        each: bool,
     },
     /// `default :/ weight`: the values that no other item matches.
     Default {
@@ -347,31 +349,43 @@ pub(crate) struct Distribution {
 impl Distribution {
     /// Every expression that the distribution reads.
     pub(crate) fn parts(&self) -> impl Iterator<Item = Expr> {
-        let weights = self.items.iter().flat_map(|item| {
-            let (weight, each) = match *item {
-                DistItem::Matching { weight, each, .. } => (weight, each),
-                DistItem::Default { weight } => (weight, None),
-            };
-            let (low, high) = each.unzip();
-            [Some(weight), low, high].into_iter().flatten()
-        });
         let own = self.guard.into_iter().chain([self.expr]);
-        own.chain(self.matches.iter().copied()).chain(weights)
+        let numbers = self.items.iter().flat_map(DistItem::numbers);
+        own.chain(self.matches.iter().copied()).chain(numbers)
+    }
+
+    /// What a call has to have a value for before the distribution can weigh: the
+    /// condition, and the weights and bounds of the items.
+    pub(crate) fn inputs(&self) -> impl Iterator<Item = Expr> {
+        let numbers = self.items.iter().flat_map(DistItem::numbers);
+        self.guard.into_iter().chain(numbers)
     }
 }
 
 impl DistItem {
+    /// The weight and, unless the item is the default, the bounds.
+    fn numbers(&self) -> impl Iterator<Item = Expr> + use<> {
+        let (weight, bounds) = match *self {
+            DistItem::Matching { weight, bounds, .. } => (weight, Some(bounds)),
+            DistItem::Default { weight } => (weight, None),
+        };
+        let bounds = bounds.into_iter().flat_map(|(low, high)| [low, high]);
+        std::iter::once(weight).chain(bounds)
+    }
+
     /// The item with each of its expressions replaced.
     pub(crate) fn map(&self, map: impl Fn(Expr) -> Expr) -> DistItem {
         match *self {
             DistItem::Matching {
                 matches,
                 weight,
+                bounds: (low, high),
                 each,
             } => DistItem::Matching {
                 matches: map(matches),
                 weight: map(weight),
-                each: each.map(|(low, high)| (map(low), map(high))),
+                bounds: (map(low), map(high)),
+                each,
             },
             DistItem::Default { weight } => DistItem::Default {
                 weight: map(weight),
@@ -700,12 +714,15 @@ impl ModelBuilder {
         );
         let mut listed = self.constant(Width::BOOLEAN, 0);
         for (position, item) in items.iter().enumerate() {
-            if let DistItem::Matching { matches, each, .. } = *item {
+            if let DistItem::Matching {
+                matches,
+                bounds: (low, high),
+                ..
+            } = *item
+            {
                 self.require("dist", position, matches, Width::BOOLEAN);
-                if let Some((low, high)) = each {
-                    let width = self.width(low);
-                    self.require("dist", position, high, width);
-                }
+                let width = self.width(low);
+                self.require("dist", position, high, width);
                 listed = self.logical_or(listed, matches);
             }
         }
@@ -717,17 +734,32 @@ impl ModelBuilder {
                 DistItem::Default { .. } => unlisted,
             })
             .collect();
-        // An undefined expression matches nothing, whatever the items say.
-        let mut member = self.constant(Width::BOOLEAN, 0);
+        // Only what narrowing cannot do without, as it goes through the constraint
+        // more than once in a call: nothing to test a constant weight, or that a
+        // variable is defined.
+        let mut member = None;
         for (item, &matches) in items.iter().zip(&matched) {
             let (DistItem::Matching { weight, .. } | DistItem::Default { weight }) = *item;
-            let zero = self.constant(self.width(weight), 0);
-            let weighs = self.not_equal(weight, zero);
-            let part = self.logical_and(matches, weighs);
-            member = self.logical_or(member, part);
+            let part = match *self.model.node(weight) {
+                Node::Constant(0) => continue,
+                Node::Constant(_) => matches,
+                _ => {
+                    let zero = self.constant(self.width(weight), 0);
+                    let weighs = self.not_equal(weight, zero);
+                    self.logical_and(matches, weighs)
+                }
+            };
+            member = Some(match member {
+                Some(before) => self.logical_or(before, part),
+                None => part,
+            });
         }
-        let defined = self.equal(expr, expr);
-        member = self.logical_and(member, defined);
+        let mut member = member.unwrap_or_else(|| self.constant(Width::BOOLEAN, 0));
+        // An undefined expression matches nothing, whatever the items say.
+        if !matches!(self.model.node(expr), Node::Variable(_) | Node::Constant(_)) {
+            let defined = self.equal(expr, expr);
+            member = self.logical_and(member, defined);
+        }
         if let Some(guard) = guard {
             member = self.implies(guard, member);
         }

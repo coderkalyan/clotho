@@ -41,8 +41,11 @@ using SignedRange = crv_signed_range;
 // One item of a distribution; see crv_builder_dist. `value := weight` and a range
 // with `:/` are matching(), a range with `:=` is each_of().
 using DistItem = crv_dist_item;
-constexpr DistItem matching(Expr matches, Expr weight) {
-  return {CRV_DIST_KIND_MATCHING, matches, weight, {}, {}};
+constexpr DistItem matching(Expr matches, Expr weight, Expr value) {
+  return {CRV_DIST_KIND_MATCHING, matches, weight, value, value};
+}
+constexpr DistItem matching(Expr matches, Expr weight, Expr low, Expr high) {
+  return {CRV_DIST_KIND_MATCHING, matches, weight, low, high};
 }
 constexpr DistItem each_of(Expr matches, Expr weight, Expr low, Expr high) {
   return {CRV_DIST_KIND_EACH_OF, matches, weight, low, high};
