@@ -14,6 +14,7 @@ use crate::plan::Plan;
 use crate::plan::split::{Outcome, Split};
 use crate::request::{Request, Value};
 use crate::settle::{self, Unsettled, Within, settle_within};
+use crate::soft;
 
 /// What preparing and drawing work in, kept to reuse the allocations.
 #[derive(Clone, Debug, Default)]
@@ -232,6 +233,8 @@ pub(crate) enum Prepared {
     /// A constraint is false whatever the random variables are, or narrowing finds
     /// that there is no solution.
     Unsatisfiable,
+    /// Choosing the soft constraints to keep ran out of work.
+    OutOfWork,
     Ready(Box<Ready>),
 }
 
@@ -272,14 +275,17 @@ pub(crate) fn prepare(
     match settle_within(model, request.values, &within, &mut scratch.states) {
         Err(failed) => Prepared::Failed(failed),
         Ok(None) => Prepared::Unsatisfiable,
-        Ok(Some(open)) => Ready::narrow(model, request, component, open, scratch),
+        Ok(Some(open)) if open.soft.is_empty() => {
+            Ready::narrow(model, request, component, open, scratch)
+        }
+        Ok(Some(open)) => soft::prepare(model, request, component, open, scratch),
     }
 }
 
 impl Ready {
     /// Narrows the component, which has a budget of [`Budget`] of its own, so that the
     /// result does not depend on the others.
-    fn narrow(
+    pub(crate) fn narrow(
         model: &Model,
         request: Request,
         component: &Component,

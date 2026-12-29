@@ -398,6 +398,7 @@ impl DistItem {
 struct Constraint {
     expr: Expr,
     block: BlockId,
+    soft: bool,
     dist: Option<Box<Distribution>>,
 }
 
@@ -463,6 +464,11 @@ impl Model {
         self.constraints[constraint.0].block
     }
 
+    /// Whether a constraint is soft.
+    pub(crate) fn is_soft(&self, constraint: ConstraintId) -> bool {
+        self.constraints[constraint.0].soft
+    }
+
     /// The distribution of a constraint that [`ModelBuilder::dist`] made.
     pub(crate) fn dist(&self, constraint: ConstraintId) -> Option<&Distribution> {
         self.constraints[constraint.0].dist.as_deref()
@@ -473,8 +479,8 @@ impl Model {
         self.blocks
     }
 
-    /// Whether every constraint holds, that is, is defined and 1, for these values of
-    /// the variables, given in the order they were made.
+    /// Whether every constraint that is not soft holds, that is, is defined and 1, for
+    /// these values of the variables, given in the order they were made.
     ///
     /// This is the answer of a call in which no variable is random, such as
     /// `randomize(null)` (18.11.1), so the values declared with
@@ -496,6 +502,7 @@ impl Model {
         }
         self.constraints
             .iter()
+            .filter(|constraint| !constraint.soft)
             .all(|constraint| results[constraint.expr.index()] == Some(1))
     }
 }
@@ -679,9 +686,47 @@ impl ModelBuilder {
         self.model.constraints.push(Constraint {
             expr,
             block,
+            soft: false,
             dist: None,
         });
         ConstraintId(self.model.constraints.len() - 1)
+    }
+
+    /// A [`constraint`](Self::constraint) that is soft (18.5.13): `guard -> expr`, or
+    /// `expr` without a guard, holds unless that contradicts the hard constraints or
+    /// soft ones of higher priority, and is left out otherwise. A soft constraint made
+    /// later has a higher priority than one made earlier (18.5.13.1), and the parts of
+    /// a call come in ascending priority.
+    ///
+    /// Panics as [`constraint`](Self::constraint) does, or if the guard is not a
+    /// Boolean.
+    #[track_caller]
+    pub fn soft(&mut self, block: BlockId, guard: Option<Expr>, expr: Expr) -> ConstraintId {
+        self.require("soft", 0, expr, Width::BOOLEAN);
+        let expr = match guard {
+            Some(guard) => self.implies(guard, expr),
+            None => expr,
+        };
+        let constraint = self.constraint(block, expr);
+        self.model.constraints[constraint.0].soft = true;
+        constraint
+    }
+
+    /// A [`dist`](Self::dist) that is soft: where what it requires of the expression
+    /// cannot be kept, it is left out as a whole, weights included.
+    ///
+    /// Panics as [`dist`](Self::dist) does.
+    #[track_caller]
+    pub fn soft_dist(
+        &mut self,
+        block: BlockId,
+        guard: Option<Expr>,
+        expr: Expr,
+        items: &[DistItem],
+    ) -> ConstraintId {
+        let constraint = self.dist(block, guard, expr, items);
+        self.model.constraints[constraint.0].soft = true;
+        constraint
     }
 
     /// Requires, while `block` is enabled and `guard`, if there is one, is 1, that

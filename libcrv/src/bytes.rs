@@ -19,7 +19,9 @@ use crate::set::Range;
 use crate::width::Width;
 
 /// The number of the format, which changes whenever the meaning of the bytes does.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
+/// The flag of a soft constraint in the byte that says what kind one is.
+const SOFT: u8 = 4;
 
 // What the first byte of an expression says it is. Its width is the second.
 const VARIABLE: u8 = 0;
@@ -111,13 +113,14 @@ impl Model {
         for (id, expr) in self.constraints() {
             // A block has a number below that of blocks.
             put_u32(&mut out, self.block(id).index() as u32);
+            let soft = if self.is_soft(id) { SOFT } else { 0 };
             let Some(dist) = self.dist(id) else {
-                out.push(0);
+                out.push(soft);
                 put_expr(&mut out, expr);
                 continue;
             };
             // What `dist` was given; it makes the constraint from that.
-            out.push(1 + u8::from(dist.guard.is_some()));
+            out.push(soft | (1 + u8::from(dist.guard.is_some())));
             dist.guard
                 .into_iter()
                 .for_each(|guard| put_expr(&mut out, guard));
@@ -170,9 +173,14 @@ impl Model {
         for _ in 0..input.u32() {
             let block = builder.block_id(input.u32()).expect(NOT_A_MODEL);
             let kind = input.u8();
+            let (soft, kind) = (kind & SOFT != 0, kind & !SOFT);
             if kind == 0 {
                 let expr = input.operand(&builder);
-                builder.constraint(block, expr);
+                if soft {
+                    builder.soft(block, None, expr);
+                } else {
+                    builder.constraint(block, expr);
+                }
                 continue;
             }
             require(kind <= 2);
@@ -180,7 +188,11 @@ impl Model {
             let expr = input.operand(&builder);
             let items: Vec<DistItem> = input.list(|input| input.item(&builder));
             let nodes = builder.model().nodes().len();
-            builder.dist(block, guard, expr, &items);
+            if soft {
+                builder.soft_dist(block, guard, expr, &items);
+            } else {
+                builder.dist(block, guard, expr, &items);
+            }
             // Every expression of the constraint was among those read.
             require(builder.model().nodes().len() == nodes);
         }

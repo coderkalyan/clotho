@@ -1,0 +1,473 @@
+// SPDX-License-Identifier: MIT
+
+use crate::model::{DistItem, Expr, Model, ModelBuilder};
+use crate::random::SplitMix64;
+use crate::reference::{One, assert_distribution, require, weighted};
+use crate::request::{Link, Part, Request, Value};
+use crate::solver::{SolveError, Solver};
+use crate::width::Width;
+
+fn width(bits: u32) -> Width {
+    Width::new(bits).expect("a width from 1 to 64 bits")
+}
+
+fn constant(m: &mut ModelBuilder, like: Expr, value: u64) -> Expr {
+    let width = m.width(like);
+    m.constant(width, value)
+}
+
+/// `expr == value`.
+fn is(m: &mut ModelBuilder, expr: Expr, value: u64) -> Expr {
+    let value = constant(m, expr, value);
+    m.equal(expr, value)
+}
+
+/// A soft constraint in a block of its own.
+fn soft(m: &mut ModelBuilder, expr: Expr) {
+    let block = m.block();
+    m.soft(block, None, expr);
+}
+
+/// Items that match one value each, with these weights.
+fn items(m: &mut ModelBuilder, expr: Expr, values: &[(u64, u64)]) -> Vec<DistItem> {
+    values
+        .iter()
+        .map(|&(value, weight)| {
+            let value = constant(m, expr, value);
+            DistItem::Matching {
+                matches: m.equal(expr, value),
+                weight: m.constant(width(32), weight),
+                bounds: (value, value),
+                each: false,
+            }
+        })
+        .collect()
+}
+
+fn dist(m: &mut ModelBuilder, expr: Expr, values: &[(u64, u64)], is_soft: bool) {
+    let items = items(m, expr, values);
+    let block = m.block();
+    if is_soft {
+        m.soft_dist(block, None, expr, &items);
+    } else {
+        m.dist(block, None, expr, &items);
+    }
+}
+
+/// The values of each of `calls` calls with all variables random.
+fn drawn(model: Model, calls: u32) -> Vec<Vec<u64>> {
+    let values = vec![Value::Random; model.variables().len()];
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut random = SplitMix64(3);
+    (0..calls)
+        .map(|_| {
+            let solved = solver.solve(request, &mut random);
+            solved.expect("no limit").expect("a solution").to_vec()
+        })
+        .collect()
+}
+
+/// The values that variable `number` takes in 200 calls.
+fn taken(model: Model, number: usize) -> Vec<u64> {
+    let mut values: Vec<u64> = drawn(model, 200).iter().map(|v| v[number]).collect();
+    values.sort_unstable();
+    values.dedup();
+    values
+}
+
+/// The packet of the example in 18.5.13: `soft length inside {32, 1024}; soft mode ->
+/// length == 1024;`.
+#[test]
+fn the_packet_of_the_clause() {
+    for mode_is_set in [false, true] {
+        let mut m = ModelBuilder::new();
+        let mode = m.variable(width(1)).expr();
+        let length = m.variable(width(32)).expr();
+        let lengths = m.inside(length, &[32..=32, 1024..=1024]);
+        soft(&mut m, lengths);
+        let long = is(&mut m, length, 1024);
+        let block = m.block();
+        m.soft(block, Some(mode), long);
+        let given = is(&mut m, length, 1512);
+        require(&mut m, given);
+        if mode_is_set {
+            require(&mut m, mode);
+        }
+        for values in drawn(m.finish(), 50) {
+            assert_eq!(values, [u64::from(mode_is_set), 1512]);
+        }
+    }
+}
+
+/// `soft x > 10; soft x < 100;` and, higher, `soft x inside {[5:9]}`: the first
+/// cannot be kept with the last, the second can.
+#[test]
+fn later_constraints_have_priority() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(8)).expr();
+    let ten = constant(&mut m, x, 10);
+    let hundred = constant(&mut m, x, 100);
+    let above = m.less(ten, x);
+    soft(&mut m, above);
+    let below = m.less(x, hundred);
+    soft(&mut m, below);
+    let few = m.inside(x, &[5..=5, 6..=9]);
+    soft(&mut m, few);
+    assert_eq!(taken(m.finish(), 0), [5, 6, 7, 8, 9]);
+}
+
+/// The conceptual model of 18.5.13.1: both, else the higher one, else the lower one,
+/// else neither.
+#[test]
+fn two_soft_constraints_in_the_order_of_the_clause() {
+    let cases = [
+        // The ranges of `c1` and the lower `c2`, and the values of `x` under the hard
+        // `x < 4`.
+        (1..=2, 2..=3, vec![2]),
+        (1..=1, 2..=2, vec![1]),
+        (9..=9, 2..=2, vec![2]),
+        (9..=9, 9..=9, vec![0, 1, 2, 3]),
+    ];
+    for (first, second, expected) in cases {
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(4)).expr();
+        let four = constant(&mut m, x, 4);
+        let below = m.less(x, four);
+        require(&mut m, below);
+        for range in [&second, &first] {
+            let inside = m.inside(x, std::slice::from_ref(range));
+            soft(&mut m, inside);
+        }
+        assert_eq!(taken(m.finish(), 0), expected, "{first:?} and {second:?}");
+    }
+}
+
+/// Selection sees what a `dist` requires and not its weights: `soft x == 5` beside
+/// `x dist {0, 5}` is kept, whichever is made first.
+#[test]
+fn a_soft_constraint_beside_a_distribution_is_kept() {
+    for soft_first in [false, true] {
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(8)).expr();
+        let five = is(&mut m, x, 5);
+        if soft_first {
+            soft(&mut m, five);
+        }
+        dist(&mut m, x, &[(0, 1000), (5, 1)], false);
+        if !soft_first {
+            soft(&mut m, five);
+        }
+        assert_eq!(taken(m.finish(), 0), [5]);
+    }
+}
+
+#[test]
+fn a_soft_distribution_weighs_where_it_is_kept() {
+    let kept = || {
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(8)).expr();
+        dist(&mut m, x, &[(1, 1), (2, 3)], true);
+        (m, x)
+    };
+    let expected = [(vec![1], 0.25), (vec![2], 0.75)];
+    assert_distribution("kept", kept().0.finish(), &[Value::Random], &expected, 4000);
+
+    // A higher soft constraint outside its items drops it, weights and all.
+    let (mut m, x) = kept();
+    let seven = is(&mut m, x, 7);
+    soft(&mut m, seven);
+    assert_eq!(taken(m.finish(), 0), [7]);
+
+    // So does a hard one.
+    let (mut m, x) = kept();
+    let seven = is(&mut m, x, 7);
+    require(&mut m, seven);
+    assert_eq!(taken(m.finish(), 0), [7]);
+
+    // A higher soft constraint inside them leaves it, though its weights cannot be
+    // met.
+    let (mut m, x) = kept();
+    let one = is(&mut m, x, 1);
+    soft(&mut m, one);
+    assert_eq!(taken(m.finish(), 0), [1]);
+}
+
+/// A soft distribution under a random condition: the condition is chosen as without
+/// weights, and the weights apply where it holds.
+#[test]
+fn a_soft_distribution_under_a_condition() {
+    let mut m = ModelBuilder::new();
+    let [g, x] = [1, 2].map(|bits| m.variable(width(bits)).expr());
+    let items = items(&mut m, x, &[(1, 1), (2, 3)]);
+    let block = m.block();
+    m.soft_dist(block, Some(g), x, &items);
+    let model = m.finish();
+    let values = [Value::Random; 2];
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let expected = weighted(&model, request);
+    assert_distribution("conditional", model, &values, &expected, 6000);
+}
+
+#[test]
+fn soft_constraints_alone_never_fail() {
+    let mut m = ModelBuilder::new();
+    let x = m.variable(width(8)).expr();
+    let one = is(&mut m, x, 1);
+    soft(&mut m, one);
+    let two = is(&mut m, x, 2);
+    soft(&mut m, two);
+    let never = m.not_equal(x, x);
+    soft(&mut m, never);
+    assert_eq!(taken(m.finish(), 0), [2]);
+}
+
+/// A soft constraint that is false on state values is left out; an error in one still
+/// fails the call, as anywhere (18.5.12).
+#[test]
+fn soft_constraints_on_state_values() {
+    let mut m = ModelBuilder::new();
+    let [x, s] = [(); 2].map(|()| m.variable(width(8)).expr());
+    let positive = m.not_equal(s, x);
+    require(&mut m, positive);
+    let one = is(&mut m, s, 1);
+    soft(&mut m, one);
+    let mut solver = One::new(m.finish());
+    let enabled = [true; 2];
+    for (state, fails) in [(Value::Known(0), false), (Value::Error, true)] {
+        let values = [Value::Random, state];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let solved = solver.solve(request, &mut SplitMix64(1));
+        if fails {
+            assert!(matches!(solved, Err(SolveError::InvalidConstraint { .. })));
+        } else {
+            assert!(solved.expect("no limit").is_some());
+        }
+    }
+}
+
+/// No square is 5 modulo 2^32, which nothing proves: the call ends at its limit, and
+/// does not leave the constraint out, whether it is alone or among others.
+#[test]
+fn an_undecided_soft_constraint_ends_the_call_at_the_limit() {
+    for others in [0, 3] {
+        let mut m = ModelBuilder::new();
+        let y = m.variable(width(32)).expr();
+        let square = m.multiply(y, y);
+        let five = is(&mut m, square, 5);
+        soft(&mut m, five);
+        for _ in 0..others {
+            let z = m.variable(width(8)).expr();
+            let zero = is(&mut m, z, 0);
+            soft(&mut m, zero);
+        }
+        let model = m.finish();
+        let values = vec![Value::Random; model.variables().len()];
+        let enabled = vec![true; model.blocks()];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let solved = One::new(model)
+            .solve(request, &mut SplitMix64(1))
+            .map(|_| ());
+        assert_eq!(solved, Err(SolveError::LimitReached));
+    }
+}
+
+/// Among many soft constraints, only those that conflict are left out: `x[i] == i`,
+/// and higher, `x[3] == x[4]` and `x[9] == 0`.
+#[test]
+fn only_what_conflicts_is_left_out() {
+    let mut m = ModelBuilder::new();
+    let x: Vec<Expr> = (0..16).map(|_| m.variable(width(8)).expr()).collect();
+    for (number, &x) in (0..).zip(&x) {
+        let own = is(&mut m, x, number);
+        soft(&mut m, own);
+    }
+    let same = m.equal(x[3], x[4]);
+    soft(&mut m, same);
+    let zero = is(&mut m, x[9], 0);
+    soft(&mut m, zero);
+    for values in drawn(m.finish(), 20) {
+        for (number, &value) in (0..).zip(&values) {
+            let expected = match number {
+                // `x[4] == 4` is higher than `x[3] == 3`.
+                3 => 4,
+                9 => 0,
+                _ => number,
+            };
+            assert_eq!(value, expected, "x[{number}]");
+        }
+    }
+}
+
+/// Selection reads no random words: a call with soft constraints draws as one with the
+/// kept ones hard and the others absent.
+#[test]
+fn selection_takes_no_random_words() {
+    let build = |with_soft: bool| {
+        let mut m = ModelBuilder::new();
+        let [x, y] = [(); 2].map(|()| m.variable(width(8)).expr());
+        let less = m.less(x, y);
+        require(&mut m, less);
+        if with_soft {
+            let zero = is(&mut m, y, 0);
+            soft(&mut m, zero);
+        }
+        let hundred = constant(&mut m, y, 100);
+        let small = m.less(y, hundred);
+        if with_soft {
+            soft(&mut m, small);
+        } else {
+            require(&mut m, small);
+        }
+        m.finish()
+    };
+    assert_eq!(drawn(build(true), 100), drawn(build(false), 100));
+}
+
+/// The parts of a call have their priorities in order, whichever variable they link.
+#[test]
+fn a_later_part_has_priority() {
+    let part = |value: u64| {
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(8)).expr();
+        let is = is(&mut m, x, value);
+        soft(&mut m, is);
+        m.finish()
+    };
+    let mut solver = Solver::new();
+    let ids = [solver.add(part(1)), solver.add(part(2))];
+    for (first, second, expected) in [(0, 1, 2), (1, 0, 1)] {
+        let links = [Link {
+            variable: 0,
+            part: 0,
+            other: 0,
+        }];
+        let values = [Value::Random];
+        let parts = [
+            Part {
+                model: ids[first],
+                values: &values,
+                enabled: &[true],
+                links: &[],
+            },
+            Part {
+                model: ids[second],
+                values: &values,
+                enabled: &[true],
+                links: &links,
+            },
+        ];
+        let solved = solver.solve(&parts, &mut SplitMix64(1));
+        assert_eq!(solved.expect("no limit").expect("a solution")[0], expected);
+    }
+}
+
+/// Bytes keep which constraints are soft.
+#[test]
+fn a_model_with_soft_constraints_round_trips() {
+    let mut m = ModelBuilder::new();
+    let [g, x] = [1, 4].map(|bits| m.variable(width(bits)).expr());
+    let one = is(&mut m, x, 1);
+    let block = m.block();
+    m.soft(block, Some(g), one);
+    soft(&mut m, one);
+    let items = items(&mut m, x, &[(1, 1), (2, 3)]);
+    let block = m.block();
+    m.soft_dist(block, Some(g), x, &items);
+    let model = m.finish();
+    let bytes = model.to_bytes();
+    let again = Model::from_bytes(&bytes);
+    assert_eq!(again.to_bytes(), bytes);
+    for (id, _) in model.constraints() {
+        assert!(again.is_soft(id));
+    }
+}
+
+/// Soft constraints of several kinds among hard ones, and now and then a distribution,
+/// hard or soft.
+fn random_problem(seed: u64) -> (Model, Vec<Value>) {
+    let mut random = SplitMix64(seed);
+    let mut below = move |n: u64| random.next() % n;
+    let mut m = ModelBuilder::new();
+    let x: Vec<Expr> = (0..3).map(|_| m.variable(width(3)).expr()).collect();
+    let s = m.variable(width(3)).expr();
+    let constraint = |m: &mut ModelBuilder, below: &mut dyn FnMut(u64) -> u64| {
+        let a = x[below(3) as usize];
+        let b = x[below(3) as usize];
+        match below(7) {
+            0 => is(m, a, below(8)),
+            1 => m.less(a, b),
+            2 => m.not_equal(a, b),
+            3 => {
+                let low = below(8);
+                let range = low..=low + below(8 - low);
+                m.inside(a, std::slice::from_ref(&range))
+            }
+            4 => {
+                let sum = m.add(a, b);
+                is(m, sum, below(8))
+            }
+            5 => {
+                let holds = is(m, a, below(8));
+                let then = m.less(b, s);
+                m.implies(holds, then)
+            }
+            _ => is(m, s, below(8)),
+        }
+    };
+    for _ in 0..below(3) {
+        let hard = constraint(&mut m, &mut below);
+        require(&mut m, hard);
+    }
+    let with_dist = below(3) == 0;
+    let count = 1 + below(6);
+    let dist_at = below(count);
+    for number in 0..count {
+        if with_dist && number == dist_at {
+            let target = x[below(3) as usize];
+            let values = [(below(4), 1 + below(3)), (4 + below(4), 1 + below(3))];
+            dist(&mut m, target, &values, below(2) == 0);
+        }
+        let expr = constraint(&mut m, &mut below);
+        soft(&mut m, expr);
+    }
+    let values = vec![
+        Value::Random,
+        Value::Random,
+        Value::Random,
+        Value::Known(below(8)),
+    ];
+    (m.finish(), values)
+}
+
+#[test]
+fn random_problems_have_the_probabilities_of_the_reference() {
+    let mut unsolvable = 0;
+    for seed in 0..600 {
+        let (model, values) = random_problem(seed);
+        let enabled = vec![true; model.blocks()];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let expected = weighted(&model, request);
+        unsolvable += u32::from(expected.is_empty());
+        let draws = (40 * expected.len() as u32).clamp(100, 2000);
+        assert_distribution(&format!("problem {seed}"), model, &values, &expected, draws);
+    }
+    assert!(unsolvable < 300, "{unsolvable} without a solution");
+}

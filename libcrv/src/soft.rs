@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: MIT
+
+//! Which soft constraints of a component a call keeps (18.5.13).
+//!
+//! Each, from the highest priority down, is kept if it has a solution together with
+//! the hard constraints and those kept before it (18.5.13.1). The choice takes none
+//! of the caller's random words, so it depends only on the values that the call
+//! knows and the blocks it enables. Weights have no part in it: a `dist` requires
+//! only that its expression matches an item.
+//!
+//! A test prepares the component with a set of the soft constraints and draws it
+//! once, with words of its own, as the call would. A draw is a solution, and what
+//! proves there is none is what proves it for a call without soft constraints. Where
+//! neither comes within the work of a call, the call ends at its limit: no constraint
+//! is left out without proof.
+
+#[cfg(test)]
+mod tests;
+
+use crate::budget::{Budget, DRAW_LIMIT};
+use crate::model::{ConstraintId, Expr, Model};
+use crate::prepare::{Component, Prepared, Ready, Scratch};
+use crate::random::{SplitMix64, Uniform};
+use crate::request::Request;
+use crate::settle::Open;
+use crate::steps::{Drawing, Drawn};
+
+/// What a component with soft constraints comes to: as prepared with those of them
+/// that are kept.
+pub(crate) fn prepare(
+    model: &Model,
+    request: Request,
+    component: &Component,
+    open: Open,
+    scratch: &mut Scratch,
+) -> Prepared {
+    let mut candidates = open.soft.clone();
+    candidates.reverse();
+    let mut selection = Selection {
+        model,
+        request,
+        component,
+        scratch,
+        open,
+        kept: Vec::new(),
+        ready: None,
+        solution: Vec::new(),
+    };
+    // Where all of them hold together, one test does, and what it prepared is what
+    // the call draws.
+    let all = selection.test(&candidates);
+    if let Test::Holds(ready) = all {
+        return Prepared::Ready(ready);
+    }
+    match selection.test(&[]) {
+        Test::Holds(ready) => selection.ready = Some(ready),
+        Test::Fails => return Prepared::Unsatisfiable,
+        Test::Undecided => return Prepared::OutOfWork,
+    }
+    match selection.halve(&candidates, all) {
+        Some(()) => Prepared::Ready(selection.ready.expect("set with the hard ones alone")),
+        None => Prepared::OutOfWork,
+    }
+}
+
+/// Whether the hard constraints and a set of soft ones have a solution.
+enum Test {
+    /// A draw found one.
+    Holds(Box<Ready>),
+    /// Proved: there is none.
+    Fails,
+    Undecided,
+}
+
+struct Selection<'a> {
+    model: &'a Model,
+    request: Request<'a>,
+    component: &'a Component,
+    scratch: &'a mut Scratch,
+    /// The component as settling left it, with all of its soft constraints.
+    open: Open,
+    /// The soft constraints taken so far.
+    kept: Vec<(ConstraintId, Expr)>,
+    /// The component prepared with those.
+    ready: Option<Box<Ready>>,
+    /// What the draw of a test writes.
+    solution: Vec<u64>,
+}
+
+impl Selection<'_> {
+    /// Takes of `candidates`, in descending priority, each that holds with what is
+    /// taken before it. Those that hold together take one test. `None`: whether one
+    /// holds is not decided.
+    fn add(&mut self, candidates: &[(ConstraintId, Expr)]) -> Option<()> {
+        match self.test(candidates) {
+            Test::Holds(ready) => {
+                self.kept.extend_from_slice(candidates);
+                self.ready = Some(ready);
+                Some(())
+            }
+            other => self.halve(candidates, other),
+        }
+    }
+
+    /// [`add`](Self::add) for `candidates` that a test has not found to hold
+    /// together.
+    fn halve(&mut self, candidates: &[(ConstraintId, Expr)], together: Test) -> Option<()> {
+        if candidates.len() > 1 {
+            let (higher, lower) = candidates.split_at(candidates.len() / 2);
+            self.add(higher)?;
+            self.add(lower)
+        } else {
+            matches!(together, Test::Fails).then_some(())
+        }
+    }
+
+    /// Whether what is taken and the `further` soft constraints have a solution.
+    fn test(&mut self, further: &[(ConstraintId, Expr)]) -> Test {
+        let taken = || self.kept.iter().chain(further);
+        let mut constraints = self.open.constraints.clone();
+        constraints.extend(taken().map(|&(_, expr)| expr));
+        let left_out = |id| {
+            let soft = |&&(other, _): &&(ConstraintId, Expr)| other == id;
+            self.open.soft.iter().any(|each| soft(&each)) && !taken().any(|each| soft(&each))
+        };
+        let dists = self.open.dists.iter().copied();
+        let open = Open {
+            constraints,
+            soft: Vec::new(),
+            dists: dists.filter(|&id| !left_out(id)).collect(),
+        };
+        let prepared = Ready::narrow(self.model, self.request, self.component, open, self.scratch);
+        let Prepared::Ready(ready) = prepared else {
+            return Test::Fails;
+        };
+        self.request.write_known(&mut self.solution);
+        let mut words = SplitMix64(0);
+        let mut drawing = Drawing {
+            model: self.model,
+            choose: Uniform::new(&mut words),
+            work: Budget::new(DRAW_LIMIT),
+            scratch: self.scratch,
+            solution: &mut self.solution,
+        };
+        drawing.work.spend(ready.work);
+        match drawing.component(&ready) {
+            Drawn::Done => Test::Holds(ready),
+            Drawn::NoSolution => Test::Fails,
+            Drawn::OutOfWork => Test::Undecided,
+        }
+    }
+}

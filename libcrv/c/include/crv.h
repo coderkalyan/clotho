@@ -582,6 +582,22 @@ uint32_t crv_builder_constraint(struct crv_builder *builder,
                                 struct crv_expr condition);
 
 /**
+ * A crv_builder_constraint that is soft (18.5.13): while the block is enabled,
+ * `condition` holds where `guard` is null or 1, unless that contradicts the hard
+ * constraints or soft ones made later, or in later parts of a call. Returns the
+ * number of the constraint.
+ *
+ * # Safety
+ *
+ * `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+ * is null or points to an expression.
+ */
+uint32_t crv_builder_soft(struct crv_builder *builder,
+                          uint32_t block,
+                          const struct crv_expr *guard,
+                          struct crv_expr condition);
+
+/**
  * Requires, while `block` is enabled and `guard`, unless null, is 1, that `value`
  * matches one of the items with a weight that is not 0, and weighs its values as
  * `value dist { items }` does. Returns the number of the constraint. The guard,
@@ -598,6 +614,21 @@ uint32_t crv_builder_dist(struct crv_builder *builder,
                           struct crv_expr value,
                           const struct crv_dist_item *items,
                           size_t count);
+
+/**
+ * A crv_builder_dist that is soft: where what it requires of `value` cannot be kept,
+ * it is left out as a whole, weights included.
+ *
+ * # Safety
+ *
+ * As crv_builder_dist.
+ */
+uint32_t crv_builder_soft_dist(struct crv_builder *builder,
+                               uint32_t block,
+                               const struct crv_expr *guard,
+                               struct crv_expr value,
+                               const struct crv_dist_item *items,
+                               size_t count);
 
 /**
  * Applies a crv_unary.

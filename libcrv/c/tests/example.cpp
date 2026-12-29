@@ -455,6 +455,32 @@ void distributions() {
     CHECK(wrong.error() != nullptr);
 }
 
+// rand bit [3:0] x;
+// constraint c { soft x dist {1 := 1, 2 := 3}; soft x == 2; soft x == 9; }
+void soft_constraints() {
+    Builder             m;
+    const Expr          x       = m.variable(4).expr;
+    const auto          number  = [&](std::uint64_t value) { return m.constant(4, value); };
+    const Expr          one     = number(1);
+    const Expr          two     = number(2);
+    const crv::DistItem items[] = {
+        crv::matching(m.equal(x, one), one, one),
+        crv::matching(m.equal(x, two), number(3), two),
+    };
+    CHECK(m.soft_dist(m.block(), std::nullopt, x, items).index == 0);
+    CHECK(m.soft(m.block(), std::nullopt, m.equal(x, two)).index == 1);
+    CHECK(m.soft(m.block(), std::nullopt, m.equal(x, number(9))).index == 2);
+    CHECK(m.error() == nullptr);
+    One                               solver = solver_for(m);
+    Random                            random;
+    std::array<crv::Value, 1>         values{ crv::random_value };
+    const std::array<std::uint8_t, 3> all{ 1, 1, 1 };
+    const std::array<std::uint8_t, 3> without_last{ 1, 1, 0 };
+    // The last has priority and leaves the others out.
+    CHECK(solver.solve(values, all, random).values[0] == 9);
+    CHECK(solver.solve(values, without_last, random).values[0] == 2);
+}
+
 int main() {
   model();
   example_and_statuses();
@@ -465,4 +491,5 @@ int main() {
   declared_values();
   errors();
   distributions();
+  soft_constraints();
 }

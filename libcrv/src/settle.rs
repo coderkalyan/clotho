@@ -44,10 +44,14 @@ impl Unsettled {
 
 /// What [`settle_within`] leaves to be solved.
 pub(crate) struct Open {
-    /// The enabled constraints that depend on random variables, in the order they were
-    /// made, then the declarations in force.
+    /// The enabled hard constraints that depend on random variables, in the order they
+    /// were made, then the declarations in force.
     pub(crate) constraints: Vec<Expr>,
-    /// The distributions that weigh values of random variables.
+    /// The enabled soft constraints that depend on random variables, in the order they
+    /// were made, so in ascending priority.
+    pub(crate) soft: Vec<(ConstraintId, Expr)>,
+    /// The distributions that weigh values of random variables, those of soft
+    /// constraints included.
     pub(crate) dists: Vec<ConstraintId>,
 }
 
@@ -74,23 +78,32 @@ pub(crate) fn settle_within(
     let expressions = within.expressions.iter().copied();
     evaluate_states(model, variables, expressions, values);
     let mut constraints = Vec::new();
+    let mut soft = Vec::new();
     let mut is_false = false;
     let mut dists = Vec::new();
     for &(id, expr) in within.constraints {
         if let Some(dist) = model.dist(id)
             && weighs(dist, values).map_err(|Invalid| Unsettled::Constraint(id))?
+            // A soft one that is false is left out, weights and all.
+            && !(model.is_soft(id) && values[expr.index()] == Value::Known(0))
         {
             dists.push(id);
         }
         match values[expr.index()] {
             Value::Error => return Err(Unsettled::Constraint(id)),
-            Value::Known(0) => is_false = true,
+            // A soft constraint that no choice can make hold is left out (18.5.13).
+            Value::Known(0) => is_false |= !model.is_soft(id),
             Value::Known(_) => {}
+            Value::Random if model.is_soft(id) => soft.push((id, expr)),
             Value::Random => constraints.push(expr),
         }
     }
     constraints.extend_from_slice(within.declared);
-    Ok((!is_false).then_some(Open { constraints, dists }))
+    Ok((!is_false).then_some(Open {
+        constraints,
+        soft,
+        dists,
+    }))
 }
 
 /// A distribution reads an error.

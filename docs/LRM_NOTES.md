@@ -4808,3 +4808,19 @@ Ruled by the LRM judges (Inferred), but for the last three, which are this imple
 Code: `libcrv/src/dist.rs`, `libcrv/src/linked.rs`, `libcrv/src/settle.rs` (`weighs`),
 `libcrv/src/steps.rs` (`distributed`, `linked`).
 Tests: `libcrv/src/dist/tests.rs`, `libcrv/src/linked/tests.rs`.
+
+## 276. Which soft constraints libcrv keeps (18.5.13)
+
+- From the highest priority down, a soft constraint is kept if it has a solution together with the
+  hard constraints and the soft ones kept before it. `guard -> soft E` is `soft (guard -> E)`.
+- Of a `soft dist` only what it requires of the expression counts, not its weights, so `soft x == 5`
+  beside `x dist {0, 5}` is kept. A `soft dist` that is left out weighs nothing.
+- An x or z bit in a soft constraint is an error of the call, also where it would be left out.
+  Against it, 18.5.13 treats a discarded constraint as 1.
+
+Ruled by the LRM judges (Inferred).
+
+- Where neither a solution nor a proof that there is none is found, the call ends at its limit of
+  work: no soft constraint is left out without proof. This is the implementation's choice.
+
+Code: `libcrv/src/soft.rs`, `libcrv/src/settle.rs`. Tests: `libcrv/src/soft/tests.rs`.

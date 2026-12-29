@@ -120,12 +120,19 @@ impl ModelBuilder {
         let there = |expr: Expr| exprs[expr.index()];
         for (id, expr) in model.constraints() {
             let block = BlockId(first_block + model.block(id).index());
+            let soft = model.is_soft(id);
             match model.dist(id) {
                 Some(dist) => {
                     let items: Vec<DistItem> =
                         dist.items.iter().map(|item| item.map(there)).collect();
-                    self.dist(block, dist.guard.map(there), there(dist.expr), &items)
+                    let (guard, expr) = (dist.guard.map(there), there(dist.expr));
+                    if soft {
+                        self.soft_dist(block, guard, expr, &items)
+                    } else {
+                        self.dist(block, guard, expr, &items)
+                    }
                 }
+                None if soft => self.soft(block, None, there(expr)),
                 None => self.constraint(block, there(expr)),
             };
         }

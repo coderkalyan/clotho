@@ -151,11 +151,21 @@ public:
   ConstraintId constraint(BlockId block, Expr condition) {
     return {crv_builder_constraint(get(), block.index, condition)};
   }
+  // `condition`, under `guard` if given, unless it contradicts what is hard or a soft
+  // constraint made later.
+  ConstraintId soft(BlockId block, std::optional<Expr> guard, Expr condition) {
+    return {crv_builder_soft(get(), block.index, guard ? &*guard : nullptr, condition)};
+  }
   // `value dist { items }` while the block is enabled and `guard`, if given, holds.
   ConstraintId dist(BlockId block, std::optional<Expr> guard, Expr value,
                     std::span<const DistItem> items) {
     return {crv_builder_dist(get(), block.index, guard ? &*guard : nullptr, value,
                              items.data(), items.size())};
+  }
+  ConstraintId soft_dist(BlockId block, std::optional<Expr> guard, Expr value,
+                         std::span<const DistItem> items) {
+    return {crv_builder_soft_dist(get(), block.index, guard ? &*guard : nullptr, value,
+                                  items.data(), items.size())};
   }
 
   Expr not_(Expr value) { return unary(CRV_UNARY_NOT, value); }

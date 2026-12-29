@@ -7,7 +7,7 @@ use std::mem;
 use std::ops::RangeInclusive;
 use std::ptr;
 
-use crv::{BlockId, DistItem, Expr, ModelBuilder, Width};
+use crv::{BlockId, ConstraintId, DistItem, Expr, ModelBuilder, Width};
 
 use crate::{CrvBytes, Handle, array, enter, free, give};
 
@@ -440,6 +440,37 @@ pub unsafe extern "C" fn crv_builder_constraint(
     }
 }
 
+/// A crv_builder_constraint that is soft (18.5.13): while the block is enabled,
+/// `condition` holds where `guard` is null or 1, unless that contradicts the hard
+/// constraints or soft ones made later, or in later parts of a call. Returns the
+/// number of the constraint.
+///
+/// # Safety
+///
+/// `builder` is null or from crv_builder_new, not yet freed and not in use. `guard`
+/// is null or points to an expression.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_soft(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    condition: CrvExpr,
+) -> u32 {
+    // SAFETY: the caller's guarantee about the builder and the guard.
+    unsafe {
+        let guard = guard.as_ref().copied();
+        build(builder, |m| {
+            let guard = guard.map(|guard| expr(m, "soft", 0, guard));
+            let condition = expr(m, "soft", 0, condition);
+            let block = m
+                .block_id(block)
+                .unwrap_or_else(|| panic!("`soft`: no block has the number {block}"));
+            let constraint = m.soft(block, guard, condition).index();
+            u32::try_from(constraint).expect("too many constraints")
+        })
+    }
+}
+
 /// Requires, while `block` is enabled and `guard`, unless null, is 1, that `value`
 /// matches one of the items with a weight that is not 0, and weighs its values as
 /// `value dist { items }` does. Returns the number of the constraint. The guard,
@@ -458,6 +489,49 @@ pub unsafe extern "C" fn crv_builder_dist(
     items: *const CrvDistItem,
     count: usize,
 ) -> u32 {
+    // SAFETY: the caller's guarantee.
+    unsafe {
+        let add = ModelBuilder::dist;
+        add_dist(builder, block, guard, value, (items, count), add)
+    }
+}
+
+/// A crv_builder_dist that is soft: where what it requires of `value` cannot be kept,
+/// it is left out as a whole, weights included.
+///
+/// # Safety
+///
+/// As crv_builder_dist.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crv_builder_soft_dist(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    value: CrvExpr,
+    items: *const CrvDistItem,
+    count: usize,
+) -> u32 {
+    // SAFETY: the caller's guarantee.
+    unsafe {
+        let add = ModelBuilder::soft_dist;
+        add_dist(builder, block, guard, value, (items, count), add)
+    }
+}
+
+/// [`ModelBuilder::dist`] or [`ModelBuilder::soft_dist`].
+type AddDist = fn(&mut ModelBuilder, BlockId, Option<Expr>, Expr, &[DistItem]) -> ConstraintId;
+
+/// # Safety
+///
+/// As crv_builder_dist.
+unsafe fn add_dist(
+    builder: *mut CrvBuilder,
+    block: u32,
+    guard: *const CrvExpr,
+    value: CrvExpr,
+    (items, count): (*const CrvDistItem, usize),
+    add: AddDist,
+) -> u32 {
     // SAFETY: the caller's guarantee about the builder, the guard and the array.
     unsafe {
         let guard = guard.as_ref().copied();
@@ -471,7 +545,7 @@ pub unsafe extern "C" fn crv_builder_dist(
             let block = m
                 .block_id(block)
                 .unwrap_or_else(|| panic!("`dist`: no block has the number {block}"));
-            let constraint = m.dist(block, guard, value, &items).index();
+            let constraint = add(m, block, guard, value, &items).index();
             u32::try_from(constraint).expect("too many constraints")
         })
     }

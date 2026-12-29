@@ -268,9 +268,22 @@ pub(crate) fn answer(model: &Model, request: Request) -> Answer {
         let results = evaluate_all(model, combination);
         in_force
             .iter()
-            .all(|&(_, expr)| results[expr.index()] == Some(1))
+            .all(|&(id, expr)| model.is_soft(id) || results[expr.index()] == Some(1))
     };
-    Answer::Solutions(combinations(model, request.values).filter(holds).collect())
+    let mut solutions: Vec<Vec<u64>> = combinations(model, request.values).filter(holds).collect();
+    // From the highest priority down, each soft constraint is kept if one of the
+    // solutions left has it (18.5.13.1).
+    for &(id, expr) in in_force.iter().rev() {
+        if !model.is_soft(id) {
+            continue;
+        }
+        let has = |solution: &&Vec<u64>| evaluate_all(model, solution)[expr.index()] == Some(1);
+        let with: Vec<Vec<u64>> = solutions.iter().filter(has).cloned().collect();
+        if !with.is_empty() {
+            solutions = with;
+        }
+    }
+    Answer::Solutions(solutions)
 }
 
 /// The probability of each solution of a call that has at most one distribution, by
@@ -287,9 +300,17 @@ pub(crate) fn weighted(model: &Model, request: Request) -> Vec<(Vec<u64>, f64)> 
     let evaluated: Vec<_> = (solutions.iter())
         .map(|solution| evaluate_all(model, solution))
         .collect();
-    let dist = model.constraints().find_map(|(id, _)| {
+    let dist = model.constraints().find_map(|(id, expr)| {
         let enabled = request.enabled[model.block(id).index()];
-        model.dist(id).filter(|_| enabled)
+        // A soft one that is left out holds in no solution, a kept one in all.
+        let kept = || {
+            evaluated
+                .first()
+                .is_some_and(|r| r[expr.index()] == Some(1))
+        };
+        model
+            .dist(id)
+            .filter(|_| enabled && (!model.is_soft(id) || kept()))
     });
     let Some(dist) = dist else {
         let each = 1.0 / solutions.len() as f64;
@@ -1127,4 +1148,57 @@ fn width(bits: u64) -> Width {
         .ok()
         .and_then(Width::new)
         .expect("a width from 1 to 64 bits")
+}
+
+/// Draws `draws` calls of the model and tests with Pearson's chi-square that each
+/// combination comes out with its probability, and no other.
+pub(crate) fn assert_distribution(
+    name: &str,
+    model: Model,
+    values: &[Value],
+    expected: &[(Vec<u64>, f64)],
+    draws: u32,
+) {
+    let enabled = vec![true; model.blocks()];
+    let request = Request {
+        values,
+        enabled: &enabled,
+    };
+    let mut solver = One::new(model);
+    let mut source = SplitMix64(1);
+    let mut random = move || source.next();
+    let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
+    for _ in 0..draws {
+        let drawn = solver.solve(request, &mut random);
+        let drawn = drawn.unwrap_or_else(|error| panic!("{name}: {error}"));
+        let Some(drawn) = drawn else {
+            assert!(expected.is_empty(), "{name}: no solution");
+            return;
+        };
+        *counts.entry(drawn.to_vec()).or_default() += 1;
+    }
+    assert!(
+        !expected.is_empty(),
+        "{name}: {counts:?}, but there is no solution"
+    );
+    for drawn in counts.keys() {
+        let listed = expected.iter().any(|(values, _)| values == drawn);
+        assert!(listed, "{name}: {drawn:?} cannot come out");
+    }
+    let statistic: f64 = expected
+        .iter()
+        .map(|(values, probability)| {
+            let mean = f64::from(draws) * probability;
+            let count = counts.get(values).copied().unwrap_or(0);
+            (f64::from(count) - mean).powi(2) / mean
+        })
+        .sum();
+    // As in the tests of `solver`: a failure by chance has probability 1e-6.
+    let freedom = (expected.len() - 1).max(1) as f64;
+    let spread = 2.0 / (9.0 * freedom);
+    let limit = freedom * (1.0 - spread + 4.753 * spread.sqrt()).powi(3);
+    assert!(
+        statistic < limit,
+        "{name}: {statistic} exceeds {limit}: {counts:?}"
+    );
 }

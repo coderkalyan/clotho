@@ -25,7 +25,8 @@ pub enum SolveError {
         /// The constraint of that part's model.
         constraint: ConstraintId,
     },
-    /// No solution was found within the limit of work, and none was ruled out.
+    /// No solution was found within the limit of work, and none was ruled out; or
+    /// whether a soft constraint can be kept was not decided within it.
     LimitReached,
 }
 
@@ -87,7 +88,7 @@ impl Solver {
 
     /// Values for every variable of the parts that satisfy the enabled constraints of
     /// all of them, all solutions equally likely (18.5.9); `None` if there is no
-    /// solution.
+    /// solution. Of the soft constraints, those that are kept count (18.5.13).
     ///
     /// The values are those of the variables of the first part in the order they were
     /// made, then those of the second, and so on; a linked variable has the value of
@@ -247,17 +248,11 @@ fn draw(
     if let Some(failed) = failed.min_by_key(Unsettled::rank) {
         return Err(failed.error());
     }
-    if !(prepared.iter()).all(|prepared| matches!(prepared, Prepared::Ready(_))) {
+    if (prepared.iter()).any(|prepared| matches!(prepared, Prepared::Unsatisfiable)) {
         return Ok(false);
     }
 
-    solution.clear();
-    let given = request.values.iter().map(|&value| match value {
-        Value::Known(value) => value,
-        // Drawing writes the random ones.
-        Value::Random | Value::Error => 0,
-    });
-    solution.extend(given);
+    request.write_known(solution);
     let mut drawing = Drawing {
         model,
         choose: Uniform::new(random),
@@ -271,7 +266,8 @@ fn draw(
     let mut out_of_work = false;
     for prepared in prepared {
         let Prepared::Ready(open) = prepared else {
-            unreachable!("every component has a problem to draw");
+            out_of_work = true;
+            continue;
         };
         // Each component has the whole limit, so that a call does not run out of work
         // for having many of them. What narrowing it took is part of it; splitting has
