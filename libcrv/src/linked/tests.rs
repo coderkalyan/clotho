@@ -3,6 +3,7 @@
 use smallvec::smallvec;
 
 use super::{Choice, Row, Table, fit};
+use crate::plan::weight::Weight;
 
 /// A table of one set of inputs with a cell for each pair of items that `pairs`
 /// lists, the two distributions having items of these weights.
@@ -15,7 +16,7 @@ fn rows(pairs: &[[usize; 2]], weights: [&[u32]; 2]) -> Vec<Row> {
                 Some(Choice {
                     class: 0,
                     item: pair[dist],
-                    weight: f64::from(weights[dist][pair[dist]]),
+                    weight: Weight::ONE.times(weights[dist][pair[dist]].into()),
                 })
             };
             Row {

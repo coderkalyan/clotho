@@ -275,6 +275,7 @@ impl Selection<'_> {
             solution: &mut self.solution,
             limited: None,
             guarded: Default::default(),
+            kept: None,
         };
         drawing.work.spend(ready.work);
         match drawing.component(&ready) {

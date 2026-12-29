@@ -10,7 +10,7 @@ use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
 use crate::count;
 use crate::dist::{self, Pending, Stage, Weighing};
 use crate::linked::{self, Choice, Row, Table};
-use crate::model::{ConstraintId, DistItem, Expr, Model};
+use crate::model::{ConstraintId, Expr, Model};
 use crate::narrow::Narrowed;
 use crate::plan::Plan;
 use crate::plan::split::Split;
@@ -71,6 +71,9 @@ pub(crate) struct Drawing<'a, C> {
     /// The distributions of the variables being drawn that are under a random
     /// condition.
     pub(crate) guarded: SmallVec<[ConstraintId; 2]>,
+    /// While [`independently`](Self::independently) chooses the items of a group:
+    /// the component narrowed to those of the last draw that found a solution.
+    pub(crate) kept: Option<Option<Narrowed>>,
 }
 
 impl<C: Choose> Drawing<'_, C> {
@@ -119,6 +122,9 @@ impl<C: Choose> Drawing<'_, C> {
             .collect();
         // A table over all of them where their random inputs take few values, and else
         // the inputs are drawn first, in the order in which they read each other.
+        if pending.first.is_none() && !pending.independent.is_empty() {
+            return self.independently(pending);
+        }
         if pending.first.is_none()
             && pending.dists.len() > 1
             && let Some(drawn) = self.alike(pending)
@@ -138,6 +144,11 @@ impl<C: Choose> Drawing<'_, C> {
         let Some(first) = &pending.first else {
             return self.weighed(&pending.narrowed, &pending.dists, &pending.variables);
         };
+        // Past the values of the inputs that a table is made over, only stages
+        // that keep the ratios are left.
+        if !first.exact {
+            return Drawn::OutOfWork;
+        }
         // Those that can weigh, in the order of their constraints.
         let waiting = |at| first.stages.iter().any(|stage| stage.dists.contains(&at));
         let mut known: SmallVec<[(usize, Weighing); 2]> = pending
@@ -173,6 +184,38 @@ impl<C: Choose> Drawing<'_, C> {
         let weighing: SmallVec<[Weighing; 2]> =
             known.into_iter().map(|(_, weighing)| weighing).collect();
         self.weighed(&narrowed, &weighing, &pending.variables)
+    }
+
+    /// The draw with distributions in groups that read no bits in common, as those
+    /// on the bits of a vector: each group chooses its items, then the variables are
+    /// drawn under all of them at once. Which solutions a group has on its bits does
+    /// not depend on the others, so its items have the probabilities that they have
+    /// on their own, and the draw under them is uniform.
+    fn independently(&mut self, pending: &Pending) -> Drawn {
+        let mut narrowed = pending.narrowed.clone();
+        for group in &pending.independent {
+            self.kept = Some(None);
+            let drawn = match group[..] {
+                [only] => self.weigh(&narrowed, &pending.dists[only], &pending.variables),
+                _ => {
+                    let ids: SmallVec<[ConstraintId; 2]> = group
+                        .iter()
+                        .map(|&at| pending.dists[at].constraint)
+                        .collect();
+                    self.linked(&narrowed, &ids, &pending.variables, false)
+                }
+            };
+            let kept = self.kept.take().flatten();
+            match (drawn, kept) {
+                (Drawn::Done, Some(kept)) => narrowed = kept,
+                (drawn, _) => return drawn,
+            }
+        }
+        let mut splitting = Budget::new(SPLIT_LIMIT);
+        match self.proved(&narrowed, &pending.variables, &mut splitting) {
+            Some(ready) => self.component(&ready),
+            None => Drawn::OutOfWork,
+        }
     }
 
     /// The draw of `variables` with these distributions weighing.
@@ -270,12 +313,17 @@ impl<C: Choose> Drawing<'_, C> {
             let item = draw(&branches, &mut self.choose);
             let matches = weighed[item].0;
             let matched = self.fix(narrowed, matches, &holds, failed);
-            let ready =
-                matched.and_then(|matched| self.proved(&matched, variables, &mut splitting));
-            if let Some(ready) = ready {
+            if let Some(matched) = matched
+                && let Some(ready) = self.proved(&matched, variables, &mut splitting)
+            {
                 match self.component(&ready) {
                     Drawn::NoSolution => {}
-                    drawn => return drawn,
+                    drawn => {
+                        if let Some(kept) = &mut self.kept {
+                            *kept = Some(matched);
+                        }
+                        return drawn;
+                    }
                 }
             }
             if failed && self.work.is_spent() {
@@ -387,9 +435,13 @@ impl<C: Choose> Drawing<'_, C> {
             }
         };
         let at = self.row(&table);
+        let (cell, ready) = &cells[rows[at].cell];
+        if let Some(kept) = &mut self.kept {
+            *kept = Some(cell.clone());
+        }
         // A table fitted again after a choice would give the choices other parts, so
         // there is none: whatever stops this ends the call.
-        match self.component(&cells[rows[at].cell].1) {
+        match self.component(ready) {
             Drawn::NoSolution => Drawn::OutOfWork,
             drawn => drawn,
         }
@@ -422,48 +474,17 @@ impl<C: Choose> Drawing<'_, C> {
         let model = self.model;
         let (narrowed, variables) = (&pending.narrowed, &pending.variables);
         let first = &pending.dists[0];
-        // Each on a variable of its own, with the same items.
+        // Each on a variable of its own, and each the same as the first but for
+        // that.
         let mut exprs = Vec::with_capacity(pending.dists.len());
         for weighing in &pending.dists {
             let dist = model.dist(weighing.constraint).expect("a distribution");
+            let other = model.dist(first.constraint).expect("a distribution");
             let states = &self.scratch.states;
             if dist
                 .guard
                 .is_some_and(|g| states[g.index()] != Value::Known(1))
-            {
-                return None;
-            }
-            let other = model.dist(first.constraint).expect("a distribution");
-            let same = |(a, b): (&DistItem, &DistItem)| match (a, b) {
-                (
-                    &DistItem::Matching { bounds, each, .. },
-                    &DistItem::Matching {
-                        bounds: theirs,
-                        each: per,
-                        ..
-                    },
-                ) => {
-                    let value = |e: Expr| states[e.index()];
-                    let ends = [bounds.0, bounds.1].map(value);
-                    each == per
-                        && ends == [theirs.0, theirs.1].map(value)
-                        && !ends.contains(&Value::Random)
-                }
-                (DistItem::Default { .. }, DistItem::Default { .. }) => true,
-                _ => false,
-            };
-            let weights = weighing.items.iter().map(|&(_, weight)| weight);
-            // An item has to be the same values of each variable.
-            let states = &self.scratch.states;
-            let matched = dist
-                .matches
-                .iter()
-                .zip(&other.matches)
-                .all(|(&a, &b)| model.same_of(a, b, (dist.expr, other.expr), states));
-            if !matched
-                || dist.items.len() != other.items.len()
-                || !dist.items.iter().zip(&other.items).all(same)
-                || !weights.eq(first.items.iter().map(|&(_, weight)| weight))
+                || !dist.alike(model, other, states)
             {
                 return None;
             }
@@ -606,7 +627,9 @@ impl<C: Choose> Drawing<'_, C> {
         inputs.sort_unstable_by_key(|input| input.index());
         inputs.dedup();
         inputs.iter().try_fold(1u64, |size, &input| {
-            let count = u64::try_from(narrowed.domain(input).values.count()).ok()?;
+            let domain = narrowed.domain(input);
+            let count = u64::try_from(domain.values.count()).ok()?;
+            let count = count.checked_add(u64::from(domain.may_be_undefined))?;
             size.checked_mul(count)
                 .filter(|&size| size <= linked::VALUATIONS)
         })?;
@@ -619,10 +642,15 @@ impl<C: Choose> Drawing<'_, C> {
         made.left = made.left.checked_sub(1)?;
         if let Some(&input) = made.inputs.get(next) {
             let width = self.model.width(input);
-            let values = narrowed.domain(input).values.clone();
-            // At most `VALUATIONS`, as the product of all of them is.
-            for number in 0..values.count() as u64 {
-                let only = Domain::only(width, Some(values.nth(number)));
+            let domain = narrowed.domain(input);
+            let undefined = domain.may_be_undefined;
+            let values = domain.values.clone();
+            // At most `VALUATIONS`, as the product of all of them is. A value that
+            // is undefined is one too: a distribution under a false condition does
+            // not read it.
+            let defined = (0..values.count() as u64).map(|number| Some(values.nth(number)));
+            for value in defined.chain(undefined.then_some(None)) {
+                let only = Domain::only(width, value);
                 if let Some(fixed) = self.fix(narrowed, input, &only, false) {
                     self.valuations(&fixed, next + 1, made)?;
                 }
@@ -630,20 +658,27 @@ impl<C: Choose> Drawing<'_, C> {
             return Some(());
         }
         let states = &self.scratch.states;
+        // `None`: undefined.
         let value = |expr: Expr| match states[expr.index()] {
-            Value::Known(value) => value,
-            _ => narrowed
-                .decided(expr)
-                .flatten()
-                .expect("an input has its value"),
+            Value::Known(value) => Some(value),
+            _ => narrowed.decided(expr).expect("an input has its value"),
         };
         let mut open: Vec<Option<Open>> = Vec::new();
         for (at, &id) in made.dists.iter().enumerate() {
             let dist = self.model.dist(id).expect("a distribution");
-            if dist.guard.is_some_and(|guard| value(guard) == 0) {
-                open.push(None);
-                continue;
+            match dist.guard.map(value) {
+                Some(Some(0)) => {
+                    open.push(None);
+                    continue;
+                }
+                // Undefined, which is no solution (18.3).
+                Some(None) => return Some(()),
+                _ => {}
             }
+            if dist.inputs().any(|input| value(input).is_none()) {
+                return Some(());
+            }
+            let value = |expr: Expr| value(expr).expect("defined");
             let items = dist::weighted(self.model, dist, value);
             if items.is_empty() {
                 return Some(());
@@ -690,7 +725,7 @@ impl<C: Choose> Drawing<'_, C> {
                             Some(Choice {
                                 class: *class,
                                 item,
-                                weight: items[item].1.value(),
+                                weight: items[item].1,
                             })
                         })
                         .collect(),
