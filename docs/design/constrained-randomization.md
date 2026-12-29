@@ -314,8 +314,9 @@ where they name the same object, property and element.
   range and type is that argument, a range apart from every argument is state, and any
   other overlap stops the run, so no part of an argument is read as state. A value port
   and its connection are two variables that may be stored as one, which the lookup cannot
-  tell apart; where a block involves a `ref`, the only name that could then mistake one
-  for the other, no variable shares storage (`RngClasses::scope_refs`). An argument
+  tell apart. Only a `ref` leads the lookup there, so where a block involves one, a variable
+  passed to a `ref` formal or port shares its storage with no other
+  (`RngClasses::ref_reachable`). An argument
   that the solve holds takes its value, any other is drawn, and none is assigned where
   the block cannot be met or an argument's index is invalid.
 

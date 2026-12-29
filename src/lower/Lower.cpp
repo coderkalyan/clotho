@@ -993,7 +993,7 @@ LowerResult lower_design(slang::ast::Compilation&                            com
         if (ir::stat_on(stats, ir::Stat::Units)) {
             std::fputs(ir::describe_sharing(*design, unit_specs).c_str(), stderr);
         }
-        ir::alias_copies(*design, rng_classes.scope_refs);
+        ir::alias_copies(*design);
         // A poisoned module is still analysed (`lint`), and a partial one is an
         // editor's view of one file: both want every process and event control as
         // written.

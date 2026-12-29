@@ -268,35 +268,63 @@ TEST_CASE("the block of std::randomize takes a value port for a variable of its 
         endmodule
     )";
     CHECK(run_capture(names) == "1 4\n0 3\n1 7\n1 1\n1 8\n");
+}
 
-    // Through a `ref`, the two are told apart by where they are stored.
-    constexpr std::string_view refs = R"(
+// Through a `ref`, two variables are told apart by where they are stored, so a port shares no
+// storage with a variable that reaches a `ref` formal or port by any route.
+TEST_CASE("the block of std::randomize tells a ref's variable from a port connected to it") {
+    constexpr std::string_view src = R"(
+        package pk;
+            function automatic void f(const ref int r, ref int v);
+                bit ok = std::randomize(v) with { r == 9; };
+                $display("%0d %0d", ok, v);
+            endfunction
+        endpackage
+        class C;
+            function new(const ref int r, ref int v);
+                pk::f(r, v);
+            endfunction
+        endclass
         module pin(input int i);
         endmodule
-        module m;
-            int v, w;
+        module by_port(ref int r);
             bit ok;
-            assign w = v;
-            pin s(.i(v));
-            function automatic void port(const ref int r);
-                ok = std::randomize(v) with { r == 9; }; $display("%0d %0d", ok, v);
-            endfunction
+            initial begin
+                #2; ok = std::randomize(r) with { m.p5.i == 9; }; $display("%0d %0d", ok, r);
+            end
+        endmodule
+        module m;
+            int a1, a2, a3, a4, a5, w;
+            bit ok;
+            C c;
+            assign w = a1;
+            pin p1(.i(a1)), p2(.i(a2)), p3(.i(a3)), p4(.i(a4)), p5(.i(a5));
+            by_port b(.r(a5));
             function automatic void argument(ref int r);
-                ok = std::randomize(r) with { s.i == 9; }; $display("%0d %0d", ok, v);
+                ok = std::randomize(r) with { p1.i == 9; }; $display("%0d %0d", ok, r);
+            endfunction
+            function automatic void by_default(const ref int r = p3.i);
+                pk::f(r, a3);
             endfunction
             function automatic void itself(ref int r);
-                ok = std::randomize(v) with { r == 9; }; $display("%0d %0d", ok, v);
+                ok = std::randomize(a1) with { r == 9; }; $display("%0d %0d", ok, a1);
             endfunction
             initial begin
-                v = 3; #1;
-                port(s.i);
-                port(w);
-                argument(v);
-                itself(v);
+                a1 = 3; a2 = 3; a3 = 3; a4 = 3; a5 = 3; #1;
+                pk::f(p1.i, a1);
+                pk::f(w, a1);
+                argument(a1);
+                c = new(p2.i, a2);
+                by_default();
+                randsequence(main)
+                    main : through(p4.i);
+                    void through(const ref int r) : { pk::f(r, a4); };
+                endsequence
+                #2 itself(a1);
             end
         endmodule
     )";
-    CHECK(run_capture(refs) == "0 3\n0 3\n0 3\n1 9\n");
+    CHECK(run_capture(src) == "0 3\n0 3\n0 3\n0 3\n0 3\n0 3\n0 3\n1 9\n");
 }
 
 TEST_CASE("foreach over the bits of an argument of std::randomize reads none of them") {

@@ -1157,6 +1157,55 @@ static void collect_ref_types(const slang::ast::Constraint& block, std::vector<c
 
 namespace {
 
+// A variable as its declaration: its module's definition and its name, and itself where it
+// is in no instance.
+std::pair<const void*, std::string_view> ref_key(const ValueSymbol& v) {
+    const Scope* owner = v.getParentScope();
+    while (owner != nullptr && owner->asSymbol().kind != SymbolKind::InstanceBody) {
+        owner = owner->asSymbol().getParentScope();
+    }
+    if (owner == nullptr) {
+        return { &v, v.name };
+    }
+    return { &owner->asSymbol().as<slang::ast::InstanceBodySymbol>().getDefinition(), v.name };
+}
+
+// Records the variables that the `ref` bound to `actual` reaches: what it is, or is part of,
+// a member through a virtual interface included.
+void add_ref_actual(const Expression& actual, RngClasses& out) {
+    switch (actual.kind) {
+        case ExpressionKind::NamedValue:
+        case ExpressionKind::HierarchicalValue:
+            out.ref_actuals.insert(
+              ref_key(canonical_value_symbol(actual.as<slang::ast::ValueExpressionBase>().symbol)));
+            break;
+        case ExpressionKind::ElementSelect:
+            add_ref_actual(actual.as<slang::ast::ElementSelectExpression>().value(), out);
+            break;
+        case ExpressionKind::MemberAccess: {
+            const auto& access = actual.as<slang::ast::MemberAccessExpression>();
+            if (access.member.kind == SymbolKind::Variable) {
+                out.ref_actuals.insert(ref_key(access.member.as<ValueSymbol>()));
+            }
+            add_ref_actual(access.value(), out);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+// Records the actuals in `args` whose formal is `ref` (LRM 13.5.2).
+void add_ref_arguments(std::span<const slang::ast::FormalArgumentSymbol* const> formals,
+                       std::span<const Expression* const>                       args,
+                       RngClasses&                                              out) {
+    for (size_t i = 0; i < std::min(formals.size(), args.size()); ++i) {
+        if (formals[i]->direction == slang::ast::ArgumentDirection::Ref) {
+            add_ref_actual(*args[i], out);
+        }
+    }
+}
+
 struct RefNames : slang::ast::ASTVisitor<RefNames, VisitFlags::AllGood> {
     bool found = false;
 
@@ -1167,9 +1216,56 @@ struct RefNames : slang::ast::ASTVisitor<RefNames, VisitFlags::AllGood> {
 
 } // namespace
 
+bool RngClasses::ref_reachable(const ValueSymbol& v) const {
+    return scope_refs && (is_ref_variable(v) || ref_actuals.contains(ref_key(v)));
+}
+
+void RngReceiverScan::handle(const slang::ast::InstanceSymbol& instance) {
+    for (const slang::ast::PortConnection* connection : instance.getPortConnections()) {
+        const Expression* actual = connection->getExpression();
+        if (connection->port.kind == SymbolKind::Port && actual != nullptr &&
+            connection->port.as<slang::ast::PortSymbol>().direction == slang::ast::ArgumentDirection::Ref) {
+            add_ref_actual(*actual, *out);
+        }
+    }
+    visitDefault(instance);
+}
+
+void RngReceiverScan::handle(const slang::ast::RandSeqProductionSymbol& production) {
+    using Prod      = slang::ast::RandSeqProductionSymbol;
+    const auto item = [&](const Prod::ProdItem& it) { add_ref_arguments(it.target->arguments, it.args, *out); };
+    for (const Prod::Rule& rule : production.getRules()) {
+        for (const Prod::ProdBase* prod : rule.prods) {
+            if (prod->kind == Prod::ProdKind::Item) {
+                item(prod->as<Prod::ProdItem>());
+            } else if (prod->kind == Prod::ProdKind::Repeat) {
+                item(prod->as<Prod::RepeatProd>().item);
+            } else if (prod->kind == Prod::ProdKind::IfElse) {
+                const auto& branch = prod->as<Prod::IfElseProd>();
+                item(branch.ifItem);
+                if (branch.elseItem) {
+                    item(*branch.elseItem);
+                }
+            } else if (prod->kind == Prod::ProdKind::Case) {
+                const auto& selected = prod->as<Prod::CaseProd>();
+                for (const Prod::CaseItem& of : selected.items) {
+                    item(of.item);
+                }
+                if (selected.defaultItem) {
+                    item(*selected.defaultItem);
+                }
+            }
+        }
+    }
+    visitDefault(production);
+}
+
 void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
     bool scope_randomize = false;
     bool inlined         = false;
+    if (call.subroutine.index() == 0) {
+        add_ref_arguments(std::get<0>(call.subroutine)->getArguments(), call.arguments(), *out);
+    }
     if (call.getSubroutineName() == "constraint_mode") {
         out->constraint_modes = true;
         visitDefault(call);

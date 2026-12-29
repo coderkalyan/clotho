@@ -1077,8 +1077,7 @@ void Lowerer::bind_value_port(const InstanceSymbol& inst, const PortConnection& 
 //  - a forced or procedurally assigned port variable (LRM 10.6): a forced input
 //    must not reach the parent, and the force state lives with the storage;
 //  - an output net with more than one driver, which resolves in the child;
-//  - a variable port where one storage for two variables could be seen
-//    (RngClasses::scope_refs).
+//  - a variable port a `ref` may lead to (RngClasses::ref_reachable).
 bool Lowerer::value_port_bindable(const InstanceSymbol& inst, const PortSymbol& p) {
     const bool input = p.direction == slang::ast::ArgumentDirection::In;
     if ((!input && p.direction != slang::ast::ArgumentDirection::Out) ||
@@ -1091,7 +1090,7 @@ bool Lowerer::value_port_bindable(const InstanceSymbol& inst, const PortSymbol& 
     }
     const ValueSymbol&      v = p.internalSymbol->as<ValueSymbol>();
     const slang::ast::Type& t = p.getType();
-    if (v.kind == SymbolKind::Variable && rng_classes_ != nullptr && rng_classes_->scope_refs) {
+    if (rng_classes_ != nullptr && rng_classes_->ref_reachable(v)) {
         return false;
     }
     if (!t.isIntegral() || v.getType().isEvent() || lower_type(v.getType()) != lower_type(t)) {
@@ -1128,7 +1127,7 @@ bool Lowerer::value_port_bindable(const InstanceSymbol& inst, const PortSymbol& 
 
 // The parent's own signal a bindable port can name directly: the connection is
 // that whole signal, of the port's type and already registered, and a net
-// exactly when the port is. 23.3.3.7 lets two NETS merge, so a `force` of either
+// exactly when the port is, that no `ref` may lead to. 23.3.3.7 lets two NETS merge, so a `force` of either
 // may reach the other; a variable has no collapse, and a force of a net cannot be
 // seen here (net force sites are found after the ports are bound), so a net and
 // a variable keep the copy between them. For an output, the child then writes the
@@ -1151,7 +1150,8 @@ const ValueSymbol* Lowerer::direct_port_target(const PortConnection& pc, const P
     }
     const ValueSymbol& c = canonical_value_symbol(conn.as<ValueExpressionBase>().symbol);
     if (c.kind != p.internalSymbol->kind || !sigmap_.contains(&c) ||
-        lower_type(*conn.type) != lower_type(p.getType())) {
+        lower_type(*conn.type) != lower_type(p.getType()) ||
+        (rng_classes_ != nullptr && rng_classes_->ref_reachable(c))) {
         return nullptr;
     }
     if (input) {
@@ -1879,6 +1879,7 @@ void Lowerer::describe_declaration(ir::SignalInfo& info, const ValueSymbol& sym,
     // The backend allocates an event's trigger timestamp only for a signal with
     // this flag, so `-> e` on an event without it stores through null.
     info.is_event   = sym.getType().isEvent();
+    info.keep_apart = rng_classes_ != nullptr && rng_classes_->ref_reachable(sym);
     info.vcd        = vcd_decl_of(sym);
     info.dump_scope = dump_scope_of(decl, sym.getType(), info.vcd.var_type);
 }

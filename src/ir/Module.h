@@ -115,6 +115,10 @@ struct SignalInfo {
         return !automatic && loc != SourceLoc{ 0 };
     }
 
+    // A `ref` may lead to this variable, and a lookup by address has to tell it from every
+    // other: alias_copies gives it no other name's storage, and gives its own to none.
+    bool keep_apart = false;
+
     bool operator==(const SignalInfo&) const = default;
 };
 

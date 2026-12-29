@@ -708,10 +708,15 @@ struct RngClasses {
     bool constraints = false;
     // Some call of the design is constraint_mode (LRM 18.9).
     bool constraint_modes = false;
-    // Some std::randomize with a block randomizes or reads a `ref`. A name is then looked up by
-    // address among variables that may share storage without being one, so none may: variable
-    // ports and copy aliases keep storage of their own, design-wide.
+    // Some std::randomize with a block randomizes or reads a `ref`. Such a name is looked up by
+    // address, so no variable a `ref` may lead to may share its storage with another one.
     bool scope_refs = false;
+    // The variables passed to a `ref` formal or port, each as its declaration (ref_key): every
+    // instance of a module answers alike, which its unit requires.
+    ankerl::unordered_dense::set<std::pair<const void*, std::string_view>> ref_actuals;
+
+    // Whether a port or a copy alias must leave `v` storage of its own.
+    [[nodiscard]] bool ref_reachable(const slang::ast::ValueSymbol& v) const;
     // The classes that calls with inline constraints are made on (LRM 18.7).
     ankerl::unordered_dense::set<const ClassType*> inline_receivers;
     // The rand properties that some inline constraint block names, and those whose size() some
@@ -756,6 +761,10 @@ struct RngReceiverScan : slang::ast::ASTVisitor<RngReceiverScan, VisitFlags::All
     void handle(const ClassType& cls);
 
     void handle(const slang::ast::ConstraintBlockSymbol& block);
+
+    void handle(const slang::ast::InstanceSymbol& instance);
+
+    void handle(const slang::ast::RandSeqProductionSymbol& production);
 };
 
 void collect_class_types(const Scope& scope, std::vector<const ClassType*>& out);
