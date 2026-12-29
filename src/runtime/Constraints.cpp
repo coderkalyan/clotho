@@ -173,6 +173,8 @@ std::vector<Use>  g_needs;
 std::vector<Use>  g_sets;
 std::vector<Wait> g_waits;
 bool              g_walked = false;
+// Whether a value of the call could not be read for a null handle or an invalid index.
+bool g_missing = false;
 
 // Storage of a walk, kept from one to the next.
 std::vector<crv::Value> g_walk_values; // of the variables of one part
@@ -337,9 +339,23 @@ uint64_t failed(const crv::SolveResult& result) {
                                .notes    = { chosen_note() } });
             }
             return 0;
-        case crv::Status::InvalidConstraint:
+        case crv::Status::InvalidConstraint: {
+            // Whether 18.5.13 discards a soft constraint that names a missing element or goes through
+            // null, or whether it is an error (18.5.12), is open: the run stops, so that no such
+            // constraint is dropped without a word.
+            const rt_crv_model* const part = g_parts[result.part].model;
+            const rt_crv_constraint&  c    = part->constraints[result.constraint.index];
+            if (c.soft != 0 && g_missing) {
+                fatal_report({ .kind     = ReportKind::Fatal,
+                               .headline = fmt::format("randomize() of class {}: a soft constraint of block '{}' "
+                                                       "names a missing element or goes through a null handle",
+                                                       part->class_name,
+                                                       c.block),
+                               .loc      = c.at });
+            }
             report_invalid(result.part, result.constraint.index);
             return 0;
+        }
         case crv::Status::LimitReached:
             fatal_report({ .kind     = ReportKind::Fatal,
                            .headline = fmt::format("randomize() of class {}: the solver reached its limit without "
@@ -656,12 +672,17 @@ extern "C" void rt_crv_begin(uint32_t first) {
     g_sets.clear();
     g_waits.clear();
     g_deps.clear();
-    g_walked = false;
+    g_walked  = false;
+    g_missing = false;
     g_values.clear();
     g_links.clear();
     g_names.clear();
     g_enabled.clear();
     g_block_bits.clear();
+}
+
+extern "C" void rt_crv_missing() {
+    g_missing = true;
 }
 
 extern "C" void rt_crv_put(uint32_t variable, uint64_t value) {

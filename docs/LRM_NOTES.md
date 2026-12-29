@@ -4952,10 +4952,16 @@ Tests: `libcrv/src/dist/tests.rs`, `libcrv/src/linked/tests.rs`.
   hard constraints and the soft ones kept before it. `guard -> soft E` is `soft (guard -> E)`.
 - Of a `soft dist` only what it requires of the expression counts, not its weights, so `soft x == 5`
   beside `x dist {0, 5}` is kept. A `soft dist` that is left out weighs nothing.
-- An x or z bit in a soft constraint is an error of the call, also where it would be left out.
-  Against it, 18.5.13 treats a discarded constraint as 1.
+- A soft constraint that is x for what state holds alone, as `soft x == 10 / n` with `n` 0, is
+  reported and discarded, and the call goes on: 18.3 makes the x illegal, and 18.5.13.1 says a call
+  that only involves soft constraints can never fail. A guard outside the soft expression still
+  fails the call. Against it, 18.5.12 makes `randomize()` fail on an evaluation error (ruled Open).
+  Clotho fails the call instead (#1316).
+- Whether a soft constraint that names a missing element or goes through a null handle is discarded
+  (18.5.13) or is an error (18.5.12) is open. Clotho stops the run, so that no such constraint is
+  dropped without a report.
 
-Ruled by the LRM judges (Inferred).
+Ruled by the LRM judges (Inferred unless marked).
 
 - Where neither a solution nor a proof that there is none is found, the call ends at its limit of
   work: no soft constraint is left out without proof. This is the implementation's choice.

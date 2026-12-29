@@ -1338,13 +1338,14 @@ enum class RandOp : uint32_t {
     CrvPut,   // (variable, value): it has this value in the call
     CrvPart,  // (iteration): the values since the last part are one of the model at RandInfo::model
     // RandQuery.
-    CrvHolds,  // () -> 1 if the values since the last part solve the model at RandInfo::model
-    CrvSolve,  // (session, generator's lvalue) -> 1 if the parts are solved
-    CrvResult, // (session, object, key, element, size) -> 1 if the solve had the random variable
-    CrvValue,  // (found) -> the value of the CrvResult that returned found, which is 1
-    CrvBlock,  // (word, bits): the enable flags of 64 blocks of the part being described
-    CrvSize,   // (key, current, loop) -> the size the array has in this solve
-    CrvDep,    // (variable, key, CrvDepKind): what the variable has to do with the array's size
+    CrvHolds,   // () -> 1 if the values since the last part solve the model at RandInfo::model
+    CrvSolve,   // (session, generator's lvalue) -> 1 if the parts are solved
+    CrvResult,  // (session, object, key, element, size) -> 1 if the solve had the random variable
+    CrvValue,   // (found) -> the value of the CrvResult that returned found, which is 1
+    CrvBlock,   // (word, bits): the enable flags of 64 blocks of the part being described
+    CrvSize,    // (key, current, loop) -> the size the array has in this solve
+    CrvDep,     // (variable, key, CrvDepKind): what the variable has to do with the array's size
+    CrvMissing, // () : a value of the call could not be read, for a null handle or an invalid index
 };
 
 // What a variable of a part has to do with the number of elements of an array, as
@@ -1359,10 +1360,12 @@ struct CrvConstraintInfo {
     uint32_t   start_high = 0;
     uint32_t   end_low    = 0;
     uint32_t   end_high   = 0;
+    uint32_t   soft       = 0;
 
     static constexpr auto fields =
       std::tuple{ &CrvConstraintInfo::block,      &CrvConstraintInfo::block_size, &CrvConstraintInfo::start_low,
-                  &CrvConstraintInfo::start_high, &CrvConstraintInfo::end_low,    &CrvConstraintInfo::end_high };
+                  &CrvConstraintInfo::start_high, &CrvConstraintInfo::end_low,    &CrvConstraintInfo::end_high,
+                  &CrvConstraintInfo::soft };
 };
 
 // A model of constraints, that a CrvPart or CrvHolds gives to the runtime.
@@ -1389,6 +1392,7 @@ struct CrvModelInfo {
 struct CrvConstraint {
     SourceSpan       span;
     std::string_view block;
+    bool             soft = false;
 };
 
 // What lowering gives Builder::rand_model to make a CrvModelInfo of.

@@ -2106,6 +2106,9 @@ private:
         std::vector<bool> certain;
     };
     static std::vector<const slang::ast::ConstraintBlockSymbol*> constraint_blocks(const slang::ast::ClassType& clt);
+    // The positions in `blocks`, the constraint blocks of `clt`, in ascending priority of their soft
+    // constraints (LRM 18.5.13.1).
+    static std::vector<size_t> by_priority(const slang::ast::ClassType& clt, std::span<const RandBlock> blocks);
     // The signal of each static constraint block's mode (static_constraint_state).
     ankerl::unordered_dense::map<const slang::ast::ConstraintBlockSymbol*, ir::Signal> constraint_off_;
     // Calls `emit` with the 2-state value of `v` in a region that runs where `v` has no x or z

@@ -1275,6 +1275,7 @@ uint32_t rt_randc_next(uint64_t* seen, uint32_t nvals, uint64_t* rng);
 struct rt_crv_constraint {
     const char*   block;
     const rt_loc* at;
+    uint32_t      soft;
 };
 
 // What a variable has to do with the array of a key, as ir::CrvDepKind.
@@ -1339,6 +1340,7 @@ struct rt_crv_model {
 // whole frame.
 void     rt_crv_begin(uint32_t first);
 void     rt_crv_put(uint32_t variable, uint64_t value);
+void     rt_crv_missing(void);
 void     rt_crv_block(uint32_t word, uint64_t bits);
 void     rt_crv_ref(uint32_t variable,
                     uint64_t object,
