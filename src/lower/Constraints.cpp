@@ -2024,17 +2024,10 @@ private:
     // an error in any of them is an error of the set (LRM 11.3.5, 18.5.12). A member whose comparisons are constant
     // bounds on one value, in one type, is a range of the solver's `inside` instead, which draws from it.
     Term inside_set(const slang::ast::InsideExpression& n, const Expression& at) {
-        return { member_of(n.members(), *n.selfDeterminedLeftType(), at), 1 };
-    }
-
-    // Whether a value is in the set of `members`, those of an `inside` or the items of a `dist`, whose left
-    // operand has the type `self` by itself.
-    crv::Expr member_of(std::span<const slang::ast::SetMember> members,
-                        const slang::ast::Type&                self,
-                        const Expression&                      at) {
+        const slang::ast::Type&  self = *n.selfDeterminedLeftType();
         std::vector<Join>        joins;
         std::optional<crv::Expr> any;
-        for (const slang::ast::SetMember& member : members) {
+        for (const slang::ast::SetMember& member : n.members()) {
             if (open_past_type(member, self) || !join_member(member, joins)) {
                 const std::optional<crv::Expr> all = matches(member, self);
                 if (!all) {
@@ -2048,7 +2041,7 @@ private:
               j.is_signed ? model_.inside_signed(j.value, j.signed_ranges) : model_.inside(j.value, j.ranges);
             any = any ? model_.or_(*any, in) : in;
         }
-        return any ? *any : model_.constant(1, 0);
+        return { any ? *any : model_.constant(1, 0), 1 };
     }
 
     // A range of the solver's `inside`: the values of one value expression in one type, given as bounds in that
@@ -2205,8 +2198,7 @@ private:
         crv::Expr whole = holds(c);
         // A `dist` by itself says all of it.
         const auto* e = c.as_if<slang::ast::ExpressionConstraint>();
-        const auto* d = e != nullptr ? e->expr.as_if<slang::ast::DistExpression>() : nullptr;
-        if (d != nullptr && !limits_default(*d)) {
+        if (e != nullptr && e->expr.kind == ExpressionKind::Dist) {
             return;
         }
         // holds has left on the path the guards of a foreach body alone.
@@ -2238,17 +2230,10 @@ private:
         return term(weight);
     }
 
-    // Whether `d` has a `default` that the values its widened left operand can take go past:
-    // the constraint around it then has something left to require.
-    static bool limits_default(const slang::ast::DistExpression& d) {
-        return d.defaultWeight() != nullptr &&
-               widened(d.left().unwrapImplicitConversions(), *d.selfDeterminedLeftType());
-    }
-
     // Adds `value dist { items }` (LRM 18.5.3), at `range_at`, to the model as a constraint of
     // its own, under the guards around it. Each item's values are those that `inside` would take
-    // for it. Returns what the constraint around it has to require besides.
-    crv::Expr dist(const slang::ast::DistExpression& d, slang::SourceRange range_at) {
+    // for it.
+    void dist(const slang::ast::DistExpression& d, slang::SourceRange range_at) {
         const Expression& left = d.left().unwrapImplicitConversions();
         check(left);
         const Term              value = term(left);
@@ -2279,17 +2264,14 @@ private:
                                      : crv::matching(*match, weight, low, high));
         }
         if (const slang::ast::DistExpression::DistWeight* rest = d.defaultWeight()) {
-            items.push_back(crv::default_item(dist_weight(*rest->expr).expr));
+            // `default` is the values of the operand's own type that no item names (LRM 18.5.3),
+            // so where the items widen the operand, a value beyond that type is not one.
+            const crv::Expr own = widened(left, self) ? model_.and_(within(left, self, false), within(left, self, true))
+                                                      : model_.constant(1, 1);
+            items.push_back(crv::default_item(own, dist_weight(*rest->expr).expr));
         }
         (void)model_.dist(blocks_[unit()], guard(), value.expr, items);
         constraints_.push_back({ to_source_span(range_at), symbol_->name });
-        // `default` is the values of the operand's own type that no item names (LRM 18.5.3), so
-        // a value beyond that type has to be named by one.
-        if (!limits_default(d)) {
-            return model_.constant(1, 1);
-        }
-        const crv::Expr in = model_.and_(within(left, self, false), within(left, self, true));
-        return model_.logical_or(member_of(d.members(), self, left), in);
     }
 
     // Enters `guard`: it reads a random variable (returned) or is a condition.
@@ -2354,7 +2336,8 @@ private:
                     refuse_range(E(405), range_of(c), "soft constraints are not supported");
                 }
                 if (const auto* d = item.expr.as_if<slang::ast::DistExpression>()) {
-                    return dist(*d, range_of(c));
+                    dist(*d, range_of(c));
+                    return model_.constant(1, 1);
                 }
                 return predicate(item.expr);
             }
