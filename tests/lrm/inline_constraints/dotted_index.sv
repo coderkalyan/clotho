@@ -36,6 +36,7 @@ module t;
   int ret;
 
   generated g();
+  keyed k();
 
   initial begin
     Handle h;
@@ -76,5 +77,40 @@ module generated;
     #1;
     ret = c.randomize() with { x == gen[1].max; };
     $display("generate block: %0d %0d", ret, c.x);
+  end
+endmodule
+
+// The object's cfg has no member max whatever its index is, so an index that only the
+// caller's cfg takes is no error.
+module keyed;
+  class Cfg;
+    int max;
+  endclass
+  class C;
+    rand int x;
+    int cfg;
+  endclass
+
+  Cfg cfg[string];
+  Cfg queue[$];
+
+  class Q;
+    rand int x;
+    int queue;
+  endclass
+
+  initial begin
+    static C c = new;
+    static Q q = new;
+    static string key = "a";
+    int ret;
+    #2;
+    cfg[key] = new;
+    cfg[key].max = 44;
+    ret = c.randomize() with { x == cfg[key].max; };
+    $display("string key: %0d %0d", ret, c.x);
+    queue.push_back(cfg[key]);
+    ret = q.randomize() with { x == queue[$].max; };
+    $display("last of a queue: %0d %0d", ret, q.x);
   end
 endmodule

@@ -6,9 +6,11 @@ the same class that the caller names. `this` and `super` are those of the object
 wherever the call is. A name that does not resolve in the object as a whole, or
 only through a member that the caller may not access, is the caller's; a listed
 name that the object lacks is an error, and an empty list restricts like any
-other. Whether a dotted name resolves in the object is what the binder finds:
-a dotted name is bound with its errors held back, save those of an index expression.
-Where the caller does not have the name either, the first of them is reported. The arguments of
+other. Whether a dotted name resolves in the object is what the binder finds,
+up to its last identifier (23.6): the first error there is held back, and the name is the
+caller's, whose own error, if it lacks the name, is that one. Index expressions, call
+arguments and whatever follows the last identifier are not part of the name: their errors
+are the object's where the name resolves. The arguments of
 `super.randomize()` are properties of the base class (18.11). Only a name bound in
 the object is read without the caller having one: a non-static property named by
 the caller from a static method is an error (8.10). An operand of `==` in a block is not tried as an interface name, which
@@ -56,19 +58,40 @@ crashed on `super.x`.
  
  #include "slang/ast/ASTDiagMap.h"
  #include "slang/ast/InstanceCacheKey.h"
-@@ -826,6 +827,19 @@
+@@ -826,6 +827,40 @@
  
      /// @}
  
-+    /// A trial binding of a dotted name in the object of a randomize call. Its first error is
-+    /// held back, as are its warnings, which only hold where the name is the object's. The
-+    /// binding of an index expression of the name is not part of the trial.
++    /// A trial binding of a dotted name in the object of a randomize call. The name that has to
++    /// resolve ends at its last identifier (IEEE 1800-2023 23.6): neither its index
++    /// expressions and call arguments nor what follows that identifier is part of it. The first
++    /// error of the name is held back. Every other diagnostic is set aside, and is reported
++    /// if the name resolves.
 +    struct NameTrial {
 +        SourceRange range;
 +        std::optional<Diagnostic> unresolved;
-+        std::vector<Diagnostic> warnings;
++        std::vector<Diagnostic> aside;
++        bool notName = false; // what is being bound is not the name
++        bool failed = false;  // an error was set aside
 +    };
 +    NameTrial* nameTrial = nullptr;
++
++    /// What is bound while this lives is not part of the name on trial.
++    class NotTheName {
++    public:
++        explicit NotTheName(NameTrial* trial) :
++            trial(trial), was(trial && std::exchange(trial->notName, true)) {}
++        NotTheName(const NotTheName&) = delete;
++        NotTheName& operator=(const NotTheName&) = delete;
++        ~NotTheName() {
++            if (trial)
++                trial->notName = was;
++        }
++
++    private:
++        NameTrial* trial;
++        bool was;
++    };
 +
 +    /// Issues a diagnostic that a trial held back.
 +    void reissue(Diagnostic diag) { addDiag(std::move(diag)); }
@@ -76,7 +99,7 @@ crashed on `super.x`.
  private:
      friend class Lookup;
      friend class Scope;
-@@ -858,6 +872,7 @@
+@@ -858,6 +893,7 @@
  
      Diagnostic& addDiag(Diagnostic diag);
  
@@ -114,15 +137,17 @@ crashed on `super.x`.
      /// Additional context that applies to system subroutine calls.
 --- a/source/ast/Compilation.cpp
 +++ b/source/ast/Compilation.cpp
-@@ -1844,6 +1844,20 @@
+@@ -1844,6 +1844,22 @@
          return tempDiag;
      }
  
 +    if (nameTrial && diag.location.buffer() == nameTrial->range.start().buffer() &&
 +        diag.location >= nameTrial->range.start() && diag.location < nameTrial->range.end()) {
-+        if (getDefaultSeverity(diag.code) < DiagnosticSeverity::Error) {
-+            nameTrial->warnings.push_back(std::move(diag));
-+            return nameTrial->warnings.back();
++        const bool error = getDefaultSeverity(diag.code) >= DiagnosticSeverity::Error;
++        if (!error || nameTrial->notName) {
++            nameTrial->failed |= error;
++            nameTrial->aside.push_back(std::move(diag));
++            return nameTrial->aside.back();
 +        }
 +        if (nameTrial->unresolved) {
 +            tempDiag = std::move(diag);
@@ -145,7 +170,25 @@ crashed on `super.x`.
  #include "slang/diagnostics/ConstEvalDiags.h"
  #include "slang/diagnostics/ExpressionsDiags.h"
  #include "slang/diagnostics/LookupDiags.h"
-@@ -591,8 +592,10 @@
+@@ -73,6 +74,8 @@
+                                        const ArrayOrRandomizeMethodExpressionSyntax* withClause,
+                                        SourceRange range, const ASTContext& context,
+                                        const MethodPrototypeSymbol* modportProto) {
++    // The method has been found: the arguments of the call are not part of its name.
++    Compilation::NotTheName arguments(compilation.nameTrial);
+     if (subroutine.index() == 1) {
+         SLANG_ASSERT(!thisClass);
+         const SystemCallInfo& info = std::get<1>(subroutine);
+@@ -519,6 +522,8 @@
+     const ArrayOrRandomizeMethodExpressionSyntax* withClause, SourceRange range,
+     const ASTContext& context, const Scope* randomizeScope) {
+ 
++    // As in fromLookup.
++    Compilation::NotTheName arguments(compilation.nameTrial);
+     SystemCallInfo callInfo{&subroutine, context.scope, {}};
+     SmallVector<const Expression*> buffer;
+     if (firstArg)
+@@ -591,8 +596,10 @@
                      }
  
                      randInfo.constraintRestrictions = names.copy(argContext.getCompilation());
@@ -156,7 +199,7 @@ crashed on `super.x`.
                  callInfo.extraInfo = randInfo;
              }
              else {
-@@ -698,11 +701,35 @@
+@@ -698,11 +705,35 @@
  
              auto& randInfo = std::get<2>(callInfo.extraInfo);
              randomizeDetails.nameRestrictions = randInfo.constraintRestrictions;
@@ -195,34 +238,49 @@ crashed on `super.x`.
                                                      range);
 --- a/source/ast/expressions/SelectExpressions.cpp
 +++ b/source/ast/expressions/SelectExpressions.cpp
-@@ -25,6 +25,7 @@
- #include "slang/diagnostics/ExpressionsDiags.h"
- #include "slang/diagnostics/LookupDiags.h"
- #include "slang/syntax/AllSyntax.h"
-+#include "slang/util/ScopeGuard.h"
- 
- namespace slang::ast {
- 
-@@ -136,6 +137,10 @@
+@@ -136,6 +136,11 @@
      const Type& resultType = getIndexedType(compilation, context, valueType, syntax.sourceRange(),
                                              value.sourceRange, false);
  
-+    // The errors of an index are not those of a name that holds it (see NameTrial).
-+    auto trial = std::exchange(compilation.nameTrial, nullptr);
-+    ScopeGuard restoreTrial([&] { compilation.nameTrial = trial; });
++    // An index is not part of a name that holds it (see NameTrial). Where the name is on
++    // trial, an index in error still gives an element, so that what follows it is looked up.
++    const bool onTrial = compilation.nameTrial != nullptr;
++    Compilation::NotTheName index(compilation.nameTrial);
 +
      // The selector expression is never an lvalue, even if we are otherwise
      // in an lvalue context.
      ASTContext selectorCtx = context;
-@@ -449,8 +454,11 @@
+@@ -158,14 +163,19 @@
+         selector = &selfDetermined(compilation, syntax, selectorCtx, flags);
+         if (!selector->type->isUnbounded() && !value.bad() &&
+             !selectorCtx.requireIntegral(*selector)) {
+-            return badExpr(compilation, nullptr);
++            if (!onTrial)
++                return badExpr(compilation, nullptr);
++            return *compilation.emplace<ElementSelectExpression>(resultType, value, *selector,
++                                                                 fullRange);
+         }
+     }
+ 
+     auto result = compilation.emplace<ElementSelectExpression>(resultType, value, *selector,
+                                                                fullRange);
+-    if (value.bad() || selector->bad() || result->bad())
++    if (value.bad() || result->bad() || (selector->bad() && !onTrial))
+         return badExpr(compilation, result);
++    if (selector->bad())
++        return *result;
+ 
+     // If the selector is constant, and the underlying type has a fixed range,
+     // we can do checking at compile time that it's within bounds.
+@@ -449,8 +459,11 @@
      ASTContext selectorCtx = context;
      selectorCtx.flags &= ~ASTFlags::LValue;
  
 +    // As in ElementSelectExpression::fromSyntax.
-+    auto trial = std::exchange(comp.nameTrial, nullptr);
++    std::optional<Compilation::NotTheName> bounds(std::in_place, comp.nameTrial);
      auto& left = bind(*syntax.left, selectorCtx, extraFlags);
      auto& right = bind(*syntax.right, selectorCtx, extraFlags);
-+    comp.nameTrial = trial;
++    bounds.reset();
  
      auto result = comp.emplace<RangeSelectExpression>(selectionKind, comp.getErrorType(), value,
                                                        left, right, fullRange);
@@ -406,9 +464,9 @@ crashed on `super.x`.
 +                auto& expr = bindLookupResult(comp, result, invocation, withClause, inObject, object);
 +                comp.nameTrial = outer;
 +                if (!trial.unresolved) {
-+                    for (auto& diag : trial.warnings)
++                    for (auto& diag : trial.aside)
 +                        comp.reissue(std::move(diag));
-+                    return expr;
++                    return trial.failed ? badExpr(comp, &expr) : expr;
 +                }
 +                unresolved = std::move(trial.unresolved);
              }
@@ -435,7 +493,35 @@ crashed on `super.x`.
      result.reportDiags(context);
  
      if (result.systemSubroutine) {
-@@ -1468,6 +1520,9 @@
+@@ -1335,8 +1387,17 @@
+         }
+     }
+ 
+-    // Drill down into member accesses.
++    // Drill down into member accesses. What follows the last identifier of a name on trial is
++    // not part of it (see NameTrial).
++    std::optional<Compilation::NotTheName> pastName;
+     for (size_t i = 0; i < result.selectors.size(); i++) {
++        if (!pastName && std::ranges::none_of(
++                             std::span(result.selectors).subspan(i), [](const auto& s) {
++                                 return std::holds_alternative<LookupResult::MemberSelector>(s);
++                             })) {
++            pastName.emplace(comp.nameTrial);
++        }
++
+         auto& selector = result.selectors[i];
+         auto memberSelect = std::get_if<LookupResult::MemberSelector>(&selector);
+         if (memberSelect) {
+@@ -1384,6 +1445,8 @@
+         }
+     }
+ 
++    if (!pastName)
++        pastName.emplace(comp.nameTrial);
+     if (!expr->bad() && !errorIfInvoke())
+         return badExpr(comp, expr);
+ 
+@@ -1468,6 +1531,9 @@
  
      // Try to look up that name.
      LookupResult result;
