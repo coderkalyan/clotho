@@ -280,6 +280,7 @@ fn draw(
         scratch,
         solution,
         guarded: Default::default(),
+        kept: None,
         limited: None,
     };
     // A proof that there is no solution counts before a component that the work ran

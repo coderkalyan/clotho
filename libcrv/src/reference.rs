@@ -632,25 +632,40 @@ fn items_mass(mass: &[f64], ways: &[usize]) -> f64 {
     ways.iter().map(|&way| mass[way]).sum()
 }
 
+/// The most the weights of a class may add up to, once their common divisor is
+/// taken out. [`possible`] multiplies them, and panics if that passes 128 bits,
+/// which larger ones soon do.
+const MOST_WEIGHT: i128 = 1 << 36;
+
 /// What says that each item of a class has its share of it, in whole numbers, over
 /// `columns` of which `column` gives the one of a way.
+///
+/// Panics if the weights add up to more than [`MOST_WEIGHT`].
 fn ratios(
     items: &BTreeMap<usize, (f64, Vec<usize>)>,
     columns: usize,
     column: impl Fn(usize) -> usize,
 ) -> Vec<Vec<i128>> {
-    // Weights are whole numbers, and small enough for `f64` to hold them.
-    let total: i128 = items.values().map(|&(weight, _)| weight as i128).sum();
+    // Weights are whole numbers, and small enough for `f64` to hold them. Only
+    // their ratios count.
+    let weights = items.values().map(|&(weight, _)| weight as i128);
+    let common = weights.clone().fold(0, gcd).max(1);
+    let total: i128 = weights.map(|weight| weight / common).sum();
+    assert!(
+        total <= MOST_WEIGHT,
+        "the reference takes weights in ratios of small numbers, not of {total} in all"
+    );
     let ways = || items.values().flat_map(|(_, ways)| ways);
     items
         .values()
-        .map(|(weight, own)| {
+        .map(|&(weight, ref own)| {
+            let weight = weight as i128 / common;
             let mut row = vec![0; columns];
             for &way in ways() {
-                row[column(way)] = -(*weight as i128);
+                row[column(way)] = -weight;
             }
             for &way in own {
-                row[column(way)] = total - *weight as i128;
+                row[column(way)] = total - weight;
             }
             row
         })
