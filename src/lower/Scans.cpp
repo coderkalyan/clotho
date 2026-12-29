@@ -1179,7 +1179,9 @@ void RngReceiverScan::handle(const slang::ast::CallExpression& call) {
         scope_randomize = is_scope_randomize(call);
         const auto* info =
           std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&std::get<1>(call.subroutine).extraInfo);
-        if (!scope_randomize && info != nullptr && info->inlineConstraints != nullptr) {
+        if (scope_randomize && info != nullptr && info->inlineConstraints != nullptr) {
+            out->constraints = true;
+        } else if (info != nullptr && info->inlineConstraints != nullptr) {
             inlined          = true;
             out->constraints = true;
             out->inline_objects.emplace(info->objectVar, inline_call_receiver(call));
@@ -1917,7 +1919,9 @@ void SensitivityCollector::handle(const CallExpression& c) {
         const auto* info =
           std::get_if<slang::ast::CallExpression::RandomizeCallInfo>(&std::get<1>(c.subroutine).extraInfo);
         if (info != nullptr && info->inlineConstraints != nullptr) {
-            inline_objects.emplace(info->objectVar, inline_call_receiver(c));
+            if (info->objectVar != nullptr) { // std::randomize has none
+                inline_objects.emplace(info->objectVar, inline_call_receiver(c));
+            }
             in_inner_expression = false;
             info->inlineConstraints->visit(*this);
         }

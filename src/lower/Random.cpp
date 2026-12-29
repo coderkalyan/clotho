@@ -2761,7 +2761,8 @@ Lowerer::RandElement Lowerer::rand_element_at(ir::Place                  lv,
                                               std::span<const ir::Index> indexes,
                                               std::optional<ir::Index>   count,
                                               hir::Builder&              b,
-                                              ir::SourceLoc              l) {
+                                              ir::SourceLoc              l,
+                                              bool                       read) {
     assert(indexes.size() == shape.dims.size() && "an index for each dimension");
     assert(count.has_value() == shape.dynamic() && "the elements of a dynamic array or queue");
     const ir::Ref u64    = make_int_type(64, false);
@@ -2794,6 +2795,9 @@ Lowerer::RandElement Lowerer::rand_element_at(ir::Place                  lv,
                           b.binary(hir::Inst::Tag::Mul, number, word(range ? range->width() : 0), l),
                           b.convert(offset, u64, false, l),
                           l);
+    }
+    if (!read) {
+        return { number, valid, word(0) };
     }
     const ir::Ref  type = lower_type(*shape.leaf);
     const TempCell held = make_temp_cell(type, "rand_held");
@@ -3123,11 +3127,7 @@ ir::Index Lowerer::lower_randomize_call(const CallExpression& call, hir::Builder
     const bool  inlined = info != nullptr && info->inlineConstraints != nullptr;
     const auto  args    = call.arguments();
     if (is_scope_randomize(call)) {
-        if (inlined) {
-            // TODO: inline constraints of std::randomize (LRM 18.12.1).
-            unsupported(E(222), "inline constraints on std::randomize() are not supported");
-        }
-        return lower_scope_randomize(call, b, l);
+        return lower_scope_randomize(call, inlined ? info->inlineConstraints : nullptr, b, l);
     }
     ir::Index                    self{};
     const slang::ast::ClassType* clt = nullptr;
@@ -3338,8 +3338,133 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
     return b.convert(ok, lower_type(*call.type), call.type->isSigned(), l);
 }
 
-// `std::randomize(a, b, ...)` (LRM 18.12). With no argument it changes nothing and
-// only checks its constraints, of which there are none. It "behaves exactly the same
+ir::Index Lowerer::emit_scope_block(std::span<const std::pair<const Expression*, AssignTarget>>       values,
+                                    const slang::ast::Constraint&                                     block,
+                                    slang::function_ref<void(const Expression&, const AssignTarget&)> draw_whole,
+                                    hir::Builder&                                                     b,
+                                    ir::SourceLoc                                                     l) {
+    const ir::Ref u64   = make_int_type(64, false);
+    const auto    word  = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    const auto    where = [&](ir::Index cond, slang::function_ref<void()> then, slang::function_ref<void()> other) {
+        b.open_region();
+        then();
+        const ir::ExtraSlice then_region = b.close_region();
+        b.open_region();
+        other();
+        const ir::ExtraSlice else_region = b.close_region();
+        b.cond(cond, then_region, else_region, l);
+    };
+    const auto linkable = [](const slang::ast::Type& type) {
+        const slang::ast::Type& leaf = *rand_shape(type).leaf;
+        return leaf.isIntegral() && leaf.getBitWidth() <= 64;
+    };
+    ScopeCall scope;
+    for (const auto& [target, bound] : values) {
+        scope.arguments.push_back({ target, std::get<ir::Place>(bound.storage) });
+    }
+    // Two arguments may be one variable.
+    for (size_t k = 1; k < scope.arguments.size() && !scope.by_address; ++k) {
+        for (size_t j = 0; j < k && !scope.by_address; ++j) {
+            scope.by_address = may_alias(*scope.arguments[j].expr, *scope.arguments[k].expr);
+        }
+    }
+    const std::array<ir::Operand, 1> seed{ b.convert(b.urandom(l), u64, false, l) };
+    const ir::Index                  session = b.rand_query(ir::RandOp::BeginScope, seed, u64, l);
+    // Offers the arguments, once for all the lookups that follow.
+    const auto find = [&](ir::Place place) {
+        const std::array<ir::Operand, 2> ask{ session, place };
+        const ir::Index                  wanted = b.rand_query(ir::RandOp::AliasAsk, ask, u64, l);
+        where(
+          b.binary(hir::Inst::Tag::Ne, wanted, word(0), l),
+          [&] {
+              for (uint32_t k = 0; k < scope.arguments.size(); ++k) {
+                  const slang::ast::Type& type = scope.arguments[k].expr->type->getCanonicalType();
+                  if (linkable(type)) {
+                      // Of object 0, and random: a constraint can take it.
+                      const auto offer = [&](ir::Place row, ir::Index first) {
+                          const std::array<ir::Operand, 6> args{ session, row, word(0), word(k), first, word(1) };
+                          b.rand_ctl(ir::RandOp::AliasOffer, args, l);
+                      };
+                      emit_alias_rows(scope.arguments[k].place, rand_shape(type), offer, b, l);
+                  }
+              }
+          },
+          [] {});
+    };
+
+    const TempCell self = make_temp_cell(u64, "rand_self");
+    b.assign(self.lv(b, l), word(0), l);
+    const InlineCall inline_call{
+        .constraints = &block, .self = &self, .describe = [] {}, .session = session, .find = find, .scope = &scope
+    };
+    const ConstraintSolve solve = emit_scope_solve(inline_call, b, l);
+
+    // An argument, or element of one, that the solve holds takes its value from there, any
+    // other is drawn. Where names are looked up by address, so is the variable.
+    const auto                       draw   = [&] { return b.urandom(l); };
+    const std::function<ir::Index()> drawer = draw;
+    const auto                       take   = [&](uint32_t                             k,
+                                                  ir::Place                            elem,
+                                                  ir::Index                            number,
+                                                  const slang::ast::Type&              type,
+                                                  slang::function_ref<void(ir::Index)> write) {
+        ir::Index object = word(0), key = word(k), element = number;
+        if (scope.by_address) {
+            find(elem);
+            const auto answer = [&](uint64_t which) {
+                const std::array<ir::Operand, 2> args{ session, word(which) };
+                return b.rand_query(ir::RandOp::Alias, args, u64, l);
+            };
+            object  = answer(1);
+            key     = answer(2);
+            element = answer(3);
+        }
+        const std::array<ir::Operand, 5> args{ session, object, key, element, word(0) };
+        const ir::Index                  held = b.rand_query(ir::RandOp::CrvResult, args, u64, l);
+        where(
+          b.binary(hir::Inst::Tag::Ne, held, word(0), l),
+          [&] {
+              const std::array<ir::Operand, 1> found{ held };
+              write(b.convert(b.rand_query(ir::RandOp::CrvValue, found, u64, l), lower_type(type), type.isSigned(), l));
+          },
+          [&] {
+              if (const std::optional<ir::Index> value = draw_rand_value(type, drawer, b, l)) {
+                  write(*value);
+              }
+          });
+    };
+    where(
+      b.binary(hir::Inst::Tag::Ne, solve.ok, word(0), l),
+      [&] {
+          for (uint32_t k = 0; k < values.size(); ++k) {
+              const auto& [target, bound] = values[k];
+              const slang::ast::Type& ty  = target->type->getCanonicalType();
+              if (!linkable(ty)) {
+                  draw_whole(*target, bound);
+              } else if (rand_shape(ty).dims.empty()) {
+                  take(k, scope.arguments[k].place, word(0), ty, [&](ir::Index value) {
+                      write_target(bound, value, b, loc(*target));
+                  });
+              } else {
+                  for_each_rand_element(
+                    scope.arguments[k].place,
+                    ty,
+                    [&](ir::Place elem, ir::Index number, const slang::ast::Type& type) {
+                        take(k, elem, number, type, [&](ir::Index value) { b.assign(elem, value, l); });
+                    },
+                    b,
+                    l);
+              }
+          }
+      },
+      [] {});
+    const std::array<ir::Operand, 1> token{ session };
+    b.rand_ctl(ir::RandOp::End, token, l);
+    return solve.ok;
+}
+
+// `std::randomize(a, b, ...)` (LRM 18.12). A `with` block constrains the arguments
+// (18.12.1); with no argument the call changes nothing and only checks it. It "behaves exactly the same
 // as a class randomize method", on variables of the scope: no object is called, and
 // the variables are drawn from the CALLING THREAD's RNG — which needs no new
 // machinery, as `$urandom`'s analysis already gives the process its own stream.
@@ -3347,7 +3472,10 @@ ir::Index Lowerer::lower_inline_randomize(const CallExpression&                 
 // The objects that class handle arguments refer to are randomized as the rand members
 // of an object are (LRM 18.5.8), in a session: its pre_randomize hooks run before any
 // variable is assigned, and its post_randomize hooks after (LRM 18.6.2).
-ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builder& b, ir::SourceLoc l) {
+ir::Index Lowerer::lower_scope_randomize(const CallExpression&         call,
+                                         const slang::ast::Constraint* block,
+                                         hir::Builder&                 b,
+                                         ir::SourceLoc                 l) {
     const auto                       draw   = [&] { return b.urandom(l); };
     const std::function<ir::Index()> drawer = draw;
     const auto                       assign = [&](const Expression& target, const AssignTarget& bound) {
@@ -3388,6 +3516,40 @@ ir::Index Lowerer::lower_scope_randomize(const CallExpression& call, hir::Builde
         } else {
             roots.push_back({ .handle = std::get<ir::Place>(bind_place(target, b).storage), .type = &ty });
         }
+    }
+    if (block != nullptr) {
+        if (!roots.empty()) {
+            // TODO: inline constraints of std::randomize (LRM 18.12.1): the variables of the
+            // block and of the handles' objects are solved together.
+            unsupported(E(222),
+                        "inline constraints on std::randomize() with a class handle argument are not supported");
+        }
+        // A name of the block finds a variable, an element or a member of it, which a part
+        // of a packed value is not (LRM_NOTES 162).
+        const auto packed_part = [](const Expression* at) {
+            while (true) {
+                if (const auto* member = at->as_if<slang::ast::MemberAccessExpression>()) {
+                    if (member->value().type->isIntegral()) {
+                        return true;
+                    }
+                    at = &member->value();
+                } else if (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
+                    if (select->value().type->isIntegral()) {
+                        return true;
+                    }
+                    at = &select->value();
+                } else {
+                    return false; // slang takes no range select as an argument
+                }
+            }
+        };
+        if (std::ranges::any_of(values, [&](const auto& value) { return packed_part(value.first); })) {
+            unsupported(
+              E(222),
+              "inline constraints on std::randomize() with a part of a packed value as argument are not supported");
+        }
+        return b.convert(
+          emit_scope_block(values, *block, assign, b, l), lower_type(*call.type), call.type->isSigned(), l);
     }
     if (roots.empty()) {
         for (const auto& [target, bound] : values) {

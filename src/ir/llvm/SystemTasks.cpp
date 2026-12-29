@@ -747,7 +747,10 @@ void BodyEmitter::lower_rand(Index i) {
             call(RUNTIME_FN(rt_crv_holds), { crv_model_global(info) });
             return;
         case RandOp::CrvSolve:
-            call(RUNTIME_FN(rt_crv_solve), { word(0), addr(1) });
+            // Without a generator, the session's own, as std::randomize draws from.
+            call(RUNTIME_FN(rt_crv_solve),
+                 { word(0),
+                   args.size() > 1 ? addr(1) : llvm::cast<llvm::Value>(llvm::ConstantPointerNull::get(raw_ptr_ty())) });
             return;
         case RandOp::CrvResult:
             call(RUNTIME_FN(rt_crv_result), { word(0), word(1), u32(2), word(3), u32(4) });

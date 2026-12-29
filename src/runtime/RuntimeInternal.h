@@ -666,6 +666,8 @@ void nba_visit(void (*visit)(rt_nba_rec* rec));
 void rand_reset();
 // Which object of the call `token` its driver is at (rt_rand_at).
 uint32_t rand_object_index(uint64_t token);
+// The generator of the session `token` of a std::randomize call.
+uint64_t* rand_scope_rng(uint64_t token);
 // Set by Constraints.cpp: drops the solver and its models when a run starts, since a
 // model is keyed by the address of its global, which another design may reuse.
 inline void (*g_crv_reset)() = nullptr;

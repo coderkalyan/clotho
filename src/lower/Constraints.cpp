@@ -592,10 +592,11 @@ private:
             const slang::ast::ClassPropertySymbol* prop;
             const Expression*                      handle = nullptr;
         };
-        // A `ref` formal of the caller's (LRM 13.5.2), which is a rand value only where what
-        // it refers to is one in the call.
+        // A name whose variable is found by its address in the call, and is a rand value
+        // only where that is one there: a `ref` formal of the caller's (LRM 13.5.2), and in
+        // a block of std::randomize a name that can reach an argument's variable.
         struct Formal {
-            const slang::ast::FormalArgumentSymbol* symbol;
+            const slang::ast::ValueSymbol* symbol;
         };
         std::variant<Own, Unlisted, Caller, Formal> holder;
         const Expression*                           whole = nullptr; // reads it, for a caller's
@@ -1152,6 +1153,9 @@ private:
     // every kind of name. Whether a name of the caller's reaches a random variable of the
     // call is asked in the call.
     std::optional<RandRef> resolve(const Expression& e) {
+        if (scope() != nullptr) {
+            return resolve_scope(e);
+        }
         Selects           selects;
         const Expression* at = &e;
         while (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
@@ -1183,6 +1187,50 @@ private:
             return std::nullopt;
         }
         return ref;
+    }
+
+    const Lowerer::ScopeCall* scope() const {
+        return call_ != nullptr ? call_->scope : nullptr;
+    }
+
+    // resolve in a block of std::randomize (LRM 18.12.1). A name that says which argument it
+    // is, the argument or an element of it, is that one. Where it can be a variable of the
+    // call only by being at the same address, the call looks it up. All else is state.
+    std::optional<RandRef> resolve_scope(const Expression& e) {
+        Selects           selects;
+        const Expression* at = &e;
+        while (const auto* select = at->as_if<slang::ast::ElementSelectExpression>()) {
+            if (!select->value().type->isUnpackedArray()) {
+                break;
+            }
+            selects.push_back(select);
+            at = &select->value();
+        }
+        std::ranges::reverse(selects);
+        const auto path = l_.variable_path(e);
+        if (!path || (!selects.empty() && e.type->isUnpackedArray())) {
+            return std::nullopt;
+        }
+        const Lowerer::ScopeCall&      call    = *scope();
+        const auto*                    base    = at->as_if<slang::ast::MemberAccessExpression>();
+        const slang::ast::ValueSymbol& symbol  = base != nullptr ? base->member.as<slang::ast::ValueSymbol>()
+                                                                 : at->as<slang::ast::ValueExpressionBase>().symbol;
+        bool                           reaches = false;
+        for (uint32_t k = 0; k < call.arguments.size(); ++k) {
+            const Expression& argument = *call.arguments[k].expr;
+            if (!call.by_address) {
+                if (const std::optional<size_t> below = l_.element_below(argument, *path)) {
+                    return RandRef{ .holder  = RandRef::Own{ k },
+                                    .whole   = &e,
+                                    .selects = Selects(selects.end() - static_cast<ptrdiff_t>(*below), selects.end()) };
+                }
+            }
+            reaches = reaches || l_.may_alias(e, argument);
+        }
+        if (!reaches) {
+            return std::nullopt;
+        }
+        return RandRef{ .holder = RandRef::Formal{ &symbol }, .whole = &e, .selects = std::move(selects) };
     }
 
     // The random variable of the object that `e` names as a whole, by a name of its own.
@@ -1217,6 +1265,9 @@ private:
         }
         if (std::optional<RandRef> ref = caller_ref(*read->array)) {
             return ref;
+        }
+        if (scope() != nullptr) {
+            return std::nullopt;
         }
         std::optional<RandRef> ref = named_property(*read->array);
         const RandRef::Caller* by  = ref ? ref->caller() : nullptr;
@@ -1335,6 +1386,10 @@ private:
                 !Lowerer::rand_shape(ref.symbol().getType()).dynamic() && !(values && ref.formal())) {
                 return;
             }
+            // std::randomize keeps the size of an argument, which a foreach reads.
+            if (scope() != nullptr && ref.whole == &e && e.type->isUnpackedArray()) {
+                return;
+            }
             const ir::SourceLoc l     = l_.loc(*ref.whole);
             const InCall        found = find_in_call(ref, l);
             const auto          is    = [&](uint64_t which) {
@@ -1344,9 +1399,12 @@ private:
             stop_if(is(2), ref, kOtherObject);
             stop_if(is(1),
                     ref,
-                    "is a rand variable of the object randomized, and a name of the caller's reads it "
-                    "where only a state value or its size would be read, which is not supported; name it "
-                    "as a member of the object");
+                    scope() != nullptr
+                      ? "is an argument of std::randomize(), and the block reads it where only a state value or "
+                        "its size would be read, which is not supported (E0222)"
+                      : "is a rand variable of the object randomized, and a name of the caller's reads it "
+                        "where only a state value or its size would be read, which is not supported; name it "
+                        "as a member of the object");
         };
         bool declared = false; // within a query, which reads no value (LRM 20.6.2, 20.7)
         auto scan = slang::ast::makeVisitor(
@@ -1471,7 +1529,7 @@ private:
                           .element  = found.element,
                           .size     = word(0, l),
                           .active   = word(1, l) },
-                        out_.load(*found.at, l),
+                        scope() != nullptr ? word(0, l) : out_.load(*found.at, l),
                         l);
     }
 
@@ -1945,7 +2003,11 @@ private:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::NamedValueExpression& n) {
-              if (const std::optional<RandRef> ref = caller_ref(n); ref && ref->caller()) {
+              if (scope() != nullptr) {
+                  if (property_of(n)) {
+                      check_caller_whole(n);
+                  }
+              } else if (const std::optional<RandRef> ref = caller_ref(n); ref && ref->caller()) {
                   check_caller_whole(n);
               } else {
                   check_own_variable(n, n.symbol);
@@ -1953,7 +2015,11 @@ private:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::MemberAccessExpression& n) {
-              if (caller_ref(n)) {
+              if (scope() != nullptr) {
+                  if (caller_ref(n) || property_of(n)) {
+                      check_caller_whole(n);
+                  }
+              } else if (caller_ref(n)) {
                   check_caller_whole(n);
               } else if (is_own_object(n.value())) {
                   check_own_variable(n, n.member);
@@ -1963,6 +2029,9 @@ private:
               v.visitDefault(n);
           },
           [&](auto& v, const slang::ast::CallExpression& n) {
+              if (scope() != nullptr && sizes_argument(n)) {
+                  refuse(E(222), n, "size() of an array argument in a block of std::randomize() is not supported");
+              }
               // The number of elements of an array of the caller's is state (see
               // check_caller_state), and reads the array for that alone.
               if (const std::optional<RandRef> ref = caller_count(n)) {
@@ -1980,7 +2049,7 @@ private:
                          "a query of part of a rand dynamic array or queue, or of a value that holds one, is not "
                          "supported in a constraint");
               }
-              if (Lowerer::element_count_of(n) && is_other_objects_rand(*n.arguments()[0])) {
+              if (scope() == nullptr && Lowerer::element_count_of(n) && is_other_objects_rand(*n.arguments()[0])) {
                   refuse(E(409), n, "a constraint that reads a rand variable through a handle is not supported");
               }
               // A query does not read its operand, so the operand is not visited. A cast (LRM 6.24.1),
@@ -2012,6 +2081,21 @@ private:
               v.visitDefault(n);
           });
         e.visit(scan);
+    }
+
+    // Whether `call` reads how many elements a dynamic array or queue argument has, by the
+    // size method or a query: its size is random where a constraint uses it (LRM 18.4).
+    bool sizes_argument(const slang::ast::CallExpression& call) {
+        const auto read = Lowerer::element_count_of(call);
+        if (!read) {
+            return false;
+        }
+        const auto path = l_.variable_path(*read->array);
+        return path && std::ranges::any_of(scope()->arguments, [&](const Lowerer::ScopeArgument& argument) {
+                   return Lowerer::rand_shape(*argument.expr->type).dynamic() &&
+                          (read->array->isEquivalentTo(*argument.expr) ||
+                           l_.element_below(*argument.expr, *path) == 0U);
+               });
     }
 
     // A rand array of the caller's is read by element or for its size, not as a whole.
@@ -2420,7 +2504,8 @@ private:
                 indexes.push_back(
                   lower_state(s->selector(), [&](const Expression& e) { return l_.lower_index(e, out_); }));
             }
-            const Lowerer::RandElement element = l_.rand_element_at(place, shape, indexes, count, out_, l);
+            const Lowerer::RandElement element =
+              l_.rand_element_at(place, shape, indexes, count, out_, l, /*read=*/scope() == nullptr);
             if (!ref.selects.empty()) {
                 require(out_, out_.unary(hir::Inst::Tag::Lnot, element.valid, l), ref.selects.front()->selector());
             }
@@ -2933,6 +3018,132 @@ ir::Index Lowerer::solve_until_done(bool                             may_repeat,
     const ir::ExtraSlice step = b.close_region();
     b.loop(cond, again, each, step, /*bottom_test*/ true, l);
     return b.load(status.lv(b, l), l);
+}
+
+std::optional<Lowerer::VariablePath> Lowerer::variable_path(const Expression& e) {
+    if (const auto* select = e.as_if<slang::ast::ElementSelectExpression>()) {
+        std::optional<VariablePath> path =
+          select->value().type->isUnpackedArray() ? variable_path(select->value()) : std::nullopt;
+        if (path) {
+            path->steps.push_back({ .index = try_const_int(select->selector()) });
+        }
+        return path;
+    }
+    if (const auto* member = e.as_if<slang::ast::MemberAccessExpression>()) {
+        const slang::ast::Type& of = member->value().type->getCanonicalType();
+        if (of.isClass() || of.isVirtualInterface()) {
+            // `this.x` is the property x itself; through any other handle it may be any object's.
+            const auto* named = member->value().as_if<slang::ast::NamedValueExpression>();
+            if (!slang::ast::VariableSymbol::isKind(member->member.kind)) {
+                return std::nullopt;
+            }
+            return VariablePath{ .root     = &member->member,
+                                 .indirect = named == nullptr || named->symbol.name != "this" };
+        }
+        std::optional<VariablePath> path = variable_path(member->value());
+        if (path) {
+            path->steps.push_back({ .member = &member->member });
+        }
+        return path;
+    }
+    if (!slang::ast::ValueExpressionBase::isKind(e.kind)) {
+        return std::nullopt;
+    }
+    const slang::ast::ValueSymbol& symbol = e.as<slang::ast::ValueExpressionBase>().symbol;
+    if (!slang::ast::VariableSymbol::isKind(symbol.kind) || symbol.kind == slang::ast::SymbolKind::Iterator) {
+        return std::nullopt;
+    }
+    const auto* formal = symbol.as_if<slang::ast::FormalArgumentSymbol>();
+    return VariablePath{ .root     = &symbol,
+                         .indirect = e.kind == ExpressionKind::HierarchicalValue ||
+                                     (formal != nullptr && formal->direction == slang::ast::ArgumentDirection::Ref) };
+}
+
+std::optional<size_t> Lowerer::element_below(const Expression& whole, const VariablePath& path) {
+    const std::optional<VariablePath> of = variable_path(whole);
+    if (!of || of->indirect || path.indirect || of->root != path.root || path.steps.size() < of->steps.size()) {
+        return std::nullopt;
+    }
+    const auto same = [](const VariablePath::Step& a, const VariablePath::Step& b) {
+        return a.member == b.member && a.index == b.index && (a.member != nullptr || a.index.has_value());
+    };
+    if (!std::equal(of->steps.begin(), of->steps.end(), path.steps.begin(), same) ||
+        std::ranges::any_of(std::span(path.steps).subspan(of->steps.size()),
+                            [](const VariablePath::Step& s) { return s.member != nullptr; })) {
+        return std::nullopt;
+    }
+    return path.steps.size() - of->steps.size();
+}
+
+bool Lowerer::may_alias(const Expression& a, const Expression& b) {
+    const std::optional<VariablePath> x = variable_path(a);
+    const std::optional<VariablePath> y = variable_path(b);
+    // One variable has one type, and a reference takes no other (LRM 13.5.2).
+    if (!x || !y || !rand_shape(*a.type).leaf->isEquivalent(*rand_shape(*b.type).leaf)) {
+        return false;
+    }
+    if (x->indirect || y->indirect) {
+        return true;
+    }
+    if (x->root != y->root) {
+        return false;
+    }
+    for (size_t k = 0; k < std::min(x->steps.size(), y->steps.size()); ++k) {
+        const VariablePath::Step& p = x->steps[k];
+        const VariablePath::Step& q = y->steps[k];
+        // An index computed in the run can be any element.
+        if (p.member != q.member || (p.index && q.index && p.index != q.index)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+Lowerer::ConstraintSolve Lowerer::emit_scope_solve(const InlineCall& call, hir::Builder& b, ir::SourceLoc l) {
+    const ScopeCall&                scope = *call.scope;
+    const ir::Ref                   u64   = make_int_type(64, false);
+    const auto                      word  = [&](uint64_t v) { return b.constant(module_.pool.put_int(u64, v), l); };
+    std::vector<ConstraintVariable> variables;
+    variables.reserve(scope.arguments.size());
+    for (uint32_t k = 0; k < scope.arguments.size(); ++k) {
+        const Expression& e = *scope.arguments[k].expr;
+        variables.push_back({ .type = e.type, .name = variable_path(e)->root->name, .key = k });
+    }
+    const std::vector<ConstraintSource> sources{ { "with", call.constraints, nullptr, nullptr } };
+    ConstraintSolve                     solve;
+    ConstraintBuilder::Naming           naming;
+    naming.place = [&](uint32_t k) { return scope.arguments[k].place; };
+    naming.name  = [&](uint32_t k, uint32_t variable, ir::Index element, bool size, ir::Index held) {
+        emit_crv_ref(b,
+                     { .variable = word(variable),
+                       .object   = word(0),
+                       .key      = word(k),
+                       .element  = element,
+                       .size     = word(size),
+                       .active   = word(1) },
+                     held,
+                     l);
+    };
+    naming.current = [&](uint32_t k) { return b.convert(b.container_size(naming.place(k), l), u64, false, l); };
+    const ConstraintParts parts{ .name      = "std::randomize",
+                                 .loc       = l,
+                                 .variables = variables,
+                                 .sources   = sources,
+                                 .naming    = naming,
+                                 .sizes     = nullptr,
+                                 .flags     = nullptr,
+                                 .call      = &call };
+    solve.ok = solve_until_done(
+      false,
+      std::nullopt,
+      [&] { solve.named = describe_parts(parts, b).anywhere; },
+      [&] {
+          const std::array<ir::Operand, 1> args{ call.session };
+          return b.rand_query(ir::RandOp::CrvSolve, args, u64, l);
+      },
+      b,
+      l);
+    return solve;
 }
 
 bool Lowerer::is_rand_value(const slang::ast::ClassPropertySymbol& prop) {

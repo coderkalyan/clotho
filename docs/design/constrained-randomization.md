@@ -306,6 +306,13 @@ where they name the same object, property and element.
   the scope's own variables are assigned between the gather and the finish. Discriminated from class randomize (they
   share a name and carry no class pointer) by slang binding scope-randomize
   arguments inside a throwaway `AssignmentExpression`.
+- A call with a `with` block solves the block alone, over its arguments, with that
+  generator (`emit_scope_block`). A name that is written as an argument, or as an
+  element of one, is that variable. A name that can reach an argument only by address
+  (a `ref`, `this`, an index computed in the run, two arguments that may be one variable)
+  is looked up among the arguments' addresses, as a `ref` in an inline block is. All else
+  is state. An argument that the solve holds takes its value, any other is drawn, and
+  none is assigned where the block cannot be met.
 
 ## Refusal surface
 
@@ -314,8 +321,9 @@ A constraint form that the solver does not support is refused at its construct b
 `solve … before`, `**`, tolerance ranges, `inside` over an array, a queue or a string, a real value in a constraint such as
 `if (r)` with a real `r`, array reductions, random indexes, a `rand` array or sub-array read
 as a whole, the size of a `rand` dynamic array or queue of class handles (E0412), `randc` and `static rand` variables in a constraint, variables wider than 64 bits, a `rand` variable read
-through a handle that is not the object's own, and the
-`with` constraints of `std::randomize`. A function call is refused too, except a cast (LRM 6.24.1)
+through a handle that is not the object's own, and, in a
+`with` block of `std::randomize`, a class handle argument and `size()` of an array
+argument. A function call is refused too, except a cast (LRM 6.24.1)
 and `$countones`, `$onehot` and `$onehot0` (LRM 20.9), which are translated also
 over random variables; a bit-vector or size system function, and the size method of
 an array, that reads no random variable is an input, and a user function is refused.

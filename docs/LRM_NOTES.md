@@ -2813,6 +2813,15 @@ Ruled by the LRM judges (Inferred).
 - `local::` is legal in a scope randomize and names the scope of the call, where plain names
   resolve too, save one that a loop variable hides. Footnote 43 says what "shall be illegal" there and omits it. Against it, `local::` exists
   to bypass an object's class, and there is none.
+- A name in the `with` block is random if, when the constraints are solved, it refers to an
+  argument's variable: by `ref` or `const ref`, `this.x`, or an index. An argument's own index
+  is evaluated at the call, and other elements are state. 18.12.1 makes the arguments random
+  "variables", and a name only selects one. Against it, it speaks of "the arguments".
+- A repeated or overlapping argument, `(a, a)` or `(b, b[1])`, is one random variable: the
+  arguments are the set of random variables (18.11). Against it, 10.11 bans a repeated alias.
+- The size of a dynamic array or queue argument is random where the block constrains it, else
+  kept, and every element is drawn (18.4; 6.24.3 constrains `p.payload.size`). Clotho refuses
+  `size()` of an array argument in a block.
 
 Ruled by the LRM judges (Inferred).
 

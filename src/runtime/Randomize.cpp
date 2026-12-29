@@ -76,6 +76,9 @@ struct Session {
     bool                                      reached    = true;    // no handle of that path has changed
     bool                                      walk_again = false;
     std::vector<Aliased>                      aliases;                 // offered since the walk, by address
+    // The arguments of a std::randomize call with a block (object 0). Unlike the variables
+    // of objects they can overlap: a session offers either.
+    std::vector<Aliased>                      argument_aliases;
     bool                                      aliases_offered = false; // the objects have been asked to
     bool                                      aliases_sorted  = false;
     const void*                               alias           = nullptr; // the address asked about
@@ -114,6 +117,7 @@ void start_walk(Session& s) {
     // What the objects offered holds until the walk that found them is replaced: from then
     // to the last store of the call no variable moves and no rand_mode changes.
     s.aliases.clear();
+    s.argument_aliases.clear();
     s.aliases_offered = false;
 }
 void add_alias(Session& s, const void* variable, int64_t step, uint64_t count, Aliased of) {
@@ -121,7 +125,11 @@ void add_alias(Session& s, const void* variable, int64_t step, uint64_t count, A
     of.step       = static_cast<uint64_t>(step < 0 ? -step : step);
     of.count      = count;
     of.low        = reinterpret_cast<uintptr_t>(variable) - (of.descending ? (count - 1) * of.step : 0);
-    of.offer      = s.aliases.size();
+    if (of.object == 0) {
+        s.argument_aliases.push_back(of);
+        return;
+    }
+    of.offer = s.aliases.size();
     s.aliases.push_back(of);
     s.aliases_sorted = false;
 }
@@ -363,8 +371,8 @@ extern "C" void rt_rand_alias_offer(uint64_t    token,
     }
 }
 
-// The dynamic array or queue at `handle`, whose size is random, and its elements, which a
-// constraint cannot take: `state` is 0, 2 or 3 as above.
+// The dynamic array or queue at `handle` and its elements. `state` is as above; it is 1
+// only for an argument of std::randomize, whose size the call keeps.
 extern "C" void rt_rand_alias_offer_container(uint64_t    token,
                                               const void* handle,
                                               uint32_t    queue,
@@ -380,8 +388,10 @@ extern "C" void rt_rand_alias_offer_container(uint64_t    token,
     add_alias(s, handle, 1, 1, of);
     const Sequence elements = queue != 0 ? sequence_of(static_cast<const rt_queue*>(handle), stride)
                                          : sequence_of(static_cast<const rt_dynarr*>(handle), stride);
+    Aliased        element  = of;
     elements.runs(0, elements.len, [&](const uint8_t* run, uint64_t count) {
-        add_alias(s, run, static_cast<int64_t>(stride), count, of);
+        add_alias(s, run, static_cast<int64_t>(stride), count, element);
+        element.first += count;
     });
 }
 
@@ -390,27 +400,35 @@ extern "C" void rt_rand_alias_offer_container(uint64_t    token,
 // that offered them moves the cursor of rt_rand_at, which the solve in progress reads; this
 // puts it back.
 extern "C" uint64_t rt_rand_alias(uint64_t token, uint64_t which) {
-    Session& s = session(token);
-    s.at       = s.alias_cursor;
+    Session& s         = session(token);
+    s.at               = s.alias_cursor;
+    const auto address = reinterpret_cast<uintptr_t>(s.alias);
+    // The word asked of `a`, if it has the variable at `address`.
+    const auto word_of = [&](const Aliased& a) -> std::optional<uint64_t> {
+        const uint64_t from = address - a.low;
+        const uint64_t i    = from / a.step;
+        if (address < a.low || from % a.step != 0 || i >= a.count) {
+            return std::nullopt;
+        }
+        const uint64_t element = a.first + (a.descending ? a.count - 1 - i : i);
+        return std::array{ a.state, a.object, a.key, element }[which];
+    };
+    if (!s.argument_aliases.empty()) {
+        for (const Aliased& argument : s.argument_aliases) {
+            if (const std::optional<uint64_t> word = word_of(argument)) {
+                return *word;
+            }
+        }
+        return 0;
+    }
     if (!s.aliases_sorted) {
         // Of a static variable, which every object offers, the last offer is found. Not
         // std::stable_sort, which needs a nothrow `new` that the runtime is linked without.
         std::ranges::sort(s.aliases, {}, [](const Aliased& a) { return std::pair{ a.low, a.offer }; });
         s.aliases_sorted = true;
     }
-    const auto address = reinterpret_cast<uintptr_t>(s.alias);
-    auto       after   = std::ranges::upper_bound(s.aliases, address, {}, &Aliased::low);
-    if (after == s.aliases.begin()) {
-        return 0;
-    }
-    const Aliased& found = *--after;
-    const uint64_t from  = address - found.low;
-    const uint64_t i     = from / found.step;
-    if (from % found.step != 0 || i >= found.count) {
-        return 0;
-    }
-    const uint64_t element = found.first + (found.descending ? found.count - 1 - i : i);
-    return std::array{ found.state, found.object, found.key, element }[which];
+    const auto after = std::ranges::upper_bound(s.aliases, address, {}, &Aliased::low);
+    return after == s.aliases.begin() ? 0 : word_of(*std::prev(after)).value_or(0);
 }
 
 // Exchange `rng`, an object's generator, with the call's, around the draws of that
@@ -435,6 +453,10 @@ namespace rt_internal {
 
 uint32_t rand_object_index(uint64_t token) {
     return session(token).at;
+}
+
+uint64_t* rand_scope_rng(uint64_t token) {
+    return session(token).own_rng.data();
 }
 
 void rand_reset() {

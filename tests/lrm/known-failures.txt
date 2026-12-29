@@ -239,7 +239,7 @@ bug "random_variables_and_randomize/rand_mode_handle_element" #564 `rand_mode` a
 bug "random_variables_and_randomize/rand_mode_handle_shared" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
 bug "random_generation_and_stability/range_named_arguments" #383 legal code rejected
-bug "random_generation_and_stability/scope_local_qualifier" #383 legal code rejected, and TODO: Inline constraints of std::randomize
+bug "random_generation_and_stability/scope_local_qualifier" #383 legal code rejected
 bug "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted
 bug "random_generation_and_stability/static_initializer" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_process_per_instance" #571 no initialization RNG per instance
@@ -1101,27 +1101,11 @@ refused "random_variables_and_randomize/randc_solved_first" TODO: Random variabl
 refused "random_variables_and_randomize/state_string" TODO: Constraint blocks
 refused "random_variables_and_randomize/unpacked_struct" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
 refused "random_generation_and_stability/object_without_rand" TODO: randomize(x) naming a non-rand property
-refused "random_generation_and_stability/process_srandom_constrained" TODO: Inline constraints of std::randomize
 refused "random_generation_and_stability/scope_array_size" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_call_legal" TODO: Inline constraints of std::randomize
 refused "random_generation_and_stability/scope_class_handle" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_constrained_values" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_constraint_forms" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_failure_keeps_values" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_fixed_array" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_four_state" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_in_class_method" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_in_expression" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_no_arguments" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_omitted_parentheses" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_real" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_related_variables" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_soft_no_arguments" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_state_variables" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_update_event" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_unqualified" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_variable_kinds" TODO: Inline constraints of std::randomize
-refused "random_generation_and_stability/scope_class_property_constrained" TODO: Inline constraints of std::randomize
+refused "random_generation_and_stability/scope_constraint_forms" TODO: Constraint blocks
+refused "random_generation_and_stability/scope_real" TODO: `rand real`
+refused "random_generation_and_stability/scope_soft_no_arguments" TODO: Constraint blocks
 refused "randcase_and_randsequence/rs_rand_join_nested" #68 nested `rand join`
 refused "concurrent_statements/action_nonblocking_assignment" #110 intra-assignment timing in an action block
 refused "concurrent_statements/assert_dist_ignores_weight" #651 `dist` in a concurrent assertion is refused

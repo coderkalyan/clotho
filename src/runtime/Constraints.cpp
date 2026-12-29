@@ -320,10 +320,14 @@ void report_invalid(uint32_t part, size_t constraint) {
         }
     }
     print_report({ .kind     = ReportKind::Error,
-                   .headline = fmt::format(
-                     "a constraint of block '{}' of class {} cannot be evaluated{}", c.block, model->class_name, where),
-                   .loc   = c.at,
-                   .notes = std::move(notes) });
+                   .headline = fmt::format("a constraint of block '{}' of {}{} cannot be evaluated{}",
+                                           c.block,
+                                           // The model of a std::randomize() is of no class.
+                                           std::string_view(model->class_name) == "std::randomize" ? "" : "class ",
+                                           model->class_name,
+                                           where),
+                   .loc      = c.at,
+                   .notes    = std::move(notes) });
 }
 
 // Solves the parts with the block flags `flags`, one for each block of each part in turn, or
@@ -804,6 +808,9 @@ extern "C" void rt_crv_forget(uint64_t session) {
 }
 
 extern "C" uint64_t rt_crv_solve(uint64_t session, uint64_t* rng) {
+    if (rng == nullptr) {
+        rng = rand_scope_rng(session);
+    }
     if (chooses_sizes()) {
         return solve_sized(session, rng);
     }

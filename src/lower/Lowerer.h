@@ -2169,8 +2169,42 @@ private:
     // holds `held`.
     void emit_crv_ref(hir::Builder& b, const CrvRefOperands& of, ir::Index held, ir::SourceLoc l);
     struct TempCell;
-    // A call with inline constraints (LRM 18.7), as the site that solves them with the
-    // object's own has it.
+    // An argument of a std::randomize call with a constraint block (LRM 18.12.1), bound at
+    // the call.
+    struct ScopeArgument {
+        const Expression* expr = nullptr;
+        ir::Place         place;
+    };
+    // The variables of such a call.
+    struct ScopeCall {
+        std::vector<ScopeArgument> arguments;
+        // A name can reach a variable of the call other than the argument it is written as,
+        // so every name is looked up by its address.
+        bool by_address = false;
+    };
+    // A variable as an expression reaches it: from `root` through `steps`, each a member of
+    // an unpacked struct or an element of an array.
+    struct VariablePath {
+        struct Step {
+            const slang::ast::Symbol* member = nullptr;
+            std::optional<int32_t>    index{}; // of an element, where it is a constant
+        };
+        const slang::ast::Symbol* root = nullptr;
+        std::vector<Step>         steps{};
+        // `root` is reached through a reference, a handle or a hierarchical name, so it can
+        // be another variable's storage.
+        bool indirect = false;
+    };
+    // None where `e` is not a variable, an element of one or a member of one.
+    std::optional<VariablePath> variable_path(const Expression& e);
+    // Where `path` is certainly `whole` or an element of it, the number of its selects
+    // below `whole`.
+    std::optional<size_t> element_below(const Expression& whole, const VariablePath& path);
+    // Whether `a` and `b` can be one variable.
+    bool may_alias(const Expression& a, const Expression& b);
+    // A call with constraints of its own: one with inline constraints (LRM 18.7), which the
+    // site solves with those of the object's class, or std::randomize with a block
+    // (LRM 18.12.1), which has `scope` and no object.
     struct InlineCall {
         const slang::ast::Constraint* constraints = nullptr;
         const slang::ast::Symbol*     object      = nullptr; // what names the object in them
@@ -2186,9 +2220,12 @@ private:
         std::function<void()>      describe;
         std::function<ir::Index()> solve;
         ir::Index                  session{}; // the call's
-        // Asks the call's objects which of their variables is at `place` (RandOp::Alias).
+        // Asks which of the call's variables is at `place` (RandOp::Alias).
         std::function<void(ir::Place place)> find;
+        const ScopeCall*                     scope = nullptr;
     };
+    // Solves the block of a std::randomize call over its arguments.
+    ConstraintSolve emit_scope_solve(const InlineCall& call, hir::Builder& b, ir::SourceLoc l);
     ConstraintSolve emit_constraint_solve(const slang::ast::ClassType&                     clt,
                                           const ClassRand&                                 rd,
                                           ir::Index                                        self,
@@ -7069,13 +7106,14 @@ private:
 
     // The element of `lv`, of type `shape`, that `indexes` select, one for each dimension,
     // outermost first. A dynamic array or queue has `count` elements in this solve, in 64
-    // bits, which need not be those it holds.
+    // bits, which need not be those it holds. `held` is 0 unless `read`.
     RandElement rand_element_at(ir::Place                  lv,
                                 const RandShape&           shape,
                                 std::span<const ir::Index> indexes,
                                 std::optional<ir::Index>   count,
                                 hir::Builder&              b,
-                                ir::SourceLoc              l);
+                                ir::SourceLoc              l,
+                                bool                       read = true);
 
     // Calls `offer` with each innermost row of the variable at `at` and the number, as its
     // solve numbers its elements, of the row's first: what RandOp::AliasOffer takes.
@@ -7278,7 +7316,19 @@ private:
                                      hir::Builder&                                        b,
                                      ir::SourceLoc                                        l);
 
-    ir::Index lower_scope_randomize(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
+    // The arguments of a std::randomize call with a block and no class handle argument
+    // (LRM 18.12.1): solves the block over them, and only where it can be met assigns them,
+    // `draw_whole` those that no constraint can name. Returns as RandOp::CrvSolve does.
+    ir::Index emit_scope_block(std::span<const std::pair<const Expression*, AssignTarget>>       values,
+                               const slang::ast::Constraint&                                     block,
+                               slang::function_ref<void(const Expression&, const AssignTarget&)> draw_whole,
+                               hir::Builder&                                                     b,
+                               ir::SourceLoc                                                     l);
+    // std::randomize (LRM 18.12), with the constraints of `block` where the call has one.
+    ir::Index lower_scope_randomize(const CallExpression&         call,
+                                    const slang::ast::Constraint* block,
+                                    hir::Builder&                 b,
+                                    ir::SourceLoc                 l);
 
     ir::Index lower_rand_mode_call(const CallExpression& call, hir::Builder& b, ir::SourceLoc l);
 

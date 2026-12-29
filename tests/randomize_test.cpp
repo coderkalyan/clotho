@@ -110,6 +110,155 @@ TEST_CASE("std::randomize of a constrained object leaves the object's generator 
     )") == "1 1\n");
 }
 
+// -- std::randomize with a constraint block (LRM 18.12.1) ---------------------
+
+// "Random" describes a variable, and a name only selects one: whatever name reaches an
+// argument's variable when the constraints are solved is that random variable, and every
+// other variable is state (LRM_NOTES 162).
+TEST_CASE("a name in the block of std::randomize is the argument whose variable it reaches") {
+    constexpr std::string_view src = R"(
+        module m;
+            int v, w, k = 1, a[4];
+            bit ok;
+            class C;
+                int x;
+                function bit other(C h); return std::randomize(x) with { h.x > 5; }; endfunction
+                function bit own(); return std::randomize(x) with { this.x > 5; }; endfunction
+                function bit formal(int x); return std::randomize(this.x) with { this.x > x; this.x < x + 3; }; endfunction
+            endclass
+            C c = new, d = new;
+            function automatic bit refs(ref int r, ref int s);
+                return std::randomize(r) with { s > 5; r < 9; r > 5; };
+            endfunction
+            function automatic bit const_ref(const ref int r);
+                return std::randomize(v) with { r > 100; r < 103; };
+            endfunction
+            function automatic bit copy(input int r);
+                return std::randomize(v) with { r > 100; };
+            endfunction
+            initial begin
+                v = 0; ok = refs(v, v); $display("%0d %0d", ok, v inside {[6:8]});
+                v = 0; ok = refs(v, w); $display("%0d %0d", ok, v);
+                ok = c.own(); $display("%0d %0d", ok, c.x > 5);
+                c.x = 0; ok = c.other(c); $display("%0d %0d", ok, c.x > 5);
+                c.x = 1; ok = c.other(d); $display("%0d %0d", ok, c.x);
+                ok = c.formal(5); $display("%0d %0d", ok, c.x inside {[6:7]});
+                ok = const_ref(v); $display("%0d %0d", ok, v inside {[101:102]});
+                v = 4; ok = copy(v); $display("%0d %0d", ok, v);
+                ok = std::randomize(a[1]) with { a[k] > 5; a[k] < 9; }; $display("%0d %0d", ok, a[1] inside {[6:8]});
+                ok = std::randomize(a[k]) with { a[1] > 50; a[k] < 53; }; $display("%0d %0d", ok, a[1] inside {[51:52]});
+                k = 2; a[1] = 7; ok = std::randomize(a[1]) with { a[k] > 5; }; $display("%0d %0d", ok, a[1]);
+                ok = std::randomize(a[k], a[1]) with { a[2] == 3; a[1] == 4; }; $display("%0d %0d %0d", ok, a[2], a[1]);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 1\n0 0\n1 1\n1 1\n0 1\n1 1\n1 1\n0 4\n1 1\n1 1\n0 7\n1 3 4\n");
+}
+
+// The arguments are the set of random variables (18.11): a variable given twice, or a whole
+// array with an element of it, is one.
+TEST_CASE("arguments of std::randomize that are one variable are one variable of its block") {
+    constexpr std::string_view src = R"(
+        module m;
+            int v, w, b[3], q[$] = '{0, 0, 0};
+            logic [31:0] g[$] = '{0, 0, 0};
+            bit ok;
+            function automatic bit differ(ref int r, ref int s);
+                return std::randomize(r, s) with { r != s; };
+            endfunction
+            initial begin
+                ok = std::randomize(v, v) with { v < 3; v >= 0; }; $display("%0d %0d", ok, v inside {[0:2]});
+                v = 7; ok = differ(v, v); $display("%0d %0d", ok, v);
+                ok = differ(v, w); $display("%0d %0d", ok, v != w);
+                ok = std::randomize(b, b[1]) with { b[1] == 5; b[0] == b[1] + 1; }; $display("%0d %0d %0d", ok, b[0], b[1]);
+                g[2] = 'x; // the old value of an argument is not read
+                ok = std::randomize(g, g[1]) with { foreach (g[i]) g[i] < 4; }; $display("%0d %0d", ok, g[2] < 4);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 1\n0 7\n1 1\n1 6 5\n1 1\n");
+}
+
+// Each shape of argument is solved element by element, and keeps its size; a `ref` to an
+// array argument is that array.
+TEST_CASE("the block of std::randomize constrains arrays, members and enums") {
+    constexpr std::string_view src = R"(
+        typedef enum { RED, GREEN, BLUE } color_t;
+        module m;
+            int mt[2][3], rv[3:0], d[] = new[4], v, st[3] = '{1, 2, 3};
+            struct { int f; int g[2]; } s;
+            struct packed { bit [3:0] hi; bit [3:0] lo; } pk;
+            color_t col;
+            bit ok;
+            function automatic bit by_ref(ref int r[]);
+                return std::randomize(d) with { foreach (r[k]) r[k] == k; };
+            endfunction
+            initial begin
+                ok = std::randomize(mt) with { foreach (mt[x, y]) mt[x][y] == x * 10 + y; }; $display("%0d %p", ok, mt);
+                ok = std::randomize(rv) with { foreach (rv[k]) rv[k] == k; }; $display("%0d %0d %0d", ok, rv[3], rv[0]);
+                ok = std::randomize(d) with { d[0] == 5; foreach (d[k]) if (k > 0) d[k] == d[k-1] + 1; };
+                $display("%0d %p", ok, d);
+                ok = std::randomize(s.f, s.g) with { s.f == 1; s.g[0] == 2; s.g[1] == s.g[0] + 1; };
+                $display("%0d %0d %0d %0d", ok, s.f, s.g[0], s.g[1]);
+                ok = std::randomize(col, pk) with { col != RED; col != BLUE; pk.hi == 3; pk.lo == pk.hi + 1; };
+                $display("%0d %s %h", ok, col.name(), pk);
+                ok = std::randomize(v) with { foreach (st[i]) v > st[i]; v < 5; }; $display("%0d %0d", ok, v);
+                ok = by_ref(d); $display("%0d %p", ok, d);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "1 '{'{0, 1, 2}, '{10, 11, 12}}\n1 3 0\n1 '{5, 6, 7, 8}\n1 1 2 3\n1 GREEN 34\n"
+                              "1 4\n1 '{0, 1, 2, 3}\n");
+}
+
+// The call writes its arguments, so a block that names one waits only for the state it reads.
+TEST_CASE("an argument named in the block of std::randomize is not a read of the call") {
+    constexpr std::string_view src = R"(
+        module m;
+            int b, x, y, d[] = new[3];
+            int star, comb, arr;
+            always @* begin
+                star++;
+                if (star < 20) void'(std::randomize(x) with { x > b; x < b + 5; });
+            end
+            always_comb begin
+                comb++;
+                if (comb < 20) void'(std::randomize(y) with { y > b; y < b + 5; });
+            end
+            always @* begin
+                arr++;
+                if (arr < 20) void'(std::randomize(d) with { foreach (d[i]) d[i] inside {[b : b + 100]}; });
+            end
+            initial begin
+                #1 b = 10;
+                #1 b = 20;
+                #1 $display("%0d %0d %0d %0d %0d", star, comb, arr, x > b, y > b);
+            end
+        endmodule
+    )";
+    CHECK(run_capture(src) == "2 3 2 1 1\n");
+}
+
+// A name that reaches an argument's variable where only state can stand, as an index or a
+// size, is known only in the call, which stops.
+TEST_CASE("std::randomize stops where its block reads an argument as state through another name") {
+    const auto stops = [](std::string_view constraint) {
+        const test::DesignRun run = test::run_design_captured(fmt::format(R"(
+            module m;
+                int k, a[4], d[] = new[2];
+                function automatic bit f(ref int r, ref int e[]);
+                    return std::randomize(k, d) with {{ {}; }};
+                endfunction
+                initial void'(f(k, d));
+            endmodule
+        )",
+                                                                          constraint));
+        CHECK_MESSAGE(run.err.find("is an argument of std::randomize()") != std::string::npos, run.err);
+    };
+    stops("a[r] == 1");
+    stops("e.size() > 1");
+}
+
 // -- std::randomize with class handles (LRM 18.12) ----------------------------
 
 // An element of an unpacked array is an argument (LRM 6.24.3, 18.12; LRM_NOTES
@@ -1019,12 +1168,19 @@ endmodule
         CHECK(d.code == "E0220");
     }
 
-    CHECK(reject(R"(
-        module m;
-            initial begin automatic int x; void'(std::randomize(x) with { x > 4; }); end
-        endmodule
-    )")
-            .find("inline constraints on std::randomize() are not supported") != std::string::npos);
+    const auto scope = [](std::string_view call) {
+        return reject(fmt::format("module m;\n  class C; rand int x; endclass\n"
+                                  "  initial begin automatic C h = new(); automatic int d[]; automatic int v;\n"
+                                  "    void'(std::{}); end\nendmodule\n",
+                                  call));
+    };
+    const auto has = [](const std::string& err, std::string_view message) {
+        CHECK_MESSAGE(err.find(message) != std::string::npos, err);
+    };
+    has(scope("randomize(h, v) with { v > 4; }"), "with a class handle argument are not supported");
+    has(scope("randomize(d) with { d.size() == 3; }"), "size() of an array argument");
+    has(scope("randomize(d) with { $size(d) == 3; }"), "size() of an array argument");
+    has(scope("randomize(v[3]) with { v > 4; }"), "with a part of a packed value as argument");
 }
 
 // LRM 18.6.1 and 18.6.3: a randomize() call assigns the variables, also when a
