@@ -280,7 +280,9 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                      a
     const uint32_t n     = array_dim(at);
     const int32_t  left  = static_cast<int32_t>(at.left);
     const int32_t  right = static_cast<int32_t>(at.right);
-    const LeafShape leaf = design_.leaf_shape(at.element);
+    // `at` is a slice's type for a slice actual, which gives its bounds. The layout of the
+    // elements is the storage's: a slice type is not known to be never z where the array is.
+    const LeafShape leaf = design_.leaf_shape(std::get<Type>(mod_.pool.get(lv.type)).element);
     const uint32_t  ew   = leaf.width;     // element bit width
     const uint32_t  nch  = (ew + 31) / 32; // svVecVal words per marshalled element
     const bool      pack_in = dir != ArgDir::Out; // input / inout read the actual
@@ -354,7 +356,7 @@ llvm::Value* BodyEmitter::build_dpi_open_array_desc(Index                      a
     }
 
     if (dir != ArgDir::In) {
-        OaWriteBack back = dpi_oa_written(lv, storage, b_.getInt64(storage_.extent(arr_ref).bytes));
+        OaWriteBack back = dpi_oa_written(lv, storage, b_.getInt64(static_cast<uint64_t>(n) * stride));
         back.leaves      = n;
         back.marshal     = marshal;
         backs.push_back(back);

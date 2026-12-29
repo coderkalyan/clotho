@@ -172,8 +172,14 @@ ir::Index Lowerer::lower_value(const Expression& expr, hir::Builder& b, WriteWhe
                                                "variables, and function results are supported)"
                                              : "whole unpacked array assignment is not supported");
     };
-    // A source of another shape: a stream, or a bit-stream cast that regroups the bits (LRM
-    // 6.24.3). A string literal is assigned element by element (LRM 5.9).
+    if (e.kind == ExpressionKind::Streaming) {
+        const ir::Ref   ty    = lower_type(*expr.type);
+        const ir::Place built = make_canonical_agg_temp(ty, b, l);
+        store_stream(built, ty, *expr.type, e.as<StreamingConcatenationExpression>(), b, l);
+        return b.load(built, l);
+    }
+    // A source of another shape: a bit-stream cast that regroups the bits (LRM 6.24.3). A string literal is assigned
+    // element by element (LRM 5.9).
     // TODO: #744.
     if (e.kind != ExpressionKind::StringLiteral && !same_members(*e.type, *expr.type)) {
         refuse();
@@ -438,6 +444,10 @@ void Lowerer::emit_agg_store(ir::Place         lhs,
     // A packed value, a packed struct included, is one plane value.
     if (storage_class(type) == StorageClass::Plane) {
         assign_place(lhs, lower_expr(rhs, b), b, l, when);
+        return;
+    }
+    if (const Expression& source = unwrap_conversion(rhs); source.kind == ExpressionKind::Streaming) {
+        store_stream(lhs, type, *rhs.type, source.as<StreamingConcatenationExpression>(), b, l, when);
         return;
     }
     // LRM 11.4.11 over an aggregate operand: the clause's "without evaluating" makes the arms
@@ -1933,11 +1943,12 @@ ir::Operand Lowerer::lower_assign(const AssignmentExpression& a, hir::Builder& b
     // sampled here in the active region and committed in the NBA update region.
     // Intra-assignment timing (`<= #5`) is still rejected above, so the deferred
     // update always lands in the current instant's NBA region.
-    const ir::Index     rhs = lower_expr(a.right(), b);
     if (a.left().kind == ExpressionKind::Streaming) {
-        store_stream_target(a.left().as<StreamingConcatenationExpression>(), a.right(), rhs, b, loc(a), when);
-        return rhs;
+        store_stream_target(a.left().as<StreamingConcatenationExpression>(), a.right(), b, loc(a), when);
+        // A streaming target has no value for an enclosing expression to read.
+        return ir::kNoIndex;
     }
+    const ir::Index rhs = lower_expr(a.right(), b);
     if (a.left().kind == ExpressionKind::Concatenation) {
         write_target(bind_target(a.left(), b), rhs, b, loc(a), when);
         return rhs;

@@ -8,6 +8,7 @@
 #include "Lower.h"
 #include "PosixIo.h"
 #include "Subprocess.h"
+#include "ir/Module.h"
 
 using namespace clotho;
 using test::run_capture;

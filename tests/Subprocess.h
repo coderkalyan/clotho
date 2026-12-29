@@ -160,7 +160,8 @@ inline DesignRun spawn_mode(std::string_view             flag,
         at = end + 1;
     }
 #else
-    prefix = environment;
+    // The space ends the last assignment, which would otherwise take in the program's path.
+    prefix = environment + ' ';
 #endif
     std::string cmd = prefix + quote(self_exe) + " " + std::string(flag) + " " + quote(src.string()) +
                       " > " + quote(out.string());
@@ -210,8 +211,7 @@ inline DesignRun spawn_design(std::string_view source,
     const fs::path    src  = dir / (stem + ".sv");
 #ifdef CLOTHO_EXTRA_ASSERTS
     const fs::path    trace = dir / (stem + ".trace");
-    const std::string environment =
-      std::string(env) + (env.empty() || env.back() == ' ' ? "" : " ") + "CLOTHO_TRACE_REPORT=" + trace.string() + " ";
+    const std::string environment = std::string(env) + " CLOTHO_TRACE_REPORT=" + trace.string();
 #else
     const std::string environment(env);
 #endif
@@ -246,11 +246,11 @@ inline std::string run_design_subprocess(std::string_view source) {
 // status. For a run whose payload IS the diagnostic — a fatal that ends the
 // process rather than returning through the sim loop.
 //
-// `env` is a shell `NAME=value ` prefix applied to the child alone. The one use
-// is a test of an allocation the system refuses: under AddressSanitizer the
-// allocator aborts on an oversized request instead of returning null, so the
-// runtime's own null check never runs unless the child asks for
-// `allocator_may_return_null=1`.
+// `env` holds shell `NAME=value` assignments that apply to the child alone: a setting of
+// the run (run_design in test_main.cpp reads them), or AddressSanitizer's
+// `allocator_may_return_null=1` for a test of an allocation the system refuses. Without it
+// the allocator aborts on an oversized request instead of returning null, so the runtime's
+// own null check never runs.
 inline DesignRun run_design_captured(std::string_view source, std::string_view env = {}) {
     return detail::spawn_design(source, /*capture_err=*/true, env);
 }

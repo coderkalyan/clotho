@@ -6,7 +6,7 @@
 
 #include <slang/text/SourceLocation.h>
 
-#include "ir/Ir.h"
+#include "ir/SourceLoc.h"
 
 namespace clotho {
 
