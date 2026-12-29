@@ -24,7 +24,7 @@ index f75c08089..b0fb84232 100644
          if (expr.isLValueArg()) {
              // This is a pseudo-assignment expression fabricated for
 diff --git a/include/slang/ast/Bitstream.h b/include/slang/ast/Bitstream.h
-index d0cbd79cc..f376b2f8b 100644
+index d0cbd79cc..831f6c762 100644
 --- a/include/slang/ast/Bitstream.h
 +++ b/include/slang/ast/Bitstream.h
 @@ -7,6 +7,8 @@
@@ -36,7 +36,7 @@ index d0cbd79cc..f376b2f8b 100644
  #include "slang/numeric/ConstantValue.h"
  #include "slang/text/SourceLocation.h"
  #include "slang/util/Util.h"
-@@ -22,6 +24,45 @@ class Type;
+@@ -22,6 +24,49 @@ class Type;
  /// Provides utility methods for working with bitstream operations.
  class SLANG_EXPORT Bitstream {
  public:
@@ -74,6 +74,10 @@ index d0cbd79cc..f376b2f8b 100644
 +                                     SourceRange sourceRange, EvalContext& context);
 +
 +    /// Evaluates a `with` range. @a array is the current value of the array, if it is known.
++    /// Checks whether a `with` range of a value of @a type runs from the high index down.
++    /// An array of one element, whose range has no direction of its own, is ascending.
++    static bool isDescendingArray(const Type& type);
++
 +    /// Returns nullopt, with a diagnostic, if the range is not constant or is invalid.
 +    static std::optional<WithRange> evalWithRange(const Expression& withExpr,
 +                                                  const ConstantValue* array,
@@ -82,7 +86,7 @@ index d0cbd79cc..f376b2f8b 100644
      /// Compile-time check that the source and destination types have the same dynamic bitstream
      /// sizes.
      /// note: only Type and StreamingConcatenationExpression are allowed for T1/T2
-@@ -63,10 +104,6 @@ public:
+@@ -63,10 +108,6 @@ public:
      static ConstantValue evaluateTarget(const StreamingConcatenationExpression& lhs,
                                          const Expression& rhs, EvalContext& context);
  
@@ -150,7 +154,7 @@ index a9ca51937..13fd4149b 100644
  error ConstEvalHierarchicalName "reference to '{}' by hierarchical name is not allowed in a constant expression"
  error ConstEvalFunctionIdentifiersMustBeLocal "all identifiers that are not parameters or enums must be declared locally to a constant function"
 diff --git a/source/ast/Bitstream.cpp b/source/ast/Bitstream.cpp
-index f7d93f371..205ca70f4 100644
+index f7d93f371..2fda325cb 100644
 --- a/source/ast/Bitstream.cpp
 +++ b/source/ast/Bitstream.cpp
 @@ -9,9 +9,14 @@
@@ -725,7 +729,7 @@ index f7d93f371..205ca70f4 100644
          auto nextIndex = index;
          while (++index < rightIndex)
              result.emplace_back(std::move(**iter++));
-@@ -719,131 +1025,233 @@ ConstantValue Bitstream::reOrder(ConstantValue&& value, uint64_t sliceSize, uint
+@@ -719,131 +1025,241 @@ ConstantValue Bitstream::reOrder(ConstantValue&& value, uint64_t sliceSize, uint
      return result;
  }
  
@@ -830,6 +834,25 @@ index f7d93f371..205ca70f4 100644
  
 -                auto elemType = arrayType.getArrayElementType();
 -                SLANG_ASSERT(elemType);
++bool Bitstream::isDescendingArray(const Type& type) {
++    if (!type.hasFixedRange())
++        return false;
+ 
+-                auto withSize = checkedMulU64(elemType->getBitstreamWidth(), with.width());
+-                if (!withSize || withSize > Type::MaxBitWidth) {
+-                    context.addDiag(diag::ObjectTooLarge, stream.withExpr->sourceRange);
+-                    return false;
+-                }
++    const ConstantRange range = type.getFixedRange();
++    return range.left > range.right;
++}
+ 
+-                if (dynamicSize > 0 && !stream.constantWithWidth) {
+-                    if (withSize >= dynamicSize)
+-                        dynamicSize = 0;
+-                    else
+-                        dynamicSize -= *withSize;
+-                }
 +std::optional<Bitstream::WithRange> Bitstream::evalWithRange(const Expression& withExpr,
 +                                                             const ConstantValue* array,
 +                                                             EvalContext& context) {
@@ -850,11 +873,14 @@ index f7d93f371..205ca70f4 100644
 +        kind = select.getSelectionKind();
 +    }
  
--                auto withSize = checkedMulU64(elemType->getBitstreamWidth(), with.width());
--                if (!withSize || withSize > Type::MaxBitWidth) {
--                    context.addDiag(diag::ObjectTooLarge, stream.withExpr->sourceRange);
--                    return false;
+-                if (with.left == with.right) {
+-                    rvalue = unpackBitstream(*elemType, iter, iterEnd, bitOffset, dynamicSize);
 -                }
+-                else {
+-                    // We already checked for overflow earlier so it's fine to create this
+-                    // temporary array result type as-is.
+-                    FixedSizeUnpackedArrayType rvalueType(
+-                        *elemType, with, elemType->getSelectableWidth() * with.width(), *withSize);
 +    const Type& arrayType = *value->type;
 +    auto evalIndex = [&](const Expression& expr) -> std::optional<int64_t> {
 +        auto prevQ = context.getQueueTarget();
@@ -874,19 +900,19 @@ index f7d93f371..205ca70f4 100644
 +        return *result;
 +    };
  
--                if (dynamicSize > 0 && !stream.constantWithWidth) {
--                    if (withSize >= dynamicSize)
--                        dynamicSize = 0;
--                    else
--                        dynamicSize -= *withSize;
+-                    rvalue = unpackBitstream(rvalueType, iter, iterEnd, bitOffset, dynamicSize);
 -                }
+-            }
+-            else {
+-                rvalue = unpackBitstream(arrayType, iter, iterEnd, bitOffset, dynamicSize);
+-            }
 +    auto l = evalIndex(*left);
 +    if (!l)
 +        return std::nullopt;
 +
 +    // The lowest and highest selected indices; an empty range has hi == lo - 1.
 +    const bool fixed = arrayType.hasFixedRange();
-+    const bool descending = fixed && arrayType.getFixedRange().isDescending();
++    const bool descending = isDescendingArray(arrayType);
 +    int64_t lo = *l, hi = *l;
 +    if (right) {
 +        auto r = evalIndex(*right);
@@ -903,51 +929,19 @@ index f7d93f371..205ca70f4 100644
 +            hi = *r;
 +    }
  
--                if (with.left == with.right) {
--                    rvalue = unpackBitstream(*elemType, iter, iterEnd, bitOffset, dynamicSize);
--                }
--                else {
--                    // We already checked for overflow earlier so it's fine to create this
--                    // temporary array result type as-is.
--                    FixedSizeUnpackedArrayType rvalueType(
--                        *elemType, with, elemType->getSelectableWidth() * with.width(), *withSize);
+-            if (dryRun) {
+-                dryRun->emplace_back(std::move(rvalue));
+-                continue;
+-            }
 +    // A range against the direction of its array selects nothing, and one of negative width
 +    // is an error.
 +    if (hi < lo - 1 && kind == RangeSelectionKind::Simple)
 +        return WithRange{0, 0};
  
--                    rvalue = unpackBitstream(rvalueType, iter, iterEnd, bitOffset, dynamicSize);
--                }
--            }
--            else {
--                rvalue = unpackBitstream(arrayType, iter, iterEnd, bitOffset, dynamicSize);
--            }
-+    if (hi < lo - 1) {
-+        context.addDiag(diag::ConstEvalStreamWithRange, withExpr.sourceRange) << arrayType;
-+        return std::nullopt;
-+    }
- 
--            if (dryRun) {
--                dryRun->emplace_back(std::move(rvalue));
--                continue;
--            }
-+    WithRange result{lo, uint64_t(hi - lo + 1)};
-+    if (fixed) {
-+        const ConstantRange bounds = arrayType.getFixedRange();
-+        if (result.count && (lo < bounds.lower() || hi > bounds.upper()) &&
-+            withExpr.kind == ExpressionKind::RangeSelect &&
-+            !withExpr.as<RangeSelectExpression>().hasReportedRange()) {
-+            context.addDiag(diag::RangeOOB, withExpr.sourceRange)
-+                << (descending ? hi : lo) << (descending ? lo : hi) << arrayType;
-+        }
- 
 -            LValue lvalue = operand.evalLValue(context);
 -            if (!lvalue)
 -                return false;
-+        const int64_t bound = bounds.left;
-+        result.first = descending ? bound - hi : lo - bound;
-+    }
-+    else if (result.count && lo < 0) {
++    if (hi < lo - 1) {
 +        context.addDiag(diag::ConstEvalStreamWithRange, withExpr.sourceRange) << arrayType;
 +        return std::nullopt;
 +    }
@@ -969,14 +963,32 @@ index f7d93f371..205ca70f4 100644
 -                        lvalue.store(newValue);
 -                    }
 -                }
-+    return result;
-+}
++    WithRange result{lo, uint64_t(hi - lo + 1)};
++    if (fixed) {
++        const ConstantRange bounds = arrayType.getFixedRange();
++        if (result.count && (lo < bounds.lower() || hi > bounds.upper()) &&
++            withExpr.kind == ExpressionKind::RangeSelect &&
++            !withExpr.as<RangeSelectExpression>().hasReportedRange()) {
++            context.addDiag(diag::RangeOOB, withExpr.sourceRange)
++                << (descending ? hi : lo) << (descending ? lo : hi) << arrayType;
++        }
  
 -                if (with.left == with.right)
 -                    lvalue.addIndex(with.left, elemType->getDefaultValue());
 -                else
 -                    lvalue.addArraySlice(with, elemType->getDefaultValue());
 -            }
++        const int64_t bound = bounds.left;
++        result.first = descending ? bound - hi : lo - bound;
++    }
++    else if (result.count && lo < 0) {
++        context.addDiag(diag::ConstEvalStreamWithRange, withExpr.sourceRange) << arrayType;
++        return std::nullopt;
++    }
++
++    return result;
++}
++
 +/// Writes @a elements to the array that @a lvalue refers to, starting at offset @a first. A
 +/// queue or dynamic array is first grown to hold them.
 +static void storeElements(LValue& lvalue, ConstantValue&& array, size_t first,
@@ -999,11 +1011,11 @@ index f7d93f371..205ca70f4 100644
 +        std::ranges::move(elements, result.begin() + ptrdiff_t(first));
 +        array = std::move(result);
 +    }
-+
-+    lvalue.store(array);
-+}
  
 -            lvalue.store(rvalue);
++    lvalue.store(array);
++}
++
 +/// Returns the fixed-size bits of an element that unpacking adds to the first queue or
 +/// dynamic array in @a type, the one that takes the rest of a stream (11.4.14.4).
 +static uint64_t greedyElementWidth(const Type& type) {
@@ -1063,7 +1075,7 @@ index f7d93f371..205ca70f4 100644
  }
  
  ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression& lhs,
-@@ -852,44 +1260,118 @@ ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression&
+@@ -852,44 +1268,118 @@ ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression&
      if (!rvalue)
          return nullptr;
  
@@ -1211,7 +1223,7 @@ index f7d93f371..205ca70f4 100644
  
      SmallVector<ConstantValue*> packed;
      packBitstream(rvalue, packed);
-@@ -897,65 +1379,123 @@ ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression&
+@@ -897,65 +1387,123 @@ ConstantValue Bitstream::evaluateTarget(const StreamingConcatenationExpression&
      uint64_t bitOffset = 0;
      auto iter = std::cbegin(packed);
      auto iterEnd = std::cend(packed);
@@ -1601,10 +1613,18 @@ index 563010bc1..274ed907b 100644
          }
      }
 diff --git a/source/ast/expressions/SelectExpressions.cpp b/source/ast/expressions/SelectExpressions.cpp
-index 1376ae521..571ceb717 100644
+index 1376ae521..f58ae92fa 100644
 --- a/source/ast/expressions/SelectExpressions.cpp
 +++ b/source/ast/expressions/SelectExpressions.cpp
-@@ -137,9 +137,9 @@ Expression& ElementSelectExpression::fromSyntax(Compilation& compilation, Expres
+@@ -8,6 +8,7 @@
+ #include "slang/ast/expressions/SelectExpressions.h"
+ 
+ #include "slang/ast/ASTSerializer.h"
++#include "slang/ast/Bitstream.h"
+ #include "slang/ast/Compilation.h"
+ #include "slang/ast/EvalContext.h"
+ #include "slang/ast/Lookup.h"
+@@ -137,9 +138,9 @@ Expression& ElementSelectExpression::fromSyntax(Compilation& compilation, Expres
                                              value.sourceRange, false);
  
      // The selector expression is never an lvalue, even if we are otherwise
@@ -1616,7 +1636,7 @@ index 1376ae521..571ceb717 100644
  
      // If this is an associative array with a specific index target, we need to bind
      // as an rvalue to get the right conversion applied.
-@@ -412,6 +412,51 @@ static bool checkRangeOverflow(ConstantRange range, TContext& context, SourceRan
+@@ -412,6 +413,51 @@ static bool checkRangeOverflow(ConstantRange range, TContext& context, SourceRan
      return false;
  }
  
@@ -1646,7 +1666,7 @@ index 1376ae521..571ceb717 100644
 +    if (!r)
 +        return false;
 +
-+    const bool descending = arrayType.hasFixedRange() && arrayType.getFixedRange().isDescending();
++    const bool descending = Bitstream::isDescendingArray(arrayType);
 +    if (kind != RangeSelectionKind::Simple) {
 +        if (*r <= 0 || uint64_t(*r) > Type::MaxBitWidth)
 +            return true;
@@ -1668,7 +1688,7 @@ index 1376ae521..571ceb717 100644
  Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& value,
                                                const RangeSelectSyntax& syntax,
                                                SourceRange fullRange, const ASTContext& context) {
-@@ -445,9 +490,9 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
+@@ -445,9 +491,9 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
          extraFlags = ASTFlags::AllowUnboundedLiteral | ASTFlags::AllowUnboundedLiteralArithmetic;
  
      // The selector expressions are never lvalues, even if we are otherwise
@@ -1680,7 +1700,7 @@ index 1376ae521..571ceb717 100644
  
      auto& left = bind(*syntax.left, selectorCtx, extraFlags);
      auto& right = bind(*syntax.right, selectorCtx, extraFlags);
-@@ -492,6 +537,11 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
+@@ -492,6 +538,11 @@ Expression& RangeSelectExpression::fromSyntax(Compilation& comp, Expression& val
              result->type = comp.emplace<QueueType>(elementType, 0u);
              return *result;
          }
@@ -1692,7 +1712,7 @@ index 1376ae521..571ceb717 100644
      }
  
      std::optional<int32_t> rv = context.evalInteger(right);
-@@ -674,7 +724,10 @@ Expression& RangeSelectExpression::fromConstant(const TypeProvider& typeProvider
+@@ -674,7 +725,10 @@ Expression& RangeSelectExpression::fromConstant(const TypeProvider& typeProvider
  }
  
  bool RangeSelectExpression::isConstantSelect(EvalContext& context) const {
@@ -1800,7 +1820,7 @@ index 849a9f74d..0e45f0ab0 100644
 +    CHECK(diags[1].code == diag::MultipleContAssigns);
 +}
 diff --git a/tests/unittests/ast/EvalTests.cpp b/tests/unittests/ast/EvalTests.cpp
-index fd96022cc..e7de38945 100644
+index fd96022cc..86e14db5a 100644
 --- a/tests/unittests/ast/EvalTests.cpp
 +++ b/tests/unittests/ast/EvalTests.cpp
 @@ -2046,7 +2046,7 @@ localparam logic[7:0] value6 = {<<4{ {<<2{value5}} }};
@@ -1904,7 +1924,7 @@ index fd96022cc..e7de38945 100644
      CHECK(cv2.elements()[3].integer() == 'B');
      CHECK(cv2.elements()[4].integer() == 'D');
      CHECK(cv2.elements()[5].integer() == 'C');
-@@ -2744,3 +2744,76 @@ TEST_CASE("Eval scalar bit select") {
+@@ -2744,3 +2744,99 @@ TEST_CASE("Eval scalar bit select") {
      CHECK(diags[1].code == diag::CannotIndexScalar);
      CHECK(diags[2].code == diag::CannotIndexScalar);
  }
@@ -1948,6 +1968,29 @@ index fd96022cc..e7de38945 100644
 +
 +    for (auto& diag : compilation.getAllDiagnostics())
 +        CHECK(!diag.isError());
++}
++
++TEST_CASE("A `with` range of a one-element array") {
++    ScriptSession session;
++    session.eval(R"(
++typedef byte bytes_t[$];
++function automatic bytes_t take(integer lo, integer hi);
++    byte f[0:0] = '{7};
++    byte n[-1:-1] = '{9};
++    return {>>{f with [lo:hi], n with [lo - 1:hi - 1]}};
++endfunction
++function automatic byte skip();
++    byte f[0:0];
++    byte a;
++    {>>{f with [0:-1], a}} = 8'h77;
++    return a;
++endfunction
++)");
++
++    CHECK(session.eval("take(0, 0)").queue()->size() == 2);
++    CHECK(session.eval("take(0, -1)").queue()->size() == 0);
++    CHECK(session.eval("skip()").integer() == 0x77);
++    NO_SESSION_ERRORS;
 +}
 +
 +TEST_CASE("A `with` range of a source in a constant function") {
