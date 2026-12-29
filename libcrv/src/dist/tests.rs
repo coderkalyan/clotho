@@ -1730,3 +1730,84 @@ fn own_weights_on_linked_variables_are_no_cycle() {
     }
     assert_eq!(solved(m.finish(), &[Value::Random; 4], 40), (40, 0));
 }
+
+/// An item that matches `value` with the constant weight `weight`.
+fn item_at(m: &mut ModelBuilder, expr: Expr, value: Expr, weight: u64) -> DistItem {
+    DistItem::Matching {
+        matches: m.equal(expr, value),
+        weight: m.constant(width(32), weight),
+        bounds: (value, value),
+        each: false,
+    }
+}
+
+/// An item that is a variable does not make any of its values more likely: they are
+/// as likely as their solutions, and the weights choose among what is left (18.5.3,
+/// 18.5.9).
+#[test]
+fn a_random_item_is_as_likely_as_its_solutions() {
+    // `x dist {y := 3, 0 := 1}`: y is 0 with one solution and each other with two.
+    let mut m = ModelBuilder::new();
+    let [x, y] = [(); 2].map(|()| m.variable(width(2)).expr());
+    let zero = m.constant(width(2), 0);
+    let items = [item_at(&mut m, x, y, 3), item_at(&mut m, x, zero, 1)];
+    let block = m.block();
+    m.dist(block, None, x, &items);
+    let mut expected = vec![(vec![0, 0], 1.0 / 7.0)];
+    for v in 1..4 {
+        expected.push((vec![v, v], 3.0 / 14.0));
+        expected.push((vec![0, v], 1.0 / 14.0));
+    }
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    let values = [Value::Random; 2];
+    assert_distribution("random item", m.finish(), &values, &expected, 20_000);
+
+    // `x dist {y := 3, z := 1}` leaves `y == z` as likely as `inside {y, z}` does.
+    let mut m = ModelBuilder::new();
+    let [x, y, z] = [(); 3].map(|()| m.variable(width(2)).expr());
+    let items = [item_at(&mut m, x, y, 3), item_at(&mut m, x, z, 1)];
+    let block = m.block();
+    m.dist(block, None, x, &items);
+    let model = m.finish();
+    let enabled = vec![true; model.blocks()];
+    let values = [Value::Random; 3];
+    let request = Request {
+        values: &values,
+        enabled: &enabled,
+    };
+    let expected = weighted(&model, request);
+    let same: f64 = (expected.iter())
+        .filter(|(v, _)| v[1] == v[2])
+        .map(|&(_, p)| p)
+        .sum();
+    assert!((same - 1.0 / 7.0).abs() < 1e-9, "{same}");
+    assert_distribution("two random items", model, &values, &expected, 20_000);
+}
+
+/// Two distributions under one random condition, on variables that a constraint
+/// links, do not read each other.
+#[test]
+fn distributions_under_one_random_condition_are_drawn_together() {
+    for otherwise in [false, true] {
+        let mut m = ModelBuilder::new();
+        let mode = m.variable(width(1)).expr();
+        let [x, y] = [(); 2].map(|()| m.variable(width(2)).expr());
+        let [one, three] = [1, 3].map(|v| m.constant(width(32), v));
+        weigh_values(&mut m, Some(mode), x, &[(1, one), (3, three)]);
+        let ordered = m.less_equal(x, y);
+        let guarded = m.implies(mode, ordered);
+        require(&mut m, guarded);
+        let other = m.logical_not(mode);
+        let guard = if otherwise { other } else { mode };
+        weigh_values(&mut m, Some(guard), y, &[(1, one), (3, three)]);
+        let model = m.finish();
+        let values = [Value::Random; 3];
+        let enabled = vec![true; model.blocks()];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let expected = weighted(&model, request);
+        assert_distribution("one condition", model, &values, &expected, 20_000);
+    }
+}

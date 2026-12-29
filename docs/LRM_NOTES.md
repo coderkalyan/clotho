@@ -4787,9 +4787,11 @@ Code: `src/lower/Subroutines.cpp` (`build_call_args`, `emit_call_copyouts`). Tes
   that other constraints exclude. A range with its bounds reversed matches nothing.
 - A weight is read as unsigned. When the expression depends on no random variable, a `dist` only
   tests membership, where a value of total weight 0 fails.
-- A condition, weight or value of an item that depends on random variables is not solved first.
-  Among the solutions in which a `dist` applies and these have given values, its items occur in the
-  ratio of its weights. So one `dist` leaves them as likely as their solutions are.
+- A condition, weight, range bound or value of an item that depends on random variables is not
+  solved first. Among the solutions in which a `dist` applies and these have given values, its items
+  occur in the ratio of its weights. So one `dist` leaves them as likely as their solutions are:
+  with 2-bit `x` and `y`, `x dist {y := 3, 0 := 1}` gives y == 0 with probability 1/7, as one of the
+  seven pairs has it (ruled Open).
 - Several `dist`s are all met so wherever every solution keeps a probability above 0. Those in a
   smallest set that cannot be are released, their items chosen independently by their weights.
   Otherwise solutions are as close to uniform as that allows. `dist`s may read each other.
