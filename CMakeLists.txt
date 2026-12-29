@@ -571,6 +571,12 @@ FetchContent_Declare(
   # split only a packed array, so an `int` or a packed struct was truncated in each
   # instance (28.3.6 goes by bit length). Not upstream.
   #
+  # slang-set-member-dist: the items of a `dist` in a constraint carry the comparisons that
+  # members of `inside` do. A `dist` and an `inside` there also carry the self-determined
+  # type of their left operand, of which `$` in an item is an extreme (11.4.13), where
+  # binding keeps the widened type only. Applies on top of slang-set-member-comparisons. Not
+  # upstream.
+  #
   PATCH_COMMAND  ${CMAKE_COMMAND} "-DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches"
                  "-DPATCH_SET_HASH=${clotho_slang_patch_hash}"
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ApplySlangPatch.cmake"

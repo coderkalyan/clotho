@@ -923,7 +923,8 @@ TEST_CASE("unsupported constraint forms are compile errors at their line") {
         CHECK(d.rendered.find(":7:") != std::string::npos);
     };
     refused("soft x == 1;", "soft constraints are not supported", "E0405");
-    refused("x dist {1 := 1, 2 := 2};", "dist constraints are not supported", "E0405");
+    refused("x dist {[5 +/- 1] := 1};", "a tolerance range in a constraint is not supported", "E0405");
+    refused("soft x dist {1 := 1};", "soft constraints are not supported", "E0405");
     refused("solve x before y; x < y;", "solve ... before is not supported", "E0405");
     refused("disable soft x;", "disable soft is not supported", "E0405");
     refused("x inside {st};", "inside over an array, queue or string is not supported in a constraint", "E0405");

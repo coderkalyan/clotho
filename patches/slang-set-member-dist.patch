@@ -1,0 +1,210 @@
+diff --git a/include/slang/ast/expressions/MiscExpressions.h b/include/slang/ast/expressions/MiscExpressions.h
+--- a/include/slang/ast/expressions/MiscExpressions.h
++++ b/include/slang/ast/expressions/MiscExpressions.h
+@@ -8,6 +8,7 @@
+ #pragma once
+ 
+ #include "slang/ast/Expression.h"
++#include "slang/ast/expressions/OperatorExpressions.h"
+ #include "slang/ast/HierarchicalReference.h"
+ #include "slang/ast/TimingControl.h"
+ #include "slang/ast/expressions/AssertionExpr.h"
+@@ -413,10 +414,21 @@
+     };
+ 
+     DistExpression(const Type& type, const Expression& left, std::span<DistItem> items,
+-                   std::optional<DistWeight> defaultWeight, SourceRange sourceRange) :
++                   std::optional<DistWeight> defaultWeight, SourceRange sourceRange,
++                   std::span<const SetMember> members = {},
++                   const Type* selfDeterminedLeftType = nullptr) :
+         Expression(ExpressionKind::Dist, type, sourceRange), left_(&left), items_(items),
+-        defaultWeight_(defaultWeight) {}
++        defaultWeight_(defaultWeight), members_(members),
++        selfDeterminedLeftType_(selfDeterminedLeftType) {}
+ 
++    /// @returns in a constraint, what each of items() is compared with, as
++    /// InsideExpression::members() gives it. Empty outside a constraint.
++    std::span<const SetMember> members() const { return members_; }
++
++    /// @returns in a constraint, the self-determined type of left(), which the items do not
++    /// widen. `$` in an item is the lowest or highest value of it. Null outside a constraint.
++    const Type* selfDeterminedLeftType() const { return selfDeterminedLeftType_; }
++
+     /// @returns the left-hand side of the distribution operator.
+     const Expression& left() const { return *left_; }
+ 
+@@ -455,6 +467,8 @@
+     const Expression* left_;
+     std::span<DistItem> items_;
+     std::optional<DistWeight> defaultWeight_;
++    std::span<const SetMember> members_;
++    const Type* selfDeterminedLeftType_;
+ };
+ 
+ /// Represents a tagged union member setter expression.
+diff --git a/include/slang/ast/expressions/OperatorExpressions.h b/include/slang/ast/expressions/OperatorExpressions.h
+--- a/include/slang/ast/expressions/OperatorExpressions.h
++++ b/include/slang/ast/expressions/OperatorExpressions.h
+@@ -237,9 +237,10 @@
+ public:
+     InsideExpression(const Type& type, const Expression& left,
+                      std::span<const Expression* const> rangeList, SourceRange sourceRange,
+-                     std::span<const SetMember> members = {}) :
++                     std::span<const SetMember> members = {},
++                     const Type* selfDeterminedLeftType = nullptr) :
+         Expression(ExpressionKind::Inside, type, sourceRange), left_(&left), rangeList_(rangeList),
+-        members_(members) {
++        members_(members), selfDeterminedLeftType_(selfDeterminedLeftType) {
+     }
+ 
+     /// @returns the left-hand side operand
+@@ -252,6 +253,10 @@
+     /// outside a constraint.
+     std::span<const SetMember> members() const { return members_; }
+ 
++    /// @returns in a constraint, the self-determined type of left(), which the members do not
++    /// widen. `$` in a member is the lowest or highest value of it. Null outside a constraint.
++    const Type* selfDeterminedLeftType() const { return selfDeterminedLeftType_; }
++
+     ConstantValue evalImpl(EvalContext& context) const;
+     bool isEquivalentImpl(const InsideExpression& rhs) const;
+ 
+@@ -263,6 +268,13 @@
+ 
+     static bool isKind(ExpressionKind kind) { return kind == ExpressionKind::Inside; }
+ 
++    /// Binds what each of `members` is compared with, against `value`, as members() gives it;
++    /// also for the items of a `dist`, which are members of a set alike.
++    static std::span<const SetMember> bindMembers(
++        Compilation& compilation, const syntax::ExpressionSyntax& value,
++        std::span<const syntax::ExpressionSyntax* const> members, SourceRange opRange,
++        const ASTContext& context);
++
+     template<typename TVisitor>
+     void visitExprs(TVisitor&& visitor) const {
+         left().visit(visitor);
+@@ -271,13 +283,10 @@
+     }
+ 
+ private:
+-    static std::span<const SetMember> bindMembers(
+-        Compilation& compilation, const syntax::InsideExpressionSyntax& syntax,
+-        const ASTContext& context);
+-
+     const Expression* left_;
+     std::span<const Expression* const> rangeList_;
+     std::span<const SetMember> members_;
++    const Type* selfDeterminedLeftType_;
+ };
+ 
+ /// Represents a concatenation expression.
+diff --git a/source/ast/expressions/MiscExpressions.cpp b/source/ast/expressions/MiscExpressions.cpp
+--- a/source/ast/expressions/MiscExpressions.cpp
++++ b/source/ast/expressions/MiscExpressions.cpp
+@@ -1605,8 +1605,17 @@
+         items.emplace_back(di);
+     }
+ 
++    std::span<const SetMember> members;
++    const Type* selfType = nullptr;
++    if (!bad && context.flags.has(ASTFlags::InConstraint)) {
++        members = InsideExpression::bindMembers(comp, *syntax.expr, expressions,
++                                                syntax.distribution->dist.range(), context);
++        selfType = Expression::bind(*syntax.expr, context).type;
++    }
++
+     auto result = comp.emplace<DistExpression>(comp.getVoidType(), pred, items.copy(comp),
+-                                               defaultWeight, syntax.sourceRange());
++                                               defaultWeight, syntax.sourceRange(), members,
++                                               selfType);
+     if (bad)
+         return badExpr(comp, result);
+ 
+diff --git a/source/ast/expressions/OperatorExpressions.cpp b/source/ast/expressions/OperatorExpressions.cpp
+--- a/source/ast/expressions/OperatorExpressions.cpp
++++ b/source/ast/expressions/OperatorExpressions.cpp
+@@ -1848,12 +1848,13 @@
+ // bind to numbers, or is a tolerance range, has none. The value is bound again for each comparison, so a set
+ // nested in the value or a member is bound once per comparison: its binding cost grows about fivefold per level.
+ std::span<const SetMember> InsideExpression::bindMembers(
+-    Compilation& compilation, const InsideExpressionSyntax& syntax, const ASTContext& context) {
++    Compilation& compilation, const ExpressionSyntax& value,
++    std::span<const ExpressionSyntax* const> items, SourceRange opRange, const ASTContext& context) {
+     const auto create = [&](const ExpressionSyntax& s) -> Expression& {
+         return Expression::create(compilation, s, context, ASTFlags::AllowUnboundedLiteral);
+     };
+     SmallVector<SetMember> members;
+-    for (const ExpressionSyntax* item : syntax.ranges->valueRanges) {
++    for (const ExpressionSyntax* item : items) {
+         SetMember member;
+         bool whole = true;
+         const auto compare = [&](const ExpressionSyntax& a, const ExpressionSyntax& b,
+@@ -1864,13 +1865,13 @@
+                 whole = false;
+                 return std::nullopt;
+             }
+-            return &BinaryExpression::fromComponents(l, r, op, syntax.inside.range(),
+-                                                     item->sourceRange(), context);
++            return &BinaryExpression::fromComponents(l, r, op, opRange, item->sourceRange(),
++                                                     context);
+         };
+ 
+         if (item->kind != SyntaxKind::ValueRangeExpression) {
+             member.kind = SetMember::Kind::Value;
+-            member.equality = compare(*syntax.expr, *item, BinaryOperator::Equality);
++            member.equality = compare(value, *item, BinaryOperator::Equality);
+         }
+         else {
+             const auto& range = item->as<ValueRangeExpressionSyntax>();
+@@ -1879,26 +1880,26 @@
+             }
+             else {
+                 member.kind = SetMember::Kind::Range;
+-                const Expression& value = create(*syntax.expr);
++                const Expression& boundValue = create(value);
+                 const Expression& low = create(*range.left);
+                 const Expression& high = create(*range.right);
+                 member.low.isDollar = low.kind == ExpressionKind::UnboundedLiteral;
+                 member.high.isDollar = high.kind == ExpressionKind::UnboundedLiteral;
+                 if (!member.low.isDollar) {
+                     member.low.comparison =
+-                        compare(*syntax.expr, *range.left, BinaryOperator::GreaterThanEqual);
++                        compare(value, *range.left, BinaryOperator::GreaterThanEqual);
+                 }
+                 if (!member.high.isDollar) {
+                     member.high.comparison =
+-                        compare(*syntax.expr, *range.right, BinaryOperator::LessThanEqual);
++                        compare(value, *range.right, BinaryOperator::LessThanEqual);
+                 }
+                 // Matching types compare in one type (LRM 11.8.2), where lo > hi admits no value.
+                 const bool sameType =
+-                    value.type->isMatching(*low.type) && value.type->isMatching(*high.type);
++                    boundValue.type->isMatching(*low.type) && boundValue.type->isMatching(*high.type);
+                 if (!member.low.isDollar && !member.high.isDollar && !sameType)
+                     member.nonEmpty = compare(*range.left, *range.right, BinaryOperator::LessThanEqual);
+                 if (member.low.isDollar && member.high.isDollar)
+-                    member.equality = compare(*syntax.expr, *syntax.expr, BinaryOperator::Equality);
++                    member.equality = compare(value, value, BinaryOperator::Equality);
+             }
+         }
+         // A member that does not compare as numbers has no comparisons at all.
+@@ -1924,13 +1925,16 @@
+                                    /* allowValueRange */ true, *syntax.expr, expressions, bound);
+ 
+     std::span<const SetMember> members;
+-    if (!bad && context.flags.has(ASTFlags::InConstraint))
+-        members = bindMembers(compilation, syntax, context);
++    const Type* selfType = nullptr;
++    if (!bad && context.flags.has(ASTFlags::InConstraint)) {
++        members = bindMembers(compilation, *syntax.expr, expressions, syntax.inside.range(), context);
++        selfType = Expression::bind(*syntax.expr, context).type;
++    }
+ 
+     auto boundSpan = bound.copy(compilation);
+     auto result = compilation.emplace<InsideExpression>(compilation.getLogicType(), *boundSpan[0],
+                                                         boundSpan.subspan(1), syntax.sourceRange(),
+-                                                        members);
++                                                        members, selfType);
+     if (bad)
+         return badExpr(compilation, result);
+ 

@@ -1648,8 +1648,10 @@ Ruled by the LRM judges (Inferred).
   calls the result "the OR reduction of all the comparisons", each with `==` or `==?`, and
   `case ... inside` sizes the same way. Against it, the left operand is one expression that takes
   two values.
-- A range is `(e >= lo) && (e <= hi) && !(lo > hi)`, each comparison sized and signed on its own,
-  and a `$` bound drops its comparison. With `logic signed [7:0] s = -1;`, `s inside {[0:8'd255]}`
+- A range is `(e >= lo) && (e <= hi) && !(lo > hi)`, each comparison sized and signed on its own.
+  `$` is the lowest or highest value of the left operand's self-determined type, in the order of the
+  comparison with the other bound, so with `bit [1:0] a, b`, `(a + b) inside {[4:$]}` is 0. Against
+  it, 6.20.7 calls `[e:$]` the values at or above `e` (Open). With `logic signed [7:0] s = -1;`, `s inside {[0:8'd255]}`
   is 0; `5 inside {[-5:8'd10]}` is 0 because `-5 > 8'd10` unsigned, so the range is empty. 11.4.13
   defines a range through `>=` and `<=`, which take two operands each. Against it, 11.4.13 says
   "inclusively within the range", which suggests one ordering for all three values.
@@ -4956,3 +4958,15 @@ Ruled by the LRM judges (Inferred).
 
 Code: `libcrv/src/soft.rs`, `libcrv/src/settle.rs`, `libcrv/src/model.rs` (`disable_soft`,
 `relaxed`). Tests: `libcrv/src/soft/tests.rs`.
+
+## 277. `default` of a `dist` under widening items, and a weight with x bits (18.5.3)
+
+- `default` is the values of the left operand's self-determined type that no item names, also where
+  the items widen the operand: with `bit [2:0] a, b`, `a + b dist {0 := 1, default :/ 1}` never
+  gives a sum above 7. Against it, `default` could take whatever no other item matches (Open).
+- Random values that give a weight an x or z bit, such as `d == 0` in `6 / d`, are no solution.
+  Against it, only the values of the expression that the item matches would be excluded, or the call
+  would fail (Open).
+
+Code: `src/lower/Constraints.cpp` (`dist`), `libcrv/src/dist.rs`.
+Tests: `tests/lrm/constraint_weights/`.

@@ -1068,7 +1068,6 @@ refused "random_variables_and_randomize/constraint_mode_object" TODO: Inline con
 refused "random_variables_and_randomize/constraint_mode_replaced" TODO: Inline constraints
 refused "random_variables_and_randomize/constraint_mode_per_object" TODO: Random variables in constraints
 refused "random_variables_and_randomize/constraint_mode_state" TODO: Inline constraints
-refused "random_variables_and_randomize/dynamic_constraints" TODO: Constraint blocks
 refused "random_variables_and_randomize/enum_domain_nested_constrained" TODO: Inline constraints
 refused "random_variables_and_randomize/enum_domain_constrained" TODO: Inline constraints
 refused "random_variables_and_randomize/enum_domain_struct_constrained" TODO: `rand` associative arrays, unpacked structs, and arrays nested with a dynamic array or queue
@@ -1930,8 +1929,16 @@ refused "random_variables_and_randomize/rda_args_plain" TODO: randomize(x) namin
 refused "random_variables_and_randomize/rda_one_constrained" TODO: Inline constraints
 refused "constraint_mode/member_object" TODO: Random variables in constraints
 refused "constraint_mode/off_disable_soft" TODO: Constraint blocks
-refused "constraint_mode/off_dist" TODO: Constraint blocks
 refused "constraint_mode/off_function_order" TODO: Constraint blocks
 refused "constraint_mode/off_randc" TODO: Random variables in constraints
 refused "constraint_mode/off_soft" TODO: Constraint blocks
 refused "constraint_mode/unnamed_member_object" TODO: Random variables in constraints
+refused "constraint_weights/dist_function_weight" TODO: Constraint blocks
+refused "constraint_weights/dist_randc_weight" TODO: Random variables in constraints
+refused "constraint_weights/dist_real_item" TODO: `rand real`
+refused "constraint_weights/dist_real_range" TODO: `rand real`
+refused "constraint_weights/dist_wide_item" TODO: Random variables in constraints
+refused "constraint_weights/dist_wide_weight" TODO: Random variables in constraints
+bug "constraint_weights/dist_randc_mixed" #383 a legal dist over randc and rand variables is rejected
+refused "constraint_weights/dist_soft" TODO: Constraint blocks
+refused "constraint_weights/dist_tolerance_range" TODO: Constraint blocks

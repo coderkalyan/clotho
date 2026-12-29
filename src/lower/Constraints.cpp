@@ -255,7 +255,7 @@ public:
             naming_.dep(kEveryBlock, prop, ir::CrvDepKind::Read);
         }
         for (const Guard& guard : guards_) {
-            outer_.push_back(node(guard));
+            path_.push_back({ node(guard), false, std::nullopt });
         }
         top(loop.node->body);
     }
@@ -351,6 +351,8 @@ public:
         table_.class_name  = std::string(class_name);
         table_.variables   = variables_;
         table_.blocks      = static_cast<uint32_t>(units.size());
+        // In a class with sizes, a report looks up where a block is as that constraint's place.
+        assert(sizes_ == nullptr || constraints_.empty() || constraints_.size() == units.size());
         table_.constraints = std::move(constraints_);
         return std::move(table_);
     }
@@ -1377,7 +1379,6 @@ private:
               }
               v.visitDefault(n);
           },
-          [&](auto&, const slang::ast::DistExpression& n) { refuse(E(405), n, "dist constraints are not supported"); },
           [&](auto& v, const slang::ast::ElementSelectExpression& n) {
               // An element of a random array reads its indexes, not the array as a whole.
               Selects                       selects;
@@ -1935,16 +1936,107 @@ private:
         return model_.table(model_.logical_not(defined), width, zero);
     }
 
+    // The value of `$` in a constraint, for a left operand that has the type `self` by itself: the highest, or
+    // lowest, value of that type in the order of a signed or an unsigned comparison (LRM 11.4.13), at `width` bits.
+    crv::Expr dollar(const slang::ast::Type& self, bool is_signed, bool upper, uint32_t width) {
+        const uint32_t own   = self.getBitWidth();
+        const uint64_t top   = is_signed ? mask(own) >> 1 : mask(own);
+        const uint64_t value = upper ? top : is_signed ? ~top & mask(own) : 0;
+        return resize(constant(own, value), width, is_signed).expr;
+    }
+
+    // The value that range `member` compares, from a comparison it has.
+    static const Expression& compared(const slang::ast::SetMember& member) {
+        const Expression* any =
+          member.low.comparison.value_or(member.high.comparison.value_or(member.equality.value_or(nullptr)));
+        return any->as<slang::ast::BinaryExpression>().left();
+    }
+
+    // Whether the items of a set widen `v`, its left operand as a comparison has it, past `self`, the type the
+    // operand has by itself.
+    static bool widened(const Expression& v, const slang::ast::Type& self) {
+        return v.unwrapImplicitConversions().type->getBitWidth() > self.getBitWidth();
+    }
+
+    // Whether the value of `v`, a widened left operand, is at most, or at least, `$`, compared as `v` is.
+    crv::Expr within(const Expression& v, const slang::ast::Type& self, bool upper) {
+        const Term      value     = term(v);
+        const bool      is_signed = v.type->isSigned();
+        const crv::Expr end       = dollar(self, is_signed, upper, value.width);
+        const crv::Expr low       = upper ? value.expr : end;
+        const crv::Expr high      = upper ? end : value.expr;
+        return is_signed ? model_.less_equal_signed(low, high) : model_.less_equal(low, high);
+    }
+
+    // Whether `member` has a `$` that needs a comparison of its own: `$` is a value of the operand's own type,
+    // `self`, which the value can go past where the items widen the operand.
+    static bool open_past_type(const slang::ast::SetMember& member, const slang::ast::Type& self) {
+        return member.kind == slang::ast::SetMember::Kind::Range && (member.low.isDollar || member.high.isDollar) &&
+               widened(compared(member), self);
+    }
+
+    // Whether a value is in `member` of a set whose left operand has the type `self` by itself: its comparisons
+    // all hold, and it does not go past a `$`. Empty for a member with no comparison.
+    std::optional<crv::Expr> matches(const slang::ast::SetMember& member, const slang::ast::Type& self) {
+        std::optional<crv::Expr> all;
+        const auto               require = [&](crv::Expr also) { all = all ? model_.and_(*all, also) : also; };
+        for (const auto& comparison :
+             { member.equality, member.low.comparison, member.high.comparison, member.nonEmpty }) {
+            if (comparison) {
+                require(truth(term(**comparison)).expr);
+            }
+        }
+        if (all && open_past_type(member, self)) {
+            if (member.low.isDollar) {
+                require(within(compared(member), self, false));
+            }
+            if (member.high.isDollar) {
+                require(within(compared(member), self, true));
+            }
+        }
+        return all;
+    }
+
+    // The bounds of range `member`, at 64 bits, which give the number of values that a `:=` item of a `dist`
+    // weighs: those it matches by, in one type, which is signed only if both are (LRM 11.8.2).
+    std::pair<crv::Expr, crv::Expr> bounds(const slang::ast::SetMember& member, const slang::ast::Type& self) {
+        const auto bound_of = [](const slang::ast::SetMember::Bound& bound) -> const Expression& {
+            return (*bound.comparison)->as<slang::ast::BinaryExpression>().right();
+        };
+        bool is_signed = true;
+        for (const auto* side : { &member.low, &member.high }) {
+            is_signed = is_signed && (side->isDollar || bound_of(*side).type->isSigned());
+        }
+        if (member.low.isDollar && member.high.isDollar) {
+            is_signed = compared(member).type->isSigned();
+        }
+        const auto wide = [&](const slang::ast::SetMember::Bound& side, bool upper) {
+            return side.isDollar ? dollar(self, is_signed, upper, 64)
+                                 : resize(term(bound_of(side)), 64, is_signed).expr;
+        };
+        const crv::Expr low  = wide(member.low, false);
+        const crv::Expr high = wide(member.high, true);
+        return { low, high };
+    }
+
     // `value inside {...}` (LRM 11.4.13). A member is alternative to the others, and it holds when its comparisons
     // with the value all hold, so the set is the strict or of the members, each the strict and of its comparisons:
     // an error in any of them is an error of the set (LRM 11.3.5, 18.5.12). A member whose comparisons are constant
     // bounds on one value, in one type, is a range of the solver's `inside` instead, which draws from it.
     Term inside_set(const slang::ast::InsideExpression& n, const Expression& at) {
+        return { member_of(n.members(), *n.selfDeterminedLeftType(), at), 1 };
+    }
+
+    // Whether a value is in the set of `members`, those of an `inside` or the items of a `dist`, whose left
+    // operand has the type `self` by itself.
+    crv::Expr member_of(std::span<const slang::ast::SetMember> members,
+                        const slang::ast::Type&                self,
+                        const Expression&                      at) {
         std::vector<Join>        joins;
         std::optional<crv::Expr> any;
-        for (const slang::ast::SetMember& member : n.members()) {
-            if (!join_member(member, joins)) {
-                const std::optional<crv::Expr> all = matches(member);
+        for (const slang::ast::SetMember& member : members) {
+            if (open_past_type(member, self) || !join_member(member, joins)) {
+                const std::optional<crv::Expr> all = matches(member, self);
                 if (!all) {
                     refuse(E(405), at, "inside over an array, queue or string is not supported in a constraint");
                 }
@@ -1956,7 +2048,7 @@ private:
               j.is_signed ? model_.inside_signed(j.value, j.signed_ranges) : model_.inside(j.value, j.ranges);
             any = any ? model_.or_(*any, in) : in;
         }
-        return { any ? *any : model_.constant(1, 0), 1 };
+        return any ? *any : model_.constant(1, 0);
     }
 
     // A range of the solver's `inside`: the values of one value expression in one type, given as bounds in that
@@ -1968,19 +2060,6 @@ private:
         std::vector<crv::Range>       ranges;
         std::vector<crv::SignedRange> signed_ranges;
     };
-
-    // Whether a member of a set holds: its comparisons all do. Empty for one with none.
-    std::optional<crv::Expr> matches(const slang::ast::SetMember& member) {
-        std::optional<crv::Expr> all;
-        for (const auto& comparison :
-             { member.equality, member.low.comparison, member.high.comparison, member.nonEmpty }) {
-            if (comparison) {
-                const crv::Expr t = truth(term(**comparison)).expr;
-                all               = all ? model_.and_(*all, t) : t;
-            }
-        }
-        return all;
-    }
 
     // Whether `e` is a constant that holds, which leaves nothing to draw.
     bool holds_always(const Expression& e) {
@@ -2120,14 +2199,97 @@ private:
         return parts && !ours;
     }
 
-    // `c`, or the parts of it of the kind being translated, as a constraint of the model.
+    // `c`, or the parts of it of the kind being translated, as a constraint of the model, and
+    // one for each `dist` in them.
     void constrain(const slang::ast::Constraint& c) {
         crv::Expr whole = holds(c);
-        for (const crv::Expr when : std::views::reverse(outer_)) {
-            whole = model_.implies(when, whole);
+        // A `dist` by itself says all of it.
+        const auto* e = c.as_if<slang::ast::ExpressionConstraint>();
+        const auto* d = e != nullptr ? e->expr.as_if<slang::ast::DistExpression>() : nullptr;
+        if (d != nullptr && !limits_default(*d)) {
+            return;
+        }
+        // holds has left on the path the guards of a foreach body alone.
+        for (const GuardNode& around : std::views::reverse(path_)) {
+            whole = model_.implies(around.when, whole);
         }
         (void)model_.constraint(blocks_[unit()], whole);
         constraints_.push_back({ to_source_span(range_of(c)), symbol_->name });
+    }
+
+    // Where all the guards around what is being translated hold, which a `dist` there applies
+    // under; empty under none. A false operand of `&&` decides it, so a false guard removes a
+    // `dist`, with its errors, beside a random one too (LRM 18.5.12).
+    std::optional<crv::Expr> guard() {
+        std::optional<crv::Expr> all;
+        for (GuardNode& g : path_) {
+            if (!g.all) {
+                const crv::Expr when = g.negated ? model_.logical_not(g.when) : g.when;
+                g.all                = all ? model_.logical_and(*all, when) : when;
+            }
+            all = g.all;
+        }
+        return all;
+    }
+
+    // A weight of a `dist`, read as unsigned at its own width (LRM 18.5.3).
+    Term dist_weight(const Expression& weight) {
+        check(weight);
+        return term(weight);
+    }
+
+    // Whether `d` has a `default` that the values its widened left operand can take go past:
+    // the constraint around it then has something left to require.
+    static bool limits_default(const slang::ast::DistExpression& d) {
+        return d.defaultWeight() != nullptr &&
+               widened(d.left().unwrapImplicitConversions(), *d.selfDeterminedLeftType());
+    }
+
+    // Adds `value dist { items }` (LRM 18.5.3), at `range_at`, to the model as a constraint of
+    // its own, under the guards around it. Each item's values are those that `inside` would take
+    // for it. Returns what the constraint around it has to require besides.
+    crv::Expr dist(const slang::ast::DistExpression& d, slang::SourceRange range_at) {
+        const Expression& left = d.left().unwrapImplicitConversions();
+        check(left);
+        const Term              value = term(left);
+        const slang::ast::Type& self  = *d.selfDeterminedLeftType();
+
+        std::vector<crv::DistItem> items;
+        for (size_t k = 0; k < d.items().size(); ++k) {
+            const auto&                  item   = d.items()[k];
+            const Expression&            set    = item.value;
+            const slang::ast::SetMember& member = d.members()[k];
+            check(set);
+            if (member.kind == slang::ast::SetMember::Kind::Tolerance) {
+                refuse(E(405), set, "a tolerance range in a constraint is not supported");
+            }
+            const std::optional<crv::Expr> match = matches(member, self);
+            if (!match) {
+                refuse(E(413), set, "a constraint over a value that is not integral is not supported");
+            }
+            // 1 where no weight is written.
+            const crv::Expr weight = item.weight ? dist_weight(*item.weight->expr).expr : constant(32, 1).expr;
+            const bool per_each = !item.weight || item.weight->kind == slang::ast::DistExpression::DistWeight::PerValue;
+            if (member.kind == slang::ast::SetMember::Kind::Value) {
+                items.push_back(crv::matching(*match, weight, term(set.unwrapImplicitConversions()).expr));
+                continue;
+            }
+            const auto [low, high] = bounds(member, self);
+            items.push_back(per_each ? crv::each_of(*match, weight, low, high)
+                                     : crv::matching(*match, weight, low, high));
+        }
+        if (const slang::ast::DistExpression::DistWeight* rest = d.defaultWeight()) {
+            items.push_back(crv::default_item(dist_weight(*rest->expr).expr));
+        }
+        (void)model_.dist(blocks_[unit()], guard(), value.expr, items);
+        constraints_.push_back({ to_source_span(range_at), symbol_->name });
+        // `default` is the values of the operand's own type that no item names (LRM 18.5.3), so
+        // a value beyond that type has to be named by one.
+        if (!limits_default(d)) {
+            return model_.constant(1, 1);
+        }
+        const crv::Expr in = model_.and_(within(left, self, false), within(left, self, true));
+        return model_.logical_or(member_of(d.members(), self, left), in);
     }
 
     // Enters `guard`: it reads a random variable (returned) or is a condition.
@@ -2150,11 +2312,13 @@ private:
         condition_ = around;
     }
 
-    // Whether `c` holds, inside the guard `predicate` of an `->` or `if`.
-    crv::Expr under(const Expression& predicate, bool negated, const slang::ast::Constraint& c) {
+    // Whether `c` holds, inside the guard `predicate` of an `->` or `if`, whose node is `when`.
+    crv::Expr under(const Expression& predicate, bool negated, crv::Expr when, const slang::ast::Constraint& c) {
         const std::optional<size_t> around = condition_;
         const bool                  random = enter_guard({ &predicate, negated });
-        const crv::Expr             h      = holds(c);
+        path_.push_back({ when, negated, std::nullopt });
+        const crv::Expr h = holds(c);
+        path_.pop_back();
         leave_guard(random, around);
         return h;
     }
@@ -2162,7 +2326,8 @@ private:
     // Whether the constraint `c` holds (LRM 18.5). An implication and an if-else are guards: a false guard
     // leaves its body out, so the body restricts nothing (LRM 18.5.5, 18.5.6). The guard is a node of the
     // model, so an evaluation error in it is an error of the whole constraint (LRM 18.5.12). A guarded body is
-    // one constraint, and an if/else is one select.
+    // one constraint, and an if/else is one select. A `dist` is not part of that: the model has it as a
+    // constraint of its own, under the guards around it.
     crv::Expr holds(const slang::ast::Constraint& c) {
         using slang::ast::ConstraintKind;
         if (kind_ != nullptr && c.kind != ConstraintKind::List && other_kind(c)) {
@@ -2188,19 +2353,23 @@ private:
                 if (item.isSoft) {
                     refuse_range(E(405), range_of(c), "soft constraints are not supported");
                 }
+                if (const auto* d = item.expr.as_if<slang::ast::DistExpression>()) {
+                    return dist(*d, range_of(c));
+                }
                 return predicate(item.expr);
             }
             case ConstraintKind::Implication: {
                 const auto&     item = c.as<slang::ast::ImplicationConstraint>();
                 const crv::Expr when = predicate(item.predicate);
-                return model_.implies(when, under(item.predicate, false, item.body));
+                return model_.implies(when, under(item.predicate, false, when, item.body));
             }
             case ConstraintKind::Conditional: {
                 const auto&     item = c.as<slang::ast::ConditionalConstraint>();
                 const crv::Expr when = predicate(item.predicate);
-                const crv::Expr then = under(item.predicate, false, item.ifBody);
-                return item.elseBody != nullptr ? model_.select(when, then, under(item.predicate, true, *item.elseBody))
-                                                : model_.implies(when, then);
+                const crv::Expr then = under(item.predicate, false, when, item.ifBody);
+                return item.elseBody != nullptr
+                         ? model_.select(when, then, under(item.predicate, true, when, *item.elseBody))
+                         : model_.implies(when, then);
             }
             case ConstraintKind::Uniqueness:
                 refuse_range(E(405), range_of(c), "unique constraints are not supported");
@@ -2280,12 +2449,19 @@ private:
     std::optional<ir::Index>  on_{};
     // The constraint block being translated.
     const slang::ast::ConstraintBlockSymbol* symbol_ = nullptr;
+    // A guard around what is being translated, as a node: it holds where `when` does, or, if
+    // `negated`, does not. `all` is where it and those before it hold, made when a `dist` asks.
+    struct GuardNode {
+        crv::Expr                when;
+        bool                     negated;
+        std::optional<crv::Expr> all;
+    };
     // Around the constraint being translated: the guards that read a random variable, and the
-    // innermost condition. Those guards around the whole body of a foreach are also nodes,
-    // which wrap each of its constraints.
+    // innermost condition. path_ has the nodes: those of the guards around the whole body of a
+    // foreach, which wrap each of its constraints, and then those inside the constraint.
     std::vector<Guard>     guards_;
     std::optional<size_t>  condition_;
-    std::vector<crv::Expr> outer_;
+    std::vector<GuardNode> path_;
     // The object of the block being translated: `this` names it, and its variables.
     const slang::ast::Symbol* this_ = nullptr;
     uint32_t                                                 variables_ = 0;
