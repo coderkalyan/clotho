@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 use smallvec::SmallVec;
 
 use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
+use crate::count;
 use crate::dist::{self, Pending, Stage, Weighing};
 use crate::linked::{self, Choice, Row, Table};
-use crate::model::{ConstraintId, Expr, Model};
+use crate::model::{ConstraintId, DistItem, Expr, Model};
 use crate::narrow::Narrowed;
 use crate::plan::Plan;
 use crate::plan::split::Split;
@@ -118,6 +119,12 @@ impl<C: Choose> Drawing<'_, C> {
             .collect();
         // A table over all of them where their random inputs take few values, and else
         // the inputs are drawn first, in the order in which they read each other.
+        if pending.first.is_none()
+            && pending.dists.len() > 1
+            && let Some(drawn) = self.alike(pending)
+        {
+            return drawn;
+        }
         if pending.dists.len() > 1 {
             let ids: SmallVec<[ConstraintId; 2]> = pending
                 .dists
@@ -379,6 +386,17 @@ impl<C: Choose> Drawing<'_, C> {
                 None => break table,
             }
         };
+        let at = self.row(&table);
+        // A table fitted again after a choice would give the choices other parts, so
+        // there is none: whatever stops this ends the call.
+        match self.component(&cells[rows[at].cell].1) {
+            Drawn::NoSolution => Drawn::OutOfWork,
+            drawn => drawn,
+        }
+    }
+
+    /// A row of a table, in proportion to its probabilities.
+    fn row(&mut self, table: &[f64]) -> usize {
         // Units of 2^-62 of the whole, at least one for what has a part.
         let total: f64 = table.iter().sum();
         let units = table
@@ -392,13 +410,179 @@ impl<C: Choose> Drawing<'_, C> {
             })
             .collect();
         let unit = self.choose.below_wide(end);
-        let at = ends.partition_point(|&end| end <= unit);
-        // A table fitted again after a choice would give the choices other parts, so
-        // there is none: whatever stops this ends the call.
-        match self.component(&cells[rows[at].cell].1) {
-            Drawn::NoSolution => Drawn::OutOfWork,
-            drawn => drawn,
+        ends.partition_point(|&end| end <= unit)
+    }
+
+    /// The draw with distributions that are alike, on variables that a constraint
+    /// treats alike, as `unique` and a bound on their sum do: how many of them have
+    /// each item, then which do, then the variables. So their number can be far
+    /// beyond what a table over their items takes. `None`: the distributions are not
+    /// of that kind.
+    fn alike(&mut self, pending: &Pending) -> Option<Drawn> {
+        let model = self.model;
+        let (narrowed, variables) = (&pending.narrowed, &pending.variables);
+        let first = &pending.dists[0];
+        // Each on a variable of its own, with the same items.
+        let mut exprs = Vec::with_capacity(pending.dists.len());
+        for weighing in &pending.dists {
+            let dist = model.dist(weighing.constraint).expect("a distribution");
+            let states = &self.scratch.states;
+            if dist
+                .guard
+                .is_some_and(|g| states[g.index()] != Value::Known(1))
+            {
+                return None;
+            }
+            let other = model.dist(first.constraint).expect("a distribution");
+            let same = |(a, b): (&DistItem, &DistItem)| match (a, b) {
+                (
+                    &DistItem::Matching { bounds, each, .. },
+                    &DistItem::Matching {
+                        bounds: theirs,
+                        each: per,
+                        ..
+                    },
+                ) => {
+                    let value = |e: Expr| states[e.index()];
+                    let ends = [bounds.0, bounds.1].map(value);
+                    each == per
+                        && ends == [theirs.0, theirs.1].map(value)
+                        && !ends.contains(&Value::Random)
+                }
+                (DistItem::Default { .. }, DistItem::Default { .. }) => true,
+                _ => false,
+            };
+            let weights = weighing.items.iter().map(|&(_, weight)| weight);
+            if dist.items.len() != other.items.len()
+                || !dist.items.iter().zip(&other.items).all(same)
+                || !weights.eq(first.items.iter().map(|&(_, weight)| weight))
+            {
+                return None;
+            }
+            exprs.push(dist.expr);
         }
+        let mut sorted = exprs.clone();
+        sorted.sort_unstable_by_key(|e| e.index());
+        if sorted != *variables {
+            return None;
+        }
+        // Constraints that treat them alike.
+        let (decided, groups) = narrowed.remaining(model, variables);
+        let [group] = &groups[..] else {
+            return None;
+        };
+        let values = |v: Expr| &narrowed.domain(v).values;
+        // A distribution's own constraint, that its variable is in an item, holds
+        // once the item is given.
+        let own = |e: &Expr| {
+            (model.constraints())
+                .any(|(id, root)| root == *e && pending.dists.iter().any(|w| w.constraint == id))
+        };
+        let mut rest = group.unsettled.iter().filter(|e| !own(e));
+        if !decided.is_empty()
+            || variables.iter().any(|&v| values(v) != values(variables[0]))
+            || !matches!((rest.next(), rest.next()),
+                (Some(&only), None) if count::symmetric(model, narrowed, group, only))
+        {
+            return None;
+        }
+        let items = first.items.len();
+        // Items that share values would have rows share solutions.
+        let holds = Domain::only(Width::BOOLEAN, Some(1));
+        for one in 0..items {
+            let Some(with) = self.fix(narrowed, first.items[one].0, &holds, false) else {
+                continue;
+            };
+            for &(matches, _) in &first.items[one + 1..] {
+                if self.fix(&with, matches, &holds, false).is_some() {
+                    return None;
+                }
+            }
+        }
+        // For each way of dividing the distributions among the items.
+        let count = u32::try_from(pending.dists.len()).ok()?;
+        let mut numbers: Vec<SmallVec<[u32; 4]>> = vec![SmallVec::new()];
+        for item in 0..items {
+            numbers = (numbers.iter())
+                .flat_map(|row| {
+                    let left = count - row.iter().sum::<u32>();
+                    let least = if item + 1 == items { left } else { 0 };
+                    (least..=left).map(move |here| {
+                        let mut row = row.clone();
+                        row.push(here);
+                        row
+                    })
+                })
+                .take(linked::ROWS + 1)
+                .collect();
+            if numbers.len() > linked::ROWS {
+                return None;
+            }
+        }
+        let mut rows = Vec::new();
+        let (mut solutions, mut ways) = (Vec::new(), Vec::new());
+        let mut left = linked::COUNTED;
+        for number in numbers {
+            let labels = (0..items).flat_map(|item| (0..number[item]).map(move |_| item));
+            let labels: Vec<usize> = labels.collect();
+            let Some(fixed) = self.give(pending, &labels) else {
+                continue;
+            };
+            let Some(found) = self.count(&fixed, variables, &mut left) else {
+                return Some(Drawn::OutOfWork);
+            };
+            if found == 0.0 {
+                continue;
+            }
+            // `count! / (number_0! number_1! ...)`.
+            let mut arrangements = 1.0;
+            let mut placed = 0.0;
+            for &here in &number {
+                for k in 1..=here {
+                    placed += 1.0;
+                    arrangements *= placed / f64::from(k);
+                }
+            }
+            rows.push(number);
+            solutions.push(found);
+            ways.push(arrangements);
+        }
+        if rows.is_empty() {
+            return Some(Drawn::NoSolution);
+        }
+        let weights: Vec<f64> = first.items.iter().map(|&(_, w)| w.value()).collect();
+        let Table::Fitted(table, _) = linked::fit_alike(&rows, &solutions, &ways, &weights) else {
+            return Some(Drawn::OutOfWork);
+        };
+        let row = &rows[self.row(&table)];
+        let mut labels: Vec<usize> = (0..items)
+            .flat_map(|item| (0..row[item]).map(move |_| item))
+            .collect();
+        // Which of them have each item: every arrangement is as likely.
+        for at in (1..labels.len()).rev() {
+            let other = self.choose.below(at as u128 + 1) as usize;
+            labels.swap(at, other);
+        }
+        let mut splitting = Budget::new(SPLIT_LIMIT);
+        let ready = self
+            .give(pending, &labels)
+            .and_then(|fixed| self.proved(&fixed, variables, &mut splitting));
+        Some(match ready.map(|ready| self.component(&ready)) {
+            // The row has solutions, and so does each arrangement of it.
+            Some(Drawn::NoSolution) | None => Drawn::OutOfWork,
+            Some(drawn) => drawn,
+        })
+    }
+
+    /// The component with the distributions of `pending` having the items that
+    /// `labels` lists, one each; `None` if that has no solution.
+    fn give(&mut self, pending: &Pending, labels: &[usize]) -> Option<Narrowed> {
+        let holds = Domain::only(Width::BOOLEAN, Some(1));
+        let mut narrowed = pending.narrowed.clone();
+        for (weighing, &item) in pending.dists.iter().zip(labels) {
+            narrowed = self.fix(&narrowed, weighing.items[item].0, &holds, false)?;
+        }
+        Some(narrowed)
     }
 
     /// The conditions, weights and bounds of `dists` that are random in `narrowed`
@@ -557,19 +741,8 @@ impl<C: Choose> Drawing<'_, C> {
         let (_, groups) = narrowed.remaining(self.model, variables);
         let mut total = 1.0;
         for group in &groups {
-            if group.unsettled.is_empty() {
-                for &variable in &group.variables {
-                    total *= narrowed.domain(variable).values.count() as f64;
-                }
-                continue;
-            }
-            let size = dist::combinations(narrowed, group, *left)?;
-            *left -= size;
             let buffer = &mut self.scratch.buffer;
-            let work = &mut Budget::new(u64::MAX);
-            let all = (size, u64::MAX);
-            let found = dist::solutions(self.model, narrowed, group, all, buffer, work);
-            total *= found as f64;
+            total *= count::group(self.model, narrowed, group, left, buffer)?;
         }
         Some(total)
     }

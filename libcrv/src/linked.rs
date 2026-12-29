@@ -264,6 +264,136 @@ pub(crate) fn fit(rows: &[Row], counts: Option<&[f64]>) -> Table {
     Table::NotFound
 }
 
+/// The most times the factors of [`fit_alike`] are all set again.
+const SWEEPS: u32 = 200;
+/// The halvings that find a factor, more than the bits of its mantissa.
+const HALVINGS: u32 = 100;
+
+/// The table of distributions that are alike, on variables that the constraints
+/// treat alike, so that only how many of them have each item matters. A row is such
+/// numbers, `numbers[row]` one per item, `solutions[row]` having those of all ways
+/// of giving the items to the distributions, of which there are `ways[row]`.
+/// `weights` are those of the items.
+///
+/// The probabilities are those of [`fit`]: each row's solutions times a factor for
+/// each distribution of an item, and every distribution has the items in the ratio
+/// of their weights. Where that is not possible with every row, all of them are
+/// released.
+pub(crate) fn fit_alike(
+    numbers: &[SmallVec<[u32; 4]>],
+    solutions: &[f64],
+    ways: &[f64],
+    weights: &[f64],
+) -> Table {
+    let rows = numbers.len();
+    let Some(first) = numbers.first() else {
+        return Table::NotFound;
+    };
+    let count: u32 = first.iter().sum();
+    // Items that no row gives a distribution have no part.
+    let present = |item: usize| numbers.iter().any(|row| row[item] > 0);
+    let total: f64 = (0..weights.len())
+        .filter(|&item| present(item))
+        .map(|item| weights[item])
+        .sum();
+    let items: Vec<(usize, f64)> = (0..weights.len())
+        .filter(|&item| present(item))
+        .map(|item| (item, weights[item] / total))
+        .collect();
+    // What says that each distribution has each item with its share.
+    let equations = items.iter().map(|&(item, share)| {
+        let each = numbers
+            .iter()
+            .map(|row| f64::from(row[item]) / f64::from(count) - share);
+        each.collect::<Vec<f64>>()
+    });
+    let cells: Vec<Vec<usize>> = (0..rows).map(|row| vec![row]).collect();
+    let met = Program::new(equations.collect(), &cells, rows).all_possible();
+    let product = |row: usize, factors: &[f64]| {
+        let mut product = 1.0;
+        for (&(item, _), &factor) in items.iter().zip(factors) {
+            for _ in 0..numbers[row][item] {
+                product *= factor;
+            }
+        }
+        product
+    };
+    match met {
+        Some(true) => {}
+        Some(false) => {
+            // The distributions choose their items independently by their weights.
+            let shares: Vec<f64> = items.iter().map(|&(_, share)| share).collect();
+            let table = (0..rows).map(|row| ways[row] * product(row, &shares));
+            return Table::Fitted(table.collect(), true);
+        }
+        None => return Table::NotFound,
+    }
+    let most = solutions.iter().zip(ways).map(|(&s, &w)| s * w);
+    let most = most.fold(0.0f64, f64::max);
+    if !most.is_finite() {
+        return Table::NotFound;
+    }
+    let weight: Vec<f64> = (0..rows)
+        .map(|row| solutions[row] * ways[row] / most)
+        .collect();
+    let mut factors = vec![1.0; items.len()];
+    // How often a distribution has the item at `at`.
+    let share_of = |factors: &[f64], at: usize| {
+        let (mut all, mut with) = (0.0, 0.0);
+        for (row, &weight) in weight.iter().enumerate() {
+            let mass = weight * product(row, factors);
+            all += mass;
+            with += mass * f64::from(numbers[row][items[at].0]);
+        }
+        with / (all * f64::from(count))
+    };
+    for _ in 0..SWEEPS {
+        let mut off: f64 = 0.0;
+        // The last item's factor stays 1.
+        for at in 0..items.len().saturating_sub(1) {
+            let share = items[at].1;
+            off = off.max((share_of(&factors, at) / share - 1.0).abs());
+            // The share grows with the factor.
+            let (mut low, mut high) = (factors[at], factors[at]);
+            let mut tried = factors.clone();
+            for _ in 0..1100 {
+                tried[at] = high;
+                if share_of(&tried, at) >= share {
+                    break;
+                }
+                high *= 2.0;
+            }
+            for _ in 0..1100 {
+                tried[at] = low;
+                if share_of(&tried, at) <= share {
+                    break;
+                }
+                low /= 2.0;
+            }
+            for _ in 0..HALVINGS {
+                tried[at] = (low + high) / 2.0;
+                if share_of(&tried, at) < share {
+                    low = tried[at];
+                } else {
+                    high = tried[at];
+                }
+            }
+            factors[at] = (low + high) / 2.0;
+        }
+        if off <= TOLERANCE {
+            let table = (0..rows).map(|row| weight[row] * product(row, &factors));
+            let table: Vec<f64> = table.collect();
+            let sum: f64 = table.iter().sum();
+            return if sum.is_finite() && sum > 0.0 {
+                Table::Fitted(table, false)
+            } else {
+                Table::NotFound
+            };
+        }
+    }
+    Table::NotFound
+}
+
 /// The distributions in some smallest set that cannot all be met with every cell
 /// possible. `None`: not decided.
 fn released(columns: usize, classes: &[Vec<Vec<Item>>], cells: &[Vec<usize>]) -> Option<Vec<bool>> {
