@@ -1132,8 +1132,6 @@ private:
         return ref;
     }
 
-    // Whether a rand value of the caller's can be made a variable of the model: else it is
-    // read as state, and the call checks that it is that.
     static const slang::ast::ValueSymbol& symbol_of(const RandRef& ref) {
         if (ref.prop != nullptr) {
             return *ref.prop;
@@ -1141,6 +1139,8 @@ private:
         return *ref.callers->formal;
     }
 
+    // Whether a rand value of the caller's can be made a variable of the model: else it is
+    // read as state, and the call checks that it is that.
     static bool linkable(const RandRef& ref) {
         const slang::ast::Type& leaf = *Lowerer::rand_shape(symbol_of(ref).getType()).leaf;
         return leaf.isIntegral() && leaf.getBitWidth() <= 64;
