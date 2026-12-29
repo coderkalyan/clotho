@@ -141,6 +141,7 @@ impl Selection<'_> {
             work: Budget::new(DRAW_LIMIT),
             scratch: self.scratch,
             solution: &mut self.solution,
+            guarded: Default::default(),
         };
         drawing.work.spend(ready.work);
         match drawing.component(&ready) {
