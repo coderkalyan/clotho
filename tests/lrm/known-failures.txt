@@ -239,7 +239,6 @@ bug "random_variables_and_randomize/rand_mode_handle_element" #564 `rand_mode` a
 bug "random_variables_and_randomize/rand_mode_handle_shared" #564 `rand_mode` acts on the object, not the handle
 bug "random_variables_and_randomize/rand_mode_handle_variable" #564 `rand_mode` acts on the object, not the handle
 bug "random_generation_and_stability/range_named_arguments" #383 legal code rejected
-bug "random_generation_and_stability/scope_local_qualifier" #383 legal code rejected
 bug "random_generation_and_stability/scope_select_illegal" #504 illegal code accepted
 bug "random_generation_and_stability/static_initializer" #571 no initialization RNG per instance
 bug "random_generation_and_stability/static_process_per_instance" #571 no initialization RNG per instance
