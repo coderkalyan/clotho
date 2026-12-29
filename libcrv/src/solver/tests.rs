@@ -1522,3 +1522,40 @@ fn products_by_even_constants_are_solved_at_every_width() {
         }
     }
 }
+
+/// `v * (3 << 32) == 5 * (3 << 32); v < 2^40` at 64 bits has 256 solutions: only the
+/// bits of `v` from 32 to 39 are free, and no other value of the lost ones is drawn.
+#[test]
+fn a_bound_of_the_operand_holds_for_the_drawn_bits() {
+    let word = width(64);
+    let mut m = ModelBuilder::new();
+    let v = m.variable(word).expr();
+    let factor = m.constant(word, 3 << 32);
+    let product = m.multiply(v, factor);
+    let value = m.constant(word, 15 << 32);
+    let equal = m.equal(product, value);
+    require(&mut m, equal);
+    let top = m.constant(word, 1 << 40);
+    let below = m.less(v, top);
+    require(&mut m, below);
+    let model = m.finish();
+    let values = [Value::Random];
+    let request = Request {
+        values: &values,
+        enabled: &[true, true],
+    };
+    let mut solver = One::new(model);
+    let mut random = seeded(1);
+    let draws = 100 * 256;
+    let mut counts: BTreeMap<Vec<u64>, u32> = BTreeMap::new();
+    for _ in 0..draws {
+        let drawn = solver
+            .solve(request, &mut random)
+            .expect("within the limit");
+        let drawn = drawn.expect("there are solutions");
+        assert_eq!((drawn[0] & 0xffff_ffff, drawn[0] >> 40), (5, 0));
+        *counts.entry(drawn.to_vec()).or_default() += 1;
+    }
+    assert_eq!(counts.len(), 256);
+    assert_even(&counts, draws, "a bounded operand");
+}

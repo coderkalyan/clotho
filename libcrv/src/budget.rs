@@ -90,4 +90,9 @@ impl Budget {
     pub(crate) fn stop(&self, size: u64) -> u64 {
         self.limit.min(self.used + 4 * size + 64)
     }
+
+    /// `stop`, of [`stop`](Self::stop), `units` later and still within the limit.
+    pub(crate) fn later(&self, stop: u64, units: u64) -> u64 {
+        self.limit.min(stop.saturating_add(units))
+    }
 }

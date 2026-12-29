@@ -561,6 +561,105 @@ fn scaled(m: &mut ModelBuilder, x: Expr, factor: u64, shift: u64) -> Expr {
     m.shift_left(product, shift)
 }
 
+/// `x0 < x1 < x2 < x3` with `x2 << 1 == x0 * x1`: computing `x2` would take it out
+/// of the chain, which leaves `U` larger than drawing all of it.
+#[test]
+fn drawn_bits_do_not_take_a_variable_out_of_a_chain_that_is_cheaper() {
+    let chain = check_computed(3, 4, |m, x| {
+        let one = number(m, x[0], 1);
+        let shifted = m.shift_left(x[2], one);
+        let product = m.multiply(x[0], x[1]);
+        let mut constraints: Vec<Expr> = x.windows(2).map(|p| m.less(p[0], p[1])).collect();
+        constraints.push(m.equal(shifted, product));
+        constraints
+    });
+    assert_eq!(chain, (0, 70));
+}
+
+/// At 32 and 64 bits, where the solutions cannot be listed: `x == (v * f) << s` with
+/// `x < 4 * 2^lost` has `4 * 2^lost` solutions. Every try gives another one.
+#[test]
+fn wide_products_give_each_solution_once() {
+    for bits in [32, 64] {
+        let width = Width::new(bits).unwrap();
+        for (factor, shift) in [(12, 0), (3, 5), (6, 2), (width.max_value() - 7, 0)] {
+            let lost = u64::trailing_zeros(factor) + shift;
+            let mut m = ModelBuilder::new();
+            let [v, x] = [(); 2].map(|()| m.variable(width).expr());
+            let factor = number(&mut m, v, factor);
+            let product = m.multiply(v, factor);
+            let shift = number(&mut m, v, shift.into());
+            let product = m.shift_left(product, shift);
+            let equal = m.equal(product, x);
+            require(&mut m, equal);
+            let bound = number(&mut m, x, 4 << lost);
+            let below = m.less(x, bound);
+            require(&mut m, below);
+            let model = m.finish();
+            let values = vec![Value::Random; 2];
+            let request = Request {
+                values: &values,
+                enabled: &[true, true],
+            };
+            let narrowed = narrow(&model, request).expect("there are solutions");
+            let [group] = &narrowed.groups(&model)[..] else {
+                panic!("one group");
+            };
+            let plan = Plan::new(&model, &narrowed, group).expect("values to draw");
+            let mut buffer = vec![None; model.nodes().len()];
+            let tree = walk(|decisions| {
+                plan.attempt(&model, &mut buffer, decisions)
+                    .then(|| plan.values(&buffer).collect::<Vec<_>>())
+            })
+            .expect("a small tree");
+            let solutions: Vec<Vec<u64>> = tree.results.keys().cloned().collect();
+            assert!(solutions.iter().all(|values| model.accepts(values)));
+            assert_eq!(solutions.len(), 4 << lost, "{bits} bits, {lost} lost");
+            let bound = plan.bound().expect("a small group");
+            assert_eq!(check_tree(&tree, &solutions, bound), Ok(()));
+        }
+    }
+}
+
+/// The extension above, which only drawn bits compute, beside `w == v << 1; v < 6`,
+/// where they cost more than computing `w`. Both are in one group, so the plan
+/// without drawn bits cannot help with the second alone.
+#[test]
+fn a_variable_is_computed_with_drawn_bits_only_where_that_lowers_u() {
+    let both = check_computed(3, 5, |m, x| {
+        let wide = Width::new(6).unwrap();
+        let [a, b, c] = [x[0], x[1], x[2]].map(|x| m.sign_extend(x, wide));
+        let value = scaled(m, c, 2, 0);
+        let product = m.multiply(a, b);
+        let twice = scaled(m, x[4], 1, 1);
+        let six = number(m, x[4], 6);
+        let one = number(m, x[0], 1);
+        let link = m.add(x[0], x[4]);
+        vec![
+            m.equal(product, value),
+            m.equal(x[3], twice),
+            m.less(x[4], six),
+            m.not_equal(link, one),
+        ]
+    });
+    // `x` and `y`, the lost bit of `z`, and `v`.
+    assert_eq!(both, (2, 8 * 8 * 2 * 6));
+}
+
+/// The bits that a path loses are drawn from those that the operand has: `v` of
+/// `v * (3 << 8) == 5 * (3 << 8); v < 2^12` is 5 and four drawn bits.
+#[test]
+fn lost_bits_are_drawn_within_the_bound_of_the_operand() {
+    let bounded = check_computed(16, 1, |m, x| {
+        let factor = number(m, x[0], 3 << 8);
+        let product = m.multiply(x[0], factor);
+        let value = number(m, x[0], 5 * (3 << 8));
+        let top = number(m, x[0], 1 << 12);
+        vec![m.equal(product, value), m.less(x[0], top)]
+    });
+    assert_eq!(bounded, (1, 16));
+}
+
 /// A product by `odd * 2^k` and a shift by `k` lose the top `k` bits of the operand,
 /// which a try draws. `U` is the number of solutions in each case.
 #[test]
@@ -595,12 +694,11 @@ fn a_variable_behind_an_even_factor_is_computed_up_to_its_top_bits() {
         vec![m.equal(x[1], sum), m.less(x[1], eight)]
     });
     assert_eq!(added, (1, 2 * 4));
-    // `x * y == sext(z) * 2`: of the two values that the lost bit gives, only one is
-    // an extension.
+    // `x * y == sext(z) * 2` with `x` and `y` extended too: `sext(z)` has both signs,
+    // so the lost bit has two values, and only one of them is an extension.
     let extended = check_computed(3, 3, |m, x| {
         let wide = Width::new(6).unwrap();
-        let [a, b] = [x[0], x[1]].map(|x| m.zero_extend(x, wide));
-        let c = m.sign_extend(x[2], wide);
+        let [a, b, c] = [x[0], x[1], x[2]].map(|x| m.sign_extend(x, wide));
         let value = scaled(m, c, 2, 0);
         let product = m.multiply(a, b);
         vec![m.equal(product, value)]
@@ -2194,7 +2292,8 @@ fn chains_never_make_u_larger() {
         assert_eq!(groups.len(), turned_groups.len(), "{}", ordering.name);
         for (group, turned_group) in groups.iter().zip(&turned_groups) {
             let with = Plan::new(&model, &narrowed, group).expect("values to draw");
-            let without = Plan::with(&model, &narrowed, group, false).expect("values to draw");
+            let without =
+                Plan::with(&model, &narrowed, group, false, true).expect("values to draw");
             assert!(
                 !smaller(without.weight(), with.weight()),
                 "{}: {:?} with chains, {:?} without",

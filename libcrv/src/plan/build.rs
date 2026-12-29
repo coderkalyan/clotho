@@ -313,11 +313,13 @@ impl<'a> Builder<'a> {
     }
 
     /// The computation of each item that is computed, and whether the `paths` can
-    /// have changed which those are.
+    /// have changed which those are. Without `lossy`, no computation has a choice of
+    /// lost bits.
     pub(super) fn computations(
         &mut self,
         uniques: &[Vec<usize>],
         paths: &[Path],
+        lossy: bool,
     ) -> (Vec<Option<Computation>>, bool) {
         // Whether each item is in a `unique`, and whether it is in a path: it is then
         // in a chain unless it is computed, so that among equals others are computed
@@ -354,23 +356,23 @@ impl<'a> Builder<'a> {
                 *lengths |= 1 << length(count_of(parts));
             }
         }
-        // A path that loses bits takes a variable's draw for a draw of those, which
-        // the lengths above do not tell.
-        let lossy = Cell::new(false);
-        let rank = |at: usize, lost: u32| {
+        // A path with draws takes a variable's draw for those, which the lengths
+        // above do not tell.
+        let drawn = Cell::new(false);
+        let rank = |at: usize, draws: u128| {
             let count = self.choices[at].as_ref().map_or(0, count_of);
-            let gain = count.checked_shr(lost).unwrap_or(0);
-            lossy.set(lossy.get() || lost > 0);
+            let gain = count / draws;
+            drawn.set(drawn.get() || lossy && draws > 1);
             let (distinct, ordered) = marks[at];
             let rank = (
                 Reverse(length(gain)),
                 ordered,
                 Reverse(gain),
                 distinct,
-                lost,
+                draws,
             );
-            // With as many lost bits as the variable has values, drawing it is better.
-            (!self.claimed[at] && (lost == 0 || gain > 1)).then_some(rank)
+            // With as many draws as the variable has values, drawing it is better.
+            (!self.claimed[at] && (draws == 1 || lossy && gain > 1)).then_some(rank)
         };
         let computations = computed::choose(
             self.model,
@@ -380,7 +382,7 @@ impl<'a> Builder<'a> {
             rank,
             &mut self.needs,
         );
-        let reordered = inside & outside != 0 || lossy.get() && !paths.is_empty();
+        let reordered = inside & outside != 0 || drawn.get() && !paths.is_empty();
         (computations, reordered)
     }
 
@@ -640,7 +642,7 @@ impl<'a> Builder<'a> {
                         Step::Compute {
                             variable: expr,
                             parts: parts.expect("a variable"),
-                            computation,
+                            computation: Box::new(computation),
                         }
                     }
                     (_, None) => {

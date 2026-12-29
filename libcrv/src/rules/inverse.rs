@@ -6,11 +6,14 @@
 //! have, no two values of that operand give the same result. Where the operand is
 //! looked for, it can then be computed instead of chosen.
 //!
-//! A product by `odd * 2^k` is a product by `odd` and a left shift by `k`, and both it
-//! and a left shift by `k` lose the top `k` bits of what is shifted. They count as
-//! invertible up to those [bits](lost_bits), which are then chosen.
+//! A product by `odd * 2^k` is a product by `odd` and a left shift by `k`, and the
+//! result of it, or of a left shift by `k`, says nothing of the top `k` bits of the
+//! operand. They count as invertible up to those bits, which are then
+//! [chosen](lost_values).
 
+use super::bits::high_bits;
 use crate::model::{BinaryOperator, Expr, Node, UnaryOperator};
+use crate::set::Set;
 use crate::width::Width;
 
 /// Whether `node` is invertible in the operand at `position`, in the order of
@@ -90,7 +93,7 @@ fn odd_and_shift(
 /// The number of top bits of the operand at `position` that the result of `node` and
 /// its other operands say nothing of, for a position in which it
 /// [is invertible](is_invertible).
-pub(crate) fn lost_bits(
+pub(super) fn lost_bits(
     node: &Node,
     position: usize,
     operand: impl Fn(Expr) -> (Width, Option<u64>),
@@ -98,12 +101,24 @@ pub(crate) fn lost_bits(
     odd_and_shift(node, position, operand).map_or(0, |(_, shift)| shift)
 }
 
+/// What the [`lost_bits`] of the operand at `position` can be if it takes only
+/// `values`: their top bits. `None` if the result of `node` loses none.
+pub(crate) fn lost_values(
+    node: &Node,
+    position: usize,
+    operand: impl Fn(Expr) -> (Width, Option<u64>),
+    values: &Set,
+) -> Option<Set> {
+    let lost = Width::new(lost_bits(node, position, operand))?;
+    Some(high_bits(values, lost))
+}
+
 /// The value of the operand at `position` with which `node` is `result`, for a
 /// position in which it [is invertible](is_invertible). `operand` gives the width and
-/// value of the other operands; `None` if one of them is undefined. `lost` has the
-/// [`lost_bits`]: each of its values gives another of the operand's.
+/// value of the other operands; `None` if one of them is undefined. `top` is the
+/// [`lost_bits`] of the operand, 0 if none are lost.
 ///
-/// If some value of the operand gives `result`, this returns one for every `lost`.
+/// If some value of the operand gives `result`, this returns the one with `top`.
 /// Otherwise it returns some value of the operand's width, so the caller has to check
 /// the outcome.
 pub(crate) fn inverse(
@@ -111,7 +126,7 @@ pub(crate) fn inverse(
     position: usize,
     result: u64,
     operand: impl Fn(Expr) -> (Width, Option<u64>),
-    lost: u64,
+    top: u64,
 ) -> Option<u64> {
     use BinaryOperator::*;
     let followed = node.operands().nth(position).expect("an operand");
@@ -138,13 +153,14 @@ pub(crate) fn inverse(
                 Equal => other ^ result ^ 1,
                 Multiply | ShiftLeft => {
                     let (odd, shift) = odd_and_shift(node, position, &operand)?;
-                    // The bits that the shift dropped go back on top, then the odd
-                    // factor comes off.
-                    let top = match shift {
-                        0 => 0,
-                        _ => lost << (width.bits() - shift),
-                    };
-                    (result >> shift | top).wrapping_mul(odd_inverse(odd))
+                    let found = (result >> shift).wrapping_mul(odd_inverse(odd));
+                    match shift {
+                        0 => found,
+                        _ => {
+                            let below = width.bits() - shift;
+                            found & (u64::MAX >> (64 - below)) | top << below
+                        }
+                    }
                 }
                 // The high part is above the low one, which is `right`.
                 Concat if position == 0 => result >> other_width.bits(),

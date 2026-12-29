@@ -1071,12 +1071,13 @@ fn inverses_at_width_64() {
         let operand = |expr: Expr| (width, Some([x, factor, z][expr.index()]));
         let result = x.wrapping_mul(factor);
         assert_eq!(inverse(model.node(product), 0, result, operand, 0), Some(x));
-        // By `factor * 8`, the three top bits of the operand times `factor` are lost.
+        // By `factor * 8`, the three top bits of the operand are lost.
         let even = |expr: Expr| (width, Some([x, factor << 3, z][expr.index()]));
         let result = x.wrapping_mul(factor << 3);
-        // The product by 8 keeps the low bits of `factor` alone.
-        let top = x.wrapping_mul((factor << 3) >> 3) >> 61;
-        assert_eq!(inverse(model.node(product), 0, result, even, top), Some(x));
+        assert_eq!(
+            inverse(model.node(product), 0, result, even, x >> 61),
+            Some(x)
+        );
         let result = x.wrapping_add(factor).wrapping_add(z);
         for (position, expected) in [x, factor, z].into_iter().enumerate() {
             let found = inverse(model.node(sum), position, result, operand, 0);

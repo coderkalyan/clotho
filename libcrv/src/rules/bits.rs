@@ -176,7 +176,7 @@ pub(super) fn low_bits_backward(result: &Set, operand: &mut Set) {
 }
 
 /// The high `width` bits of the members.
-fn high_bits(set: &Set, width: Width) -> Set {
+pub(super) fn high_bits(set: &Set, width: Width) -> Set {
     let dropped = set.width().bits() - width.bits();
     // A shift to the right keeps the order of values, so a range maps into the shifted range.
     let ranges = set.ranges().iter().map(|range| Range {
