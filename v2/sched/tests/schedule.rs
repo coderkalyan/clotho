@@ -540,12 +540,12 @@ fn what_a_run_may_do_and_does_not_is_not_claimed() {
     assert_eq!((run.result, run.time), (Ok(End::Quiescent), 2));
 }
 
-/// An event that toggles e and schedules itself again in its region, three
-/// times in all, and `initial begin @(e); #1 $display("p"); end`. 4.7 leaves
-/// open whether p waits before the last toggle: it displays at 1 (9.4.2,
-/// 9.4.1), or never.
+/// An event that at 1 toggles e and schedules itself again in its region, three
+/// times in all, and `initial begin @(e); #1 $display("p"); end`. 9.4.2: the
+/// first toggle ends the wait, and the others find p past it. 9.4.1: p
+/// displays once, at 2.
 #[test]
-fn a_loop_wakes_what_waited_before_it_settled() {
+fn a_loop_wakes_once_what_waits_once() {
     for loop_first in [false, true] {
         let mut tb = Tb::default();
         let e = tb.event();
@@ -557,7 +557,7 @@ fn a_loop_wakes_what_waited_before_it_settled() {
         tb.def(l, &[Act::Toggle(e), Act::Again(l, 0, 3)], Exit::End, &[]);
         tb.def(
             s0,
-            &[Act::Sched(l, 0, Region::Active, None)],
+            &[Act::Sched(l, 1, Region::Active, None)],
             Exit::End,
             &[],
         );
@@ -570,12 +570,8 @@ fn a_loop_wakes_what_waited_before_it_settled() {
         );
         tb.def(p2, &[Act::Log("p")], Exit::End, &[]);
         let run = replayed(&tb, &explore(&tb, &WIDE));
-        match run.compute.log[..] {
-            [] => assert_eq!(run.time, 0),
-            [p] => assert_eq!((p, run.time), (("p", 1), 1)),
-            _ => panic!("{:?}", run.compute.log),
-        }
-        assert_eq!(run.result, Ok(End::Quiescent));
+        assert_eq!(run.compute.log, [("p", 2)]);
+        assert_eq!((run.result, run.time), (Ok(End::Quiescent), 2));
     }
 }
 
@@ -1367,39 +1363,42 @@ fn instances_of_one_cell_that_stop_each_other_fork_soundly() {
 /// not sure.
 #[test]
 fn a_fork_after_a_loop_that_stops_the_forker_is_not_sure() {
-    let mut tb = Tb::default();
-    let (req, ack) = (tb.event(), tb.event());
-    let [c0, c1] = tb.template();
-    let [p0, p1] = tb.process();
-    let [y0, y1] = tb.process();
-    let [x0, x1] = tb.process();
-    let [k0, k1] = tb.process();
-    let p = tb.design.nodes[p0.0 as usize].process.expect("a process");
-    let on_req = tb.control(req, EdgeSet::ANY, x1);
-    let on_ack = tb.control(ack, EdgeSet::ANY, y1);
-    let after = |n, delay| [Act::Sched(n, delay, Region::Active, None)];
-    tb.def(x0, &[], Exit::Wait(on_req), &[]);
-    tb.def(x1, &[Act::Store(ack, 1)], Exit::Wait(on_req), &[]);
-    tb.def(y0, &[], Exit::Wait(on_ack), &[]);
-    tb.def(
-        y1,
-        &[Act::Kill(p), Act::Store(req, 1)],
-        Exit::Wait(on_ack),
-        &[],
-    );
-    tb.def(k0, &after(k1, 1), Exit::Yield, &[]);
-    tb.def(k1, &[Act::Store(req, 1)], Exit::End, &[]);
-    tb.def(p0, &after(p1, 1), Exit::Yield, &[]);
-    tb.def(p1, &[Act::Spawn(c0)], Exit::End, &[]);
-    tb.def(c0, &after(c1, 5), Exit::Yield, &[]);
-    tb.def(c1, &[Act::Log("c")], Exit::End, &[]);
-    let run = replayed(&tb, &explore(&tb, &WIDE));
-    match run.compute.log[..] {
-        [] => assert_eq!(run.time, 1),
-        [c] => assert_eq!((c, run.time), (("c", 6), 6)),
-        _ => panic!("{:?}", run.compute.log),
+    for forker_first in [true, false] {
+        let mut tb = Tb::default();
+        let (req, ack) = (tb.event(), tb.event());
+        let [c0, c1] = tb.template();
+        let first = forker_first.then(|| tb.process());
+        let [y0, y1] = tb.process();
+        let [x0, x1] = tb.process();
+        let [p0, p1] = first.unwrap_or_else(|| tb.process());
+        let [k0, k1] = tb.process();
+        let p = tb.design.nodes[p0.0 as usize].process.expect("a process");
+        let on_req = tb.control(req, EdgeSet::ANY, x1);
+        let on_ack = tb.control(ack, EdgeSet::ANY, y1);
+        let after = |n, delay| [Act::Sched(n, delay, Region::Active, None)];
+        tb.def(x0, &[], Exit::Wait(on_req), &[]);
+        tb.def(x1, &[Act::Store(ack, 1)], Exit::Wait(on_req), &[]);
+        tb.def(y0, &[], Exit::Wait(on_ack), &[]);
+        tb.def(
+            y1,
+            &[Act::Kill(p), Act::Store(req, 1)],
+            Exit::Wait(on_ack),
+            &[],
+        );
+        tb.def(k0, &after(k1, 1), Exit::Yield, &[]);
+        tb.def(k1, &[Act::Store(req, 1)], Exit::End, &[]);
+        tb.def(p0, &after(p1, 1), Exit::Yield, &[]);
+        tb.def(p1, &[Act::Spawn(c0)], Exit::End, &[]);
+        tb.def(c0, &after(c1, 5), Exit::Yield, &[]);
+        tb.def(c1, &[Act::Log("c")], Exit::End, &[]);
+        let run = replayed(&tb, &explore(&tb, &WIDE));
+        match run.compute.log[..] {
+            [] => assert_eq!(run.time, 1),
+            [c] => assert_eq!((c, run.time), (("c", 6), 6)),
+            _ => panic!("{:?}", run.compute.log),
+        }
+        assert_eq!(run.result, Ok(End::Quiescent));
     }
-    assert_eq!(run.result, Ok(End::Quiescent));
 }
 
 /// `initial #1 repeat (2) fork begin e = ~e; @(e) disable y; end join_none`

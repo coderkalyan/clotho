@@ -139,7 +139,8 @@ pub struct State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
     /// Not known: it depends on values, such as whether a run reached the site
-    /// that scheduled it, or exploration merged states that differ in it
+    /// that scheduled it, or on which of several waits in a row a process is
+    /// at, or exploration merged states that differ in it
     /// ([`crate::Settings::cap`]).
     Maybe,
     /// Always: at least one.

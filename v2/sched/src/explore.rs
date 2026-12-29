@@ -60,7 +60,8 @@ use crate::walk::{self, Start};
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     /// States per graph, at least 1. A design whose every graph stays below
-    /// it is explored exactly. Otherwise its longest constant delays start a
+    /// it is explored exactly, but that one state stands for a process at any
+    /// of the waits in a row that one event ends. Otherwise its longest constant delays start a
     /// timeline of their own, as a `Dynamic` delay may: one more at a time,
     /// while the longest left spans the cap or more steps of the grain of
     /// those left (their greatest common divisor), and the first set that

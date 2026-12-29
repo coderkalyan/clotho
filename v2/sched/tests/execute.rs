@@ -222,7 +222,7 @@ fn nonblocking_updates_merge_across_timelines_in_creation_order() {
 }
 
 /// A node that schedules itself with zero delay runs again in the same Active
-/// pass (4.4.2.2) until it stops.
+/// pass until it stops: 4.5 runs a region until it is empty.
 #[test]
 fn a_loop_runs_until_it_settles() {
     let mut tb = Tb {
