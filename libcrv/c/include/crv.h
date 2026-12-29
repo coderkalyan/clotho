@@ -38,11 +38,6 @@ enum crv_status
    * only be freed; crv_solver_error says what happened.
    */
   CRV_STATUS_INTERNAL_ERROR,
-  /**
-   * The call needs distributions that this version does not draw: ones that read
-   * each other; see crv_builder_dist.
-   */
-  CRV_STATUS_UNSUPPORTED,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -466,6 +461,20 @@ struct crv_part {
 };
 
 /**
+ * A constraint of a part of a call.
+ */
+struct crv_constraint_ref {
+  /**
+   * The number of the part, from 0.
+   */
+  uint32_t part;
+  /**
+   * The number of the constraint in that part's model.
+   */
+  uint32_t constraint;
+};
+
+/**
  * The result of crv_solver_solve.
  */
 struct crv_result {
@@ -474,11 +483,13 @@ struct crv_result {
    */
   crv_status status;
   /**
-   * The number of the part with the invalid constraint, for that status.
+   * The number of the part with the invalid constraint for that status, and for
+   * LimitReached that of the distribution whose draw ran out of work, or
+   * UINT32_MAX if none did.
    */
   uint32_t part;
   /**
-   * The number of the invalid constraint in that part's model, for that status.
+   * The number of that constraint in the part's model, or UINT32_MAX.
    */
   uint32_t constraint;
   /**
@@ -492,6 +503,17 @@ struct crv_result {
    * The number of elements of `values`.
    */
   size_t value_count;
+  /**
+   * If solved, the soft constraints that the call left out (18.5.13), by part and
+   * number: those that cannot be kept, that are false on known values, and that a
+   * `disable soft` covers, under a random condition where the values have it 1.
+   * Valid until the next call on the solver; null if there are none.
+   */
+  const struct crv_constraint_ref *left_out;
+  /**
+   * The number of elements of `left_out`.
+   */
+  size_t left_out_count;
 };
 
 #ifdef __cplusplus
@@ -853,7 +875,8 @@ bool crv_solver_reach(struct crv_solver *solver,
 
 /**
  * Draws values that satisfy the enabled constraints of all parts together, all
- * solutions equally likely. The parts and their arrays are read before the first call
+ * solutions equally likely but for what a
+ * `dist` weighs. The parts and their arrays are read before the first call
  * of `next_random`, which returns 64 uniform random bits. It must not unwind or use
  * the solver.
  *

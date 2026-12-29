@@ -55,7 +55,7 @@ fn random_problems_give_solutions_of_the_reference() {
                         "{values:?} is no solution\n{description}"
                     );
                 }
-                (Err(SolveError::LimitReached), Answer::Solutions(solutions))
+                (Err(SolveError::LimitReached { .. }), Answer::Solutions(solutions))
                     if solutions.is_empty() =>
                 {
                     // Another seed would only spend the limit again.
@@ -233,7 +233,7 @@ fn assert_classes(
         for _ in 0..calls {
             let drawn = match solver.solve(request, &mut random) {
                 Ok(drawn) => drawn.expect("there are solutions"),
-                Err(SolveError::LimitReached) => continue,
+                Err(SolveError::LimitReached { .. }) => continue,
                 Err(error) => panic!("{name}: {error}"),
             };
             assert!(model.accepts(drawn), "{name}: {drawn:?}");
@@ -509,7 +509,7 @@ fn problems_without_a_solution_give_none() {
         };
         let result = solve(&mut One::new(model), request, 1);
         assert!(
-            matches!(result, Ok(None) | Err(SolveError::LimitReached)),
+            matches!(result, Ok(None) | Err(SolveError::LimitReached { .. })),
             "{result:?}"
         );
     }
@@ -822,7 +822,7 @@ fn problem_beyond_plain_draws_reaches_the_limit() {
     };
     let result = solve(&mut solver, request, 1);
     match result {
-        Err(SolveError::LimitReached) => {}
+        Err(SolveError::LimitReached { .. }) => {}
         Ok(Some(values)) => assert_eq!(values[0].wrapping_mul(values[1]), number),
         other => panic!("{other:?}"),
     }

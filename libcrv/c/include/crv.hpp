@@ -66,7 +66,6 @@ enum class Status : std::uint32_t {
   InvalidConstraint = CRV_STATUS_INVALID_CONSTRAINT,
   LimitReached = CRV_STATUS_LIMIT_REACHED,
   InternalError = CRV_STATUS_INTERNAL_ERROR,
-  Unsupported = CRV_STATUS_UNSUPPORTED,
 };
 
 // A model that a Solver has been given.
@@ -89,15 +88,23 @@ inline Part part(ModelId model, std::span<const Value> values,
           enabled.size(), links.data(),   links.size()};
 }
 
+// A constraint of a part of a call.
+using ConstraintRef = crv_constraint_ref;
+
 struct SolveResult {
   Status status;
-  // The part with the invalid constraint, for that status.
+  // The part with the invalid constraint for InvalidConstraint, and for
+  // LimitReached that of the distribution whose draw ran out of work, or
+  // UINT32_MAX if none did.
   std::uint32_t part;
-  // The invalid constraint of that part, for that status.
+  // That constraint of the part, its index UINT32_MAX if none did.
   ConstraintId constraint;
   // If solved, one value per variable of each part, those of the first part first,
   // valid until the next call on the solver.
   std::span<const std::uint64_t> values;
+  // If solved, the soft constraints that the call left out (18.5.13), by part and number;
+  // valid until the next call on the solver.
+  std::span<const ConstraintRef> left_out;
 };
 
 // The bytes of a model, or why the builder cannot be used.
@@ -124,8 +131,6 @@ inline Status status(crv_status status) {
     return Status::InvalidConstraint;
   case CRV_STATUS_LIMIT_REACHED:
     return Status::LimitReached;
-  case CRV_STATUS_UNSUPPORTED:
-    return Status::Unsupported;
   case CRV_STATUS_INTERNAL_ERROR:
     break;
   }
@@ -310,7 +315,11 @@ public:
     if (result.values != nullptr) {
       solution = {result.values, result.value_count};
     }
-    return {detail::status(result.status), result.part, {result.constraint}, solution};
+    std::span<const ConstraintRef> left_out;
+    if (result.left_out != nullptr) {
+      left_out = {result.left_out, result.left_out_count};
+    }
+    return {detail::status(result.status), result.part, {result.constraint}, solution, left_out};
   }
 
   // Calls `visit(block, variable)` for each variable that a constraint of an enabled block of

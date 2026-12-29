@@ -85,9 +85,16 @@ pub enum CrvStatus {
     /// The arguments do not fit the model, or the library failed. The solver can then
     /// only be freed; crv_solver_error says what happened.
     InternalError,
-    /// The call needs distributions that this version does not draw: ones that read
-    /// each other; see crv_builder_dist.
-    Unsupported,
+}
+
+/// A constraint of a part of a call.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CrvConstraintRef {
+    /// The number of the part, from 0.
+    pub part: u32,
+    /// The number of the constraint in that part's model.
+    pub constraint: u32,
 }
 
 /// The result of crv_solver_solve.
@@ -95,9 +102,11 @@ pub enum CrvStatus {
 pub struct CrvResult {
     /// How the call ended.
     pub status: CrvStatus,
-    /// The number of the part with the invalid constraint, for that status.
+    /// The number of the part with the invalid constraint for that status, and for
+    /// LimitReached that of the distribution whose draw ran out of work, or
+    /// UINT32_MAX if none did.
     pub part: u32,
-    /// The number of the invalid constraint in that part's model, for that status.
+    /// The number of that constraint in the part's model, or UINT32_MAX.
     pub constraint: u32,
     /// If solved, one value per variable of each part: those of the first part in the
     /// order they were made, then those of the second, and so on. A linked variable
@@ -106,6 +115,13 @@ pub struct CrvResult {
     pub values: *const u64,
     /// The number of elements of `values`.
     pub value_count: usize,
+    /// If solved, the soft constraints that the call left out (18.5.13), by part and
+    /// number: those that cannot be kept, that are false on known values, and that a
+    /// `disable soft` covers, under a random condition where the values have it 1.
+    /// Valid until the next call on the solver; null if there are none.
+    pub left_out: *const CrvConstraintRef,
+    /// The number of elements of `left_out`.
+    pub left_out_count: usize,
 }
 
 impl CrvResult {
@@ -117,6 +133,8 @@ impl CrvResult {
             constraint: 0,
             values: ptr::null(),
             value_count: 0,
+            left_out: ptr::null(),
+            left_out_count: 0,
         }
     }
 }
@@ -131,6 +149,8 @@ pub struct CrvSolver {
     links: Vec<Link>,
     /// The model and the number of values, flags and links of each part.
     shapes: Vec<Shape>,
+    /// What [`CrvResult::left_out`] points to.
+    left_out: Vec<CrvConstraintRef>,
     /// The message of a panic, after which the solver is not used.
     panic: Option<CString>,
 }
@@ -158,6 +178,7 @@ pub extern "C" fn crv_solver_new() -> *mut CrvSolver {
         enabled: Vec::new(),
         links: Vec::new(),
         shapes: Vec::new(),
+        left_out: Vec::new(),
         panic: None,
     })
 }
@@ -282,7 +303,8 @@ fn value_of(value: &CrvValue) -> Value {
 }
 
 /// Draws values that satisfy the enabled constraints of all parts together, all
-/// solutions equally likely. The parts and their arrays are read before the first call
+/// solutions equally likely but for what a
+/// `dist` weighs. The parts and their arrays are read before the first call
 /// of `next_random`, which returns 64 uniform random bits. It must not unwind or use
 /// the solver.
 ///
@@ -360,7 +382,20 @@ impl CrvSolver {
             &self.enabled,
             &self.links,
         );
-        CrvResult::from(self.solver.solve(&parts, random))
+        let mut result = CrvResult::from(self.solver.solve(&parts, random));
+        self.left_out.clear();
+        // As the part and constraint of an error are, these fit.
+        let left_out = self.solver.left_out().iter();
+        self.left_out
+            .extend(left_out.map(|&(part, constraint)| CrvConstraintRef {
+                part: part as u32,
+                constraint: constraint.index() as u32,
+            }));
+        if !self.left_out.is_empty() {
+            result.left_out = self.left_out.as_ptr();
+            result.left_out_count = self.left_out.len();
+        }
+        result
     }
 }
 
@@ -408,12 +443,17 @@ impl From<Result<Option<&[u64]>, SolveError>> for CrvResult {
                 constraint: constraint.index() as u32,
                 ..CrvResult::of(CrvStatus::InvalidConstraint)
             },
-            Err(SolveError::LimitReached) => CrvResult::of(CrvStatus::LimitReached),
-            Err(SolveError::Unsupported { part, constraint }) => CrvResult {
-                part: part as u32,
-                constraint: constraint.index() as u32,
-                ..CrvResult::of(CrvStatus::Unsupported)
-            },
+            Err(SolveError::LimitReached { dist }) => {
+                // As above, both fit.
+                let (part, constraint) = dist.map_or((u32::MAX, u32::MAX), |(part, constraint)| {
+                    (part as u32, constraint.index() as u32)
+                });
+                CrvResult {
+                    part,
+                    constraint,
+                    ..CrvResult::of(CrvStatus::LimitReached)
+                }
+            }
         }
     }
 }

@@ -222,7 +222,7 @@ struct Own {
 pub(crate) struct Component {
     /// The expressions of the constraints and variables, ascending, the operands of
     /// each among them.
-    within: Vec<Expr>,
+    pub(crate) within: Vec<Expr>,
     /// The enabled constraints, in the order they were made.
     constraints: Vec<(ConstraintId, Expr)>,
     /// [`Model::declared`] of the random variables.
@@ -251,6 +251,8 @@ pub(crate) struct Ready {
     /// The distributions of the component, each on variables of its own, which the
     /// values and groups leave out.
     pub(crate) dists: Vec<Pending>,
+    /// The soft constraints of the component that the call leaves out.
+    pub(crate) left_out: Vec<ConstraintId>,
 }
 
 /// How a group is drawn.
@@ -326,13 +328,14 @@ impl Ready {
             })
             .map(|&(_, expr)| expr)
             .collect();
-        let mut staged = Vec::with_capacity(clusters.len());
-        for (ids, own) in clusters {
-            match dist::stages(model, &ids, &hard, states) {
-                Ok(stages) => staged.push((ids, own, stages)),
-                Err(constraint) => return Prepared::Failed(Unsettled::Unsupported(constraint)),
-            }
-        }
+        let staged: Vec<_> = (clusters.into_iter())
+            .map(|(ids, own)| {
+                // Distributions that read each other have no order to draw them
+                // in, only a table.
+                let stages = dist::stages(model, &ids, &hard, states).unwrap_or_default();
+                (ids, own, stages)
+            })
+            .collect();
         let dists = staged.into_iter().map(|(ids, own, stages)| {
             Pending::new(model, (&ids, stages), narrowed.clone(), own, scratch)
         });
@@ -345,6 +348,7 @@ impl Ready {
             Some(mut ready) => {
                 ready.work = work.used();
                 ready.dists = dists;
+                ready.left_out = open.left_out;
                 Prepared::Ready(Box::new(ready))
             }
             None => Prepared::Unsatisfiable,
@@ -385,6 +389,7 @@ impl Ready {
             decided,
             groups: plans.collect::<Option<_>>()?,
             dists: Vec::new(),
+            left_out: Vec::new(),
         })
     }
 }

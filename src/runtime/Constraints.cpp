@@ -346,8 +346,6 @@ uint64_t failed(const crv::SolveResult& result) {
                                                    "a solution",
                                                    model->class_name) });
         case crv::Status::Solved:
-        // `dist` is refused at compile time, so no model has one.
-        case crv::Status::Unsupported:
         case crv::Status::InternalError:
             break;
     }
@@ -746,8 +744,6 @@ extern "C" uint64_t rt_crv_holds(const rt_crv_model* model) {
         case crv::Status::InvalidConstraint:
             return 0;
         case crv::Status::LimitReached:
-        // `dist` is refused at compile time, so no model has one.
-        case crv::Status::Unsupported:
         case crv::Status::InternalError:
             break;
     }

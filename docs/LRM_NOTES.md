@@ -4897,39 +4897,34 @@ Ruled by the LRM judges. Code: `src/lower/Constraints.cpp`, `src/runtime/Constra
 ## 275. How libcrv draws a `dist` (18.5.3, 18.3)
 
 - A call first chooses an item, in proportion to its weight, among those that some solution matches.
-  Then it chooses a value of the expression among those of the item, all equally likely, and then the
-  other variables. So an item keeps its weight while one of its values is possible, and a value that
-  two items match has the shares of both.
+  Then it chooses among the solutions that match the item, all equally likely (18.5.9). So a `dist`
+  sets the probability of each item only: with `x < y; x dist {[0:99] := 1}` every pair (x, y) is
+  equally likely, and small values of x, which have more values of y above them, are more frequent.
+  A value that two items match has the shares of both.
 - `:=` on a range gives the weight to each value between the bounds as written, also to the values
   that other constraints exclude. A range with its bounds reversed matches nothing.
 - A weight is read as unsigned. When the expression depends on no random variable, a `dist` only
   tests membership, where a value of total weight 0 fails.
-- A condition, weight or value of an item that depends on random variables is not solved first. A
-  call takes it from a solution in which only the `dist`s whose expressions have a part in it weigh,
-  and weighs with that. So the weights of a `dist` change neither how often its condition holds nor
-  how likely its weights are, and a `dist` that another one reads keeps its own.
-- A `dist` reads another whose expression has a part in its condition, weights or bounds: a
-  variable of it is one of theirs, or constraints connect the two other than through its own
-  expression. A call with `dist`s that read each other fails as unsupported.
+- A condition, weight, range bound or value of an item that depends on random variables is not
+  solved first. Among the solutions in which a `dist` applies and these have given values, its items
+  occur in the ratio of its weights. So one `dist` leaves them as likely as their solutions are:
+  with 2-bit `x` and `y`, `x dist {y := 3, 0 := 1}` gives y == 0 with probability 1/7, as one of the
+  seven pairs has it (ruled Open).
+- Several `dist`s are all met so wherever every solution keeps a probability above 0. Those in a
+  smallest set that cannot be are released, their items chosen independently by their weights.
+  Otherwise solutions are as close to uniform as that allows. `dist`s may read each other.
 - An x or z bit in the condition, the expression or any item is an error of the call, also where
   another item matches; random values that would give one are no solution. A `dist` under a
   condition that is false is not read.
-- `dist`s on variables that constraints connect are drawn together. Each gives the items and values
-  the probabilities above, among the combinations of values of the expressions that nothing proves to
-  have no solution. Of the distributions over the combinations with all of these, the call takes the
-  one that scaling an even start comes to; where scaling does not reach them in its rounds, another
-  one that has them all, found by the linear program.
-- Where no distribution over the combinations has them all, the `dist`s are taken one after another,
-  in the order of their constraints, each among what those before it leave. 18.5.3 requires only that
-  the constraints hold there. A linear program decides this, and only after each combination has had
-  a solution drawn.
-- Probabilities are met to 1 part in 2^20. Where rounding cannot tell whether they can be met,
-  where no solution of a combination that is given a probability is found, and above 256
-  combinations, the call ends at its limit of work.
 
-Ruled by the LRM judges (Inferred), but for the last three, which are this implementation's choice,
-and `dist`s that read each other: the judges rule that the class is legal and that their weights
-shall be met where they can, which libcrv does not do yet.
+Ruled by the LRM judges: Inferred for the choice of an item; Open for what happens within one and
+for how several `dist`s combine. The choice within a released set is this implementation's.
+
+A call ends at its limit of work where a table of `dist`s would have more than 256 rows, where the
+ratios do not fix it and counting its solutions takes more than 65,536 combinations of values, or
+where rounding cannot tell whether weights can be met. Random conditions, weights and bounds with
+more than 64 combinations of values are drawn before the table, the `dist`s that others read
+weighing; `dist`s that read each other, or that then conflict, end at the limit.
 
 Code: `libcrv/src/dist.rs`, `libcrv/src/linked.rs`, `libcrv/src/settle.rs` (`weighs`),
 `libcrv/src/steps.rs` (`distributed`, `linked`).

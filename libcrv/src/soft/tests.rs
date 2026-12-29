@@ -2,7 +2,7 @@
 
 use crate::model::{DistItem, Expr, Model, ModelBuilder};
 use crate::random::SplitMix64;
-use crate::reference::{One, assert_distribution, require, weighted};
+use crate::reference::{One, assert_distribution, require, soft_left_out, weighted};
 use crate::request::{Link, Part, Request, Value};
 use crate::solver::{SolveError, Solver};
 use crate::width::Width;
@@ -282,7 +282,7 @@ fn an_undecided_soft_constraint_ends_the_call_at_the_limit() {
         let solved = One::new(model)
             .solve(request, &mut SplitMix64(1))
             .map(|_| ());
-        assert_eq!(solved, Err(SolveError::LimitReached));
+        assert_eq!(solved, Err(SolveError::LimitReached { dist: None }));
     }
 }
 
@@ -311,6 +311,41 @@ fn only_what_conflicts_is_left_out() {
             assert_eq!(value, expected, "x[{number}]");
         }
     }
+}
+
+/// Three variables of one bit cannot all differ, which narrowing does not show.
+#[test]
+fn what_narrowing_lets_through_may_still_not_hold() {
+    let mut m = ModelBuilder::new();
+    let a: Vec<Expr> = (0..4).map(|_| m.variable(width(1)).expr()).collect();
+    for (x, y) in [(0, 1), (1, 2), (0, 2)] {
+        let differ = m.not_equal(a[x], a[y]);
+        soft(&mut m, differ);
+    }
+    // One that narrowing rules out, at the lowest priority.
+    let zero = is(&mut m, a[3], 0);
+    let block = m.block();
+    m.constraint(block, zero);
+    let one = is(&mut m, a[3], 1);
+    soft(&mut m, one);
+    // The last two soft constraints of the three have the higher priority.
+    for values in drawn(m.finish(), 200) {
+        assert!(values[1] != values[2] && values[0] != values[2] && values[3] == 0);
+    }
+}
+
+#[test]
+fn a_soft_constraint_that_is_an_error_is_not_accepted() {
+    let mut m = ModelBuilder::new();
+    let n = m.variable(width(4)).expr();
+    let ten = constant(&mut m, n, 10);
+    let quotient = m.divide_unsigned(ten, n);
+    let five = is(&mut m, quotient, 5);
+    soft(&mut m, five);
+    let model = m.finish();
+    assert!(model.accepts(&[2]));
+    assert!(model.accepts(&[3]));
+    assert!(!model.accepts(&[0]));
 }
 
 /// Selection reads no random words: a call with soft constraints draws as one with the
@@ -526,6 +561,19 @@ fn disable_soft_before_a_soft_distribution() {
     dist(&mut m, x, &[(5, 1), (8, 1)], true);
     let expected = [(vec![5], 0.5), (vec![8], 0.5)];
     assert_distribution("clause", m.finish(), &[Value::Random], &expected, 2000);
+}
+
+/// A call does not look at a soft constraint that a `disable soft` covers.
+#[test]
+fn an_error_in_a_disabled_soft_constraint_is_accepted() {
+    let mut m = ModelBuilder::new();
+    let n = m.variable(width(4)).expr();
+    let ten = constant(&mut m, n, 10);
+    let quotient = m.divide_unsigned(ten, n);
+    let five = is(&mut m, quotient, 5);
+    soft(&mut m, five);
+    disable(&mut m, &[n]);
+    assert!(m.finish().accepts(&[0]));
 }
 
 /// The third example of 18.5.13.2: only a soft constraint in which the variable
@@ -791,11 +839,9 @@ fn a_distribution_under_a_random_condition_of_disable_soft() {
     assert_distribution("lifted", model, &values, &expected, 6000);
 }
 
-/// Distributions that read each other are refused also where one is soft: it is not
-/// left out for it. With the soft one dropped for a contradiction there is still no
-/// call without the error.
+/// Distributions that read each other are drawn together, also where one is soft.
 #[test]
-fn a_soft_distribution_in_a_cycle_is_refused() {
+fn a_soft_distribution_in_a_cycle_weighs() {
     let mut m = ModelBuilder::new();
     let [x, y] = [(); 2].map(|()| m.variable(width(1)).expr());
     for (expr, other, is_soft) in [(x, y, false), (y, x, true)] {
@@ -821,13 +867,14 @@ fn a_soft_distribution_in_a_cycle_is_refused() {
             m.dist(block, None, expr, &[item, rest]);
         }
     }
+    let model = m.finish();
+    let values = [Value::Random; 2];
     let request = Request {
-        values: &[Value::Random; 2],
+        values: &values,
         enabled: &[true; 2],
     };
-    let mut solver = One::new(m.finish());
-    let solved = solver.solve(request, &mut SplitMix64(1));
-    assert!(matches!(solved, Err(SolveError::Unsupported { .. })));
+    let expected = weighted(&model, request);
+    assert_distribution("soft cycle", model, &values, &expected, 8000);
 }
 
 /// A product of two unknowns, which is solved from its value, with a distribution on
@@ -892,4 +939,84 @@ fn products_under_distributions_and_soft_constraints() {
         assert_distribution(&format!("product {seed}"), model, &values, &expected, draws);
     }
     assert!(unsolvable < 100, "{unsolvable} without a solution");
+}
+
+/// Each call says which soft constraints it left out, as the reference finds them.
+#[test]
+fn random_problems_leave_out_what_the_reference_does() {
+    let mut some = 0;
+    for seed in 0..400 {
+        let (model, values) = if seed % 2 == 0 {
+            random_problem(seed)
+        } else {
+            product_problem(seed)
+        };
+        let enabled = vec![true; model.blocks()];
+        let request = Request {
+            values: &values,
+            enabled: &enabled,
+        };
+        let mut solver = One::new(model.clone());
+        let mut random = SplitMix64(seed);
+        for _ in 0..4 {
+            let solved = solver.solve(request, &mut random).expect("no limit");
+            let Some(solution) = solved.map(<[u64]>::to_vec) else {
+                assert_eq!(solver.left_out(), [], "problem {seed}");
+                break;
+            };
+            let expected = soft_left_out(&model, request, &solution);
+            some += u32::from(!expected.is_empty());
+            assert_eq!(solver.left_out(), expected, "problem {seed}: {solution:?}");
+        }
+    }
+    assert!(some > 200, "{some} calls left anything out");
+}
+
+/// What a call of several parts left out is numbered by part, and a disabled block has
+/// nothing in the list.
+#[test]
+fn what_is_left_out_is_numbered_by_part() {
+    let mut solver = Solver::new();
+    let part = |value: u64| {
+        let mut m = ModelBuilder::new();
+        let [x, s] = [(); 2].map(|()| m.variable(width(8)).expr());
+        let one = is(&mut m, x, value);
+        soft(&mut m, one);
+        // False on the state value.
+        let state = is(&mut m, s, 5);
+        soft(&mut m, state);
+        m.finish()
+    };
+    let ids = [solver.add(part(1)), solver.add(part(2))];
+    let links = [Link {
+        variable: 0,
+        part: 0,
+        other: 0,
+    }];
+    let values = [Value::Random, Value::Known(0)];
+    for (enabled, expected) in [
+        ([true, true], vec![(0, 0), (0, 1), (1, 1)]),
+        ([true, false], vec![(0, 0), (1, 1)]),
+    ] {
+        let parts = [
+            Part {
+                model: ids[0],
+                values: &values,
+                enabled: &enabled,
+                links: &[],
+            },
+            Part {
+                model: ids[1],
+                values: &values,
+                enabled: &[true, true],
+                links: &links,
+            },
+        ];
+        let solved = solver.solve(&parts, &mut SplitMix64(1));
+        assert_eq!(solved.expect("no limit").expect("a solution")[0], 2);
+        let left_out: Vec<(usize, usize)> = (solver.left_out().iter())
+            .map(|&(part, constraint)| (part, constraint.index()))
+            .collect();
+        assert_eq!(left_out, expected, "{enabled:?}");
+    }
 }

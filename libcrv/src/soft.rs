@@ -13,17 +13,25 @@
 //! proves there is none is what proves it for a call without soft constraints. Where
 //! neither comes within the work of a call, the call ends at its limit: no constraint
 //! is left out without proof.
+//!
+//! A test is costly beside one narrowing, so where the soft constraints do not all
+//! hold, they are first taken one after another by narrowing alone. What it rules
+//! out has no solution with those taken before it. If the rest hold together, which
+//! one test says, they are the ones to keep.
 
 #[cfg(test)]
 mod tests;
 
 use crate::budget::{Budget, DRAW_LIMIT};
 use crate::model::{ConstraintId, Expr, Kind, Model};
+use crate::narrow::Narrowed;
 use crate::prepare::{Component, Prepared, Ready, Scratch};
 use crate::random::{SplitMix64, Uniform};
 use crate::request::{Request, Value};
-use crate::settle::{Open, Unsettled, evaluate_states};
+use crate::rules::Domain;
+use crate::settle::{Open, evaluate_states};
 use crate::steps::{Drawing, Drawn};
+use crate::width::Width;
 
 /// What the `disable soft`s in enabled blocks come to in a call (18.5.13.2).
 #[derive(Default)]
@@ -36,6 +44,9 @@ pub(crate) struct Disabled {
     /// The model in which the soft constraints that a random condition covers hold
     /// where it is 1, if there are any.
     pub(crate) relaxed: Option<Box<Model>>,
+    /// The soft constraints that `relaxed` has so, each with a condition: a solution
+    /// in which that is 1 leaves the constraint out.
+    pub(crate) lifted: Vec<(ConstraintId, Expr)>,
 }
 
 impl Disabled {
@@ -84,7 +95,11 @@ impl Disabled {
         }
         lifted.retain(|&(id, _)| enabled(id) && !out[id.index()]);
         let relaxed = (!lifted.is_empty()).then(|| Box::new(model.relaxed(&lifted)));
-        Disabled { out, relaxed }
+        Disabled {
+            out,
+            relaxed,
+            lifted,
+        }
     }
 }
 
@@ -112,21 +127,26 @@ pub(crate) fn prepare(
     // Where all of them hold together, one test does, and what it prepared is what
     // the call draws.
     let all = selection.test(&candidates);
-    match all {
-        Test::Holds(ready) => return Prepared::Ready(ready),
-        // An error of the call. No set of the soft constraints has one that all of
-        // them together do not have.
-        Test::Refused(error) => return Prepared::Failed(error),
-        _ => {}
+    if let Test::Holds(ready) = all {
+        return selection.finish(ready, &candidates);
+    }
+    if let Some(passed) = selection.not_ruled_out(&candidates)
+        && passed.len() < candidates.len()
+        && let Test::Holds(ready) = selection.test(&passed)
+    {
+        return selection.finish(ready, &passed);
     }
     match selection.test(&[]) {
         Test::Holds(ready) => selection.ready = Some(ready),
         Test::Fails => return Prepared::Unsatisfiable,
-        Test::Refused(error) => return Prepared::Failed(error),
         Test::Undecided => return Prepared::OutOfWork,
     }
     match selection.halve(&candidates, all) {
-        Some(()) => Prepared::Ready(selection.ready.expect("set with the hard ones alone")),
+        Some(()) => {
+            let ready = selection.ready.take();
+            let ready = ready.expect("set with the hard ones alone");
+            selection.finish(ready, &selection.kept)
+        }
         None => Prepared::OutOfWork,
     }
 }
@@ -137,8 +157,6 @@ enum Test {
     Holds(Box<Ready>),
     /// Proved: there is none.
     Fails,
-    /// The call cannot be drawn with that set.
-    Refused(Unsettled),
     Undecided,
 }
 
@@ -158,6 +176,48 @@ struct Selection<'a> {
 }
 
 impl Selection<'_> {
+    /// The component as `ready` has it, prepared with the soft constraints `taken`,
+    /// and with what the call leaves out of it: what settling did and the others.
+    fn finish(&self, mut ready: Box<Ready>, taken: &[(ConstraintId, Expr)]) -> Prepared {
+        let mut taken: Vec<usize> = taken.iter().map(|&(id, _)| id.index()).collect();
+        taken.sort_unstable();
+        let soft = self.open.soft.iter().map(|&(id, _)| id);
+        let others = soft.filter(|id| taken.binary_search(&id.index()).is_err());
+        ready.left_out.clone_from(&self.open.left_out);
+        ready.left_out.extend(others);
+        Prepared::Ready(ready)
+    }
+
+    /// The `candidates`, in descending priority, that narrowing does not rule out
+    /// when it takes them one after another. `None`: it rules out the hard
+    /// constraints alone.
+    fn not_ruled_out(
+        &mut self,
+        candidates: &[(ConstraintId, Expr)],
+    ) -> Option<Vec<(ConstraintId, Expr)>> {
+        let soft: Vec<Expr> = candidates.iter().map(|&(_, expr)| expr).collect();
+        let mut work = Budget::new(DRAW_LIMIT);
+        let mut taken = Narrowed::within(
+            self.model,
+            &self.scratch.states,
+            &self.open.constraints,
+            &soft,
+            &self.component.within,
+            &mut work,
+        )?;
+        let holds = Domain::only(Width::BOOLEAN, Some(1));
+        let mut passed = Vec::new();
+        for &(id, expr) in candidates {
+            let mut with = taken.clone();
+            let mut work = Budget::new(DRAW_LIMIT);
+            if with.require(self.model, expr, &holds, &mut work).is_some() {
+                taken = with;
+                passed.push((id, expr));
+            }
+        }
+        Some(passed)
+    }
+
     /// Takes of `candidates`, in descending priority, each that holds with what is
     /// taken before it. Those that hold together take one test. `None`: whether one
     /// holds is not decided.
@@ -197,12 +257,12 @@ impl Selection<'_> {
         let open = Open {
             constraints,
             soft: Vec::new(),
+            left_out: Vec::new(),
             dists: dists.filter(|&id| !left_out(id)).collect(),
         };
         let prepared = Ready::narrow(self.model, self.request, self.component, open, self.scratch);
         let ready = match prepared {
             Prepared::Ready(ready) => ready,
-            Prepared::Failed(error) => return Test::Refused(error),
             _ => return Test::Fails,
         };
         self.request.write_known(&mut self.solution);
@@ -213,6 +273,7 @@ impl Selection<'_> {
             work: Budget::new(DRAW_LIMIT),
             scratch: self.scratch,
             solution: &mut self.solution,
+            limited: None,
             guarded: Default::default(),
         };
         drawing.work.spend(ready.work);
