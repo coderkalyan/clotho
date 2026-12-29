@@ -1300,3 +1300,39 @@ fn the_limit_stops_a_call_without_distributions() {
     };
     assert_eq!(words(4), words(1));
 }
+
+/// The draw without the distribution has to hit that `x` matches an item, a
+/// disjunction that narrowing does not turn into a set of values. Among constraints
+/// on a wide variable, its plan would hardly ever. So the values that some item
+/// allows are required first, where the distribution is known to apply.
+#[test]
+fn a_random_weight_on_a_wide_variable_is_drawn() {
+    for decided in [false, true] {
+        let mut m = ModelBuilder::new();
+        let x = m.variable(width(32)).expr();
+        let w = m.variable(width(4)).expr();
+        let others: Vec<Expr> = (0..4).map(|_| m.variable(width(32)).expr()).collect();
+        for &other in &others {
+            let below = m.less(x, other);
+            require(&mut m, below);
+        }
+        let condition = decided.then(|| {
+            let g = m.variable(width(1)).expr();
+            require(&mut m, g);
+            g
+        });
+        let items = [(5, Some(w)), (100, None), (70_000, None)].map(|(value, weight)| {
+            let value = m.constant(width(32), value);
+            DistItem::Matching {
+                matches: m.equal(x, value),
+                weight: weight.unwrap_or_else(|| m.constant(width(4), 1)),
+                bounds: (value, value),
+                each: false,
+            }
+        });
+        let block = m.block();
+        m.dist(block, condition, x, &items);
+        let values = vec![Value::Random; 6 + usize::from(decided)];
+        assert_eq!(solved(m.finish(), &values, 40), (40, 0));
+    }
+}

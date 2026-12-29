@@ -2478,3 +2478,56 @@ fn a_chain_of_64_bits_chooses_among_more_than_2_to_the_64() {
         assert!(plan.values(&buffer).eq(vec![u64::MAX; count]));
     }
 }
+
+/// Bounded products and shifts over a sum and a quotient, under a condition that lets
+/// the quotient be undefined: a node above it can have few values and still not have
+/// to be defined, so that it cannot be drawn.
+#[test]
+fn drawn_nodes_beside_divisions_are_exact() {
+    for seed in 0..300 {
+        let mut random = crate::random::SplitMix64(seed);
+        let mut below = move |n: u64| random.below(n);
+        let mut m = ModelBuilder::new();
+        let word = Width::new(4).unwrap();
+        let [v, u, x, y] = [(); 4].map(|()| m.variable(word).expr());
+        let c = m.variable(Width::BOOLEAN).expr();
+        let sum = m.add(v, u);
+        let quotient = m.divide_unsigned(x, y);
+        let mut mixed = match below(3) {
+            0 => m.add(sum, quotient),
+            1 => m.multiply(sum, quotient),
+            _ => {
+                let three = number(&mut m, v, 3);
+                let scaled = m.multiply(sum, three);
+                m.add(scaled, quotient)
+            }
+        };
+        if below(2) == 0 {
+            let one = number(&mut m, v, 1);
+            mixed = m.shift_left(mixed, one);
+        }
+        let mut constraints = Vec::new();
+        for (expr, lowest, spread) in [(sum, below(2), 4), (x, below(4), 3), (y, 0, 3)] {
+            let range = lowest..=lowest + below(spread);
+            constraints.push(m.inside(expr, std::slice::from_ref(&range)));
+        }
+        let bound = number(&mut m, v, 1 + below(10));
+        let small = m.less(mixed, bound);
+        constraints.push(m.logical_or(c, small));
+        for &constraint in &constraints {
+            require(&mut m, constraint);
+        }
+        let model = m.finish();
+        let values = vec![Value::Random; 5];
+        let request = Request {
+            values: &values,
+            enabled: &vec![true; constraints.len()],
+        };
+        let Some(narrowed) = narrow(&model, request) else {
+            continue;
+        };
+        for group in narrowed.groups(&model) {
+            check_group(&model, &narrowed, &group, &format!("seed {seed}"));
+        }
+    }
+}

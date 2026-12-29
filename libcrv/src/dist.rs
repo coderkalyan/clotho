@@ -17,13 +17,16 @@ use std::collections::BTreeSet;
 
 use smallvec::SmallVec;
 
-use crate::budget::{Budget, SPLIT_LIMIT};
+use crate::budget::{Budget, DRAW_LIMIT, SPLIT_LIMIT};
 use crate::evaluate::evaluate;
 use crate::model::{ConstraintId, DistItem, Distribution, Expr, Model, Node};
 use crate::narrow::{DisjointSets, Narrowed};
 use crate::plan::weight::Weight;
 use crate::prepare::{Ready, Scratch};
 use crate::request::Value;
+use crate::rules::Domain;
+use crate::set::Set;
+use crate::width::Width;
 
 /// What weighs the value of an expression: for each item with a weight above 0, what
 /// says that the expression matches it, and what it weighs.
@@ -109,6 +112,15 @@ impl Pending {
         };
         if drawn {
             let cone = random_below(model, dists().flat_map(|dist| dist.inputs()), states);
+            for dist in dists() {
+                let applies = dist.guard.is_none_or(|guard| {
+                    states[guard.index()] != Value::Random
+                        || pending.narrowed.decided(guard) == Some(Some(1))
+                });
+                if applies {
+                    require_some_item(model, dist, &mut pending.narrowed)?;
+                }
+            }
             let mut splitting = Budget::new(SPLIT_LIMIT);
             let (narrowed, variables) = (&pending.narrowed, &pending.variables);
             let ready = Ready::of(model, narrowed, variables, &mut splitting, scratch)?;
@@ -116,6 +128,25 @@ impl Pending {
         }
         Some(pending)
     }
+}
+
+/// Requires the expression of `dist` to have a value that some item allows, for
+/// whatever the weights and bounds come to. The draw without the distribution has to
+/// hit that it matches one, a disjunction that narrowing does not turn into a set of
+/// values, and a plan would hardly hit a few values among all. `None`: there is no
+/// solution.
+fn require_some_item(model: &Model, dist: &Distribution, narrowed: &mut Narrowed) -> Option<()> {
+    let mut work = Budget::new(DRAW_LIMIT);
+    let holds = Domain::only(Width::BOOLEAN, Some(1));
+    let mut ranges = Vec::new();
+    for &matches in &dist.matches {
+        let mut item = narrowed.clone();
+        if item.require(model, matches, &holds, &mut work).is_some() {
+            ranges.extend_from_slice(item.domain(dist.expr).values.ranges());
+        }
+    }
+    let union = Set::from_ranges(model.width(dist.expr), ranges);
+    narrowed.require(model, dist.expr, &Domain::defined(union), &mut work)
 }
 
 impl First {
